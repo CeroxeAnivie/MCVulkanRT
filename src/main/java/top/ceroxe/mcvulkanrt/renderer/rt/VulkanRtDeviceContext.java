@@ -65,6 +65,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     private final RtAccelerationStructure bootstrapTlas;
     private final RtSectionBlasCache sectionBlasCache;
     private final RtWorldTlasCache worldTlasCache;
+    private final RtRayTracingPipelineProperties rayTracingPipelineProperties;
     private final String deviceName;
     private final int queueFamilyIndex;
     private final int accelerationStructureScratchAlignment;
@@ -80,6 +81,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             RtAccelerationStructure bootstrapTlas,
             RtSectionBlasCache sectionBlasCache,
             RtWorldTlasCache worldTlasCache,
+            RtRayTracingPipelineProperties rayTracingPipelineProperties,
             String deviceName,
             int queueFamilyIndex,
             int accelerationStructureScratchAlignment,
@@ -94,6 +96,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         this.bootstrapTlas = Objects.requireNonNull(bootstrapTlas, "bootstrapTlas");
         this.sectionBlasCache = Objects.requireNonNull(sectionBlasCache, "sectionBlasCache");
         this.worldTlasCache = Objects.requireNonNull(worldTlasCache, "worldTlasCache");
+        this.rayTracingPipelineProperties = Objects.requireNonNull(rayTracingPipelineProperties, "rayTracingPipelineProperties");
         this.deviceName = Objects.requireNonNull(deviceName, "deviceName");
         this.queueFamilyIndex = queueFamilyIndex;
         this.accelerationStructureScratchAlignment = accelerationStructureScratchAlignment;
@@ -132,6 +135,8 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             VkQueue queue = new VkQueue(queueHandle.get(0), device);
 
             int scratchAlignment = queryAccelerationStructureScratchAlignment(stack, physicalDevice.device());
+            RtRayTracingPipelineProperties rayTracingPipelineProperties =
+                    RtRayTracingPipelineProperties.query(stack, physicalDevice.device());
 
             long allocator = createAllocator(
                     stack,
@@ -197,6 +202,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                     bootstrapTlas,
                     sectionBlasCache,
                     worldTlasCache,
+                    rayTracingPipelineProperties,
                     physicalDevice.properties().deviceNameString(),
                     queueFamilyIndex,
                     scratchAlignment,
@@ -236,6 +242,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                 + ", " + bootstrapTlas.summary("bootstrapTlas")
                 + ", " + sectionBlasCache.summary("sectionBlasCache")
                 + ", " + worldTlasCache.summary("worldTlasCache")
+                + ", " + rayTracingPipelineProperties.summary("rayTracingPipelineProperties")
                 + ", enabledExtensions=" + enabledExtensions;
     }
 

@@ -51,7 +51,7 @@ Fabric Loader entrypoint
 - Material / geometry / mesh cache 都消费同一个 `SceneUpdateBatch.removedSections()`，确保卸载 chunk 时三层 staging 数据同步失效。
 - Scene cache budget 只做 payload 估算、峰值记录和 over-budget 诊断，不做自动 eviction。当前阶段还没有最终可视化输出，自动驱逐会把 correctness 问题藏成缺面。
 - Vulkan RT capability probe 是延迟的一次性硬闸门：只创建临时 `VkInstance`，枚举 physical device extension 和 feature bit，随后立即销毁 instance。它不创建 logical device，不接管 queue/surface/swapchain，也不代表 RT renderer 已启用。
-- RTCore 是 renderer backend 的窄调用边界。当前生产路径在 capability gate 通过后创建独立 Vulkan logical device / queue / VMA allocator / command pool / device-address buffer / bootstrap BLAS / bootstrap TLAS / section BLAS cache / world TLAS cache，再接收不可变 `RendererFrameUpdate`；它仍不创建 surface、swapchain、descriptor pool、SBT 或 shader pipeline。
+- RTCore 是 renderer backend 的窄调用边界。当前生产路径在 capability gate 通过后创建独立 Vulkan logical device / queue / VMA allocator / command pool / device-address buffer / bootstrap BLAS / bootstrap TLAS / section BLAS cache / world TLAS cache，并复制 ray tracing pipeline / SBT 对齐限制，再接收不可变 `RendererFrameUpdate`；它仍不创建 surface、swapchain、descriptor pool、SBT 或 shader pipeline。
 - `RtResourceScope` 固定 native resource 生命周期纪律：按 retain 的逆序释放，单个 resource 关闭失败时继续释放剩余 resource，并把异常聚合抛出。当前它不创建任何 Vulkan handle。
 - Vulkan backend 负责 native handle、command queue、frame resource、BLAS/TLAS 的创建与释放。`RtSectionBlasCache` 只拥有 section BLAS；`RtWorldTlasCache` 只消费 section BLAS 的不可变实例快照和 revision，并在已有 TLAS 且 BLAS backlog 未清空时延后重建，避免 chunk streaming 时每帧同步重建大型 TLAS。
 - 反编译 Minecraft 只能作为只读审计材料，不能进入项目源码。
@@ -150,6 +150,7 @@ bootstrapBlas{handle=0x..., type=bottomLevel, storageBytes=640, buildScratchByte
 bootstrapTlas{handle=0x..., type=topLevel, storageBytes=..., buildScratchBytes=..., scratchAlign=128, deviceAddress=0x...}
 sectionBlasCache{cachedSections=0, ...}
 worldTlasCache{hasTlas=false, ...}
+rayTracingPipelineProperties{shaderGroupHandleSize=..., shaderGroupHandleAlignment=..., shaderGroupBaseAlignment=..., maxRayRecursionDepth=...}
 ```
 
 曾发现的 probe 缺陷：`VkExtensionProperties[]` 原先分配在 LWJGL `MemoryStack`，在本机驱动 extension 数量下触发 stack exhaustion。当前实现已改为显式 native buffer 并在 `finally` 中释放，避免 capability thread 异常退出后 renderer 卡在 `VULKAN_CAPABILITY_PROBE`。

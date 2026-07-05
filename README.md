@@ -10,7 +10,7 @@ MCVulkanRT 是面向 Minecraft Java 26.2 的实验性 Fabric Mod，目标是构�
 - Section voxel snapshot 已经过 palette/RLE material encoding、section-local face proxy 和 triangle CPU staging mesh。
 - Section CPU build pipeline 会在后台 worker 中完成 material encoding、geometry proxy 和 triangle mesh 构建，渲染帧只合并仍然有效的 generation 结果。
 - 延迟 Vulkan RT capability gate 会检查 Vulkan loader、physical device extension 和 feature bit。
-- capability gate 通过后，RTCore 会创建独立 Vulkan logical device / queue / VMA allocator / command pool / device-address buffer，调用 `VK_KHR_acceleration_structure` 构建最小 bootstrap BLAS / TLAS，将 section mesh 分帧构建为 section BLAS cache，并在 BLAS 集合稳定后生成 world TLAS。
+- capability gate 通过后，RTCore 会创建独立 Vulkan logical device / queue / VMA allocator / command pool / device-address buffer，调用 `VK_KHR_acceleration_structure` 构建最小 bootstrap BLAS / TLAS，将 section mesh 分帧构建为 section BLAS cache，在 BLAS 集合稳定后生成 world TLAS，并查询 ray tracing pipeline / SBT 对齐限制。
 
 当前仍未实现完整可视化 renderer：surface/swapchain 接管、ray tracing pipeline、SBT、denoising 和 final present 仍在开发中。
 
