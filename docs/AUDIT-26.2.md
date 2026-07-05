@@ -82,6 +82,16 @@ D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkan
 - Snapshot 不保存 `LevelChunk`、`LevelChunkSection`、`BlockState` 或 `FluidState` 引用。
 - Snapshot 会进入 `SceneUpdateBatch.sectionSnapshots()`，成为后续 mesh / BLAS 构建输入。
 
+## Material / geometry cache
+
+已新增静默可测的 renderer-owned cache：
+
+- `SectionEncodedSnapshot` 将 raw section voxel 数据编码成 material palette + RLE run。
+- `SectionMaterialCache` 在帧末 batch 消费时更新 encoded section cache。
+- `SectionMesher` 从 encoded section 构建保守 section-local face proxy。
+- `SectionGeometryCache` 保存 face proxy，并响应 full resync 清理。
+- 当前 face extraction 不做跨 section 邻接剔除，避免在没有可视化验证前错误漏面。
+
 ## 硬件快照
 
 - CPU：Intel Core Ultra 9 275HX
@@ -113,3 +123,7 @@ gradlew.bat sceneDatabaseSelfTest --no-daemon --offline --console=plain
 - 全 int 范围不会因为 `long` 乘法溢出绕过 full resync 保护。
 - chunk snapshot replacement 会把 section snapshot 放入 batch。
 - `SectionVoxelSnapshot` 会复制输入数组，防止外部 mutation。
+- palette/RLE 编码会区分 block state id 与 fluid amount 的组合材料。
+- `SectionEncodedSnapshot` 的数组 accessor 不暴露内部数组。
+- 两个相邻实体 voxel 会生成 10 个暴露面。
+- 满 16x16x16 section 会生成 1536 个外表面。

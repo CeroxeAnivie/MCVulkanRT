@@ -34,11 +34,31 @@ public record SectionVoxelSnapshot(
     }
 
     public int blockStateIdAt(int x, int y, int z) {
-        return blockStateIds[localBlockIndex(x, y, z)];
+        return blockStateIdAtLinearIndex(localBlockIndex(x, y, z));
     }
 
     public int fluidAmountAt(int x, int y, int z) {
-        return Byte.toUnsignedInt(fluidAmounts[localBlockIndex(x, y, z)]);
+        return fluidAmountAtLinearIndex(localBlockIndex(x, y, z));
+    }
+
+    public int blockStateIdAtLinearIndex(int index) {
+        checkLinearIndex(index);
+        return blockStateIds[index];
+    }
+
+    public int fluidAmountAtLinearIndex(int index) {
+        checkLinearIndex(index);
+        return Byte.toUnsignedInt(fluidAmounts[index]);
+    }
+
+    @Override
+    public int[] blockStateIds() {
+        return Arrays.copyOf(blockStateIds, blockStateIds.length);
+    }
+
+    @Override
+    public byte[] fluidAmounts() {
+        return Arrays.copyOf(fluidAmounts, fluidAmounts.length);
     }
 
     private static int[] copyIntArray(int[] source, String name) {
@@ -55,5 +75,11 @@ public record SectionVoxelSnapshot(
             throw new IllegalArgumentException(name + " length must be " + BLOCKS_PER_SECTION + ", got " + source.length);
         }
         return Arrays.copyOf(source, source.length);
+    }
+
+    private static void checkLinearIndex(int index) {
+        if (index < 0 || index >= BLOCKS_PER_SECTION) {
+            throw new IndexOutOfBoundsException("linear block index outside section: " + index);
+        }
     }
 }
