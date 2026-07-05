@@ -127,6 +127,15 @@ D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkan
 
 当前会话没有运行 hardware probe，避免在用户打游戏时产生任何 GPU/loader 干扰；只做了代码级最小编译验证。
 
+## RTCore boundary
+
+已新增 `RtCore` / `GuardedRtCore`：
+
+- `RendererUpdateLoop` 现在返回不可变 `RendererFrameUpdate`，其中包含本帧 batch、material apply result、geometry apply result、mesh apply result。
+- `GuardedRtCore` 在 `VULKAN_RT_CAPABLE` 前忽略 scene update；capability 不支持时进入 `DISABLED_UNSUPPORTED`。
+- 该实现不创建 Vulkan device，不分配 GPU resource，只记录进入 RTCore 边界的 mesh section、removed section 和 mesh batch bytes。
+- 自测覆盖：capability gate 前忽略 update；unsupported capability 禁用；capable capability 后接收 mesh/removal update。
+
 ## 静默自测记录
 
 已新增无外部测试依赖的 scene database 自测任务：
@@ -163,6 +172,7 @@ gradlew.bat sceneDatabaseSelfTest --no-daemon --offline --console=plain
 
 ```text
 compileJava: 5 秒，通过
-sceneDatabaseSelfTest: 10 秒，通过
-remapJar: 6 秒，通过
+sceneDatabaseSelfTest: 8 秒，通过
+rtCoreSelfTest: 12 秒，通过
+remapJar: 11 秒，通过
 ```
