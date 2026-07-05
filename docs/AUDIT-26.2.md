@@ -75,7 +75,7 @@ D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkan
 - 延迟 Vulkan RT capability probe 已在帧循环稳定后完成，并进入 `VULKAN_RT_CAPABLE`。
 - probe 枚举到 2 个 Vulkan physical device，首选硬件 RT 设备为 `NVIDIA GeForce RTX 5080 Laptop GPU`。
 - 首选设备报告：`api=1.4.341`，`VK_KHR_acceleration_structure` extension/feature 均为 true，`VK_KHR_ray_tracing_pipeline` extension/feature 均为 true，buffer device address extension/feature 均为 true。
-- RTCore production path 已在 capability gate 后创建独立 Vulkan logical device 与 queue，日志显示 `nativeBackend=vulkanDevice`、`queueFamily=0`。
+- RTCore production path 已在 capability gate 后创建独立 Vulkan logical device、queue 与 VMA allocator，日志显示 `nativeBackend=vulkanDevice`、`queueFamily=0`、`allocator=0x...`。
 - 当前仍未创建 surface、swapchain、descriptor pool、BLAS、TLAS 或 GPU allocation。
 - 启动使用临时离线凭据，因此 Mojang 用户属性请求返回 401；这是认证烟测环境问题，不是本 Mod 崩溃。
 - 烟测停留在标题/资源加载路径，已验证 frame lifecycle hook 和 capability probe；实际世界中的 chunk dirty / packet / unload 计数仍需后续可视化进入世界验证。
@@ -148,7 +148,7 @@ vulkanRtCapability(instance=true, requestedApi=1.2.0, devices=2,
 hardwareRtReady=true, preferred=NVIDIA GeForce RTX 5080 Laptop GPU{type=discrete,
 api=1.4.341, as=true/true, rtp=true/true, bda=true/true, ready=true})
 rtCoreState=READY_FOR_SCENE_UPDATES
-nativeBackend=vulkanDevice, device=NVIDIA GeForce RTX 5080 Laptop GPU, queueFamily=0
+nativeBackend=vulkanDevice, device=NVIDIA GeForce RTX 5080 Laptop GPU, queueFamily=0, allocator=0x...
 ```
 
 ## RTCore boundary
@@ -201,5 +201,5 @@ compileJava: 6 秒，通过
 sceneDatabaseSelfTest: 8 秒，通过
 rtCoreSelfTest: 7 秒，通过
 remapJar: 4 秒，通过
-tools\run_mc_smoke.cmd: 16 秒，通过，8/8 hook、VULKAN_RT_CAPABLE 与 nativeBackend=vulkanDevice 均观察到
+tools\run_mc_smoke.cmd: 24.5 秒，通过，8/8 hook、VULKAN_RT_CAPABLE、nativeBackend=vulkanDevice 与 allocator=0x 均观察到
 ```
