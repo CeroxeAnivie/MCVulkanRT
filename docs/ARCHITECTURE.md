@@ -23,6 +23,7 @@ Fabric Loader entrypoint
   -> RendererTelemetry
   -> Renderer scene database
   -> RendererUpdateLoop
+  -> AsyncSectionBuildPipeline
   -> VulkanRtCapabilityProbe
   -> RtCore / GuardedRtCore
   -> SceneCacheBudget
@@ -40,18 +41,19 @@ Fabric Loader entrypoint
 - Renderer core 负责 renderer 生命周期，不直接依赖具体 hook。
 - Renderer scene database 不持有 Minecraft 对象引用，只接收稳定坐标键和状态标记。
 - Scene database 对后端暴露不可变 `SceneUpdateBatch`，后端只能消费 batch，不能反向持有 hook 输入集合。
-- Renderer update loop 是帧末 batch 消费点；未来 Vulkan backend 的 extraction / BLAS / TLAS 更新必须挂在这里之后。
+- Renderer update loop 是帧末 batch 消费点；它只做失效处理、后台任务提交和已完成结果合并，不能在渲染帧内同步执行大批量 section meshing。
 - Chunk section extraction 只通过 26.2 public API 扫描 `LevelChunkSection`，输出 renderer-owned `SectionVoxelSnapshot`。
 - Chunk unload 只通过 26.2 public `ClientChunkCache.drop(ChunkPos)` 产生 renderer-owned removal batch，后端 cache 不从 Minecraft chunk 对象反向推断生命周期。
+- Async section build pipeline 只消费不可变 `SectionVoxelSnapshot`，在低优先级 worker 中生成 material encoding、geometry proxy 和 triangle mesh；renderer thread 用 generation 校验结果是否仍然有效。
 - Material cache 将 section voxel snapshot 编码成 palette + RLE，减少后端处理的 raw 4096 数组压力。
 - Geometry cache 从 encoded material 构建保守 section-local face proxy；当前只做 section 内部邻接剔除，跨 section 剔除留给可视化验证后的真实世界邻接规则。
 - Mesh cache 将 face proxy 转成 section-local triangle/index CPU staging buffer。当前每个 face 独立持有四个顶点和两个三角形，牺牲顶点复用换取早期 BLAS 输入的可审计性。
 - Material / geometry / mesh cache 都消费同一个 `SceneUpdateBatch.removedSections()`，确保卸载 chunk 时三层 staging 数据同步失效。
-- Scene cache budget 只做 payload 估算、峰值记录和 over-budget 诊断，不做自动 eviction。当前阶段没有可视化输出和 BLAS/TLAS 生命周期，自动驱逐会把 correctness 问题藏成缺面。
+- Scene cache budget 只做 payload 估算、峰值记录和 over-budget 诊断，不做自动 eviction。当前阶段还没有最终可视化输出，自动驱逐会把 correctness 问题藏成缺面。
 - Vulkan RT capability probe 是延迟的一次性硬闸门：只创建临时 `VkInstance`，枚举 physical device extension 和 feature bit，随后立即销毁 instance。它不创建 logical device，不接管 queue/surface/swapchain，也不代表 RT renderer 已启用。
-- RTCore 是 renderer backend 的窄调用边界。当前生产路径在 capability gate 通过后创建独立 Vulkan logical device / queue / VMA allocator / command pool / device-address buffer / bootstrap BLAS / section BLAS cache，再接收不可变 `RendererFrameUpdate`；它仍不创建 surface、swapchain、descriptor pool、TLAS、SBT 或 shader pipeline。
+- RTCore 是 renderer backend 的窄调用边界。当前生产路径在 capability gate 通过后创建独立 Vulkan logical device / queue / VMA allocator / command pool / device-address buffer / bootstrap BLAS / bootstrap TLAS / section BLAS cache / world TLAS cache，再接收不可变 `RendererFrameUpdate`；它仍不创建 surface、swapchain、descriptor pool、SBT 或 shader pipeline。
 - `RtResourceScope` 固定 native resource 生命周期纪律：按 retain 的逆序释放，单个 resource 关闭失败时继续释放剩余 resource，并把异常聚合抛出。当前它不创建任何 Vulkan handle。
-- Vulkan backend 负责 native handle、command queue、frame resource、BLAS/TLAS 的创建与释放。
+- Vulkan backend 负责 native handle、command queue、frame resource、BLAS/TLAS 的创建与释放。`RtSectionBlasCache` 只拥有 section BLAS；`RtWorldTlasCache` 只消费 section BLAS 的不可变实例快照和 revision，并在已有 TLAS 且 BLAS backlog 未清空时延后重建，避免 chunk streaming 时每帧同步重建大型 TLAS。
 - 反编译 Minecraft 只能作为只读审计材料，不能进入项目源码。
 
 ## 26.2 已确认 Hook 面
@@ -80,12 +82,14 @@ Mixin hook
   -> SceneDatabase pending dirty chunk / section keys
   -> SceneUpdateBatch snapshot / removal / drain
   -> RendererUpdateLoop frame-end consumption
-  -> SectionVoxelSnapshot cache
-  -> SectionEncodedSnapshot palette/RLE
-  -> SectionGeometrySnapshot face proxy
-  -> SectionTriangleMesh CPU staging
+  -> AsyncSectionBuildPipeline worker
+  -> SectionEncodedSnapshot palette/RLE + SectionGeometrySnapshot face proxy + SectionTriangleMesh CPU staging
+  -> RendererUpdateLoop completed generation validation
+  -> Material / geometry / mesh cache prepared apply
   -> RendererFrameUpdate
   -> GuardedRtCore
+  -> RtSectionBlasCache queued BLAS build
+  -> RtWorldTlasCache world TLAS rebuild when section BLAS revision stabilizes
 ```
 
 异常边界：
@@ -99,6 +103,7 @@ Mixin hook
 - Encoded snapshot 的数组 accessor 返回防御性 copy，避免外部 mutation 破坏 palette/RLE cache。
 - Triangle mesh 的数组 accessor 返回防御性 copy；构造时验证顶点/索引/face metadata 长度一致，并拒绝越界索引。
 - Cache budget 统计在 section replacement 时先扣旧值再加新值；section removal 和 full resync 会同步清零对应 cached bytes，避免重复更新造成虚高诊断。
+- Async section build result 必须匹配 renderer thread 当前 generation；chunk unload、full resync 或后到的新 snapshot 都会让旧 worker 结果失效，防止过时 mesh 复活。
 - RTCore 不读取 scene database 或任何 pending set；它只能消费帧末 `RendererFrameUpdate`，从数据合同上阻断 backend 反向持有 Minecraft 对象。
 - RTCore 小型状态与摘要类型内聚在 `RtCore` 接口内；只把具备独立生命周期责任的实现和 resource scope 作为顶层类型，避免无意义类型扩散。
 - 当前默认材料分类器是保守策略：`blockStateId != 0 || fluidAmount > 0` 视为可渲染；真实透明/非整方块规则需要进入可视化 MC 后校准。
@@ -142,7 +147,9 @@ commandContext{commandPool=0x...}
 bootstrapBuffer{buffer=0x..., allocation=0x..., size=4096, usage=0xa0022, deviceAddress=0x...}
 asScratchAlign=128
 bootstrapBlas{handle=0x..., type=bottomLevel, storageBytes=640, buildScratchBytes=1280, scratchAlign=128, deviceAddress=0x...}
+bootstrapTlas{handle=0x..., type=topLevel, storageBytes=..., buildScratchBytes=..., scratchAlign=128, deviceAddress=0x...}
 sectionBlasCache{cachedSections=0, ...}
+worldTlasCache{hasTlas=false, ...}
 ```
 
 曾发现的 probe 缺陷：`VkExtensionProperties[]` 原先分配在 LWJGL `MemoryStack`，在本机驱动 extension 数量下触发 stack exhaustion。当前实现已改为显式 native buffer 并在 `finally` 中释放，避免 capability thread 异常退出后 renderer 卡在 `VULKAN_CAPABILITY_PROBE`。
@@ -157,9 +164,12 @@ VMA allocator
 Command pool
 Device-address bootstrap GPU buffer
 Bootstrap BLAS
+Bootstrap TLAS
+Section BLAS cache
+World TLAS cache
 ```
 
-这些 native handle 只由 `RtResourceScope` 管理，关闭时先等待 queue idle，再按 retain 逆序销毁 BLAS、GPU buffer、command pool、VMA allocator、logical device 和 instance。
+这些 native handle 只由 `RtResourceScope` 管理，关闭时先等待 queue idle，再按 retain 逆序销毁 world TLAS cache、section BLAS cache、bootstrap TLAS、bootstrap BLAS、GPU buffer、command pool、VMA allocator、logical device 和 instance。
 
 ## 下一步关键决策
 

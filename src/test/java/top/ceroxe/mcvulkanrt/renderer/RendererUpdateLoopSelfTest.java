@@ -1,0 +1,235 @@
+package top.ceroxe.mcvulkanrt.renderer;
+
+import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
+import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionGeometryCache;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionMaterialCache;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshCache;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
+
+import java.util.List;
+
+public final class RendererUpdateLoopSelfTest {
+    private static final long WAIT_TIMEOUT_NANOS = 5_000_000_000L;
+
+    private RendererUpdateLoopSelfTest() {
+    }
+
+    public static void main(String[] args) {
+        offloadsLargeChunkSnapshotBatches();
+        keepsPumpingPendingWorkOnEmptySceneFrames();
+        replacesStalePendingSectionWork();
+        fastPathsEmptyAirSections();
+        System.out.println("RendererUpdateLoopSelfTest passed");
+    }
+
+    private static void offloadsLargeChunkSnapshotBatches() {
+        SceneDatabase database = new SceneDatabase();
+        try (RendererUpdateLoop loop = updateLoop(database, 2, 2)) {
+            database.replaceChunkSnapshot(new ChunkSnapshot(
+                    new ChunkKey(2, 3),
+                    0,
+                    List.of(
+                            filledSection(new SectionKey(2, 0, 3), 11),
+                            filledSection(new SectionKey(2, 1, 3), 12),
+                            filledSection(new SectionKey(2, 2, 3), 13),
+                            filledSection(new SectionKey(2, 3, 3), 14),
+                            filledSection(new SectionKey(2, 4, 3), 15)
+                    )
+            ));
+
+            RendererFrameUpdate first = loop.drainFrameUpdates();
+            require(!first.hasChanges(), "first frame should submit CPU work without doing frame-thread meshing");
+            require(loop.summary().contains("submittedSectionBuilds=2"), "first frame should respect submission budget");
+            require(loop.summary().contains("pendingSceneSections=3"), "three sections should remain queued after first submission");
+
+            loop.drainFrameUpdates();
+            loop.drainFrameUpdates();
+            require(loop.summary().contains("submittedSectionBuilds=5"), "all five sections should be submitted after three frames");
+            require(loop.summary().contains("pendingSceneSections=0"), "scene submission queue should be empty");
+
+            drainUntil(loop, update -> update.hasChanges()
+                    && update.meshResult().builtInBatch() > 0
+                    && loop.summary().contains("meshCachedSections=5"), "all off-thread section builds should reach the mesh cache");
+        }
+    }
+
+    private static void keepsPumpingPendingWorkOnEmptySceneFrames() {
+        SceneDatabase database = new SceneDatabase();
+        try (RendererUpdateLoop loop = updateLoop(database, 1, 1)) {
+            database.replaceChunkSnapshot(new ChunkSnapshot(
+                    new ChunkKey(4, 5),
+                    0,
+                    List.of(
+                            filledSection(new SectionKey(4, 0, 5), 21),
+                            filledSection(new SectionKey(4, 1, 5), 22)
+                    )
+            ));
+
+            RendererFrameUpdate first = loop.drainFrameUpdates();
+            require(!first.hasChanges(), "first frame should only enqueue the first section build");
+            RendererFrameUpdate built = drainUntil(loop, update -> update.hasChanges()
+                    && update.meshResult().builtInBatch() == 1, "empty scene frames should poll completed background builds");
+            require(built.meshResult().builtInBatch() == 1, "completed background work should be emitted as renderer changes");
+            drainUntil(loop, update -> update.hasChanges()
+                    && loop.summary().contains("meshCachedSections=2"), "second queued section should also drain");
+        }
+    }
+
+    private static void replacesStalePendingSectionWork() {
+        SceneDatabase database = new SceneDatabase();
+        SectionMaterialCache materialCache = new SectionMaterialCache();
+        SectionGeometryCache geometryCache = new SectionGeometryCache();
+        SectionMeshCache meshCache = new SectionMeshCache();
+        try (RendererUpdateLoop loop = new RendererUpdateLoop(
+                database,
+                materialCache,
+                geometryCache,
+                meshCache,
+                1,
+                1,
+                1,
+                false
+        )) {
+            SectionKey first = new SectionKey(7, 0, 8);
+            SectionKey second = new SectionKey(7, 1, 8);
+            database.replaceChunkSnapshot(new ChunkSnapshot(
+                    new ChunkKey(7, 8),
+                    0,
+                    List.of(filledSection(first, 31), filledSection(second, 32))
+            ));
+
+            RendererFrameUpdate firstDrain = loop.drainFrameUpdates();
+            require(!firstDrain.hasChanges(), "first drain should submit the first section off-thread");
+
+            database.replaceChunkSnapshot(new ChunkSnapshot(
+                    new ChunkKey(7, 8),
+                    0,
+                    List.of(filledSection(second, 99))
+            ));
+            loop.drainFrameUpdates();
+
+            SectionVoxelSnapshot cached = database.snapshotPendingUpdates().sectionSnapshots().get(second);
+            require(cached == null, "scene database should not keep already drained pending work");
+
+            RendererFrameUpdate built = drainUntil(loop, update -> update.hasChanges()
+                    && update.materialResult().encodedSections().containsKey(second), "newest replacement should be built");
+            require(built.materialResult().encodedSections().get(second).blockStatePalette()[0] == 99,
+                    "queued renderer work should use the newest section snapshot");
+            require(meshCache.snapshot(first) == null, "removed stale section must not be resurrected by an old build");
+        }
+    }
+
+    private static void fastPathsEmptyAirSections() {
+        SceneDatabase database = new SceneDatabase();
+        SectionMeshCache meshCache = new SectionMeshCache();
+        try (RendererUpdateLoop loop = new RendererUpdateLoop(
+                database,
+                new SectionMaterialCache(),
+                new SectionGeometryCache(),
+                meshCache,
+                1,
+                1,
+                1,
+                false
+        )) {
+            SectionKey air = new SectionKey(9, 0, 10);
+            database.replaceChunkSnapshot(new ChunkSnapshot(
+                    new ChunkKey(9, 10),
+                    0,
+                    List.of(airSection(air))
+            ));
+
+            RendererFrameUpdate first = loop.drainFrameUpdates();
+            require(!first.hasChanges(), "first air-section frame should only enqueue CPU work");
+            RendererFrameUpdate built = drainUntil(loop, update -> update.hasChanges()
+                    && update.meshResult().builtMeshes().containsKey(air), "air section should complete through fast path");
+
+            require(built.meshResult().builtMeshes().get(air).triangleCount() == 0,
+                    "air section fast path should produce an empty mesh");
+            require(meshCache.snapshot(air).triangleCount() == 0,
+                    "empty air mesh should still update renderer cache coherently");
+            require(loop.summary().contains("fastEmptySections=1"),
+                    "section build pipeline should report the air-section fast path");
+        }
+    }
+
+    private static RendererUpdateLoop updateLoop(
+            SceneDatabase database,
+            int maxSectionsPerFrame,
+            int maxCompletedSectionsPerFrame
+    ) {
+        return new RendererUpdateLoop(
+                database,
+                new SectionMaterialCache(),
+                new SectionGeometryCache(),
+                new SectionMeshCache(),
+                maxSectionsPerFrame,
+                maxCompletedSectionsPerFrame,
+                1,
+                false
+        );
+    }
+
+    private static RendererFrameUpdate drainUntil(
+            RendererUpdateLoop loop,
+            java.util.function.Predicate<RendererFrameUpdate> predicate,
+            String message
+    ) {
+        long deadline = System.nanoTime() + WAIT_TIMEOUT_NANOS;
+        RendererFrameUpdate last = null;
+        while (System.nanoTime() < deadline) {
+            last = loop.drainFrameUpdates();
+            if (predicate.test(last)) {
+                return last;
+            }
+            sleepBriefly();
+        }
+        throw new AssertionError(message + "; lastUpdate=" + describe(last) + "; summary=" + loop.summary());
+    }
+
+    private static String describe(RendererFrameUpdate update) {
+        if (update == null) {
+            return "none";
+        }
+        if (!update.hasChanges()) {
+            return "empty";
+        }
+        return "builtMeshes=" + update.meshResult().builtInBatch()
+                + ", removedMeshes=" + update.meshResult().removedInBatch();
+    }
+
+    private static void sleepBriefly() {
+        try {
+            Thread.sleep(2L);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("interrupted while waiting for renderer update worker", ex);
+        }
+    }
+
+    private static SectionVoxelSnapshot filledSection(SectionKey key, int blockStateId) {
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        java.util.Arrays.fill(ids, blockStateId);
+        return new SectionVoxelSnapshot(key, ids, fluids, false, false);
+    }
+
+    private static SectionVoxelSnapshot airSection(SectionKey key) {
+        return new SectionVoxelSnapshot(
+                key,
+                new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION],
+                new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION],
+                true,
+                false
+        );
+    }
+
+    private static void require(boolean condition, String message) {
+        if (!condition) {
+            throw new AssertionError(message);
+        }
+    }
+}

@@ -12,6 +12,8 @@ import java.util.Objects;
  * 跨 section occlusion。</p>
  */
 public final class SectionMesher {
+    private static final FaceDirection[] FACE_DIRECTIONS = FaceDirection.values();
+
     private final VoxelMaterialClassifier classifier;
 
     public SectionMesher() {
@@ -35,7 +37,7 @@ public final class SectionMesher {
                         continue;
                     }
 
-                    for (FaceDirection direction : FaceDirection.values()) {
+                    for (FaceDirection direction : FACE_DIRECTIONS) {
                         int neighborX = x + direction.stepX();
                         int neighborY = y + direction.stepY();
                         int neighborZ = z + direction.stepZ();
@@ -50,7 +52,49 @@ public final class SectionMesher {
         return new SectionGeometrySnapshot(section.key(), faces, section.paletteSize(), section.runCount());
     }
 
+    public SectionGeometrySnapshot build(
+            SectionVoxelSnapshot section,
+            int sourcePaletteSize,
+            int sourceRunCount
+    ) {
+        Objects.requireNonNull(section, "section");
+        List<SectionFace> faces = new ArrayList<>();
+
+        for (int y = 0; y < SectionVoxelSnapshot.SECTION_SIZE; y++) {
+            for (int z = 0; z < SectionVoxelSnapshot.SECTION_SIZE; z++) {
+                for (int x = 0; x < SectionVoxelSnapshot.SECTION_SIZE; x++) {
+                    int blockStateId = section.blockStateIdAt(x, y, z);
+                    int fluidAmount = section.fluidAmountAt(x, y, z);
+                    if (!classifier.isRenderable(blockStateId, fluidAmount)) {
+                        continue;
+                    }
+
+                    for (FaceDirection direction : FACE_DIRECTIONS) {
+                        int neighborX = x + direction.stepX();
+                        int neighborY = y + direction.stepY();
+                        int neighborZ = z + direction.stepZ();
+                        if (!isRenderableInsideSection(section, neighborX, neighborY, neighborZ)) {
+                            faces.add(new SectionFace(x, y, z, direction, blockStateId, fluidAmount));
+                        }
+                    }
+                }
+            }
+        }
+
+        return new SectionGeometrySnapshot(section.key(), faces, sourcePaletteSize, sourceRunCount);
+    }
+
     private boolean isRenderableInsideSection(SectionEncodedSnapshot section, int x, int y, int z) {
+        if (x < 0 || y < 0 || z < 0
+                || x >= SectionVoxelSnapshot.SECTION_SIZE
+                || y >= SectionVoxelSnapshot.SECTION_SIZE
+                || z >= SectionVoxelSnapshot.SECTION_SIZE) {
+            return false;
+        }
+        return classifier.isRenderable(section.blockStateIdAt(x, y, z), section.fluidAmountAt(x, y, z));
+    }
+
+    private boolean isRenderableInsideSection(SectionVoxelSnapshot section, int x, int y, int z) {
         if (x < 0 || y < 0 || z < 0
                 || x >= SectionVoxelSnapshot.SECTION_SIZE
                 || y >= SectionVoxelSnapshot.SECTION_SIZE

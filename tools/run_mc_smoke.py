@@ -9,6 +9,7 @@ rules. Reusing that metadata avoids a second, subtly different launcher path.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import platform
@@ -30,7 +31,10 @@ DEVICE_ADDRESS_MARKER = "deviceAddress=0x"
 COMMAND_CONTEXT_MARKER = "commandContext{"
 AS_SCRATCH_ALIGNMENT_MARKER = "asScratchAlign="
 BOOTSTRAP_BLAS_MARKER = "bootstrapBlas{"
+BOOTSTRAP_TLAS_MARKER = "bootstrapTlas{"
 SECTION_BLAS_CACHE_MARKER = "sectionBlasCache{"
+WORLD_TLAS_CACHE_MARKER = "worldTlasCache{"
+NVIDIA_DEVICE_MARKER = "device=NVIDIA"
 DEFAULT_EXPECTED_MARKERS = (
     HOOK_AUDIT_MARKER,
     CAPABILITY_MARKER,
@@ -40,9 +44,13 @@ DEFAULT_EXPECTED_MARKERS = (
     BOOTSTRAP_BUFFER_MARKER,
     AS_SCRATCH_ALIGNMENT_MARKER,
     BOOTSTRAP_BLAS_MARKER,
+    BOOTSTRAP_TLAS_MARKER,
     SECTION_BLAS_CACHE_MARKER,
+    WORLD_TLAS_CACHE_MARKER,
     DEVICE_ADDRESS_MARKER,
 )
+WINDOWS_GPU_PREFERENCE_KEY = r"Software\Microsoft\DirectX\UserGpuPreferences"
+WINDOWS_HIGH_PERFORMANCE_GPU_PREFERENCE = "GpuPreference=2;"
 
 
 def main() -> int:
@@ -103,13 +111,20 @@ def main() -> int:
         print(" ".join(quote_for_display(part) for part in command))
         return 0
 
+    expected_markers = DEFAULT_EXPECTED_MARKERS
+    if args.require_nvidia_device:
+        expected_markers = (*expected_markers, NVIDIA_DEVICE_MARKER)
+
     return run_and_watch(
         command=command,
+        java_exe=java_exe,
         game_dir=version_dir,
         timeout_seconds=args.timeout,
-        expected_markers=DEFAULT_EXPECTED_MARKERS,
+        expected_markers=expected_markers,
         keep_natives=args.keep_natives,
         natives_dir=natives_dir,
+        prefer_high_performance_gpu=args.prefer_high_performance_gpu,
+        detach_after_markers=args.detach_after_markers,
     )
 
 
@@ -136,6 +151,24 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--keep-natives", action="store_true", help="Keep temporary native extraction directory.")
     parser.add_argument("--dry-run", action="store_true", help="Print the resolved launch command and exit.")
+    parser.add_argument(
+        "--no-high-performance-gpu-preference",
+        dest="prefer_high_performance_gpu",
+        action="store_false",
+        help="Do not temporarily request Windows high-performance GPU preference for the launched java.exe.",
+    )
+    parser.add_argument(
+        "--no-require-nvidia-device",
+        dest="require_nvidia_device",
+        action="store_false",
+        help="Do not require the RTCore summary to report an NVIDIA Vulkan device.",
+    )
+    parser.add_argument(
+        "--detach-after-markers",
+        action="store_true",
+        help="Leave Minecraft running and exit this harness after all expected markers are observed.",
+    )
+    parser.set_defaults(prefer_high_performance_gpu=True, require_nvidia_device=True)
     return parser.parse_args()
 
 
@@ -333,26 +366,54 @@ def current_minecraft_os_name() -> str:
 def run_and_watch(
     *,
     command: list[str],
+    java_exe: Path,
     game_dir: Path,
     timeout_seconds: float,
     expected_markers: tuple[str, ...],
     keep_natives: bool,
     natives_dir: Path,
+    prefer_high_performance_gpu: bool,
+    detach_after_markers: bool,
 ) -> int:
     log_path = game_dir / "logs" / "latest.log"
     start_time = time.time()
     output_path = Path(tempfile.gettempdir()) / f"mcvulkanrt-smoke-{int(start_time)}.log"
-    with output_path.open("w", encoding="utf-8", errors="replace") as output_handle:
-        process = subprocess.Popen(
-            command,
-            cwd=str(game_dir),
-            stdin=subprocess.DEVNULL,
-            stdout=output_handle,
-            stderr=subprocess.STDOUT,
-            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+    with temporary_windows_gpu_preference(java_exe, prefer_high_performance_gpu):
+        with output_path.open("w", encoding="utf-8", errors="replace") as output_handle:
+            process = subprocess.Popen(
+                command,
+                cwd=str(game_dir),
+                stdin=subprocess.DEVNULL,
+                stdout=output_handle,
+                stderr=subprocess.STDOUT,
+                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            )
+        print(f"launched pid={process.pid}")
+        return watch_process(
+            process=process,
+            log_path=log_path,
+            start_time=start_time,
+            timeout_seconds=timeout_seconds,
+            expected_markers=expected_markers,
+            output_path=output_path,
+            keep_natives=keep_natives,
+            natives_dir=natives_dir,
+            detach_after_markers=detach_after_markers,
         )
-    print(f"launched pid={process.pid}")
 
+
+def watch_process(
+    *,
+    process: subprocess.Popen[str],
+    log_path: Path,
+    start_time: float,
+    timeout_seconds: float,
+    expected_markers: tuple[str, ...],
+    output_path: Path,
+    keep_natives: bool,
+    natives_dir: Path,
+    detach_after_markers: bool,
+) -> int:
     found: set[str] = set()
     deadline = start_time + timeout_seconds
     try:
@@ -360,6 +421,17 @@ def run_and_watch(
             log_text = read_fresh_log(log_path, start_time)
             found.update(markers_in_log(log_text, expected_markers))
             if len(found) == len(expected_markers):
+                if detach_after_markers:
+                    print("all expected markers observed; leaving process running")
+                    print_result(
+                        found,
+                        expected_markers,
+                        process.poll(),
+                        log_text,
+                        read_output_tail(output_path),
+                        detached_by_harness=True,
+                    )
+                    return 0
                 print("all expected markers observed")
                 return_code = terminate_process(process)
                 print_result(
@@ -392,9 +464,60 @@ def run_and_watch(
         )
         return 1
     finally:
-        output_path.unlink(missing_ok=True)
-        if not keep_natives:
+        if detach_after_markers:
+            print(f"launcher_output_path={output_path}")
+        else:
+            output_path.unlink(missing_ok=True)
+        if not keep_natives and not detach_after_markers:
             shutil.rmtree(natives_dir, ignore_errors=True)
+
+
+@contextlib.contextmanager
+def temporary_windows_gpu_preference(java_exe: Path, enabled: bool):
+    if not enabled or sys.platform != "win32":
+        yield
+        return
+
+    try:
+        import winreg
+    except ImportError:
+        yield
+        return
+
+    executable = str(java_exe.resolve())
+    missing = object()
+    key = None
+    previous_value = missing
+    previous_type = winreg.REG_SZ
+    try:
+        key = winreg.CreateKeyEx(
+            winreg.HKEY_CURRENT_USER,
+            WINDOWS_GPU_PREFERENCE_KEY,
+            0,
+            winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE,
+        )
+        try:
+            previous_value, previous_type = winreg.QueryValueEx(key, executable)
+        except FileNotFoundError:
+            previous_value = missing
+        winreg.SetValueEx(key, executable, 0, winreg.REG_SZ, WINDOWS_HIGH_PERFORMANCE_GPU_PREFERENCE)
+        print(f"temporary_high_performance_gpu_preference=enabled executable={executable}")
+    except OSError as ex:
+        print(f"temporary_high_performance_gpu_preference=unavailable reason={ex}", file=sys.stderr)
+    try:
+        yield
+    finally:
+        if key is not None:
+            try:
+                if previous_value is missing:
+                    try:
+                        winreg.DeleteValue(key, executable)
+                    except FileNotFoundError:
+                        pass
+                else:
+                    winreg.SetValueEx(key, executable, 0, previous_type, previous_value)
+            finally:
+                winreg.CloseKey(key)
 
 
 def read_fresh_log(log_path: Path, start_time: float) -> str:
@@ -434,8 +557,13 @@ def print_result(
     log_text: str,
     launcher_output: list[str],
     terminated_by_harness: bool = False,
+    detached_by_harness: bool = False,
 ) -> None:
-    suffix = " (terminated by smoke harness)" if terminated_by_harness and return_code is not None else ""
+    suffix = ""
+    if terminated_by_harness and return_code is not None:
+        suffix = " (terminated by smoke harness)"
+    elif detached_by_harness:
+        suffix = " (left running by smoke harness)"
     print(f"process_return_code={return_code}{suffix}")
     for marker in expected_markers:
         print(f"marker[{marker}]={'yes' if marker in found else 'no'}")
@@ -454,6 +582,10 @@ def interesting_log_lines(log_text: str) -> list[str]:
         "deferred Vulkan RT capability probe",
         "vulkanRtCapability",
         "renderer update batch",
+        "rtcore frame update accepted",
+        "bootstrapTlas",
+        "sectionBlasCache",
+        "worldTlas",
         "observation hook failed",
         "Mixin apply failed",
         "Crash report",

@@ -8,10 +8,11 @@ MCVulkanRT 是面向 Minecraft Java 26.2 的实验性 Fabric Mod，目标是构�
 - 运行时审计 26.2 关键 hook 签名，Mixin 目前只做观测、计数和 scene database 脏标记。
 - Renderer-owned scene database 不持有 Minecraft 对象，只保存稳定 chunk / section key 和不可变 update batch。
 - Section voxel snapshot 已经过 palette/RLE material encoding、section-local face proxy 和 triangle CPU staging mesh。
+- Section CPU build pipeline 会在后台 worker 中完成 material encoding、geometry proxy 和 triangle mesh 构建，渲染帧只合并仍然有效的 generation 结果。
 - 延迟 Vulkan RT capability gate 会检查 Vulkan loader、physical device extension 和 feature bit。
-- capability gate 通过后，RTCore 会创建独立 Vulkan logical device / queue / VMA allocator / command pool / device-address buffer，调用 `VK_KHR_acceleration_structure` 构建最小 bootstrap BLAS，并准备 section mesh -> section BLAS cache 路径。
+- capability gate 通过后，RTCore 会创建独立 Vulkan logical device / queue / VMA allocator / command pool / device-address buffer，调用 `VK_KHR_acceleration_structure` 构建最小 bootstrap BLAS / TLAS，将 section mesh 分帧构建为 section BLAS cache，并在 BLAS 集合稳定后生成 world TLAS。
 
-当前仍未实现完整可视化 renderer：surface/swapchain 接管、section BLAS cache、world TLAS、ray tracing pipeline、SBT、denoising 和 final present 仍在开发中。
+当前仍未实现完整可视化 renderer：surface/swapchain 接管、ray tracing pipeline、SBT、denoising 和 final present 仍在开发中。
 
 ## 兼容性目标
 
@@ -24,7 +25,7 @@ MCVulkanRT 是面向 Minecraft Java 26.2 的实验性 Fabric Mod，目标是构�
 - 正确安装 NVIDIA 显卡驱动
 - NVIDIA RTX 30 系及以上 GPU
 
-在满足上述硬件与驱动条件时，模组目标行为是通过 hardware RT capability gate，并成功创建 Vulkan RT device、queue、VMA allocator、device-address buffer 和 BLAS。失败时必须给出明确诊断，而不是静默降级。
+在满足上述硬件与驱动条件时，模组目标行为是通过 hardware RT capability gate，并成功创建 Vulkan RT device、queue、VMA allocator、device-address buffer、BLAS 和 TLAS。失败时必须给出明确诊断，而不是静默降级。
 
 ## 架构概览
 
@@ -33,13 +34,14 @@ Minecraft 26.2 world hooks
   -> RenderObservationHooks
   -> renderer-owned SceneDatabase
   -> SectionVoxelSnapshot
+  -> AsyncSectionBuildPipeline
   -> SectionEncodedSnapshot
   -> SectionGeometryCache
   -> SectionMeshCache
   -> RendererFrameUpdate
   -> RtCore / GuardedRtCore
   -> VulkanRtDeviceContext
-  -> RtCommandContext / RtGpuBuffer / RtAccelerationStructure / RtSectionBlasCache
+  -> RtCommandContext / RtGpuBuffer / RtAccelerationStructure / RtSectionBlasCache / RtWorldTlasCache
 ```
 
 长期 renderer target：
@@ -63,7 +65,7 @@ Minecraft world bridge
 
 ```bat
 gradlew.bat compileJava --no-daemon --offline --console=plain
-gradlew.bat sceneDatabaseSelfTest rtCoreSelfTest remapJar --no-daemon --offline --console=plain
+gradlew.bat sceneDatabaseSelfTest rendererUpdateLoopSelfTest rtCoreSelfTest remapJar --no-daemon --offline --console=plain
 ```
 
 真实客户端 smoke harness：
@@ -72,11 +74,10 @@ gradlew.bat sceneDatabaseSelfTest rtCoreSelfTest remapJar --no-daemon --offline 
 tools\run_mc_smoke.cmd --version-dir "<HMCL 26.2 version dir>" --java "<Java 25 java.exe>" --timeout 70
 ```
 
-Smoke harness 会从 HMCL/Fabric version json 解析 classpath 和启动参数，并只终止它自己启动的 Java PID。开发记录、审计结论和本机验证细节见 `docs/DEVELOPMENT_LOG.md`。
+Smoke harness 会从 HMCL/Fabric version json 解析 classpath 和启动参数，并只终止它自己启动的 Java PID。
 
 ## 文档
 
 - `docs/ARCHITECTURE.md`：架构边界、所有权规则和事件流。
 - `docs/AUDIT-26.2.md`：Minecraft 26.2 只读审计记录。
 - `docs/TORNADOVM.md`：TornadoVM 可行性评估。
-- `docs/DEVELOPMENT_LOG.md`：开发日志、本机测试记录和阶段 TODO。

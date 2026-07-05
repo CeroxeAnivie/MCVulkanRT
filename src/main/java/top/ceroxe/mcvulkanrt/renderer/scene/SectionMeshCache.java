@@ -39,12 +39,26 @@ public final class SectionMeshCache {
     ) {
         Objects.requireNonNull(geometrySections, "geometrySections");
         Objects.requireNonNull(removedSectionKeys, "removedSectionKeys");
+        Map<SectionKey, SectionTriangleMesh> builtMeshesInBatch = new HashMap<>();
+        for (SectionGeometrySnapshot geometry : geometrySections.values()) {
+            SectionTriangleMesh mesh = builder.build(geometry);
+            builtMeshesInBatch.put(mesh.key(), mesh);
+        }
+        return applyPrepared(builtMeshesInBatch, removedSectionKeys, fullResyncRequested);
+    }
+
+    public ApplyResult applyPrepared(
+            Map<SectionKey, SectionTriangleMesh> builtMeshesInBatch,
+            Set<SectionKey> removedSectionKeys,
+            boolean fullResyncRequested
+    ) {
+        Objects.requireNonNull(builtMeshesInBatch, "builtMeshesInBatch");
+        Objects.requireNonNull(removedSectionKeys, "removedSectionKeys");
 
         int builtInBatch = 0;
         int removedInBatch = 0;
         int trianglesInBatch = 0;
         long estimatedBytesInBatch = 0L;
-        Map<SectionKey, SectionTriangleMesh> builtMeshesInBatch = new HashMap<>();
         synchronized (lock) {
             if (fullResyncRequested) {
                 sections.clear();
@@ -54,16 +68,18 @@ public final class SectionMeshCache {
                 removedInBatch = removeSections(removedSectionKeys);
             }
 
-            for (SectionGeometrySnapshot geometry : geometrySections.values()) {
-                SectionTriangleMesh mesh = builder.build(geometry);
-                replaceSection(mesh.key(), mesh);
-                builtMeshesInBatch.put(mesh.key(), mesh);
+            for (Map.Entry<SectionKey, SectionTriangleMesh> entry : builtMeshesInBatch.entrySet()) {
+                SectionTriangleMesh mesh = entry.getValue();
+                if (!entry.getKey().equals(mesh.key())) {
+                    throw new IllegalArgumentException("builtMeshesInBatch key must match mesh key");
+                }
+                replaceSection(entry.getKey(), mesh);
                 builtInBatch++;
                 trianglesInBatch += mesh.triangleCount();
                 estimatedBytesInBatch += mesh.estimatedBytes();
             }
 
-            if (fullResyncRequested || !geometrySections.isEmpty() || !removedSectionKeys.isEmpty()) {
+            if (fullResyncRequested || !builtMeshesInBatch.isEmpty() || !removedSectionKeys.isEmpty()) {
                 appliedBatches++;
             }
             builtSections += builtInBatch;
