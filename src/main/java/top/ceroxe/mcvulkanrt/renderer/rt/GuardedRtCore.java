@@ -10,9 +10,9 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * RTCore 的第一层安全门。
  *
- * <p>它是真正 backend 的调用边界，但当前仍不创建 Vulkan device。只有 capability
- * gate 确认硬件 RT extension 和 feature bit 都满足后，它才开始接收帧末 mesh/removal
- * update。这样可以先把调用合同和生命周期固定住，再接入 native handle。</p>
+ * <p>它是真正 backend 的调用边界。只有 capability gate 确认硬件 RT extension 和
+ * feature bit 都满足后，生产路径才会打开 native Vulkan backend，并开始接收帧末
+ * mesh/removal update。这样可以把 unsupported hardware 和 backend failure 明确隔离。</p>
  */
 public final class GuardedRtCore implements RtCore {
     private final AtomicReference<State> state = new AtomicReference<>(State.WAITING_FOR_CAPABILITY);
