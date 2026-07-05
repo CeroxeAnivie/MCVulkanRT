@@ -137,7 +137,7 @@ RenderSystem
 state=VULKAN_RT_CAPABLE
 devices=2
 preferred=NVIDIA GeForce RTX 5080 Laptop GPU{type=discrete, api=1.4.341, as=true/true, rtp=true/true, bda=true/true, ready=true}
-nativeBackend=vulkanDevice, queueFamily=0
+nativeBackend=vulkanDevice, queueFamily=0, allocator=0x...
 ```
 
 曾发现的 probe 缺陷：`VkExtensionProperties[]` 原先分配在 LWJGL `MemoryStack`，在本机驱动 extension 数量下触发 stack exhaustion。当前实现已改为显式 native buffer 并在 `finally` 中释放，避免 capability thread 异常退出后 renderer 卡在 `VULKAN_CAPABILITY_PROBE`。
@@ -148,9 +148,10 @@ nativeBackend=vulkanDevice, queueFamily=0
 VkInstance
 VkDevice
 VkQueue
+VMA allocator
 ```
 
-这些 native handle 只由 `RtResourceScope` 管理，关闭时先 `vkDeviceWaitIdle` / `vkDestroyDevice`，再销毁 instance。
+这些 native handle 只由 `RtResourceScope` 管理，关闭时先销毁 VMA allocator，再 `vkDeviceWaitIdle` / `vkDestroyDevice`，最后销毁 instance。
 
 ## 下一步关键决策
 

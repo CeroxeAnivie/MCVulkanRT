@@ -23,7 +23,9 @@ from typing import Iterable
 
 HOOK_AUDIT_MARKER = "hook signature audit passed: present=8/8"
 CAPABILITY_MARKER = "deferred Vulkan RT capability probe completed: state=VULKAN_RT_CAPABLE"
-DEFAULT_EXPECTED_MARKERS = (HOOK_AUDIT_MARKER, CAPABILITY_MARKER)
+NATIVE_BACKEND_MARKER = "nativeBackend=vulkanDevice"
+ALLOCATOR_MARKER = "allocator=0x"
+DEFAULT_EXPECTED_MARKERS = (HOOK_AUDIT_MARKER, CAPABILITY_MARKER, NATIVE_BACKEND_MARKER, ALLOCATOR_MARKER)
 
 
 def main() -> int:

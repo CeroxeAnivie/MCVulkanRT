@@ -28,6 +28,9 @@ import org.lwjgl.vulkan.VkPhysicalDeviceProperties;
 import org.lwjgl.vulkan.VkPhysicalDeviceRayTracingPipelineFeaturesKHR;
 import org.lwjgl.vulkan.VkQueue;
 import org.lwjgl.vulkan.VkQueueFamilyProperties;
+import org.lwjgl.util.vma.Vma;
+import org.lwjgl.util.vma.VmaAllocatorCreateInfo;
+import org.lwjgl.util.vma.VmaVulkanFunctions;
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
 
@@ -51,6 +54,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
 
     private final VkDevice device;
     private final VkQueue queue;
+    private final long allocator;
     private final String deviceName;
     private final int queueFamilyIndex;
     private final List<String> enabledExtensions;
@@ -58,12 +62,14 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     private VulkanRtDeviceContext(
             VkDevice device,
             VkQueue queue,
+            long allocator,
             String deviceName,
             int queueFamilyIndex,
             List<String> enabledExtensions
     ) {
         this.device = Objects.requireNonNull(device, "device");
         this.queue = Objects.requireNonNull(queue, "queue");
+        this.allocator = allocator;
         this.deviceName = Objects.requireNonNull(deviceName, "deviceName");
         this.queueFamilyIndex = queueFamilyIndex;
         this.enabledExtensions = List.copyOf(enabledExtensions);
@@ -100,10 +106,20 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             VK10.vkGetDeviceQueue(device, queueFamilyIndex, 0, queueHandle);
             VkQueue queue = new VkQueue(queueHandle.get(0), device);
 
+            long allocator = createAllocator(
+                    stack,
+                    instance,
+                    physicalDevice.device(),
+                    device,
+                    physicalDevice.properties().apiVersion()
+            );
+            contextScope.retain("vma allocator", () -> Vma.vmaDestroyAllocator(allocator));
+
             parentScope.retain("vulkan RT device context", contextScope);
             return new VulkanRtDeviceContext(
                     device,
                     queue,
+                    allocator,
                     physicalDevice.properties().deviceNameString(),
                     queueFamilyIndex,
                     enabledExtensions
@@ -130,6 +146,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                 + ", device=" + deviceName
                 + ", queueFamily=" + queueFamilyIndex
                 + ", queueHandle=0x" + Long.toHexString(queue.address())
+                + ", allocator=0x" + Long.toHexString(allocator)
                 + ", enabledExtensions=" + enabledExtensions;
     }
 
@@ -301,6 +318,27 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         PointerBuffer deviceHandle = stack.mallocPointer(1);
         checkVk(VK10.vkCreateDevice(physicalDevice, createInfo, null, deviceHandle), "vkCreateDevice");
         return new VkDevice(deviceHandle.get(0), physicalDevice, createInfo);
+    }
+
+    private static long createAllocator(
+            MemoryStack stack,
+            VkInstance instance,
+            VkPhysicalDevice physicalDevice,
+            VkDevice device,
+            int apiVersion
+    ) {
+        VmaVulkanFunctions functions = VmaVulkanFunctions.calloc(stack).set(instance, device);
+        VmaAllocatorCreateInfo createInfo = VmaAllocatorCreateInfo.calloc(stack)
+                .flags(Vma.VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT)
+                .physicalDevice(physicalDevice)
+                .device(device)
+                .instance(instance)
+                .vulkanApiVersion(apiVersion)
+                .pVulkanFunctions(functions);
+
+        PointerBuffer allocatorHandle = stack.mallocPointer(1);
+        checkVk(Vma.vmaCreateAllocator(createInfo, allocatorHandle), "vmaCreateAllocator");
+        return allocatorHandle.get(0);
     }
 
     private static List<String> requiredDeviceExtensions(Set<String> extensions, int apiVersion) {
