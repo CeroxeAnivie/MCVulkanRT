@@ -21,11 +21,11 @@ public final class RenderObservationHooks {
     }
 
     public static void frameStart(boolean tick) {
-        invoke("frameStart", telemetry -> telemetry.onFrameStart(tick));
+        invokeCore("frameStart", renderer -> renderer.onObservedFrameStart(tick));
     }
 
     public static void frameEnd() {
-        invoke("frameEnd", RendererTelemetry::onFrameEnd);
+        invokeCore("frameEnd", renderer -> renderer.onObservedFrameEnd());
     }
 
     public static void gameLevelRenderStart() {
@@ -85,8 +85,24 @@ public final class RenderObservationHooks {
         }
     }
 
+    private static void invokeCore(String hookName, CoreCall call) {
+        try {
+            call.accept(MCVulkanRT.renderer());
+        } catch (RuntimeException | LinkageError throwable) {
+            long count = hookErrors.incrementAndGet();
+            if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
+                MCVulkanRT.LOGGER.warn("observation hook failed: hook={}, failures={}", hookName, count, throwable);
+            }
+        }
+    }
+
     @FunctionalInterface
     private interface TelemetryCall {
         void accept(RendererTelemetry telemetry);
+    }
+
+    @FunctionalInterface
+    private interface CoreCall {
+        void accept(top.ceroxe.mcvulkanrt.renderer.RendererCore renderer);
     }
 }

@@ -1,0 +1,63 @@
+package top.ceroxe.mcvulkanrt.renderer;
+
+import top.ceroxe.mcvulkanrt.MCVulkanRT;
+import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
+import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
+
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * Renderer 后端的帧末更新入口。
+ *
+ * <p>当前阶段还没有 Vulkan backend，但仍然要先固定 update contract：hook 层只写入
+ * scene database，帧末只消费不可变 batch。未来 BLAS/TLAS builder 只能接这个 batch，
+ * 不能直接窥探 pending 集合。</p>
+ */
+public final class RendererUpdateLoop {
+    private static final long INITIAL_VERBOSE_BATCHES = 8;
+    private static final long UPDATE_LOG_INTERVAL = 256;
+
+    private final SceneDatabase sceneDatabase;
+    private final AtomicLong drainedFrames = new AtomicLong();
+    private final AtomicLong changedBatches = new AtomicLong();
+    private final AtomicLong fullResyncBatches = new AtomicLong();
+    private final AtomicReference<SceneUpdateBatch> lastChangedBatch = new AtomicReference<>();
+
+    public RendererUpdateLoop(SceneDatabase sceneDatabase) {
+        this.sceneDatabase = Objects.requireNonNull(sceneDatabase, "sceneDatabase");
+    }
+
+    public SceneUpdateBatch drainFrameUpdates() {
+        drainedFrames.incrementAndGet();
+        SceneUpdateBatch batch = sceneDatabase.drainPendingUpdates();
+        if (!batch.hasChanges()) {
+            return batch;
+        }
+
+        lastChangedBatch.set(batch);
+        long changed = changedBatches.incrementAndGet();
+        if (batch.fullResyncRequested()) {
+            fullResyncBatches.incrementAndGet();
+        }
+        if (shouldLog(changed, UPDATE_LOG_INTERVAL)) {
+            MCVulkanRT.LOGGER.info("renderer update batch drained count={}, {}", changed, batch.summary());
+        }
+        return batch;
+    }
+
+    public SceneUpdateBatch lastChangedBatch() {
+        return lastChangedBatch.get();
+    }
+
+    public String summary() {
+        return "drainedFrames=" + drainedFrames.get()
+                + ", changedBatches=" + changedBatches.get()
+                + ", fullResyncBatches=" + fullResyncBatches.get();
+    }
+
+    private static boolean shouldLog(long count, long interval) {
+        return count <= INITIAL_VERBOSE_BATCHES || count % interval == 0;
+    }
+}

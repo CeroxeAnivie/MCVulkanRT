@@ -22,6 +22,7 @@ Fabric Loader entrypoint
   -> RenderObservationHooks
   -> RendererTelemetry
   -> Renderer scene database
+  -> RendererUpdateLoop
   -> Vulkan RT backend
 ```
 
@@ -31,6 +32,7 @@ Fabric Loader entrypoint
 - Renderer core 负责 renderer 生命周期，不直接依赖具体 hook。
 - Renderer scene database 不持有 Minecraft 对象引用，只接收稳定坐标键和状态标记。
 - Scene database 对后端暴露不可变 `SceneUpdateBatch`，后端只能消费 batch，不能反向持有 hook 输入集合。
+- Renderer update loop 是帧末 batch 消费点；未来 Vulkan backend 的 extraction / BLAS / TLAS 更新必须挂在这里之后。
 - Vulkan backend 负责 native handle、command queue、frame resource、BLAS/TLAS 的创建与释放。
 - 反编译 Minecraft 只能作为只读审计材料，不能进入项目源码。
 
@@ -58,6 +60,7 @@ Mixin hook
   -> RendererTelemetry
   -> SceneDatabase pending dirty chunk / section keys
   -> SceneUpdateBatch snapshot / drain
+  -> RendererUpdateLoop frame-end consumption
 ```
 
 异常边界：
