@@ -112,6 +112,20 @@ D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkan
 
 本项目后续任何 Gradle 构建超过 30 秒都视为异常，不继续盲等。
 
+## Vulkan RT capability gate
+
+已新增延迟 Vulkan RT capability probe 的代码路径：
+
+- 触发点：客户端帧末观测达到 120 帧后，仅执行一次。
+- 线程：最低优先级 daemon thread。
+- 资源边界：只创建临时 `VkInstance`，枚举 physical device extension / feature bit 后立即销毁。
+- 明确不做：不创建 logical device、queue、surface、swapchain、BLAS、TLAS 或 GPU allocation。
+- 状态流：`READY_FOR_AUDIT -> VULKAN_CAPABILITY_PROBE -> VULKAN_RT_CAPABLE / DISABLED_UNSUPPORTED`。
+- `VULKAN_RT_CAPABLE` 只表示硬件 capability gate 通过，不表示 RT renderer 已启用。
+- 可用 `-Dmcvulkanrt.disableVulkanRtCapabilityProbe=true` 禁用延迟 probe。
+
+当前会话没有运行 hardware probe，避免在用户打游戏时产生任何 GPU/loader 干扰；只做了代码级最小编译验证。
+
 ## 静默自测记录
 
 已新增无外部测试依赖的 scene database 自测任务：
@@ -145,6 +159,7 @@ gradlew.bat sceneDatabaseSelfTest --no-daemon --offline --console=plain
 最新验证：
 
 ```text
-sceneDatabaseSelfTest: 13 秒，通过
-remapJar: 6 秒，通过
+compileJava: 5 秒，通过
+sceneDatabaseSelfTest: 10 秒，通过
+remapJar: 12 秒，通过
 ```

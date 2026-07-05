@@ -1,12 +1,16 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
+import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.bridge.MinecraftBridge;
+import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionGeometryCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMaterialCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshCache;
 
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -17,6 +21,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * 也使用显式状态机，而不是靠一堆 boolean 标记拼凑生命周期。</p>
  */
 public final class RendererCore implements AutoCloseable {
+    private static final long VULKAN_CAPABILITY_PROBE_DELAY_FRAMES = 120L;
+    private static final String DISABLE_VULKAN_CAPABILITY_PROBE_PROPERTY = "mcvulkanrt.disableVulkanRtCapabilityProbe";
+
     private final AtomicReference<RendererState> state = new AtomicReference<>(RendererState.NEW);
     private final SceneDatabase sceneDatabase = new SceneDatabase();
     private final RendererTelemetry telemetry = new RendererTelemetry(sceneDatabase);
@@ -29,7 +36,11 @@ public final class RendererCore implements AutoCloseable {
             sectionGeometryCache,
             sectionMeshCache
     );
+    private final AtomicLong observedFrameEnds = new AtomicLong();
+    private final AtomicBoolean vulkanCapabilityProbeScheduled = new AtomicBoolean();
+    private final AtomicReference<VulkanRtCapabilityProbe.Result> vulkanRtCapability = new AtomicReference<>();
     private volatile MinecraftBridge bridge;
+    private volatile Thread vulkanCapabilityProbeThread;
 
     public void bootstrap(MinecraftBridge bridge) {
         Objects.requireNonNull(bridge, "bridge");
@@ -78,6 +89,8 @@ public final class RendererCore implements AutoCloseable {
     public void onObservedFrameEnd() {
         telemetry.onFrameEnd();
         updateLoop.drainFrameUpdates();
+        long frameEnds = observedFrameEnds.incrementAndGet();
+        maybeStartDeferredVulkanCapabilityProbe(frameEnds);
     }
 
     public MinecraftBridge bridge() {
@@ -86,6 +99,49 @@ public final class RendererCore implements AutoCloseable {
             throw new IllegalStateException("Renderer bridge is not initialized");
         }
         return current;
+    }
+
+    public VulkanRtCapabilityProbe.Result vulkanRtCapability() {
+        return vulkanRtCapability.get();
+    }
+
+    private void maybeStartDeferredVulkanCapabilityProbe(long frameEnds) {
+        if (frameEnds < VULKAN_CAPABILITY_PROBE_DELAY_FRAMES) {
+            return;
+        }
+        if (Boolean.getBoolean(DISABLE_VULKAN_CAPABILITY_PROBE_PROPERTY)) {
+            return;
+        }
+        if (state.get() != RendererState.READY_FOR_AUDIT) {
+            return;
+        }
+        if (!vulkanCapabilityProbeScheduled.compareAndSet(false, true)) {
+            return;
+        }
+        if (!state.compareAndSet(RendererState.READY_FOR_AUDIT, RendererState.VULKAN_CAPABILITY_PROBE)) {
+            vulkanCapabilityProbeScheduled.set(false);
+            return;
+        }
+
+        Thread probeThread = new Thread(this::runVulkanCapabilityProbe, "MCVulkanRT-VulkanCapabilityProbe");
+        probeThread.setDaemon(true);
+        probeThread.setPriority(Thread.MIN_PRIORITY);
+        vulkanCapabilityProbeThread = probeThread;
+        probeThread.start();
+    }
+
+    private void runVulkanCapabilityProbe() {
+        VulkanRtCapabilityProbe.Result result = VulkanRtCapabilityProbe.capture();
+        vulkanRtCapability.set(result);
+
+        RendererState nextState = result.hardwareRayTracingReady()
+                ? RendererState.VULKAN_RT_CAPABLE
+                : RendererState.DISABLED_UNSUPPORTED;
+        if (state.compareAndSet(RendererState.VULKAN_CAPABILITY_PROBE, nextState)) {
+            MCVulkanRT.LOGGER.info("deferred Vulkan RT capability probe completed: state={}, {}", nextState, result.summary());
+        } else if (state.get() != RendererState.CLOSED) {
+            MCVulkanRT.LOGGER.info("deferred Vulkan RT capability probe completed after state transition: state={}, {}", state.get(), result.summary());
+        }
     }
 
     @Override

@@ -57,8 +57,9 @@ mods\fabric-api-0.154.0+26.2.jar
 - Fabric Loader-only entrypoint。
 - 不依赖 Fabric API 生命周期事件。
 - 不接管 Minecraft 原渲染路径。
-- 不创建 Vulkan instance / device。
-- 只做 LWJGL Vulkan binding 与 Mojang Vulkan backend 可见性探测。
+- Mod bootstrap 阶段不创建 Vulkan instance / device。
+- 当前不创建 Vulkan logical device、queue、surface、swapchain 或 GPU allocation。
+- 启动阶段只做 LWJGL Vulkan binding 与 Mojang Vulkan backend 可见性探测；硬件 RT capability probe 被延迟到客户端帧循环稳定后执行。
 - Renderer 生命周期已有显式状态机。
 - 已有 Mixin 观测配置，但只做日志、计数和 renderer-owned scene database 脏标记。
 - Mixin hook 入口被限制在 frame lifecycle、level render lifecycle、section dirty、block mutation、chunk packet replacement、chunk unload。
@@ -69,6 +70,8 @@ mods\fabric-api-0.154.0+26.2.jar
 - `SectionMaterialCache` 会把 raw voxel snapshot 编码成 palette + RLE 的 `SectionEncodedSnapshot`。
 - `SectionGeometryCache` 会从 encoded section 构建保守 section-local face proxy，作为后续 meshlet / BLAS 输入前置层。
 - `SectionMeshCache` 会把 section-local face proxy 转成 triangle/index CPU staging mesh，并保留 per-face material/direction metadata。
+- 已实现延迟 Vulkan RT capability probe 的代码路径：客户端进入稳定帧循环 120 帧后，最低优先级 daemon 线程会创建临时 `VkInstance`、枚举 physical device extension / feature bit，然后立即销毁 instance。该 probe 不创建 logical device、queue、surface、swapchain 或 GPU allocation。
+- capability probe 可通过 JVM 参数 `-Dmcvulkanrt.disableVulkanRtCapabilityProbe=true` 禁用。
 
 核心结构：
 
@@ -82,6 +85,7 @@ Fabric Loader entrypoint
   -> SceneDatabase
   -> SceneUpdateBatch
   -> RendererUpdateLoop
+  -> VulkanRtCapabilityProbe
   -> ChunkSectionExtractor
   -> SectionVoxelSnapshot
   -> SectionEncodedSnapshot
@@ -106,7 +110,7 @@ C:\Program Files\Java\graalvm-jdk-25.0.3+9.1
 gradlew.bat compileJava --no-daemon
 ```
 
-最新耗时：约 15 秒。
+最新耗时：5 秒。
 
 已执行并通过：
 
@@ -114,7 +118,7 @@ gradlew.bat compileJava --no-daemon
 gradlew.bat sceneDatabaseSelfTest --no-daemon --offline --console=plain
 ```
 
-最新耗时：13 秒。
+最新耗时：10 秒。
 
 已执行并通过：
 
@@ -122,7 +126,7 @@ gradlew.bat sceneDatabaseSelfTest --no-daemon --offline --console=plain
 gradlew.bat remapJar --no-daemon --offline --console=plain
 ```
 
-最新耗时：6 秒。
+最新耗时：12 秒。
 
 可用产物：
 
@@ -232,8 +236,8 @@ Minecraft 26.2 world bridge
 1. 在不打扰桌面的前提下继续做静默审计；需要可见窗口或进入世界的验证必须先确认。
 2. 进入实际世界后验证 frame lifecycle、level render lifecycle、chunk dirty lifecycle 的运行时计数。
 3. 为 material / geometry / mesh cache 增加容量预算和更细的内存压力诊断，避免长时间跑图时 CPU staging 无限增长。
-4. 设计 Vulkan capability probe 的延迟执行点，必须避开 Minecraft backend 初始化竞争。
-5. 判断复用 Minecraft 26.2 Vulkan device/surface 是否可行；如果不能满足 `VK_KHR_acceleration_structure` 和 `VK_KHR_ray_tracing_pipeline`，就走独立 Vulkan RT context。
+4. 在下一次静默 MC 启动中验证 8/8 hook signature，并观察延迟 Vulkan RT capability probe 日志。
+5. 判断复用 Minecraft 26.2 Vulkan device/surface 是否可行；如果不能满足 `VK_KHR_acceleration_structure`、`VK_KHR_ray_tracing_pipeline` 及对应 feature bit，就走独立 Vulkan RT context。
 6. 进入可视化 MC 后校准真实 block shape、透明材质、fluid、跨 section 邻接剔除和 chunk unload 运行时计数。
 
 ## 严禁事项
