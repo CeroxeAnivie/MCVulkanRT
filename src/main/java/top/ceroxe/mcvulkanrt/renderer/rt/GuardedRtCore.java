@@ -76,7 +76,9 @@ public final class GuardedRtCore implements RtCore {
         }
 
         try {
-            nativeBackend.get().acceptFrameUpdate(update);
+            NativeBackend backend = nativeBackend.get();
+            backend.acceptFrameUpdate(update);
+            backendSummary.set(backend.summary());
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             backendSummary.set("nativeBackendFailure=" + ex.getClass().getSimpleName() + ": " + ex.getMessage());
             if (state.compareAndSet(State.READY_FOR_SCENE_UPDATES, State.DISABLED_BACKEND_FAILURE)) {
