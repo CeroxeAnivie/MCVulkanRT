@@ -8,19 +8,27 @@ import java.util.Set;
 public final class SectionGeometryCache {
     private final Object lock = new Object();
     private final SectionMesher mesher;
+    private final SceneCacheBudget budget;
     private final Map<SectionKey, SectionGeometrySnapshot> sections = new HashMap<>();
     private long appliedBatches;
     private long builtSections;
     private long removedSections;
+    private long cachedEstimatedBytes;
+    private long peakCachedEstimatedBytes;
     private long totalFacesBuilt;
     private long fullResyncClears;
 
     public SectionGeometryCache() {
-        this(new SectionMesher());
+        this(new SectionMesher(), SceneCacheBudget.DEFAULT);
     }
 
     public SectionGeometryCache(SectionMesher mesher) {
+        this(mesher, SceneCacheBudget.DEFAULT);
+    }
+
+    public SectionGeometryCache(SectionMesher mesher, SceneCacheBudget budget) {
         this.mesher = Objects.requireNonNull(mesher, "mesher");
+        this.budget = Objects.requireNonNull(budget, "budget");
     }
 
     public ApplyResult apply(
@@ -38,6 +46,7 @@ public final class SectionGeometryCache {
         synchronized (lock) {
             if (fullResyncRequested) {
                 sections.clear();
+                cachedEstimatedBytes = 0L;
                 fullResyncClears++;
             } else {
                 removedInBatch = removeSections(removedSectionKeys);
@@ -45,7 +54,7 @@ public final class SectionGeometryCache {
 
             for (SectionEncodedSnapshot encoded : encodedSections.values()) {
                 SectionGeometrySnapshot geometry = mesher.build(encoded);
-                sections.put(geometry.key(), geometry);
+                replaceSection(geometry.key(), geometry);
                 geometryBatch.put(geometry.key(), geometry);
                 builtInBatch++;
                 facesInBatch += geometry.faceCount();
@@ -64,6 +73,10 @@ public final class SectionGeometryCache {
                     facesInBatch,
                     sections.size(),
                     removedSections,
+                    cachedEstimatedBytes,
+                    peakCachedEstimatedBytes,
+                    budget.geometryBytes(),
+                    cachedEstimatedBytes > budget.geometryBytes(),
                     totalFacesBuilt,
                     fullResyncClears,
                     geometryBatch
@@ -79,14 +92,36 @@ public final class SectionGeometryCache {
 
     public Summary summary() {
         synchronized (lock) {
-            return new Summary(sections.size(), appliedBatches, builtSections, removedSections, totalFacesBuilt, fullResyncClears);
+            return new Summary(
+                    sections.size(),
+                    appliedBatches,
+                    builtSections,
+                    removedSections,
+                    cachedEstimatedBytes,
+                    peakCachedEstimatedBytes,
+                    budget.geometryBytes(),
+                    cachedEstimatedBytes > budget.geometryBytes(),
+                    totalFacesBuilt,
+                    fullResyncClears
+            );
         }
+    }
+
+    private void replaceSection(SectionKey key, SectionGeometrySnapshot geometry) {
+        SectionGeometrySnapshot previous = sections.put(key, geometry);
+        if (previous != null) {
+            cachedEstimatedBytes -= previous.estimatedBytes();
+        }
+        cachedEstimatedBytes += geometry.estimatedBytes();
+        peakCachedEstimatedBytes = Math.max(peakCachedEstimatedBytes, cachedEstimatedBytes);
     }
 
     private int removeSections(Set<SectionKey> removedSectionKeys) {
         int removedInBatch = 0;
         for (SectionKey key : removedSectionKeys) {
-            if (sections.remove(key) != null) {
+            SectionGeometrySnapshot removed = sections.remove(key);
+            if (removed != null) {
+                cachedEstimatedBytes -= removed.estimatedBytes();
                 removedInBatch++;
             }
         }
@@ -100,6 +135,10 @@ public final class SectionGeometryCache {
             int facesInBatch,
             int cachedSections,
             long totalRemovedSections,
+            long cachedEstimatedBytes,
+            long peakCachedEstimatedBytes,
+            long budgetBytes,
+            boolean overBudget,
             long totalFacesBuilt,
             long fullResyncClears,
             Map<SectionKey, SectionGeometrySnapshot> geometrySections
@@ -114,6 +153,10 @@ public final class SectionGeometryCache {
             long appliedBatches,
             long builtSections,
             long totalRemovedSections,
+            long cachedEstimatedBytes,
+            long peakCachedEstimatedBytes,
+            long budgetBytes,
+            boolean overBudget,
             long totalFacesBuilt,
             long fullResyncClears
     ) {
@@ -122,6 +165,10 @@ public final class SectionGeometryCache {
                     + ", geometryAppliedBatches=" + appliedBatches
                     + ", geometryBuiltSections=" + builtSections
                     + ", geometryRemovedSections=" + totalRemovedSections
+                    + ", geometryCachedBytes=" + cachedEstimatedBytes
+                    + ", geometryPeakBytes=" + peakCachedEstimatedBytes
+                    + ", geometryBudgetBytes=" + budgetBytes
+                    + ", geometryOverBudget=" + overBudget
                     + ", totalFacesBuilt=" + totalFacesBuilt
                     + ", geometryFullResyncClears=" + fullResyncClears;
         }

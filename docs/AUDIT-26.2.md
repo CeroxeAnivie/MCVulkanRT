@@ -97,6 +97,7 @@ D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkan
 - `SectionTriangleMesh` 保存 vertex positions、indices、per-face block state id、fluid amount 和 direction，并对数组 accessor 做防御性 copy。
 - `SectionMeshCache` 在帧末消费 geometry batch，维护 BLAS-ready CPU staging mesh，并统计批次三角形数与估算字节数。
 - `ClientChunkCache.drop(ChunkPos)` 会产生 chunk unload / section removal batch；material / geometry / mesh cache 会消费同一组 removed section key 并同步删除 staging 数据。
+- `SceneCacheBudget` 提供 material / geometry / mesh 的 payload budget，cache summary 会输出 cached bytes、peak bytes、budget bytes 和 over-budget 标记。
 - 当前 face extraction 不做跨 section 邻接剔除，避免在没有可视化验证前错误漏面。
 
 ## 硬件快照
@@ -155,11 +156,13 @@ gradlew.bat sceneDatabaseSelfTest --no-daemon --offline --console=plain
 - 六个基础朝向的首个三角形 winding 与 `FaceDirection` 外法线一致。
 - mesh cache 会消费 geometry batch，并在 section removal / full resync 时清空对应数据。
 - material / geometry / mesh cache 会在 chunk unload removal batch 中级联删除同一个 section。
+- material / geometry / mesh cache 会跟踪 cached payload bytes；重复 replacement 不会把旧 section 字节数累计成虚高；removal / full resync 后 cached bytes 归零。
+- tiny budget 自测会触发 over-budget 标记，验证预算诊断路径有效。
 
 最新验证：
 
 ```text
 compileJava: 5 秒，通过
 sceneDatabaseSelfTest: 10 秒，通过
-remapJar: 12 秒，通过
+remapJar: 6 秒，通过
 ```

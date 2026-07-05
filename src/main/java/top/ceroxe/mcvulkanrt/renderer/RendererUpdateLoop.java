@@ -81,6 +81,17 @@ public final class RendererUpdateLoop {
                     meshResult.removedInBatch(),
                     meshResult.trianglesInBatch()
             );
+            if (cacheResult.overBudget() || geometryResult.overBudget() || meshResult.overBudget()) {
+                MCVulkanRT.LOGGER.warn(
+                        "renderer cache budget pressure: material={}/{}, geometry={}/{}, mesh={}/{}",
+                        cacheResult.cachedEstimatedBytes(),
+                        cacheResult.budgetBytes(),
+                        geometryResult.cachedEstimatedBytes(),
+                        geometryResult.budgetBytes(),
+                        meshResult.cachedEstimatedBytes(),
+                        meshResult.budgetBytes()
+                );
+            }
         }
         return batch;
     }

@@ -23,4 +23,13 @@ public record SectionGeometrySnapshot(
     public int faceCount() {
         return faces.size();
     }
+
+    public long estimatedBytes() {
+        /*
+         * 这里估算的是稳定 payload，不追求精确到 JVM object header。最终几何格式
+         * 还没定型前，预算系统更需要可重复的压力信号，而不是虚假的精确数字。
+         */
+        return Integer.BYTES * 6L * faces.size()
+                + Integer.BYTES * 2L;
+    }
 }

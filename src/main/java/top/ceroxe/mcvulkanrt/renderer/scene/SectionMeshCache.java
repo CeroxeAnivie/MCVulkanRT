@@ -8,20 +8,28 @@ import java.util.Set;
 public final class SectionMeshCache {
     private final Object lock = new Object();
     private final SectionMeshBuilder builder;
+    private final SceneCacheBudget budget;
     private final Map<SectionKey, SectionTriangleMesh> sections = new HashMap<>();
     private long appliedBatches;
     private long builtSections;
     private long removedSections;
     private long totalTrianglesBuilt;
     private long totalEstimatedBytes;
+    private long cachedEstimatedBytes;
+    private long peakCachedEstimatedBytes;
     private long fullResyncClears;
 
     public SectionMeshCache() {
-        this(new SectionMeshBuilder());
+        this(new SectionMeshBuilder(), SceneCacheBudget.DEFAULT);
     }
 
     public SectionMeshCache(SectionMeshBuilder builder) {
+        this(builder, SceneCacheBudget.DEFAULT);
+    }
+
+    public SectionMeshCache(SectionMeshBuilder builder, SceneCacheBudget budget) {
         this.builder = Objects.requireNonNull(builder, "builder");
+        this.budget = Objects.requireNonNull(budget, "budget");
     }
 
     public ApplyResult apply(
@@ -39,6 +47,7 @@ public final class SectionMeshCache {
         synchronized (lock) {
             if (fullResyncRequested) {
                 sections.clear();
+                cachedEstimatedBytes = 0L;
                 fullResyncClears++;
             } else {
                 removedInBatch = removeSections(removedSectionKeys);
@@ -46,7 +55,7 @@ public final class SectionMeshCache {
 
             for (SectionGeometrySnapshot geometry : geometrySections.values()) {
                 SectionTriangleMesh mesh = builder.build(geometry);
-                sections.put(mesh.key(), mesh);
+                replaceSection(mesh.key(), mesh);
                 builtInBatch++;
                 trianglesInBatch += mesh.triangleCount();
                 estimatedBytesInBatch += mesh.estimatedBytes();
@@ -67,6 +76,10 @@ public final class SectionMeshCache {
                     estimatedBytesInBatch,
                     sections.size(),
                     removedSections,
+                    cachedEstimatedBytes,
+                    peakCachedEstimatedBytes,
+                    budget.meshBytes(),
+                    cachedEstimatedBytes > budget.meshBytes(),
                     totalTrianglesBuilt,
                     totalEstimatedBytes,
                     fullResyncClears
@@ -82,14 +95,37 @@ public final class SectionMeshCache {
 
     public Summary summary() {
         synchronized (lock) {
-            return new Summary(sections.size(), appliedBatches, builtSections, removedSections, totalTrianglesBuilt, totalEstimatedBytes, fullResyncClears);
+            return new Summary(
+                    sections.size(),
+                    appliedBatches,
+                    builtSections,
+                    removedSections,
+                    cachedEstimatedBytes,
+                    peakCachedEstimatedBytes,
+                    budget.meshBytes(),
+                    cachedEstimatedBytes > budget.meshBytes(),
+                    totalTrianglesBuilt,
+                    totalEstimatedBytes,
+                    fullResyncClears
+            );
         }
+    }
+
+    private void replaceSection(SectionKey key, SectionTriangleMesh mesh) {
+        SectionTriangleMesh previous = sections.put(key, mesh);
+        if (previous != null) {
+            cachedEstimatedBytes -= previous.estimatedBytes();
+        }
+        cachedEstimatedBytes += mesh.estimatedBytes();
+        peakCachedEstimatedBytes = Math.max(peakCachedEstimatedBytes, cachedEstimatedBytes);
     }
 
     private int removeSections(Set<SectionKey> removedSectionKeys) {
         int removedInBatch = 0;
         for (SectionKey key : removedSectionKeys) {
-            if (sections.remove(key) != null) {
+            SectionTriangleMesh removed = sections.remove(key);
+            if (removed != null) {
+                cachedEstimatedBytes -= removed.estimatedBytes();
                 removedInBatch++;
             }
         }
@@ -104,6 +140,10 @@ public final class SectionMeshCache {
             long estimatedBytesInBatch,
             int cachedSections,
             long totalRemovedSections,
+            long cachedEstimatedBytes,
+            long peakCachedEstimatedBytes,
+            long budgetBytes,
+            boolean overBudget,
             long totalTrianglesBuilt,
             long totalEstimatedBytes,
             long fullResyncClears
@@ -115,6 +155,10 @@ public final class SectionMeshCache {
             long appliedBatches,
             long builtSections,
             long totalRemovedSections,
+            long cachedEstimatedBytes,
+            long peakCachedEstimatedBytes,
+            long budgetBytes,
+            boolean overBudget,
             long totalTrianglesBuilt,
             long totalEstimatedBytes,
             long fullResyncClears
@@ -124,6 +168,10 @@ public final class SectionMeshCache {
                     + ", meshAppliedBatches=" + appliedBatches
                     + ", meshBuiltSections=" + builtSections
                     + ", meshRemovedSections=" + totalRemovedSections
+                    + ", meshCachedBytes=" + cachedEstimatedBytes
+                    + ", meshPeakBytes=" + peakCachedEstimatedBytes
+                    + ", meshBudgetBytes=" + budgetBytes
+                    + ", meshOverBudget=" + overBudget
                     + ", totalTrianglesBuilt=" + totalTrianglesBuilt
                     + ", totalEstimatedBytes=" + totalEstimatedBytes
                     + ", meshFullResyncClears=" + fullResyncClears;
