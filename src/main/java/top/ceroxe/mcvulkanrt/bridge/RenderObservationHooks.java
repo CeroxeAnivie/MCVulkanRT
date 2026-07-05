@@ -90,6 +90,13 @@ public final class RenderObservationHooks {
         });
     }
 
+    public static void chunkDropped(ChunkPos pos) {
+        if (pos == null) {
+            return;
+        }
+        invoke("chunkDropped", telemetry -> telemetry.onChunkUnload(pos.x(), pos.z()));
+    }
+
     private static void invoke(String hookName, TelemetryCall call) {
         try {
             call.accept(MCVulkanRT.renderer().telemetry());

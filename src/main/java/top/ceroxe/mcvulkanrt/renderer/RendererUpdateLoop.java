@@ -54,10 +54,12 @@ public final class RendererUpdateLoop {
         SectionMaterialCache.ApplyResult cacheResult = sectionMaterialCache.apply(batch);
         SectionGeometryCache.ApplyResult geometryResult = sectionGeometryCache.apply(
                 cacheResult.encodedSections(),
+                batch.removedSections(),
                 batch.fullResyncRequested()
         );
         SectionMeshCache.ApplyResult meshResult = sectionMeshCache.apply(
                 geometryResult.geometrySections(),
+                batch.removedSections(),
                 batch.fullResyncRequested()
         );
         long changed = changedBatches.incrementAndGet();
@@ -66,14 +68,17 @@ public final class RendererUpdateLoop {
         }
         if (shouldLog(changed, UPDATE_LOG_INTERVAL)) {
             MCVulkanRT.LOGGER.info(
-                    "renderer update batch drained count={}, {}, encodedSections={}, cachedSections={}, builtGeometrySections={}, facesInBatch={}, builtMeshSections={}, trianglesInBatch={}",
+                    "renderer update batch drained count={}, {}, encodedSections={}, removedMaterialSections={}, cachedSections={}, builtGeometrySections={}, removedGeometrySections={}, facesInBatch={}, builtMeshSections={}, removedMeshSections={}, trianglesInBatch={}",
                     changed,
                     batch.summary(),
                     cacheResult.encodedInBatch(),
+                    cacheResult.removedInBatch(),
                     cacheResult.cachedSections(),
                     geometryResult.builtInBatch(),
+                    geometryResult.removedInBatch(),
                     geometryResult.facesInBatch(),
                     meshResult.builtInBatch(),
+                    meshResult.removedInBatch(),
                     meshResult.trianglesInBatch()
             );
         }
