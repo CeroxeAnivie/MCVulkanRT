@@ -60,6 +60,7 @@ D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkan
 - 最小 bootstrap BLAS 构建，已实际调用 `VK_KHR_acceleration_structure`。
 - Section mesh apply result 携带本帧 built mesh map。
 - Section BLAS cache 已接入生产 RTCore frame update 路径；真实 cached section 需要进入世界后由 chunk snapshot 触发。
+- RTCore 在接收真实 mesh update 后会低频输出 `rtcore frame update accepted`，用于进入世界后的 section BLAS 验收。
 
 仍未完成：
 

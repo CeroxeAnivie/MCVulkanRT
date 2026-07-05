@@ -24,6 +24,8 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public final class RendererCore implements AutoCloseable {
     private static final long VULKAN_CAPABILITY_PROBE_DELAY_FRAMES = 120L;
+    private static final long INITIAL_RTCORE_UPDATE_LOGS = 8L;
+    private static final long RTCORE_UPDATE_LOG_INTERVAL = 256L;
     private static final String DISABLE_VULKAN_CAPABILITY_PROBE_PROPERTY = "mcvulkanrt.disableVulkanRtCapabilityProbe";
 
     private final AtomicReference<RendererState> state = new AtomicReference<>(RendererState.NEW);
@@ -40,6 +42,7 @@ public final class RendererCore implements AutoCloseable {
             sectionMeshCache
     );
     private final AtomicLong observedFrameEnds = new AtomicLong();
+    private final AtomicLong loggedRtCoreFrameUpdates = new AtomicLong();
     private final AtomicBoolean vulkanCapabilityProbeScheduled = new AtomicBoolean();
     private final AtomicReference<VulkanRtCapabilityProbe.Result> vulkanRtCapability = new AtomicReference<>();
     private volatile MinecraftBridge bridge;
@@ -97,6 +100,9 @@ public final class RendererCore implements AutoCloseable {
         telemetry.onFrameEnd();
         RendererFrameUpdate update = updateLoop.drainFrameUpdates();
         rtCore.acceptFrameUpdate(update);
+        if (shouldLogRtCoreFrameUpdate(update)) {
+            MCVulkanRT.LOGGER.info("rtcore frame update accepted: {}", rtCore.summary().asLogFragment());
+        }
         long frameEnds = observedFrameEnds.incrementAndGet();
         maybeStartDeferredVulkanCapabilityProbe(frameEnds);
     }
@@ -153,6 +159,20 @@ public final class RendererCore implements AutoCloseable {
         } else if (state.get() != RendererState.CLOSED) {
             MCVulkanRT.LOGGER.info("deferred Vulkan RT capability probe completed after state transition: state={}, {}, {}", state.get(), result.summary(), rtCore.summary().asLogFragment());
         }
+    }
+
+    private boolean shouldLogRtCoreFrameUpdate(RendererFrameUpdate update) {
+        if (!update.hasChanges() || rtCore.state() != RtCore.State.READY_FOR_SCENE_UPDATES) {
+            return false;
+        }
+        boolean touchesMeshBackend = update.meshResult().builtInBatch() > 0
+                || update.meshResult().removedInBatch() > 0
+                || update.batch().fullResyncRequested();
+        if (!touchesMeshBackend) {
+            return false;
+        }
+        long logged = loggedRtCoreFrameUpdates.incrementAndGet();
+        return logged <= INITIAL_RTCORE_UPDATE_LOGS || logged % RTCORE_UPDATE_LOG_INTERVAL == 0L;
     }
 
     @Override
