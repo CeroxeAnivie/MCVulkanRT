@@ -20,6 +20,7 @@ public final class SceneDatabaseSelfTest {
         appliesSceneBatchesToMaterialCache();
         tracksMaterialCacheBudgetPressure();
         buildsConservativeSectionGeometry();
+        buildsSnapshotGeometryEquivalentToEncodedGeometry();
         appliesEncodedSectionsToGeometryCache();
         tracksGeometryCacheBudgetPressure();
         buildsTriangleMeshFromSectionGeometry();
@@ -256,6 +257,28 @@ public final class SceneDatabaseSelfTest {
         SectionEncodedSnapshot encoded = SectionEncodedSnapshot.encode(new SectionVoxelSnapshot(key, ids, fluids, false, false));
         SectionGeometrySnapshot geometry = new SectionMesher().build(encoded);
         require(geometry.faceCount() == 10, "two adjacent solid voxels should expose 10 faces");
+    }
+
+    private static void buildsSnapshotGeometryEquivalentToEncodedGeometry() {
+        SectionKey key = new SectionKey(0, 0, 0);
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        ids[SectionVoxelSnapshot.localBlockIndex(1, 1, 1)] = 5;
+        ids[SectionVoxelSnapshot.localBlockIndex(2, 1, 1)] = 6;
+        fluids[SectionVoxelSnapshot.localBlockIndex(2, 1, 1)] = 4;
+        SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(key, ids, fluids, false, true);
+        SectionEncodedSnapshot encoded = SectionEncodedSnapshot.encode(snapshot);
+        SectionMesher mesher = new SectionMesher();
+
+        SectionGeometrySnapshot fromEncoded = mesher.build(encoded);
+        SectionGeometrySnapshot fromSnapshot = mesher.build(snapshot, encoded.paletteSize(), encoded.runCount());
+
+        require(fromSnapshot.faces().equals(fromEncoded.faces()),
+                "snapshot direct meshing must preserve encoded meshing output");
+        require(fromSnapshot.sourcePaletteSize() == encoded.paletteSize(),
+                "snapshot direct meshing should retain encoded palette diagnostic");
+        require(fromSnapshot.sourceRunCount() == encoded.runCount(),
+                "snapshot direct meshing should retain encoded run diagnostic");
     }
 
     private static void appliesEncodedSectionsToGeometryCache() {

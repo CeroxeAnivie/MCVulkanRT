@@ -75,6 +75,14 @@ tasks.register('sceneDatabaseSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabaseSelfTest'
 }
 
+tasks.register('rendererUpdateLoopSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs dependency-free self checks for renderer update throttling.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.output + sourceSets.main.output
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoopSelfTest'
+}
+
 tasks.register('rtCoreSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs dependency-free self checks for guarded RTCore update ingestion.'

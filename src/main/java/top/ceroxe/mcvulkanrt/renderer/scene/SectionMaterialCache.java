@@ -32,9 +32,22 @@ public final class SectionMaterialCache {
 
     public ApplyResult apply(SceneUpdateBatch batch) {
         Objects.requireNonNull(batch, "batch");
+        Map<SectionKey, SectionEncodedSnapshot> encodedBatch = new HashMap<>();
+        for (SectionVoxelSnapshot snapshot : batch.sectionSnapshots().values()) {
+            encodedBatch.put(snapshot.key(), SectionEncodedSnapshot.encode(snapshot));
+        }
+        return applyPrepared(batch, encodedBatch);
+    }
+
+    public ApplyResult applyPrepared(
+            SceneUpdateBatch batch,
+            Map<SectionKey, SectionEncodedSnapshot> encodedBatch
+    ) {
+        Objects.requireNonNull(batch, "batch");
+        Objects.requireNonNull(encodedBatch, "encodedBatch");
+        requirePreparedKeys(batch.sectionSnapshots().keySet(), encodedBatch.keySet(), "encodedBatch");
         int encodedInBatch = 0;
         int removedInBatch = 0;
-        Map<SectionKey, SectionEncodedSnapshot> encodedBatch = new HashMap<>();
         synchronized (lock) {
             if (batch.fullResyncRequested()) {
                 sections.clear();
@@ -44,10 +57,8 @@ public final class SectionMaterialCache {
                 removedInBatch = removeSections(batch.removedSections());
             }
 
-            for (SectionVoxelSnapshot snapshot : batch.sectionSnapshots().values()) {
-                SectionEncodedSnapshot encoded = SectionEncodedSnapshot.encode(snapshot);
-                replaceSection(snapshot.key(), encoded);
-                encodedBatch.put(snapshot.key(), encoded);
+            for (Map.Entry<SectionKey, SectionEncodedSnapshot> entry : encodedBatch.entrySet()) {
+                replaceSection(entry.getKey(), entry.getValue());
                 encodedInBatch++;
             }
 
@@ -114,6 +125,12 @@ public final class SectionMaterialCache {
             }
         }
         return removedInBatch;
+    }
+
+    private static void requirePreparedKeys(Set<SectionKey> expected, Set<SectionKey> actual, String name) {
+        if (!actual.equals(expected)) {
+            throw new IllegalArgumentException(name + " keys must match batch section snapshots");
+        }
     }
 
     public record ApplyResult(

@@ -71,7 +71,7 @@ public final class GuardedRtCore implements RtCore {
     @Override
     public void acceptFrameUpdate(RendererFrameUpdate update) {
         Objects.requireNonNull(update, "update");
-        if (!update.hasChanges() || state.get() != State.READY_FOR_SCENE_UPDATES) {
+        if (state.get() != State.READY_FOR_SCENE_UPDATES) {
             return;
         }
 
@@ -87,6 +87,9 @@ public final class GuardedRtCore implements RtCore {
             return;
         }
 
+        if (!update.hasChanges()) {
+            return;
+        }
         acceptedFrameUpdates.incrementAndGet();
         observedMeshSections.addAndGet(update.meshResult().builtInBatch());
         observedRemovedSections.addAndGet(update.batch().removedSectionCount());

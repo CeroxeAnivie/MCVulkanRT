@@ -162,9 +162,17 @@ public final class RendererCore implements AutoCloseable {
     }
 
     private boolean shouldLogRtCoreFrameUpdate(RendererFrameUpdate update) {
-        if (!update.hasChanges() || rtCore.state() != RtCore.State.READY_FOR_SCENE_UPDATES) {
+        if (rtCore.state() != RtCore.State.READY_FOR_SCENE_UPDATES) {
             return false;
         }
+        if (!update.hasChanges()) {
+            long nextFrameEnd = observedFrameEnds.get() + 1L;
+            String backendSummary = rtCore.summary().backendSummary();
+            return nextFrameEnd % RTCORE_UPDATE_LOG_INTERVAL == 0L
+                    && backendSummary.contains("pendingSections=")
+                    && !backendSummary.contains("pendingSections=0");
+        }
+
         boolean touchesMeshBackend = update.meshResult().builtInBatch() > 0
                 || update.meshResult().removedInBatch() > 0
                 || update.batch().fullResyncRequested();
@@ -178,8 +186,15 @@ public final class RendererCore implements AutoCloseable {
     @Override
     public void close() {
         state.set(RendererState.CLOSED);
-        rtCore.close();
-        sceneDatabase.clear();
-        bridge = null;
+        try {
+            updateLoop.close();
+        } finally {
+            try {
+                rtCore.close();
+            } finally {
+                sceneDatabase.clear();
+                bridge = null;
+            }
+        }
     }
 }

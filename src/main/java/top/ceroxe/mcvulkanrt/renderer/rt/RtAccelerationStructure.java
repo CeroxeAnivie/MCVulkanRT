@@ -2,8 +2,10 @@ package top.ceroxe.mcvulkanrt.renderer.rt;
 
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
+import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.KHRAccelerationStructure;
 import org.lwjgl.vulkan.VK10;
+import org.lwjgl.vulkan.VkAccelerationStructureInstanceKHR;
 import org.lwjgl.vulkan.VkAccelerationStructureBuildGeometryInfoKHR;
 import org.lwjgl.vulkan.VkAccelerationStructureBuildRangeInfoKHR;
 import org.lwjgl.vulkan.VkAccelerationStructureBuildSizesInfoKHR;
@@ -13,11 +15,16 @@ import org.lwjgl.vulkan.VkAccelerationStructureGeometryKHR;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkDevice;
 import org.lwjgl.vulkan.VkMemoryBarrier;
+import org.lwjgl.vulkan.VkTransformMatrixKHR;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
 
+import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
 import java.nio.LongBuffer;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -32,6 +39,9 @@ final class RtAccelerationStructure implements AutoCloseable {
     private static final int TRIANGLE_PRIMITIVE_COUNT = 1;
     private static final int POSITION_COMPONENTS = 3;
     private static final int FLOAT_POSITION_STRIDE_BYTES = POSITION_COMPONENTS * Float.BYTES;
+    private static final int SECTION_EDGE_BLOCKS = 16;
+    private static final int INSTANCE_MASK_ALL = 0xFF;
+    private static final int MAX_INSTANCE_CUSTOM_INDEX = 0x00FF_FFFF;
     private static final int MAX_UPDATE_BUFFER_BYTES = 65_536;
     private static final float[] BOOTSTRAP_TRIANGLE_POSITIONS = {
             0.0f, 0.0f, 0.0f,
@@ -83,6 +93,24 @@ final class RtAccelerationStructure implements AutoCloseable {
         );
     }
 
+    static RtAccelerationStructure buildBootstrapTlas(
+            VkDevice device,
+            long allocator,
+            RtCommandContext commandContext,
+            int scratchAlignmentBytes,
+            RtAccelerationStructure bootstrapBlas
+    ) {
+        Objects.requireNonNull(bootstrapBlas, "bootstrapBlas");
+        return buildTlas(
+                device,
+                allocator,
+                commandContext,
+                scratchAlignmentBytes,
+                List.of(TlasInstance.identity(bootstrapBlas.deviceAddress())),
+                "bootstrap TLAS"
+        );
+    }
+
     static RtAccelerationStructure buildSectionBlas(
             VkDevice device,
             long allocator,
@@ -102,6 +130,23 @@ final class RtAccelerationStructure implements AutoCloseable {
                 floatPositions(mesh.vertexPositions()),
                 mesh.indices(),
                 "section BLAS " + mesh.key()
+        );
+    }
+
+    static RtAccelerationStructure buildWorldTlas(
+            VkDevice device,
+            long allocator,
+            RtCommandContext commandContext,
+            int scratchAlignmentBytes,
+            Collection<TlasInstance> instances
+    ) {
+        return buildTlas(
+                device,
+                allocator,
+                commandContext,
+                scratchAlignmentBytes,
+                instances,
+                "world TLAS"
         );
     }
 
@@ -214,6 +259,107 @@ final class RtAccelerationStructure implements AutoCloseable {
         }
     }
 
+    private static RtAccelerationStructure buildTlas(
+            VkDevice device,
+            long allocator,
+            RtCommandContext commandContext,
+            int scratchAlignmentBytes,
+            Collection<TlasInstance> sourceInstances,
+            String label
+    ) {
+        Objects.requireNonNull(device, "device");
+        Objects.requireNonNull(commandContext, "commandContext");
+        Objects.requireNonNull(sourceInstances, "sourceInstances");
+        Objects.requireNonNull(label, "label");
+        if (allocator == 0L) {
+            throw new IllegalArgumentException("allocator must not be null");
+        }
+        if (scratchAlignmentBytes <= 0) {
+            throw new IllegalArgumentException("scratchAlignmentBytes must be positive");
+        }
+        List<TlasInstance> instances = List.copyOf(sourceInstances);
+        if (instances.isEmpty()) {
+            throw new IllegalArgumentException(label + " must contain at least one instance");
+        }
+        int instanceCount = instances.size();
+        long instanceBufferBytes = checkedMultiply(instanceCount, VkAccelerationStructureInstanceKHR.SIZEOF);
+
+        try (MemoryStack stack = MemoryStack.stackPush();
+             RtGpuBuffer instanceBuffer = RtGpuBuffer.createDeviceAddressBuffer(
+                     device,
+                     allocator,
+                     instanceBufferBytes,
+                     VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT
+                             | KHRAccelerationStructure.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR
+             )) {
+            VkAccelerationStructureGeometryKHR.Buffer geometry = instanceGeometry(stack, instanceBuffer);
+            VkAccelerationStructureBuildGeometryInfoKHR.Buffer buildInfoBuffer = VkAccelerationStructureBuildGeometryInfoKHR.calloc(1, stack);
+            VkAccelerationStructureBuildGeometryInfoKHR buildInfo = buildInfoBuffer.get(0)
+                    .sType$Default()
+                    .type(KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR)
+                    .flags(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)
+                    .mode(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR)
+                    .pGeometries(geometry);
+
+            IntBuffer maxPrimitiveCounts = stack.ints(instanceCount);
+            VkAccelerationStructureBuildSizesInfoKHR buildSizes = VkAccelerationStructureBuildSizesInfoKHR.calloc(stack)
+                    .sType$Default();
+            KHRAccelerationStructure.vkGetAccelerationStructureBuildSizesKHR(
+                    device,
+                    KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
+                    buildInfo,
+                    maxPrimitiveCounts,
+                    buildSizes
+            );
+            validateBuildSizes(buildSizes);
+
+            RtAccelerationStructure tlas = createTopLevel(
+                    stack,
+                    device,
+                    allocator,
+                    buildSizes.accelerationStructureSize(),
+                    buildSizes.buildScratchSize(),
+                    scratchAlignmentBytes
+            );
+            boolean built = false;
+            try (RtGpuBuffer scratchBuffer = RtGpuBuffer.createDeviceAddressBuffer(
+                    device,
+                    allocator,
+                    scratchBufferBytes(buildSizes.buildScratchSize(), scratchAlignmentBytes),
+                    VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+            )) {
+                long scratchAddress = alignedScratchAddress(scratchBuffer, scratchAlignmentBytes, buildSizes.buildScratchSize());
+                buildInfo.dstAccelerationStructure(tlas.accelerationStructure)
+                        .scratchData(scratch -> scratch.deviceAddress(scratchAddress));
+
+                VkAccelerationStructureBuildRangeInfoKHR.Buffer rangeInfo = VkAccelerationStructureBuildRangeInfoKHR.calloc(1, stack);
+                rangeInfo.get(0)
+                        .primitiveCount(instanceCount)
+                        .primitiveOffset(0)
+                        .firstVertex(0)
+                        .transformOffset(0);
+                PointerBuffer rangeInfoPointers = stack.pointers(rangeInfo.get(0).address());
+
+                commandContext.submitOneTime((commandBuffer, commandStack) ->
+                        recordTlasBuild(
+                                commandBuffer,
+                                commandStack,
+                                instanceBuffer,
+                                instances,
+                                buildInfoBuffer,
+                                rangeInfoPointers
+                        )
+                );
+                built = true;
+                return tlas;
+            } finally {
+                if (!built) {
+                    tlas.close();
+                }
+            }
+        }
+    }
+
     long deviceAddress() {
         return deviceAddress;
     }
@@ -270,6 +416,48 @@ final class RtAccelerationStructure implements AutoCloseable {
             long buildScratchBytes,
             int scratchAlignmentBytes
     ) {
+        return createAccelerationStructure(
+                stack,
+                device,
+                allocator,
+                storageBytes,
+                buildScratchBytes,
+                scratchAlignmentBytes,
+                KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+                "bottom-level acceleration structure"
+        );
+    }
+
+    private static RtAccelerationStructure createTopLevel(
+            MemoryStack stack,
+            VkDevice device,
+            long allocator,
+            long storageBytes,
+            long buildScratchBytes,
+            int scratchAlignmentBytes
+    ) {
+        return createAccelerationStructure(
+                stack,
+                device,
+                allocator,
+                storageBytes,
+                buildScratchBytes,
+                scratchAlignmentBytes,
+                KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
+                "top-level acceleration structure"
+        );
+    }
+
+    private static RtAccelerationStructure createAccelerationStructure(
+            MemoryStack stack,
+            VkDevice device,
+            long allocator,
+            long storageBytes,
+            long buildScratchBytes,
+            int scratchAlignmentBytes,
+            int type,
+            String label
+    ) {
         RtGpuBuffer storageBuffer = RtGpuBuffer.createDeviceAddressBuffer(
                 device,
                 allocator,
@@ -283,7 +471,7 @@ final class RtAccelerationStructure implements AutoCloseable {
                     .buffer(storageBuffer.buffer())
                     .offset(0L)
                     .size(storageBytes)
-                    .type(KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR);
+                    .type(type);
 
             LongBuffer handleBuffer = stack.longs(0L);
             checkVk(
@@ -294,14 +482,14 @@ final class RtAccelerationStructure implements AutoCloseable {
 
             long deviceAddress = queryDeviceAddress(stack, device, handle);
             if (deviceAddress == 0L) {
-                throw new IllegalStateException("vkGetAccelerationStructureDeviceAddressKHR returned null for bootstrap BLAS");
+                throw new IllegalStateException("vkGetAccelerationStructureDeviceAddressKHR returned null for " + label);
             }
 
             return new RtAccelerationStructure(
                     device,
                     storageBuffer,
                     handle,
-                    KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+                    type,
                     deviceAddress,
                     buildScratchBytes,
                     scratchAlignmentBytes
@@ -313,6 +501,22 @@ final class RtAccelerationStructure implements AutoCloseable {
             storageBuffer.close();
             throw ex;
         }
+    }
+
+    private static VkAccelerationStructureGeometryKHR.Buffer instanceGeometry(
+            MemoryStack stack,
+            RtGpuBuffer instanceBuffer
+    ) {
+        VkAccelerationStructureGeometryKHR.Buffer geometry = VkAccelerationStructureGeometryKHR.calloc(1, stack);
+        geometry.get(0)
+                .sType$Default()
+                .geometryType(KHRAccelerationStructure.VK_GEOMETRY_TYPE_INSTANCES_KHR)
+                .geometry(data -> data.instances(instances -> instances
+                        .sType$Default()
+                        .arrayOfPointers(false)
+                        .data(address -> address.deviceAddress(instanceBuffer.deviceAddress()))))
+                .flags(KHRAccelerationStructure.VK_GEOMETRY_OPAQUE_BIT_KHR);
+        return geometry;
     }
 
     private static void recordTriangleBlasBuild(
@@ -363,6 +567,90 @@ final class RtAccelerationStructure implements AutoCloseable {
         );
     }
 
+    private static void recordTlasBuild(
+            VkCommandBuffer commandBuffer,
+            MemoryStack stack,
+            RtGpuBuffer instanceBuffer,
+            List<TlasInstance> instances,
+            VkAccelerationStructureBuildGeometryInfoKHR.Buffer buildInfo,
+            PointerBuffer rangeInfoPointers
+    ) {
+        long uploadBytes = checkedMultiply(instances.size(), VkAccelerationStructureInstanceKHR.SIZEOF);
+        ByteBuffer instanceBytes = MemoryUtil.memCalloc(checkedByteBufferSize(uploadBytes, "TLAS instance upload"));
+        try {
+            VkAccelerationStructureInstanceKHR.Buffer vkInstances = new VkAccelerationStructureInstanceKHR.Buffer(instanceBytes);
+            for (int index = 0; index < instances.size(); index++) {
+                writeTlasInstance(vkInstances.get(index), instances.get(index));
+            }
+            recordByteBufferUpload(commandBuffer, instanceBuffer.buffer(), instanceBytes, VkAccelerationStructureInstanceKHR.SIZEOF);
+        } finally {
+            MemoryUtil.memFree(instanceBytes);
+        }
+
+        VkMemoryBarrier.Buffer uploadBarrier = VkMemoryBarrier.calloc(1, stack);
+        uploadBarrier.get(0)
+                .sType$Default()
+                .srcAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
+                .dstAccessMask(KHRAccelerationStructure.VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
+        VK10.vkCmdPipelineBarrier(
+                commandBuffer,
+                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                KHRAccelerationStructure.VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                0,
+                uploadBarrier,
+                null,
+                null
+        );
+
+        KHRAccelerationStructure.vkCmdBuildAccelerationStructuresKHR(commandBuffer, buildInfo, rangeInfoPointers);
+
+        VkMemoryBarrier.Buffer buildBarrier = VkMemoryBarrier.calloc(1, stack);
+        buildBarrier.get(0)
+                .sType$Default()
+                .srcAccessMask(KHRAccelerationStructure.VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR)
+                .dstAccessMask(KHRAccelerationStructure.VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
+        VK10.vkCmdPipelineBarrier(
+                commandBuffer,
+                KHRAccelerationStructure.VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                KHRAccelerationStructure.VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                0,
+                buildBarrier,
+                null,
+                null
+        );
+    }
+
+    private static void writeTlasInstance(VkAccelerationStructureInstanceKHR target, TlasInstance instance) {
+        writeTranslationTransform(
+                target.transform(),
+                instance.translateX(),
+                instance.translateY(),
+                instance.translateZ()
+        );
+        target.instanceCustomIndex(instance.customIndex())
+                .mask(INSTANCE_MASK_ALL)
+                .instanceShaderBindingTableRecordOffset(0)
+                .flags(KHRAccelerationStructure.VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR)
+                .accelerationStructureReference(instance.blasDeviceAddress());
+    }
+
+    private static void writeTranslationTransform(
+            VkTransformMatrixKHR transform,
+            float translateX,
+            float translateY,
+            float translateZ
+    ) {
+        for (int index = 0; index < 12; index++) {
+            transform.matrix(index, 0.0f);
+        }
+        transform.matrix(0, 1.0f);
+        transform.matrix(5, 1.0f);
+        transform.matrix(10, 1.0f);
+        transform.matrix(3, translateX);
+        transform.matrix(7, translateY);
+        transform.matrix(11, translateZ);
+    }
+
     private static RtGpuBuffer createIndexBuffer(VkDevice device, long allocator, int[] indices) {
         if (indices == null) {
             return null;
@@ -391,6 +679,26 @@ final class RtAccelerationStructure implements AutoCloseable {
             int count = Math.min(maxValues, values.length - offset);
             int[] chunk = Arrays.copyOfRange(values, offset, offset + count);
             VK10.vkCmdUpdateBuffer(commandBuffer, buffer, (long) offset * Integer.BYTES, chunk);
+        }
+    }
+
+    private static void recordByteBufferUpload(
+            VkCommandBuffer commandBuffer,
+            long buffer,
+            ByteBuffer values,
+            int elementStrideBytes
+    ) {
+        if (elementStrideBytes <= 0 || MAX_UPDATE_BUFFER_BYTES < elementStrideBytes) {
+            throw new IllegalArgumentException("invalid update element stride: " + elementStrideBytes);
+        }
+        int maxElements = MAX_UPDATE_BUFFER_BYTES / elementStrideBytes;
+        int maxBytes = maxElements * elementStrideBytes;
+        for (int offset = 0; offset < values.capacity(); offset += maxBytes) {
+            int count = Math.min(maxBytes, values.capacity() - offset);
+            ByteBuffer chunk = values.duplicate();
+            chunk.position(offset);
+            chunk.limit(offset + count);
+            VK10.vkCmdUpdateBuffer(commandBuffer, buffer, offset, chunk.slice());
         }
     }
 
@@ -441,6 +749,13 @@ final class RtAccelerationStructure implements AutoCloseable {
             throw new IllegalArgumentException("size overflow");
         }
         return result;
+    }
+
+    private static int checkedByteBufferSize(long sizeBytes, String label) {
+        if (sizeBytes <= 0L || sizeBytes > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException(label + " byte size outside Java direct buffer range: " + sizeBytes);
+        }
+        return (int) sizeBytes;
     }
 
     private static int validateAndCountTriangles(int[] indices, int vertexCount, String label) {
@@ -501,5 +816,40 @@ final class RtAccelerationStructure implements AutoCloseable {
             case KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR -> "topLevel";
             default -> Integer.toString(type);
         };
+    }
+
+    record TlasInstance(
+            long blasDeviceAddress,
+            float translateX,
+            float translateY,
+            float translateZ,
+            int customIndex
+    ) {
+        TlasInstance {
+            if (blasDeviceAddress == 0L) {
+                throw new IllegalArgumentException("TLAS instance BLAS device address must not be null");
+            }
+            if (!Float.isFinite(translateX) || !Float.isFinite(translateY) || !Float.isFinite(translateZ)) {
+                throw new IllegalArgumentException("TLAS instance transform must be finite");
+            }
+            if (customIndex < 0 || customIndex > MAX_INSTANCE_CUSTOM_INDEX) {
+                throw new IllegalArgumentException("TLAS instance custom index outside 24-bit range: " + customIndex);
+            }
+        }
+
+        static TlasInstance identity(long blasDeviceAddress) {
+            return new TlasInstance(blasDeviceAddress, 0.0f, 0.0f, 0.0f, 0);
+        }
+
+        static TlasInstance section(SectionKey key, long blasDeviceAddress, int customIndex) {
+            Objects.requireNonNull(key, "key");
+            return new TlasInstance(
+                    blasDeviceAddress,
+                    key.x() * (float) SECTION_EDGE_BLOCKS,
+                    key.y() * (float) SECTION_EDGE_BLOCKS,
+                    key.z() * (float) SECTION_EDGE_BLOCKS,
+                    customIndex
+            );
+        }
     }
 }

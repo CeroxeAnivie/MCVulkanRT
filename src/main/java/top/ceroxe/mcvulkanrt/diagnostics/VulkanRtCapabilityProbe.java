@@ -40,6 +40,7 @@ import java.util.Set;
 public final class VulkanRtCapabilityProbe {
     private static final String APPLICATION_NAME = "MCVulkanRT";
     private static final String ENGINE_NAME = "MCVulkanRT-Probe";
+    private static final int NVIDIA_VENDOR_ID = 0x10DE;
 
     private VulkanRtCapabilityProbe() {
     }
@@ -244,20 +245,22 @@ public final class VulkanRtCapabilityProbe {
         }
 
         public boolean hardwareRayTracingReady() {
-            return devices.stream().anyMatch(DeviceReport::hardwareRayTracingReady);
+            return preferredDevice() != null;
         }
 
         public DeviceReport preferredDevice() {
-            DeviceReport discrete = devices.stream()
+            DeviceReport nvidiaDiscrete = devices.stream()
                     .filter(DeviceReport::hardwareRayTracingReady)
                     .filter(DeviceReport::discreteGpu)
+                    .filter(DeviceReport::nvidiaGpu)
                     .findFirst()
                     .orElse(null);
-            if (discrete != null) {
-                return discrete;
+            if (nvidiaDiscrete != null) {
+                return nvidiaDiscrete;
             }
             return devices.stream()
                     .filter(DeviceReport::hardwareRayTracingReady)
+                    .filter(DeviceReport::discreteGpu)
                     .findFirst()
                     .orElse(null);
         }
@@ -314,8 +317,14 @@ public final class VulkanRtCapabilityProbe {
             return deviceType == VK10.VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
         }
 
+        public boolean nvidiaGpu() {
+            return vendorId == NVIDIA_VENDOR_ID;
+        }
+
         public String summary() {
             return name + "{type=" + deviceTypeName(deviceType)
+                    + ", vendor=0x" + Integer.toHexString(vendorId)
+                    + ", device=0x" + Integer.toHexString(deviceId)
                     + ", api=" + apiVersionString(apiVersion)
                     + ", as=" + accelerationStructure
                     + "/" + accelerationStructureFeature

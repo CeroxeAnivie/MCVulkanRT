@@ -38,11 +38,25 @@ public final class SectionGeometryCache {
     ) {
         Objects.requireNonNull(encodedSections, "encodedSections");
         Objects.requireNonNull(removedSectionKeys, "removedSectionKeys");
+        Map<SectionKey, SectionGeometrySnapshot> geometryBatch = new HashMap<>();
+        for (SectionEncodedSnapshot encoded : encodedSections.values()) {
+            SectionGeometrySnapshot geometry = mesher.build(encoded);
+            geometryBatch.put(geometry.key(), geometry);
+        }
+        return applyPrepared(geometryBatch, removedSectionKeys, fullResyncRequested);
+    }
+
+    public ApplyResult applyPrepared(
+            Map<SectionKey, SectionGeometrySnapshot> geometryBatch,
+            Set<SectionKey> removedSectionKeys,
+            boolean fullResyncRequested
+    ) {
+        Objects.requireNonNull(geometryBatch, "geometryBatch");
+        Objects.requireNonNull(removedSectionKeys, "removedSectionKeys");
 
         int builtInBatch = 0;
         int removedInBatch = 0;
         int facesInBatch = 0;
-        Map<SectionKey, SectionGeometrySnapshot> geometryBatch = new HashMap<>();
         synchronized (lock) {
             if (fullResyncRequested) {
                 sections.clear();
@@ -52,15 +66,17 @@ public final class SectionGeometryCache {
                 removedInBatch = removeSections(removedSectionKeys);
             }
 
-            for (SectionEncodedSnapshot encoded : encodedSections.values()) {
-                SectionGeometrySnapshot geometry = mesher.build(encoded);
-                replaceSection(geometry.key(), geometry);
-                geometryBatch.put(geometry.key(), geometry);
+            for (Map.Entry<SectionKey, SectionGeometrySnapshot> entry : geometryBatch.entrySet()) {
+                SectionGeometrySnapshot geometry = entry.getValue();
+                if (!entry.getKey().equals(geometry.key())) {
+                    throw new IllegalArgumentException("geometryBatch key must match geometry key");
+                }
+                replaceSection(entry.getKey(), geometry);
                 builtInBatch++;
                 facesInBatch += geometry.faceCount();
             }
 
-            if (fullResyncRequested || !encodedSections.isEmpty() || !removedSectionKeys.isEmpty()) {
+            if (fullResyncRequested || !geometryBatch.isEmpty() || !removedSectionKeys.isEmpty()) {
                 appliedBatches++;
             }
             builtSections += builtInBatch;

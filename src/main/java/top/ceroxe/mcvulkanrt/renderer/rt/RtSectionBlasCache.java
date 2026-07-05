@@ -4,8 +4,13 @@ import org.lwjgl.vulkan.VkDevice;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
 
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -14,23 +19,36 @@ import java.util.Set;
  * Renderer section mesh 到 Vulkan BLAS 的第一层生产缓存。
  *
  * <p>这个缓存只持有已经 build 完成的 BLAS storage。vertex/index upload buffer 和 scratch
- * buffer 都是构建过程临时资源，会在同步提交完成后立即释放；这样可以先把 section
- * lifecycle 和 GPU AS lifecycle 对齐，后续再引入更复杂的异步 build queue。</p>
+ * buffer 都是构建过程临时资源，会在同步提交完成后立即释放。入站 mesh 先进入有预算的
+ * pending queue：世界初次加载可能一次带来数千个 section，直接在 render thread 上同步
+ * build 会造成秒级卡死；分帧推进可以让当前同步 Vulkan 提交流程保持简单，同时把最危险的
+ * stall 面积压到一个明确、可调的预算边界内。</p>
  */
 final class RtSectionBlasCache implements AutoCloseable {
+    private static final int DEFAULT_MAX_BUILDS_PER_FRAME = 8;
+    private static final long DEFAULT_MAX_TRIANGLES_PER_FRAME = 96_000L;
+    private static final String MAX_BUILDS_PER_FRAME_PROPERTY = "mcvulkanrt.rt.sectionBlas.maxBuildsPerFrame";
+    private static final String MAX_TRIANGLES_PER_FRAME_PROPERTY = "mcvulkanrt.rt.sectionBlas.maxTrianglesPerFrame";
+
     private final VkDevice device;
     private final long allocator;
     private final RtCommandContext commandContext;
     private final int scratchAlignmentBytes;
+    private final int maxBuildsPerFrame;
+    private final long maxTrianglesPerFrame;
+    private final PendingBuildQueue pendingBuilds = new PendingBuildQueue();
     private final Map<SectionKey, RtAccelerationStructure> sections = new HashMap<>();
     private final Map<SectionKey, Integer> sectionTriangleCounts = new HashMap<>();
     private long appliedBatches;
+    private long buildPasses;
+    private long budgetLimitedPasses;
     private long builtSections;
     private long removedSections;
     private long emptyMeshes;
     private long fullResyncClears;
     private long cachedTriangles;
     private long totalTrianglesBuilt;
+    private long revision;
     private boolean closed;
 
     RtSectionBlasCache(
@@ -38,6 +56,24 @@ final class RtSectionBlasCache implements AutoCloseable {
             long allocator,
             RtCommandContext commandContext,
             int scratchAlignmentBytes
+    ) {
+        this(
+                device,
+                allocator,
+                commandContext,
+                scratchAlignmentBytes,
+                positiveIntProperty(MAX_BUILDS_PER_FRAME_PROPERTY, DEFAULT_MAX_BUILDS_PER_FRAME),
+                positiveLongProperty(MAX_TRIANGLES_PER_FRAME_PROPERTY, DEFAULT_MAX_TRIANGLES_PER_FRAME)
+        );
+    }
+
+    RtSectionBlasCache(
+            VkDevice device,
+            long allocator,
+            RtCommandContext commandContext,
+            int scratchAlignmentBytes,
+            int maxBuildsPerFrame,
+            long maxTrianglesPerFrame
     ) {
         this.device = Objects.requireNonNull(device, "device");
         if (allocator == 0L) {
@@ -49,9 +85,17 @@ final class RtSectionBlasCache implements AutoCloseable {
             throw new IllegalArgumentException("scratchAlignmentBytes must be positive");
         }
         this.scratchAlignmentBytes = scratchAlignmentBytes;
+        if (maxBuildsPerFrame <= 0) {
+            throw new IllegalArgumentException("maxBuildsPerFrame must be positive");
+        }
+        if (maxTrianglesPerFrame <= 0L) {
+            throw new IllegalArgumentException("maxTrianglesPerFrame must be positive");
+        }
+        this.maxBuildsPerFrame = maxBuildsPerFrame;
+        this.maxTrianglesPerFrame = maxTrianglesPerFrame;
     }
 
-    synchronized void apply(
+    synchronized void enqueue(
             Collection<SectionTriangleMesh> builtMeshes,
             Set<SectionKey> removedSectionKeys,
             boolean fullResyncRequested
@@ -63,17 +107,19 @@ final class RtSectionBlasCache implements AutoCloseable {
         }
 
         if (fullResyncRequested) {
+            pendingBuilds.clear();
             closeAllSections();
             sections.clear();
             sectionTriangleCounts.clear();
             cachedTriangles = 0L;
             fullResyncClears++;
+            revision++;
         } else {
             removeSections(removedSectionKeys);
         }
 
         for (SectionTriangleMesh mesh : builtMeshes) {
-            replaceSection(mesh);
+            enqueueOrRemoveEmptyMesh(mesh);
         }
 
         if (fullResyncRequested || !builtMeshes.isEmpty() || !removedSectionKeys.isEmpty()) {
@@ -81,17 +127,87 @@ final class RtSectionBlasCache implements AutoCloseable {
         }
     }
 
+    synchronized void processFrameBudget() {
+        if (closed) {
+            throw new IllegalStateException("RT section BLAS cache is already closed");
+        }
+
+        int builtInPass = 0;
+        long trianglesInPass = 0L;
+        while (true) {
+            SectionTriangleMesh mesh = pendingBuilds.pollNext(
+                    builtInPass,
+                    trianglesInPass,
+                    maxBuildsPerFrame,
+                    maxTrianglesPerFrame
+            );
+            if (mesh == null) {
+                break;
+            }
+            buildAndReplaceSection(mesh);
+            builtInPass++;
+            trianglesInPass += mesh.triangleCount();
+        }
+
+        if (builtInPass > 0) {
+            buildPasses++;
+        }
+        if (!pendingBuilds.isEmpty()) {
+            budgetLimitedPasses++;
+        }
+    }
+
     synchronized String summary(String name) {
         return name
                 + "{cachedSections=" + sections.size()
+                + ", pendingSections=" + pendingBuilds.size()
                 + ", appliedBatches=" + appliedBatches
+                + ", buildPasses=" + buildPasses
+                + ", budgetLimitedPasses=" + budgetLimitedPasses
                 + ", builtSections=" + builtSections
                 + ", removedSections=" + removedSections
                 + ", emptyMeshes=" + emptyMeshes
                 + ", cachedTriangles=" + cachedTriangles
+                + ", pendingTriangles=" + pendingBuilds.pendingTriangles()
                 + ", totalTrianglesBuilt=" + totalTrianglesBuilt
+                + ", revision=" + revision
+                + ", enqueuedSections=" + pendingBuilds.enqueuedSections()
+                + ", replacedPendingSections=" + pendingBuilds.replacedSections()
+                + ", cancelledPendingSections=" + pendingBuilds.cancelledSections()
+                + ", maxBuildsPerFrame=" + maxBuildsPerFrame
+                + ", maxTrianglesPerFrame=" + maxTrianglesPerFrame
                 + ", fullResyncClears=" + fullResyncClears
                 + "}";
+    }
+
+    synchronized TlasBuildInput snapshotTlasBuildInput() {
+        if (closed) {
+            throw new IllegalStateException("RT section BLAS cache is already closed");
+        }
+
+        List<Map.Entry<SectionKey, RtAccelerationStructure>> entries = new ArrayList<>(sections.entrySet());
+        entries.sort(Comparator
+                .comparingInt((Map.Entry<SectionKey, RtAccelerationStructure> entry) -> entry.getKey().x())
+                .thenComparingInt(entry -> entry.getKey().y())
+                .thenComparingInt(entry -> entry.getKey().z()));
+
+        List<RtAccelerationStructure.TlasInstance> instances = new ArrayList<>(entries.size());
+        for (int index = 0; index < entries.size(); index++) {
+            Map.Entry<SectionKey, RtAccelerationStructure> entry = entries.get(index);
+            instances.add(RtAccelerationStructure.TlasInstance.section(
+                    entry.getKey(),
+                    entry.getValue().deviceAddress(),
+                    index
+            ));
+        }
+
+        return new TlasBuildInput(
+                revision,
+                instances,
+                pendingBuilds.size(),
+                pendingBuilds.pendingTriangles(),
+                cachedTriangles
+        );
     }
 
     @Override
@@ -100,20 +216,25 @@ final class RtSectionBlasCache implements AutoCloseable {
             return;
         }
         closed = true;
+        pendingBuilds.clear();
         closeAllSections();
         sections.clear();
         sectionTriangleCounts.clear();
         cachedTriangles = 0L;
     }
 
-    private void replaceSection(SectionTriangleMesh mesh) {
+    private void enqueueOrRemoveEmptyMesh(SectionTriangleMesh mesh) {
         Objects.requireNonNull(mesh, "mesh");
         if (mesh.triangleCount() == 0) {
             emptyMeshes++;
+            pendingBuilds.cancel(mesh.key());
             removeSection(mesh.key());
             return;
         }
+        pendingBuilds.enqueue(mesh);
+    }
 
+    private void buildAndReplaceSection(SectionTriangleMesh mesh) {
         RtAccelerationStructure blas = RtAccelerationStructure.buildSectionBlas(
                 device,
                 allocator,
@@ -141,10 +262,12 @@ final class RtSectionBlasCache implements AutoCloseable {
             cachedTriangles -= previousTriangles;
         }
         totalTrianglesBuilt += mesh.triangleCount();
+        revision++;
     }
 
     private void removeSections(Set<SectionKey> removedSectionKeys) {
         for (SectionKey key : removedSectionKeys) {
+            pendingBuilds.cancel(key);
             removeSection(key);
         }
     }
@@ -158,6 +281,7 @@ final class RtSectionBlasCache implements AutoCloseable {
                 cachedTriangles -= triangles;
             }
             removedSections++;
+            revision++;
         }
     }
 
@@ -177,6 +301,147 @@ final class RtSectionBlasCache implements AutoCloseable {
         }
         if (failure != null) {
             throw failure;
+        }
+    }
+
+    private static int positiveIntProperty(String name, int defaultValue) {
+        String value = System.getProperty(name);
+        if (value == null || value.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            int parsed = Integer.parseInt(value);
+            return parsed > 0 ? parsed : defaultValue;
+        } catch (NumberFormatException ignored) {
+            return defaultValue;
+        }
+    }
+
+    private static long positiveLongProperty(String name, long defaultValue) {
+        String value = System.getProperty(name);
+        if (value == null || value.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            long parsed = Long.parseLong(value);
+            return parsed > 0L ? parsed : defaultValue;
+        } catch (NumberFormatException ignored) {
+            return defaultValue;
+        }
+    }
+
+    static final class PendingBuildQueue {
+        private final LinkedHashMap<SectionKey, SectionTriangleMesh> meshes = new LinkedHashMap<>();
+        private long pendingTriangles;
+        private long enqueuedSections;
+        private long replacedSections;
+        private long cancelledSections;
+
+        void enqueue(SectionTriangleMesh mesh) {
+            Objects.requireNonNull(mesh, "mesh");
+            if (mesh.triangleCount() <= 0) {
+                throw new IllegalArgumentException("pending BLAS build mesh must contain triangles");
+            }
+            SectionTriangleMesh previous = meshes.put(mesh.key(), mesh);
+            enqueuedSections++;
+            pendingTriangles += mesh.triangleCount();
+            if (previous != null) {
+                replacedSections++;
+                pendingTriangles -= previous.triangleCount();
+            }
+        }
+
+        SectionTriangleMesh pollNext(
+                int builtInPass,
+                long trianglesInPass,
+                int maxBuildsPerFrame,
+                long maxTrianglesPerFrame
+        ) {
+            if (builtInPass >= maxBuildsPerFrame || meshes.isEmpty()) {
+                return null;
+            }
+
+            Iterator<Map.Entry<SectionKey, SectionTriangleMesh>> iterator = meshes.entrySet().iterator();
+            Map.Entry<SectionKey, SectionTriangleMesh> entry = iterator.next();
+            SectionTriangleMesh mesh = entry.getValue();
+            if (builtInPass > 0 && trianglesInPass + mesh.triangleCount() > maxTrianglesPerFrame) {
+                return null;
+            }
+
+            iterator.remove();
+            pendingTriangles -= mesh.triangleCount();
+            return mesh;
+        }
+
+        boolean cancel(SectionKey key) {
+            Objects.requireNonNull(key, "key");
+            SectionTriangleMesh removed = meshes.remove(key);
+            if (removed == null) {
+                return false;
+            }
+            cancelledSections++;
+            pendingTriangles -= removed.triangleCount();
+            return true;
+        }
+
+        void clear() {
+            if (!meshes.isEmpty()) {
+                cancelledSections += meshes.size();
+            }
+            meshes.clear();
+            pendingTriangles = 0L;
+        }
+
+        boolean isEmpty() {
+            return meshes.isEmpty();
+        }
+
+        int size() {
+            return meshes.size();
+        }
+
+        long pendingTriangles() {
+            return pendingTriangles;
+        }
+
+        long enqueuedSections() {
+            return enqueuedSections;
+        }
+
+        long replacedSections() {
+            return replacedSections;
+        }
+
+        long cancelledSections() {
+            return cancelledSections;
+        }
+    }
+
+    record TlasBuildInput(
+            long revision,
+            List<RtAccelerationStructure.TlasInstance> instances,
+            int pendingSectionBuilds,
+            long pendingTriangles,
+            long cachedTriangles
+    ) {
+        TlasBuildInput {
+            instances = List.copyOf(instances);
+            if (revision < 0L) {
+                throw new IllegalArgumentException("revision must not be negative");
+            }
+            if (pendingSectionBuilds < 0) {
+                throw new IllegalArgumentException("pendingSectionBuilds must not be negative");
+            }
+            if (pendingTriangles < 0L) {
+                throw new IllegalArgumentException("pendingTriangles must not be negative");
+            }
+            if (cachedTriangles < 0L) {
+                throw new IllegalArgumentException("cachedTriangles must not be negative");
+            }
+        }
+
+        boolean hasPendingSectionBuilds() {
+            return pendingSectionBuilds > 0;
         }
     }
 }

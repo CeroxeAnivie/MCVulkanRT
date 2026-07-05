@@ -11,14 +11,21 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionGeometryCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMaterialCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshCache;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 public final class RtCoreSelfTest {
     private static final int VK_SUCCESS = 0;
+    private static final int VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU = 1;
     private static final int VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU = 2;
     private static final int VK_API_VERSION_1_2 = makeApiVersion(1, 2, 0);
+    private static final int NVIDIA_VENDOR_ID = 0x10DE;
+    private static final int AMD_VENDOR_ID = 0x1002;
+    private static final int INTEL_VENDOR_ID = 0x8086;
 
     private RtCoreSelfTest() {
     }
@@ -30,6 +37,10 @@ public final class RtCoreSelfTest {
         disablesWhenNativeBackendFails();
         closesRetainedNativeBackendResources();
         disablesWhenNativeBackendUpdateFailsAndClosesResources();
+        pumpsReadyBackendOnEmptyFrames();
+        prefersNvidiaDiscreteRtDevice();
+        rejectsIntegratedRtDeviceForProduction();
+        queuesSectionBlasBuildsWithBackpressure();
         closesResourcesInReverseOrder();
         closesAllResourcesWhenSomeCloseFails();
         rejectsRetainAfterClose();
@@ -126,6 +137,70 @@ public final class RtCoreSelfTest {
         require("closed".contentEquals(closed), "backend update failure should close retained resources");
     }
 
+    private static void pumpsReadyBackendOnEmptyFrames() {
+        int[] backendPumps = {0};
+        GuardedRtCore rtCore = new GuardedRtCore((capability, scope) -> new GuardedRtCore.NativeBackend() {
+            @Override
+            public void acceptFrameUpdate(RendererFrameUpdate update) {
+                require(!update.hasChanges(), "test backend should receive the empty frame");
+                backendPumps[0]++;
+            }
+
+            @Override
+            public String summary() {
+                return "nativeBackend=pumped";
+            }
+        });
+        rtCore.acceptCapability(capability(true));
+        rtCore.acceptFrameUpdate(emptyFrameUpdate());
+
+        require(backendPumps[0] == 1, "ready backend should be pumped even when the scene has no new changes");
+        require(rtCore.summary().acceptedFrameUpdates() == 0L, "empty backend pumps must not inflate accepted update telemetry");
+    }
+
+    private static void prefersNvidiaDiscreteRtDevice() {
+        VulkanRtCapabilityProbe.Result result = capability(List.of(
+                device("AMD RT Device", AMD_VENDOR_ID, 10, VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, true),
+                device("NVIDIA RT Device", NVIDIA_VENDOR_ID, 20, VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, true)
+        ));
+
+        require(result.hardwareRayTracingReady(), "discrete RT capability should be production ready");
+        require("NVIDIA RT Device".equals(result.preferredDevice().name()), "NVIDIA discrete RT device should be preferred");
+    }
+
+    private static void rejectsIntegratedRtDeviceForProduction() {
+        VulkanRtCapabilityProbe.Result result = capability(List.of(
+                device("Integrated RT Device", INTEL_VENDOR_ID, 30, VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, true)
+        ));
+
+        require(!result.hardwareRayTracingReady(), "integrated GPU must not satisfy the production RT gate");
+        require(result.preferredDevice() == null, "integrated GPU must not become the preferred production RT device");
+    }
+
+    private static void queuesSectionBlasBuildsWithBackpressure() {
+        RtSectionBlasCache.PendingBuildQueue queue = new RtSectionBlasCache.PendingBuildQueue();
+        SectionKey first = new SectionKey(31, 4, 32);
+        SectionKey second = new SectionKey(33, 4, 34);
+
+        queue.enqueue(singleFaceMesh(first, 1));
+        queue.enqueue(singleFaceMesh(second, 2));
+        queue.enqueue(singleFaceMesh(first, 3));
+
+        require(queue.size() == 2, "queue should keep only the latest mesh per section");
+        require(queue.pendingTriangles() == 4L, "pending triangle count should reflect replacement");
+        require(queue.enqueuedSections() == 3L, "enqueue telemetry should include replaced work");
+        require(queue.replacedSections() == 1L, "replacement telemetry mismatch");
+
+        SectionTriangleMesh firstPolled = queue.pollNext(0, 0L, 8, 3L);
+        require(firstPolled != null && firstPolled.key().equals(first), "first section should keep its original queue order");
+        require(queue.pollNext(1, firstPolled.triangleCount(), 8, 3L) == null, "triangle budget should stop after first build");
+        require(queue.size() == 1, "budget stop must leave later work pending");
+
+        require(queue.cancel(second), "queued section removal should cancel pending work");
+        require(queue.size() == 0, "cancelled work should leave no pending mesh");
+        require(queue.cancelledSections() == 1L, "cancel telemetry mismatch");
+    }
+
     private static void closesResourcesInReverseOrder() {
         RtResourceScope scope = new RtResourceScope();
         StringBuilder order = new StringBuilder();
@@ -187,12 +262,58 @@ public final class RtCoreSelfTest {
         return new RendererFrameUpdate(batch, material, geometry, mesh);
     }
 
+    private static RendererFrameUpdate emptyFrameUpdate() {
+        return RendererFrameUpdate.empty(new SceneUpdateBatch(
+                Set.of(),
+                Set.of(),
+                Set.of(),
+                Set.of(),
+                Map.of(),
+                false,
+                0L,
+                0L,
+                0L,
+                0L,
+                0L,
+                0L,
+                0L
+        ));
+    }
+
     private static VulkanRtCapabilityProbe.Result capability(boolean ready) {
-        VulkanRtCapabilityProbe.DeviceReport device = new VulkanRtCapabilityProbe.DeviceReport(
+        return capability(List.of(device(
                 ready ? "Ready RT Device" : "Unsupported Device",
-                0x10DE,
+                NVIDIA_VENDOR_ID,
                 1,
                 VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU,
+                ready
+        )));
+    }
+
+    private static VulkanRtCapabilityProbe.Result capability(List<VulkanRtCapabilityProbe.DeviceReport> devices) {
+        return new VulkanRtCapabilityProbe.Result(
+                VK_API_VERSION_1_2,
+                true,
+                false,
+                "ok",
+                VK_SUCCESS,
+                "",
+                devices
+        );
+    }
+
+    private static VulkanRtCapabilityProbe.DeviceReport device(
+            String name,
+            int vendorId,
+            int deviceId,
+            int deviceType,
+            boolean ready
+    ) {
+        return new VulkanRtCapabilityProbe.DeviceReport(
+                name,
+                vendorId,
+                deviceId,
+                deviceType,
                 VK_API_VERSION_1_2,
                 ready,
                 ready,
@@ -205,15 +326,6 @@ public final class RtCoreSelfTest {
                 ready,
                 ready
         );
-        return new VulkanRtCapabilityProbe.Result(
-                VK_API_VERSION_1_2,
-                true,
-                false,
-                "ok",
-                VK_SUCCESS,
-                "",
-                List.of(device)
-        );
     }
 
     private static int makeApiVersion(int major, int minor, int patch) {
@@ -225,6 +337,22 @@ public final class RtCoreSelfTest {
         byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         java.util.Arrays.fill(ids, blockStateId);
         return new SectionVoxelSnapshot(key, ids, fluids, false, false);
+    }
+
+    private static SectionTriangleMesh singleFaceMesh(SectionKey key, int blockStateId) {
+        return new SectionTriangleMesh(
+                key,
+                new short[]{
+                        0, 0, 0,
+                        1, 0, 0,
+                        1, 1, 0,
+                        0, 1, 0,
+                },
+                new int[]{0, 1, 2, 0, 2, 3},
+                new int[]{blockStateId},
+                new byte[]{0},
+                new byte[]{0}
+        );
     }
 
     private static void require(boolean condition, String message) {

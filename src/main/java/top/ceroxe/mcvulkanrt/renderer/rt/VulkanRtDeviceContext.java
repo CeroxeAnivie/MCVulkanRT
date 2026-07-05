@@ -48,7 +48,7 @@ import java.util.Set;
  *
  * <p>这个 context 建立独立的 Vulkan instance、logical device、queue、VMA allocator
  * 和第一批 RT native resource，用来证明 capability gate 之后可以可靠进入真实
- * Vulkan RT 调用路径。它仍不创建 surface、swapchain、descriptor pool、TLAS、SBT
+ * Vulkan RT 调用路径。它仍不创建 surface、swapchain、descriptor pool、SBT
  * 或 shader pipeline。</p>
  */
 final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
@@ -62,7 +62,9 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     private final RtCommandContext commandContext;
     private final RtGpuBuffer bootstrapBuffer;
     private final RtAccelerationStructure bootstrapBlas;
+    private final RtAccelerationStructure bootstrapTlas;
     private final RtSectionBlasCache sectionBlasCache;
+    private final RtWorldTlasCache worldTlasCache;
     private final String deviceName;
     private final int queueFamilyIndex;
     private final int accelerationStructureScratchAlignment;
@@ -75,7 +77,9 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             RtCommandContext commandContext,
             RtGpuBuffer bootstrapBuffer,
             RtAccelerationStructure bootstrapBlas,
+            RtAccelerationStructure bootstrapTlas,
             RtSectionBlasCache sectionBlasCache,
+            RtWorldTlasCache worldTlasCache,
             String deviceName,
             int queueFamilyIndex,
             int accelerationStructureScratchAlignment,
@@ -87,7 +91,9 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         this.commandContext = Objects.requireNonNull(commandContext, "commandContext");
         this.bootstrapBuffer = Objects.requireNonNull(bootstrapBuffer, "bootstrapBuffer");
         this.bootstrapBlas = Objects.requireNonNull(bootstrapBlas, "bootstrapBlas");
+        this.bootstrapTlas = Objects.requireNonNull(bootstrapTlas, "bootstrapTlas");
         this.sectionBlasCache = Objects.requireNonNull(sectionBlasCache, "sectionBlasCache");
+        this.worldTlasCache = Objects.requireNonNull(worldTlasCache, "worldTlasCache");
         this.deviceName = Objects.requireNonNull(deviceName, "deviceName");
         this.queueFamilyIndex = queueFamilyIndex;
         this.accelerationStructureScratchAlignment = accelerationStructureScratchAlignment;
@@ -154,6 +160,14 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                     scratchAlignment
             );
             contextScope.retain("rt bootstrap blas", bootstrapBlas);
+            RtAccelerationStructure bootstrapTlas = RtAccelerationStructure.buildBootstrapTlas(
+                    device,
+                    allocator,
+                    commandContext,
+                    scratchAlignment,
+                    bootstrapBlas
+            );
+            contextScope.retain("rt bootstrap tlas", bootstrapTlas);
             RtSectionBlasCache sectionBlasCache = new RtSectionBlasCache(
                     device,
                     allocator,
@@ -161,6 +175,13 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                     scratchAlignment
             );
             contextScope.retain("rt section blas cache", sectionBlasCache);
+            RtWorldTlasCache worldTlasCache = new RtWorldTlasCache(
+                    device,
+                    allocator,
+                    commandContext,
+                    scratchAlignment
+            );
+            contextScope.retain("rt world tlas cache", worldTlasCache);
             contextScope.retain("rt queue idle before native resource destroy", () ->
                     checkVk(VK10.vkQueueWaitIdle(queue), "vkQueueWaitIdle.closeBarrier")
             );
@@ -173,7 +194,9 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                     commandContext,
                     bootstrapBuffer,
                     bootstrapBlas,
+                    bootstrapTlas,
                     sectionBlasCache,
+                    worldTlasCache,
                     physicalDevice.properties().deviceNameString(),
                     queueFamilyIndex,
                     scratchAlignment,
@@ -188,11 +211,15 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     @Override
     public void acceptFrameUpdate(RendererFrameUpdate update) {
         Objects.requireNonNull(update, "update");
-        sectionBlasCache.apply(
-                update.meshResult().builtMeshes().values(),
-                update.batch().removedSections(),
-                update.batch().fullResyncRequested()
-        );
+        if (update.hasChanges()) {
+            sectionBlasCache.enqueue(
+                    update.meshResult().builtMeshes().values(),
+                    update.batch().removedSections(),
+                    update.batch().fullResyncRequested()
+            );
+        }
+        sectionBlasCache.processFrameBudget();
+        worldTlasCache.processFrameBudget(sectionBlasCache);
     }
 
     @Override
@@ -206,7 +233,9 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                 + ", " + bootstrapBuffer.summary("bootstrapBuffer")
                 + ", asScratchAlign=" + accelerationStructureScratchAlignment
                 + ", " + bootstrapBlas.summary("bootstrapBlas")
+                + ", " + bootstrapTlas.summary("bootstrapTlas")
                 + ", " + sectionBlasCache.summary("sectionBlasCache")
+                + ", " + worldTlasCache.summary("worldTlasCache")
                 + ", enabledExtensions=" + enabledExtensions;
     }
 
@@ -258,7 +287,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         PointerBuffer devices = stack.mallocPointer(count.get(0));
         checkVk(VK10.vkEnumeratePhysicalDevices(instance, count, devices), "vkEnumeratePhysicalDevices.devices");
 
-        SelectedPhysicalDevice fallback = null;
+        SelectedPhysicalDevice fallbackDiscrete = null;
         for (int index = 0; index < count.get(0); index++) {
             VkPhysicalDevice device = new VkPhysicalDevice(devices.get(index), instance);
             try (MemoryStack deviceStack = MemoryStack.stackPush()) {
@@ -278,16 +307,16 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                 if (matchesPreferred(properties, preferred)) {
                     return candidate;
                 }
-                if (fallback == null) {
-                    fallback = candidate;
+                if (properties.deviceType() == VK10.VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU && fallbackDiscrete == null) {
+                    fallbackDiscrete = candidate;
                 }
             }
         }
 
-        if (fallback != null) {
-            return fallback;
+        if (fallbackDiscrete != null) {
+            return fallbackDiscrete;
         }
-        throw new IllegalStateException("no physical device satisfies Vulkan RT device creation requirements");
+        throw new IllegalStateException("no discrete physical device satisfies Vulkan RT device creation requirements");
     }
 
     private static boolean matchesPreferred(
@@ -296,7 +325,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     ) {
         return properties.vendorID() == preferred.vendorId()
                 && properties.deviceID() == preferred.deviceId()
-                && properties.deviceNameString().equals(preferred.name());
+                && properties.deviceType() == preferred.deviceType();
     }
 
     private static int selectQueueFamily(MemoryStack stack, VkPhysicalDevice device) {
