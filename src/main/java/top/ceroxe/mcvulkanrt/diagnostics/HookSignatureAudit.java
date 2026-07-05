@@ -61,6 +61,13 @@ public final class HookSignatureAudit {
                     "int"
             ),
             TargetMethod.of(
+                    "chunk unload",
+                    "net.minecraft.client.multiplayer.ClientChunkCache",
+                    "drop",
+                    "void",
+                    "net.minecraft.world.level.ChunkPos"
+            ),
+            TargetMethod.of(
                     "block mutation",
                     "net.minecraft.world.level.chunk.LevelChunk",
                     "setBlockState",

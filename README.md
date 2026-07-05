@@ -61,10 +61,11 @@ mods\fabric-api-0.154.0+26.2.jar
 - 只做 LWJGL Vulkan binding 与 Mojang Vulkan backend 可见性探测。
 - Renderer 生命周期已有显式状态机。
 - 已有 Mixin 观测配置，但只做日志、计数和 renderer-owned scene database 脏标记。
-- Mixin hook 入口被限制在 frame lifecycle、level render lifecycle、section dirty、block mutation、chunk packet replacement。
+- Mixin hook 入口被限制在 frame lifecycle、level render lifecycle、section dirty、block mutation、chunk packet replacement、chunk unload。
 - Scene database 不持有 Minecraft 对象，只保存 chunk / section 坐标键，并支持后端原子 drain 不可变 `SceneUpdateBatch`。
 - `RendererUpdateLoop` 已接入帧末 hook，会在每帧末消费 pending scene update batch。
 - `LevelChunk.replaceWithPacketData(...)` 后会提取 renderer-owned chunk section voxel snapshot：每个 section 保存 4096 个 block state id 和 fluid amount。
+- `ClientChunkCache.drop(ChunkPos)` 后会产生 renderer-owned chunk unload / section removal batch，material / geometry / mesh cache 会级联删除对应 section。
 - `SectionMaterialCache` 会把 raw voxel snapshot 编码成 palette + RLE 的 `SectionEncodedSnapshot`。
 - `SectionGeometryCache` 会从 encoded section 构建保守 section-local face proxy，作为后续 meshlet / BLAS 输入前置层。
 - `SectionMeshCache` 会把 section-local face proxy 转成 triangle/index CPU staging mesh，并保留 per-face material/direction metadata。
@@ -113,7 +114,7 @@ gradlew.bat compileJava --no-daemon
 gradlew.bat sceneDatabaseSelfTest --no-daemon --offline --console=plain
 ```
 
-最新耗时：12 秒。
+最新耗时：13 秒。
 
 已执行并通过：
 
@@ -121,7 +122,7 @@ gradlew.bat sceneDatabaseSelfTest --no-daemon --offline --console=plain
 gradlew.bat remapJar --no-daemon --offline --console=plain
 ```
 
-最新耗时：21 秒。
+最新耗时：6 秒。
 
 可用产物：
 
@@ -167,11 +168,14 @@ net.minecraft.client.renderer.GameRenderer.renderLevel(DeltaTracker)
 net.minecraft.client.renderer.LevelRenderer.render(...)
 net.minecraft.client.multiplayer.ClientLevel.setSectionDirtyWithNeighbors(int, int, int)
 net.minecraft.client.multiplayer.ClientLevel.setSectionRangeDirty(...)
+net.minecraft.client.multiplayer.ClientChunkCache.drop(ChunkPos)
 net.minecraft.world.level.chunk.LevelChunk.setBlockState(...)
 net.minecraft.world.level.chunk.LevelChunk.replaceWithPacketData(...)
 ```
 
-Mod 启动阶段会执行 `HookSignatureAudit`。在 `26.2-RT-TEST` 烟测中，7 个目标签名全部通过：
+Mod 启动阶段会执行 `HookSignatureAudit`。当前代码审计目标为 8 个，其中新增的 `ClientChunkCache.drop(ChunkPos)` 已通过本地 `javap -public -s` 只读确认。
+
+历史烟测记录：在新增 chunk unload hook 之前，`26.2-RT-TEST` 烟测中 7 个旧目标签名全部通过：
 
 ```text
 present=7/7, missing=none
@@ -227,10 +231,10 @@ Minecraft 26.2 world bridge
 
 1. 在不打扰桌面的前提下继续做静默审计；需要可见窗口或进入世界的验证必须先确认。
 2. 进入实际世界后验证 frame lifecycle、level render lifecycle、chunk dirty lifecycle 的运行时计数。
-3. 为 material / geometry / mesh cache 增加容量预算、统计和卸载失效语义，避免长时间跑图时 CPU staging 无限增长。
+3. 为 material / geometry / mesh cache 增加容量预算和更细的内存压力诊断，避免长时间跑图时 CPU staging 无限增长。
 4. 设计 Vulkan capability probe 的延迟执行点，必须避开 Minecraft backend 初始化竞争。
 5. 判断复用 Minecraft 26.2 Vulkan device/surface 是否可行；如果不能满足 `VK_KHR_acceleration_structure` 和 `VK_KHR_ray_tracing_pipeline`，就走独立 Vulkan RT context。
-6. 进入可视化 MC 后校准真实 block shape、透明材质、fluid 和跨 section 邻接剔除规则。
+6. 进入可视化 MC 后校准真实 block shape、透明材质、fluid、跨 section 邻接剔除和 chunk unload 运行时计数。
 
 ## 严禁事项
 

@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.renderer.scene;
 
 import java.util.HashSet;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
 
@@ -17,11 +18,15 @@ public final class SceneDatabase {
     private final Object lock = new Object();
     private final Set<SectionKey> dirtySections = new HashSet<>();
     private final Set<ChunkKey> dirtyChunks = new HashSet<>();
+    private final Set<SectionKey> removedSections = new HashSet<>();
+    private final Set<ChunkKey> unloadedChunks = new HashSet<>();
     private final Map<SectionKey, SectionVoxelSnapshot> sectionSnapshots = new HashMap<>();
     private long sectionDirtyMarks;
     private long blockMutationMarks;
     private long chunkPacketReplacementMarks;
     private long chunkSnapshotReplacements;
+    private long chunkUnloadMarks;
+    private long sectionSnapshotRemovals;
     private long fullResyncRequests;
     private boolean fullResyncRequested;
 
@@ -69,19 +74,39 @@ public final class SceneDatabase {
 
     public void markChunkPacketReplacement(int chunkX, int chunkZ) {
         synchronized (lock) {
-            dirtyChunks.add(new ChunkKey(chunkX, chunkZ));
+            ChunkKey chunkKey = new ChunkKey(chunkX, chunkZ);
+            if (!unloadedChunks.contains(chunkKey)) {
+                dirtyChunks.add(chunkKey);
+            }
             chunkPacketReplacementMarks++;
         }
     }
 
     public void replaceChunkSnapshot(ChunkSnapshot snapshot) {
         synchronized (lock) {
-            dirtyChunks.add(snapshot.chunkKey());
+            ChunkKey chunkKey = snapshot.chunkKey();
+            dirtyChunks.add(chunkKey);
+            unloadedChunks.remove(chunkKey);
+            Set<SectionKey> incomingSections = new HashSet<>();
             for (SectionVoxelSnapshot section : snapshot.sections()) {
+                incomingSections.add(section.key());
                 sectionSnapshots.put(section.key(), section);
                 dirtySections.add(section.key());
+                removedSections.remove(section.key());
             }
+            sectionSnapshotRemovals += removeStaleChunkSectionsLocked(chunkKey, incomingSections);
             chunkSnapshotReplacements++;
+        }
+    }
+
+    public void unloadChunk(int chunkX, int chunkZ) {
+        synchronized (lock) {
+            ChunkKey chunkKey = new ChunkKey(chunkX, chunkZ);
+            dirtyChunks.remove(chunkKey);
+            removeDirtySectionsLocked(chunkKey);
+            unloadedChunks.add(chunkKey);
+            sectionSnapshotRemovals += removeChunkSectionsLocked(chunkKey);
+            chunkUnloadMarks++;
         }
     }
 
@@ -103,6 +128,8 @@ public final class SceneDatabase {
             SceneUpdateBatch batch = batchLocked();
             dirtySections.clear();
             dirtyChunks.clear();
+            removedSections.clear();
+            unloadedChunks.clear();
             fullResyncRequested = false;
             return batch;
         }
@@ -112,6 +139,8 @@ public final class SceneDatabase {
         synchronized (lock) {
             dirtySections.clear();
             dirtyChunks.clear();
+            removedSections.clear();
+            unloadedChunks.clear();
             sectionSnapshots.clear();
             fullResyncRequested = false;
         }
@@ -123,9 +152,46 @@ public final class SceneDatabase {
 
     private void markSectionDirtyLocked(int sectionX, int sectionY, int sectionZ) {
         SectionKey key = new SectionKey(sectionX, sectionY, sectionZ);
-        dirtySections.add(key);
-        dirtyChunks.add(key.chunkKey());
+        ChunkKey chunkKey = key.chunkKey();
         sectionDirtyMarks++;
+        if (unloadedChunks.contains(chunkKey)) {
+            return;
+        }
+        dirtySections.add(key);
+        dirtyChunks.add(chunkKey);
+    }
+
+    private int removeChunkSectionsLocked(ChunkKey chunkKey) {
+        return removeChunkSectionsLocked(chunkKey, Set.of());
+    }
+
+    private int removeStaleChunkSectionsLocked(ChunkKey chunkKey, Set<SectionKey> retainedSections) {
+        return removeChunkSectionsLocked(chunkKey, retainedSections);
+    }
+
+    private int removeChunkSectionsLocked(ChunkKey chunkKey, Set<SectionKey> retainedSections) {
+        int removedCount = 0;
+        Iterator<Map.Entry<SectionKey, SectionVoxelSnapshot>> iterator = sectionSnapshots.entrySet().iterator();
+        while (iterator.hasNext()) {
+            SectionKey sectionKey = iterator.next().getKey();
+            if (!sectionKey.chunkKey().equals(chunkKey) || retainedSections.contains(sectionKey)) {
+                continue;
+            }
+            iterator.remove();
+            dirtySections.remove(sectionKey);
+            removedSections.add(sectionKey);
+            removedCount++;
+        }
+        return removedCount;
+    }
+
+    private void removeDirtySectionsLocked(ChunkKey chunkKey) {
+        Iterator<SectionKey> iterator = dirtySections.iterator();
+        while (iterator.hasNext()) {
+            if (iterator.next().chunkKey().equals(chunkKey)) {
+                iterator.remove();
+            }
+        }
     }
 
     private SceneUpdateBatch batchLocked() {
@@ -140,12 +206,16 @@ public final class SceneDatabase {
         return new SceneUpdateBatch(
                 dirtySections,
                 dirtyChunks,
+                removedSections,
+                unloadedChunks,
                 changedSnapshots,
                 fullResyncRequested,
                 sectionDirtyMarks,
                 blockMutationMarks,
                 chunkPacketReplacementMarks,
                 chunkSnapshotReplacements,
+                chunkUnloadMarks,
+                sectionSnapshotRemovals,
                 fullResyncRequests
         );
     }

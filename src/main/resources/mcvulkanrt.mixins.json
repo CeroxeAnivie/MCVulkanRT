@@ -6,6 +6,7 @@
     "MinecraftMixin",
     "GameRendererMixin",
     "LevelRendererMixin",
+    "ClientChunkCacheMixin",
     "ClientLevelMixin",
     "LevelChunkMixin"
   ],

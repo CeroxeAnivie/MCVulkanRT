@@ -11,6 +11,8 @@ public final class SceneDatabaseSelfTest {
         handlesRangeNearIntegerLimit();
         repeatedKeysCanBeMarkedAfterDrain();
         drainsChunkSnapshotsWithDirtyBatch();
+        unloadsChunkSnapshotsWithRemovalBatch();
+        replacesChunkSnapshotAndRemovesStaleSections();
         protectsSectionVoxelSnapshotImmutability();
         protectsSectionSnapshotAccessorImmutability();
         encodesSectionSnapshotsAsPaletteRle();
@@ -21,6 +23,7 @@ public final class SceneDatabaseSelfTest {
         buildsTriangleMeshFromSectionGeometry();
         emitsOutwardTriangleWindingForEachFaceDirection();
         appliesGeometryBatchesToMeshCache();
+        appliesSectionRemovalsAcrossCaches();
         System.out.println("SceneDatabaseSelfTest passed");
     }
 
@@ -110,6 +113,49 @@ public final class SceneDatabaseSelfTest {
         require(batch.totalChunkSnapshotReplacements() == 1L, "chunk snapshot total mismatch");
     }
 
+    private static void unloadsChunkSnapshotsWithRemovalBatch() {
+        SceneDatabase database = new SceneDatabase();
+        ChunkKey chunkKey = new ChunkKey(8, 9);
+        SectionKey bottom = new SectionKey(8, -4, 9);
+        SectionKey top = new SectionKey(8, -3, 9);
+        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, -4,
+                java.util.List.of(filledSection(bottom, 42), filledSection(top, 43))));
+        database.markSectionDirty(bottom.x(), bottom.y(), bottom.z());
+        database.unloadChunk(chunkKey.x(), chunkKey.z());
+        database.markSectionDirty(bottom.x(), bottom.y(), bottom.z());
+        database.markChunkPacketReplacement(chunkKey.x(), chunkKey.z());
+
+        SceneUpdateBatch batch = database.drainPendingUpdates();
+        require(batch.unloadedChunks().contains(chunkKey), "chunk unload batch should contain unloaded chunk");
+        require(batch.removedSections().contains(bottom), "chunk unload should remove first cached section");
+        require(batch.removedSections().contains(top), "chunk unload should remove second cached section");
+        require(!batch.dirtySections().contains(bottom), "chunk unload should clear pending dirty section from same chunk");
+        require(!batch.dirtyChunks().contains(chunkKey), "chunk unload should clear pending dirty chunk mark");
+        require(batch.sectionSnapshotCount() == 0, "unloaded sections should not be emitted as changed snapshots");
+        require(batch.totalChunkUnloadMarks() == 1L, "chunk unload total mismatch");
+        require(batch.totalSectionSnapshotRemovals() == 2L, "section removal total mismatch");
+        require(batch.totalSectionDirtyMarks() == 2L, "ignored post-unload dirty mark should still be counted");
+        require(batch.totalChunkPacketReplacementMarks() == 1L, "ignored post-unload packet mark should still be counted");
+    }
+
+    private static void replacesChunkSnapshotAndRemovesStaleSections() {
+        SceneDatabase database = new SceneDatabase();
+        ChunkKey chunkKey = new ChunkKey(5, 6);
+        SectionKey stale = new SectionKey(5, 0, 6);
+        SectionKey retained = new SectionKey(5, 1, 6);
+        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, 0,
+                java.util.List.of(filledSection(stale, 11), filledSection(retained, 12))));
+        database.drainPendingUpdates();
+
+        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, 1, java.util.List.of(filledSection(retained, 13))));
+        SceneUpdateBatch batch = database.drainPendingUpdates();
+        require(batch.removedSections().contains(stale), "replacement should emit stale section removal");
+        require(!batch.removedSections().contains(retained), "replacement must not remove incoming section");
+        require(batch.sectionSnapshots().get(retained).blockStateIdAt(0, 0, 0) == 13,
+                "replacement should keep latest incoming section snapshot");
+        require(batch.totalSectionSnapshotRemovals() == 1L, "stale replacement removal total mismatch");
+    }
+
     private static void protectsSectionVoxelSnapshotImmutability() {
         SectionKey key = new SectionKey(0, 0, 0);
         int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
@@ -194,13 +240,13 @@ public final class SceneDatabaseSelfTest {
         SectionKey key = new SectionKey(1, 2, 3);
         SectionEncodedSnapshot encoded = SectionEncodedSnapshot.encode(filledSection(key, 9));
         SectionGeometryCache cache = new SectionGeometryCache();
-        SectionGeometryCache.ApplyResult result = cache.apply(java.util.Map.of(key, encoded), false);
+        SectionGeometryCache.ApplyResult result = cache.apply(java.util.Map.of(key, encoded), java.util.Set.of(), false);
 
         require(result.builtInBatch() == 1, "geometry cache should build one section");
         require(result.facesInBatch() == 1536, "filled 16x16x16 section should expose only outer cube faces");
         require(cache.snapshot(key).faceCount() == 1536, "cached geometry face count mismatch");
 
-        cache.apply(java.util.Map.of(), true);
+        cache.apply(java.util.Map.of(), java.util.Set.of(), true);
         require(cache.summary().cachedSections() == 0, "full resync should clear geometry cache");
     }
 
@@ -270,14 +316,57 @@ public final class SceneDatabaseSelfTest {
         SectionKey key = new SectionKey(9, 10, 11);
         SectionGeometrySnapshot geometry = new SectionMesher().build(SectionEncodedSnapshot.encode(filledSection(key, 41)));
         SectionMeshCache cache = new SectionMeshCache();
-        SectionMeshCache.ApplyResult result = cache.apply(java.util.Map.of(key, geometry), false);
+        SectionMeshCache.ApplyResult result = cache.apply(java.util.Map.of(key, geometry), java.util.Set.of(), false);
 
         require(result.builtInBatch() == 1, "mesh cache should build one section");
         require(result.trianglesInBatch() == 3072, "filled section should produce 3072 triangles");
         require(cache.snapshot(key).triangleCount() == 3072, "cached mesh triangle count mismatch");
 
-        cache.apply(java.util.Map.of(), true);
+        cache.apply(java.util.Map.of(), java.util.Set.of(), true);
         require(cache.summary().cachedSections() == 0, "full resync should clear mesh cache");
+    }
+
+    private static void appliesSectionRemovalsAcrossCaches() {
+        SceneDatabase database = new SceneDatabase();
+        SectionMaterialCache materialCache = new SectionMaterialCache();
+        SectionGeometryCache geometryCache = new SectionGeometryCache();
+        SectionMeshCache meshCache = new SectionMeshCache();
+        ChunkKey chunkKey = new ChunkKey(3, 5);
+        SectionKey sectionKey = new SectionKey(3, 4, 5);
+
+        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, 4, java.util.List.of(filledSection(sectionKey, 77))));
+        SceneUpdateBatch loadBatch = database.drainPendingUpdates();
+        SectionMaterialCache.ApplyResult materialLoad = materialCache.apply(loadBatch);
+        SectionGeometryCache.ApplyResult geometryLoad = geometryCache.apply(
+                materialLoad.encodedSections(),
+                loadBatch.removedSections(),
+                loadBatch.fullResyncRequested()
+        );
+        meshCache.apply(geometryLoad.geometrySections(), loadBatch.removedSections(), loadBatch.fullResyncRequested());
+        require(materialCache.snapshot(sectionKey) != null, "material cache should contain loaded section");
+        require(geometryCache.snapshot(sectionKey) != null, "geometry cache should contain loaded section");
+        require(meshCache.snapshot(sectionKey) != null, "mesh cache should contain loaded section");
+
+        database.unloadChunk(chunkKey.x(), chunkKey.z());
+        SceneUpdateBatch unloadBatch = database.drainPendingUpdates();
+        SectionMaterialCache.ApplyResult materialUnload = materialCache.apply(unloadBatch);
+        SectionGeometryCache.ApplyResult geometryUnload = geometryCache.apply(
+                materialUnload.encodedSections(),
+                unloadBatch.removedSections(),
+                unloadBatch.fullResyncRequested()
+        );
+        SectionMeshCache.ApplyResult meshUnload = meshCache.apply(
+                geometryUnload.geometrySections(),
+                unloadBatch.removedSections(),
+                unloadBatch.fullResyncRequested()
+        );
+
+        require(materialUnload.removedInBatch() == 1, "material cache should remove unloaded section");
+        require(geometryUnload.removedInBatch() == 1, "geometry cache should remove unloaded section");
+        require(meshUnload.removedInBatch() == 1, "mesh cache should remove unloaded section");
+        require(materialCache.snapshot(sectionKey) == null, "material cache should not retain unloaded section");
+        require(geometryCache.snapshot(sectionKey) == null, "geometry cache should not retain unloaded section");
+        require(meshCache.snapshot(sectionKey) == null, "mesh cache should not retain unloaded section");
     }
 
     private static SectionVoxelSnapshot filledSection(SectionKey key, int blockStateId) {

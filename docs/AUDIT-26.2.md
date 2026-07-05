@@ -42,11 +42,14 @@ GameRenderer.renderLevel(DeltaTracker)
 LevelRenderer.render(...)
 ClientLevel.setSectionDirtyWithNeighbors(int, int, int)
 ClientLevel.setSectionRangeDirty(...)
+ClientChunkCache.drop(ChunkPos)
 LevelChunk.setBlockState(...)
 LevelChunk.replaceWithPacketData(...)
 ```
 
-这些点覆盖 frame loop、level render、section dirty、block mutation、chunk packet data。当前已通过 `javap -public -s` 和运行时 `HookSignatureAudit` 确认签名，烟测结果为：
+这些点覆盖 frame loop、level render、section dirty、chunk unload、block mutation、chunk packet data。当前新增的 `ClientChunkCache.drop(ChunkPos)` 已通过 `javap -public -s` 只读确认；运行时 `HookSignatureAudit` 现在会审计 8 个目标。
+
+历史烟测记录：新增 chunk unload hook 之前，旧 7 个目标的烟测结果为：
 
 ```text
 present=7/7, missing=none
@@ -66,7 +69,7 @@ D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkan
 
 - Fabric Loader 识别到 `mcvulkanrt 0.1.0`。
 - Mod main entrypoint 与 client entrypoint 均执行。
-- `HookSignatureAudit` 通过 7/7。
+- 当时的 `HookSignatureAudit` 通过 7/7；当前代码已扩展到 8 个目标，新增目标待下一次静默启动烟测确认。
 - LWJGL Vulkan RT binding 可见。
 - Mojang Vulkan backend class / device / queue 查询 API 可见。
 - 启动使用临时离线凭据，因此 Mojang 用户属性请求返回 401；这是认证烟测环境问题，不是本 Mod 崩溃。
@@ -93,6 +96,7 @@ D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkan
 - `SectionMeshBuilder` 将 face proxy 转成 section-local triangle/index buffer，每个 face 输出 4 个顶点与 2 个三角形。
 - `SectionTriangleMesh` 保存 vertex positions、indices、per-face block state id、fluid amount 和 direction，并对数组 accessor 做防御性 copy。
 - `SectionMeshCache` 在帧末消费 geometry batch，维护 BLAS-ready CPU staging mesh，并统计批次三角形数与估算字节数。
+- `ClientChunkCache.drop(ChunkPos)` 会产生 chunk unload / section removal batch；material / geometry / mesh cache 会消费同一组 removed section key 并同步删除 staging 数据。
 - 当前 face extraction 不做跨 section 邻接剔除，避免在没有可视化验证前错误漏面。
 
 ## 硬件快照
@@ -125,6 +129,8 @@ gradlew.bat sceneDatabaseSelfTest --no-daemon --offline --console=plain
 - `Integer.MAX_VALUE` 边界 range 不会因为 `int` 自增溢出卡死。
 - 全 int 范围不会因为 `long` 乘法溢出绕过 full resync 保护。
 - chunk snapshot replacement 会把 section snapshot 放入 batch。
+- chunk unload 会清理同 chunk pending dirty keys、产生 unloaded chunk / removed section batch，并避免迟到 dirty marker 重新污染已卸载 chunk。
+- chunk packet replacement 的新 snapshot 会重新激活此前同帧标记 unload 的 chunk，并只保留最新 incoming section。
 - `SectionVoxelSnapshot` 会复制输入数组，防止外部 mutation。
 - palette/RLE 编码会区分 block state id 与 fluid amount 的组合材料。
 - `SectionEncodedSnapshot` 的数组 accessor 不暴露内部数组。
@@ -133,11 +139,12 @@ gradlew.bat sceneDatabaseSelfTest --no-daemon --offline --console=plain
 - 单 voxel face proxy 会生成 24 个顶点、36 个索引、12 个三角形。
 - triangle mesh accessor 不暴露内部数组。
 - 六个基础朝向的首个三角形 winding 与 `FaceDirection` 外法线一致。
-- mesh cache 会消费 geometry batch，并在 full resync 时清空。
+- mesh cache 会消费 geometry batch，并在 section removal / full resync 时清空对应数据。
+- material / geometry / mesh cache 会在 chunk unload removal batch 中级联删除同一个 section。
 
 最新验证：
 
 ```text
-sceneDatabaseSelfTest: 12 秒，通过
-remapJar: 21 秒，通过
+sceneDatabaseSelfTest: 13 秒，通过
+remapJar: 6 秒，通过
 ```

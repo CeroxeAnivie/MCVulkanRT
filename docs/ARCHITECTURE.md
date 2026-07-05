@@ -39,9 +39,11 @@ Fabric Loader entrypoint
 - Scene database 对后端暴露不可变 `SceneUpdateBatch`，后端只能消费 batch，不能反向持有 hook 输入集合。
 - Renderer update loop 是帧末 batch 消费点；未来 Vulkan backend 的 extraction / BLAS / TLAS 更新必须挂在这里之后。
 - Chunk section extraction 只通过 26.2 public API 扫描 `LevelChunkSection`，输出 renderer-owned `SectionVoxelSnapshot`。
+- Chunk unload 只通过 26.2 public `ClientChunkCache.drop(ChunkPos)` 产生 renderer-owned removal batch，后端 cache 不从 Minecraft chunk 对象反向推断生命周期。
 - Material cache 将 section voxel snapshot 编码成 palette + RLE，减少后端处理的 raw 4096 数组压力。
 - Geometry cache 从 encoded material 构建保守 section-local face proxy；当前只做 section 内部邻接剔除，跨 section 剔除留给可视化验证后的真实世界邻接规则。
 - Mesh cache 将 face proxy 转成 section-local triangle/index CPU staging buffer。当前每个 face 独立持有四个顶点和两个三角形，牺牲顶点复用换取早期 BLAS 输入的可审计性。
+- Material / geometry / mesh cache 都消费同一个 `SceneUpdateBatch.removedSections()`，确保卸载 chunk 时三层 staging 数据同步失效。
 - Vulkan backend 负责 native handle、command queue、frame resource、BLAS/TLAS 的创建与释放。
 - 反编译 Minecraft 只能作为只读审计材料，不能进入项目源码。
 
@@ -55,6 +57,7 @@ net.minecraft.client.renderer.GameRenderer.renderLevel(DeltaTracker)
 net.minecraft.client.renderer.LevelRenderer.render(...)
 net.minecraft.client.multiplayer.ClientLevel.setSectionDirtyWithNeighbors(int, int, int)
 net.minecraft.client.multiplayer.ClientLevel.setSectionRangeDirty(...)
+net.minecraft.client.multiplayer.ClientChunkCache.drop(ChunkPos)
 net.minecraft.world.level.chunk.LevelChunk.setBlockState(...)
 net.minecraft.world.level.chunk.LevelChunk.replaceWithPacketData(...)
 ```
@@ -68,7 +71,7 @@ Mixin hook
   -> RenderObservationHooks
   -> RendererTelemetry
   -> SceneDatabase pending dirty chunk / section keys
-  -> SceneUpdateBatch snapshot / drain
+  -> SceneUpdateBatch snapshot / removal / drain
   -> RendererUpdateLoop frame-end consumption
   -> SectionVoxelSnapshot cache
   -> SectionEncodedSnapshot palette/RLE
@@ -82,6 +85,7 @@ Mixin hook
 - Mixin `defaultRequire` 为 `1`，签名漂移时应尽早失败，而不是静默失效。
 - Scene database 对异常巨大的 section range 不做无限展开，会标记 full resync。
 - Scene database 的 pending 集合在单一 lock 下更新和 drain，避免 `copy + clear` 在并发 hook 下丢掉重复 section 更新。
+- Scene database 对 chunk unload 做源头失效：清理同 chunk pending dirty keys、移除 cached section snapshots，并把 removal keys 放入 batch。unload 后迟到的 dirty / packet marker 只累计诊断计数，不重新污染 dirty set；新的 chunk snapshot 才能重新激活该 chunk。
 - Section snapshot 构造时复制数组，防止后续 mutation 污染 renderer cache。
 - Encoded snapshot 的数组 accessor 返回防御性 copy，避免外部 mutation 破坏 palette/RLE cache。
 - Triangle mesh 的数组 accessor 返回防御性 copy；构造时验证顶点/索引/face metadata 长度一致，并拒绝越界索引。

@@ -3,6 +3,7 @@ package top.ceroxe.mcvulkanrt.renderer.scene;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * 帧末 batch 消费后的 renderer material cache。
@@ -15,16 +16,20 @@ public final class SectionMaterialCache {
     private final Map<SectionKey, SectionEncodedSnapshot> sections = new HashMap<>();
     private long appliedBatches;
     private long encodedSections;
+    private long removedSections;
     private long fullResyncClears;
 
     public ApplyResult apply(SceneUpdateBatch batch) {
         Objects.requireNonNull(batch, "batch");
         int encodedInBatch = 0;
+        int removedInBatch = 0;
         Map<SectionKey, SectionEncodedSnapshot> encodedBatch = new HashMap<>();
         synchronized (lock) {
             if (batch.fullResyncRequested()) {
                 sections.clear();
                 fullResyncClears++;
+            } else {
+                removedInBatch = removeSections(batch.removedSections());
             }
 
             for (SectionVoxelSnapshot snapshot : batch.sectionSnapshots().values()) {
@@ -38,11 +43,14 @@ public final class SectionMaterialCache {
                 appliedBatches++;
             }
             encodedSections += encodedInBatch;
+            removedSections += removedInBatch;
             return new ApplyResult(
                     appliedBatches,
                     encodedInBatch,
+                    removedInBatch,
                     sections.size(),
                     encodedSections,
+                    removedSections,
                     fullResyncClears,
                     encodedBatch
             );
@@ -57,15 +65,27 @@ public final class SectionMaterialCache {
 
     public Summary summary() {
         synchronized (lock) {
-            return new Summary(sections.size(), appliedBatches, encodedSections, fullResyncClears);
+            return new Summary(sections.size(), appliedBatches, encodedSections, removedSections, fullResyncClears);
         }
+    }
+
+    private int removeSections(Set<SectionKey> removedSectionKeys) {
+        int removedInBatch = 0;
+        for (SectionKey key : removedSectionKeys) {
+            if (sections.remove(key) != null) {
+                removedInBatch++;
+            }
+        }
+        return removedInBatch;
     }
 
     public record ApplyResult(
             long appliedBatches,
             int encodedInBatch,
+            int removedInBatch,
             int cachedSections,
             long totalEncodedSections,
+            long totalRemovedSections,
             long fullResyncClears,
             Map<SectionKey, SectionEncodedSnapshot> encodedSections
     ) {
@@ -78,12 +98,14 @@ public final class SectionMaterialCache {
             int cachedSections,
             long appliedBatches,
             long totalEncodedSections,
+            long totalRemovedSections,
             long fullResyncClears
     ) {
         public String asLogFragment() {
             return "cachedSections=" + cachedSections
                     + ", appliedBatches=" + appliedBatches
                     + ", totalEncodedSections=" + totalEncodedSections
+                    + ", totalRemovedSections=" + totalRemovedSections
                     + ", fullResyncClears=" + fullResyncClears;
         }
     }

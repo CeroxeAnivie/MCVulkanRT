@@ -29,6 +29,7 @@ public final class RendererTelemetry {
     private final AtomicLong sectionRangeDirtyEvents = new AtomicLong();
     private final AtomicLong blockMutationEvents = new AtomicLong();
     private final AtomicLong chunkPacketReplacementEvents = new AtomicLong();
+    private final AtomicLong chunkUnloadEvents = new AtomicLong();
 
     public RendererTelemetry(SceneDatabase sceneDatabase) {
         this.sceneDatabase = Objects.requireNonNull(sceneDatabase, "sceneDatabase");
@@ -161,6 +162,20 @@ public final class RendererTelemetry {
         }
     }
 
+    public void onChunkUnload(int chunkX, int chunkZ) {
+        sceneDatabase.unloadChunk(chunkX, chunkZ);
+        long count = chunkUnloadEvents.incrementAndGet();
+        if (shouldLog(count, WORLD_EVENT_LOG_INTERVAL)) {
+            MCVulkanRT.LOGGER.info(
+                    "chunk unload count={}, chunk=({}, {}), scene={}",
+                    count,
+                    chunkX,
+                    chunkZ,
+                    sceneDatabase.summary()
+            );
+        }
+    }
+
     public String summary() {
         return "frames=" + framesFinished.get() + "/" + framesStarted.get()
                 + ", gameLevelRender=" + gameLevelRenderFinished.get() + "/" + gameLevelRenderStarted.get()
@@ -169,6 +184,7 @@ public final class RendererTelemetry {
                 + ", sectionRangeDirty=" + sectionRangeDirtyEvents.get()
                 + ", blockMutations=" + blockMutationEvents.get()
                 + ", chunkPackets=" + chunkPacketReplacementEvents.get()
+                + ", chunkUnloads=" + chunkUnloadEvents.get()
                 + ", scene=" + sceneDatabase.summary();
     }
 
