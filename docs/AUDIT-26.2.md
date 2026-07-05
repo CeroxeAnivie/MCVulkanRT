@@ -49,10 +49,10 @@ LevelChunk.replaceWithPacketData(...)
 
 这些点覆盖 frame loop、level render、section dirty、chunk unload、block mutation、chunk packet data。当前新增的 `ClientChunkCache.drop(ChunkPos)` 已通过 `javap -public -s` 只读确认；运行时 `HookSignatureAudit` 现在会审计 8 个目标。
 
-历史烟测记录：新增 chunk unload hook 之前，旧 7 个目标的烟测结果为：
+真实客户端烟测已确认当前 8 个目标全部通过运行时签名审计：
 
 ```text
-present=7/7, missing=none
+present=8/8, missing=none
 ```
 
 第一阶段 Mixin 已接入，但只做观测，不接管 Minecraft 原渲染路径。
@@ -65,15 +65,26 @@ present=7/7, missing=none
 D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkanRT-0.1.0.jar
 ```
 
-静默启动烟测事实：
+受控客户端烟测事实：
 
 - Fabric Loader 识别到 `mcvulkanrt 0.1.0`。
 - Mod main entrypoint 与 client entrypoint 均执行。
-- 当时的 `HookSignatureAudit` 通过 7/7；当前代码已扩展到 8 个目标，新增目标待下一次静默启动烟测确认。
+- `HookSignatureAudit` 通过 8/8。
 - LWJGL Vulkan RT binding 可见。
 - Mojang Vulkan backend class / device / queue 查询 API 可见。
+- 延迟 Vulkan RT capability probe 已在帧循环稳定后完成，并进入 `VULKAN_RT_CAPABLE`。
+- probe 枚举到 2 个 Vulkan physical device，首选硬件 RT 设备为 `NVIDIA GeForce RTX 5080 Laptop GPU`。
+- 首选设备报告：`api=1.4.341`，`VK_KHR_acceleration_structure` extension/feature 均为 true，`VK_KHR_ray_tracing_pipeline` extension/feature 均为 true，buffer device address extension/feature 均为 true。
 - 启动使用临时离线凭据，因此 Mojang 用户属性请求返回 401；这是认证烟测环境问题，不是本 Mod 崩溃。
-- 25 秒烟测未进入实际世界，因此 frame / level / chunk 生命周期计数仍需后续在可控交互环境下验证。
+- 烟测停留在标题/资源加载路径，已验证 frame lifecycle hook 和 capability probe；实际世界中的 chunk dirty / packet / unload 计数仍需后续可视化进入世界验证。
+
+烟测工具：
+
+```text
+tools\run_mc_smoke.cmd
+```
+
+该工具从 HMCL/Fabric version json 解析 classpath 与 JVM/game 参数，轮询 `latest.log` 的 8/8 hook 与 capability marker，并只终止它自己启动的 Java PID。
 
 ## Chunk section extraction
 
@@ -125,7 +136,14 @@ D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkan
 - `VULKAN_RT_CAPABLE` 只表示硬件 capability gate 通过，不表示 RT renderer 已启用。
 - 可用 `-Dmcvulkanrt.disableVulkanRtCapabilityProbe=true` 禁用延迟 probe。
 
-当前会话没有运行 hardware probe，避免在用户打游戏时产生任何 GPU/loader 干扰；只做了代码级最小编译验证。
+真实客户端 smoke 发现过一次 probe 缺陷：`VkExtensionProperties[]` 大数组原本分配在 LWJGL `MemoryStack`，在本机驱动 extension 数量下触发 `OutOfMemoryError: Out of stack space`，导致 probe 线程异常退出。已修复为显式 native buffer 分配并在 `finally` 中释放，同时每个 physical device 使用独立小 stack frame。修复后 smoke 验证通过：
+
+```text
+deferred Vulkan RT capability probe completed: state=VULKAN_RT_CAPABLE,
+vulkanRtCapability(instance=true, requestedApi=1.2.0, devices=2,
+hardwareRtReady=true, preferred=NVIDIA GeForce RTX 5080 Laptop GPU{type=discrete,
+api=1.4.341, as=true/true, rtp=true/true, bda=true/true, ready=true})
+```
 
 ## RTCore boundary
 
@@ -173,8 +191,9 @@ gradlew.bat sceneDatabaseSelfTest --no-daemon --offline --console=plain
 最新验证：
 
 ```text
-compileJava: 5 秒，通过
+compileJava: 6 秒，通过
 sceneDatabaseSelfTest: 8 秒，通过
-rtCoreSelfTest: 13 秒，通过
-remapJar: 10 秒，通过
+rtCoreSelfTest: 7 秒，通过
+remapJar: 4 秒，通过
+tools\run_mc_smoke.cmd: 11.5 秒，通过，8/8 hook 与 VULKAN_RT_CAPABLE 均观察到
 ```
