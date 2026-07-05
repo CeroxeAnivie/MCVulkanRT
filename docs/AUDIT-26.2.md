@@ -75,8 +75,8 @@ D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkan
 - 延迟 Vulkan RT capability probe 已在帧循环稳定后完成，并进入 `VULKAN_RT_CAPABLE`。
 - probe 枚举到 2 个 Vulkan physical device，首选硬件 RT 设备为 `NVIDIA GeForce RTX 5080 Laptop GPU`。
 - 首选设备报告：`api=1.4.341`，`VK_KHR_acceleration_structure` extension/feature 均为 true，`VK_KHR_ray_tracing_pipeline` extension/feature 均为 true，buffer device address extension/feature 均为 true。
-- RTCore production path 已在 capability gate 后创建独立 Vulkan logical device、queue 与 VMA allocator，日志显示 `nativeBackend=vulkanDevice`、`queueFamily=0`、`allocator=0x...`。
-- 当前仍未创建 surface、swapchain、descriptor pool、BLAS、TLAS 或 GPU allocation。
+- RTCore production path 已在 capability gate 后创建独立 Vulkan logical device、queue、VMA allocator、command pool、device-address buffer 和 bootstrap BLAS，日志显示 `nativeBackend=vulkanDevice`、`commandContext{...}`、`bootstrapBuffer{...}`、`bootstrapBlas{...}`。
+- 当前仍未创建 surface、swapchain、descriptor pool、TLAS、SBT 或 shader pipeline。
 - 启动使用临时离线凭据，因此 Mojang 用户属性请求返回 401；这是认证烟测环境问题，不是本 Mod 崩溃。
 - 烟测停留在标题/资源加载路径，已验证 frame lifecycle hook 和 capability probe；实际世界中的 chunk dirty / packet / unload 计数仍需后续可视化进入世界验证。
 
@@ -135,7 +135,7 @@ tools\run_mc_smoke.cmd
 - 触发点：客户端帧末观测达到 120 帧后，仅执行一次。
 - 线程：最低优先级 daemon thread。
 - 资源边界：只创建临时 `VkInstance`，枚举 physical device extension / feature bit 后立即销毁。
-- 明确不做：不创建 logical device、queue、surface、swapchain、BLAS、TLAS 或 GPU allocation。
+- 明确不做：capability probe 本身不创建 logical device、queue、surface、swapchain、BLAS、TLAS 或 GPU allocation；这些资源只允许在 RTCore production backend 中创建。
 - 状态流：`READY_FOR_AUDIT -> VULKAN_CAPABILITY_PROBE -> VULKAN_RT_CAPABLE / DISABLED_UNSUPPORTED`。
 - `VULKAN_RT_CAPABLE` 只表示硬件 capability gate 通过，不表示 RT renderer 已启用。
 - 可用 `-Dmcvulkanrt.disableVulkanRtCapabilityProbe=true` 禁用延迟 probe。
@@ -149,6 +149,10 @@ hardwareRtReady=true, preferred=NVIDIA GeForce RTX 5080 Laptop GPU{type=discrete
 api=1.4.341, as=true/true, rtp=true/true, bda=true/true, ready=true})
 rtCoreState=READY_FOR_SCENE_UPDATES
 nativeBackend=vulkanDevice, device=NVIDIA GeForce RTX 5080 Laptop GPU, queueFamily=0, allocator=0x...
+commandContext{commandPool=0x...}
+bootstrapBuffer{buffer=0x..., allocation=0x..., size=4096, usage=0xa0022, deviceAddress=0x...}
+asScratchAlign=128
+bootstrapBlas{handle=0x..., type=bottomLevel, storageBytes=640, buildScratchBytes=1280, scratchAlign=128, deviceAddress=0x...}
 ```
 
 ## RTCore boundary
@@ -157,7 +161,7 @@ nativeBackend=vulkanDevice, device=NVIDIA GeForce RTX 5080 Laptop GPU, queueFami
 
 - `RendererUpdateLoop` 现在返回不可变 `RendererFrameUpdate`，其中包含本帧 batch、material apply result、geometry apply result、mesh apply result。
 - `GuardedRtCore` 在 `VULKAN_RT_CAPABLE` 前忽略 scene update；capability 不支持时进入 `DISABLED_UNSUPPORTED`。
-- 该实现不创建 Vulkan device，不分配 GPU resource，只记录进入 RTCore 边界的 mesh section、removed section 和 mesh batch bytes。
+- 默认测试实现不创建 Vulkan device，不分配 GPU resource；生产实现会在 capability gate 后创建 native Vulkan backend，并把进入 RTCore 边界的 mesh section、removed section 和 mesh batch bytes 记入 summary。
 - `RtResourceScope` 已覆盖未来 native resource 的逆序关闭、关闭失败后继续释放、异常聚合、关闭后拒绝 retain。
 - `RtCore.State` / `RtCore.Summary` 已收敛为 `RtCore` 内嵌类型，避免小型状态/摘要类型作为独立顶层文件扩散。
 - 自测覆盖：capability gate 前忽略 update；unsupported capability 禁用；capable capability 后接收 mesh/removal update。
@@ -201,5 +205,5 @@ compileJava: 6 秒，通过
 sceneDatabaseSelfTest: 8 秒，通过
 rtCoreSelfTest: 7 秒，通过
 remapJar: 4 秒，通过
-tools\run_mc_smoke.cmd: 24.5 秒，通过，8/8 hook、VULKAN_RT_CAPABLE、nativeBackend=vulkanDevice 与 allocator=0x 均观察到
+tools\run_mc_smoke.cmd: 通过，8/8 hook、VULKAN_RT_CAPABLE、nativeBackend=vulkanDevice、allocator=0x、commandContext、bootstrapBuffer 与 bootstrapBlas 均观察到
 ```

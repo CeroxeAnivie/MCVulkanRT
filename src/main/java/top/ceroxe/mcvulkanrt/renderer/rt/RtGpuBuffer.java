@@ -111,6 +111,10 @@ final class RtGpuBuffer implements AutoCloseable {
         return deviceAddress;
     }
 
+    long buffer() {
+        return buffer;
+    }
+
     String summary(String name) {
         return name
                 + "{buffer=0x" + Long.toHexString(buffer)

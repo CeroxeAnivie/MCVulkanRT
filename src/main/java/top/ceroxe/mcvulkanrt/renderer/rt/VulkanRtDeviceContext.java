@@ -21,10 +21,12 @@ import org.lwjgl.vulkan.VkExtensionProperties;
 import org.lwjgl.vulkan.VkInstance;
 import org.lwjgl.vulkan.VkInstanceCreateInfo;
 import org.lwjgl.vulkan.VkPhysicalDevice;
+import org.lwjgl.vulkan.VkPhysicalDeviceAccelerationStructurePropertiesKHR;
 import org.lwjgl.vulkan.VkPhysicalDeviceAccelerationStructureFeaturesKHR;
 import org.lwjgl.vulkan.VkPhysicalDeviceBufferDeviceAddressFeatures;
 import org.lwjgl.vulkan.VkPhysicalDeviceFeatures2;
 import org.lwjgl.vulkan.VkPhysicalDeviceProperties;
+import org.lwjgl.vulkan.VkPhysicalDeviceProperties2;
 import org.lwjgl.vulkan.VkPhysicalDeviceRayTracingPipelineFeaturesKHR;
 import org.lwjgl.vulkan.VkQueue;
 import org.lwjgl.vulkan.VkQueueFamilyProperties;
@@ -44,9 +46,10 @@ import java.util.Set;
 /**
  * RTCore 的第一版 native Vulkan device context。
  *
- * <p>这个 context 只建立独立的 Vulkan instance、logical device 和 queue，用来证明
- * capability gate 之后的 native resource 生命周期可以可靠进入 RTCore。它仍不创建
- * surface、swapchain、descriptor pool、BLAS、TLAS 或 GPU allocation。</p>
+ * <p>这个 context 建立独立的 Vulkan instance、logical device、queue、VMA allocator
+ * 和第一批 RT native resource，用来证明 capability gate 之后可以可靠进入真实
+ * Vulkan RT 调用路径。它仍不创建 surface、swapchain、descriptor pool、TLAS、SBT
+ * 或 shader pipeline。</p>
  */
 final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     private static final String APPLICATION_NAME = "MCVulkanRT";
@@ -56,26 +59,35 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     private final VkDevice device;
     private final VkQueue queue;
     private final long allocator;
+    private final RtCommandContext commandContext;
     private final RtGpuBuffer bootstrapBuffer;
+    private final RtAccelerationStructure bootstrapBlas;
     private final String deviceName;
     private final int queueFamilyIndex;
+    private final int accelerationStructureScratchAlignment;
     private final List<String> enabledExtensions;
 
     private VulkanRtDeviceContext(
             VkDevice device,
             VkQueue queue,
             long allocator,
+            RtCommandContext commandContext,
             RtGpuBuffer bootstrapBuffer,
+            RtAccelerationStructure bootstrapBlas,
             String deviceName,
             int queueFamilyIndex,
+            int accelerationStructureScratchAlignment,
             List<String> enabledExtensions
     ) {
         this.device = Objects.requireNonNull(device, "device");
         this.queue = Objects.requireNonNull(queue, "queue");
         this.allocator = allocator;
+        this.commandContext = Objects.requireNonNull(commandContext, "commandContext");
         this.bootstrapBuffer = Objects.requireNonNull(bootstrapBuffer, "bootstrapBuffer");
+        this.bootstrapBlas = Objects.requireNonNull(bootstrapBlas, "bootstrapBlas");
         this.deviceName = Objects.requireNonNull(deviceName, "deviceName");
         this.queueFamilyIndex = queueFamilyIndex;
+        this.accelerationStructureScratchAlignment = accelerationStructureScratchAlignment;
         this.enabledExtensions = List.copyOf(enabledExtensions);
     }
 
@@ -110,6 +122,8 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             VK10.vkGetDeviceQueue(device, queueFamilyIndex, 0, queueHandle);
             VkQueue queue = new VkQueue(queueHandle.get(0), device);
 
+            int scratchAlignment = queryAccelerationStructureScratchAlignment(stack, physicalDevice.device());
+
             long allocator = createAllocator(
                     stack,
                     instance,
@@ -119,6 +133,9 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             );
             contextScope.retain("vma allocator", () -> Vma.vmaDestroyAllocator(allocator));
 
+            RtCommandContext commandContext = RtCommandContext.create(device, queue, queueFamilyIndex);
+            contextScope.retain("rt command context", commandContext);
+
             RtGpuBuffer bootstrapBuffer = RtGpuBuffer.createDeviceAddressBuffer(
                     device,
                     allocator,
@@ -127,14 +144,28 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             );
             contextScope.retain("rt bootstrap device-address buffer", bootstrapBuffer);
 
+            RtAccelerationStructure bootstrapBlas = RtAccelerationStructure.buildBootstrapTriangleBlas(
+                    device,
+                    allocator,
+                    commandContext,
+                    scratchAlignment
+            );
+            contextScope.retain("rt bootstrap blas", bootstrapBlas);
+            contextScope.retain("rt queue idle before native resource destroy", () ->
+                    checkVk(VK10.vkQueueWaitIdle(queue), "vkQueueWaitIdle.closeBarrier")
+            );
+
             parentScope.retain("vulkan RT device context", contextScope);
             return new VulkanRtDeviceContext(
                     device,
                     queue,
                     allocator,
+                    commandContext,
                     bootstrapBuffer,
+                    bootstrapBlas,
                     physicalDevice.properties().deviceNameString(),
                     queueFamilyIndex,
+                    scratchAlignment,
                     enabledExtensions
             );
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
@@ -160,7 +191,10 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                 + ", queueFamily=" + queueFamilyIndex
                 + ", queueHandle=0x" + Long.toHexString(queue.address())
                 + ", allocator=0x" + Long.toHexString(allocator)
+                + ", " + commandContext.summary("commandContext")
                 + ", " + bootstrapBuffer.summary("bootstrapBuffer")
+                + ", asScratchAlign=" + accelerationStructureScratchAlignment
+                + ", " + bootstrapBlas.summary("bootstrapBlas")
                 + ", enabledExtensions=" + enabledExtensions;
     }
 
@@ -353,6 +387,22 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         PointerBuffer allocatorHandle = stack.mallocPointer(1);
         checkVk(Vma.vmaCreateAllocator(createInfo, allocatorHandle), "vmaCreateAllocator");
         return allocatorHandle.get(0);
+    }
+
+    private static int queryAccelerationStructureScratchAlignment(MemoryStack stack, VkPhysicalDevice physicalDevice) {
+        VkPhysicalDeviceAccelerationStructurePropertiesKHR accelerationStructureProperties =
+                VkPhysicalDeviceAccelerationStructurePropertiesKHR.calloc(stack)
+                        .sType$Default();
+        VkPhysicalDeviceProperties2 properties2 = VkPhysicalDeviceProperties2.calloc(stack)
+                .sType$Default()
+                .pNext(accelerationStructureProperties);
+
+        VK11.vkGetPhysicalDeviceProperties2(physicalDevice, properties2);
+        int alignment = accelerationStructureProperties.minAccelerationStructureScratchOffsetAlignment();
+        if (alignment <= 0) {
+            throw new IllegalStateException("invalid acceleration structure scratch alignment: " + alignment);
+        }
+        return alignment;
     }
 
     private static int bootstrapBufferUsageFlags() {
