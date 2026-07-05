@@ -1,0 +1,465 @@
+package top.ceroxe.mcvulkanrt.renderer.rt;
+
+import org.lwjgl.PointerBuffer;
+import org.lwjgl.system.MemoryStack;
+import org.lwjgl.vulkan.KHRAccelerationStructure;
+import org.lwjgl.vulkan.KHRBufferDeviceAddress;
+import org.lwjgl.vulkan.KHRDeferredHostOperations;
+import org.lwjgl.vulkan.KHRPipelineLibrary;
+import org.lwjgl.vulkan.KHRRayTracingPipeline;
+import org.lwjgl.vulkan.KHRShaderFloatControls;
+import org.lwjgl.vulkan.KHRSpirv14;
+import org.lwjgl.vulkan.VK;
+import org.lwjgl.vulkan.VK10;
+import org.lwjgl.vulkan.VK11;
+import org.lwjgl.vulkan.VK12;
+import org.lwjgl.vulkan.VkApplicationInfo;
+import org.lwjgl.vulkan.VkDevice;
+import org.lwjgl.vulkan.VkDeviceCreateInfo;
+import org.lwjgl.vulkan.VkDeviceQueueCreateInfo;
+import org.lwjgl.vulkan.VkExtensionProperties;
+import org.lwjgl.vulkan.VkInstance;
+import org.lwjgl.vulkan.VkInstanceCreateInfo;
+import org.lwjgl.vulkan.VkPhysicalDevice;
+import org.lwjgl.vulkan.VkPhysicalDeviceAccelerationStructureFeaturesKHR;
+import org.lwjgl.vulkan.VkPhysicalDeviceBufferDeviceAddressFeatures;
+import org.lwjgl.vulkan.VkPhysicalDeviceFeatures2;
+import org.lwjgl.vulkan.VkPhysicalDeviceProperties;
+import org.lwjgl.vulkan.VkPhysicalDeviceRayTracingPipelineFeaturesKHR;
+import org.lwjgl.vulkan.VkQueue;
+import org.lwjgl.vulkan.VkQueueFamilyProperties;
+import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
+
+import java.nio.IntBuffer;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+
+/**
+ * RTCore 的第一版 native Vulkan device context。
+ *
+ * <p>这个 context 只建立独立的 Vulkan instance、logical device 和 queue，用来证明
+ * capability gate 之后的 native resource 生命周期可以可靠进入 RTCore。它仍不创建
+ * surface、swapchain、descriptor pool、BLAS、TLAS 或 GPU allocation。</p>
+ */
+final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
+    private static final String APPLICATION_NAME = "MCVulkanRT";
+    private static final String ENGINE_NAME = "MCVulkanRT-RTCore";
+
+    private final VkDevice device;
+    private final VkQueue queue;
+    private final String deviceName;
+    private final int queueFamilyIndex;
+    private final List<String> enabledExtensions;
+
+    private VulkanRtDeviceContext(
+            VkDevice device,
+            VkQueue queue,
+            String deviceName,
+            int queueFamilyIndex,
+            List<String> enabledExtensions
+    ) {
+        this.device = Objects.requireNonNull(device, "device");
+        this.queue = Objects.requireNonNull(queue, "queue");
+        this.deviceName = Objects.requireNonNull(deviceName, "deviceName");
+        this.queueFamilyIndex = queueFamilyIndex;
+        this.enabledExtensions = List.copyOf(enabledExtensions);
+    }
+
+    static VulkanRtDeviceContext open(VulkanRtCapabilityProbe.Result capability, RtResourceScope parentScope) {
+        Objects.requireNonNull(capability, "capability");
+        Objects.requireNonNull(parentScope, "parentScope");
+        VulkanRtCapabilityProbe.DeviceReport preferred = capability.preferredDevice();
+        if (preferred == null) {
+            throw new IllegalStateException("capability result does not contain a hardware RT ready device");
+        }
+
+        RtResourceScope contextScope = new RtResourceScope();
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkInstance instance = createInstance(stack);
+            contextScope.retain("vulkan instance", () -> VK10.vkDestroyInstance(instance, null));
+
+            SelectedPhysicalDevice physicalDevice = selectPhysicalDevice(stack, instance, preferred);
+            int queueFamilyIndex = selectQueueFamily(stack, physicalDevice.device());
+            List<String> enabledExtensions = requiredDeviceExtensions(
+                    physicalDevice.extensions(),
+                    physicalDevice.properties().apiVersion()
+            );
+            VkDevice device = createDevice(
+                    stack,
+                    physicalDevice.device(),
+                    queueFamilyIndex,
+                    enabledExtensions
+            );
+            contextScope.retain("vulkan logical device", () -> closeDevice(device));
+
+            PointerBuffer queueHandle = stack.mallocPointer(1);
+            VK10.vkGetDeviceQueue(device, queueFamilyIndex, 0, queueHandle);
+            VkQueue queue = new VkQueue(queueHandle.get(0), device);
+
+            parentScope.retain("vulkan RT device context", contextScope);
+            return new VulkanRtDeviceContext(
+                    device,
+                    queue,
+                    physicalDevice.properties().deviceNameString(),
+                    queueFamilyIndex,
+                    enabledExtensions
+            );
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            contextScope.close();
+            throw ex;
+        }
+    }
+
+    @Override
+    public void acceptFrameUpdate(RendererFrameUpdate update) {
+        Objects.requireNonNull(update, "update");
+        /*
+         * BLAS/TLAS upload is intentionally not implemented in this step. The important
+         * invariant is that frame updates now cross a live native device boundary only
+         * after capability and device creation both succeeded.
+         */
+    }
+
+    @Override
+    public String summary() {
+        return "nativeBackend=vulkanDevice"
+                + ", device=" + deviceName
+                + ", queueFamily=" + queueFamilyIndex
+                + ", queueHandle=0x" + Long.toHexString(queue.address())
+                + ", enabledExtensions=" + enabledExtensions;
+    }
+
+    private static VkInstance createInstance(MemoryStack stack) {
+        int requestedApiVersion = selectInstanceApiVersion();
+        VkApplicationInfo applicationInfo = VkApplicationInfo.calloc(stack)
+                .sType(VK10.VK_STRUCTURE_TYPE_APPLICATION_INFO)
+                .pApplicationName(stack.UTF8(APPLICATION_NAME))
+                .applicationVersion(VK10.VK_MAKE_VERSION(0, 1, 0))
+                .pEngineName(stack.UTF8(ENGINE_NAME))
+                .engineVersion(VK10.VK_MAKE_VERSION(0, 1, 0))
+                .apiVersion(requestedApiVersion);
+
+        VkInstanceCreateInfo createInfo = VkInstanceCreateInfo.calloc(stack)
+                .sType(VK10.VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO)
+                .pApplicationInfo(applicationInfo);
+
+        PointerBuffer instanceHandle = stack.mallocPointer(1);
+        checkVk(VK10.vkCreateInstance(createInfo, null, instanceHandle), "vkCreateInstance");
+        return new VkInstance(instanceHandle.get(0), createInfo);
+    }
+
+    private static int selectInstanceApiVersion() {
+        try {
+            int supported = VK.getInstanceVersionSupported();
+            if (supported >= VK12.VK_API_VERSION_1_2) {
+                return VK12.VK_API_VERSION_1_2;
+            }
+        } catch (RuntimeException | LinkageError ignored) {
+            /*
+             * Keep the backend bootstrap compatible with Vulkan 1.0 loaders. Device
+             * selection still refuses RT devices that cannot satisfy the required bits.
+             */
+        }
+        return VK10.VK_API_VERSION_1_0;
+    }
+
+    private static SelectedPhysicalDevice selectPhysicalDevice(
+            MemoryStack stack,
+            VkInstance instance,
+            VulkanRtCapabilityProbe.DeviceReport preferred
+    ) {
+        IntBuffer count = stack.ints(0);
+        checkVk(VK10.vkEnumeratePhysicalDevices(instance, count, null), "vkEnumeratePhysicalDevices.count");
+        if (count.get(0) == 0) {
+            throw new IllegalStateException("Vulkan loader reported no physical devices");
+        }
+
+        PointerBuffer devices = stack.mallocPointer(count.get(0));
+        checkVk(VK10.vkEnumeratePhysicalDevices(instance, count, devices), "vkEnumeratePhysicalDevices.devices");
+
+        SelectedPhysicalDevice fallback = null;
+        for (int index = 0; index < count.get(0); index++) {
+            VkPhysicalDevice device = new VkPhysicalDevice(devices.get(index), instance);
+            try (MemoryStack deviceStack = MemoryStack.stackPush()) {
+                VkPhysicalDeviceProperties properties = VkPhysicalDeviceProperties.calloc(deviceStack);
+                VK10.vkGetPhysicalDeviceProperties(device, properties);
+                Set<String> extensions = enumerateDeviceExtensions(deviceStack, device);
+                FeatureFlags features = queryRtFeatures(deviceStack, device, properties.apiVersion());
+                if (!hardwareRtReady(properties.apiVersion(), extensions, features)) {
+                    continue;
+                }
+
+                SelectedPhysicalDevice candidate = new SelectedPhysicalDevice(
+                        device,
+                        copyProperties(properties),
+                        extensions
+                );
+                if (matchesPreferred(properties, preferred)) {
+                    return candidate;
+                }
+                if (fallback == null) {
+                    fallback = candidate;
+                }
+            }
+        }
+
+        if (fallback != null) {
+            return fallback;
+        }
+        throw new IllegalStateException("no physical device satisfies Vulkan RT device creation requirements");
+    }
+
+    private static boolean matchesPreferred(
+            VkPhysicalDeviceProperties properties,
+            VulkanRtCapabilityProbe.DeviceReport preferred
+    ) {
+        return properties.vendorID() == preferred.vendorId()
+                && properties.deviceID() == preferred.deviceId()
+                && properties.deviceNameString().equals(preferred.name());
+    }
+
+    private static int selectQueueFamily(MemoryStack stack, VkPhysicalDevice device) {
+        IntBuffer count = stack.ints(0);
+        VK10.vkGetPhysicalDeviceQueueFamilyProperties(device, count, null);
+        if (count.get(0) == 0) {
+            throw new IllegalStateException("selected physical device reports no queue families");
+        }
+
+        VkQueueFamilyProperties.Buffer properties = VkQueueFamilyProperties.malloc(count.get(0), stack);
+        VK10.vkGetPhysicalDeviceQueueFamilyProperties(device, count, properties);
+
+        int firstCompute = -1;
+        int firstGraphics = -1;
+        for (int index = 0; index < properties.limit(); index++) {
+            int flags = properties.get(index).queueFlags();
+            boolean graphics = (flags & VK10.VK_QUEUE_GRAPHICS_BIT) != 0;
+            boolean compute = (flags & VK10.VK_QUEUE_COMPUTE_BIT) != 0;
+            if (graphics && compute) {
+                return index;
+            }
+            if (compute && firstCompute < 0) {
+                firstCompute = index;
+            }
+            if (graphics && firstGraphics < 0) {
+                firstGraphics = index;
+            }
+        }
+        if (firstCompute >= 0) {
+            return firstCompute;
+        }
+        if (firstGraphics >= 0) {
+            return firstGraphics;
+        }
+        throw new IllegalStateException("selected physical device has no graphics or compute queue family");
+    }
+
+    private static VkDevice createDevice(
+            MemoryStack stack,
+            VkPhysicalDevice physicalDevice,
+            int queueFamilyIndex,
+            List<String> enabledExtensions
+    ) {
+        VkPhysicalDeviceAccelerationStructureFeaturesKHR accelerationStructure =
+                VkPhysicalDeviceAccelerationStructureFeaturesKHR.calloc(stack)
+                        .sType$Default()
+                        .accelerationStructure(true);
+        VkPhysicalDeviceRayTracingPipelineFeaturesKHR rayTracingPipeline =
+                VkPhysicalDeviceRayTracingPipelineFeaturesKHR.calloc(stack)
+                        .sType$Default()
+                        .rayTracingPipeline(true);
+        VkPhysicalDeviceBufferDeviceAddressFeatures bufferDeviceAddress =
+                VkPhysicalDeviceBufferDeviceAddressFeatures.calloc(stack)
+                        .sType$Default()
+                        .bufferDeviceAddress(true);
+        VkPhysicalDeviceFeatures2 features2 = VkPhysicalDeviceFeatures2.calloc(stack).sType$Default();
+
+        features2.pNext(accelerationStructure.address());
+        accelerationStructure.pNext(rayTracingPipeline.address());
+        rayTracingPipeline.pNext(bufferDeviceAddress.address());
+
+        VkDeviceQueueCreateInfo.Buffer queueCreateInfo = VkDeviceQueueCreateInfo.calloc(1, stack)
+                .sType(VK10.VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO)
+                .queueFamilyIndex(queueFamilyIndex)
+                .pQueuePriorities(stack.floats(1.0f));
+
+        PointerBuffer extensionNames = stack.mallocPointer(enabledExtensions.size());
+        for (String extension : enabledExtensions) {
+            extensionNames.put(stack.UTF8(extension));
+        }
+        extensionNames.flip();
+
+        VkDeviceCreateInfo createInfo = VkDeviceCreateInfo.calloc(stack)
+                .sType(VK10.VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO)
+                .pNext(features2.address())
+                .pQueueCreateInfos(queueCreateInfo)
+                .ppEnabledExtensionNames(extensionNames);
+
+        PointerBuffer deviceHandle = stack.mallocPointer(1);
+        checkVk(VK10.vkCreateDevice(physicalDevice, createInfo, null, deviceHandle), "vkCreateDevice");
+        return new VkDevice(deviceHandle.get(0), physicalDevice, createInfo);
+    }
+
+    private static List<String> requiredDeviceExtensions(Set<String> extensions, int apiVersion) {
+        List<String> enabled = new ArrayList<>();
+        requireExtension(enabled, extensions, KHRAccelerationStructure.VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+        requireExtension(enabled, extensions, KHRRayTracingPipeline.VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
+        requireExtension(enabled, extensions, KHRDeferredHostOperations.VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+        requireExtension(enabled, extensions, KHRPipelineLibrary.VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME);
+
+        if (extensions.contains(KHRBufferDeviceAddress.VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME)) {
+            enabled.add(KHRBufferDeviceAddress.VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
+        } else if (apiVersion < VK12.VK_API_VERSION_1_2) {
+            throw new IllegalStateException("missing required extension: "
+                    + KHRBufferDeviceAddress.VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
+        }
+
+        if (apiVersion < VK12.VK_API_VERSION_1_2) {
+            requireExtension(enabled, extensions, KHRSpirv14.VK_KHR_SPIRV_1_4_EXTENSION_NAME);
+            requireExtension(enabled, extensions, KHRShaderFloatControls.VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME);
+        }
+        return enabled;
+    }
+
+    private static void requireExtension(List<String> enabled, Set<String> extensions, String extension) {
+        if (!extensions.contains(extension)) {
+            throw new IllegalStateException("missing required extension: " + extension);
+        }
+        enabled.add(extension);
+    }
+
+    private static boolean hardwareRtReady(int apiVersion, Set<String> extensions, FeatureFlags features) {
+        boolean accelerationStructure = extensions.contains(KHRAccelerationStructure.VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+        boolean rayTracingPipeline = extensions.contains(KHRRayTracingPipeline.VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
+        boolean deferredHostOperations = extensions.contains(KHRDeferredHostOperations.VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+        boolean pipelineLibrary = extensions.contains(KHRPipelineLibrary.VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME);
+        boolean api12OrNewer = apiVersion >= VK12.VK_API_VERSION_1_2;
+        boolean bufferDeviceAddress = api12OrNewer || extensions.contains(KHRBufferDeviceAddress.VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
+        boolean spirv14 = api12OrNewer || extensions.contains(KHRSpirv14.VK_KHR_SPIRV_1_4_EXTENSION_NAME);
+        boolean shaderFloatControls = api12OrNewer || extensions.contains(KHRShaderFloatControls.VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME);
+
+        return accelerationStructure
+                && features.accelerationStructure()
+                && rayTracingPipeline
+                && features.rayTracingPipeline()
+                && deferredHostOperations
+                && pipelineLibrary
+                && bufferDeviceAddress
+                && features.bufferDeviceAddress()
+                && spirv14
+                && shaderFloatControls;
+    }
+
+    private static FeatureFlags queryRtFeatures(MemoryStack stack, VkPhysicalDevice device, int apiVersion) {
+        if (apiVersion < VK11.VK_API_VERSION_1_1) {
+            return FeatureFlags.UNAVAILABLE;
+        }
+
+        VkPhysicalDeviceAccelerationStructureFeaturesKHR accelerationStructure =
+                VkPhysicalDeviceAccelerationStructureFeaturesKHR.calloc(stack).sType$Default();
+        VkPhysicalDeviceRayTracingPipelineFeaturesKHR rayTracingPipeline =
+                VkPhysicalDeviceRayTracingPipelineFeaturesKHR.calloc(stack).sType$Default();
+        VkPhysicalDeviceBufferDeviceAddressFeatures bufferDeviceAddress =
+                VkPhysicalDeviceBufferDeviceAddressFeatures.calloc(stack).sType$Default();
+        VkPhysicalDeviceFeatures2 features2 = VkPhysicalDeviceFeatures2.calloc(stack).sType$Default();
+
+        features2.pNext(accelerationStructure.address());
+        accelerationStructure.pNext(rayTracingPipeline.address());
+        rayTracingPipeline.pNext(bufferDeviceAddress.address());
+
+        VK11.vkGetPhysicalDeviceFeatures2(device, features2);
+        return new FeatureFlags(
+                accelerationStructure.accelerationStructure(),
+                rayTracingPipeline.rayTracingPipeline(),
+                bufferDeviceAddress.bufferDeviceAddress()
+        );
+    }
+
+    private static Set<String> enumerateDeviceExtensions(MemoryStack stack, VkPhysicalDevice device) {
+        IntBuffer count = stack.ints(0);
+        int countResult = VK10.vkEnumerateDeviceExtensionProperties(device, (String) null, count, null);
+        if (countResult != VK10.VK_SUCCESS || count.get(0) == 0) {
+            return Set.of();
+        }
+
+        VkExtensionProperties.Buffer properties = VkExtensionProperties.calloc(count.get(0));
+        try {
+            int enumerateResult = VK10.vkEnumerateDeviceExtensionProperties(device, (String) null, count, properties);
+            if (enumerateResult != VK10.VK_SUCCESS) {
+                return Set.of();
+            }
+
+            Set<String> extensions = new HashSet<>(properties.remaining());
+            for (int index = 0; index < properties.limit(); index++) {
+                extensions.add(properties.get(index).extensionNameString());
+            }
+            return extensions;
+        } finally {
+            properties.free();
+        }
+    }
+
+    private static StablePhysicalDeviceProperties copyProperties(VkPhysicalDeviceProperties properties) {
+        return new StablePhysicalDeviceProperties(
+                properties.deviceNameString(),
+                properties.vendorID(),
+                properties.deviceID(),
+                properties.deviceType(),
+                properties.apiVersion()
+        );
+    }
+
+    private static void closeDevice(VkDevice device) {
+        int idleResult = VK10.vkDeviceWaitIdle(device);
+        VK10.vkDestroyDevice(device, null);
+        checkVk(idleResult, "vkDeviceWaitIdle");
+    }
+
+    private static void checkVk(int result, String stage) {
+        if (result != VK10.VK_SUCCESS) {
+            throw new IllegalStateException(stage + " failed: " + vkResultName(result));
+        }
+    }
+
+    private static String vkResultName(int result) {
+        return switch (result) {
+            case VK10.VK_SUCCESS -> "VK_SUCCESS";
+            case VK10.VK_NOT_READY -> "VK_NOT_READY";
+            case VK10.VK_TIMEOUT -> "VK_TIMEOUT";
+            case VK10.VK_ERROR_OUT_OF_HOST_MEMORY -> "VK_ERROR_OUT_OF_HOST_MEMORY";
+            case VK10.VK_ERROR_OUT_OF_DEVICE_MEMORY -> "VK_ERROR_OUT_OF_DEVICE_MEMORY";
+            case VK10.VK_ERROR_INITIALIZATION_FAILED -> "VK_ERROR_INITIALIZATION_FAILED";
+            case VK10.VK_ERROR_EXTENSION_NOT_PRESENT -> "VK_ERROR_EXTENSION_NOT_PRESENT";
+            case VK10.VK_ERROR_FEATURE_NOT_PRESENT -> "VK_ERROR_FEATURE_NOT_PRESENT";
+            case VK10.VK_ERROR_INCOMPATIBLE_DRIVER -> "VK_ERROR_INCOMPATIBLE_DRIVER";
+            default -> Integer.toString(result);
+        };
+    }
+
+    private record SelectedPhysicalDevice(
+            VkPhysicalDevice device,
+            StablePhysicalDeviceProperties properties,
+            Set<String> extensions
+    ) {
+    }
+
+    private record StablePhysicalDeviceProperties(
+            String deviceNameString,
+            int vendorID,
+            int deviceID,
+            int deviceType,
+            int apiVersion
+    ) {
+    }
+
+    private record FeatureFlags(
+            boolean accelerationStructure,
+            boolean rayTracingPipeline,
+            boolean bufferDeviceAddress
+    ) {
+        private static final FeatureFlags UNAVAILABLE = new FeatureFlags(false, false, false);
+    }
+}

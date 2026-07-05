@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Iterable
 
 HOOK_AUDIT_MARKER = "hook signature audit passed: present=8/8"
-CAPABILITY_MARKER = "deferred Vulkan RT capability probe completed"
+CAPABILITY_MARKER = "deferred Vulkan RT capability probe completed: state=VULKAN_RT_CAPABLE"
 DEFAULT_EXPECTED_MARKERS = (HOOK_AUDIT_MARKER, CAPABILITY_MARKER)
 
 
@@ -74,6 +74,7 @@ def main() -> int:
         "-Dfile.encoding=UTF-8",
         "-Dmcvulkanrt.disableVulkanRtCapabilityProbe=false",
         f"-Xmx{args.max_heap}",
+        *([] if args.use_jvmci_compiler else ["-XX:-UseJVMCICompiler"]),
         *jvm_args,
         metadata["mainClass"],
         *game_args,
@@ -109,6 +110,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--width", default="854", help="Minecraft window width for custom resolution.")
     parser.add_argument("--height", default="480", help="Minecraft window height for custom resolution.")
     parser.add_argument("--max-heap", default="2G", help="Maximum Java heap for the smoke client.")
+    parser.add_argument(
+        "--use-jvmci-compiler",
+        action="store_true",
+        help="Keep GraalVM JVMCI compiler enabled. It is disabled by default for smoke-run stability.",
+    )
     parser.add_argument("--keep-natives", action="store_true", help="Keep temporary native extraction directory.")
     parser.add_argument("--dry-run", action="store_true", help="Print the resolved launch command and exit.")
     return parser.parse_args()

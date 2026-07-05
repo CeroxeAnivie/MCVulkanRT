@@ -17,6 +17,9 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class GuardedRtCore implements RtCore {
     private final AtomicReference<State> state = new AtomicReference<>(State.WAITING_FOR_CAPABILITY);
     private final RtResourceScope resourceScope = new RtResourceScope();
+    private final NativeBackendFactory nativeBackendFactory;
+    private final AtomicReference<NativeBackend> nativeBackend = new AtomicReference<>(NoopNativeBackend.INSTANCE);
+    private final AtomicReference<String> backendSummary = new AtomicReference<>(NoopNativeBackend.INSTANCE.summary());
     private final AtomicLong acceptedCapabilities = new AtomicLong();
     private final AtomicLong acceptedFrameUpdates = new AtomicLong();
     private final AtomicLong observedMeshSections = new AtomicLong();
@@ -24,22 +27,61 @@ public final class GuardedRtCore implements RtCore {
     private final AtomicLong lastMeshBatchBytes = new AtomicLong();
     private final AtomicLong totalMeshBatchBytes = new AtomicLong();
 
+    public GuardedRtCore() {
+        this((capability, scope) -> NoopNativeBackend.INSTANCE);
+    }
+
+    public static GuardedRtCore production() {
+        return new GuardedRtCore(VulkanRtDeviceContext::open);
+    }
+
+    GuardedRtCore(NativeBackendFactory nativeBackendFactory) {
+        this.nativeBackendFactory = Objects.requireNonNull(nativeBackendFactory, "nativeBackendFactory");
+    }
+
     @Override
     public void acceptCapability(VulkanRtCapabilityProbe.Result capability) {
         Objects.requireNonNull(capability, "capability");
         acceptedCapabilities.incrementAndGet();
-        if (state.get() == State.CLOSED) {
+        if (state.get() != State.WAITING_FOR_CAPABILITY) {
             return;
         }
-        state.set(capability.hardwareRayTracingReady()
-                ? State.READY_FOR_SCENE_UPDATES
-                : State.DISABLED_UNSUPPORTED);
+        if (!capability.hardwareRayTracingReady()) {
+            state.compareAndSet(State.WAITING_FOR_CAPABILITY, State.DISABLED_UNSUPPORTED);
+            backendSummary.set("nativeBackend=unsupported");
+            return;
+        }
+        if (!state.compareAndSet(State.WAITING_FOR_CAPABILITY, State.INITIALIZING_BACKEND)) {
+            return;
+        }
+
+        try {
+            NativeBackend openedBackend = nativeBackendFactory.open(capability, resourceScope);
+            nativeBackend.set(Objects.requireNonNull(openedBackend, "openedBackend"));
+            backendSummary.set(openedBackend.summary());
+            if (!state.compareAndSet(State.INITIALIZING_BACKEND, State.READY_FOR_SCENE_UPDATES)) {
+                closeResourceScopeAfterBackendFailure(new IllegalStateException("RTCore state changed during backend initialization"));
+            }
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            backendSummary.set("nativeBackendFailure=" + ex.getClass().getSimpleName() + ": " + ex.getMessage());
+            state.compareAndSet(State.INITIALIZING_BACKEND, State.DISABLED_BACKEND_FAILURE);
+        }
     }
 
     @Override
     public void acceptFrameUpdate(RendererFrameUpdate update) {
         Objects.requireNonNull(update, "update");
         if (!update.hasChanges() || state.get() != State.READY_FOR_SCENE_UPDATES) {
+            return;
+        }
+
+        try {
+            nativeBackend.get().acceptFrameUpdate(update);
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            backendSummary.set("nativeBackendFailure=" + ex.getClass().getSimpleName() + ": " + ex.getMessage());
+            if (state.compareAndSet(State.READY_FOR_SCENE_UPDATES, State.DISABLED_BACKEND_FAILURE)) {
+                closeResourceScopeAfterBackendFailure(ex);
+            }
             return;
         }
 
@@ -64,7 +106,8 @@ public final class GuardedRtCore implements RtCore {
                 observedMeshSections.get(),
                 observedRemovedSections.get(),
                 lastMeshBatchBytes.get(),
-                totalMeshBatchBytes.get()
+                totalMeshBatchBytes.get(),
+                backendSummary.get()
         );
     }
 
@@ -74,6 +117,42 @@ public final class GuardedRtCore implements RtCore {
             resourceScope.close();
         } finally {
             state.set(State.CLOSED);
+        }
+    }
+
+    private void closeResourceScopeAfterBackendFailure(Throwable failure) {
+        try {
+            resourceScope.close();
+        } catch (RuntimeException closeFailure) {
+            failure.addSuppressed(closeFailure);
+            backendSummary.set(backendSummary.get()
+                    + ", nativeBackendCloseFailure=" + closeFailure.getClass().getSimpleName()
+                    + ": " + closeFailure.getMessage());
+        }
+    }
+
+    @FunctionalInterface
+    interface NativeBackendFactory {
+        NativeBackend open(VulkanRtCapabilityProbe.Result capability, RtResourceScope scope);
+    }
+
+    interface NativeBackend {
+        void acceptFrameUpdate(RendererFrameUpdate update);
+
+        String summary();
+    }
+
+    private enum NoopNativeBackend implements NativeBackend {
+        INSTANCE;
+
+        @Override
+        public void acceptFrameUpdate(RendererFrameUpdate update) {
+            Objects.requireNonNull(update, "update");
+        }
+
+        @Override
+        public String summary() {
+            return "nativeBackend=none";
         }
     }
 }
