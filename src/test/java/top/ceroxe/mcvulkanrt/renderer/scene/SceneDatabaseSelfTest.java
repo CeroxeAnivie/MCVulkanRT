@@ -18,6 +18,9 @@ public final class SceneDatabaseSelfTest {
         appliesSceneBatchesToMaterialCache();
         buildsConservativeSectionGeometry();
         appliesEncodedSectionsToGeometryCache();
+        buildsTriangleMeshFromSectionGeometry();
+        emitsOutwardTriangleWindingForEachFaceDirection();
+        appliesGeometryBatchesToMeshCache();
         System.out.println("SceneDatabaseSelfTest passed");
     }
 
@@ -199,6 +202,82 @@ public final class SceneDatabaseSelfTest {
 
         cache.apply(java.util.Map.of(), true);
         require(cache.summary().cachedSections() == 0, "full resync should clear geometry cache");
+    }
+
+    private static void buildsTriangleMeshFromSectionGeometry() {
+        SectionKey key = new SectionKey(0, 0, 0);
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        ids[SectionVoxelSnapshot.localBlockIndex(1, 1, 1)] = 5;
+
+        SectionGeometrySnapshot geometry = new SectionMesher().build(
+                SectionEncodedSnapshot.encode(new SectionVoxelSnapshot(key, ids, fluids, false, false))
+        );
+        SectionTriangleMesh mesh = new SectionMeshBuilder().build(geometry);
+        require(mesh.faceCount() == 6, "single voxel should produce 6 mesh faces");
+        require(mesh.vertexCount() == 24, "single voxel should produce 24 duplicated vertices");
+        require(mesh.triangleCount() == 12, "single voxel should produce 12 triangles");
+        require(mesh.indexCount() == 36, "single voxel should produce 36 indices");
+
+        short[] positions = mesh.vertexPositions();
+        positions[0] = 99;
+        require(mesh.vertexPositions()[0] != 99, "mesh vertex accessor must not expose internal array");
+    }
+
+    private static void emitsOutwardTriangleWindingForEachFaceDirection() {
+        SectionKey key = new SectionKey(0, 0, 0);
+        java.util.List<SectionFace> faces = new java.util.ArrayList<>(FaceDirection.values().length);
+        for (FaceDirection direction : FaceDirection.values()) {
+            faces.add(new SectionFace(1, 1, 1, direction, 5, 0));
+        }
+
+        SectionTriangleMesh mesh = new SectionMeshBuilder().build(new SectionGeometrySnapshot(key, faces, 1, 1));
+        short[] positions = mesh.vertexPositions();
+        int[] indices = mesh.indices();
+        byte[] directions = mesh.faceDirections();
+
+        for (int faceIndex = 0; faceIndex < faces.size(); faceIndex++) {
+            int indexBase = faceIndex * 6;
+            int[] normal = triangleNormal(positions, indices[indexBase], indices[indexBase + 1], indices[indexBase + 2]);
+            FaceDirection direction = FaceDirection.values()[Byte.toUnsignedInt(directions[faceIndex])];
+            require(normal[0] == direction.stepX()
+                            && normal[1] == direction.stepY()
+                            && normal[2] == direction.stepZ(),
+                    "mesh winding normal mismatch for " + direction);
+        }
+    }
+
+    private static int[] triangleNormal(short[] positions, int first, int second, int third) {
+        int firstBase = first * 3;
+        int secondBase = second * 3;
+        int thirdBase = third * 3;
+
+        int ax = positions[secondBase] - positions[firstBase];
+        int ay = positions[secondBase + 1] - positions[firstBase + 1];
+        int az = positions[secondBase + 2] - positions[firstBase + 2];
+        int bx = positions[thirdBase] - positions[firstBase];
+        int by = positions[thirdBase + 1] - positions[firstBase + 1];
+        int bz = positions[thirdBase + 2] - positions[firstBase + 2];
+
+        return new int[]{
+                ay * bz - az * by,
+                az * bx - ax * bz,
+                ax * by - ay * bx
+        };
+    }
+
+    private static void appliesGeometryBatchesToMeshCache() {
+        SectionKey key = new SectionKey(9, 10, 11);
+        SectionGeometrySnapshot geometry = new SectionMesher().build(SectionEncodedSnapshot.encode(filledSection(key, 41)));
+        SectionMeshCache cache = new SectionMeshCache();
+        SectionMeshCache.ApplyResult result = cache.apply(java.util.Map.of(key, geometry), false);
+
+        require(result.builtInBatch() == 1, "mesh cache should build one section");
+        require(result.trianglesInBatch() == 3072, "filled section should produce 3072 triangles");
+        require(cache.snapshot(key).triangleCount() == 3072, "cached mesh triangle count mismatch");
+
+        cache.apply(java.util.Map.of(), true);
+        require(cache.summary().cachedSections() == 0, "full resync should clear mesh cache");
     }
 
     private static SectionVoxelSnapshot filledSection(SectionKey key, int blockStateId) {

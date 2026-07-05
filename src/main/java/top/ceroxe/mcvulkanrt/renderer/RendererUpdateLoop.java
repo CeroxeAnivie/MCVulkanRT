@@ -5,6 +5,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionGeometryCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMaterialCache;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshCache;
 
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
@@ -24,6 +25,7 @@ public final class RendererUpdateLoop {
     private final SceneDatabase sceneDatabase;
     private final SectionMaterialCache sectionMaterialCache;
     private final SectionGeometryCache sectionGeometryCache;
+    private final SectionMeshCache sectionMeshCache;
     private final AtomicLong drainedFrames = new AtomicLong();
     private final AtomicLong changedBatches = new AtomicLong();
     private final AtomicLong fullResyncBatches = new AtomicLong();
@@ -32,11 +34,13 @@ public final class RendererUpdateLoop {
     public RendererUpdateLoop(
             SceneDatabase sceneDatabase,
             SectionMaterialCache sectionMaterialCache,
-            SectionGeometryCache sectionGeometryCache
+            SectionGeometryCache sectionGeometryCache,
+            SectionMeshCache sectionMeshCache
     ) {
         this.sceneDatabase = Objects.requireNonNull(sceneDatabase, "sceneDatabase");
         this.sectionMaterialCache = Objects.requireNonNull(sectionMaterialCache, "sectionMaterialCache");
         this.sectionGeometryCache = Objects.requireNonNull(sectionGeometryCache, "sectionGeometryCache");
+        this.sectionMeshCache = Objects.requireNonNull(sectionMeshCache, "sectionMeshCache");
     }
 
     public SceneUpdateBatch drainFrameUpdates() {
@@ -52,19 +56,25 @@ public final class RendererUpdateLoop {
                 cacheResult.encodedSections(),
                 batch.fullResyncRequested()
         );
+        SectionMeshCache.ApplyResult meshResult = sectionMeshCache.apply(
+                geometryResult.geometrySections(),
+                batch.fullResyncRequested()
+        );
         long changed = changedBatches.incrementAndGet();
         if (batch.fullResyncRequested()) {
             fullResyncBatches.incrementAndGet();
         }
         if (shouldLog(changed, UPDATE_LOG_INTERVAL)) {
             MCVulkanRT.LOGGER.info(
-                    "renderer update batch drained count={}, {}, encodedSections={}, cachedSections={}, builtGeometrySections={}, facesInBatch={}",
+                    "renderer update batch drained count={}, {}, encodedSections={}, cachedSections={}, builtGeometrySections={}, facesInBatch={}, builtMeshSections={}, trianglesInBatch={}",
                     changed,
                     batch.summary(),
                     cacheResult.encodedInBatch(),
                     cacheResult.cachedSections(),
                     geometryResult.builtInBatch(),
-                    geometryResult.facesInBatch()
+                    geometryResult.facesInBatch(),
+                    meshResult.builtInBatch(),
+                    meshResult.trianglesInBatch()
             );
         }
         return batch;
@@ -79,7 +89,8 @@ public final class RendererUpdateLoop {
                 + ", changedBatches=" + changedBatches.get()
                 + ", fullResyncBatches=" + fullResyncBatches.get()
                 + ", " + sectionMaterialCache.summary().asLogFragment()
-                + ", " + sectionGeometryCache.summary().asLogFragment();
+                + ", " + sectionGeometryCache.summary().asLogFragment()
+                + ", " + sectionMeshCache.summary().asLogFragment();
     }
 
     private static boolean shouldLog(long count, long interval) {

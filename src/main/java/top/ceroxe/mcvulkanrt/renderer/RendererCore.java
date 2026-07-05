@@ -4,6 +4,7 @@ import top.ceroxe.mcvulkanrt.bridge.MinecraftBridge;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionGeometryCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMaterialCache;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshCache;
 
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
@@ -21,7 +22,13 @@ public final class RendererCore implements AutoCloseable {
     private final RendererTelemetry telemetry = new RendererTelemetry(sceneDatabase);
     private final SectionMaterialCache sectionMaterialCache = new SectionMaterialCache();
     private final SectionGeometryCache sectionGeometryCache = new SectionGeometryCache();
-    private final RendererUpdateLoop updateLoop = new RendererUpdateLoop(sceneDatabase, sectionMaterialCache, sectionGeometryCache);
+    private final SectionMeshCache sectionMeshCache = new SectionMeshCache();
+    private final RendererUpdateLoop updateLoop = new RendererUpdateLoop(
+            sceneDatabase,
+            sectionMaterialCache,
+            sectionGeometryCache,
+            sectionMeshCache
+    );
     private volatile MinecraftBridge bridge;
 
     public void bootstrap(MinecraftBridge bridge) {
@@ -58,6 +65,10 @@ public final class RendererCore implements AutoCloseable {
 
     public SectionGeometryCache sectionGeometryCache() {
         return sectionGeometryCache;
+    }
+
+    public SectionMeshCache sectionMeshCache() {
+        return sectionMeshCache;
     }
 
     public void onObservedFrameStart(boolean tick) {
