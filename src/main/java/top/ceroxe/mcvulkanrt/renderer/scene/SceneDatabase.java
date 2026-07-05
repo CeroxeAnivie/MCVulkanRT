@@ -1,9 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
+import java.util.HashSet;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.LongAdder;
 
 /**
  * Renderer-owned scene database 的第一块地基。
@@ -14,19 +12,19 @@ import java.util.concurrent.atomic.LongAdder;
 public final class SceneDatabase {
     private static final long MAX_SECTION_RANGE_EXPANSION = 4096L;
 
-    private final Set<SectionKey> dirtySections = ConcurrentHashMap.newKeySet();
-    private final Set<ChunkKey> dirtyChunks = ConcurrentHashMap.newKeySet();
-    private final LongAdder sectionDirtyMarks = new LongAdder();
-    private final LongAdder blockMutationMarks = new LongAdder();
-    private final LongAdder chunkPacketReplacementMarks = new LongAdder();
-    private final LongAdder fullResyncRequests = new LongAdder();
-    private final AtomicBoolean fullResyncRequested = new AtomicBoolean();
+    private final Object lock = new Object();
+    private final Set<SectionKey> dirtySections = new HashSet<>();
+    private final Set<ChunkKey> dirtyChunks = new HashSet<>();
+    private long sectionDirtyMarks;
+    private long blockMutationMarks;
+    private long chunkPacketReplacementMarks;
+    private long fullResyncRequests;
+    private boolean fullResyncRequested;
 
     public void markSectionDirty(int sectionX, int sectionY, int sectionZ) {
-        SectionKey key = new SectionKey(sectionX, sectionY, sectionZ);
-        dirtySections.add(key);
-        dirtyChunks.add(key.chunkKey());
-        sectionDirtyMarks.increment();
+        synchronized (lock) {
+            markSectionDirtyLocked(sectionX, sectionY, sectionZ);
+        }
     }
 
     public void markSectionRangeDirty(int sectionMinX, int sectionMinY, int sectionMinZ,
@@ -38,8 +36,7 @@ public final class SceneDatabase {
         int maxY = Math.max(sectionMinY, sectionMaxY);
         int maxZ = Math.max(sectionMinZ, sectionMaxZ);
 
-        long sectionCount = axisLength(minX, maxX) * axisLength(minY, maxY) * axisLength(minZ, maxZ);
-        if (sectionCount > MAX_SECTION_RANGE_EXPANSION) {
+        if (sectionRangeExceedsExpansionLimit(minX, minY, minZ, maxX, maxY, maxZ)) {
             /*
              * 异常巨大的 range 不能靠无限展开硬扛，否则一个畸形事件就能把 renderer
              * 的内存和日志拖垮。后续真实 extraction 会把这个标记升级为全量重建。
@@ -48,47 +45,102 @@ public final class SceneDatabase {
             return;
         }
 
-        for (int x = minX; x <= maxX; x++) {
-            for (int y = minY; y <= maxY; y++) {
-                for (int z = minZ; z <= maxZ; z++) {
-                    markSectionDirty(x, y, z);
+        synchronized (lock) {
+            for (long x = minX; x <= maxX; x++) {
+                for (long y = minY; y <= maxY; y++) {
+                    for (long z = minZ; z <= maxZ; z++) {
+                        markSectionDirtyLocked((int) x, (int) y, (int) z);
+                    }
                 }
             }
         }
     }
 
     public void markBlockMutation(int blockX, int blockY, int blockZ) {
-        markSectionDirty(Math.floorDiv(blockX, 16), Math.floorDiv(blockY, 16), Math.floorDiv(blockZ, 16));
-        blockMutationMarks.increment();
+        synchronized (lock) {
+            markSectionDirtyLocked(Math.floorDiv(blockX, 16), Math.floorDiv(blockY, 16), Math.floorDiv(blockZ, 16));
+            blockMutationMarks++;
+        }
     }
 
     public void markChunkPacketReplacement(int chunkX, int chunkZ) {
-        dirtyChunks.add(new ChunkKey(chunkX, chunkZ));
-        chunkPacketReplacementMarks.increment();
+        synchronized (lock) {
+            dirtyChunks.add(new ChunkKey(chunkX, chunkZ));
+            chunkPacketReplacementMarks++;
+        }
     }
 
     public void requestFullResync() {
-        fullResyncRequested.set(true);
-        fullResyncRequests.increment();
+        synchronized (lock) {
+            fullResyncRequested = true;
+            fullResyncRequests++;
+        }
+    }
+
+    public SceneUpdateBatch snapshotPendingUpdates() {
+        synchronized (lock) {
+            return batchLocked();
+        }
+    }
+
+    public SceneUpdateBatch drainPendingUpdates() {
+        synchronized (lock) {
+            SceneUpdateBatch batch = batchLocked();
+            dirtySections.clear();
+            dirtyChunks.clear();
+            fullResyncRequested = false;
+            return batch;
+        }
     }
 
     public void clear() {
-        dirtySections.clear();
-        dirtyChunks.clear();
-        fullResyncRequested.set(false);
+        synchronized (lock) {
+            dirtySections.clear();
+            dirtyChunks.clear();
+            fullResyncRequested = false;
+        }
     }
 
     public String summary() {
-        return "dirtySections=" + dirtySections.size()
-                + ", dirtyChunks=" + dirtyChunks.size()
-                + ", sectionMarks=" + sectionDirtyMarks.sum()
-                + ", blockMutations=" + blockMutationMarks.sum()
-                + ", chunkPackets=" + chunkPacketReplacementMarks.sum()
-                + ", fullResync=" + fullResyncRequested.get()
-                + "(" + fullResyncRequests.sum() + ")";
+        return snapshotPendingUpdates().summary();
+    }
+
+    private void markSectionDirtyLocked(int sectionX, int sectionY, int sectionZ) {
+        SectionKey key = new SectionKey(sectionX, sectionY, sectionZ);
+        dirtySections.add(key);
+        dirtyChunks.add(key.chunkKey());
+        sectionDirtyMarks++;
+    }
+
+    private SceneUpdateBatch batchLocked() {
+        return new SceneUpdateBatch(
+                dirtySections,
+                dirtyChunks,
+                fullResyncRequested,
+                sectionDirtyMarks,
+                blockMutationMarks,
+                chunkPacketReplacementMarks,
+                fullResyncRequests
+        );
     }
 
     private static long axisLength(int minInclusive, int maxInclusive) {
         return (long) maxInclusive - minInclusive + 1L;
+    }
+
+    private static boolean sectionRangeExceedsExpansionLimit(int minX, int minY, int minZ,
+                                                            int maxX, int maxY, int maxZ) {
+        long xLength = axisLength(minX, maxX);
+        long yLength = axisLength(minY, maxY);
+        long zLength = axisLength(minZ, maxZ);
+
+        if (xLength > MAX_SECTION_RANGE_EXPANSION) {
+            return true;
+        }
+        if (yLength > MAX_SECTION_RANGE_EXPANSION / xLength) {
+            return true;
+        }
+        long xyLength = xLength * yLength;
+        return zLength > MAX_SECTION_RANGE_EXPANSION / xyLength;
     }
 }

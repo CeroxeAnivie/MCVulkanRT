@@ -66,3 +66,11 @@ tasks.withType(ProcessResources).configureEach {
         ])
     }
 }
+
+tasks.register('sceneDatabaseSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs dependency-free self checks for renderer scene database batching.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.output + sourceSets.main.output
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabaseSelfTest'
+}

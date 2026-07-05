@@ -30,6 +30,7 @@ Fabric Loader entrypoint
 - Minecraft hook 层只负责观察和翻译游戏状态。
 - Renderer core 负责 renderer 生命周期，不直接依赖具体 hook。
 - Renderer scene database 不持有 Minecraft 对象引用，只接收稳定坐标键和状态标记。
+- Scene database 对后端暴露不可变 `SceneUpdateBatch`，后端只能消费 batch，不能反向持有 hook 输入集合。
 - Vulkan backend 负责 native handle、command queue、frame resource、BLAS/TLAS 的创建与释放。
 - 反编译 Minecraft 只能作为只读审计材料，不能进入项目源码。
 
@@ -55,7 +56,8 @@ net.minecraft.world.level.chunk.LevelChunk.replaceWithPacketData(...)
 Mixin hook
   -> RenderObservationHooks
   -> RendererTelemetry
-  -> SceneDatabase dirty chunk / section keys
+  -> SceneDatabase pending dirty chunk / section keys
+  -> SceneUpdateBatch snapshot / drain
 ```
 
 异常边界：
@@ -63,6 +65,7 @@ Mixin hook
 - Hook bridge 会捕获并限流记录自身异常，避免观测代码破坏 Minecraft 原始路径。
 - Mixin `defaultRequire` 为 `1`，签名漂移时应尽早失败，而不是静默失效。
 - Scene database 对异常巨大的 section range 不做无限展开，会标记 full resync。
+- Scene database 的 pending 集合在单一 lock 下更新和 drain，避免 `copy + clear` 在并发 hook 下丢掉重复 section 更新。
 
 ## Vulkan 发现
 

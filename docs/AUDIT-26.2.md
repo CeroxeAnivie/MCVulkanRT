@@ -84,3 +84,20 @@ D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkan
 ## 构建性能规则
 
 本项目后续任何 Gradle 构建超过 30 秒都视为异常，不继续盲等。
+
+## 静默自测记录
+
+已新增无外部测试依赖的 scene database 自测任务：
+
+```text
+gradlew.bat sceneDatabaseSelfTest --no-daemon --offline --console=plain
+```
+
+当前验证覆盖：
+
+- pending dirty section / chunk 可以被 `SceneUpdateBatch` 原子 drain。
+- 负坐标 block mutation 使用 `Math.floorDiv` 映射到正确 section。
+- 小 section range 会展开，巨大 range 不展开并标记 full resync。
+- 同一个 section 在 drain 后再次标记不会丢失。
+- `Integer.MAX_VALUE` 边界 range 不会因为 `int` 自增溢出卡死。
+- 全 int 范围不会因为 `long` 乘法溢出绕过 full resync 保护。
