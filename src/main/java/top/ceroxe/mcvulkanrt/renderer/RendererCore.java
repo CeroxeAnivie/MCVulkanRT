@@ -7,6 +7,8 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionGeometryCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMaterialCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshCache;
+import top.ceroxe.mcvulkanrt.renderer.rt.GuardedRtCore;
+import top.ceroxe.mcvulkanrt.renderer.rt.RtCore;
 
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -30,6 +32,7 @@ public final class RendererCore implements AutoCloseable {
     private final SectionMaterialCache sectionMaterialCache = new SectionMaterialCache();
     private final SectionGeometryCache sectionGeometryCache = new SectionGeometryCache();
     private final SectionMeshCache sectionMeshCache = new SectionMeshCache();
+    private final RtCore rtCore = new GuardedRtCore();
     private final RendererUpdateLoop updateLoop = new RendererUpdateLoop(
             sceneDatabase,
             sectionMaterialCache,
@@ -82,13 +85,18 @@ public final class RendererCore implements AutoCloseable {
         return sectionMeshCache;
     }
 
+    public RtCore rtCore() {
+        return rtCore;
+    }
+
     public void onObservedFrameStart(boolean tick) {
         telemetry.onFrameStart(tick);
     }
 
     public void onObservedFrameEnd() {
         telemetry.onFrameEnd();
-        updateLoop.drainFrameUpdates();
+        RendererFrameUpdate update = updateLoop.drainFrameUpdates();
+        rtCore.acceptFrameUpdate(update);
         long frameEnds = observedFrameEnds.incrementAndGet();
         maybeStartDeferredVulkanCapabilityProbe(frameEnds);
     }
@@ -133,6 +141,7 @@ public final class RendererCore implements AutoCloseable {
     private void runVulkanCapabilityProbe() {
         VulkanRtCapabilityProbe.Result result = VulkanRtCapabilityProbe.capture();
         vulkanRtCapability.set(result);
+        rtCore.acceptCapability(result);
 
         RendererState nextState = result.hardwareRayTracingReady()
                 ? RendererState.VULKAN_RT_CAPABLE
@@ -147,6 +156,7 @@ public final class RendererCore implements AutoCloseable {
     @Override
     public void close() {
         state.set(RendererState.CLOSED);
+        rtCore.close();
         sceneDatabase.clear();
         bridge = null;
     }

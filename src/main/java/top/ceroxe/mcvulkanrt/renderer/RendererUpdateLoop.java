@@ -29,7 +29,7 @@ public final class RendererUpdateLoop {
     private final AtomicLong drainedFrames = new AtomicLong();
     private final AtomicLong changedBatches = new AtomicLong();
     private final AtomicLong fullResyncBatches = new AtomicLong();
-    private final AtomicReference<SceneUpdateBatch> lastChangedBatch = new AtomicReference<>();
+    private final AtomicReference<RendererFrameUpdate> lastChangedUpdate = new AtomicReference<>();
 
     public RendererUpdateLoop(
             SceneDatabase sceneDatabase,
@@ -43,14 +43,13 @@ public final class RendererUpdateLoop {
         this.sectionMeshCache = Objects.requireNonNull(sectionMeshCache, "sectionMeshCache");
     }
 
-    public SceneUpdateBatch drainFrameUpdates() {
+    public RendererFrameUpdate drainFrameUpdates() {
         drainedFrames.incrementAndGet();
         SceneUpdateBatch batch = sceneDatabase.drainPendingUpdates();
         if (!batch.hasChanges()) {
-            return batch;
+            return RendererFrameUpdate.empty(batch);
         }
 
-        lastChangedBatch.set(batch);
         SectionMaterialCache.ApplyResult cacheResult = sectionMaterialCache.apply(batch);
         SectionGeometryCache.ApplyResult geometryResult = sectionGeometryCache.apply(
                 cacheResult.encodedSections(),
@@ -62,6 +61,8 @@ public final class RendererUpdateLoop {
                 batch.removedSections(),
                 batch.fullResyncRequested()
         );
+        RendererFrameUpdate update = new RendererFrameUpdate(batch, cacheResult, geometryResult, meshResult);
+        lastChangedUpdate.set(update);
         long changed = changedBatches.incrementAndGet();
         if (batch.fullResyncRequested()) {
             fullResyncBatches.incrementAndGet();
@@ -93,11 +94,11 @@ public final class RendererUpdateLoop {
                 );
             }
         }
-        return batch;
+        return update;
     }
 
-    public SceneUpdateBatch lastChangedBatch() {
-        return lastChangedBatch.get();
+    public RendererFrameUpdate lastChangedUpdate() {
+        return lastChangedUpdate.get();
     }
 
     public String summary() {
