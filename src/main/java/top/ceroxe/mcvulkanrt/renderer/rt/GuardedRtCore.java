@@ -15,7 +15,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * update。这样可以先把调用合同和生命周期固定住，再接入 native handle。</p>
  */
 public final class GuardedRtCore implements RtCore {
-    private final AtomicReference<RtCoreState> state = new AtomicReference<>(RtCoreState.WAITING_FOR_CAPABILITY);
+    private final AtomicReference<State> state = new AtomicReference<>(State.WAITING_FOR_CAPABILITY);
+    private final RtResourceScope resourceScope = new RtResourceScope();
     private final AtomicLong acceptedCapabilities = new AtomicLong();
     private final AtomicLong acceptedFrameUpdates = new AtomicLong();
     private final AtomicLong observedMeshSections = new AtomicLong();
@@ -27,18 +28,18 @@ public final class GuardedRtCore implements RtCore {
     public void acceptCapability(VulkanRtCapabilityProbe.Result capability) {
         Objects.requireNonNull(capability, "capability");
         acceptedCapabilities.incrementAndGet();
-        if (state.get() == RtCoreState.CLOSED) {
+        if (state.get() == State.CLOSED) {
             return;
         }
         state.set(capability.hardwareRayTracingReady()
-                ? RtCoreState.READY_FOR_SCENE_UPDATES
-                : RtCoreState.DISABLED_UNSUPPORTED);
+                ? State.READY_FOR_SCENE_UPDATES
+                : State.DISABLED_UNSUPPORTED);
     }
 
     @Override
     public void acceptFrameUpdate(RendererFrameUpdate update) {
         Objects.requireNonNull(update, "update");
-        if (!update.hasChanges() || state.get() != RtCoreState.READY_FOR_SCENE_UPDATES) {
+        if (!update.hasChanges() || state.get() != State.READY_FOR_SCENE_UPDATES) {
             return;
         }
 
@@ -50,13 +51,13 @@ public final class GuardedRtCore implements RtCore {
     }
 
     @Override
-    public RtCoreState state() {
+    public State state() {
         return state.get();
     }
 
     @Override
-    public RtCoreSummary summary() {
-        return new RtCoreSummary(
+    public Summary summary() {
+        return new Summary(
                 state(),
                 acceptedCapabilities.get(),
                 acceptedFrameUpdates.get(),
@@ -69,6 +70,10 @@ public final class GuardedRtCore implements RtCore {
 
     @Override
     public void close() {
-        state.set(RtCoreState.CLOSED);
+        try {
+            resourceScope.close();
+        } finally {
+            state.set(State.CLOSED);
+        }
     }
 }

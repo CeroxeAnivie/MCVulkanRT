@@ -134,6 +134,8 @@ D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkan
 - `RendererUpdateLoop` 现在返回不可变 `RendererFrameUpdate`，其中包含本帧 batch、material apply result、geometry apply result、mesh apply result。
 - `GuardedRtCore` 在 `VULKAN_RT_CAPABLE` 前忽略 scene update；capability 不支持时进入 `DISABLED_UNSUPPORTED`。
 - 该实现不创建 Vulkan device，不分配 GPU resource，只记录进入 RTCore 边界的 mesh section、removed section 和 mesh batch bytes。
+- `RtResourceScope` 已覆盖未来 native resource 的逆序关闭、关闭失败后继续释放、异常聚合、关闭后拒绝 retain。
+- `RtCore.State` / `RtCore.Summary` 已收敛为 `RtCore` 内嵌类型，避免小型状态/摘要类型作为独立顶层文件扩散。
 - 自测覆盖：capability gate 前忽略 update；unsupported capability 禁用；capable capability 后接收 mesh/removal update。
 
 ## 静默自测记录
@@ -173,6 +175,6 @@ gradlew.bat sceneDatabaseSelfTest --no-daemon --offline --console=plain
 ```text
 compileJava: 5 秒，通过
 sceneDatabaseSelfTest: 8 秒，通过
-rtCoreSelfTest: 12 秒，通过
-remapJar: 11 秒，通过
+rtCoreSelfTest: 13 秒，通过
+remapJar: 10 秒，通过
 ```

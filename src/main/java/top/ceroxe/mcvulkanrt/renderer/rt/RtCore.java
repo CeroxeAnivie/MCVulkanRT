@@ -8,10 +8,37 @@ public interface RtCore extends AutoCloseable {
 
     void acceptFrameUpdate(RendererFrameUpdate update);
 
-    RtCoreState state();
+    State state();
 
-    RtCoreSummary summary();
+    Summary summary();
 
     @Override
     void close();
+
+    enum State {
+        WAITING_FOR_CAPABILITY,
+        READY_FOR_SCENE_UPDATES,
+        DISABLED_UNSUPPORTED,
+        CLOSED
+    }
+
+    record Summary(
+            State state,
+            long acceptedCapabilities,
+            long acceptedFrameUpdates,
+            long observedMeshSections,
+            long observedRemovedSections,
+            long lastMeshBatchBytes,
+            long totalMeshBatchBytes
+    ) {
+        public String asLogFragment() {
+            return "rtCoreState=" + state
+                    + ", rtCapabilities=" + acceptedCapabilities
+                    + ", rtFrameUpdates=" + acceptedFrameUpdates
+                    + ", rtMeshSections=" + observedMeshSections
+                    + ", rtRemovedSections=" + observedRemovedSections
+                    + ", rtLastMeshBatchBytes=" + lastMeshBatchBytes
+                    + ", rtTotalMeshBatchBytes=" + totalMeshBatchBytes;
+        }
+    }
 }
