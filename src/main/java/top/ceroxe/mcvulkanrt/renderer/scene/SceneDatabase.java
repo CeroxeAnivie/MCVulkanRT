@@ -1,6 +1,8 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
 import java.util.HashSet;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -15,9 +17,11 @@ public final class SceneDatabase {
     private final Object lock = new Object();
     private final Set<SectionKey> dirtySections = new HashSet<>();
     private final Set<ChunkKey> dirtyChunks = new HashSet<>();
+    private final Map<SectionKey, SectionVoxelSnapshot> sectionSnapshots = new HashMap<>();
     private long sectionDirtyMarks;
     private long blockMutationMarks;
     private long chunkPacketReplacementMarks;
+    private long chunkSnapshotReplacements;
     private long fullResyncRequests;
     private boolean fullResyncRequested;
 
@@ -70,6 +74,17 @@ public final class SceneDatabase {
         }
     }
 
+    public void replaceChunkSnapshot(ChunkSnapshot snapshot) {
+        synchronized (lock) {
+            dirtyChunks.add(snapshot.chunkKey());
+            for (SectionVoxelSnapshot section : snapshot.sections()) {
+                sectionSnapshots.put(section.key(), section);
+                dirtySections.add(section.key());
+            }
+            chunkSnapshotReplacements++;
+        }
+    }
+
     public void requestFullResync() {
         synchronized (lock) {
             fullResyncRequested = true;
@@ -97,6 +112,7 @@ public final class SceneDatabase {
         synchronized (lock) {
             dirtySections.clear();
             dirtyChunks.clear();
+            sectionSnapshots.clear();
             fullResyncRequested = false;
         }
     }
@@ -113,13 +129,23 @@ public final class SceneDatabase {
     }
 
     private SceneUpdateBatch batchLocked() {
+        Map<SectionKey, SectionVoxelSnapshot> changedSnapshots = new HashMap<>();
+        for (SectionKey key : dirtySections) {
+            SectionVoxelSnapshot snapshot = sectionSnapshots.get(key);
+            if (snapshot != null) {
+                changedSnapshots.put(key, snapshot);
+            }
+        }
+
         return new SceneUpdateBatch(
                 dirtySections,
                 dirtyChunks,
+                changedSnapshots,
                 fullResyncRequested,
                 sectionDirtyMarks,
                 blockMutationMarks,
                 chunkPacketReplacementMarks,
+                chunkSnapshotReplacements,
                 fullResyncRequests
         );
     }

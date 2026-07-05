@@ -10,6 +10,8 @@ public final class SceneDatabaseSelfTest {
         expandsSmallRangesAndProtectsHugeRanges();
         handlesRangeNearIntegerLimit();
         repeatedKeysCanBeMarkedAfterDrain();
+        drainsChunkSnapshotsWithDirtyBatch();
+        protectsSectionVoxelSnapshotImmutability();
         System.out.println("SceneDatabaseSelfTest passed");
     }
 
@@ -83,6 +85,37 @@ public final class SceneDatabaseSelfTest {
         SceneUpdateBatch second = database.drainPendingUpdates();
         require(second.dirtySections().contains(key), "second repeated key drain missing");
         require(second.totalSectionDirtyMarks() == 2L, "repeated key total mismatch");
+    }
+
+    private static void drainsChunkSnapshotsWithDirtyBatch() {
+        SceneDatabase database = new SceneDatabase();
+        SectionKey sectionKey = new SectionKey(8, -4, 9);
+        SectionVoxelSnapshot section = filledSection(sectionKey, 42);
+        database.replaceChunkSnapshot(new ChunkSnapshot(new ChunkKey(8, 9), -4, java.util.List.of(section)));
+
+        SceneUpdateBatch batch = database.drainPendingUpdates();
+        require(batch.dirtySections().contains(sectionKey), "chunk snapshot should dirty its section");
+        require(batch.dirtyChunks().contains(new ChunkKey(8, 9)), "chunk snapshot should dirty its chunk");
+        require(batch.sectionSnapshots().get(sectionKey).blockStateIdAt(15, 15, 15) == 42,
+                "chunk snapshot block state id missing from batch");
+        require(batch.totalChunkSnapshotReplacements() == 1L, "chunk snapshot total mismatch");
+    }
+
+    private static void protectsSectionVoxelSnapshotImmutability() {
+        SectionKey key = new SectionKey(0, 0, 0);
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        ids[0] = 7;
+        SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(key, ids, fluids, false, false);
+        ids[0] = 99;
+        require(snapshot.blockStateIdAt(0, 0, 0) == 7, "section snapshot must copy input block state ids");
+    }
+
+    private static SectionVoxelSnapshot filledSection(SectionKey key, int blockStateId) {
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        java.util.Arrays.fill(ids, blockStateId);
+        return new SectionVoxelSnapshot(key, ids, fluids, false, false);
     }
 
     private static void require(boolean condition, String message) {

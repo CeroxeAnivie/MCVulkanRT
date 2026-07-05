@@ -2,8 +2,10 @@ package top.ceroxe.mcvulkanrt.bridge;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.chunk.LevelChunk;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.renderer.RendererTelemetry;
+import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -16,6 +18,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class RenderObservationHooks {
     private static final long ERROR_LOG_INTERVAL = 64L;
     private static final AtomicLong hookErrors = new AtomicLong();
+    private static final ChunkSectionExtractor CHUNK_SECTION_EXTRACTOR = new ChunkSectionExtractor();
 
     private RenderObservationHooks() {
     }
@@ -72,6 +75,19 @@ public final class RenderObservationHooks {
             return;
         }
         invoke("chunkPacketReplaced", telemetry -> telemetry.onChunkPacketReplacement(pos.x(), pos.z()));
+    }
+
+    public static void chunkPacketReplaced(LevelChunk chunk) {
+        if (chunk == null) {
+            return;
+        }
+
+        ChunkPos pos = chunk.getPos();
+        chunkPacketReplaced(pos);
+        invoke("chunkSnapshotReplaced", telemetry -> {
+            ChunkSnapshot snapshot = CHUNK_SECTION_EXTRACTOR.extract(chunk);
+            telemetry.onChunkSnapshotReplacement(snapshot);
+        });
     }
 
     private static void invoke(String hookName, TelemetryCall call) {

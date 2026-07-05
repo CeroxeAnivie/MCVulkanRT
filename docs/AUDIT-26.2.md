@@ -72,6 +72,16 @@ D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkan
 - 启动使用临时离线凭据，因此 Mojang 用户属性请求返回 401；这是认证烟测环境问题，不是本 Mod 崩溃。
 - 25 秒烟测未进入实际世界，因此 frame / level / chunk 生命周期计数仍需后续在可控交互环境下验证。
 
+## Chunk section extraction
+
+已接入 `LevelChunk.replaceWithPacketData(...)` 后的 chunk section snapshot extraction：
+
+- `ChunkSectionExtractor` 使用 26.2 public API：`LevelChunk.getSections()`、`LevelChunkSection.getBlockState(...)`、`LevelChunkSection.getFluidState(...)`。
+- 每个 `SectionVoxelSnapshot` 保存 4096 个 `Block.getId(BlockState)` 结果。
+- 每个 `SectionVoxelSnapshot` 保存 4096 个 fluid amount，空 fluid 记为 0。
+- Snapshot 不保存 `LevelChunk`、`LevelChunkSection`、`BlockState` 或 `FluidState` 引用。
+- Snapshot 会进入 `SceneUpdateBatch.sectionSnapshots()`，成为后续 mesh / BLAS 构建输入。
+
 ## 硬件快照
 
 - CPU：Intel Core Ultra 9 275HX
@@ -101,3 +111,5 @@ gradlew.bat sceneDatabaseSelfTest --no-daemon --offline --console=plain
 - 同一个 section 在 drain 后再次标记不会丢失。
 - `Integer.MAX_VALUE` 边界 range 不会因为 `int` 自增溢出卡死。
 - 全 int 范围不会因为 `long` 乘法溢出绕过 full resync 保护。
+- chunk snapshot replacement 会把 section snapshot 放入 batch。
+- `SectionVoxelSnapshot` 会复制输入数组，防止外部 mutation。
