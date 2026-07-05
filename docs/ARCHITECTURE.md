@@ -50,6 +50,7 @@ Fabric Loader entrypoint
 - Scene cache budget 只做 payload 估算、峰值记录和 over-budget 诊断，不做自动 eviction。当前阶段没有可视化输出和 BLAS/TLAS 生命周期，自动驱逐会把 correctness 问题藏成缺面。
 - Vulkan RT capability probe 是延迟的一次性硬闸门：只创建临时 `VkInstance`，枚举 physical device extension 和 feature bit，随后立即销毁 instance。它不创建 logical device，不接管 queue/surface/swapchain，也不代表 RT renderer 已启用。
 - RTCore 是 renderer backend 的窄调用边界。当前 `GuardedRtCore` 是 no-device 实现，只在 capability gate 通过后接收不可变 `RendererFrameUpdate`，用于固定 BLAS/TLAS 之前的调用合同。
+- `RtResourceScope` 固定 native resource 生命周期纪律：按 retain 的逆序释放，单个 resource 关闭失败时继续释放剩余 resource，并把异常聚合抛出。当前它不创建任何 Vulkan handle。
 - Vulkan backend 负责 native handle、command queue、frame resource、BLAS/TLAS 的创建与释放。
 - 反编译 Minecraft 只能作为只读审计材料，不能进入项目源码。
 
@@ -99,6 +100,7 @@ Mixin hook
 - Triangle mesh 的数组 accessor 返回防御性 copy；构造时验证顶点/索引/face metadata 长度一致，并拒绝越界索引。
 - Cache budget 统计在 section replacement 时先扣旧值再加新值；section removal 和 full resync 会同步清零对应 cached bytes，避免重复更新造成虚高诊断。
 - RTCore 不读取 scene database 或任何 pending set；它只能消费帧末 `RendererFrameUpdate`，从数据合同上阻断 backend 反向持有 Minecraft 对象。
+- RTCore 小型状态与摘要类型内聚在 `RtCore` 接口内；只把具备独立生命周期责任的实现和 resource scope 作为顶层类型，避免无意义类型扩散。
 - 当前默认材料分类器是保守策略：`blockStateId != 0 || fluidAmount > 0` 视为可渲染；真实透明/非整方块规则需要进入可视化 MC 后校准。
 
 ## Vulkan 发现

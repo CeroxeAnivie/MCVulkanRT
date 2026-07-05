@@ -27,6 +27,9 @@ public final class RtCoreSelfTest {
         ignoresUpdatesBeforeCapabilityGate();
         acceptsUpdatesAfterCapabilityGate();
         disablesUnsupportedCapability();
+        closesResourcesInReverseOrder();
+        closesAllResourcesWhenSomeCloseFails();
+        rejectsRetainAfterClose();
         System.out.println("RtCoreSelfTest passed");
     }
 
@@ -34,7 +37,7 @@ public final class RtCoreSelfTest {
         GuardedRtCore rtCore = new GuardedRtCore();
         rtCore.acceptFrameUpdate(buildFrameUpdate(new SectionKey(1, 2, 3), 77));
 
-        require(rtCore.state() == RtCoreState.WAITING_FOR_CAPABILITY, "rt core should wait for capability");
+        require(rtCore.state() == RtCore.State.WAITING_FOR_CAPABILITY, "rt core should wait for capability");
         require(rtCore.summary().acceptedFrameUpdates() == 0L, "rt core must ignore updates before capability");
     }
 
@@ -44,8 +47,8 @@ public final class RtCoreSelfTest {
         RendererFrameUpdate update = buildFrameUpdate(new SectionKey(4, 5, 6), 88);
         rtCore.acceptFrameUpdate(update);
 
-        RtCoreSummary summary = rtCore.summary();
-        require(rtCore.state() == RtCoreState.READY_FOR_SCENE_UPDATES, "rt core should accept capable hardware");
+        RtCore.Summary summary = rtCore.summary();
+        require(rtCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES, "rt core should accept capable hardware");
         require(summary.acceptedCapabilities() == 1L, "capability count mismatch");
         require(summary.acceptedFrameUpdates() == 1L, "frame update count mismatch");
         require(summary.observedMeshSections() == update.meshResult().builtInBatch(), "mesh section count mismatch");
@@ -57,8 +60,47 @@ public final class RtCoreSelfTest {
         rtCore.acceptCapability(capability(false));
         rtCore.acceptFrameUpdate(buildFrameUpdate(new SectionKey(7, 8, 9), 99));
 
-        require(rtCore.state() == RtCoreState.DISABLED_UNSUPPORTED, "unsupported capability should disable rt core");
+        require(rtCore.state() == RtCore.State.DISABLED_UNSUPPORTED, "unsupported capability should disable rt core");
         require(rtCore.summary().acceptedFrameUpdates() == 0L, "disabled rt core must ignore frame updates");
+    }
+
+    private static void closesResourcesInReverseOrder() {
+        RtResourceScope scope = new RtResourceScope();
+        StringBuilder order = new StringBuilder();
+        scope.retain("parent", () -> order.append("parent"));
+        scope.retain("child", () -> order.append("child>"));
+
+        scope.close();
+
+        require(scope.closed(), "scope should report closed");
+        require(scope.retainedCount() == 0, "scope should release all retained resources");
+        require("child>parent".contentEquals(order), "scope should close resources in reverse retain order");
+    }
+
+    private static void closesAllResourcesWhenSomeCloseFails() {
+        RtResourceScope scope = new RtResourceScope();
+        StringBuilder order = new StringBuilder();
+        scope.retain("first", () -> order.append("first"));
+        scope.retain("failing", () -> {
+            order.append("failing>");
+            throw new Exception("boom");
+        });
+        scope.retain("last", () -> order.append("last>"));
+
+        RuntimeException failure = expectFailure(scope::close);
+
+        require("last>failing>first".contentEquals(order), "scope should keep closing after a failure");
+        require(scope.retainedCount() == 0, "failed close should still drain retained resources");
+        require(failure.getMessage().contains("failing"), "failure should name the failing resource");
+    }
+
+    private static void rejectsRetainAfterClose() {
+        RtResourceScope scope = new RtResourceScope();
+        scope.close();
+
+        RuntimeException failure = expectFailure(() -> scope.retain("late", () -> {
+        }));
+        require(failure instanceof IllegalStateException, "retain after close should fail with IllegalStateException");
     }
 
     private static RendererFrameUpdate buildFrameUpdate(SectionKey key, int blockStateId) {
@@ -127,5 +169,14 @@ public final class RtCoreSelfTest {
         if (!condition) {
             throw new AssertionError(message);
         }
+    }
+
+    private static RuntimeException expectFailure(Runnable runnable) {
+        try {
+            runnable.run();
+        } catch (RuntimeException ex) {
+            return ex;
+        }
+        throw new AssertionError("expected failure");
     }
 }

@@ -74,6 +74,7 @@ mods\fabric-api-0.154.0+26.2.jar
 - 已实现延迟 Vulkan RT capability probe 的代码路径：客户端进入稳定帧循环 120 帧后，最低优先级 daemon 线程会创建临时 `VkInstance`、枚举 physical device extension / feature bit，然后立即销毁 instance。该 probe 不创建 logical device、queue、surface、swapchain 或 GPU allocation。
 - capability probe 可通过 JVM 参数 `-Dmcvulkanrt.disableVulkanRtCapabilityProbe=true` 禁用。
 - 已建立 `RtCore` 窄接口和 `GuardedRtCore` no-device 实现。capability gate 通过前 RTCore 不接收 scene update；通过后只接收不可变 `RendererFrameUpdate`，仍不创建 Vulkan device。
+- 已新增 `RtResourceScope`，固定未来 native resource 的逆序释放和异常聚合规则；`RtCore.State` / `RtCore.Summary` 内聚在接口内，避免过早增加顶层类型。
 
 核心结构：
 
@@ -130,7 +131,7 @@ gradlew.bat sceneDatabaseSelfTest --no-daemon --offline --console=plain
 gradlew.bat rtCoreSelfTest --no-daemon --offline --console=plain
 ```
 
-最新耗时：12 秒。
+最新耗时：13 秒。
 
 已执行并通过：
 
@@ -138,7 +139,7 @@ gradlew.bat rtCoreSelfTest --no-daemon --offline --console=plain
 gradlew.bat remapJar --no-daemon --offline --console=plain
 ```
 
-最新耗时：11 秒。
+最新耗时：10 秒。
 
 可用产物：
 
@@ -247,8 +248,8 @@ Minecraft 26.2 world bridge
 
 1. 在不打扰桌面的前提下继续做静默审计；需要可见窗口或进入世界的验证必须先确认。
 2. 进入实际世界后验证 frame lifecycle、level render lifecycle、chunk dirty lifecycle 的运行时计数。
-3. 设计 RTCore native resource ownership：instance/device/queue/allocator/BLAS/TLAS/frame resource 必须分层关闭，且不从 Minecraft hook 层直接读取对象。
-4. 在下一次静默 MC 启动中验证 8/8 hook signature，并观察延迟 Vulkan RT capability probe 日志。
+3. 在下一次静默 MC 启动中验证 8/8 hook signature，并观察延迟 Vulkan RT capability probe 日志。
+4. 若 capability gate 通过，开始实现 Vulkan native resource wrappers：instance/device/queue/allocator/BLAS/TLAS/frame resource 必须全部挂入 `RtResourceScope`。
 5. 判断复用 Minecraft 26.2 Vulkan device/surface 是否可行；如果不能满足 `VK_KHR_acceleration_structure`、`VK_KHR_ray_tracing_pipeline` 及对应 feature bit，就走独立 Vulkan RT context。
 6. 进入可视化 MC 后校准真实 block shape、透明材质、fluid、跨 section 邻接剔除和 chunk unload 运行时计数。
 
