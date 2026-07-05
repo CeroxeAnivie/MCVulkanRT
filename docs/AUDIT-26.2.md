@@ -82,7 +82,7 @@ D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkan
 - Snapshot 不保存 `LevelChunk`、`LevelChunkSection`、`BlockState` 或 `FluidState` 引用。
 - Snapshot 会进入 `SceneUpdateBatch.sectionSnapshots()`，成为后续 mesh / BLAS 构建输入。
 
-## Material / geometry cache
+## Material / geometry / mesh cache
 
 已新增静默可测的 renderer-owned cache：
 
@@ -90,6 +90,9 @@ D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkan
 - `SectionMaterialCache` 在帧末 batch 消费时更新 encoded section cache。
 - `SectionMesher` 从 encoded section 构建保守 section-local face proxy。
 - `SectionGeometryCache` 保存 face proxy，并响应 full resync 清理。
+- `SectionMeshBuilder` 将 face proxy 转成 section-local triangle/index buffer，每个 face 输出 4 个顶点与 2 个三角形。
+- `SectionTriangleMesh` 保存 vertex positions、indices、per-face block state id、fluid amount 和 direction，并对数组 accessor 做防御性 copy。
+- `SectionMeshCache` 在帧末消费 geometry batch，维护 BLAS-ready CPU staging mesh，并统计批次三角形数与估算字节数。
 - 当前 face extraction 不做跨 section 邻接剔除，避免在没有可视化验证前错误漏面。
 
 ## 硬件快照
@@ -127,3 +130,14 @@ gradlew.bat sceneDatabaseSelfTest --no-daemon --offline --console=plain
 - `SectionEncodedSnapshot` 的数组 accessor 不暴露内部数组。
 - 两个相邻实体 voxel 会生成 10 个暴露面。
 - 满 16x16x16 section 会生成 1536 个外表面。
+- 单 voxel face proxy 会生成 24 个顶点、36 个索引、12 个三角形。
+- triangle mesh accessor 不暴露内部数组。
+- 六个基础朝向的首个三角形 winding 与 `FaceDirection` 外法线一致。
+- mesh cache 会消费 geometry batch，并在 full resync 时清空。
+
+最新验证：
+
+```text
+sceneDatabaseSelfTest: 12 秒，通过
+remapJar: 21 秒，通过
+```

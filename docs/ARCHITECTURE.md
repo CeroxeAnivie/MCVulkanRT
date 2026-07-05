@@ -27,6 +27,7 @@ Fabric Loader entrypoint
   -> SectionVoxelSnapshot
   -> SectionEncodedSnapshot
   -> SectionGeometryCache
+  -> SectionMeshCache
   -> Vulkan RT backend
 ```
 
@@ -40,6 +41,7 @@ Fabric Loader entrypoint
 - Chunk section extraction 只通过 26.2 public API 扫描 `LevelChunkSection`，输出 renderer-owned `SectionVoxelSnapshot`。
 - Material cache 将 section voxel snapshot 编码成 palette + RLE，减少后端处理的 raw 4096 数组压力。
 - Geometry cache 从 encoded material 构建保守 section-local face proxy；当前只做 section 内部邻接剔除，跨 section 剔除留给可视化验证后的真实世界邻接规则。
+- Mesh cache 将 face proxy 转成 section-local triangle/index CPU staging buffer。当前每个 face 独立持有四个顶点和两个三角形，牺牲顶点复用换取早期 BLAS 输入的可审计性。
 - Vulkan backend 负责 native handle、command queue、frame resource、BLAS/TLAS 的创建与释放。
 - 反编译 Minecraft 只能作为只读审计材料，不能进入项目源码。
 
@@ -71,6 +73,7 @@ Mixin hook
   -> SectionVoxelSnapshot cache
   -> SectionEncodedSnapshot palette/RLE
   -> SectionGeometrySnapshot face proxy
+  -> SectionTriangleMesh CPU staging
 ```
 
 异常边界：
@@ -81,6 +84,7 @@ Mixin hook
 - Scene database 的 pending 集合在单一 lock 下更新和 drain，避免 `copy + clear` 在并发 hook 下丢掉重复 section 更新。
 - Section snapshot 构造时复制数组，防止后续 mutation 污染 renderer cache。
 - Encoded snapshot 的数组 accessor 返回防御性 copy，避免外部 mutation 破坏 palette/RLE cache。
+- Triangle mesh 的数组 accessor 返回防御性 copy；构造时验证顶点/索引/face metadata 长度一致，并拒绝越界索引。
 - 当前默认材料分类器是保守策略：`blockStateId != 0 || fluidAmount > 0` 视为可渲染；真实透明/非整方块规则需要进入可视化 MC 后校准。
 
 ## Vulkan 发现

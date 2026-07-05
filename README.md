@@ -67,6 +67,7 @@ mods\fabric-api-0.154.0+26.2.jar
 - `LevelChunk.replaceWithPacketData(...)` 后会提取 renderer-owned chunk section voxel snapshot：每个 section 保存 4096 个 block state id 和 fluid amount。
 - `SectionMaterialCache` 会把 raw voxel snapshot 编码成 palette + RLE 的 `SectionEncodedSnapshot`。
 - `SectionGeometryCache` 会从 encoded section 构建保守 section-local face proxy，作为后续 meshlet / BLAS 输入前置层。
+- `SectionMeshCache` 会把 section-local face proxy 转成 triangle/index CPU staging mesh，并保留 per-face material/direction metadata。
 
 核心结构：
 
@@ -83,7 +84,10 @@ Fabric Loader entrypoint
   -> ChunkSectionExtractor
   -> SectionVoxelSnapshot
   -> SectionEncodedSnapshot
+  -> SectionMaterialCache
   -> SectionGeometryCache
+  -> SectionTriangleMesh
+  -> SectionMeshCache
   -> RenderObservationHooks
 ```
 
@@ -109,15 +113,15 @@ gradlew.bat compileJava --no-daemon
 gradlew.bat sceneDatabaseSelfTest --no-daemon --offline --console=plain
 ```
 
-最新耗时：约 15 秒。
+最新耗时：12 秒。
 
 已执行并通过：
 
 ```text
-gradlew.bat remapJar --no-daemon
+gradlew.bat remapJar --no-daemon --offline --console=plain
 ```
 
-最新耗时：约 14 秒。
+最新耗时：21 秒。
 
 可用产物：
 
@@ -133,7 +137,7 @@ D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkan
 
 曾出现一次构建异常：`settings.gradle` 使用 `RepositoriesMode.FAIL_ON_PROJECT_REPOS` 与 Fabric Loom 注入 `LoomLocalRemappedMods` 冲突。已修复，后续不要恢复该策略。
 
-本轮实现中还出现过一次构建命令组合超时。拆分为单独 `remapJar` 后 10 秒通过，判断为命令超时截断遗留进程，不是源码或 Gradle 配置的稳定失败。
+本轮实现中还出现过一次 `sceneDatabaseSelfTest` 30 秒超时。检查后没有残留 Gradle/测试 Java 进程；直接运行自检 main class 通过，随后 Gradle wrapper 任务 12 秒通过，判断为单次 Gradle 冷启动/编译收尾被超时截断，不是测试逻辑卡死。
 
 ## 26.2 只读审计结论
 
@@ -223,9 +227,10 @@ Minecraft 26.2 world bridge
 
 1. 在不打扰桌面的前提下继续做静默审计；需要可见窗口或进入世界的验证必须先确认。
 2. 进入实际世界后验证 frame lifecycle、level render lifecycle、chunk dirty lifecycle 的运行时计数。
-3. 将 section-local face proxy 转成 triangle/index buffer，形成 BLAS-ready CPU staging model。
+3. 为 material / geometry / mesh cache 增加容量预算、统计和卸载失效语义，避免长时间跑图时 CPU staging 无限增长。
 4. 设计 Vulkan capability probe 的延迟执行点，必须避开 Minecraft backend 初始化竞争。
 5. 判断复用 Minecraft 26.2 Vulkan device/surface 是否可行；如果不能满足 `VK_KHR_acceleration_structure` 和 `VK_KHR_ray_tracing_pipeline`，就走独立 Vulkan RT context。
+6. 进入可视化 MC 后校准真实 block shape、透明材质、fluid 和跨 section 邻接剔除规则。
 
 ## 严禁事项
 

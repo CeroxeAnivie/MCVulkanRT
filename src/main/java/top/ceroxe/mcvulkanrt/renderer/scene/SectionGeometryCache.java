@@ -26,6 +26,7 @@ public final class SectionGeometryCache {
 
         int builtInBatch = 0;
         int facesInBatch = 0;
+        Map<SectionKey, SectionGeometrySnapshot> geometryBatch = new HashMap<>();
         synchronized (lock) {
             if (fullResyncRequested) {
                 sections.clear();
@@ -35,6 +36,7 @@ public final class SectionGeometryCache {
             for (SectionEncodedSnapshot encoded : encodedSections.values()) {
                 SectionGeometrySnapshot geometry = mesher.build(encoded);
                 sections.put(geometry.key(), geometry);
+                geometryBatch.put(geometry.key(), geometry);
                 builtInBatch++;
                 facesInBatch += geometry.faceCount();
             }
@@ -44,7 +46,15 @@ public final class SectionGeometryCache {
             }
             builtSections += builtInBatch;
             totalFacesBuilt += facesInBatch;
-            return new ApplyResult(appliedBatches, builtInBatch, facesInBatch, sections.size(), totalFacesBuilt, fullResyncClears);
+            return new ApplyResult(
+                    appliedBatches,
+                    builtInBatch,
+                    facesInBatch,
+                    sections.size(),
+                    totalFacesBuilt,
+                    fullResyncClears,
+                    geometryBatch
+            );
         }
     }
 
@@ -66,8 +76,12 @@ public final class SectionGeometryCache {
             int facesInBatch,
             int cachedSections,
             long totalFacesBuilt,
-            long fullResyncClears
+            long fullResyncClears,
+            Map<SectionKey, SectionGeometrySnapshot> geometrySections
     ) {
+        public ApplyResult {
+            geometrySections = Map.copyOf(Objects.requireNonNull(geometrySections, "geometrySections"));
+        }
     }
 
     public record Summary(
