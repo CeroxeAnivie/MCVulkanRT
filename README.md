@@ -65,6 +65,8 @@ mods\fabric-api-0.154.0+26.2.jar
 - Scene database 不持有 Minecraft 对象，只保存 chunk / section 坐标键，并支持后端原子 drain 不可变 `SceneUpdateBatch`。
 - `RendererUpdateLoop` 已接入帧末 hook，会在每帧末消费 pending scene update batch。
 - `LevelChunk.replaceWithPacketData(...)` 后会提取 renderer-owned chunk section voxel snapshot：每个 section 保存 4096 个 block state id 和 fluid amount。
+- `SectionMaterialCache` 会把 raw voxel snapshot 编码成 palette + RLE 的 `SectionEncodedSnapshot`。
+- `SectionGeometryCache` 会从 encoded section 构建保守 section-local face proxy，作为后续 meshlet / BLAS 输入前置层。
 
 核心结构：
 
@@ -80,6 +82,8 @@ Fabric Loader entrypoint
   -> RendererUpdateLoop
   -> ChunkSectionExtractor
   -> SectionVoxelSnapshot
+  -> SectionEncodedSnapshot
+  -> SectionGeometryCache
   -> RenderObservationHooks
 ```
 
@@ -97,7 +101,7 @@ C:\Program Files\Java\graalvm-jdk-25.0.3+9.1
 gradlew.bat compileJava --no-daemon
 ```
 
-最新耗时：约 21 秒。
+最新耗时：约 15 秒。
 
 已执行并通过：
 
@@ -105,7 +109,7 @@ gradlew.bat compileJava --no-daemon
 gradlew.bat sceneDatabaseSelfTest --no-daemon --offline --console=plain
 ```
 
-最新耗时：约 19 秒。
+最新耗时：约 15 秒。
 
 已执行并通过：
 
@@ -113,7 +117,7 @@ gradlew.bat sceneDatabaseSelfTest --no-daemon --offline --console=plain
 gradlew.bat remapJar --no-daemon
 ```
 
-最新耗时：约 19 秒。
+最新耗时：约 14 秒。
 
 可用产物：
 
@@ -219,7 +223,7 @@ Minecraft 26.2 world bridge
 
 1. 在不打扰桌面的前提下继续做静默审计；需要可见窗口或进入世界的验证必须先确认。
 2. 进入实际世界后验证 frame lifecycle、level render lifecycle、chunk dirty lifecycle 的运行时计数。
-3. 将 `SectionVoxelSnapshot` 从 raw state id 推进到 palette/RLE 或 meshlet-ready extraction cache。
+3. 将 section-local face proxy 转成 triangle/index buffer，形成 BLAS-ready CPU staging model。
 4. 设计 Vulkan capability probe 的延迟执行点，必须避开 Minecraft backend 初始化竞争。
 5. 判断复用 Minecraft 26.2 Vulkan device/surface 是否可行；如果不能满足 `VK_KHR_acceleration_structure` 和 `VK_KHR_ray_tracing_pipeline`，就走独立 Vulkan RT context。
 

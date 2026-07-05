@@ -1,0 +1,27 @@
+package top.ceroxe.mcvulkanrt.renderer.scene;
+
+import java.util.Objects;
+
+/**
+ * 一个 section-local 单位体素面的保守几何记录。
+ *
+ * <p>这里先保留 unit face，而不是急着做 greedy meshing。原因是 RT backend 后续需要
+ * 先验证 block material、透明规则、邻接剔除和 BLAS rebuild 粒度；过早合并会让错误
+ * 来源更难定位。</p>
+ */
+public record SectionFace(
+        int x,
+        int y,
+        int z,
+        FaceDirection direction,
+        int blockStateId,
+        int fluidAmount
+) {
+    public SectionFace {
+        SectionVoxelSnapshot.localBlockIndex(x, y, z);
+        direction = Objects.requireNonNull(direction, "direction");
+        if (fluidAmount < 0 || fluidAmount > 255) {
+            throw new IllegalArgumentException("fluidAmount must be unsigned byte compatible: " + fluidAmount);
+        }
+    }
+}

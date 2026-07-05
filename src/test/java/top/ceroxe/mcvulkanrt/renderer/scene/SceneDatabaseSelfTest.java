@@ -12,6 +12,12 @@ public final class SceneDatabaseSelfTest {
         repeatedKeysCanBeMarkedAfterDrain();
         drainsChunkSnapshotsWithDirtyBatch();
         protectsSectionVoxelSnapshotImmutability();
+        protectsSectionSnapshotAccessorImmutability();
+        encodesSectionSnapshotsAsPaletteRle();
+        protectsEncodedSnapshotAccessorImmutability();
+        appliesSceneBatchesToMaterialCache();
+        buildsConservativeSectionGeometry();
+        appliesEncodedSectionsToGeometryCache();
         System.out.println("SceneDatabaseSelfTest passed");
     }
 
@@ -109,6 +115,90 @@ public final class SceneDatabaseSelfTest {
         SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(key, ids, fluids, false, false);
         ids[0] = 99;
         require(snapshot.blockStateIdAt(0, 0, 0) == 7, "section snapshot must copy input block state ids");
+    }
+
+    private static void protectsSectionSnapshotAccessorImmutability() {
+        SectionKey key = new SectionKey(0, 0, 0);
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        ids[0] = 13;
+        SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(key, ids, fluids, false, false);
+
+        int[] exported = snapshot.blockStateIds();
+        exported[0] = 21;
+        require(snapshot.blockStateIdAt(0, 0, 0) == 13, "section snapshot accessor must not expose internal array");
+    }
+
+    private static void encodesSectionSnapshotsAsPaletteRle() {
+        SectionKey key = new SectionKey(2, 3, 4);
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        java.util.Arrays.fill(ids, 11);
+        java.util.Arrays.fill(ids, SectionVoxelSnapshot.BLOCKS_PER_SECTION / 2,
+                SectionVoxelSnapshot.BLOCKS_PER_SECTION, 12);
+        fluids[SectionVoxelSnapshot.localBlockIndex(15, 15, 15)] = 8;
+
+        SectionEncodedSnapshot encoded = SectionEncodedSnapshot.encode(new SectionVoxelSnapshot(key, ids, fluids, false, true));
+        require(encoded.paletteSize() == 3, "palette should distinguish block/fluid material combinations");
+        require(encoded.runCount() == 3, "RLE should preserve linear material runs");
+        require(encoded.blockStateIdAt(0, 0, 0) == 11, "encoded first block mismatch");
+        require(encoded.blockStateIdAt(0, 8, 0) == 12, "encoded second half block mismatch");
+        require(encoded.fluidAmountAt(15, 15, 15) == 8, "encoded fluid amount mismatch");
+    }
+
+    private static void protectsEncodedSnapshotAccessorImmutability() {
+        SectionEncodedSnapshot encoded = SectionEncodedSnapshot.encode(filledSection(new SectionKey(0, 0, 0), 31));
+        int[] palette = encoded.blockStatePalette();
+        int[] runs = encoded.runLengths();
+        palette[0] = 99;
+        runs[0] = 1;
+
+        require(encoded.blockStateIdAt(0, 0, 0) == 31, "encoded palette accessor must not expose internal array");
+        require(encoded.runLengths()[0] == SectionVoxelSnapshot.BLOCKS_PER_SECTION,
+                "encoded run accessor must not expose internal array");
+    }
+
+    private static void appliesSceneBatchesToMaterialCache() {
+        SceneDatabase database = new SceneDatabase();
+        SectionMaterialCache cache = new SectionMaterialCache();
+        SectionKey key = new SectionKey(3, 4, 5);
+        database.replaceChunkSnapshot(new ChunkSnapshot(new ChunkKey(3, 5), 4, java.util.List.of(filledSection(key, 77))));
+
+        SceneUpdateBatch batch = database.drainPendingUpdates();
+        SectionMaterialCache.ApplyResult result = cache.apply(batch);
+        require(result.encodedInBatch() == 1, "material cache should encode one section");
+        require(result.cachedSections() == 1, "material cache should contain one section");
+        require(cache.snapshot(key).blockStateIdAt(15, 15, 15) == 77, "cached encoded section mismatch");
+
+        database.requestFullResync();
+        cache.apply(database.drainPendingUpdates());
+        require(cache.summary().cachedSections() == 0, "full resync batch should clear material cache");
+    }
+
+    private static void buildsConservativeSectionGeometry() {
+        SectionKey key = new SectionKey(0, 0, 0);
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        ids[SectionVoxelSnapshot.localBlockIndex(1, 1, 1)] = 5;
+        ids[SectionVoxelSnapshot.localBlockIndex(2, 1, 1)] = 5;
+
+        SectionEncodedSnapshot encoded = SectionEncodedSnapshot.encode(new SectionVoxelSnapshot(key, ids, fluids, false, false));
+        SectionGeometrySnapshot geometry = new SectionMesher().build(encoded);
+        require(geometry.faceCount() == 10, "two adjacent solid voxels should expose 10 faces");
+    }
+
+    private static void appliesEncodedSectionsToGeometryCache() {
+        SectionKey key = new SectionKey(1, 2, 3);
+        SectionEncodedSnapshot encoded = SectionEncodedSnapshot.encode(filledSection(key, 9));
+        SectionGeometryCache cache = new SectionGeometryCache();
+        SectionGeometryCache.ApplyResult result = cache.apply(java.util.Map.of(key, encoded), false);
+
+        require(result.builtInBatch() == 1, "geometry cache should build one section");
+        require(result.facesInBatch() == 1536, "filled 16x16x16 section should expose only outer cube faces");
+        require(cache.snapshot(key).faceCount() == 1536, "cached geometry face count mismatch");
+
+        cache.apply(java.util.Map.of(), true);
+        require(cache.summary().cachedSections() == 0, "full resync should clear geometry cache");
     }
 
     private static SectionVoxelSnapshot filledSection(SectionKey key, int blockStateId) {
