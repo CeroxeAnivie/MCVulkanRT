@@ -1,0 +1,68 @@
+plugins {
+    id 'fabric-loom' version '1.13.6'
+    id 'maven-publish'
+}
+
+group = project.mod_group
+version = project.mod_version
+
+base {
+    archivesName = project.archives_base_name
+}
+
+loom {
+    /*
+     * Minecraft 26.x 在当前本地工具链里更接近 named/no-intermediary 状态。
+     * 禁用 intermediary remapping 可以让 Fabric Loader entrypoint 保持稳定，
+     * 避免项目假装自己拥有一套可用的 Yarn 命名。
+     */
+    noIntermediateMappings()
+    enableTransitiveAccessWideners = false
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    mappings files('gradle/mappings/minecraft-26.1-empty-named.jar')
+    modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+
+    /*
+     * 26.2 client 已经声明了 LWJGL Vulkan/VMA。这里用 compileOnly 记录硬性
+     * backend 依赖，但不把重复 native library 打进 Mod jar。
+     */
+    compileOnly 'org.lwjgl:lwjgl-vulkan:3.4.1'
+    compileOnly 'org.lwjgl:lwjgl-vma:3.4.1'
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(project.java_version as int)
+    }
+    withSourcesJar()
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = project.java_version as int
+}
+
+tasks.withType(ProcessResources).configureEach {
+    filteringCharset = 'UTF-8'
+    inputs.properties([
+            version       : project.version,
+            mod_id        : project.mod_id,
+            mod_name      : project.mod_name,
+            minecraft     : project.minecraft_version,
+            loader_version: project.loader_version,
+            java_version  : project.java_version
+    ])
+    filesMatching('fabric.mod.json') {
+        expand([
+                version       : project.version,
+                mod_id        : project.mod_id,
+                mod_name      : project.mod_name,
+                minecraft     : project.minecraft_version,
+                loader_version: project.loader_version,
+                java_version  : project.java_version
+        ])
+    }
+}

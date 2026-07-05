@@ -1,0 +1,92 @@
+package top.ceroxe.mcvulkanrt.bridge;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.ChunkPos;
+import top.ceroxe.mcvulkanrt.MCVulkanRT;
+import top.ceroxe.mcvulkanrt.renderer.RendererTelemetry;
+
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * Mixin 到 renderer core 的窄桥。
+ *
+ * <p>所有异常都在这里吞掉并限流记录。观测层绝不能因为我们的诊断逻辑让 Minecraft
+ * 原渲染路径崩溃；真正要失败的只应该是未来显式启用的 Vulkan RT backend。</p>
+ */
+public final class RenderObservationHooks {
+    private static final long ERROR_LOG_INTERVAL = 64L;
+    private static final AtomicLong hookErrors = new AtomicLong();
+
+    private RenderObservationHooks() {
+    }
+
+    public static void frameStart(boolean tick) {
+        invoke("frameStart", telemetry -> telemetry.onFrameStart(tick));
+    }
+
+    public static void frameEnd() {
+        invoke("frameEnd", RendererTelemetry::onFrameEnd);
+    }
+
+    public static void gameLevelRenderStart() {
+        invoke("gameLevelRenderStart", RendererTelemetry::onGameLevelRenderStart);
+    }
+
+    public static void gameLevelRenderEnd() {
+        invoke("gameLevelRenderEnd", RendererTelemetry::onGameLevelRenderEnd);
+    }
+
+    public static void levelRendererStart(boolean renderBlockOutline, boolean renderBlockEntities) {
+        invoke("levelRendererStart", telemetry -> telemetry.onLevelRendererStart(renderBlockOutline, renderBlockEntities));
+    }
+
+    public static void levelRendererEnd() {
+        invoke("levelRendererEnd", RendererTelemetry::onLevelRendererEnd);
+    }
+
+    public static void sectionDirtyWithNeighbors(int sectionX, int sectionY, int sectionZ) {
+        invoke("sectionDirtyWithNeighbors", telemetry -> telemetry.onSectionDirtyWithNeighbors(sectionX, sectionY, sectionZ));
+    }
+
+    public static void sectionRangeDirty(int sectionMinX, int sectionMinY, int sectionMinZ,
+                                         int sectionMaxX, int sectionMaxY, int sectionMaxZ) {
+        invoke("sectionRangeDirty", telemetry -> telemetry.onSectionRangeDirty(
+                sectionMinX,
+                sectionMinY,
+                sectionMinZ,
+                sectionMaxX,
+                sectionMaxY,
+                sectionMaxZ
+        ));
+    }
+
+    public static void blockStateChanged(BlockPos pos, boolean changed) {
+        if (pos == null) {
+            return;
+        }
+        invoke("blockStateChanged", telemetry -> telemetry.onBlockMutation(pos.getX(), pos.getY(), pos.getZ(), changed));
+    }
+
+    public static void chunkPacketReplaced(ChunkPos pos) {
+        if (pos == null) {
+            return;
+        }
+        invoke("chunkPacketReplaced", telemetry -> telemetry.onChunkPacketReplacement(pos.x(), pos.z()));
+    }
+
+    private static void invoke(String hookName, TelemetryCall call) {
+        try {
+            call.accept(MCVulkanRT.renderer().telemetry());
+        } catch (RuntimeException | LinkageError throwable) {
+            long count = hookErrors.incrementAndGet();
+            if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
+                MCVulkanRT.LOGGER.warn("observation hook failed: hook={}, failures={}", hookName, count, throwable);
+            }
+        }
+    }
+
+    @FunctionalInterface
+    private interface TelemetryCall {
+        void accept(RendererTelemetry telemetry);
+    }
+}

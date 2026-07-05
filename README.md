@@ -1,0 +1,218 @@
+# MCVulkanRT
+
+MCVulkanRT 是面向 Minecraft Java 26.2 的实验性 Fabric 项目，长期目标是实现一个最高级别的硬件级 Vulkan Ray Tracing renderer。这个项目不追求 Sodium / Iris 兼容，不追求复用旧 OpenGL shader pipeline，核心方向是自建 renderer-owned scene database 和 Vulkan RT backend。
+
+## 用户硬约束
+
+- 包名必须使用 `top.ceroxe.xxx` 体系；当前包名为 `top.ceroxe.mcvulkanrt`。
+- 注释、README、docs 尽量使用中文，但保留 Vulkan RT、BLAS、TLAS、shader binding table 等英文专业术语。
+- 本机是高端硬件，任何项目构建超过 30 秒都视为异常。
+- 所有 Gradle 验证命令必须显式设置 30 秒超时；超时后应停止等待并分析根因。
+- 网络请求优先使用本机代理 `<local-proxy>`，但代理配置只能作为临时命令环境，不能写入项目文件。
+- 反编译 Minecraft 只能用于只读审计和定位 hook 点，不能复制、粘贴或分发反编译源码。
+- 不要修改用户的 Minecraft 安装目录，除非用户明确要求。
+- 不要为了兼容 Sodium / Iris 牺牲硬件 RT 后端设计。
+
+## 用户已提供资源
+
+Minecraft 测试版本目录：
+
+```text
+D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST
+```
+
+该目录已确认包含：
+
+```text
+26.2-RT-TEST.jar
+26.2-RT-TEST.json
+mods\fabric-api-0.154.0+26.2.jar
+```
+
+参考 Fabric 项目目录：
+
+```text
+<local-root>\code
+```
+
+已参考过的项目：
+
+```text
+<local-root>\code\AgentBridge
+<local-root>\code\NeoLinkMC-Root\NeoLinkMC-Fabric-NeoForge
+```
+
+其中 `NeoLinkMC-Fabric-NeoForge` 对 26.2 的处理很重要：它使用 Fabric Loader-only 入口、Java 25、Fabric Loader `0.19.3`，并通过 `noIntermediateMappings()` 和空 named mapping 规避 26.x 当前 mapping 状态问题。
+
+## 当前工程状态
+
+当前项目路径：
+
+```text
+<local-root>\code\MCVulkanRT
+```
+
+当前版本是第一阶段观测骨架：
+
+- Fabric Loader-only entrypoint。
+- 不依赖 Fabric API 生命周期事件。
+- 不接管 Minecraft 原渲染路径。
+- 不创建 Vulkan instance / device。
+- 只做 LWJGL Vulkan binding 与 Mojang Vulkan backend 可见性探测。
+- Renderer 生命周期已有显式状态机。
+- 已有 Mixin 观测配置，但只做日志、计数和 renderer-owned scene database 脏标记。
+- Mixin hook 入口被限制在 frame lifecycle、level render lifecycle、section dirty、block mutation、chunk packet replacement。
+- Scene database 不持有 Minecraft 对象，只保存 chunk / section 坐标键。
+
+核心结构：
+
+```text
+Fabric Loader entrypoint
+  -> MinecraftBridge
+  -> RuntimeProbe
+  -> HookSignatureAudit
+  -> RendererCore
+  -> RendererTelemetry
+  -> SceneDatabase
+  -> RenderObservationHooks
+```
+
+## 构建验证记录
+
+已使用 Java 25：
+
+```text
+C:\Program Files\Java\graalvm-jdk-25.0.3+9.1
+```
+
+已执行并通过：
+
+```text
+gradlew.bat compileJava --no-daemon
+```
+
+最新耗时：约 25 秒。
+
+已执行并通过：
+
+```text
+gradlew.bat remapJar --no-daemon
+```
+
+最新耗时：约 18 秒。
+
+可用产物：
+
+```text
+<local-root>\code\MCVulkanRT\build\libs\MCVulkanRT-0.1.0.jar
+```
+
+已将当前产物复制到测试版本目录：
+
+```text
+D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkanRT-0.1.0.jar
+```
+
+曾出现一次构建异常：`settings.gradle` 使用 `RepositoriesMode.FAIL_ON_PROJECT_REPOS` 与 Fabric Loom 注入 `LoomLocalRemappedMods` 冲突。已修复，后续不要恢复该策略。
+
+本轮实现中还出现过一次构建命令组合超时。拆分为单独 `remapJar` 后 10 秒通过，判断为命令超时截断遗留进程，不是源码或 Gradle 配置的稳定失败。
+
+## 26.2 只读审计结论
+
+`26.2-RT-TEST.jar` 已确认包含 Mojang Vulkan 类：
+
+```text
+com/mojang/blaze3d/vulkan/
+```
+
+`javap` 已确认存在：
+
+```text
+VulkanBackend
+VulkanDevice
+VulkanPhysicalDevice
+VulkanInstance
+RenderSystem
+```
+
+但快速扫描没有发现明显的 hardware ray tracing / acceleration structure 类。因此当前判断是：Minecraft 26.2 内置 Vulkan 路径更像现代 raster/device abstraction，不是 RTX hardware RT backend。
+
+已通过 `javap` 与运行时反射审计确认的 hook 签名：
+
+```text
+net.minecraft.client.Minecraft.renderFrame(boolean)
+net.minecraft.client.renderer.GameRenderer.renderLevel(DeltaTracker)
+net.minecraft.client.renderer.LevelRenderer.render(...)
+net.minecraft.client.multiplayer.ClientLevel.setSectionDirtyWithNeighbors(int, int, int)
+net.minecraft.client.multiplayer.ClientLevel.setSectionRangeDirty(...)
+net.minecraft.world.level.chunk.LevelChunk.setBlockState(...)
+net.minecraft.world.level.chunk.LevelChunk.replaceWithPacketData(...)
+```
+
+Mod 启动阶段会执行 `HookSignatureAudit`。在 `26.2-RT-TEST` 烟测中，7 个目标签名全部通过：
+
+```text
+present=7/7, missing=none
+```
+
+当前 Mixin 注入只观察，不取消方法、不改参数、不替换返回值。
+
+## 硬件快照
+
+已只读采集到：
+
+```text
+CPU: Intel Core Ultra 9 275HX
+Logical processors: 24
+RAM: about 32 GB
+GPU: Intel Graphics
+GPU: NVIDIA GeForce RTX 5080 Laptop GPU
+```
+
+注意：`wmic` 的 AdapterRAM 对现代 GPU 会截断，不能作为真实 VRAM 依据。
+
+## TornadoVM 判断
+
+TornadoVM 不适合作为本项目核心后端。它可以用于局部 compute 实验，但不能替代 Vulkan RT 所需的：
+
+```text
+Vulkan instance / device / swapchain
+VK_KHR_acceleration_structure
+VK_KHR_ray_tracing_pipeline
+shader binding table
+ray generation / miss / closest-hit / any-hit shader
+explicit synchronization
+final present
+```
+
+TornadoVM 后续最多用于离线或异步实验，不允许未经 profile 证明就进入 frame-critical renderer path。
+
+## 长期 Renderer Target
+
+```text
+Minecraft 26.2 world bridge
+  -> renderer-owned scene database
+  -> Vulkan 1.3 device / queue / swapchain
+  -> VK_KHR_acceleration_structure
+  -> VK_KHR_ray_tracing_pipeline
+  -> chunk section BLAS / world TLAS
+  -> temporal accumulation
+  -> denoising
+  -> final composite / present
+```
+
+## 下一阶段 TODO
+
+1. 在不打扰桌面的前提下继续做静默审计；需要可见窗口或进入世界的验证必须先确认。
+2. 进入实际世界后验证 frame lifecycle、level render lifecycle、chunk dirty lifecycle 的运行时计数。
+3. 将 scene database 从脏坐标集合推进到 chunk section extraction cache。
+4. 设计 Vulkan capability probe 的延迟执行点，必须避开 Minecraft backend 初始化竞争。
+5. 判断复用 Minecraft 26.2 Vulkan device/surface 是否可行；如果不能满足 `VK_KHR_acceleration_structure` 和 `VK_KHR_ray_tracing_pipeline`，就走独立 Vulkan RT context。
+
+## 严禁事项
+
+- 禁止把反编译 Minecraft 源码写入本项目。
+- 禁止默认兼容 Sodium / Iris。
+- 禁止在 Mod 初始化阶段贸然创建 Vulkan device。
+- 禁止把代理配置写入 Gradle、源码、脚本或文档作为持久配置。
+- 禁止超过 30 秒还继续盲等构建。
