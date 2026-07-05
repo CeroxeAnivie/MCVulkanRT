@@ -62,7 +62,7 @@ mods\fabric-api-0.154.0+26.2.jar
 - Renderer 生命周期已有显式状态机。
 - 已有 Mixin 观测配置，但只做日志、计数和 renderer-owned scene database 脏标记。
 - Mixin hook 入口被限制在 frame lifecycle、level render lifecycle、section dirty、block mutation、chunk packet replacement。
-- Scene database 不持有 Minecraft 对象，只保存 chunk / section 坐标键。
+- Scene database 不持有 Minecraft 对象，只保存 chunk / section 坐标键，并支持后端原子 drain 不可变 `SceneUpdateBatch`。
 
 核心结构：
 
@@ -74,6 +74,7 @@ Fabric Loader entrypoint
   -> RendererCore
   -> RendererTelemetry
   -> SceneDatabase
+  -> SceneUpdateBatch
   -> RenderObservationHooks
 ```
 
@@ -96,10 +97,18 @@ gradlew.bat compileJava --no-daemon
 已执行并通过：
 
 ```text
+gradlew.bat sceneDatabaseSelfTest --no-daemon --offline --console=plain
+```
+
+最新耗时：约 20 秒。
+
+已执行并通过：
+
+```text
 gradlew.bat remapJar --no-daemon
 ```
 
-最新耗时：约 18 秒。
+最新耗时：约 21 秒。
 
 可用产物：
 
@@ -205,9 +214,10 @@ Minecraft 26.2 world bridge
 
 1. 在不打扰桌面的前提下继续做静默审计；需要可见窗口或进入世界的验证必须先确认。
 2. 进入实际世界后验证 frame lifecycle、level render lifecycle、chunk dirty lifecycle 的运行时计数。
-3. 将 scene database 从脏坐标集合推进到 chunk section extraction cache。
-4. 设计 Vulkan capability probe 的延迟执行点，必须避开 Minecraft backend 初始化竞争。
-5. 判断复用 Minecraft 26.2 Vulkan device/surface 是否可行；如果不能满足 `VK_KHR_acceleration_structure` 和 `VK_KHR_ray_tracing_pipeline`，就走独立 Vulkan RT context。
+3. 将 `SceneUpdateBatch` 接入帧末消费点，形成稳定的 renderer update tick。
+4. 在 batch 消费之后实现 chunk section extraction cache。
+5. 设计 Vulkan capability probe 的延迟执行点，必须避开 Minecraft backend 初始化竞争。
+6. 判断复用 Minecraft 26.2 Vulkan device/surface 是否可行；如果不能满足 `VK_KHR_acceleration_structure` 和 `VK_KHR_ray_tracing_pipeline`，就走独立 Vulkan RT context。
 
 ## 严禁事项
 
