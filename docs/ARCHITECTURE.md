@@ -23,6 +23,7 @@ Fabric Loader entrypoint
   -> RendererTelemetry
   -> Renderer scene database
   -> RendererUpdateLoop
+  -> VulkanRtCapabilityProbe
   -> ChunkSectionExtractor
   -> SectionVoxelSnapshot
   -> SectionEncodedSnapshot
@@ -44,6 +45,7 @@ Fabric Loader entrypoint
 - Geometry cache 从 encoded material 构建保守 section-local face proxy；当前只做 section 内部邻接剔除，跨 section 剔除留给可视化验证后的真实世界邻接规则。
 - Mesh cache 将 face proxy 转成 section-local triangle/index CPU staging buffer。当前每个 face 独立持有四个顶点和两个三角形，牺牲顶点复用换取早期 BLAS 输入的可审计性。
 - Material / geometry / mesh cache 都消费同一个 `SceneUpdateBatch.removedSections()`，确保卸载 chunk 时三层 staging 数据同步失效。
+- Vulkan RT capability probe 是延迟的一次性硬闸门：只创建临时 `VkInstance`，枚举 physical device extension 和 feature bit，随后立即销毁 instance。它不创建 logical device，不接管 queue/surface/swapchain，也不代表 RT renderer 已启用。
 - Vulkan backend 负责 native handle、command queue、frame resource、BLAS/TLAS 的创建与释放。
 - 反编译 Minecraft 只能作为只读审计材料，不能进入项目源码。
 
@@ -115,7 +117,9 @@ RenderSystem
 
 - `VulkanBindingProbe` 只确认 LWJGL 暴露 Vulkan 1.0、`VK_KHR_acceleration_structure`、`VK_KHR_ray_tracing_pipeline` binding。
 - `MinecraftVulkanBackendProbe` 只确认 Mojang Vulkan class 与 device/queue 查询 API 可见。
-- 两者都不创建 `VkInstance`、不枚举 physical device、不创建 device。
+- `VulkanRtCapabilityProbe` 会在客户端稳定帧循环后延迟运行，只创建临时 `VkInstance` 并枚举 physical device；它不创建 logical device / queue / surface / swapchain。
+- capability probe 要求 extension 与 feature bit 同时满足：`VK_KHR_acceleration_structure`、`VK_KHR_ray_tracing_pipeline`、`VK_KHR_deferred_host_operations`、`VK_KHR_pipeline_library`、buffer device address、SPIR-V 1.4、shader float controls。
+- 可通过 `-Dmcvulkanrt.disableVulkanRtCapabilityProbe=true` 禁用延迟硬件 probe。
 
 ## 下一步关键决策
 
@@ -130,6 +134,7 @@ RenderSystem
 
 - 能否启用 `VK_KHR_acceleration_structure`
 - 能否启用 `VK_KHR_ray_tracing_pipeline`
+- 对应 feature bit 是否为 true
 - 能否控制 queue / synchronization / descriptor model
 - 能否安全接管 present 或 final composite
 - 能否在异常时完整释放 native resource
