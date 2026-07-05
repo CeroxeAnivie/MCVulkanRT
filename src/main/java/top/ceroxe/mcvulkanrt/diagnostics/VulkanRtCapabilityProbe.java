@@ -45,8 +45,9 @@ public final class VulkanRtCapabilityProbe {
     }
 
     public static Result capture() {
+        int requestedApiVersion = 0;
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            int requestedApiVersion = selectInstanceApiVersion();
+            requestedApiVersion = selectInstanceApiVersion();
             VkApplicationInfo applicationInfo = VkApplicationInfo.calloc(stack)
                     .sType(VK10.VK_STRUCTURE_TYPE_APPLICATION_INFO)
                     .pApplicationName(stack.UTF8(APPLICATION_NAME))
@@ -76,8 +77,13 @@ public final class VulkanRtCapabilityProbe {
             } finally {
                 VK10.vkDestroyInstance(instance, null);
             }
-        } catch (RuntimeException | LinkageError ex) {
-            return Result.failed(0, "probe", Integer.MIN_VALUE, ex.getClass().getSimpleName() + ": " + ex.getMessage());
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            /*
+             * LWJGL MemoryStack reports native stack exhaustion as OutOfMemoryError.
+             * A capability probe must fail closed instead of leaving the renderer in
+             * VULKAN_CAPABILITY_PROBE forever.
+             */
+            return Result.failed(requestedApiVersion, "probe", Integer.MIN_VALUE, ex.getClass().getSimpleName() + ": " + ex.getMessage());
         }
     }
 
@@ -119,7 +125,9 @@ public final class VulkanRtCapabilityProbe {
         List<DeviceReport> reports = new ArrayList<>(deviceCount);
         for (int index = 0; index < deviceCount; index++) {
             VkPhysicalDevice device = new VkPhysicalDevice(devices.get(index), instance);
-            reports.add(captureDeviceReport(stack, device));
+            try (MemoryStack deviceStack = MemoryStack.stackPush()) {
+                reports.add(captureDeviceReport(deviceStack, device));
+            }
         }
         return new Result(requestedApiVersion, true, false, "ok", VK10.VK_SUCCESS, "", reports);
     }
@@ -193,17 +201,27 @@ public final class VulkanRtCapabilityProbe {
             return Set.of();
         }
 
-        VkExtensionProperties.Buffer properties = VkExtensionProperties.malloc(count.get(0), stack);
-        int enumerateResult = VK10.vkEnumerateDeviceExtensionProperties(device, (String) null, count, properties);
-        if (enumerateResult != VK10.VK_SUCCESS) {
-            return Set.of();
-        }
+        /*
+         * Real desktop drivers can expose enough extensions that VkExtensionProperties[]
+         * no longer belongs on LWJGL's small per-thread MemoryStack. Use an explicitly
+         * freed native buffer so the probe scales with driver extension count without
+         * leaving the background thread stuck in an uncaught OutOfMemoryError.
+         */
+        VkExtensionProperties.Buffer properties = VkExtensionProperties.calloc(count.get(0));
+        try {
+            int enumerateResult = VK10.vkEnumerateDeviceExtensionProperties(device, (String) null, count, properties);
+            if (enumerateResult != VK10.VK_SUCCESS) {
+                return Set.of();
+            }
 
-        Set<String> extensions = new HashSet<>(properties.remaining());
-        for (int index = 0; index < properties.limit(); index++) {
-            extensions.add(properties.get(index).extensionNameString());
+            Set<String> extensions = new HashSet<>(properties.remaining());
+            for (int index = 0; index < properties.limit(); index++) {
+                extensions.add(properties.get(index).extensionNameString());
+            }
+            return extensions;
+        } finally {
+            properties.free();
         }
-        return extensions;
     }
 
     public record Result(

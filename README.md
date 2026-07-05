@@ -59,7 +59,7 @@ mods\fabric-api-0.154.0+26.2.jar
 - 不接管 Minecraft 原渲染路径。
 - Mod bootstrap 阶段不创建 Vulkan instance / device。
 - 当前不创建 Vulkan logical device、queue、surface、swapchain 或 GPU allocation。
-- 启动阶段只做 LWJGL Vulkan binding 与 Mojang Vulkan backend 可见性探测；硬件 RT capability probe 被延迟到客户端帧循环稳定后执行。
+- 启动阶段只做 LWJGL Vulkan binding 与 Mojang Vulkan backend 可见性探测；硬件 RT capability probe 被延迟到客户端帧循环稳定后执行，已在真实客户端 smoke 中进入 `VULKAN_RT_CAPABLE`。
 - Renderer 生命周期已有显式状态机。
 - 已有 Mixin 观测配置，但只做日志、计数和 renderer-owned scene database 脏标记。
 - Mixin hook 入口被限制在 frame lifecycle、level render lifecycle、section dirty、block mutation、chunk packet replacement、chunk unload。
@@ -72,6 +72,7 @@ mods\fabric-api-0.154.0+26.2.jar
 - `SectionMeshCache` 会把 section-local face proxy 转成 triangle/index CPU staging mesh，并保留 per-face material/direction metadata。
 - `SceneCacheBudget` 已为 material / geometry / mesh cache 提供第一版 CPU staging payload budget，当前只做 cached bytes、peak bytes 和 over-budget 诊断，不做自动驱逐。
 - 已实现延迟 Vulkan RT capability probe 的代码路径：客户端进入稳定帧循环 120 帧后，最低优先级 daemon 线程会创建临时 `VkInstance`、枚举 physical device extension / feature bit，然后立即销毁 instance。该 probe 不创建 logical device、queue、surface、swapchain 或 GPU allocation。
+- 当前本机 probe 结果：2 个 Vulkan physical device，首选 `NVIDIA GeForce RTX 5080 Laptop GPU`，`api=1.4.341`，acceleration structure / ray tracing pipeline / buffer device address 的 extension 与 feature bit 均满足。
 - capability probe 可通过 JVM 参数 `-Dmcvulkanrt.disableVulkanRtCapabilityProbe=true` 禁用。
 - 已建立 `RtCore` 窄接口和 `GuardedRtCore` no-device 实现。capability gate 通过前 RTCore 不接收 scene update；通过后只接收不可变 `RendererFrameUpdate`，仍不创建 Vulkan device。
 - 已新增 `RtResourceScope`，固定未来 native resource 的逆序释放和异常聚合规则；`RtCore.State` / `RtCore.Summary` 内聚在接口内，避免过早增加顶层类型。
@@ -115,7 +116,7 @@ C:\Program Files\Java\graalvm-jdk-25.0.3+9.1
 gradlew.bat compileJava --no-daemon
 ```
 
-最新耗时：5 秒。
+最新耗时：6 秒。
 
 已执行并通过：
 
@@ -131,7 +132,7 @@ gradlew.bat sceneDatabaseSelfTest --no-daemon --offline --console=plain
 gradlew.bat rtCoreSelfTest --no-daemon --offline --console=plain
 ```
 
-最新耗时：13 秒。
+最新耗时：7 秒。
 
 已执行并通过：
 
@@ -139,7 +140,7 @@ gradlew.bat rtCoreSelfTest --no-daemon --offline --console=plain
 gradlew.bat remapJar --no-daemon --offline --console=plain
 ```
 
-最新耗时：10 秒。
+最新耗时：4 秒。
 
 可用产物：
 
@@ -192,11 +193,15 @@ net.minecraft.world.level.chunk.LevelChunk.replaceWithPacketData(...)
 
 Mod 启动阶段会执行 `HookSignatureAudit`。当前代码审计目标为 8 个，其中新增的 `ClientChunkCache.drop(ChunkPos)` 已通过本地 `javap -public -s` 只读确认。
 
-历史烟测记录：在新增 chunk unload hook 之前，`26.2-RT-TEST` 烟测中 7 个旧目标签名全部通过：
+真实客户端 smoke 记录：`26.2-RT-TEST` 已确认当前 8 个 hook 目标全部通过，并观察到延迟 Vulkan RT capability probe：
 
 ```text
-present=7/7, missing=none
+present=8/8, missing=none
+state=VULKAN_RT_CAPABLE
+preferred=NVIDIA GeForce RTX 5080 Laptop GPU{type=discrete, api=1.4.341, as=true/true, rtp=true/true, bda=true/true, ready=true}
 ```
+
+该 smoke 使用 `tools\run_mc_smoke.cmd` 从 HMCL/Fabric version json 解析 classpath 和启动参数，轮询 `latest.log`，并只终止它自己启动的 Java PID。
 
 当前 Mixin 注入只观察，不取消方法、不改参数、不替换返回值。
 
@@ -246,12 +251,11 @@ Minecraft 26.2 world bridge
 
 ## 下一阶段 TODO
 
-1. 在不打扰桌面的前提下继续做静默审计；需要可见窗口或进入世界的验证必须先确认。
-2. 进入实际世界后验证 frame lifecycle、level render lifecycle、chunk dirty lifecycle 的运行时计数。
-3. 在下一次静默 MC 启动中验证 8/8 hook signature，并观察延迟 Vulkan RT capability probe 日志。
-4. 若 capability gate 通过，开始实现 Vulkan native resource wrappers：instance/device/queue/allocator/BLAS/TLAS/frame resource 必须全部挂入 `RtResourceScope`。
-5. 判断复用 Minecraft 26.2 Vulkan device/surface 是否可行；如果不能满足 `VK_KHR_acceleration_structure`、`VK_KHR_ray_tracing_pipeline` 及对应 feature bit，就走独立 Vulkan RT context。
-6. 进入可视化 MC 后校准真实 block shape、透明材质、fluid、跨 section 邻接剔除和 chunk unload 运行时计数。
+1. 开始实现 Vulkan native resource wrappers：instance/device/queue/allocator/BLAS/TLAS/frame resource 必须全部挂入 `RtResourceScope`。
+2. 用 capability result 驱动 RTCore 从 no-device gate 进入受控 native device 初始化；失败必须 fail-closed，不影响 Minecraft 原渲染。
+3. 判断复用 Minecraft 26.2 Vulkan device/surface 是否可行；如果不能满足 `VK_KHR_acceleration_structure`、`VK_KHR_ray_tracing_pipeline` 及对应 feature bit，就走独立 Vulkan RT context。
+4. 进入实际世界后验证 frame lifecycle、level render lifecycle、chunk dirty lifecycle、chunk packet replacement 和 chunk unload 运行时计数。
+5. 进入可视化 MC 后校准真实 block shape、透明材质、fluid、跨 section 邻接剔除和 chunk unload 运行时计数。
 
 ## 严禁事项
 
