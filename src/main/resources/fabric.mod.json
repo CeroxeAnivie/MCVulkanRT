@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "${mod_id}",
+  "version": "${version}",
+  "name": "${mod_name}",
+  "description": "面向 Minecraft Java 26.2 的实验性 Fabric bridge，用于未来 Vulkan Ray Tracing renderer。",
+  "authors": [
+    "Codex"
+  ],
+  "contact": {},
+  "license": "All-Rights-Reserved",
+  "environment": "client",
+  "mixins": [
+    "mcvulkanrt.mixins.json"
+  ],
+  "entrypoints": {
+    "main": [
+      "top.ceroxe.mcvulkanrt.MCVulkanRT"
+    ],
+    "client": [
+      "top.ceroxe.mcvulkanrt.MCVulkanRT"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "${minecraft}",
+    "java": ">=${java_version}"
+  }
+}

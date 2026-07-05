@@ -1,0 +1,15 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "top.ceroxe.mcvulkanrt.mixin",
+  "client": [
+    "MinecraftMixin",
+    "GameRendererMixin",
+    "LevelRendererMixin",
+    "ClientLevelMixin",
+    "LevelChunkMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

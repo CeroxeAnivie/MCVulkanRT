@@ -1,0 +1,108 @@
+# 架构设计
+
+## 根因判断
+
+Minecraft Java 的帧率瓶颈，不能靠“把任意 Java 代码丢给 GPU”解决。真正要害是：把动态体素世界转换成 GPU-friendly、GPU-resident、可增量更新的 scene database。
+
+换句话说，本项目不是再做一个传统优化 Mod，而是要建立：
+
+```text
+Minecraft world state
+  -> incremental extraction
+  -> renderer-owned scene database
+  -> Vulkan RT backend
+```
+
+## 分层
+
+```text
+Fabric Loader entrypoint
+  -> MinecraftBridge
+  -> HookSignatureAudit
+  -> RenderObservationHooks
+  -> RendererTelemetry
+  -> Renderer scene database
+  -> Vulkan RT backend
+```
+
+## 所有权规则
+
+- Minecraft hook 层只负责观察和翻译游戏状态。
+- Renderer core 负责 renderer 生命周期，不直接依赖具体 hook。
+- Renderer scene database 不持有 Minecraft 对象引用，只接收稳定坐标键和状态标记。
+- Vulkan backend 负责 native handle、command queue、frame resource、BLAS/TLAS 的创建与释放。
+- 反编译 Minecraft 只能作为只读审计材料，不能进入项目源码。
+
+## 26.2 已确认 Hook 面
+
+这些来自本地 26.2 client jar 的 public signature 审计：
+
+```text
+net.minecraft.client.Minecraft.renderFrame(boolean)
+net.minecraft.client.renderer.GameRenderer.renderLevel(DeltaTracker)
+net.minecraft.client.renderer.LevelRenderer.render(...)
+net.minecraft.client.multiplayer.ClientLevel.setSectionDirtyWithNeighbors(int, int, int)
+net.minecraft.client.multiplayer.ClientLevel.setSectionRangeDirty(...)
+net.minecraft.world.level.chunk.LevelChunk.setBlockState(...)
+net.minecraft.world.level.chunk.LevelChunk.replaceWithPacketData(...)
+```
+
+这些签名已被运行时 `HookSignatureAudit` 固化为启动审计。第一阶段 Mixin 只做观测，不接管渲染、不取消原方法、不创建 Vulkan resource。
+
+当前事件流：
+
+```text
+Mixin hook
+  -> RenderObservationHooks
+  -> RendererTelemetry
+  -> SceneDatabase dirty chunk / section keys
+```
+
+异常边界：
+
+- Hook bridge 会捕获并限流记录自身异常，避免观测代码破坏 Minecraft 原始路径。
+- Mixin `defaultRequire` 为 `1`，签名漂移时应尽早失败，而不是静默失效。
+- Scene database 对异常巨大的 section range 不做无限展开，会标记 full resync。
+
+## Vulkan 发现
+
+Minecraft 26.2 的 client jar 已经包含：
+
+```text
+com/mojang/blaze3d/vulkan/
+```
+
+已确认存在：
+
+```text
+VulkanBackend
+VulkanDevice
+VulkanPhysicalDevice
+VulkanInstance
+RenderSystem
+```
+
+但快速扫描没有发现明显的 acceleration structure 或 ray tracing pipeline 类。这说明 Mojang 当前 Vulkan 路径更像现代 raster/device abstraction，不是完整 RTX hardware RT backend。
+
+当前代码中的 Vulkan 探测仍然是只读可见性检查：
+
+- `VulkanBindingProbe` 只确认 LWJGL 暴露 Vulkan 1.0、`VK_KHR_acceleration_structure`、`VK_KHR_ray_tracing_pipeline` binding。
+- `MinecraftVulkanBackendProbe` 只确认 Mojang Vulkan class 与 device/queue 查询 API 可见。
+- 两者都不创建 `VkInstance`、不枚举 physical device、不创建 device。
+
+## 下一步关键决策
+
+后续要评估两条路线：
+
+```text
+路线 A：复用 Minecraft 26.2 的 Vulkan surface/device 生命周期
+路线 B：创建完全独立的 Vulkan RT context
+```
+
+选择标准不是“哪条看起来酷”，而是：
+
+- 能否启用 `VK_KHR_acceleration_structure`
+- 能否启用 `VK_KHR_ray_tracing_pipeline`
+- 能否控制 queue / synchronization / descriptor model
+- 能否安全接管 present 或 final composite
+- 能否在异常时完整释放 native resource
