@@ -17,8 +17,10 @@ public interface RtCore extends AutoCloseable {
 
     enum State {
         WAITING_FOR_CAPABILITY,
+        INITIALIZING_BACKEND,
         READY_FOR_SCENE_UPDATES,
         DISABLED_UNSUPPORTED,
+        DISABLED_BACKEND_FAILURE,
         CLOSED
     }
 
@@ -29,8 +31,13 @@ public interface RtCore extends AutoCloseable {
             long observedMeshSections,
             long observedRemovedSections,
             long lastMeshBatchBytes,
-            long totalMeshBatchBytes
+            long totalMeshBatchBytes,
+            String backendSummary
     ) {
+        public Summary {
+            backendSummary = backendSummary == null ? "" : backendSummary;
+        }
+
         public String asLogFragment() {
             return "rtCoreState=" + state
                     + ", rtCapabilities=" + acceptedCapabilities
@@ -38,7 +45,8 @@ public interface RtCore extends AutoCloseable {
                     + ", rtMeshSections=" + observedMeshSections
                     + ", rtRemovedSections=" + observedRemovedSections
                     + ", rtLastMeshBatchBytes=" + lastMeshBatchBytes
-                    + ", rtTotalMeshBatchBytes=" + totalMeshBatchBytes;
+                    + ", rtTotalMeshBatchBytes=" + totalMeshBatchBytes
+                    + (backendSummary.isBlank() ? "" : ", " + backendSummary);
         }
     }
 }

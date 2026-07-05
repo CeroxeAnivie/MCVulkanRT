@@ -27,6 +27,9 @@ public final class RtCoreSelfTest {
         ignoresUpdatesBeforeCapabilityGate();
         acceptsUpdatesAfterCapabilityGate();
         disablesUnsupportedCapability();
+        disablesWhenNativeBackendFails();
+        closesRetainedNativeBackendResources();
+        disablesWhenNativeBackendUpdateFailsAndClosesResources();
         closesResourcesInReverseOrder();
         closesAllResourcesWhenSomeCloseFails();
         rejectsRetainAfterClose();
@@ -62,6 +65,65 @@ public final class RtCoreSelfTest {
 
         require(rtCore.state() == RtCore.State.DISABLED_UNSUPPORTED, "unsupported capability should disable rt core");
         require(rtCore.summary().acceptedFrameUpdates() == 0L, "disabled rt core must ignore frame updates");
+    }
+
+    private static void disablesWhenNativeBackendFails() {
+        GuardedRtCore rtCore = new GuardedRtCore((capability, scope) -> {
+            throw new IllegalStateException("backend boom");
+        });
+        rtCore.acceptCapability(capability(true));
+        rtCore.acceptFrameUpdate(buildFrameUpdate(new SectionKey(10, 11, 12), 100));
+
+        require(rtCore.state() == RtCore.State.DISABLED_BACKEND_FAILURE, "backend init failure should disable rt core");
+        require(rtCore.summary().acceptedFrameUpdates() == 0L, "failed backend must not accept frame updates");
+    }
+
+    private static void closesRetainedNativeBackendResources() {
+        StringBuilder closed = new StringBuilder();
+        GuardedRtCore rtCore = new GuardedRtCore((capability, scope) -> {
+            scope.retain("test native backend", () -> closed.append("closed"));
+            return new GuardedRtCore.NativeBackend() {
+                @Override
+                public void acceptFrameUpdate(RendererFrameUpdate update) {
+                    require(update.hasChanges(), "backend should only receive changed updates");
+                }
+
+                @Override
+                public String summary() {
+                    return "nativeBackend=test";
+                }
+            };
+        });
+        rtCore.acceptCapability(capability(true));
+        rtCore.acceptFrameUpdate(buildFrameUpdate(new SectionKey(13, 14, 15), 101));
+        rtCore.close();
+
+        require(rtCore.state() == RtCore.State.CLOSED, "rt core should close");
+        require("closed".contentEquals(closed), "rt core should close retained backend resources");
+    }
+
+    private static void disablesWhenNativeBackendUpdateFailsAndClosesResources() {
+        StringBuilder closed = new StringBuilder();
+        GuardedRtCore rtCore = new GuardedRtCore((capability, scope) -> {
+            scope.retain("failing update backend", () -> closed.append("closed"));
+            return new GuardedRtCore.NativeBackend() {
+                @Override
+                public void acceptFrameUpdate(RendererFrameUpdate update) {
+                    throw new IllegalStateException("update boom");
+                }
+
+                @Override
+                public String summary() {
+                    return "nativeBackend=failingUpdate";
+                }
+            };
+        });
+        rtCore.acceptCapability(capability(true));
+        rtCore.acceptFrameUpdate(buildFrameUpdate(new SectionKey(16, 17, 18), 102));
+
+        require(rtCore.state() == RtCore.State.DISABLED_BACKEND_FAILURE, "backend update failure should disable rt core");
+        require(rtCore.summary().acceptedFrameUpdates() == 0L, "failed update must not be counted as accepted");
+        require("closed".contentEquals(closed), "backend update failure should close retained resources");
     }
 
     private static void closesResourcesInReverseOrder() {

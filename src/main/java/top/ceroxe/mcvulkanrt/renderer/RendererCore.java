@@ -32,7 +32,7 @@ public final class RendererCore implements AutoCloseable {
     private final SectionMaterialCache sectionMaterialCache = new SectionMaterialCache();
     private final SectionGeometryCache sectionGeometryCache = new SectionGeometryCache();
     private final SectionMeshCache sectionMeshCache = new SectionMeshCache();
-    private final RtCore rtCore = new GuardedRtCore();
+    private final RtCore rtCore = GuardedRtCore.production();
     private final RendererUpdateLoop updateLoop = new RendererUpdateLoop(
             sceneDatabase,
             sectionMaterialCache,
@@ -143,13 +143,15 @@ public final class RendererCore implements AutoCloseable {
         vulkanRtCapability.set(result);
         rtCore.acceptCapability(result);
 
-        RendererState nextState = result.hardwareRayTracingReady()
-                ? RendererState.VULKAN_RT_CAPABLE
-                : RendererState.DISABLED_UNSUPPORTED;
+        RendererState nextState = switch (rtCore.state()) {
+            case READY_FOR_SCENE_UPDATES -> RendererState.VULKAN_RT_CAPABLE;
+            case DISABLED_BACKEND_FAILURE -> RendererState.DISABLED_BACKEND_FAILURE;
+            default -> RendererState.DISABLED_UNSUPPORTED;
+        };
         if (state.compareAndSet(RendererState.VULKAN_CAPABILITY_PROBE, nextState)) {
-            MCVulkanRT.LOGGER.info("deferred Vulkan RT capability probe completed: state={}, {}", nextState, result.summary());
+            MCVulkanRT.LOGGER.info("deferred Vulkan RT capability probe completed: state={}, {}, {}", nextState, result.summary(), rtCore.summary().asLogFragment());
         } else if (state.get() != RendererState.CLOSED) {
-            MCVulkanRT.LOGGER.info("deferred Vulkan RT capability probe completed after state transition: state={}, {}", state.get(), result.summary());
+            MCVulkanRT.LOGGER.info("deferred Vulkan RT capability probe completed after state transition: state={}, {}, {}", state.get(), result.summary(), rtCore.summary().asLogFragment());
         }
     }
 

@@ -75,6 +75,8 @@ D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkan
 - 延迟 Vulkan RT capability probe 已在帧循环稳定后完成，并进入 `VULKAN_RT_CAPABLE`。
 - probe 枚举到 2 个 Vulkan physical device，首选硬件 RT 设备为 `NVIDIA GeForce RTX 5080 Laptop GPU`。
 - 首选设备报告：`api=1.4.341`，`VK_KHR_acceleration_structure` extension/feature 均为 true，`VK_KHR_ray_tracing_pipeline` extension/feature 均为 true，buffer device address extension/feature 均为 true。
+- RTCore production path 已在 capability gate 后创建独立 Vulkan logical device 与 queue，日志显示 `nativeBackend=vulkanDevice`、`queueFamily=0`。
+- 当前仍未创建 surface、swapchain、descriptor pool、BLAS、TLAS 或 GPU allocation。
 - 启动使用临时离线凭据，因此 Mojang 用户属性请求返回 401；这是认证烟测环境问题，不是本 Mod 崩溃。
 - 烟测停留在标题/资源加载路径，已验证 frame lifecycle hook 和 capability probe；实际世界中的 chunk dirty / packet / unload 计数仍需后续可视化进入世界验证。
 
@@ -85,6 +87,8 @@ tools\run_mc_smoke.cmd
 ```
 
 该工具从 HMCL/Fabric version json 解析 classpath 与 JVM/game 参数，轮询 `latest.log` 的 8/8 hook 与 capability marker，并只终止它自己启动的 Java PID。
+
+使用 GraalVM Java 25 做 smoke 时曾遇到一次 JVM 自身 `jvmcicompiler.dll` `EXCEPTION_ILLEGAL_INSTRUCTION`，发生在 Mixin 初始化早期、进入本 Mod hook 之前。`tools\run_mc_smoke.cmd` 默认添加 `-XX:-UseJVMCICompiler` 来稳定自动 smoke；这不改变 Java 25 运行时版本，也不写入项目或 HMCL 的持久配置。
 
 ## Chunk section extraction
 
@@ -143,6 +147,8 @@ deferred Vulkan RT capability probe completed: state=VULKAN_RT_CAPABLE,
 vulkanRtCapability(instance=true, requestedApi=1.2.0, devices=2,
 hardwareRtReady=true, preferred=NVIDIA GeForce RTX 5080 Laptop GPU{type=discrete,
 api=1.4.341, as=true/true, rtp=true/true, bda=true/true, ready=true})
+rtCoreState=READY_FOR_SCENE_UPDATES
+nativeBackend=vulkanDevice, device=NVIDIA GeForce RTX 5080 Laptop GPU, queueFamily=0
 ```
 
 ## RTCore boundary
@@ -195,5 +201,5 @@ compileJava: 6 秒，通过
 sceneDatabaseSelfTest: 8 秒，通过
 rtCoreSelfTest: 7 秒，通过
 remapJar: 4 秒，通过
-tools\run_mc_smoke.cmd: 11.5 秒，通过，8/8 hook 与 VULKAN_RT_CAPABLE 均观察到
+tools\run_mc_smoke.cmd: 16 秒，通过，8/8 hook、VULKAN_RT_CAPABLE 与 nativeBackend=vulkanDevice 均观察到
 ```
