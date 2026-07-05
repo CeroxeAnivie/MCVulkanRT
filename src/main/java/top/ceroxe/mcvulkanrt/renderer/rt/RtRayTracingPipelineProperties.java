@@ -6,6 +6,7 @@ import org.lwjgl.vulkan.VkPhysicalDevice;
 import org.lwjgl.vulkan.VkPhysicalDeviceProperties2;
 import org.lwjgl.vulkan.VkPhysicalDeviceRayTracingPipelinePropertiesKHR;
 
+import java.util.Arrays;
 import java.util.Objects;
 
 /**
@@ -94,6 +95,43 @@ record RtRayTracingPipelineProperties(
         );
     }
 
+    ShaderBindingTableData packShaderGroupHandles(
+            byte[] shaderGroupHandles,
+            int raygenGroups,
+            int missGroups,
+            int hitGroups,
+            int callableGroups
+    ) {
+        Objects.requireNonNull(shaderGroupHandles, "shaderGroupHandles");
+        ShaderBindingTableLayout layout = shaderBindingTableLayout(
+                raygenGroups,
+                missGroups,
+                hitGroups,
+                callableGroups
+        );
+        int totalGroups = checkedToInt(
+                checkedAdd(checkedAdd(raygenGroups, missGroups), checkedAdd(hitGroups, callableGroups)),
+                "SBT shader group count"
+        );
+        int expectedHandleBytes = checkedToInt(
+                checkedMultiply(totalGroups, shaderGroupHandleSize),
+                "SBT shader group handle bytes"
+        );
+        if (shaderGroupHandles.length != expectedHandleBytes) {
+            throw new IllegalArgumentException(
+                    "shaderGroupHandles length must be " + expectedHandleBytes + ", got " + shaderGroupHandles.length
+            );
+        }
+
+        byte[] tableBytes = new byte[layout.totalBytes()];
+        int sourceGroup = 0;
+        sourceGroup = copyRegionHandles(shaderGroupHandles, sourceGroup, tableBytes, layout.raygen());
+        sourceGroup = copyRegionHandles(shaderGroupHandles, sourceGroup, tableBytes, layout.miss());
+        sourceGroup = copyRegionHandles(shaderGroupHandles, sourceGroup, tableBytes, layout.hit());
+        copyRegionHandles(shaderGroupHandles, sourceGroup, tableBytes, layout.callable());
+        return new ShaderBindingTableData(layout, tableBytes);
+    }
+
     String summary(String name) {
         return name
                 + "{shaderGroupHandleSize=" + shaderGroupHandleSize
@@ -112,6 +150,26 @@ record RtRayTracingPipelineProperties(
                 strideBytes,
                 groups
         );
+    }
+
+    private int copyRegionHandles(
+            byte[] shaderGroupHandles,
+            int sourceGroup,
+            byte[] tableBytes,
+            Region region
+    ) {
+        for (int group = 0; group < region.groups(); group++) {
+            int sourceOffset = checkedToInt(
+                    checkedMultiply(sourceGroup + group, shaderGroupHandleSize),
+                    "SBT source handle offset"
+            );
+            int targetOffset = checkedToInt(
+                    checkedAdd(region.offsetBytes(), checkedMultiply(group, region.strideBytes())),
+                    "SBT target record offset"
+            );
+            System.arraycopy(shaderGroupHandles, sourceOffset, tableBytes, targetOffset, shaderGroupHandleSize);
+        }
+        return sourceGroup + region.groups();
     }
 
     private static long alignUp(long value, int alignment) {
@@ -173,6 +231,21 @@ record RtRayTracingPipelineProperties(
         }
     }
 
+    record ShaderBindingTableData(ShaderBindingTableLayout layout, byte[] bytes) {
+        ShaderBindingTableData {
+            layout = Objects.requireNonNull(layout, "layout");
+            bytes = copyBytes(bytes, "bytes");
+            if (bytes.length != layout.totalBytes()) {
+                throw new IllegalArgumentException("SBT byte array length must match layout totalBytes");
+            }
+        }
+
+        @Override
+        public byte[] bytes() {
+            return Arrays.copyOf(bytes, bytes.length);
+        }
+    }
+
     record Region(int offsetBytes, int sizeBytes, int strideBytes, int groups) {
         Region {
             if (offsetBytes < 0) {
@@ -196,5 +269,10 @@ record RtRayTracingPipelineProperties(
             }
             return (int) end;
         }
+    }
+
+    private static byte[] copyBytes(byte[] source, String name) {
+        Objects.requireNonNull(source, name);
+        return Arrays.copyOf(source, source.length);
     }
 }
