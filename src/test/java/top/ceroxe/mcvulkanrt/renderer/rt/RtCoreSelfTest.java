@@ -41,6 +41,7 @@ public final class RtCoreSelfTest {
         prefersNvidiaDiscreteRtDevice();
         rejectsIntegratedRtDeviceForProduction();
         queuesSectionBlasBuildsWithBackpressure();
+        computesShaderBindingTableLayoutWithBaseAlignment();
         closesResourcesInReverseOrder();
         closesAllResourcesWhenSomeCloseFails();
         rejectsRetainAfterClose();
@@ -199,6 +200,32 @@ public final class RtCoreSelfTest {
         require(queue.cancel(second), "queued section removal should cancel pending work");
         require(queue.size() == 0, "cancelled work should leave no pending mesh");
         require(queue.cancelledSections() == 1L, "cancel telemetry mismatch");
+    }
+
+    private static void computesShaderBindingTableLayoutWithBaseAlignment() {
+        RtRayTracingPipelineProperties properties = new RtRayTracingPipelineProperties(
+                32,
+                32,
+                64,
+                2
+        );
+
+        RtRayTracingPipelineProperties.ShaderBindingTableLayout layout =
+                properties.shaderBindingTableLayout(1, 2, 3, 0);
+
+        require(layout.strideBytes() == 32, "SBT stride should align shader group handle size");
+        require(layout.raygen().offsetBytes() == 0, "raygen region should start at the SBT base");
+        require(layout.raygen().sizeBytes() == 32, "raygen region size mismatch");
+        require(layout.miss().offsetBytes() == 64, "miss region must respect base alignment");
+        require(layout.miss().sizeBytes() == 64, "miss region size mismatch");
+        require(layout.hit().offsetBytes() == 128, "hit region must respect base alignment");
+        require(layout.hit().sizeBytes() == 96, "hit region size mismatch");
+        require(layout.callable().offsetBytes() == 256, "empty callable region should still expose an aligned offset");
+        require(layout.callable().sizeBytes() == 0, "empty callable region should be zero sized");
+        require(layout.totalBytes() == 256, "SBT total size should be aligned to base alignment");
+
+        RuntimeException failure = expectFailure(() -> properties.shaderBindingTableLayout(0, 1, 1, 0));
+        require(failure instanceof IllegalArgumentException, "SBT layout should reject missing raygen group");
     }
 
     private static void closesResourcesInReverseOrder() {
