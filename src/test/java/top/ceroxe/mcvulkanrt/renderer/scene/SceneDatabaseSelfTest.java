@@ -359,8 +359,10 @@ public final class SceneDatabaseSelfTest {
         require(result.builtInBatch() == 1, "mesh cache should build one section");
         require(result.trianglesInBatch() == 3072, "filled section should produce 3072 triangles");
         require(cache.snapshot(key).triangleCount() == 3072, "cached mesh triangle count mismatch");
+        require(result.builtMeshes().get(key).triangleCount() == 3072, "mesh apply result should expose built mesh");
 
-        cache.apply(java.util.Map.of(), java.util.Set.of(), true);
+        SectionMeshCache.ApplyResult fullResync = cache.apply(java.util.Map.of(), java.util.Set.of(), true);
+        require(fullResync.builtMeshes().isEmpty(), "full resync without geometry should not expose built meshes");
         require(cache.summary().cachedSections() == 0, "full resync should clear mesh cache");
         require(cache.summary().cachedEstimatedBytes() == 0L, "full resync should clear mesh byte estimate");
     }
@@ -376,6 +378,7 @@ public final class SceneDatabaseSelfTest {
         require(result.overBudget(), "tiny mesh budget should be exceeded");
 
         SectionMeshCache.ApplyResult removal = cache.apply(java.util.Map.of(), java.util.Set.of(key), false);
+        require(removal.builtMeshes().isEmpty(), "removal-only mesh batch should not expose built meshes");
         require(removal.cachedEstimatedBytes() == 0L, "mesh removal should subtract cached bytes");
         require(!removal.overBudget(), "empty mesh cache should not be over budget");
     }

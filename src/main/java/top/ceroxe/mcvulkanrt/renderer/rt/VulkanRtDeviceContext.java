@@ -62,6 +62,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     private final RtCommandContext commandContext;
     private final RtGpuBuffer bootstrapBuffer;
     private final RtAccelerationStructure bootstrapBlas;
+    private final RtSectionBlasCache sectionBlasCache;
     private final String deviceName;
     private final int queueFamilyIndex;
     private final int accelerationStructureScratchAlignment;
@@ -74,6 +75,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             RtCommandContext commandContext,
             RtGpuBuffer bootstrapBuffer,
             RtAccelerationStructure bootstrapBlas,
+            RtSectionBlasCache sectionBlasCache,
             String deviceName,
             int queueFamilyIndex,
             int accelerationStructureScratchAlignment,
@@ -85,6 +87,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         this.commandContext = Objects.requireNonNull(commandContext, "commandContext");
         this.bootstrapBuffer = Objects.requireNonNull(bootstrapBuffer, "bootstrapBuffer");
         this.bootstrapBlas = Objects.requireNonNull(bootstrapBlas, "bootstrapBlas");
+        this.sectionBlasCache = Objects.requireNonNull(sectionBlasCache, "sectionBlasCache");
         this.deviceName = Objects.requireNonNull(deviceName, "deviceName");
         this.queueFamilyIndex = queueFamilyIndex;
         this.accelerationStructureScratchAlignment = accelerationStructureScratchAlignment;
@@ -151,6 +154,13 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                     scratchAlignment
             );
             contextScope.retain("rt bootstrap blas", bootstrapBlas);
+            RtSectionBlasCache sectionBlasCache = new RtSectionBlasCache(
+                    device,
+                    allocator,
+                    commandContext,
+                    scratchAlignment
+            );
+            contextScope.retain("rt section blas cache", sectionBlasCache);
             contextScope.retain("rt queue idle before native resource destroy", () ->
                     checkVk(VK10.vkQueueWaitIdle(queue), "vkQueueWaitIdle.closeBarrier")
             );
@@ -163,6 +173,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                     commandContext,
                     bootstrapBuffer,
                     bootstrapBlas,
+                    sectionBlasCache,
                     physicalDevice.properties().deviceNameString(),
                     queueFamilyIndex,
                     scratchAlignment,
@@ -177,11 +188,11 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     @Override
     public void acceptFrameUpdate(RendererFrameUpdate update) {
         Objects.requireNonNull(update, "update");
-        /*
-         * BLAS/TLAS upload is intentionally not implemented in this step. The important
-         * invariant is that frame updates now cross a live native device boundary only
-         * after capability and device creation both succeeded.
-         */
+        sectionBlasCache.apply(
+                update.meshResult().builtMeshes().values(),
+                update.batch().removedSections(),
+                update.batch().fullResyncRequested()
+        );
     }
 
     @Override
@@ -195,6 +206,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                 + ", " + bootstrapBuffer.summary("bootstrapBuffer")
                 + ", asScratchAlign=" + accelerationStructureScratchAlignment
                 + ", " + bootstrapBlas.summary("bootstrapBlas")
+                + ", " + sectionBlasCache.summary("sectionBlasCache")
                 + ", enabledExtensions=" + enabledExtensions;
     }
 

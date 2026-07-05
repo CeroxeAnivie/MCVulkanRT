@@ -44,6 +44,7 @@ public final class SectionMeshCache {
         int removedInBatch = 0;
         int trianglesInBatch = 0;
         long estimatedBytesInBatch = 0L;
+        Map<SectionKey, SectionTriangleMesh> builtMeshesInBatch = new HashMap<>();
         synchronized (lock) {
             if (fullResyncRequested) {
                 sections.clear();
@@ -56,6 +57,7 @@ public final class SectionMeshCache {
             for (SectionGeometrySnapshot geometry : geometrySections.values()) {
                 SectionTriangleMesh mesh = builder.build(geometry);
                 replaceSection(mesh.key(), mesh);
+                builtMeshesInBatch.put(mesh.key(), mesh);
                 builtInBatch++;
                 trianglesInBatch += mesh.triangleCount();
                 estimatedBytesInBatch += mesh.estimatedBytes();
@@ -82,7 +84,8 @@ public final class SectionMeshCache {
                     cachedEstimatedBytes > budget.meshBytes(),
                     totalTrianglesBuilt,
                     totalEstimatedBytes,
-                    fullResyncClears
+                    fullResyncClears,
+                    builtMeshesInBatch
             );
         }
     }
@@ -146,8 +149,12 @@ public final class SectionMeshCache {
             boolean overBudget,
             long totalTrianglesBuilt,
             long totalEstimatedBytes,
-            long fullResyncClears
+            long fullResyncClears,
+            Map<SectionKey, SectionTriangleMesh> builtMeshes
     ) {
+        public ApplyResult {
+            builtMeshes = Map.copyOf(Objects.requireNonNull(builtMeshes, "builtMeshes"));
+        }
     }
 
     public record Summary(

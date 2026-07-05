@@ -58,6 +58,8 @@ D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkan
 - Device-address-capable bootstrap GPU buffer。
 - RT command pool / one-time command submit wrapper。
 - 最小 bootstrap BLAS 构建，已实际调用 `VK_KHR_acceleration_structure`。
+- Section mesh apply result 携带本帧 built mesh map。
+- Section BLAS cache 已接入生产 RTCore frame update 路径；真实 cached section 需要进入世界后由 chunk snapshot 触发。
 
 仍未完成：
 
@@ -84,6 +86,7 @@ commandContext{commandPool=0x...}
 bootstrapBuffer{buffer=0x..., allocation=0x..., size=4096, usage=0xa0022, deviceAddress=0x...}
 asScratchAlign=128
 bootstrapBlas{handle=0x..., type=bottomLevel, storageBytes=640, buildScratchBytes=1280, scratchAlign=128, deviceAddress=0x...}
+sectionBlasCache{cachedSections=0, ...}
 ```
 
 这证明当前生产路径已经完成：

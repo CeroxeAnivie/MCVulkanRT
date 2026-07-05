@@ -49,7 +49,7 @@ Fabric Loader entrypoint
 - Material / geometry / mesh cache 都消费同一个 `SceneUpdateBatch.removedSections()`，确保卸载 chunk 时三层 staging 数据同步失效。
 - Scene cache budget 只做 payload 估算、峰值记录和 over-budget 诊断，不做自动 eviction。当前阶段没有可视化输出和 BLAS/TLAS 生命周期，自动驱逐会把 correctness 问题藏成缺面。
 - Vulkan RT capability probe 是延迟的一次性硬闸门：只创建临时 `VkInstance`，枚举 physical device extension 和 feature bit，随后立即销毁 instance。它不创建 logical device，不接管 queue/surface/swapchain，也不代表 RT renderer 已启用。
-- RTCore 是 renderer backend 的窄调用边界。当前生产路径在 capability gate 通过后创建独立 Vulkan logical device / queue / VMA allocator / command pool / device-address buffer / bootstrap BLAS，再接收不可变 `RendererFrameUpdate`；它仍不创建 surface、swapchain、descriptor pool、TLAS、SBT 或 shader pipeline。
+- RTCore 是 renderer backend 的窄调用边界。当前生产路径在 capability gate 通过后创建独立 Vulkan logical device / queue / VMA allocator / command pool / device-address buffer / bootstrap BLAS / section BLAS cache，再接收不可变 `RendererFrameUpdate`；它仍不创建 surface、swapchain、descriptor pool、TLAS、SBT 或 shader pipeline。
 - `RtResourceScope` 固定 native resource 生命周期纪律：按 retain 的逆序释放，单个 resource 关闭失败时继续释放剩余 resource，并把异常聚合抛出。当前它不创建任何 Vulkan handle。
 - Vulkan backend 负责 native handle、command queue、frame resource、BLAS/TLAS 的创建与释放。
 - 反编译 Minecraft 只能作为只读审计材料，不能进入项目源码。
@@ -142,6 +142,7 @@ commandContext{commandPool=0x...}
 bootstrapBuffer{buffer=0x..., allocation=0x..., size=4096, usage=0xa0022, deviceAddress=0x...}
 asScratchAlign=128
 bootstrapBlas{handle=0x..., type=bottomLevel, storageBytes=640, buildScratchBytes=1280, scratchAlign=128, deviceAddress=0x...}
+sectionBlasCache{cachedSections=0, ...}
 ```
 
 曾发现的 probe 缺陷：`VkExtensionProperties[]` 原先分配在 LWJGL `MemoryStack`，在本机驱动 extension 数量下触发 stack exhaustion。当前实现已改为显式 native buffer 并在 `finally` 中释放，避免 capability thread 异常退出后 renderer 卡在 `VULKAN_CAPABILITY_PROBE`。

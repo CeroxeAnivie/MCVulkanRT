@@ -9,7 +9,7 @@ MCVulkanRT 是面向 Minecraft Java 26.2 的实验性 Fabric Mod，目标是构�
 - Renderer-owned scene database 不持有 Minecraft 对象，只保存稳定 chunk / section key 和不可变 update batch。
 - Section voxel snapshot 已经过 palette/RLE material encoding、section-local face proxy 和 triangle CPU staging mesh。
 - 延迟 Vulkan RT capability gate 会检查 Vulkan loader、physical device extension 和 feature bit。
-- capability gate 通过后，RTCore 会创建独立 Vulkan logical device / queue / VMA allocator / command pool / device-address buffer，并调用 `VK_KHR_acceleration_structure` 构建最小 bootstrap BLAS。
+- capability gate 通过后，RTCore 会创建独立 Vulkan logical device / queue / VMA allocator / command pool / device-address buffer，调用 `VK_KHR_acceleration_structure` 构建最小 bootstrap BLAS，并准备 section mesh -> section BLAS cache 路径。
 
 当前仍未实现完整可视化 renderer：surface/swapchain 接管、section BLAS cache、world TLAS、ray tracing pipeline、SBT、denoising 和 final present 仍在开发中。
 
@@ -39,7 +39,7 @@ Minecraft 26.2 world hooks
   -> RendererFrameUpdate
   -> RtCore / GuardedRtCore
   -> VulkanRtDeviceContext
-  -> RtCommandContext / RtGpuBuffer / RtAccelerationStructure
+  -> RtCommandContext / RtGpuBuffer / RtAccelerationStructure / RtSectionBlasCache
 ```
 
 长期 renderer target：

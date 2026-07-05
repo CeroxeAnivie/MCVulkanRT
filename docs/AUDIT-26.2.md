@@ -75,7 +75,7 @@ D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkan
 - 延迟 Vulkan RT capability probe 已在帧循环稳定后完成，并进入 `VULKAN_RT_CAPABLE`。
 - probe 枚举到 2 个 Vulkan physical device，首选硬件 RT 设备为 `NVIDIA GeForce RTX 5080 Laptop GPU`。
 - 首选设备报告：`api=1.4.341`，`VK_KHR_acceleration_structure` extension/feature 均为 true，`VK_KHR_ray_tracing_pipeline` extension/feature 均为 true，buffer device address extension/feature 均为 true。
-- RTCore production path 已在 capability gate 后创建独立 Vulkan logical device、queue、VMA allocator、command pool、device-address buffer 和 bootstrap BLAS，日志显示 `nativeBackend=vulkanDevice`、`commandContext{...}`、`bootstrapBuffer{...}`、`bootstrapBlas{...}`。
+- RTCore production path 已在 capability gate 后创建独立 Vulkan logical device、queue、VMA allocator、command pool、device-address buffer、bootstrap BLAS 和 section BLAS cache，日志显示 `nativeBackend=vulkanDevice`、`commandContext{...}`、`bootstrapBuffer{...}`、`bootstrapBlas{...}`、`sectionBlasCache{...}`。
 - 当前仍未创建 surface、swapchain、descriptor pool、TLAS、SBT 或 shader pipeline。
 - 启动使用临时离线凭据，因此 Mojang 用户属性请求返回 401；这是认证烟测环境问题，不是本 Mod 崩溃。
 - 烟测停留在标题/资源加载路径，已验证 frame lifecycle hook 和 capability probe；实际世界中的 chunk dirty / packet / unload 计数仍需后续可视化进入世界验证。
@@ -153,6 +153,7 @@ commandContext{commandPool=0x...}
 bootstrapBuffer{buffer=0x..., allocation=0x..., size=4096, usage=0xa0022, deviceAddress=0x...}
 asScratchAlign=128
 bootstrapBlas{handle=0x..., type=bottomLevel, storageBytes=640, buildScratchBytes=1280, scratchAlign=128, deviceAddress=0x...}
+sectionBlasCache{cachedSections=0, ...}
 ```
 
 ## RTCore boundary
@@ -205,5 +206,5 @@ compileJava: 6 秒，通过
 sceneDatabaseSelfTest: 8 秒，通过
 rtCoreSelfTest: 7 秒，通过
 remapJar: 4 秒，通过
-tools\run_mc_smoke.cmd: 通过，8/8 hook、VULKAN_RT_CAPABLE、nativeBackend=vulkanDevice、allocator=0x、commandContext、bootstrapBuffer 与 bootstrapBlas 均观察到
+tools\run_mc_smoke.cmd: 通过，8/8 hook、VULKAN_RT_CAPABLE、nativeBackend=vulkanDevice、allocator=0x、commandContext、bootstrapBuffer、bootstrapBlas 与 sectionBlasCache 均观察到
 ```
