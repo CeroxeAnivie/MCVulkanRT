@@ -13,11 +13,22 @@ import java.util.Set;
  */
 public final class SectionMaterialCache {
     private final Object lock = new Object();
+    private final SceneCacheBudget budget;
     private final Map<SectionKey, SectionEncodedSnapshot> sections = new HashMap<>();
     private long appliedBatches;
     private long encodedSections;
     private long removedSections;
+    private long cachedEstimatedBytes;
+    private long peakCachedEstimatedBytes;
     private long fullResyncClears;
+
+    public SectionMaterialCache() {
+        this(SceneCacheBudget.DEFAULT);
+    }
+
+    public SectionMaterialCache(SceneCacheBudget budget) {
+        this.budget = Objects.requireNonNull(budget, "budget");
+    }
 
     public ApplyResult apply(SceneUpdateBatch batch) {
         Objects.requireNonNull(batch, "batch");
@@ -27,6 +38,7 @@ public final class SectionMaterialCache {
         synchronized (lock) {
             if (batch.fullResyncRequested()) {
                 sections.clear();
+                cachedEstimatedBytes = 0L;
                 fullResyncClears++;
             } else {
                 removedInBatch = removeSections(batch.removedSections());
@@ -34,7 +46,7 @@ public final class SectionMaterialCache {
 
             for (SectionVoxelSnapshot snapshot : batch.sectionSnapshots().values()) {
                 SectionEncodedSnapshot encoded = SectionEncodedSnapshot.encode(snapshot);
-                sections.put(snapshot.key(), encoded);
+                replaceSection(snapshot.key(), encoded);
                 encodedBatch.put(snapshot.key(), encoded);
                 encodedInBatch++;
             }
@@ -51,6 +63,10 @@ public final class SectionMaterialCache {
                     sections.size(),
                     encodedSections,
                     removedSections,
+                    cachedEstimatedBytes,
+                    peakCachedEstimatedBytes,
+                    budget.materialBytes(),
+                    cachedEstimatedBytes > budget.materialBytes(),
                     fullResyncClears,
                     encodedBatch
             );
@@ -65,14 +81,35 @@ public final class SectionMaterialCache {
 
     public Summary summary() {
         synchronized (lock) {
-            return new Summary(sections.size(), appliedBatches, encodedSections, removedSections, fullResyncClears);
+            return new Summary(
+                    sections.size(),
+                    appliedBatches,
+                    encodedSections,
+                    removedSections,
+                    cachedEstimatedBytes,
+                    peakCachedEstimatedBytes,
+                    budget.materialBytes(),
+                    cachedEstimatedBytes > budget.materialBytes(),
+                    fullResyncClears
+            );
         }
+    }
+
+    private void replaceSection(SectionKey key, SectionEncodedSnapshot encoded) {
+        SectionEncodedSnapshot previous = sections.put(key, encoded);
+        if (previous != null) {
+            cachedEstimatedBytes -= previous.estimatedBytes();
+        }
+        cachedEstimatedBytes += encoded.estimatedBytes();
+        peakCachedEstimatedBytes = Math.max(peakCachedEstimatedBytes, cachedEstimatedBytes);
     }
 
     private int removeSections(Set<SectionKey> removedSectionKeys) {
         int removedInBatch = 0;
         for (SectionKey key : removedSectionKeys) {
-            if (sections.remove(key) != null) {
+            SectionEncodedSnapshot removed = sections.remove(key);
+            if (removed != null) {
+                cachedEstimatedBytes -= removed.estimatedBytes();
                 removedInBatch++;
             }
         }
@@ -86,6 +123,10 @@ public final class SectionMaterialCache {
             int cachedSections,
             long totalEncodedSections,
             long totalRemovedSections,
+            long cachedEstimatedBytes,
+            long peakCachedEstimatedBytes,
+            long budgetBytes,
+            boolean overBudget,
             long fullResyncClears,
             Map<SectionKey, SectionEncodedSnapshot> encodedSections
     ) {
@@ -99,6 +140,10 @@ public final class SectionMaterialCache {
             long appliedBatches,
             long totalEncodedSections,
             long totalRemovedSections,
+            long cachedEstimatedBytes,
+            long peakCachedEstimatedBytes,
+            long budgetBytes,
+            boolean overBudget,
             long fullResyncClears
     ) {
         public String asLogFragment() {
@@ -106,6 +151,10 @@ public final class SectionMaterialCache {
                     + ", appliedBatches=" + appliedBatches
                     + ", totalEncodedSections=" + totalEncodedSections
                     + ", totalRemovedSections=" + totalRemovedSections
+                    + ", materialCachedBytes=" + cachedEstimatedBytes
+                    + ", materialPeakBytes=" + peakCachedEstimatedBytes
+                    + ", materialBudgetBytes=" + budgetBytes
+                    + ", materialOverBudget=" + overBudget
                     + ", fullResyncClears=" + fullResyncClears;
         }
     }

@@ -18,11 +18,14 @@ public final class SceneDatabaseSelfTest {
         encodesSectionSnapshotsAsPaletteRle();
         protectsEncodedSnapshotAccessorImmutability();
         appliesSceneBatchesToMaterialCache();
+        tracksMaterialCacheBudgetPressure();
         buildsConservativeSectionGeometry();
         appliesEncodedSectionsToGeometryCache();
+        tracksGeometryCacheBudgetPressure();
         buildsTriangleMeshFromSectionGeometry();
         emitsOutwardTriangleWindingForEachFaceDirection();
         appliesGeometryBatchesToMeshCache();
+        tracksMeshCacheBudgetPressure();
         appliesSectionRemovalsAcrossCaches();
         System.out.println("SceneDatabaseSelfTest passed");
     }
@@ -224,6 +227,25 @@ public final class SceneDatabaseSelfTest {
         require(cache.summary().cachedSections() == 0, "full resync batch should clear material cache");
     }
 
+    private static void tracksMaterialCacheBudgetPressure() {
+        SceneCacheBudget budget = new SceneCacheBudget(1L, 1L, 1L);
+        SceneDatabase database = new SceneDatabase();
+        SectionMaterialCache cache = new SectionMaterialCache(budget);
+        ChunkKey chunkKey = new ChunkKey(7, 8);
+        SectionKey key = new SectionKey(7, 0, 8);
+
+        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, 0, java.util.List.of(filledSection(key, 11))));
+        SectionMaterialCache.ApplyResult first = cache.apply(database.drainPendingUpdates());
+        require(first.cachedEstimatedBytes() > 0L, "material cache should track cached bytes");
+        require(first.overBudget(), "tiny material budget should be exceeded");
+
+        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, 0, java.util.List.of(filledSection(key, 12))));
+        SectionMaterialCache.ApplyResult second = cache.apply(database.drainPendingUpdates());
+        require(second.cachedSections() == 1, "replacement should keep one material section");
+        require(second.cachedEstimatedBytes() == first.cachedEstimatedBytes(),
+                "material replacement should subtract old section before adding new one");
+    }
+
     private static void buildsConservativeSectionGeometry() {
         SectionKey key = new SectionKey(0, 0, 0);
         int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
@@ -248,6 +270,22 @@ public final class SceneDatabaseSelfTest {
 
         cache.apply(java.util.Map.of(), java.util.Set.of(), true);
         require(cache.summary().cachedSections() == 0, "full resync should clear geometry cache");
+        require(cache.summary().cachedEstimatedBytes() == 0L, "full resync should clear geometry byte estimate");
+    }
+
+    private static void tracksGeometryCacheBudgetPressure() {
+        SceneCacheBudget budget = new SceneCacheBudget(1L, 1L, 1L);
+        SectionKey key = new SectionKey(4, 5, 6);
+        SectionEncodedSnapshot encoded = SectionEncodedSnapshot.encode(filledSection(key, 33));
+        SectionGeometryCache cache = new SectionGeometryCache(new SectionMesher(), budget);
+
+        SectionGeometryCache.ApplyResult result = cache.apply(java.util.Map.of(key, encoded), java.util.Set.of(), false);
+        require(result.cachedEstimatedBytes() > 0L, "geometry cache should track cached bytes");
+        require(result.overBudget(), "tiny geometry budget should be exceeded");
+
+        SectionGeometryCache.ApplyResult removal = cache.apply(java.util.Map.of(), java.util.Set.of(key), false);
+        require(removal.cachedEstimatedBytes() == 0L, "geometry removal should subtract cached bytes");
+        require(!removal.overBudget(), "empty geometry cache should not be over budget");
     }
 
     private static void buildsTriangleMeshFromSectionGeometry() {
@@ -324,6 +362,22 @@ public final class SceneDatabaseSelfTest {
 
         cache.apply(java.util.Map.of(), java.util.Set.of(), true);
         require(cache.summary().cachedSections() == 0, "full resync should clear mesh cache");
+        require(cache.summary().cachedEstimatedBytes() == 0L, "full resync should clear mesh byte estimate");
+    }
+
+    private static void tracksMeshCacheBudgetPressure() {
+        SceneCacheBudget budget = new SceneCacheBudget(1L, 1L, 1L);
+        SectionKey key = new SectionKey(6, 7, 8);
+        SectionGeometrySnapshot geometry = new SectionMesher().build(SectionEncodedSnapshot.encode(filledSection(key, 55)));
+        SectionMeshCache cache = new SectionMeshCache(new SectionMeshBuilder(), budget);
+
+        SectionMeshCache.ApplyResult result = cache.apply(java.util.Map.of(key, geometry), java.util.Set.of(), false);
+        require(result.cachedEstimatedBytes() > 0L, "mesh cache should track cached bytes");
+        require(result.overBudget(), "tiny mesh budget should be exceeded");
+
+        SectionMeshCache.ApplyResult removal = cache.apply(java.util.Map.of(), java.util.Set.of(key), false);
+        require(removal.cachedEstimatedBytes() == 0L, "mesh removal should subtract cached bytes");
+        require(!removal.overBudget(), "empty mesh cache should not be over budget");
     }
 
     private static void appliesSectionRemovalsAcrossCaches() {
@@ -364,6 +418,9 @@ public final class SceneDatabaseSelfTest {
         require(materialUnload.removedInBatch() == 1, "material cache should remove unloaded section");
         require(geometryUnload.removedInBatch() == 1, "geometry cache should remove unloaded section");
         require(meshUnload.removedInBatch() == 1, "mesh cache should remove unloaded section");
+        require(materialUnload.cachedEstimatedBytes() == 0L, "material unload should clear cached bytes");
+        require(geometryUnload.cachedEstimatedBytes() == 0L, "geometry unload should clear cached bytes");
+        require(meshUnload.cachedEstimatedBytes() == 0L, "mesh unload should clear cached bytes");
         require(materialCache.snapshot(sectionKey) == null, "material cache should not retain unloaded section");
         require(geometryCache.snapshot(sectionKey) == null, "geometry cache should not retain unloaded section");
         require(meshCache.snapshot(sectionKey) == null, "mesh cache should not retain unloaded section");

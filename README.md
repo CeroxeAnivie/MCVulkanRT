@@ -70,6 +70,7 @@ mods\fabric-api-0.154.0+26.2.jar
 - `SectionMaterialCache` 会把 raw voxel snapshot 编码成 palette + RLE 的 `SectionEncodedSnapshot`。
 - `SectionGeometryCache` 会从 encoded section 构建保守 section-local face proxy，作为后续 meshlet / BLAS 输入前置层。
 - `SectionMeshCache` 会把 section-local face proxy 转成 triangle/index CPU staging mesh，并保留 per-face material/direction metadata。
+- `SceneCacheBudget` 已为 material / geometry / mesh cache 提供第一版 CPU staging payload budget，当前只做 cached bytes、peak bytes 和 over-budget 诊断，不做自动驱逐。
 - 已实现延迟 Vulkan RT capability probe 的代码路径：客户端进入稳定帧循环 120 帧后，最低优先级 daemon 线程会创建临时 `VkInstance`、枚举 physical device extension / feature bit，然后立即销毁 instance。该 probe 不创建 logical device、queue、surface、swapchain 或 GPU allocation。
 - capability probe 可通过 JVM 参数 `-Dmcvulkanrt.disableVulkanRtCapabilityProbe=true` 禁用。
 
@@ -86,6 +87,7 @@ Fabric Loader entrypoint
   -> SceneUpdateBatch
   -> RendererUpdateLoop
   -> VulkanRtCapabilityProbe
+  -> SceneCacheBudget
   -> ChunkSectionExtractor
   -> SectionVoxelSnapshot
   -> SectionEncodedSnapshot
@@ -126,7 +128,7 @@ gradlew.bat sceneDatabaseSelfTest --no-daemon --offline --console=plain
 gradlew.bat remapJar --no-daemon --offline --console=plain
 ```
 
-最新耗时：12 秒。
+最新耗时：6 秒。
 
 可用产物：
 
@@ -235,7 +237,7 @@ Minecraft 26.2 world bridge
 
 1. 在不打扰桌面的前提下继续做静默审计；需要可见窗口或进入世界的验证必须先确认。
 2. 进入实际世界后验证 frame lifecycle、level render lifecycle、chunk dirty lifecycle 的运行时计数。
-3. 为 material / geometry / mesh cache 增加容量预算和更细的内存压力诊断，避免长时间跑图时 CPU staging 无限增长。
+3. 设计 renderer backend / RTCore 的窄接口：只允许消费已验证的 scene update、mesh cache summary 和 capability gate，不允许从 hook 层反向拉 Minecraft 对象。
 4. 在下一次静默 MC 启动中验证 8/8 hook signature，并观察延迟 Vulkan RT capability probe 日志。
 5. 判断复用 Minecraft 26.2 Vulkan device/surface 是否可行；如果不能满足 `VK_KHR_acceleration_structure`、`VK_KHR_ray_tracing_pipeline` 及对应 feature bit，就走独立 Vulkan RT context。
 6. 进入可视化 MC 后校准真实 block shape、透明材质、fluid、跨 section 邻接剔除和 chunk unload 运行时计数。
