@@ -17,6 +17,7 @@ public final class RendererCore implements AutoCloseable {
     private final AtomicReference<RendererState> state = new AtomicReference<>(RendererState.NEW);
     private final SceneDatabase sceneDatabase = new SceneDatabase();
     private final RendererTelemetry telemetry = new RendererTelemetry(sceneDatabase);
+    private final RendererUpdateLoop updateLoop = new RendererUpdateLoop(sceneDatabase);
     private volatile MinecraftBridge bridge;
 
     public void bootstrap(MinecraftBridge bridge) {
@@ -41,6 +42,19 @@ public final class RendererCore implements AutoCloseable {
 
     public RendererTelemetry telemetry() {
         return telemetry;
+    }
+
+    public RendererUpdateLoop updateLoop() {
+        return updateLoop;
+    }
+
+    public void onObservedFrameStart(boolean tick) {
+        telemetry.onFrameStart(tick);
+    }
+
+    public void onObservedFrameEnd() {
+        telemetry.onFrameEnd();
+        updateLoop.drainFrameUpdates();
     }
 
     public MinecraftBridge bridge() {
