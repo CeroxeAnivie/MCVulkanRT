@@ -40,9 +40,12 @@ mods\fabric-api-0.154.0+26.2.jar
 ```text
 <local-root>\code\AgentBridge
 <local-root>\code\NeoLinkMC-Root\NeoLinkMC-Fabric-NeoForge
+<user-home>\AppData\Local\Temp\mcvulkanrt_refs\VulkanMod
 ```
 
 其中 `NeoLinkMC-Fabric-NeoForge` 对 26.2 的处理很重要：它使用 Fabric Loader-only 入口、Java 25、Fabric Loader `0.19.3`，并通过 `noIntermediateMappings()` 和空 named mapping 规避 26.x 当前 mapping 状态问题。
+
+`xCollateral/VulkanMod` 只作为 Vulkan raster 工程参考：device / swapchain / queue / staging upload / chunk build 调度有参考价值，但没有发现 acceleration structure / ray tracing pipeline / SBT 路径；许可证为 LGPL-3.0，因此只参考架构边界和公开 API 用法，不复制实现代码。
 
 ## 当前工程状态
 
@@ -58,7 +61,7 @@ mods\fabric-api-0.154.0+26.2.jar
 - 不依赖 Fabric API 生命周期事件。
 - 不接管 Minecraft 原渲染路径。
 - Mod bootstrap 阶段不创建 Vulkan instance / device。
-- capability gate 通过后，生产 RTCore 会创建独立 Vulkan logical device、queue 和 VMA allocator；当前仍不创建 surface、swapchain、descriptor pool、BLAS、TLAS 或 GPU allocation。
+- capability gate 通过后，生产 RTCore 会创建独立 Vulkan logical device、queue、VMA allocator 和第一块 device-address-capable bootstrap GPU buffer；当前仍不创建 surface、swapchain、descriptor pool、BLAS、TLAS、SBT 或 shader pipeline。
 - 启动阶段只做 LWJGL Vulkan binding 与 Mojang Vulkan backend 可见性探测；硬件 RT capability probe 被延迟到客户端帧循环稳定后执行，已在真实客户端 smoke 中进入 `VULKAN_RT_CAPABLE`。
 - Renderer 生命周期已有显式状态机。
 - 已有 Mixin 观测配置，但只做日志、计数和 renderer-owned scene database 脏标记。
@@ -74,7 +77,7 @@ mods\fabric-api-0.154.0+26.2.jar
 - 已实现延迟 Vulkan RT capability probe 的代码路径：客户端进入稳定帧循环 120 帧后，最低优先级 daemon 线程会创建临时 `VkInstance`、枚举 physical device extension / feature bit，然后立即销毁 instance。该 probe 不创建 logical device、queue、surface、swapchain 或 GPU allocation。
 - 当前本机 probe 结果：2 个 Vulkan physical device，首选 `NVIDIA GeForce RTX 5080 Laptop GPU`，`api=1.4.341`，acceleration structure / ray tracing pipeline / buffer device address 的 extension 与 feature bit 均满足。
 - capability probe 可通过 JVM 参数 `-Dmcvulkanrt.disableVulkanRtCapabilityProbe=true` 禁用。
-- 已建立 `RtCore` 窄接口。capability gate 通过前 RTCore 不接收 scene update；通过后生产路径会经 `VulkanRtDeviceContext` 创建独立 Vulkan logical device / queue / VMA allocator，再接收不可变 `RendererFrameUpdate`。
+- 已建立 `RtCore` 窄接口。capability gate 通过前 RTCore 不接收 scene update；通过后生产路径会经 `VulkanRtDeviceContext` 创建独立 Vulkan logical device / queue / VMA allocator / device-address bootstrap buffer，再接收不可变 `RendererFrameUpdate`。
 - 已新增 `RtResourceScope`，固定未来 native resource 的逆序释放和异常聚合规则；`RtCore.State` / `RtCore.Summary` 内聚在接口内，避免过早增加顶层类型。
 
 核心结构：
@@ -91,7 +94,7 @@ Fabric Loader entrypoint
   -> RendererUpdateLoop
   -> VulkanRtCapabilityProbe
   -> RtCore / GuardedRtCore
-  -> VulkanRtDeviceContext
+  -> VulkanRtDeviceContext / RtGpuBuffer
   -> SceneCacheBudget
   -> ChunkSectionExtractor
   -> SectionVoxelSnapshot
@@ -202,6 +205,7 @@ state=VULKAN_RT_CAPABLE
 preferred=NVIDIA GeForce RTX 5080 Laptop GPU{type=discrete, api=1.4.341, as=true/true, rtp=true/true, bda=true/true, ready=true}
 rtCoreState=READY_FOR_SCENE_UPDATES
 nativeBackend=vulkanDevice, device=NVIDIA GeForce RTX 5080 Laptop GPU, queueFamily=0, allocator=0x...
+bootstrapBuffer{buffer=0x..., allocation=0x..., size=4096, usage=0xa0022, deviceAddress=0x...}
 ```
 
 该 smoke 使用 `tools\run_mc_smoke.cmd` 从 HMCL/Fabric version json 解析 classpath 和启动参数，轮询 `latest.log`，并只终止它自己启动的 Java PID。
@@ -254,7 +258,7 @@ Minecraft 26.2 world bridge
 
 ## 下一阶段 TODO
 
-1. 在现有 Vulkan logical device / queue / VMA allocator 上继续实现 shader module / pipeline layout 前置 wrapper、BLAS/TLAS/frame resource scope；所有 native resource 必须挂入 `RtResourceScope`。
+1. 在现有 Vulkan logical device / queue / VMA allocator / device-address buffer wrapper 上继续实现 shader module / pipeline layout 前置 wrapper、BLAS/TLAS/frame resource scope；所有 native resource 必须挂入 `RtResourceScope`。
 2. 判断复用 Minecraft 26.2 Vulkan surface / final composite 是否可行；如果不能满足 synchronization / descriptor model / present 接管需求，就维持独立 Vulkan RT context 并设计安全 composite 路径。
 3. 进入实际世界后验证 frame lifecycle、level render lifecycle、chunk dirty lifecycle、chunk packet replacement 和 chunk unload 运行时计数。
 4. 进入可视化 MC 后校准真实 block shape、透明材质、fluid、跨 section 邻接剔除和 chunk unload 运行时计数。

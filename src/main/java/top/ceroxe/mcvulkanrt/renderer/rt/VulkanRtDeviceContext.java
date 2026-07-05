@@ -51,10 +51,12 @@ import java.util.Set;
 final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     private static final String APPLICATION_NAME = "MCVulkanRT";
     private static final String ENGINE_NAME = "MCVulkanRT-RTCore";
+    private static final long BOOTSTRAP_BUFFER_BYTES = 4096L;
 
     private final VkDevice device;
     private final VkQueue queue;
     private final long allocator;
+    private final RtGpuBuffer bootstrapBuffer;
     private final String deviceName;
     private final int queueFamilyIndex;
     private final List<String> enabledExtensions;
@@ -63,6 +65,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             VkDevice device,
             VkQueue queue,
             long allocator,
+            RtGpuBuffer bootstrapBuffer,
             String deviceName,
             int queueFamilyIndex,
             List<String> enabledExtensions
@@ -70,6 +73,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         this.device = Objects.requireNonNull(device, "device");
         this.queue = Objects.requireNonNull(queue, "queue");
         this.allocator = allocator;
+        this.bootstrapBuffer = Objects.requireNonNull(bootstrapBuffer, "bootstrapBuffer");
         this.deviceName = Objects.requireNonNull(deviceName, "deviceName");
         this.queueFamilyIndex = queueFamilyIndex;
         this.enabledExtensions = List.copyOf(enabledExtensions);
@@ -115,11 +119,20 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             );
             contextScope.retain("vma allocator", () -> Vma.vmaDestroyAllocator(allocator));
 
+            RtGpuBuffer bootstrapBuffer = RtGpuBuffer.createDeviceAddressBuffer(
+                    device,
+                    allocator,
+                    BOOTSTRAP_BUFFER_BYTES,
+                    bootstrapBufferUsageFlags()
+            );
+            contextScope.retain("rt bootstrap device-address buffer", bootstrapBuffer);
+
             parentScope.retain("vulkan RT device context", contextScope);
             return new VulkanRtDeviceContext(
                     device,
                     queue,
                     allocator,
+                    bootstrapBuffer,
                     physicalDevice.properties().deviceNameString(),
                     queueFamilyIndex,
                     enabledExtensions
@@ -147,6 +160,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                 + ", queueFamily=" + queueFamilyIndex
                 + ", queueHandle=0x" + Long.toHexString(queue.address())
                 + ", allocator=0x" + Long.toHexString(allocator)
+                + ", " + bootstrapBuffer.summary("bootstrapBuffer")
                 + ", enabledExtensions=" + enabledExtensions;
     }
 
@@ -339,6 +353,12 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         PointerBuffer allocatorHandle = stack.mallocPointer(1);
         checkVk(Vma.vmaCreateAllocator(createInfo, allocatorHandle), "vmaCreateAllocator");
         return allocatorHandle.get(0);
+    }
+
+    private static int bootstrapBufferUsageFlags() {
+        return VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT
+                | VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+                | KHRAccelerationStructure.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
     }
 
     private static List<String> requiredDeviceExtensions(Set<String> extensions, int apiVersion) {
