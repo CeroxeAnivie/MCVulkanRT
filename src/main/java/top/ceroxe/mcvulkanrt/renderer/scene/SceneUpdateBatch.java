@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
 import java.util.Objects;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -13,15 +14,18 @@ import java.util.Set;
 public record SceneUpdateBatch(
         Set<SectionKey> dirtySections,
         Set<ChunkKey> dirtyChunks,
+        Map<SectionKey, SectionVoxelSnapshot> sectionSnapshots,
         boolean fullResyncRequested,
         long totalSectionDirtyMarks,
         long totalBlockMutationMarks,
         long totalChunkPacketReplacementMarks,
+        long totalChunkSnapshotReplacements,
         long totalFullResyncRequests
 ) {
     public SceneUpdateBatch {
         dirtySections = Set.copyOf(Objects.requireNonNull(dirtySections, "dirtySections"));
         dirtyChunks = Set.copyOf(Objects.requireNonNull(dirtyChunks, "dirtyChunks"));
+        sectionSnapshots = Map.copyOf(Objects.requireNonNull(sectionSnapshots, "sectionSnapshots"));
     }
 
     public boolean hasChanges() {
@@ -36,12 +40,18 @@ public record SceneUpdateBatch(
         return dirtyChunks.size();
     }
 
+    public int sectionSnapshotCount() {
+        return sectionSnapshots.size();
+    }
+
     public String summary() {
         return "dirtySections=" + dirtySectionCount()
                 + ", dirtyChunks=" + dirtyChunkCount()
+                + ", sectionSnapshots=" + sectionSnapshotCount()
                 + ", sectionMarks=" + totalSectionDirtyMarks
                 + ", blockMutations=" + totalBlockMutationMarks
                 + ", chunkPackets=" + totalChunkPacketReplacementMarks
+                + ", chunkSnapshots=" + totalChunkSnapshotReplacements
                 + ", fullResync=" + fullResyncRequested
                 + "(" + totalFullResyncRequests + ")";
     }

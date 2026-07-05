@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
+import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
 
 import java.util.Objects;
@@ -141,6 +142,20 @@ public final class RendererTelemetry {
                     count,
                     chunkX,
                     chunkZ,
+                    sceneDatabase.summary()
+            );
+        }
+    }
+
+    public void onChunkSnapshotReplacement(ChunkSnapshot snapshot) {
+        sceneDatabase.replaceChunkSnapshot(snapshot);
+        long count = chunkPacketReplacementEvents.get();
+        if (shouldLog(Math.max(1L, count), WORLD_EVENT_LOG_INTERVAL)) {
+            MCVulkanRT.LOGGER.info(
+                    "chunk snapshot replacement chunk=({}, {}), sections={}, scene={}",
+                    snapshot.chunkKey().x(),
+                    snapshot.chunkKey().z(),
+                    snapshot.sectionCount(),
                     sceneDatabase.summary()
             );
         }

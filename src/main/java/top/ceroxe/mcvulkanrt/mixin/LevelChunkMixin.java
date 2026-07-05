@@ -44,7 +44,6 @@ public abstract class LevelChunkMixin {
             Consumer<ClientboundLevelChunkPacketData.BlockEntityTagOutput> blockEntityTagConsumer,
             CallbackInfo callbackInfo
     ) {
-        ChunkPos pos = ((LevelChunk) (Object) this).getPos();
-        RenderObservationHooks.chunkPacketReplaced(pos);
+        RenderObservationHooks.chunkPacketReplaced((LevelChunk) (Object) this);
     }
 }
