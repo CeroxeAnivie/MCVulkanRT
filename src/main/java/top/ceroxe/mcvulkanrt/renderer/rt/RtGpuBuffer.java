@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.renderer.rt;
 
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
+import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.util.vma.Vma;
 import org.lwjgl.util.vma.VmaAllocationCreateInfo;
 import org.lwjgl.vulkan.VK10;
@@ -10,6 +11,7 @@ import org.lwjgl.vulkan.VkBufferCreateInfo;
 import org.lwjgl.vulkan.VkBufferDeviceAddressInfo;
 import org.lwjgl.vulkan.VkDevice;
 
+import java.nio.ByteBuffer;
 import java.nio.LongBuffer;
 import java.util.Objects;
 
@@ -29,6 +31,7 @@ final class RtGpuBuffer implements AutoCloseable {
     private final long sizeBytes;
     private final int usageFlags;
     private final long deviceAddress;
+    private final boolean hostVisible;
     private boolean closed;
 
     private RtGpuBuffer(
@@ -38,7 +41,8 @@ final class RtGpuBuffer implements AutoCloseable {
             long allocation,
             long sizeBytes,
             int usageFlags,
-            long deviceAddress
+            long deviceAddress,
+            boolean hostVisible
     ) {
         this.device = Objects.requireNonNull(device, "device");
         this.allocator = allocator;
@@ -47,6 +51,7 @@ final class RtGpuBuffer implements AutoCloseable {
         this.sizeBytes = sizeBytes;
         this.usageFlags = usageFlags;
         this.deviceAddress = deviceAddress;
+        this.hostVisible = hostVisible;
     }
 
     static RtGpuBuffer createDeviceAddressBuffer(
@@ -54,6 +59,72 @@ final class RtGpuBuffer implements AutoCloseable {
             long allocator,
             long sizeBytes,
             int usageFlags
+    ) {
+        return createBuffer(
+                device,
+                allocator,
+                sizeBytes,
+                usageFlags | VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                Vma.VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
+                0,
+                true,
+                false
+        );
+    }
+
+    static RtGpuBuffer createHostVisibleBuffer(
+            VkDevice device,
+            long allocator,
+            long sizeBytes,
+            int usageFlags
+    ) {
+        return createBuffer(
+                device,
+                allocator,
+                sizeBytes,
+                usageFlags,
+                Vma.VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                Vma.VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT,
+                false,
+                true
+        );
+    }
+
+    synchronized byte[] readBytes() {
+        if (!hostVisible) {
+            throw new IllegalStateException("buffer was not created as host-visible");
+        }
+        if (closed) {
+            throw new IllegalStateException("buffer is already closed");
+        }
+        if (sizeBytes > Integer.MAX_VALUE) {
+            throw new IllegalStateException("buffer is too large to read into a Java byte array: " + sizeBytes);
+        }
+
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            PointerBuffer mapped = stack.mallocPointer(1);
+            checkVk(Vma.vmaMapMemory(allocator, allocation, mapped), "vmaMapMemory");
+            try {
+                Vma.vmaInvalidateAllocation(allocator, allocation, 0L, sizeBytes);
+                ByteBuffer view = MemoryUtil.memByteBuffer(mapped.get(0), (int) sizeBytes);
+                byte[] copy = new byte[(int) sizeBytes];
+                view.get(0, copy);
+                return copy;
+            } finally {
+                Vma.vmaUnmapMemory(allocator, allocation);
+            }
+        }
+    }
+
+    private static RtGpuBuffer createBuffer(
+            VkDevice device,
+            long allocator,
+            long sizeBytes,
+            int usageFlags,
+            int memoryUsage,
+            int allocationFlags,
+            boolean queryDeviceAddress,
+            boolean hostVisible
     ) {
         Objects.requireNonNull(device, "device");
         if (allocator == 0L) {
@@ -67,11 +138,12 @@ final class RtGpuBuffer implements AutoCloseable {
             VkBufferCreateInfo bufferCreateInfo = VkBufferCreateInfo.calloc(stack)
                     .sType$Default()
                     .size(sizeBytes)
-                    .usage(usageFlags | VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT)
+                    .usage(usageFlags)
                     .sharingMode(VK10.VK_SHARING_MODE_EXCLUSIVE);
 
             VmaAllocationCreateInfo allocationCreateInfo = VmaAllocationCreateInfo.calloc(stack)
-                    .usage(Vma.VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
+                    .usage(memoryUsage)
+                    .flags(allocationFlags);
 
             LongBuffer bufferHandle = stack.longs(0L);
             PointerBuffer allocationHandle = stack.mallocPointer(1);
@@ -83,8 +155,8 @@ final class RtGpuBuffer implements AutoCloseable {
             long buffer = bufferHandle.get(0);
             long allocation = allocationHandle.get(0);
             try {
-                long deviceAddress = queryDeviceAddress(stack, device, buffer);
-                if (deviceAddress == 0L) {
+                long deviceAddress = queryDeviceAddress ? queryDeviceAddress(stack, device, buffer) : 0L;
+                if (queryDeviceAddress && deviceAddress == 0L) {
                     throw new IllegalStateException("vkGetBufferDeviceAddress returned null for device-address buffer");
                 }
                 return new RtGpuBuffer(
@@ -93,8 +165,9 @@ final class RtGpuBuffer implements AutoCloseable {
                         buffer,
                         allocation,
                         sizeBytes,
-                        usageFlags | VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                        deviceAddress
+                        usageFlags,
+                        deviceAddress,
+                        hostVisible
                 );
             } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
                 Vma.vmaDestroyBuffer(allocator, buffer, allocation);
