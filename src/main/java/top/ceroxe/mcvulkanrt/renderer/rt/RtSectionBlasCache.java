@@ -28,6 +28,10 @@ import java.util.Set;
 final class RtSectionBlasCache implements AutoCloseable {
     private static final int DEFAULT_MAX_BUILDS_PER_FRAME = 8;
     private static final long DEFAULT_MAX_TRIANGLES_PER_FRAME = 96_000L;
+    private static final long TARGET_BUILD_NANOS = 3_000_000L;
+    private static final long HIGH_BUILD_NANOS = 7_000_000L;
+    private static final int MIN_ADAPTIVE_BUILDS_PER_FRAME = 1;
+    private static final long MIN_ADAPTIVE_TRIANGLES_PER_FRAME = 12_000L;
     private static final String MAX_BUILDS_PER_FRAME_PROPERTY = "mcvulkanrt.rt.sectionBlas.maxBuildsPerFrame";
     private static final String MAX_TRIANGLES_PER_FRAME_PROPERTY = "mcvulkanrt.rt.sectionBlas.maxTrianglesPerFrame";
     private static final String MAX_PENDING_SECTIONS_PROPERTY = "mcvulkanrt.rt.sectionBlas.maxPendingSections";
@@ -45,6 +49,7 @@ final class RtSectionBlasCache implements AutoCloseable {
     private final long maxPendingBytes;
     private final int maxCachedSections;
     private final long maxCachedBytes;
+    private final AdaptiveBuildBudget adaptiveBuildBudget;
     private final PendingBuildQueue pendingBuilds;
     private final Map<SectionKey, RtAccelerationStructure> sections = new LinkedHashMap<>(16, 0.75f, true);
     private final Map<SectionKey, Integer> sectionTriangleCounts = new HashMap<>();
@@ -135,6 +140,14 @@ final class RtSectionBlasCache implements AutoCloseable {
         this.maxPendingBytes = maxPendingBytes;
         this.maxCachedSections = maxCachedSections;
         this.maxCachedBytes = maxCachedBytes;
+        this.adaptiveBuildBudget = new AdaptiveBuildBudget(
+                maxBuildsPerFrame,
+                maxTrianglesPerFrame,
+                MIN_ADAPTIVE_BUILDS_PER_FRAME,
+                Math.min(maxTrianglesPerFrame, MIN_ADAPTIVE_TRIANGLES_PER_FRAME),
+                TARGET_BUILD_NANOS,
+                HIGH_BUILD_NANOS
+        );
         this.pendingBuilds = new PendingBuildQueue(maxPendingSections, maxPendingBytes);
     }
 
@@ -177,15 +190,16 @@ final class RtSectionBlasCache implements AutoCloseable {
             throw new IllegalStateException("RT section BLAS cache is already closed");
         }
 
+        AdaptiveBuildBudget.Limits limits = adaptiveBuildBudget.currentLimits();
         int builtInPass = 0;
         long trianglesInPass = 0L;
-        List<SectionTriangleMesh> buildBatch = new ArrayList<>(maxBuildsPerFrame);
+        List<SectionTriangleMesh> buildBatch = new ArrayList<>(limits.maxBuilds());
         while (true) {
             SectionTriangleMesh mesh = pendingBuilds.pollNext(
                     builtInPass,
                     trianglesInPass,
-                    maxBuildsPerFrame,
-                    maxTrianglesPerFrame
+                    limits.maxBuilds(),
+                    limits.maxTriangles()
             );
             if (mesh == null) {
                 break;
@@ -197,7 +211,11 @@ final class RtSectionBlasCache implements AutoCloseable {
         if (!buildBatch.isEmpty()) {
             long buildStart = System.nanoTime();
             buildAndReplaceSections(buildBatch);
-            recordBuildBatchTelemetry(buildBatch, System.nanoTime() - buildStart);
+            long elapsedNanos = System.nanoTime() - buildStart;
+            recordBuildBatchTelemetry(buildBatch, elapsedNanos);
+            adaptiveBuildBudget.recordBuild(elapsedNanos, !pendingBuilds.isEmpty());
+        } else {
+            adaptiveBuildBudget.recordIdle(!pendingBuilds.isEmpty());
         }
 
         if (builtInPass > 0) {
@@ -238,6 +256,8 @@ final class RtSectionBlasCache implements AutoCloseable {
                 + ", evictedPendingSections=" + pendingBuilds.evictedSections()
                 + ", maxBuildsPerFrame=" + maxBuildsPerFrame
                 + ", maxTrianglesPerFrame=" + maxTrianglesPerFrame
+                + ", adaptiveMaxBuildsPerFrame=" + adaptiveBuildBudget.currentLimits().maxBuilds()
+                + ", adaptiveMaxTrianglesPerFrame=" + adaptiveBuildBudget.currentLimits().maxTriangles()
                 + ", maxPendingSections=" + maxPendingSections
                 + ", maxPendingBytes=" + maxPendingBytes
                 + ", maxCachedSections=" + maxCachedSections
@@ -440,6 +460,90 @@ final class RtSectionBlasCache implements AutoCloseable {
 
     private boolean cachedResourcesOverBudget() {
         return sections.size() > maxCachedSections || cachedBlasBytes > maxCachedBytes;
+    }
+
+    static final class AdaptiveBuildBudget {
+        private final int maxBuilds;
+        private final long maxTriangles;
+        private final int minBuilds;
+        private final long minTriangles;
+        private final long targetNanos;
+        private final long highNanos;
+        private int currentBuilds;
+        private long currentTriangles;
+
+        AdaptiveBuildBudget(
+                int maxBuilds,
+                long maxTriangles,
+                int minBuilds,
+                long minTriangles,
+                long targetNanos,
+                long highNanos
+        ) {
+            if (maxBuilds <= 0) {
+                throw new IllegalArgumentException("maxBuilds must be positive");
+            }
+            if (maxTriangles <= 0L) {
+                throw new IllegalArgumentException("maxTriangles must be positive");
+            }
+            if (minBuilds <= 0 || minBuilds > maxBuilds) {
+                throw new IllegalArgumentException("minBuilds must be in range 1..maxBuilds");
+            }
+            if (minTriangles <= 0L || minTriangles > maxTriangles) {
+                throw new IllegalArgumentException("minTriangles must be in range 1..maxTriangles");
+            }
+            if (targetNanos <= 0L) {
+                throw new IllegalArgumentException("targetNanos must be positive");
+            }
+            if (highNanos < targetNanos) {
+                throw new IllegalArgumentException("highNanos must be greater than or equal to targetNanos");
+            }
+            this.maxBuilds = maxBuilds;
+            this.maxTriangles = maxTriangles;
+            this.minBuilds = minBuilds;
+            this.minTriangles = minTriangles;
+            this.targetNanos = targetNanos;
+            this.highNanos = highNanos;
+            this.currentBuilds = maxBuilds;
+            this.currentTriangles = maxTriangles;
+        }
+
+        Limits currentLimits() {
+            return new Limits(currentBuilds, currentTriangles);
+        }
+
+        void recordBuild(long elapsedNanos, boolean hasBacklog) {
+            if (elapsedNanos < 0L) {
+                throw new IllegalArgumentException("elapsedNanos must not be negative");
+            }
+            if (elapsedNanos > highNanos) {
+                currentBuilds = Math.max(minBuilds, Math.max(1, currentBuilds / 2));
+                currentTriangles = Math.max(minTriangles, Math.max(1L, currentTriangles / 2L));
+                return;
+            }
+            if (hasBacklog && elapsedNanos < targetNanos) {
+                currentBuilds = Math.min(maxBuilds, currentBuilds + 1);
+                currentTriangles = Math.min(maxTriangles, currentTriangles + Math.max(minTriangles, maxTriangles / 8L));
+            }
+        }
+
+        void recordIdle(boolean hasBacklog) {
+            if (!hasBacklog) {
+                currentBuilds = maxBuilds;
+                currentTriangles = maxTriangles;
+            }
+        }
+
+        record Limits(int maxBuilds, long maxTriangles) {
+            Limits {
+                if (maxBuilds <= 0) {
+                    throw new IllegalArgumentException("maxBuilds must be positive");
+                }
+                if (maxTriangles <= 0L) {
+                    throw new IllegalArgumentException("maxTriangles must be positive");
+                }
+            }
+        }
     }
 
     private void closeAllSections() {

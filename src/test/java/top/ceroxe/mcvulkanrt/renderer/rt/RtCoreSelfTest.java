@@ -45,6 +45,8 @@ public final class RtCoreSelfTest {
         rejectsIntegratedRtDeviceForProduction();
         queuesSectionBlasBuildsWithBackpressure();
         evictsOldPendingSectionBlasBuildsWhenQueueBudgetIsExceeded();
+        adaptsSectionBlasBuildBudgetToFrameCost();
+        keepsDefaultRtPendingMeshSectionBudgetAlignedWithStreaming();
         computesShaderBindingTableLayoutWithBaseAlignment();
         closesResourcesInReverseOrder();
         closesAllResourcesWhenSomeCloseFails();
@@ -280,6 +282,41 @@ public final class RtCoreSelfTest {
         byteLimitedQueue.enqueue(singleFaceMesh(second, 2));
         require(byteLimitedQueue.size() == 1, "pending queue should enforce byte budget");
         require(byteLimitedQueue.evictedSections() == 1L, "byte-budget eviction telemetry mismatch");
+    }
+
+    private static void adaptsSectionBlasBuildBudgetToFrameCost() {
+        RtSectionBlasCache.AdaptiveBuildBudget budget = new RtSectionBlasCache.AdaptiveBuildBudget(
+                8,
+                96_000L,
+                1,
+                12_000L,
+                3_000_000L,
+                7_000_000L
+        );
+
+        RtSectionBlasCache.AdaptiveBuildBudget.Limits initial = budget.currentLimits();
+        require(initial.maxBuilds() == 8, "adaptive budget should start at the configured max build count");
+        require(initial.maxTriangles() == 96_000L, "adaptive budget should start at the configured triangle max");
+
+        budget.recordBuild(8_000_000L, true);
+        RtSectionBlasCache.AdaptiveBuildBudget.Limits reduced = budget.currentLimits();
+        require(reduced.maxBuilds() == 4, "slow BLAS builds should reduce per-frame build count");
+        require(reduced.maxTriangles() == 48_000L, "slow BLAS builds should reduce per-frame triangle count");
+
+        budget.recordBuild(1_000_000L, true);
+        RtSectionBlasCache.AdaptiveBuildBudget.Limits recovered = budget.currentLimits();
+        require(recovered.maxBuilds() == 5, "fast backlogged builds should recover build count gradually");
+        require(recovered.maxTriangles() > reduced.maxTriangles(), "fast backlogged builds should recover triangle count");
+
+        budget.recordIdle(false);
+        RtSectionBlasCache.AdaptiveBuildBudget.Limits reset = budget.currentLimits();
+        require(reset.maxBuilds() == 8, "idle budget should reset build count");
+        require(reset.maxTriangles() == 96_000L, "idle budget should reset triangle count");
+    }
+
+    private static void keepsDefaultRtPendingMeshSectionBudgetAlignedWithStreaming() {
+        require(top.ceroxe.mcvulkanrt.renderer.scene.SceneCacheBudget.DEFAULT.maxRtPendingMeshSections() >= 2048,
+                "default RT pending mesh section budget should tolerate world-load bursts");
     }
 
     private static void computesShaderBindingTableLayoutWithBaseAlignment() {
