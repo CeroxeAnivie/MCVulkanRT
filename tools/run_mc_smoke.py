@@ -81,6 +81,7 @@ def main() -> int:
     minecraft_root = version_dir.parent.parent
     libraries_dir = minecraft_root / "libraries"
     assets_dir = minecraft_root / "assets"
+    quick_play_singleplayer = validate_quick_play_singleplayer(version_dir, args.quick_play_singleplayer)
     java_exe = resolve_java(args.java)
     natives_dir = Path(tempfile.gettempdir()) / "mcvulkanrt-smoke-natives" / version_dir.name
     prepare_native_dirs(natives_dir)
@@ -98,12 +99,14 @@ def main() -> int:
         username=args.username,
         width=args.width,
         height=args.height,
+        quick_play_path=args.quick_play_path,
+        quick_play_singleplayer=quick_play_singleplayer,
     )
     features = {
         "has_custom_resolution": True,
-        "has_quick_plays_support": False,
+        "has_quick_plays_support": bool(args.quick_play_path or quick_play_singleplayer),
         "is_demo_user": False,
-        "is_quick_play_singleplayer": False,
+        "is_quick_play_singleplayer": bool(quick_play_singleplayer),
         "is_quick_play_multiplayer": False,
         "is_quick_play_realms": False,
     }
@@ -168,6 +171,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--width", default="854", help="Minecraft window width for custom resolution.")
     parser.add_argument("--height", default="480", help="Minecraft window height for custom resolution.")
     parser.add_argument("--max-heap", default="2G", help="Maximum Java heap for the smoke client.")
+    parser.add_argument(
+        "--quick-play-singleplayer",
+        default="",
+        help="Singleplayer save folder to enter through Minecraft Quick Play.",
+    )
+    parser.add_argument(
+        "--quick-play-path",
+        default="",
+        help="Optional Minecraft Quick Play log path; omitted unless a quick-play mode is requested.",
+    )
     parser.add_argument(
         "--use-jvmci-compiler",
         action="store_true",
@@ -307,6 +320,8 @@ def build_variables(
     username: str,
     width: str,
     height: str,
+    quick_play_path: str,
+    quick_play_singleplayer: str,
 ) -> dict[str, str]:
     version_name = metadata.get("id") or version_dir.name
     asset_index = metadata.get("assetIndex", {}).get("id") or metadata.get("assets") or ""
@@ -328,11 +343,23 @@ def build_variables(
         "classpath": classpath,
         "resolution_width": width,
         "resolution_height": height,
-        "quickPlayPath": "",
-        "quickPlaySingleplayer": "",
+        "quickPlayPath": quick_play_path,
+        "quickPlaySingleplayer": quick_play_singleplayer,
         "quickPlayMultiplayer": "",
         "quickPlayRealms": "",
     }
+
+
+def validate_quick_play_singleplayer(version_dir: Path, value: str) -> str:
+    world_name = value.strip()
+    if not world_name:
+        return ""
+    if any(separator in world_name for separator in ("/", "\\")) or world_name in {".", ".."}:
+        fail(f"quick-play singleplayer value must be a save folder name, not a path: {value}")
+    world_dir = version_dir / "saves" / world_name
+    if not world_dir.is_dir():
+        fail(f"quick-play singleplayer save not found: {world_dir}")
+    return world_name
 
 
 def expand_argument_list(items: Iterable[object], variables: dict[str, str], features: dict[str, bool]) -> list[str]:
