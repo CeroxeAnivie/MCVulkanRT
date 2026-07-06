@@ -7,7 +7,9 @@ public record SceneCacheBudget(
         int maxCpuBuildsInFlight,
         int maxCompletedBuildsWaiting,
         int maxRtPendingMeshSections,
-        long maxRtPendingMeshBytes
+        long maxRtPendingMeshBytes,
+        int maxRtCachedMeshSections,
+        long maxRtCachedBlasBytes
 ) {
     private static final long MEBIBYTE = 1024L * 1024L;
     private static final String MATERIAL_BYTES_PROPERTY = "mcvulkanrt.sceneCache.materialBytes";
@@ -17,6 +19,8 @@ public record SceneCacheBudget(
     private static final String MAX_COMPLETED_BUILDS_WAITING_PROPERTY = "mcvulkanrt.sceneCache.maxCompletedBuildsWaiting";
     private static final String MAX_RT_PENDING_MESH_SECTIONS_PROPERTY = "mcvulkanrt.sceneCache.maxRtPendingMeshSections";
     private static final String MAX_RT_PENDING_MESH_BYTES_PROPERTY = "mcvulkanrt.sceneCache.maxRtPendingMeshBytes";
+    private static final String MAX_RT_CACHED_MESH_SECTIONS_PROPERTY = "mcvulkanrt.sceneCache.maxRtCachedMeshSections";
+    private static final String MAX_RT_CACHED_BLAS_BYTES_PROPERTY = "mcvulkanrt.sceneCache.maxRtCachedBlasBytes";
 
     public static final SceneCacheBudget DEFAULT = new SceneCacheBudget(
             positiveLongProperty(MATERIAL_BYTES_PROPERTY, 16L * MEBIBYTE),
@@ -25,7 +29,9 @@ public record SceneCacheBudget(
             positiveIntProperty(MAX_CPU_BUILDS_IN_FLIGHT_PROPERTY, 64),
             positiveIntProperty(MAX_COMPLETED_BUILDS_WAITING_PROPERTY, 32),
             positiveIntProperty(MAX_RT_PENDING_MESH_SECTIONS_PROPERTY, 96),
-            positiveLongProperty(MAX_RT_PENDING_MESH_BYTES_PROPERTY, 96L * MEBIBYTE)
+            positiveLongProperty(MAX_RT_PENDING_MESH_BYTES_PROPERTY, 96L * MEBIBYTE),
+            positiveIntProperty(MAX_RT_CACHED_MESH_SECTIONS_PROPERTY, 1536),
+            positiveLongProperty(MAX_RT_CACHED_BLAS_BYTES_PROPERTY, 256L * MEBIBYTE)
     );
 
     public SceneCacheBudget(long materialBytes, long geometryBytes, long meshBytes) {
@@ -40,6 +46,28 @@ public record SceneCacheBudget(
         );
     }
 
+    public SceneCacheBudget(
+            long materialBytes,
+            long geometryBytes,
+            long meshBytes,
+            int maxCpuBuildsInFlight,
+            int maxCompletedBuildsWaiting,
+            int maxRtPendingMeshSections,
+            long maxRtPendingMeshBytes
+    ) {
+        this(
+                materialBytes,
+                geometryBytes,
+                meshBytes,
+                maxCpuBuildsInFlight,
+                maxCompletedBuildsWaiting,
+                maxRtPendingMeshSections,
+                maxRtPendingMeshBytes,
+                1536,
+                Math.max(meshBytes, 256L * MEBIBYTE)
+        );
+    }
+
     public SceneCacheBudget {
         requirePositive(materialBytes, "materialBytes");
         requirePositive(geometryBytes, "geometryBytes");
@@ -48,6 +76,8 @@ public record SceneCacheBudget(
         requirePositive(maxCompletedBuildsWaiting, "maxCompletedBuildsWaiting");
         requirePositive(maxRtPendingMeshSections, "maxRtPendingMeshSections");
         requirePositive(maxRtPendingMeshBytes, "maxRtPendingMeshBytes");
+        requirePositive(maxRtCachedMeshSections, "maxRtCachedMeshSections");
+        requirePositive(maxRtCachedBlasBytes, "maxRtCachedBlasBytes");
     }
 
     private static void requirePositive(long value, String name) {
