@@ -118,14 +118,32 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
     }
 
     public boolean acceptsMoreWork(int maxInFlightTasks, int maxCompletedResultsWaiting) {
+        return availableSubmissionSlots(maxInFlightTasks, maxCompletedResultsWaiting) > 0;
+    }
+
+    public int availableSubmissionSlots(int maxInFlightTasks, int maxCompletedResultsWaiting) {
+        return availableSubmissionSlotsAfterDrainingCompleted(maxInFlightTasks, maxCompletedResultsWaiting, 0);
+    }
+
+    public int availableSubmissionSlotsAfterDrainingCompleted(
+            int maxInFlightTasks,
+            int maxCompletedResultsWaiting,
+            int completedResultsToDrain
+    ) {
         if (maxInFlightTasks <= 0) {
             throw new IllegalArgumentException("maxInFlightTasks must be positive");
         }
         if (maxCompletedResultsWaiting <= 0) {
             throw new IllegalArgumentException("maxCompletedResultsWaiting must be positive");
         }
-        return inFlightTaskCount() < maxInFlightTasks
-                && completedBuilds.size() < maxCompletedResultsWaiting;
+        if (completedResultsToDrain < 0) {
+            throw new IllegalArgumentException("completedResultsToDrain must not be negative");
+        }
+        int completedWaitingAfterDrain = Math.max(0, completedBuilds.size() - completedResultsToDrain);
+        if (completedWaitingAfterDrain >= maxCompletedResultsWaiting) {
+            return 0;
+        }
+        return Math.max(0, maxInFlightTasks - inFlightTaskCount());
     }
 
     public String summary(String name) {

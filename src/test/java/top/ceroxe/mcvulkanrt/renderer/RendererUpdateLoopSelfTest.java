@@ -24,6 +24,7 @@ public final class RendererUpdateLoopSelfTest {
         keepsPumpingPendingWorkOnEmptySceneFrames();
         pausesSubmissionsWhenCpuPipelineIsBackpressured();
         countsQueuedCpuWorkAsBackpressure();
+        drainsCompletedBurstsBeforeSubmittingMoreSections();
         replacesStalePendingSectionWork();
         fastPathsEmptyAirSections();
         System.out.println("RendererUpdateLoopSelfTest passed");
@@ -187,6 +188,60 @@ public final class RendererUpdateLoopSelfTest {
         }
     }
 
+    private static void drainsCompletedBurstsBeforeSubmittingMoreSections() {
+        SceneDatabase database = new SceneDatabase();
+        SceneCacheBudget budget = new SceneCacheBudget(
+                64L * 1024L,
+                64L * 1024L,
+                64L * 1024L,
+                64,
+                4,
+                8,
+                64L * 1024L
+        );
+        try (RendererUpdateLoop loop = new RendererUpdateLoop(
+                database,
+                new SectionMaterialCache(budget),
+                new SectionGeometryCache(new top.ceroxe.mcvulkanrt.renderer.scene.SectionMesher(), budget),
+                new SectionMeshCache(new top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshBuilder(), budget),
+                16,
+                2,
+                4,
+                budget,
+                false
+        )) {
+            database.replaceChunkSnapshot(new ChunkSnapshot(
+                    new ChunkKey(8, 9),
+                    0,
+                    List.of(
+                            filledSection(new SectionKey(8, 0, 9), 61),
+                            filledSection(new SectionKey(8, 1, 9), 62),
+                            filledSection(new SectionKey(8, 2, 9), 63),
+                            filledSection(new SectionKey(8, 3, 9), 64),
+                            filledSection(new SectionKey(8, 4, 9), 65),
+                            filledSection(new SectionKey(8, 5, 9), 66),
+                            filledSection(new SectionKey(8, 6, 9), 67),
+                            filledSection(new SectionKey(8, 7, 9), 68)
+                    )
+            ));
+
+            RendererFrameUpdate first = loop.drainFrameUpdates();
+            require(!first.hasChanges(), "first burst frame should only submit CPU work");
+            require(loop.summary().contains("submittedSectionBuilds=8"),
+                    "large initial capacity should submit all available sections");
+
+            waitUntilSummary(
+                    loop,
+                    summary -> summaryValue(summary, "completedWaiting") > budget.maxCompletedBuildsWaiting(),
+                    "background completions should be allowed to build a backlog"
+            );
+            RendererFrameUpdate built = loop.drainFrameUpdates();
+            require(built.hasChanges(), "backlogged completions should produce a changed frame");
+            require(built.meshResult().builtInBatch() > 2,
+                    "completed backlog should drain a burst when it blocks future submissions");
+        }
+    }
+
     private static void replacesStalePendingSectionWork() {
         SceneDatabase database = new SceneDatabase();
         SectionMaterialCache materialCache = new SectionMaterialCache();
@@ -297,6 +352,40 @@ public final class RendererUpdateLoopSelfTest {
             sleepBriefly();
         }
         throw new AssertionError(message + "; lastUpdate=" + describe(last) + "; summary=" + loop.summary());
+    }
+
+    private static void waitUntilSummary(
+            RendererUpdateLoop loop,
+            java.util.function.Predicate<String> predicate,
+            String message
+    ) {
+        long deadline = System.nanoTime() + WAIT_TIMEOUT_NANOS;
+        String last = loop.summary();
+        while (System.nanoTime() < deadline) {
+            last = loop.summary();
+            if (predicate.test(last)) {
+                return;
+            }
+            sleepBriefly();
+        }
+        throw new AssertionError(message + "; summary=" + last);
+    }
+
+    private static int summaryValue(String summary, String key) {
+        String prefix = key + "=";
+        int start = summary.indexOf(prefix);
+        if (start < 0) {
+            throw new AssertionError("summary key not found: " + key + "; summary=" + summary);
+        }
+        start += prefix.length();
+        int end = start;
+        while (end < summary.length() && Character.isDigit(summary.charAt(end))) {
+            end++;
+        }
+        if (end == start) {
+            throw new AssertionError("summary key has no numeric value: " + key + "; summary=" + summary);
+        }
+        return Integer.parseInt(summary.substring(start, end));
     }
 
     private static String describe(RendererFrameUpdate update) {
