@@ -66,6 +66,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     private final RtSectionBlasCache sectionBlasCache;
     private final RtWorldTlasCache worldTlasCache;
     private final RtRayTracingPipelineProperties rayTracingPipelineProperties;
+    private final RtRayTracingPipeline rayTracingPipeline;
     private final String deviceName;
     private final int queueFamilyIndex;
     private final int accelerationStructureScratchAlignment;
@@ -82,6 +83,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             RtSectionBlasCache sectionBlasCache,
             RtWorldTlasCache worldTlasCache,
             RtRayTracingPipelineProperties rayTracingPipelineProperties,
+            RtRayTracingPipeline rayTracingPipeline,
             String deviceName,
             int queueFamilyIndex,
             int accelerationStructureScratchAlignment,
@@ -97,6 +99,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         this.sectionBlasCache = Objects.requireNonNull(sectionBlasCache, "sectionBlasCache");
         this.worldTlasCache = Objects.requireNonNull(worldTlasCache, "worldTlasCache");
         this.rayTracingPipelineProperties = Objects.requireNonNull(rayTracingPipelineProperties, "rayTracingPipelineProperties");
+        this.rayTracingPipeline = Objects.requireNonNull(rayTracingPipeline, "rayTracingPipeline");
         this.deviceName = Objects.requireNonNull(deviceName, "deviceName");
         this.queueFamilyIndex = queueFamilyIndex;
         this.accelerationStructureScratchAlignment = accelerationStructureScratchAlignment;
@@ -187,6 +190,13 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                     scratchAlignment
             );
             contextScope.retain("rt world tlas cache", worldTlasCache);
+            RtRayTracingPipeline rayTracingPipeline = RtRayTracingPipeline.create(
+                    device,
+                    allocator,
+                    commandContext,
+                    rayTracingPipelineProperties
+            );
+            contextScope.retain("rt ray tracing pipeline", rayTracingPipeline);
             contextScope.retain("rt queue idle before native resource destroy", () ->
                     checkVk(VK10.vkQueueWaitIdle(queue), "vkQueueWaitIdle.closeBarrier")
             );
@@ -203,6 +213,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                     sectionBlasCache,
                     worldTlasCache,
                     rayTracingPipelineProperties,
+                    rayTracingPipeline,
                     physicalDevice.properties().deviceNameString(),
                     queueFamilyIndex,
                     scratchAlignment,
@@ -243,6 +254,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                 + ", " + sectionBlasCache.summary("sectionBlasCache")
                 + ", " + worldTlasCache.summary("worldTlasCache")
                 + ", " + rayTracingPipelineProperties.summary("rayTracingPipelineProperties")
+                + ", " + rayTracingPipeline.summary("rayTracingPipeline")
                 + ", enabledExtensions=" + enabledExtensions;
     }
 
