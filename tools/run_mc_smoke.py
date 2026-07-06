@@ -90,6 +90,7 @@ def main() -> int:
     if not classpath:
         fail("resolved classpath is empty")
 
+    quick_play_path = resolve_quick_play_path(version_dir, args.quick_play_path, quick_play_singleplayer)
     variables = build_variables(
         metadata=metadata,
         version_dir=version_dir,
@@ -99,7 +100,7 @@ def main() -> int:
         username=args.username,
         width=args.width,
         height=args.height,
-        quick_play_path=args.quick_play_path,
+        quick_play_path=quick_play_path,
         quick_play_singleplayer=quick_play_singleplayer,
     )
     features = {
@@ -365,6 +366,17 @@ def validate_quick_play_singleplayer(version_dir: Path, value: str) -> str:
     if not world_dir.is_dir():
         fail(f"quick-play singleplayer save not found: {world_dir}")
     return world_name
+
+
+def resolve_quick_play_path(version_dir: Path, explicit: str, quick_play_singleplayer: str) -> str:
+    path = explicit.strip()
+    if path:
+        return str(Path(path).resolve())
+    if not quick_play_singleplayer:
+        return ""
+    quick_play_dir = version_dir / "logs" / "mcvulkanrt-smoke"
+    quick_play_dir.mkdir(parents=True, exist_ok=True)
+    return str(quick_play_dir / f"quickplay-{int(time.time())}-{uuid.uuid4().hex}.json")
 
 
 def expand_argument_list(items: Iterable[object], variables: dict[str, str], features: dict[str, bool]) -> list[str]:
