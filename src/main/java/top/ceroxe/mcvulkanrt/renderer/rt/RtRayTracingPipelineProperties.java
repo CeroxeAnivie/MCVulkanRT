@@ -21,6 +21,7 @@ record RtRayTracingPipelineProperties(
         int shaderGroupHandleSize,
         int shaderGroupHandleAlignment,
         int shaderGroupBaseAlignment,
+        int maxShaderGroupStride,
         int maxRayRecursionDepth
 ) {
     RtRayTracingPipelineProperties {
@@ -32,6 +33,9 @@ record RtRayTracingPipelineProperties(
         }
         if (shaderGroupBaseAlignment <= 0) {
             throw new IllegalArgumentException("shaderGroupBaseAlignment must be positive");
+        }
+        if (maxShaderGroupStride <= 0) {
+            throw new IllegalArgumentException("maxShaderGroupStride must be positive");
         }
         if (maxRayRecursionDepth <= 0) {
             throw new IllegalArgumentException("maxRayRecursionDepth must be positive");
@@ -54,6 +58,7 @@ record RtRayTracingPipelineProperties(
                 rayTracingProperties.shaderGroupHandleSize(),
                 rayTracingProperties.shaderGroupHandleAlignment(),
                 rayTracingProperties.shaderGroupBaseAlignment(),
+                rayTracingProperties.maxShaderGroupStride(),
                 rayTracingProperties.maxRayRecursionDepth()
         );
     }
@@ -73,6 +78,14 @@ record RtRayTracingPipelineProperties(
         }
 
         int stride = checkedToInt(alignUp(shaderGroupHandleSize, shaderGroupHandleAlignment), "SBT record stride");
+        if (stride > maxShaderGroupStride) {
+            throw new IllegalStateException(
+                    "SBT record stride exceeds device maxShaderGroupStride: "
+                            + stride
+                            + " > "
+                            + maxShaderGroupStride
+            );
+        }
         long offset = 0L;
 
         Region raygen = regionAt(offset, raygenGroups, stride);
@@ -91,7 +104,8 @@ record RtRayTracingPipelineProperties(
                 miss,
                 hit,
                 callable,
-                checkedToInt(totalBytes, "SBT total bytes")
+                checkedToInt(totalBytes, "SBT total bytes"),
+                shaderGroupBaseAlignment
         );
     }
 
@@ -137,6 +151,7 @@ record RtRayTracingPipelineProperties(
                 + "{shaderGroupHandleSize=" + shaderGroupHandleSize
                 + ", shaderGroupHandleAlignment=" + shaderGroupHandleAlignment
                 + ", shaderGroupBaseAlignment=" + shaderGroupBaseAlignment
+                + ", maxShaderGroupStride=" + maxShaderGroupStride
                 + ", maxRayRecursionDepth=" + maxRayRecursionDepth
                 + "}";
     }
@@ -215,7 +230,8 @@ record RtRayTracingPipelineProperties(
             Region miss,
             Region hit,
             Region callable,
-            int totalBytes
+            int totalBytes,
+            int baseAlignmentBytes
     ) {
         ShaderBindingTableLayout {
             Objects.requireNonNull(raygen, "raygen");
@@ -227,6 +243,22 @@ record RtRayTracingPipelineProperties(
             }
             if (totalBytes < 0) {
                 throw new IllegalArgumentException("totalBytes must not be negative");
+            }
+            if (baseAlignmentBytes <= 0) {
+                throw new IllegalArgumentException("baseAlignmentBytes must be positive");
+            }
+            requireBaseAligned("raygen", raygen, baseAlignmentBytes);
+            requireBaseAligned("miss", miss, baseAlignmentBytes);
+            requireBaseAligned("hit", hit, baseAlignmentBytes);
+            requireBaseAligned("callable", callable, baseAlignmentBytes);
+            if (totalBytes % baseAlignmentBytes != 0) {
+                throw new IllegalArgumentException("SBT totalBytes must be aligned to baseAlignmentBytes");
+            }
+        }
+
+        private static void requireBaseAligned(String name, Region region, int baseAlignmentBytes) {
+            if (region.offsetBytes() % baseAlignmentBytes != 0) {
+                throw new IllegalArgumentException(name + " SBT region offset must be base-aligned");
             }
         }
     }

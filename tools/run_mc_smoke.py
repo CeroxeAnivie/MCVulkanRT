@@ -39,6 +39,10 @@ RAY_TRACING_PIPELINE_MARKER = "rayTracingPipeline{"
 RAY_TRACING_BOOTSTRAP_DISPATCH_MARKER = "bootstrapDispatches=1"
 RAY_TRACING_BOOTSTRAP_READBACK_MARKER = "bootstrapReadback{"
 NVIDIA_DEVICE_MARKER = "device=NVIDIA"
+EARLY_FAILURE_MARKERS = (
+    "nativeBackendFailure=",
+    "rtCoreState=DISABLED_BACKEND_FAILURE",
+)
 DEFAULT_EXPECTED_MARKERS = (
     HOOK_AUDIT_MARKER,
     CAPABILITY_MARKER,
@@ -451,6 +455,17 @@ def watch_process(
                     terminated_by_harness=True,
                 )
                 return 0
+            if any(marker in log_text for marker in EARLY_FAILURE_MARKERS):
+                return_code = terminate_process(process)
+                print_result(
+                    found,
+                    expected_markers,
+                    return_code,
+                    log_text,
+                    read_output_tail(output_path),
+                    terminated_by_harness=True,
+                )
+                return 1
 
             return_code = process.poll()
             if return_code is not None:
