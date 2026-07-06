@@ -134,6 +134,7 @@ final class RtSectionBlasCache implements AutoCloseable {
 
         int builtInPass = 0;
         long trianglesInPass = 0L;
+        List<SectionTriangleMesh> buildBatch = new ArrayList<>(maxBuildsPerFrame);
         while (true) {
             SectionTriangleMesh mesh = pendingBuilds.pollNext(
                     builtInPass,
@@ -144,9 +145,12 @@ final class RtSectionBlasCache implements AutoCloseable {
             if (mesh == null) {
                 break;
             }
-            buildAndReplaceSection(mesh);
+            buildBatch.add(mesh);
             builtInPass++;
             trianglesInPass += mesh.triangleCount();
+        }
+        if (!buildBatch.isEmpty()) {
+            buildAndReplaceSections(buildBatch);
         }
 
         if (builtInPass > 0) {
@@ -234,14 +238,27 @@ final class RtSectionBlasCache implements AutoCloseable {
         pendingBuilds.enqueue(mesh);
     }
 
-    private void buildAndReplaceSection(SectionTriangleMesh mesh) {
-        RtAccelerationStructure blas = RtAccelerationStructure.buildSectionBlas(
+    private void buildAndReplaceSections(List<SectionTriangleMesh> meshes) {
+        List<RtAccelerationStructure.SectionBlasBuildResult> results = RtAccelerationStructure.buildSectionBlasBatch(
                 device,
                 allocator,
                 commandContext,
                 scratchAlignmentBytes,
-                mesh
+                meshes
         );
+        int appliedResults = 0;
+        try {
+            for (RtAccelerationStructure.SectionBlasBuildResult result : results) {
+                replaceSectionBlas(result.mesh(), result.blas());
+                appliedResults++;
+            }
+        } catch (RuntimeException ex) {
+            closeUnappliedResultsSuppressing(ex, results, appliedResults);
+            throw ex;
+        }
+    }
+
+    private void replaceSectionBlas(SectionTriangleMesh mesh, RtAccelerationStructure blas) {
         SectionKey key = mesh.key();
         RtAccelerationStructure previous = sections.get(key);
         Integer previousTriangles = sectionTriangleCounts.get(key);
@@ -249,7 +266,11 @@ final class RtSectionBlasCache implements AutoCloseable {
             try {
                 previous.close();
             } catch (RuntimeException ex) {
-                blas.close();
+                try {
+                    blas.close();
+                } catch (RuntimeException closeException) {
+                    ex.addSuppressed(closeException);
+                }
                 throw ex;
             }
         }
@@ -263,6 +284,20 @@ final class RtSectionBlasCache implements AutoCloseable {
         }
         totalTrianglesBuilt += mesh.triangleCount();
         revision++;
+    }
+
+    private static void closeUnappliedResultsSuppressing(
+            RuntimeException failure,
+            List<RtAccelerationStructure.SectionBlasBuildResult> results,
+            int firstUnappliedIndex
+    ) {
+        for (int index = results.size() - 1; index >= firstUnappliedIndex; index--) {
+            try {
+                results.get(index).blas().close();
+            } catch (RuntimeException ex) {
+                failure.addSuppressed(ex);
+            }
+        }
     }
 
     private void removeSections(Set<SectionKey> removedSectionKeys) {
