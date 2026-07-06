@@ -243,6 +243,12 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         if (updatedWorldTlas != null) {
             rayTracingPipeline.bindTopLevelAccelerationStructure(updatedWorldTlas);
         }
+        rayTracingPipeline.dispatchFrameIfDue(commandContext, update.frameState());
+    }
+
+    @Override
+    public RtFrameSnapshot latestFrameSnapshot() {
+        return rayTracingPipeline.latestFrameSnapshot();
     }
 
     @Override

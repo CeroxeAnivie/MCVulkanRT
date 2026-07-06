@@ -9,6 +9,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionMaterialCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshCache;
 import top.ceroxe.mcvulkanrt.renderer.rt.GuardedRtCore;
 import top.ceroxe.mcvulkanrt.renderer.rt.RtCore;
+import com.mojang.blaze3d.pipeline.RenderTarget;
 
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -35,6 +36,7 @@ public final class RendererCore implements AutoCloseable {
     private final SectionGeometryCache sectionGeometryCache = new SectionGeometryCache();
     private final SectionMeshCache sectionMeshCache = new SectionMeshCache();
     private final RtCore rtCore = GuardedRtCore.production();
+    private final RtPresentationBridge presentationBridge = new RtPresentationBridge();
     private final RendererUpdateLoop updateLoop = new RendererUpdateLoop(
             sceneDatabase,
             sectionMaterialCache,
@@ -92,8 +94,20 @@ public final class RendererCore implements AutoCloseable {
         return rtCore;
     }
 
+    public RtPresentationBridge presentationBridge() {
+        return presentationBridge;
+    }
+
     public void onObservedFrameStart(boolean tick) {
         telemetry.onFrameStart(tick);
+    }
+
+    public void onObservedLevelFrameState(RendererFrameState frameState) {
+        updateLoop.updateFrameState(frameState);
+    }
+
+    public void onObservedLevelRendererEnd(RenderTarget mainRenderTarget) {
+        presentationBridge.present(mainRenderTarget, rtCore.latestFrameSnapshot());
     }
 
     public void onObservedFrameEnd() {
@@ -190,10 +204,14 @@ public final class RendererCore implements AutoCloseable {
             updateLoop.close();
         } finally {
             try {
-                rtCore.close();
+                presentationBridge.close();
             } finally {
-                sceneDatabase.clear();
-                bridge = null;
+                try {
+                    rtCore.close();
+                } finally {
+                    sceneDatabase.clear();
+                    bridge = null;
+                }
             }
         }
     }

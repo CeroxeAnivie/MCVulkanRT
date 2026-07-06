@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.renderer.rt;
 
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
@@ -38,6 +39,8 @@ public final class RtCoreSelfTest {
         closesRetainedNativeBackendResources();
         disablesWhenNativeBackendUpdateFailsAndClosesResources();
         pumpsReadyBackendOnEmptyFrames();
+        forwardsFrameStateToReadyBackendOnEmptyFrames();
+        forwardsLatestFrameSnapshotFromReadyBackend();
         prefersNvidiaDiscreteRtDevice();
         rejectsIntegratedRtDeviceForProduction();
         queuesSectionBlasBuildsWithBackpressure();
@@ -158,6 +161,55 @@ public final class RtCoreSelfTest {
 
         require(backendPumps[0] == 1, "ready backend should be pumped even when the scene has no new changes");
         require(rtCore.summary().acceptedFrameUpdates() == 0L, "empty backend pumps must not inflate accepted update telemetry");
+    }
+
+    private static void forwardsFrameStateToReadyBackendOnEmptyFrames() {
+        RendererFrameState expected = frameState(91L);
+        RendererFrameState[] observed = {RendererFrameState.unavailable()};
+        GuardedRtCore rtCore = new GuardedRtCore((capability, scope) -> new GuardedRtCore.NativeBackend() {
+            @Override
+            public void acceptFrameUpdate(RendererFrameUpdate update) {
+                observed[0] = update.frameState();
+            }
+
+            @Override
+            public String summary() {
+                return "nativeBackend=frameStateProbe";
+            }
+        });
+        rtCore.acceptCapability(capability(true));
+        rtCore.acceptFrameUpdate(RendererFrameUpdate.empty(emptyBatch(), expected));
+
+        require(observed[0].equals(expected), "ready backend should receive frame state on empty frame pumps");
+    }
+
+    private static void forwardsLatestFrameSnapshotFromReadyBackend() {
+        RtFrameSnapshot expected = RtFrameSnapshot.capture(new byte[]{
+                1, 2, 3, 4,
+                5, 6, 7, 8,
+                9, 10, 11, 12,
+                13, 14, 15, 16
+        }, 2, 2, 33L);
+        GuardedRtCore rtCore = new GuardedRtCore((capability, scope) -> new GuardedRtCore.NativeBackend() {
+            @Override
+            public void acceptFrameUpdate(RendererFrameUpdate update) {
+            }
+
+            @Override
+            public RtFrameSnapshot latestFrameSnapshot() {
+                return expected;
+            }
+
+            @Override
+            public String summary() {
+                return "nativeBackend=snapshotProbe";
+            }
+        });
+        rtCore.acceptCapability(capability(true));
+        rtCore.acceptFrameUpdate(RendererFrameUpdate.empty(emptyBatch(), frameState(33L)));
+
+        require(rtCore.latestFrameSnapshot().equals(expected), "ready backend latest frame snapshot should be exposed");
+        require(rtCore.summary().backendSummary().contains("snapshotProbe"), "backend summary should still update");
     }
 
     private static void prefersNvidiaDiscreteRtDevice() {
@@ -340,7 +392,11 @@ public final class RtCoreSelfTest {
     }
 
     private static RendererFrameUpdate emptyFrameUpdate() {
-        return RendererFrameUpdate.empty(new SceneUpdateBatch(
+        return RendererFrameUpdate.empty(emptyBatch());
+    }
+
+    private static SceneUpdateBatch emptyBatch() {
+        return new SceneUpdateBatch(
                 Set.of(),
                 Set.of(),
                 Set.of(),
@@ -354,7 +410,7 @@ public final class RtCoreSelfTest {
                 0L,
                 0L,
                 0L
-        ));
+        );
     }
 
     private static VulkanRtCapabilityProbe.Result capability(boolean ready) {
@@ -429,6 +485,28 @@ public final class RtCoreSelfTest {
                 new int[]{blockStateId},
                 new byte[]{0},
                 new byte[]{0}
+        );
+    }
+
+    private static RendererFrameState frameState(long sequence) {
+        return new RendererFrameState(
+                sequence,
+                true,
+                640,
+                360,
+                1.0D,
+                2.0D,
+                3.0D,
+                10.0F,
+                20.0F,
+                1.0F,
+                1.0F,
+                1.0F,
+                0.0F,
+                -1.0F,
+                0.0F,
+                false,
+                true
         );
     }
 

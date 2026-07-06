@@ -18,10 +18,21 @@ public record RendererFrameUpdate(
         SceneUpdateBatch batch,
         SectionMaterialCache.ApplyResult materialResult,
         SectionGeometryCache.ApplyResult geometryResult,
-        SectionMeshCache.ApplyResult meshResult
+        SectionMeshCache.ApplyResult meshResult,
+        RendererFrameState frameState
 ) {
+    public RendererFrameUpdate(
+            SceneUpdateBatch batch,
+            SectionMaterialCache.ApplyResult materialResult,
+            SectionGeometryCache.ApplyResult geometryResult,
+            SectionMeshCache.ApplyResult meshResult
+    ) {
+        this(batch, materialResult, geometryResult, meshResult, RendererFrameState.unavailable());
+    }
+
     public RendererFrameUpdate {
         batch = Objects.requireNonNull(batch, "batch");
+        frameState = frameState == null ? RendererFrameState.unavailable() : frameState;
         if (batch.hasChanges()) {
             materialResult = Objects.requireNonNull(materialResult, "materialResult");
             geometryResult = Objects.requireNonNull(geometryResult, "geometryResult");
@@ -32,7 +43,11 @@ public record RendererFrameUpdate(
     }
 
     public static RendererFrameUpdate empty(SceneUpdateBatch batch) {
-        return new RendererFrameUpdate(batch, null, null, null);
+        return empty(batch, RendererFrameState.unavailable());
+    }
+
+    public static RendererFrameUpdate empty(SceneUpdateBatch batch, RendererFrameState frameState) {
+        return new RendererFrameUpdate(batch, null, null, null, frameState);
     }
 
     public boolean hasChanges() {

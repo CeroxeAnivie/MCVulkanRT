@@ -68,6 +68,8 @@ public final class RendererUpdateLoop implements AutoCloseable {
     private final AtomicLong completedSectionBuilds = new AtomicLong();
     private final AtomicLong staleCompletedSectionBuilds = new AtomicLong();
     private final AtomicReference<RendererFrameUpdate> lastChangedUpdate = new AtomicReference<>();
+    private final AtomicReference<RendererFrameState> latestFrameState =
+            new AtomicReference<>(RendererFrameState.unavailable());
 
     public RendererUpdateLoop(
             SceneDatabase sceneDatabase,
@@ -189,6 +191,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
 
     public RendererFrameUpdate drainFrameUpdates() {
         drainedFrames.incrementAndGet();
+        RendererFrameState frameState = latestFrameState.get();
         pendingSceneWork.ingest(sceneDatabase.drainPendingUpdates());
         int sectionBudgetThisFrame = sectionSubmissionBudgetThisFrame();
         SceneUpdateBatch submissionBatch = pendingSceneWork.drainFrame(sectionBudgetThisFrame);
@@ -201,7 +204,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
             if (stillPending) {
                 budgetLimitedBatches.incrementAndGet();
             }
-            return RendererFrameUpdate.empty(batch);
+            return RendererFrameUpdate.empty(batch, frameState);
         }
 
         long updateStartNanos = System.nanoTime();
@@ -222,7 +225,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
         long updateNanos = System.nanoTime() - updateStartNanos;
         adjustSectionBudget(updateNanos, meshResult.builtInBatch() + submittedBuilds);
 
-        RendererFrameUpdate update = new RendererFrameUpdate(batch, cacheResult, geometryResult, meshResult);
+        RendererFrameUpdate update = new RendererFrameUpdate(batch, cacheResult, geometryResult, meshResult, frameState);
         lastChangedUpdate.set(update);
         long changed = changedBatches.incrementAndGet();
         if (batch.fullResyncRequested()) {
@@ -278,6 +281,10 @@ public final class RendererUpdateLoop implements AutoCloseable {
         return lastChangedUpdate.get();
     }
 
+    public void updateFrameState(RendererFrameState frameState) {
+        latestFrameState.set(Objects.requireNonNull(frameState, "frameState"));
+    }
+
     public String summary() {
         return "drainedFrames=" + drainedFrames.get()
                 + ", changedBatches=" + changedBatches.get()
@@ -288,6 +295,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 + ", staleCompletedSectionBuilds=" + staleCompletedSectionBuilds.get()
                 + ", pendingSceneSections=" + pendingSceneWork.pendingSectionSnapshots()
                 + ", pendingSceneRemovals=" + pendingSceneWork.pendingRemovedSections()
+                + ", " + latestFrameState.get().asLogFragment()
                 + ", adaptiveSectionSnapshotsPerFrame=" + adaptiveSectionSnapshotsPerFrame
                 + ", maxSectionSnapshotsPerFrame=" + maxSectionSnapshotsPerFrame
                 + ", maxCompletedSectionBuildsPerFrame=" + maxCompletedSectionBuildsPerFrame

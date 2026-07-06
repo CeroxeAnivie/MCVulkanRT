@@ -19,12 +19,30 @@ public final class RendererUpdateLoopSelfTest {
     }
 
     public static void main(String[] args) {
+        carriesLatestFrameStateOnEmptyAndChangedUpdates();
         offloadsLargeChunkSnapshotBatches();
         keepsPumpingPendingWorkOnEmptySceneFrames();
         pausesSubmissionsWhenCpuPipelineIsBackpressured();
         replacesStalePendingSectionWork();
         fastPathsEmptyAirSections();
         System.out.println("RendererUpdateLoopSelfTest passed");
+    }
+
+    private static void carriesLatestFrameStateOnEmptyAndChangedUpdates() {
+        SceneDatabase database = new SceneDatabase();
+        try (RendererUpdateLoop loop = updateLoop(database, 1, 1)) {
+            RendererFrameState frameState = frameState(17L, 1280, 720);
+            loop.updateFrameState(frameState);
+
+            RendererFrameUpdate empty = loop.drainFrameUpdates();
+            require(empty.frameState().equals(frameState), "empty updates should carry the latest frame state");
+
+            SectionKey key = new SectionKey(1, 0, 1);
+            database.replaceChunkSnapshot(new ChunkSnapshot(new ChunkKey(1, 1), 0, List.of(filledSection(key, 55))));
+            RendererFrameUpdate changed = drainUntil(loop, update -> update.hasChanges()
+                    && update.meshResult().builtInBatch() == 1, "changed update should eventually be built");
+            require(changed.frameState().equals(frameState), "changed updates should carry the latest frame state");
+        }
     }
 
     private static void offloadsLargeChunkSnapshotBatches() {
@@ -270,6 +288,28 @@ public final class RendererUpdateLoopSelfTest {
                 new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION],
                 true,
                 false
+        );
+    }
+
+    private static RendererFrameState frameState(long sequence, int width, int height) {
+        return new RendererFrameState(
+                sequence,
+                true,
+                width,
+                height,
+                10.0D,
+                64.0D,
+                -4.0D,
+                15.0F,
+                180.0F,
+                1.0F,
+                1.0F,
+                1.0F,
+                0.0F,
+                -1.0F,
+                0.0F,
+                true,
+                true
         );
     }
 
