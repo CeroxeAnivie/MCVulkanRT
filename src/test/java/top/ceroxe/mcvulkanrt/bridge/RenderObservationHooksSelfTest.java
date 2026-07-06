@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
+import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 
 import java.util.List;
@@ -14,6 +15,7 @@ public final class RenderObservationHooksSelfTest {
         discardsDroppedChunkReplacement();
         prioritizesCameraAdjacentChunksDuringDrain();
         periodicallyDrainsOldestChunkToAvoidStarvation();
+        adaptsChunkDrainBudgetToRendererBacklog();
         System.out.println("RenderObservationHooksSelfTest passed");
     }
 
@@ -87,6 +89,40 @@ public final class RenderObservationHooksSelfTest {
         List<RenderObservationHooks.PendingChunk<String>> fairDrain = pending.drain(1, frameState);
         require(fairDrain.size() == 1 && fairDrain.get(0).key().equals(farOld),
                 "oldest pending chunk should drain at the fairness interval");
+    }
+
+    private static void adaptsChunkDrainBudgetToRendererBacklog() {
+        require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(0, 0, 0, 48, 64, 32)) == 8,
+                "empty backlog should use the configured chunk snapshot budget");
+        require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(96, 0, 0, 48, 64, 32)) == 4,
+                "moderate scene backlog should halve chunk extraction");
+        require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(192, 0, 0, 48, 64, 32)) == 2,
+                "large scene backlog should quarter chunk extraction");
+        require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(0, 64, 0, 48, 64, 32)) == 1,
+                "full CPU build queue should reduce chunk extraction to one chunk");
+        require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(0, 0, 32, 48, 64, 32)) == 1,
+                "full completed-build queue should reduce chunk extraction to one chunk");
+    }
+
+    private static RendererUpdateLoop.BacklogSnapshot backlog(
+            int pendingSceneSections,
+            int pendingCpuBuilds,
+            int completedCpuBuildsWaiting,
+            int adaptiveSectionSnapshotsPerFrame,
+            int maxCpuBuildsInFlight,
+            int maxCompletedBuildsWaiting
+    ) {
+        return new RendererUpdateLoop.BacklogSnapshot(
+                pendingSceneSections,
+                0,
+                pendingCpuBuilds,
+                completedCpuBuildsWaiting,
+                adaptiveSectionSnapshotsPerFrame,
+                48,
+                8,
+                maxCpuBuildsInFlight,
+                maxCompletedBuildsWaiting
+        );
     }
 
     private static RendererFrameState frameStateAt(long sequence, double cameraX, double cameraY, double cameraZ) {

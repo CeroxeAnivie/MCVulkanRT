@@ -93,6 +93,10 @@ public final class RendererCore implements AutoCloseable {
         return updateLoop;
     }
 
+    public RendererUpdateLoop.BacklogSnapshot rendererBacklogSnapshot() {
+        return updateLoop.backlogSnapshot();
+    }
+
     public SectionMaterialCache sectionMaterialCache() {
         return sectionMaterialCache;
     }

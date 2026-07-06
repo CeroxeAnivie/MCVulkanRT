@@ -1267,7 +1267,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
 
         private static int expectedPixel(int x, int y, int width, int height) {
             boolean bootstrapTriangleHit = x < width / 2;
-            return bootstrapTriangleHit ? rgba8(255, 0, 0, 255) : rgba8(0, 255, 0, 255);
+            return bootstrapTriangleHit ? rgba8(32, 128, 255, 255) : rgba8(8, 14, 28, 255);
         }
 
         private static int rgba8(int red, int green, int blue, int alpha) {

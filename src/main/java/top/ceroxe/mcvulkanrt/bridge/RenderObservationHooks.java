@@ -11,6 +11,7 @@ import org.joml.Matrix4fc;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.renderer.RendererTelemetry;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
+import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
@@ -211,7 +212,7 @@ public final class RenderObservationHooks {
 
     private static void flushPendingChunkReplacements() {
         List<PendingChunk<LevelChunk>> pending = PENDING_CHUNK_REPLACEMENTS.drain(
-                maxChunkSnapshotsPerFrame(),
+                chunkSnapshotBudgetThisFrame(rendererBacklogSnapshot()),
                 LATEST_FRAME_STATE.get()
         );
         for (PendingChunk<LevelChunk> chunk : pending) {
@@ -261,6 +262,41 @@ public final class RenderObservationHooks {
 
     private static int maxChunkSnapshotsPerFrame() {
         return positiveIntProperty(MAX_CHUNK_SNAPSHOTS_PER_FRAME_PROPERTY, DEFAULT_MAX_CHUNK_SNAPSHOTS_PER_FRAME);
+    }
+
+    static int chunkSnapshotBudgetThisFrame(RendererUpdateLoop.BacklogSnapshot backlog) {
+        RendererUpdateLoop.BacklogSnapshot effectiveBacklog =
+                backlog == null ? RendererUpdateLoop.BacklogSnapshot.empty() : backlog;
+        int maxChunks = maxChunkSnapshotsPerFrame();
+        if (maxChunks <= 1) {
+            return 1;
+        }
+        if (effectiveBacklog.isCpuBackpressured()) {
+            return 1;
+        }
+        if (effectiveBacklog.hasLargeSceneBacklog()) {
+            return Math.max(1, maxChunks / 4);
+        }
+        if (effectiveBacklog.pendingSceneSections() >= effectiveBacklog.adaptiveSectionSnapshotsPerFrame() * 2L) {
+            return Math.max(1, maxChunks / 2);
+        }
+        return maxChunks;
+    }
+
+    private static RendererUpdateLoop.BacklogSnapshot rendererBacklogSnapshot() {
+        try {
+            return MCVulkanRT.renderer().rendererBacklogSnapshot();
+        } catch (RuntimeException | LinkageError throwable) {
+            long count = hookErrors.incrementAndGet();
+            if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
+                MCVulkanRT.LOGGER.warn(
+                        "observation hook failed: hook=rendererBacklogSnapshot, failures={}",
+                        count,
+                        throwable
+                );
+            }
+            return RendererUpdateLoop.BacklogSnapshot.empty();
+        }
     }
 
     private static int positiveIntProperty(String name, int defaultValue) {

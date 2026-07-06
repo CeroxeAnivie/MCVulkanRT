@@ -28,8 +28,8 @@ public record SceneCacheBudget(
             positiveLongProperty(MESH_BYTES_PROPERTY, 96L * MEBIBYTE),
             positiveIntProperty(MAX_CPU_BUILDS_IN_FLIGHT_PROPERTY, 64),
             positiveIntProperty(MAX_COMPLETED_BUILDS_WAITING_PROPERTY, 32),
-            positiveIntProperty(MAX_RT_PENDING_MESH_SECTIONS_PROPERTY, 2048),
-            positiveLongProperty(MAX_RT_PENDING_MESH_BYTES_PROPERTY, 96L * MEBIBYTE),
+            positiveIntProperty(MAX_RT_PENDING_MESH_SECTIONS_PROPERTY, 8192),
+            positiveLongProperty(MAX_RT_PENDING_MESH_BYTES_PROPERTY, 384L * MEBIBYTE),
             positiveIntProperty(MAX_RT_CACHED_MESH_SECTIONS_PROPERTY, 1536),
             positiveLongProperty(MAX_RT_CACHED_BLAS_BYTES_PROPERTY, 256L * MEBIBYTE)
     );

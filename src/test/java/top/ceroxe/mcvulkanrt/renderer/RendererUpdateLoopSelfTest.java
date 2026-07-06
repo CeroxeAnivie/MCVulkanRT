@@ -304,13 +304,15 @@ public final class RendererUpdateLoopSelfTest {
 
             waitUntilSummary(
                     loop,
-                    summary -> summaryValue(summary, "completedWaiting") > budget.maxCompletedBuildsWaiting() + 1,
-                    "background completions should be allowed to build a backlog"
+                    summary -> summaryValue(summary, "completedWaiting") == 8,
+                    "all background completions should be ready before testing deterministic burst drainage"
             );
             RendererFrameUpdate built = loop.drainFrameUpdates();
             require(built.hasChanges(), "backlogged completions should produce a changed frame");
             require(built.meshResult().builtInBatch() > 2,
                     "completed backlog should drain a burst when it blocks future submissions");
+            require(summaryValue(loop.summary(), "completedWaiting") <= budget.maxCompletedBuildsWaiting() / 2,
+                    "completed backlog should drain below the low-water mark instead of hovering at backpressure");
         }
     }
 
