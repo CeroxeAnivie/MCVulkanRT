@@ -3,6 +3,8 @@ package top.ceroxe.mcvulkanrt.renderer;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
@@ -138,7 +140,7 @@ public final class RendererTelemetry {
     }
 
     public void onSectionDirtyWithNeighbors(int sectionX, int sectionY, int sectionZ) {
-        sceneDatabase.markSectionDirty(sectionX, sectionY, sectionZ);
+        sceneDatabase.markRenderSectionDirty(sectionX, sectionY, sectionZ);
         long count = sectionDirtyEvents.incrementAndGet();
         if (shouldLog(count, worldEventLogInterval)) {
             MCVulkanRT.LOGGER.info(
@@ -154,7 +156,7 @@ public final class RendererTelemetry {
 
     public void onSectionRangeDirty(int sectionMinX, int sectionMinY, int sectionMinZ,
                                     int sectionMaxX, int sectionMaxY, int sectionMaxZ) {
-        sceneDatabase.markSectionRangeDirty(sectionMinX, sectionMinY, sectionMinZ, sectionMaxX, sectionMaxY, sectionMaxZ);
+        sceneDatabase.markRenderSectionRangeDirty(sectionMinX, sectionMinY, sectionMinZ, sectionMaxX, sectionMaxY, sectionMaxZ);
         long count = sectionRangeDirtyEvents.incrementAndGet();
         if (shouldLog(count, worldEventLogInterval)) {
             MCVulkanRT.LOGGER.info(
@@ -184,6 +186,38 @@ public final class RendererTelemetry {
                     blockX,
                     blockY,
                     blockZ,
+                    sceneDatabase.summary()
+            );
+        }
+    }
+
+    public void onBlockMutationSectionSnapshot(SectionVoxelSnapshot snapshot) {
+        sceneDatabase.replaceBlockMutationSectionSnapshot(snapshot);
+        long count = blockMutationEvents.incrementAndGet();
+        if (shouldLog(count, worldEventLogInterval)) {
+            MCVulkanRT.LOGGER.info(
+                    "block mutation section snapshot count={}, section=({}, {}, {}), air={}, fluid={}, scene={}",
+                    count,
+                    snapshot.key().x(),
+                    snapshot.key().y(),
+                    snapshot.key().z(),
+                    snapshot.hasOnlyAir(),
+                    snapshot.hasFluid(),
+                    sceneDatabase.summary()
+            );
+        }
+    }
+
+    public void onBlockMutationSectionRemoved(SectionKey key) {
+        sceneDatabase.removeBlockMutationSectionSnapshot(key);
+        long count = blockMutationEvents.incrementAndGet();
+        if (shouldLog(count, worldEventLogInterval)) {
+            MCVulkanRT.LOGGER.info(
+                    "block mutation section removal count={}, section=({}, {}, {}), scene={}",
+                    count,
+                    key.x(),
+                    key.y(),
+                    key.z(),
                     sceneDatabase.summary()
             );
         }
