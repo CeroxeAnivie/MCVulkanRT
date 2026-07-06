@@ -30,12 +30,30 @@ public final class ChunkSectionExtractor {
         LevelChunkSection[] sections = chunk.getSections();
         List<SectionVoxelSnapshot> snapshots = new ArrayList<>(sections.length);
         for (int sectionIndex = 0; sectionIndex < sections.length; sectionIndex++) {
+            LevelChunkSection section = sections[sectionIndex];
+            if (isSkippableAirSection(section)) {
+                continue;
+            }
             int sectionY = chunk.getSectionYFromSectionIndex(sectionIndex);
             SectionKey key = new SectionKey(pos.x(), sectionY, pos.z());
-            snapshots.add(extractSection(key, sections[sectionIndex]));
+            snapshots.add(extractSection(key, section));
         }
 
         return new ChunkSnapshot(new ChunkKey(pos.x(), pos.z()), chunk.getMinSectionY(), snapshots);
+    }
+
+    private static boolean isSkippableAirSection(LevelChunkSection section) {
+        if (section == null) {
+            return false;
+        }
+        /*
+         * A pure-air section has no RT-visible geometry. Omitting it at extraction
+         * time avoids 4096 block-state reads and prevents the renderer queues from
+         * spending frames building empty payloads during initial chunk streaming.
+         * SceneDatabase treats omitted sections as stale removals for an existing
+         * chunk snapshot, so a section that becomes air still removes old BLAS data.
+         */
+        return section.hasOnlyAir() && !section.hasFluid();
     }
 
     private static SectionVoxelSnapshot extractSection(SectionKey key, LevelChunkSection section) {
