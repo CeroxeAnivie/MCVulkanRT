@@ -57,6 +57,7 @@ public final class RtPresentationBridgeSelfTest {
         require(summary.skippedDisabled() == 1L, "disabled presentation should skip before touching render state");
         require(summary.uploads() == 0L, "disabled presentation must not upload");
         require(summary.blits() == 0L, "disabled presentation must not blit");
+        require(!summary.hasPresentedFrame(), "disabled presentation must not report a presented frame");
     }
 
     private static RtFrameSnapshot snapshot(long sequence, int width, int height) {
