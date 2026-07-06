@@ -117,6 +117,17 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
         return completedBuilds.size();
     }
 
+    public boolean acceptsMoreWork(int maxInFlightTasks, int maxCompletedResultsWaiting) {
+        if (maxInFlightTasks <= 0) {
+            throw new IllegalArgumentException("maxInFlightTasks must be positive");
+        }
+        if (maxCompletedResultsWaiting <= 0) {
+            throw new IllegalArgumentException("maxCompletedResultsWaiting must be positive");
+        }
+        return latestTasks.size() < maxInFlightTasks
+                && completedBuilds.size() < maxCompletedResultsWaiting;
+    }
+
     public String summary(String name) {
         return name
                 + "{workers=" + workers.size()

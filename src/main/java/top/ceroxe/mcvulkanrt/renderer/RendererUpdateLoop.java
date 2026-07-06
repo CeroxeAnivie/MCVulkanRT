@@ -4,6 +4,7 @@ import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.renderer.scene.AsyncSectionBuildPipeline;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
+import top.ceroxe.mcvulkanrt.renderer.scene.SceneCacheBudget;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionEncodedSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionGeometryCache;
@@ -34,8 +35,8 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class RendererUpdateLoop implements AutoCloseable {
     private static final long INITIAL_VERBOSE_BATCHES = 8;
     private static final long UPDATE_LOG_INTERVAL = 256;
-    private static final int DEFAULT_MAX_SECTION_SNAPSHOTS_PER_FRAME = 256;
-    private static final int DEFAULT_MAX_COMPLETED_SECTION_BUILDS_PER_FRAME = 96;
+    private static final int DEFAULT_MAX_SECTION_SNAPSHOTS_PER_FRAME = 48;
+    private static final int DEFAULT_MAX_COMPLETED_SECTION_BUILDS_PER_FRAME = 8;
     private static final int MIN_SECTION_SNAPSHOTS_PER_FRAME = 4;
     private static final long TARGET_UPDATE_NANOS = 4_000_000L;
     private static final long HIGH_UPDATE_NANOS = 8_000_000L;
@@ -55,6 +56,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
     private final Map<SectionKey, Long> sectionBuildGenerations = new HashMap<>();
     private final int maxSectionSnapshotsPerFrame;
     private final int maxCompletedSectionBuildsPerFrame;
+    private final SceneCacheBudget budget;
     private final boolean logUpdates;
     private int adaptiveSectionSnapshotsPerFrame;
     private long nextSectionBuildGeneration = 1L;
@@ -84,6 +86,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
                         DEFAULT_MAX_COMPLETED_SECTION_BUILDS_PER_FRAME
                 ),
                 positiveIntProperty(SECTION_BUILD_THREADS_PROPERTY, defaultSectionBuildThreads()),
+                SceneCacheBudget.DEFAULT,
                 true
         );
     }
@@ -103,6 +106,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 maxSectionSnapshotsPerFrame,
                 Math.max(DEFAULT_MAX_COMPLETED_SECTION_BUILDS_PER_FRAME, maxSectionSnapshotsPerFrame),
                 1,
+                SceneCacheBudget.DEFAULT,
                 true
         );
     }
@@ -123,6 +127,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 maxSectionSnapshotsPerFrame,
                 Math.max(DEFAULT_MAX_COMPLETED_SECTION_BUILDS_PER_FRAME, maxSectionSnapshotsPerFrame),
                 1,
+                SceneCacheBudget.DEFAULT,
                 logUpdates
         );
     }
@@ -137,10 +142,35 @@ public final class RendererUpdateLoop implements AutoCloseable {
             int sectionBuildThreads,
             boolean logUpdates
     ) {
+        this(
+                sceneDatabase,
+                sectionMaterialCache,
+                sectionGeometryCache,
+                sectionMeshCache,
+                maxSectionSnapshotsPerFrame,
+                maxCompletedSectionBuildsPerFrame,
+                sectionBuildThreads,
+                SceneCacheBudget.DEFAULT,
+                logUpdates
+        );
+    }
+
+    RendererUpdateLoop(
+            SceneDatabase sceneDatabase,
+            SectionMaterialCache sectionMaterialCache,
+            SectionGeometryCache sectionGeometryCache,
+            SectionMeshCache sectionMeshCache,
+            int maxSectionSnapshotsPerFrame,
+            int maxCompletedSectionBuildsPerFrame,
+            int sectionBuildThreads,
+            SceneCacheBudget budget,
+            boolean logUpdates
+    ) {
         this.sceneDatabase = Objects.requireNonNull(sceneDatabase, "sceneDatabase");
         this.sectionMaterialCache = Objects.requireNonNull(sectionMaterialCache, "sectionMaterialCache");
         this.sectionGeometryCache = Objects.requireNonNull(sectionGeometryCache, "sectionGeometryCache");
         this.sectionMeshCache = Objects.requireNonNull(sectionMeshCache, "sectionMeshCache");
+        this.budget = Objects.requireNonNull(budget, "budget");
         if (maxSectionSnapshotsPerFrame <= 0) {
             throw new IllegalArgumentException("maxSectionSnapshotsPerFrame must be positive");
         }
@@ -160,7 +190,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
     public RendererFrameUpdate drainFrameUpdates() {
         drainedFrames.incrementAndGet();
         pendingSceneWork.ingest(sceneDatabase.drainPendingUpdates());
-        int sectionBudgetThisFrame = adaptiveSectionSnapshotsPerFrame;
+        int sectionBudgetThisFrame = sectionSubmissionBudgetThisFrame();
         SceneUpdateBatch submissionBatch = pendingSceneWork.drainFrame(sectionBudgetThisFrame);
         invalidateStaleBuilds(submissionBatch);
         CompletedBuildBatch completedBuildBatch = drainCompletedBuilds(maxCompletedSectionBuildsPerFrame);
@@ -261,6 +291,8 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 + ", adaptiveSectionSnapshotsPerFrame=" + adaptiveSectionSnapshotsPerFrame
                 + ", maxSectionSnapshotsPerFrame=" + maxSectionSnapshotsPerFrame
                 + ", maxCompletedSectionBuildsPerFrame=" + maxCompletedSectionBuildsPerFrame
+                + ", maxCpuBuildsInFlight=" + budget.maxCpuBuildsInFlight()
+                + ", maxCompletedBuildsWaiting=" + budget.maxCompletedBuildsWaiting()
                 + ", " + sectionBuildPipeline.summary("sectionBuildPipeline")
                 + ", " + sectionMaterialCache.summary().asLogFragment()
                 + ", " + sectionGeometryCache.summary().asLogFragment()
@@ -345,6 +377,13 @@ public final class RendererUpdateLoop implements AutoCloseable {
     private int submitSectionBuilds(SceneUpdateBatch submissionBatch) {
         int submitted = 0;
         for (SectionVoxelSnapshot snapshot : submissionBatch.sectionSnapshots().values()) {
+            if (!sectionBuildPipeline.acceptsMoreWork(
+                    budget.maxCpuBuildsInFlight(),
+                    budget.maxCompletedBuildsWaiting()
+            )) {
+                pendingSceneWork.requeueFront(snapshot);
+                continue;
+            }
             long generation = nextSectionBuildGeneration();
             sectionBuildGenerations.put(snapshot.key(), generation);
             sectionBuildPipeline.submit(snapshot, generation);
@@ -354,6 +393,16 @@ public final class RendererUpdateLoop implements AutoCloseable {
             submittedSectionBuilds.addAndGet(submitted);
         }
         return submitted;
+    }
+
+    private int sectionSubmissionBudgetThisFrame() {
+        if (!sectionBuildPipeline.acceptsMoreWork(
+                budget.maxCpuBuildsInFlight(),
+                budget.maxCompletedBuildsWaiting()
+        )) {
+            return 1;
+        }
+        return adaptiveSectionSnapshotsPerFrame;
     }
 
     private long nextSectionBuildGeneration() {
@@ -523,6 +572,19 @@ public final class RendererUpdateLoop implements AutoCloseable {
 
         int pendingRemovedSections() {
             return pendingRemovedSections.size();
+        }
+
+        void requeueFront(SectionVoxelSnapshot snapshot) {
+            Objects.requireNonNull(snapshot, "snapshot");
+            LinkedHashMap<SectionKey, SectionVoxelSnapshot> requeued = new LinkedHashMap<>();
+            requeued.put(snapshot.key(), snapshot);
+            for (Map.Entry<SectionKey, SectionVoxelSnapshot> entry : pendingSnapshots.entrySet()) {
+                if (!entry.getKey().equals(snapshot.key())) {
+                    requeued.put(entry.getKey(), entry.getValue());
+                }
+            }
+            pendingSnapshots.clear();
+            pendingSnapshots.putAll(requeued);
         }
 
         void clear() {

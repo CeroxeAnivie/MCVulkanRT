@@ -19,14 +19,17 @@ public final class SceneDatabaseSelfTest {
         protectsEncodedSnapshotAccessorImmutability();
         appliesSceneBatchesToMaterialCache();
         tracksMaterialCacheBudgetPressure();
+        evictsOldMaterialStagingWhenBudgetIsExceeded();
         buildsConservativeSectionGeometry();
         buildsSnapshotGeometryEquivalentToEncodedGeometry();
         appliesEncodedSectionsToGeometryCache();
         tracksGeometryCacheBudgetPressure();
+        evictsOldGeometryStagingWhenBudgetIsExceeded();
         buildsTriangleMeshFromSectionGeometry();
         emitsOutwardTriangleWindingForEachFaceDirection();
         appliesGeometryBatchesToMeshCache();
         tracksMeshCacheBudgetPressure();
+        evictsOldMeshStagingWhenBudgetIsExceeded();
         appliesSectionRemovalsAcrossCaches();
         System.out.println("SceneDatabaseSelfTest passed");
     }
@@ -247,6 +250,30 @@ public final class SceneDatabaseSelfTest {
                 "material replacement should subtract old section before adding new one");
     }
 
+    private static void evictsOldMaterialStagingWhenBudgetIsExceeded() {
+        SectionKey first = new SectionKey(11, 0, 12);
+        SectionKey second = new SectionKey(11, 1, 12);
+        SectionEncodedSnapshot firstEncoded = SectionEncodedSnapshot.encode(filledSection(first, 11));
+        SceneCacheBudget budget = new SceneCacheBudget(
+                firstEncoded.estimatedBytes(),
+                1L,
+                1L
+        );
+        SectionMaterialCache cache = new SectionMaterialCache(budget);
+
+        cache.applyPrepared(singleSectionBatch(first, filledSection(first, 11)), java.util.Map.of(first, firstEncoded));
+        SectionEncodedSnapshot secondEncoded = SectionEncodedSnapshot.encode(filledSection(second, 12));
+        SectionMaterialCache.ApplyResult secondResult = cache.applyPrepared(
+                singleSectionBatch(second, filledSection(second, 12)),
+                java.util.Map.of(second, secondEncoded)
+        );
+
+        require(cache.snapshot(first) == null, "old material staging should be evicted under budget pressure");
+        require(cache.snapshot(second) != null, "new material staging must survive the frame that produced it");
+        require(secondResult.evictedInBatch() == 1, "material eviction count mismatch");
+        require(secondResult.cachedSections() == 1, "material cache should stay bounded after eviction");
+    }
+
     private static void buildsConservativeSectionGeometry() {
         SectionKey key = new SectionKey(0, 0, 0);
         int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
@@ -309,6 +336,31 @@ public final class SceneDatabaseSelfTest {
         SectionGeometryCache.ApplyResult removal = cache.apply(java.util.Map.of(), java.util.Set.of(key), false);
         require(removal.cachedEstimatedBytes() == 0L, "geometry removal should subtract cached bytes");
         require(!removal.overBudget(), "empty geometry cache should not be over budget");
+    }
+
+    private static void evictsOldGeometryStagingWhenBudgetIsExceeded() {
+        SectionKey first = new SectionKey(12, 0, 13);
+        SectionKey second = new SectionKey(12, 1, 13);
+        SectionGeometrySnapshot firstGeometry = new SectionMesher().build(SectionEncodedSnapshot.encode(filledSection(first, 21)));
+        SceneCacheBudget budget = new SceneCacheBudget(
+                1L,
+                firstGeometry.estimatedBytes(),
+                1L
+        );
+        SectionGeometryCache cache = new SectionGeometryCache(new SectionMesher(), budget);
+
+        cache.applyPrepared(java.util.Map.of(first, firstGeometry), java.util.Set.of(), false);
+        SectionGeometrySnapshot secondGeometry = new SectionMesher().build(SectionEncodedSnapshot.encode(filledSection(second, 22)));
+        SectionGeometryCache.ApplyResult secondResult = cache.applyPrepared(
+                java.util.Map.of(second, secondGeometry),
+                java.util.Set.of(),
+                false
+        );
+
+        require(cache.snapshot(first) == null, "old geometry staging should be evicted under budget pressure");
+        require(cache.snapshot(second) != null, "new geometry staging must survive the frame that produced it");
+        require(secondResult.evictedInBatch() == 1, "geometry eviction count mismatch");
+        require(secondResult.cachedSections() == 1, "geometry cache should stay bounded after eviction");
     }
 
     private static void buildsTriangleMeshFromSectionGeometry() {
@@ -406,6 +458,34 @@ public final class SceneDatabaseSelfTest {
         require(!removal.overBudget(), "empty mesh cache should not be over budget");
     }
 
+    private static void evictsOldMeshStagingWhenBudgetIsExceeded() {
+        SectionKey first = new SectionKey(13, 0, 14);
+        SectionKey second = new SectionKey(13, 1, 14);
+        SectionGeometrySnapshot firstGeometry = new SectionMesher().build(SectionEncodedSnapshot.encode(filledSection(first, 31)));
+        SectionTriangleMesh firstMesh = new SectionMeshBuilder().build(firstGeometry);
+        SceneCacheBudget budget = new SceneCacheBudget(
+                1L,
+                1L,
+                firstMesh.estimatedBytes()
+        );
+        SectionMeshCache cache = new SectionMeshCache(new SectionMeshBuilder(), budget);
+
+        cache.applyPrepared(java.util.Map.of(first, firstMesh), java.util.Set.of(), false);
+        SectionGeometrySnapshot secondGeometry = new SectionMesher().build(SectionEncodedSnapshot.encode(filledSection(second, 32)));
+        SectionTriangleMesh secondMesh = new SectionMeshBuilder().build(secondGeometry);
+        SectionMeshCache.ApplyResult secondResult = cache.applyPrepared(
+                java.util.Map.of(second, secondMesh),
+                java.util.Set.of(),
+                false
+        );
+
+        require(cache.snapshot(first) == null, "old mesh staging should be evicted under budget pressure");
+        require(cache.snapshot(second) != null, "new mesh staging must survive the frame that produced it");
+        require(secondResult.evictedInBatch() == 1, "mesh eviction count mismatch");
+        require(secondResult.cachedSections() == 1, "mesh cache should stay bounded after eviction");
+        require(secondResult.builtMeshes().containsKey(second), "evicted cache must still expose this frame's RT payload");
+    }
+
     private static void appliesSectionRemovalsAcrossCaches() {
         SceneDatabase database = new SceneDatabase();
         SectionMaterialCache materialCache = new SectionMaterialCache();
@@ -457,6 +537,24 @@ public final class SceneDatabaseSelfTest {
         byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         java.util.Arrays.fill(ids, blockStateId);
         return new SectionVoxelSnapshot(key, ids, fluids, false, false);
+    }
+
+    private static SceneUpdateBatch singleSectionBatch(SectionKey key, SectionVoxelSnapshot snapshot) {
+        return new SceneUpdateBatch(
+                java.util.Set.of(key),
+                java.util.Set.of(key.chunkKey()),
+                java.util.Set.of(),
+                java.util.Set.of(),
+                java.util.Map.of(key, snapshot),
+                false,
+                1L,
+                0L,
+                0L,
+                1L,
+                0L,
+                0L,
+                0L
+        );
     }
 
     private static void require(boolean condition, String message) {

@@ -1,6 +1,6 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -14,10 +14,11 @@ import java.util.Set;
 public final class SectionMaterialCache {
     private final Object lock = new Object();
     private final SceneCacheBudget budget;
-    private final Map<SectionKey, SectionEncodedSnapshot> sections = new HashMap<>();
+    private final Map<SectionKey, SectionEncodedSnapshot> sections = new LinkedHashMap<>(16, 0.75f, true);
     private long appliedBatches;
     private long encodedSections;
     private long removedSections;
+    private long evictedSections;
     private long cachedEstimatedBytes;
     private long peakCachedEstimatedBytes;
     private long fullResyncClears;
@@ -32,7 +33,7 @@ public final class SectionMaterialCache {
 
     public ApplyResult apply(SceneUpdateBatch batch) {
         Objects.requireNonNull(batch, "batch");
-        Map<SectionKey, SectionEncodedSnapshot> encodedBatch = new HashMap<>();
+        Map<SectionKey, SectionEncodedSnapshot> encodedBatch = new LinkedHashMap<>();
         for (SectionVoxelSnapshot snapshot : batch.sectionSnapshots().values()) {
             encodedBatch.put(snapshot.key(), SectionEncodedSnapshot.encode(snapshot));
         }
@@ -48,6 +49,7 @@ public final class SectionMaterialCache {
         requirePreparedKeys(batch.sectionSnapshots().keySet(), encodedBatch.keySet(), "encodedBatch");
         int encodedInBatch = 0;
         int removedInBatch = 0;
+        int evictedInBatch = 0;
         synchronized (lock) {
             if (batch.fullResyncRequested()) {
                 sections.clear();
@@ -61,6 +63,7 @@ public final class SectionMaterialCache {
                 replaceSection(entry.getKey(), entry.getValue());
                 encodedInBatch++;
             }
+            evictedInBatch = evictUntilWithinBudget(encodedBatch.keySet());
 
             if (batch.hasChanges()) {
                 appliedBatches++;
@@ -74,6 +77,8 @@ public final class SectionMaterialCache {
                     sections.size(),
                     encodedSections,
                     removedSections,
+                    evictedInBatch,
+                    evictedSections,
                     cachedEstimatedBytes,
                     peakCachedEstimatedBytes,
                     budget.materialBytes(),
@@ -97,6 +102,7 @@ public final class SectionMaterialCache {
                     appliedBatches,
                     encodedSections,
                     removedSections,
+                    evictedSections,
                     cachedEstimatedBytes,
                     peakCachedEstimatedBytes,
                     budget.materialBytes(),
@@ -127,6 +133,31 @@ public final class SectionMaterialCache {
         return removedInBatch;
     }
 
+    private int evictUntilWithinBudget(Set<SectionKey> protectedKeys) {
+        int evictedInBatch = 0;
+        while (cachedEstimatedBytes > budget.materialBytes()) {
+            boolean evicted = false;
+            var iterator = sections.entrySet().iterator();
+            while (iterator.hasNext()) {
+                Map.Entry<SectionKey, SectionEncodedSnapshot> entry = iterator.next();
+                if (protectedKeys.contains(entry.getKey())) {
+                    continue;
+                }
+                SectionEncodedSnapshot removed = entry.getValue();
+                iterator.remove();
+                cachedEstimatedBytes -= removed.estimatedBytes();
+                evictedInBatch++;
+                evicted = true;
+                break;
+            }
+            if (!evicted) {
+                break;
+            }
+        }
+        evictedSections += evictedInBatch;
+        return evictedInBatch;
+    }
+
     private static void requirePreparedKeys(Set<SectionKey> expected, Set<SectionKey> actual, String name) {
         if (!actual.equals(expected)) {
             throw new IllegalArgumentException(name + " keys must match batch section snapshots");
@@ -140,6 +171,8 @@ public final class SectionMaterialCache {
             int cachedSections,
             long totalEncodedSections,
             long totalRemovedSections,
+            int evictedInBatch,
+            long totalEvictedSections,
             long cachedEstimatedBytes,
             long peakCachedEstimatedBytes,
             long budgetBytes,
@@ -157,6 +190,7 @@ public final class SectionMaterialCache {
             long appliedBatches,
             long totalEncodedSections,
             long totalRemovedSections,
+            long totalEvictedSections,
             long cachedEstimatedBytes,
             long peakCachedEstimatedBytes,
             long budgetBytes,
@@ -168,6 +202,7 @@ public final class SectionMaterialCache {
                     + ", appliedBatches=" + appliedBatches
                     + ", totalEncodedSections=" + totalEncodedSections
                     + ", totalRemovedSections=" + totalRemovedSections
+                    + ", materialEvictedSections=" + totalEvictedSections
                     + ", materialCachedBytes=" + cachedEstimatedBytes
                     + ", materialPeakBytes=" + peakCachedEstimatedBytes
                     + ", materialBudgetBytes=" + budgetBytes

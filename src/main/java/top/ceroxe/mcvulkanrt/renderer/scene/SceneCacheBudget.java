@@ -1,34 +1,84 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
-/**
- * renderer-owned CPU staging cache 的第一版容量预算。
- *
- * <p>这里故意只做预算与诊断，不做自动驱逐。当前还没有可视化渲染验证，随意驱逐
- * section 会把 correctness 问题藏成偶发缺面；真正的 eviction 必须等 BLAS/TLAS
- * 生命周期和可见性规则明确后再接入。</p>
- */
 public record SceneCacheBudget(
         long materialBytes,
         long geometryBytes,
-        long meshBytes
+        long meshBytes,
+        int maxCpuBuildsInFlight,
+        int maxCompletedBuildsWaiting,
+        int maxRtPendingMeshSections,
+        long maxRtPendingMeshBytes
 ) {
     private static final long MEBIBYTE = 1024L * 1024L;
+    private static final String MATERIAL_BYTES_PROPERTY = "mcvulkanrt.sceneCache.materialBytes";
+    private static final String GEOMETRY_BYTES_PROPERTY = "mcvulkanrt.sceneCache.geometryBytes";
+    private static final String MESH_BYTES_PROPERTY = "mcvulkanrt.sceneCache.meshBytes";
+    private static final String MAX_CPU_BUILDS_IN_FLIGHT_PROPERTY = "mcvulkanrt.sceneCache.maxCpuBuildsInFlight";
+    private static final String MAX_COMPLETED_BUILDS_WAITING_PROPERTY = "mcvulkanrt.sceneCache.maxCompletedBuildsWaiting";
+    private static final String MAX_RT_PENDING_MESH_SECTIONS_PROPERTY = "mcvulkanrt.sceneCache.maxRtPendingMeshSections";
+    private static final String MAX_RT_PENDING_MESH_BYTES_PROPERTY = "mcvulkanrt.sceneCache.maxRtPendingMeshBytes";
 
     public static final SceneCacheBudget DEFAULT = new SceneCacheBudget(
-            64L * MEBIBYTE,
-            256L * MEBIBYTE,
-            512L * MEBIBYTE
+            positiveLongProperty(MATERIAL_BYTES_PROPERTY, 16L * MEBIBYTE),
+            positiveLongProperty(GEOMETRY_BYTES_PROPERTY, 48L * MEBIBYTE),
+            positiveLongProperty(MESH_BYTES_PROPERTY, 96L * MEBIBYTE),
+            positiveIntProperty(MAX_CPU_BUILDS_IN_FLIGHT_PROPERTY, 64),
+            positiveIntProperty(MAX_COMPLETED_BUILDS_WAITING_PROPERTY, 32),
+            positiveIntProperty(MAX_RT_PENDING_MESH_SECTIONS_PROPERTY, 96),
+            positiveLongProperty(MAX_RT_PENDING_MESH_BYTES_PROPERTY, 96L * MEBIBYTE)
     );
+
+    public SceneCacheBudget(long materialBytes, long geometryBytes, long meshBytes) {
+        this(
+                materialBytes,
+                geometryBytes,
+                meshBytes,
+                64,
+                32,
+                96,
+                meshBytes
+        );
+    }
 
     public SceneCacheBudget {
         requirePositive(materialBytes, "materialBytes");
         requirePositive(geometryBytes, "geometryBytes");
         requirePositive(meshBytes, "meshBytes");
+        requirePositive(maxCpuBuildsInFlight, "maxCpuBuildsInFlight");
+        requirePositive(maxCompletedBuildsWaiting, "maxCompletedBuildsWaiting");
+        requirePositive(maxRtPendingMeshSections, "maxRtPendingMeshSections");
+        requirePositive(maxRtPendingMeshBytes, "maxRtPendingMeshBytes");
     }
 
     private static void requirePositive(long value, String name) {
         if (value <= 0L) {
             throw new IllegalArgumentException(name + " must be positive: " + value);
+        }
+    }
+
+    private static int positiveIntProperty(String name, int defaultValue) {
+        String value = System.getProperty(name);
+        if (value == null || value.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            int parsed = Integer.parseInt(value);
+            return parsed > 0 ? parsed : defaultValue;
+        } catch (NumberFormatException ignored) {
+            return defaultValue;
+        }
+    }
+
+    private static long positiveLongProperty(String name, long defaultValue) {
+        String value = System.getProperty(name);
+        if (value == null || value.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            long parsed = Long.parseLong(value);
+            return parsed > 0L ? parsed : defaultValue;
+        } catch (NumberFormatException ignored) {
+            return defaultValue;
         }
     }
 }

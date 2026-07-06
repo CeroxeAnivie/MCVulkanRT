@@ -12,7 +12,14 @@ void main()
     uint y = gl_LaunchIDEXT.y;
     uint width = gl_LaunchSizeEXT.x;
     bool shouldHitBootstrapTriangle = x < (width / 2u);
-    vec2 rayXY = shouldHitBootstrapTriangle ? vec2(0.0, 0.0) : vec2(3.0, 3.0);
+    /*
+     * The bootstrap mesh is a square made from two triangles. The center point is
+     * exactly on the shared diagonal, and edge ownership is not a good invariant
+     * for a hardware smoke test. Aim inside the first triangle so a miss means
+     * the AS/SBT path is broken, not that the driver chose the other side of an
+     * edge rule.
+     */
+    vec2 rayXY = shouldHitBootstrapTriangle ? vec2(-0.25, -0.25) : vec2(3.0, 3.0);
     vec3 rayOrigin = vec3(rayXY, 1.0);
     vec3 rayDirection = vec3(0.0, 0.0, -1.0);
 
