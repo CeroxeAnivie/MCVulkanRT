@@ -13,6 +13,7 @@ public final class SceneDatabaseSelfTest {
         drainsChunkSnapshotsWithDirtyBatch();
         unloadsChunkSnapshotsWithRemovalBatch();
         replacesChunkSnapshotAndRemovesStaleSections();
+        omittedChunkSnapshotSectionsRemoveStaleSections();
         protectsSectionVoxelSnapshotImmutability();
         protectsSectionSnapshotAccessorImmutability();
         encodesSectionSnapshotsAsPaletteRle();
@@ -161,6 +162,24 @@ public final class SceneDatabaseSelfTest {
         require(batch.sectionSnapshots().get(retained).blockStateIdAt(0, 0, 0) == 13,
                 "replacement should keep latest incoming section snapshot");
         require(batch.totalSectionSnapshotRemovals() == 1L, "stale replacement removal total mismatch");
+    }
+
+    private static void omittedChunkSnapshotSectionsRemoveStaleSections() {
+        SceneDatabase database = new SceneDatabase();
+        ChunkKey chunkKey = new ChunkKey(15, 16);
+        SectionKey oldSolid = new SectionKey(15, 0, 16);
+        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, 0, java.util.List.of(filledSection(oldSolid, 91))));
+        database.drainPendingUpdates();
+
+        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, 0, java.util.List.of()));
+        SceneUpdateBatch batch = database.drainPendingUpdates();
+
+        require(batch.removedSections().contains(oldSolid),
+                "omitted section in replacement snapshot should remove stale cached section");
+        require(batch.sectionSnapshotCount() == 0,
+                "empty replacement snapshot should not emit a synthetic air section");
+        require(batch.totalSectionSnapshotRemovals() == 1L,
+                "omitted replacement removal total mismatch");
     }
 
     private static void protectsSectionVoxelSnapshotImmutability() {
