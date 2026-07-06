@@ -50,8 +50,9 @@ public final class RtPresentationBridgeSelfTest {
 
     private static void disabledPresentationDoesNotRequireMinecraftRenderState() {
         RtPresentationBridge bridge = new RtPresentationBridge();
-        bridge.present(null, snapshot(3L, 1, 1));
+        boolean presented = bridge.present(null, snapshot(3L, 1, 1));
         RtPresentationBridge.PresentationSummary summary = bridge.summary();
+        require(!presented, "disabled presentation should report no presented frame");
         require(!summary.enabled(), "presentation should be disabled by default");
         require(summary.calls() == 1L, "presentation call count mismatch");
         require(summary.skippedDisabled() == 1L, "disabled presentation should skip before touching render state");

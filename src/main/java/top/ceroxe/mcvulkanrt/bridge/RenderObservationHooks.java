@@ -100,6 +100,18 @@ public final class RenderObservationHooks {
         invokeCore("levelRendererPresentation", renderer -> renderer.onObservedLevelRendererEnd(mainRenderTarget));
     }
 
+    public static boolean tryReplaceLevelRender(RenderTarget mainRenderTarget) {
+        try {
+            return MCVulkanRT.renderer().tryReplaceLevelRender(mainRenderTarget);
+        } catch (RuntimeException | LinkageError throwable) {
+            long count = hookErrors.incrementAndGet();
+            if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
+                MCVulkanRT.LOGGER.warn("observation hook failed: hook=levelRendererReplacement, failures={}", count, throwable);
+            }
+            return false;
+        }
+    }
+
     public static void sectionDirtyWithNeighbors(int sectionX, int sectionY, int sectionZ) {
         invoke("sectionDirtyWithNeighbors", telemetry -> telemetry.onSectionDirtyWithNeighbors(sectionX, sectionY, sectionZ));
     }
