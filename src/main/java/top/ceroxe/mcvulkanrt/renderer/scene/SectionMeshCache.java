@@ -1,6 +1,6 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -9,10 +9,11 @@ public final class SectionMeshCache {
     private final Object lock = new Object();
     private final SectionMeshBuilder builder;
     private final SceneCacheBudget budget;
-    private final Map<SectionKey, SectionTriangleMesh> sections = new HashMap<>();
+    private final Map<SectionKey, SectionTriangleMesh> sections = new LinkedHashMap<>(16, 0.75f, true);
     private long appliedBatches;
     private long builtSections;
     private long removedSections;
+    private long evictedSections;
     private long totalTrianglesBuilt;
     private long totalEstimatedBytes;
     private long cachedEstimatedBytes;
@@ -39,7 +40,7 @@ public final class SectionMeshCache {
     ) {
         Objects.requireNonNull(geometrySections, "geometrySections");
         Objects.requireNonNull(removedSectionKeys, "removedSectionKeys");
-        Map<SectionKey, SectionTriangleMesh> builtMeshesInBatch = new HashMap<>();
+        Map<SectionKey, SectionTriangleMesh> builtMeshesInBatch = new LinkedHashMap<>();
         for (SectionGeometrySnapshot geometry : geometrySections.values()) {
             SectionTriangleMesh mesh = builder.build(geometry);
             builtMeshesInBatch.put(mesh.key(), mesh);
@@ -57,6 +58,7 @@ public final class SectionMeshCache {
 
         int builtInBatch = 0;
         int removedInBatch = 0;
+        int evictedInBatch = 0;
         int trianglesInBatch = 0;
         long estimatedBytesInBatch = 0L;
         synchronized (lock) {
@@ -78,6 +80,7 @@ public final class SectionMeshCache {
                 trianglesInBatch += mesh.triangleCount();
                 estimatedBytesInBatch += mesh.estimatedBytes();
             }
+            evictedInBatch = evictUntilWithinBudget(builtMeshesInBatch.keySet());
 
             if (fullResyncRequested || !builtMeshesInBatch.isEmpty() || !removedSectionKeys.isEmpty()) {
                 appliedBatches++;
@@ -94,6 +97,8 @@ public final class SectionMeshCache {
                     estimatedBytesInBatch,
                     sections.size(),
                     removedSections,
+                    evictedInBatch,
+                    evictedSections,
                     cachedEstimatedBytes,
                     peakCachedEstimatedBytes,
                     budget.meshBytes(),
@@ -119,6 +124,7 @@ public final class SectionMeshCache {
                     appliedBatches,
                     builtSections,
                     removedSections,
+                    evictedSections,
                     cachedEstimatedBytes,
                     peakCachedEstimatedBytes,
                     budget.meshBytes(),
@@ -151,6 +157,31 @@ public final class SectionMeshCache {
         return removedInBatch;
     }
 
+    private int evictUntilWithinBudget(Set<SectionKey> protectedKeys) {
+        int evictedInBatch = 0;
+        while (cachedEstimatedBytes > budget.meshBytes()) {
+            boolean evicted = false;
+            var iterator = sections.entrySet().iterator();
+            while (iterator.hasNext()) {
+                Map.Entry<SectionKey, SectionTriangleMesh> entry = iterator.next();
+                if (protectedKeys.contains(entry.getKey())) {
+                    continue;
+                }
+                SectionTriangleMesh removed = entry.getValue();
+                iterator.remove();
+                cachedEstimatedBytes -= removed.estimatedBytes();
+                evictedInBatch++;
+                evicted = true;
+                break;
+            }
+            if (!evicted) {
+                break;
+            }
+        }
+        evictedSections += evictedInBatch;
+        return evictedInBatch;
+    }
+
     public record ApplyResult(
             long appliedBatches,
             int builtInBatch,
@@ -159,6 +190,8 @@ public final class SectionMeshCache {
             long estimatedBytesInBatch,
             int cachedSections,
             long totalRemovedSections,
+            int evictedInBatch,
+            long totalEvictedSections,
             long cachedEstimatedBytes,
             long peakCachedEstimatedBytes,
             long budgetBytes,
@@ -178,6 +211,7 @@ public final class SectionMeshCache {
             long appliedBatches,
             long builtSections,
             long totalRemovedSections,
+            long totalEvictedSections,
             long cachedEstimatedBytes,
             long peakCachedEstimatedBytes,
             long budgetBytes,
@@ -191,6 +225,7 @@ public final class SectionMeshCache {
                     + ", meshAppliedBatches=" + appliedBatches
                     + ", meshBuiltSections=" + builtSections
                     + ", meshRemovedSections=" + totalRemovedSections
+                    + ", meshEvictedSections=" + totalEvictedSections
                     + ", meshCachedBytes=" + cachedEstimatedBytes
                     + ", meshPeakBytes=" + peakCachedEstimatedBytes
                     + ", meshBudgetBytes=" + budgetBytes

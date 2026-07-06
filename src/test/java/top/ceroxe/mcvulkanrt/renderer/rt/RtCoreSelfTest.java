@@ -41,6 +41,7 @@ public final class RtCoreSelfTest {
         prefersNvidiaDiscreteRtDevice();
         rejectsIntegratedRtDeviceForProduction();
         queuesSectionBlasBuildsWithBackpressure();
+        evictsOldPendingSectionBlasBuildsWhenQueueBudgetIsExceeded();
         computesShaderBindingTableLayoutWithBaseAlignment();
         closesResourcesInReverseOrder();
         closesAllResourcesWhenSomeCloseFails();
@@ -200,6 +201,33 @@ public final class RtCoreSelfTest {
         require(queue.cancel(second), "queued section removal should cancel pending work");
         require(queue.size() == 0, "cancelled work should leave no pending mesh");
         require(queue.cancelledSections() == 1L, "cancel telemetry mismatch");
+    }
+
+    private static void evictsOldPendingSectionBlasBuildsWhenQueueBudgetIsExceeded() {
+        RtSectionBlasCache.PendingBuildQueue queue = new RtSectionBlasCache.PendingBuildQueue(2, Long.MAX_VALUE);
+        SectionKey first = new SectionKey(41, 4, 42);
+        SectionKey second = new SectionKey(43, 4, 44);
+        SectionKey third = new SectionKey(45, 4, 46);
+
+        queue.enqueue(singleFaceMesh(first, 1));
+        queue.enqueue(singleFaceMesh(second, 2));
+        queue.enqueue(singleFaceMesh(third, 3));
+
+        require(queue.size() == 2, "pending queue should enforce section budget");
+        require(queue.evictedSections() == 1L, "pending queue eviction telemetry mismatch");
+        SectionTriangleMesh firstPolled = queue.pollNext(0, 0L, 8, Long.MAX_VALUE);
+        SectionTriangleMesh secondPolled = queue.pollNext(1, firstPolled.triangleCount(), 8, Long.MAX_VALUE);
+        require(firstPolled.key().equals(second), "oldest pending build should be evicted first");
+        require(secondPolled.key().equals(third), "newest pending build should be retained");
+
+        RtSectionBlasCache.PendingBuildQueue byteLimitedQueue = new RtSectionBlasCache.PendingBuildQueue(
+                8,
+                singleFaceMesh(first, 1).estimatedBytes()
+        );
+        byteLimitedQueue.enqueue(singleFaceMesh(first, 1));
+        byteLimitedQueue.enqueue(singleFaceMesh(second, 2));
+        require(byteLimitedQueue.size() == 1, "pending queue should enforce byte budget");
+        require(byteLimitedQueue.evictedSections() == 1L, "byte-budget eviction telemetry mismatch");
     }
 
     private static void computesShaderBindingTableLayoutWithBaseAlignment() {

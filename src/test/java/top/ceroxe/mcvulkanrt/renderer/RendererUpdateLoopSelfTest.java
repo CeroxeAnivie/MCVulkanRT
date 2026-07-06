@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.renderer;
 
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
+import top.ceroxe.mcvulkanrt.renderer.scene.SceneCacheBudget;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionGeometryCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
@@ -20,6 +21,7 @@ public final class RendererUpdateLoopSelfTest {
     public static void main(String[] args) {
         offloadsLargeChunkSnapshotBatches();
         keepsPumpingPendingWorkOnEmptySceneFrames();
+        pausesSubmissionsWhenCpuPipelineIsBackpressured();
         replacesStalePendingSectionWork();
         fastPathsEmptyAirSections();
         System.out.println("RendererUpdateLoopSelfTest passed");
@@ -75,6 +77,50 @@ public final class RendererUpdateLoopSelfTest {
             require(built.meshResult().builtInBatch() == 1, "completed background work should be emitted as renderer changes");
             drainUntil(loop, update -> update.hasChanges()
                     && loop.summary().contains("meshCachedSections=2"), "second queued section should also drain");
+        }
+    }
+
+    private static void pausesSubmissionsWhenCpuPipelineIsBackpressured() {
+        SceneDatabase database = new SceneDatabase();
+        SceneCacheBudget budget = new SceneCacheBudget(
+                1L,
+                1L,
+                1L,
+                1,
+                1,
+                8,
+                1L
+        );
+        try (RendererUpdateLoop loop = new RendererUpdateLoop(
+                database,
+                new SectionMaterialCache(budget),
+                new SectionGeometryCache(new top.ceroxe.mcvulkanrt.renderer.scene.SectionMesher(), budget),
+                new SectionMeshCache(new top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshBuilder(), budget),
+                4,
+                1,
+                1,
+                budget,
+                false
+        )) {
+            database.replaceChunkSnapshot(new ChunkSnapshot(
+                    new ChunkKey(5, 6),
+                    0,
+                    List.of(
+                            filledSection(new SectionKey(5, 0, 6), 41),
+                            filledSection(new SectionKey(5, 1, 6), 42),
+                            filledSection(new SectionKey(5, 2, 6), 43)
+                    )
+            ));
+
+            RendererFrameUpdate first = loop.drainFrameUpdates();
+            require(!first.hasChanges(), "backpressure test first frame should only submit work");
+            require(loop.summary().contains("submittedSectionBuilds=1"),
+                    "CPU in-flight budget should allow only one submitted build");
+            require(loop.summary().contains("pendingSceneSections=2"),
+                    "backpressured submissions must be requeued instead of dropped");
+
+            drainUntil(loop, update -> loop.summary().contains("submittedSectionBuilds=3")
+                    && update.hasChanges(), "requeued sections should eventually submit and complete");
         }
     }
 

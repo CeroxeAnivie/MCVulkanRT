@@ -15,11 +15,17 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class RendererTelemetry {
     private static final long INITIAL_VERBOSE_EVENTS = 8;
-    private static final long FRAME_LOG_INTERVAL = 600;
-    private static final long WORLD_EVENT_LOG_INTERVAL = 256;
-    private static final long SLOW_FRAME_NANOS = 50_000_000L;
+    private static final long DEFAULT_FRAME_LOG_INTERVAL = 600;
+    private static final long DEFAULT_WORLD_EVENT_LOG_INTERVAL = 256;
+    private static final long DEFAULT_SLOW_FRAME_NANOS = 50_000_000L;
+    private static final String FRAME_LOG_INTERVAL_PROPERTY = "mcvulkanrt.telemetry.frameLogInterval";
+    private static final String WORLD_EVENT_LOG_INTERVAL_PROPERTY = "mcvulkanrt.telemetry.worldEventLogInterval";
+    private static final String SLOW_FRAME_MILLIS_PROPERTY = "mcvulkanrt.telemetry.slowFrameMillis";
 
     private final SceneDatabase sceneDatabase;
+    private final long frameLogInterval;
+    private final long worldEventLogInterval;
+    private final long slowFrameNanos;
     private final AtomicLong framesStarted = new AtomicLong();
     private final AtomicLong framesFinished = new AtomicLong();
     private final AtomicLong lastFrameStartNanos = new AtomicLong();
@@ -39,7 +45,33 @@ public final class RendererTelemetry {
     private final AtomicLong chunkUnloadEvents = new AtomicLong();
 
     public RendererTelemetry(SceneDatabase sceneDatabase) {
+        this(
+                sceneDatabase,
+                positiveLongProperty(FRAME_LOG_INTERVAL_PROPERTY, DEFAULT_FRAME_LOG_INTERVAL),
+                positiveLongProperty(WORLD_EVENT_LOG_INTERVAL_PROPERTY, DEFAULT_WORLD_EVENT_LOG_INTERVAL),
+                positiveLongProperty(SLOW_FRAME_MILLIS_PROPERTY, DEFAULT_SLOW_FRAME_NANOS / 1_000_000L) * 1_000_000L
+        );
+    }
+
+    RendererTelemetry(
+            SceneDatabase sceneDatabase,
+            long frameLogInterval,
+            long worldEventLogInterval,
+            long slowFrameNanos
+    ) {
         this.sceneDatabase = Objects.requireNonNull(sceneDatabase, "sceneDatabase");
+        if (frameLogInterval <= 0L) {
+            throw new IllegalArgumentException("frameLogInterval must be positive");
+        }
+        if (worldEventLogInterval <= 0L) {
+            throw new IllegalArgumentException("worldEventLogInterval must be positive");
+        }
+        if (slowFrameNanos <= 0L) {
+            throw new IllegalArgumentException("slowFrameNanos must be positive");
+        }
+        this.frameLogInterval = frameLogInterval;
+        this.worldEventLogInterval = worldEventLogInterval;
+        this.slowFrameNanos = slowFrameNanos;
     }
 
     public void onFrameStart(boolean tick) {
@@ -49,7 +81,7 @@ public final class RendererTelemetry {
             recordFrameInterval(now - previousStart);
         }
         long frame = framesStarted.incrementAndGet();
-        if (shouldLog(frame, FRAME_LOG_INTERVAL)) {
+        if (shouldLog(frame, frameLogInterval)) {
             MCVulkanRT.LOGGER.info(
                     "frame lifecycle start count={}, tick={}, {}, scene={}",
                     frame,
@@ -62,7 +94,7 @@ public final class RendererTelemetry {
 
     public void onFrameEnd() {
         long frame = framesFinished.incrementAndGet();
-        if (shouldLog(frame, FRAME_LOG_INTERVAL)) {
+        if (shouldLog(frame, frameLogInterval)) {
             MCVulkanRT.LOGGER.info(
                     "frame lifecycle end count={}, {}, scene={}",
                     frame,
@@ -74,21 +106,21 @@ public final class RendererTelemetry {
 
     public void onGameLevelRenderStart() {
         long count = gameLevelRenderStarted.incrementAndGet();
-        if (shouldLog(count, FRAME_LOG_INTERVAL)) {
+        if (shouldLog(count, frameLogInterval)) {
             MCVulkanRT.LOGGER.info("game renderer level render start count={}", count);
         }
     }
 
     public void onGameLevelRenderEnd() {
         long count = gameLevelRenderFinished.incrementAndGet();
-        if (shouldLog(count, FRAME_LOG_INTERVAL)) {
+        if (shouldLog(count, frameLogInterval)) {
             MCVulkanRT.LOGGER.info("game renderer level render end count={}", count);
         }
     }
 
     public void onLevelRendererStart(boolean renderBlockOutline, boolean renderBlockEntities) {
         long count = levelRendererStarted.incrementAndGet();
-        if (shouldLog(count, FRAME_LOG_INTERVAL)) {
+        if (shouldLog(count, frameLogInterval)) {
             MCVulkanRT.LOGGER.info(
                     "level renderer main pass start count={}, blockOutline={}, blockEntities={}",
                     count,
@@ -100,7 +132,7 @@ public final class RendererTelemetry {
 
     public void onLevelRendererEnd() {
         long count = levelRendererFinished.incrementAndGet();
-        if (shouldLog(count, FRAME_LOG_INTERVAL)) {
+        if (shouldLog(count, frameLogInterval)) {
             MCVulkanRT.LOGGER.info("level renderer main pass end count={}", count);
         }
     }
@@ -108,7 +140,7 @@ public final class RendererTelemetry {
     public void onSectionDirtyWithNeighbors(int sectionX, int sectionY, int sectionZ) {
         sceneDatabase.markSectionDirty(sectionX, sectionY, sectionZ);
         long count = sectionDirtyEvents.incrementAndGet();
-        if (shouldLog(count, WORLD_EVENT_LOG_INTERVAL)) {
+        if (shouldLog(count, worldEventLogInterval)) {
             MCVulkanRT.LOGGER.info(
                     "section dirty count={}, section=({}, {}, {}), scene={}",
                     count,
@@ -124,7 +156,7 @@ public final class RendererTelemetry {
                                     int sectionMaxX, int sectionMaxY, int sectionMaxZ) {
         sceneDatabase.markSectionRangeDirty(sectionMinX, sectionMinY, sectionMinZ, sectionMaxX, sectionMaxY, sectionMaxZ);
         long count = sectionRangeDirtyEvents.incrementAndGet();
-        if (shouldLog(count, WORLD_EVENT_LOG_INTERVAL)) {
+        if (shouldLog(count, worldEventLogInterval)) {
             MCVulkanRT.LOGGER.info(
                     "section range dirty count={}, min=({}, {}, {}), max=({}, {}, {}), scene={}",
                     count,
@@ -144,7 +176,7 @@ public final class RendererTelemetry {
             sceneDatabase.markBlockMutation(blockX, blockY, blockZ);
         }
         long count = blockMutationEvents.incrementAndGet();
-        if (shouldLog(count, WORLD_EVENT_LOG_INTERVAL)) {
+        if (shouldLog(count, worldEventLogInterval)) {
             MCVulkanRT.LOGGER.info(
                     "block mutation count={}, changed={}, block=({}, {}, {}), scene={}",
                     count,
@@ -160,7 +192,7 @@ public final class RendererTelemetry {
     public void onChunkPacketReplacement(int chunkX, int chunkZ) {
         sceneDatabase.markChunkPacketReplacement(chunkX, chunkZ);
         long count = chunkPacketReplacementEvents.incrementAndGet();
-        if (shouldLog(count, WORLD_EVENT_LOG_INTERVAL)) {
+        if (shouldLog(count, worldEventLogInterval)) {
             MCVulkanRT.LOGGER.info(
                     "chunk packet replacement count={}, chunk=({}, {}), scene={}",
                     count,
@@ -174,7 +206,7 @@ public final class RendererTelemetry {
     public void onChunkSnapshotReplacement(ChunkSnapshot snapshot) {
         sceneDatabase.replaceChunkSnapshot(snapshot);
         long count = chunkPacketReplacementEvents.get();
-        if (shouldLog(Math.max(1L, count), WORLD_EVENT_LOG_INTERVAL)) {
+        if (shouldLog(Math.max(1L, count), worldEventLogInterval)) {
             MCVulkanRT.LOGGER.info(
                     "chunk snapshot replacement chunk=({}, {}), sections={}, scene={}",
                     snapshot.chunkKey().x(),
@@ -188,7 +220,7 @@ public final class RendererTelemetry {
     public void onChunkUnload(int chunkX, int chunkZ) {
         sceneDatabase.unloadChunk(chunkX, chunkZ);
         long count = chunkUnloadEvents.incrementAndGet();
-        if (shouldLog(count, WORLD_EVENT_LOG_INTERVAL)) {
+        if (shouldLog(count, worldEventLogInterval)) {
             MCVulkanRT.LOGGER.info(
                     "chunk unload count={}, chunk=({}, {}), scene={}",
                     count,
@@ -220,7 +252,7 @@ public final class RendererTelemetry {
         totalFrameIntervalNanos.addAndGet(intervalNanos);
         sampledFrameIntervals.incrementAndGet();
         maxFrameIntervalNanos.accumulateAndGet(intervalNanos, Math::max);
-        if (intervalNanos >= SLOW_FRAME_NANOS) {
+        if (intervalNanos >= slowFrameNanos) {
             slowFrameIntervals.incrementAndGet();
         }
     }
@@ -251,5 +283,18 @@ public final class RendererTelemetry {
 
     private static boolean shouldLog(long count, long interval) {
         return count <= INITIAL_VERBOSE_EVENTS || count % interval == 0;
+    }
+
+    private static long positiveLongProperty(String name, long defaultValue) {
+        String value = System.getProperty(name);
+        if (value == null || value.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            long parsed = Long.parseLong(value);
+            return parsed > 0L ? parsed : defaultValue;
+        } catch (NumberFormatException ignored) {
+            return defaultValue;
+        }
     }
 }

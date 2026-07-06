@@ -1,6 +1,6 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -9,10 +9,11 @@ public final class SectionGeometryCache {
     private final Object lock = new Object();
     private final SectionMesher mesher;
     private final SceneCacheBudget budget;
-    private final Map<SectionKey, SectionGeometrySnapshot> sections = new HashMap<>();
+    private final Map<SectionKey, SectionGeometrySnapshot> sections = new LinkedHashMap<>(16, 0.75f, true);
     private long appliedBatches;
     private long builtSections;
     private long removedSections;
+    private long evictedSections;
     private long cachedEstimatedBytes;
     private long peakCachedEstimatedBytes;
     private long totalFacesBuilt;
@@ -38,7 +39,7 @@ public final class SectionGeometryCache {
     ) {
         Objects.requireNonNull(encodedSections, "encodedSections");
         Objects.requireNonNull(removedSectionKeys, "removedSectionKeys");
-        Map<SectionKey, SectionGeometrySnapshot> geometryBatch = new HashMap<>();
+        Map<SectionKey, SectionGeometrySnapshot> geometryBatch = new LinkedHashMap<>();
         for (SectionEncodedSnapshot encoded : encodedSections.values()) {
             SectionGeometrySnapshot geometry = mesher.build(encoded);
             geometryBatch.put(geometry.key(), geometry);
@@ -56,6 +57,7 @@ public final class SectionGeometryCache {
 
         int builtInBatch = 0;
         int removedInBatch = 0;
+        int evictedInBatch = 0;
         int facesInBatch = 0;
         synchronized (lock) {
             if (fullResyncRequested) {
@@ -75,6 +77,7 @@ public final class SectionGeometryCache {
                 builtInBatch++;
                 facesInBatch += geometry.faceCount();
             }
+            evictedInBatch = evictUntilWithinBudget(geometryBatch.keySet());
 
             if (fullResyncRequested || !geometryBatch.isEmpty() || !removedSectionKeys.isEmpty()) {
                 appliedBatches++;
@@ -89,6 +92,8 @@ public final class SectionGeometryCache {
                     facesInBatch,
                     sections.size(),
                     removedSections,
+                    evictedInBatch,
+                    evictedSections,
                     cachedEstimatedBytes,
                     peakCachedEstimatedBytes,
                     budget.geometryBytes(),
@@ -113,6 +118,7 @@ public final class SectionGeometryCache {
                     appliedBatches,
                     builtSections,
                     removedSections,
+                    evictedSections,
                     cachedEstimatedBytes,
                     peakCachedEstimatedBytes,
                     budget.geometryBytes(),
@@ -144,6 +150,31 @@ public final class SectionGeometryCache {
         return removedInBatch;
     }
 
+    private int evictUntilWithinBudget(Set<SectionKey> protectedKeys) {
+        int evictedInBatch = 0;
+        while (cachedEstimatedBytes > budget.geometryBytes()) {
+            boolean evicted = false;
+            var iterator = sections.entrySet().iterator();
+            while (iterator.hasNext()) {
+                Map.Entry<SectionKey, SectionGeometrySnapshot> entry = iterator.next();
+                if (protectedKeys.contains(entry.getKey())) {
+                    continue;
+                }
+                SectionGeometrySnapshot removed = entry.getValue();
+                iterator.remove();
+                cachedEstimatedBytes -= removed.estimatedBytes();
+                evictedInBatch++;
+                evicted = true;
+                break;
+            }
+            if (!evicted) {
+                break;
+            }
+        }
+        evictedSections += evictedInBatch;
+        return evictedInBatch;
+    }
+
     public record ApplyResult(
             long appliedBatches,
             int builtInBatch,
@@ -151,6 +182,8 @@ public final class SectionGeometryCache {
             int facesInBatch,
             int cachedSections,
             long totalRemovedSections,
+            int evictedInBatch,
+            long totalEvictedSections,
             long cachedEstimatedBytes,
             long peakCachedEstimatedBytes,
             long budgetBytes,
@@ -169,6 +202,7 @@ public final class SectionGeometryCache {
             long appliedBatches,
             long builtSections,
             long totalRemovedSections,
+            long totalEvictedSections,
             long cachedEstimatedBytes,
             long peakCachedEstimatedBytes,
             long budgetBytes,
@@ -181,6 +215,7 @@ public final class SectionGeometryCache {
                     + ", geometryAppliedBatches=" + appliedBatches
                     + ", geometryBuiltSections=" + builtSections
                     + ", geometryRemovedSections=" + totalRemovedSections
+                    + ", geometryEvictedSections=" + totalEvictedSections
                     + ", geometryCachedBytes=" + cachedEstimatedBytes
                     + ", geometryPeakBytes=" + peakCachedEstimatedBytes
                     + ", geometryBudgetBytes=" + budgetBytes

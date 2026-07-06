@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer.rt;
 
 import org.lwjgl.vulkan.VkDevice;
+import top.ceroxe.mcvulkanrt.renderer.scene.SceneCacheBudget;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
 
@@ -29,6 +30,8 @@ final class RtSectionBlasCache implements AutoCloseable {
     private static final long DEFAULT_MAX_TRIANGLES_PER_FRAME = 96_000L;
     private static final String MAX_BUILDS_PER_FRAME_PROPERTY = "mcvulkanrt.rt.sectionBlas.maxBuildsPerFrame";
     private static final String MAX_TRIANGLES_PER_FRAME_PROPERTY = "mcvulkanrt.rt.sectionBlas.maxTrianglesPerFrame";
+    private static final String MAX_PENDING_SECTIONS_PROPERTY = "mcvulkanrt.rt.sectionBlas.maxPendingSections";
+    private static final String MAX_PENDING_BYTES_PROPERTY = "mcvulkanrt.rt.sectionBlas.maxPendingBytes";
 
     private final VkDevice device;
     private final long allocator;
@@ -36,7 +39,9 @@ final class RtSectionBlasCache implements AutoCloseable {
     private final int scratchAlignmentBytes;
     private final int maxBuildsPerFrame;
     private final long maxTrianglesPerFrame;
-    private final PendingBuildQueue pendingBuilds = new PendingBuildQueue();
+    private final int maxPendingSections;
+    private final long maxPendingBytes;
+    private final PendingBuildQueue pendingBuilds;
     private final Map<SectionKey, RtAccelerationStructure> sections = new HashMap<>();
     private final Map<SectionKey, Integer> sectionTriangleCounts = new HashMap<>();
     private long appliedBatches;
@@ -68,7 +73,9 @@ final class RtSectionBlasCache implements AutoCloseable {
                 commandContext,
                 scratchAlignmentBytes,
                 positiveIntProperty(MAX_BUILDS_PER_FRAME_PROPERTY, DEFAULT_MAX_BUILDS_PER_FRAME),
-                positiveLongProperty(MAX_TRIANGLES_PER_FRAME_PROPERTY, DEFAULT_MAX_TRIANGLES_PER_FRAME)
+                positiveLongProperty(MAX_TRIANGLES_PER_FRAME_PROPERTY, DEFAULT_MAX_TRIANGLES_PER_FRAME),
+                positiveIntProperty(MAX_PENDING_SECTIONS_PROPERTY, SceneCacheBudget.DEFAULT.maxRtPendingMeshSections()),
+                positiveLongProperty(MAX_PENDING_BYTES_PROPERTY, SceneCacheBudget.DEFAULT.maxRtPendingMeshBytes())
         );
     }
 
@@ -78,7 +85,9 @@ final class RtSectionBlasCache implements AutoCloseable {
             RtCommandContext commandContext,
             int scratchAlignmentBytes,
             int maxBuildsPerFrame,
-            long maxTrianglesPerFrame
+            long maxTrianglesPerFrame,
+            int maxPendingSections,
+            long maxPendingBytes
     ) {
         this.device = Objects.requireNonNull(device, "device");
         if (allocator == 0L) {
@@ -96,8 +105,17 @@ final class RtSectionBlasCache implements AutoCloseable {
         if (maxTrianglesPerFrame <= 0L) {
             throw new IllegalArgumentException("maxTrianglesPerFrame must be positive");
         }
+        if (maxPendingSections <= 0) {
+            throw new IllegalArgumentException("maxPendingSections must be positive");
+        }
+        if (maxPendingBytes <= 0L) {
+            throw new IllegalArgumentException("maxPendingBytes must be positive");
+        }
         this.maxBuildsPerFrame = maxBuildsPerFrame;
         this.maxTrianglesPerFrame = maxTrianglesPerFrame;
+        this.maxPendingSections = maxPendingSections;
+        this.maxPendingBytes = maxPendingBytes;
+        this.pendingBuilds = new PendingBuildQueue(maxPendingSections, maxPendingBytes);
     }
 
     synchronized void enqueue(
@@ -180,6 +198,7 @@ final class RtSectionBlasCache implements AutoCloseable {
                 + ", emptyMeshes=" + emptyMeshes
                 + ", cachedTriangles=" + cachedTriangles
                 + ", pendingTriangles=" + pendingBuilds.pendingTriangles()
+                + ", pendingBytes=" + pendingBuilds.pendingBytes()
                 + ", totalTrianglesBuilt=" + totalTrianglesBuilt
                 + ", lastBuildBatchSections=" + lastBuildBatchSections
                 + ", lastBuildBatchTriangles=" + lastBuildBatchTriangles
@@ -190,8 +209,11 @@ final class RtSectionBlasCache implements AutoCloseable {
                 + ", enqueuedSections=" + pendingBuilds.enqueuedSections()
                 + ", replacedPendingSections=" + pendingBuilds.replacedSections()
                 + ", cancelledPendingSections=" + pendingBuilds.cancelledSections()
+                + ", evictedPendingSections=" + pendingBuilds.evictedSections()
                 + ", maxBuildsPerFrame=" + maxBuildsPerFrame
                 + ", maxTrianglesPerFrame=" + maxTrianglesPerFrame
+                + ", maxPendingSections=" + maxPendingSections
+                + ", maxPendingBytes=" + maxPendingBytes
                 + ", fullResyncClears=" + fullResyncClears
                 + "}";
     }
@@ -392,10 +414,29 @@ final class RtSectionBlasCache implements AutoCloseable {
 
     static final class PendingBuildQueue {
         private final LinkedHashMap<SectionKey, SectionTriangleMesh> meshes = new LinkedHashMap<>();
+        private final int maxSections;
+        private final long maxBytes;
         private long pendingTriangles;
+        private long pendingBytes;
         private long enqueuedSections;
         private long replacedSections;
         private long cancelledSections;
+        private long evictedSections;
+
+        PendingBuildQueue() {
+            this(Integer.MAX_VALUE, Long.MAX_VALUE);
+        }
+
+        PendingBuildQueue(int maxSections, long maxBytes) {
+            if (maxSections <= 0) {
+                throw new IllegalArgumentException("maxSections must be positive");
+            }
+            if (maxBytes <= 0L) {
+                throw new IllegalArgumentException("maxBytes must be positive");
+            }
+            this.maxSections = maxSections;
+            this.maxBytes = maxBytes;
+        }
 
         void enqueue(SectionTriangleMesh mesh) {
             Objects.requireNonNull(mesh, "mesh");
@@ -405,10 +446,13 @@ final class RtSectionBlasCache implements AutoCloseable {
             SectionTriangleMesh previous = meshes.put(mesh.key(), mesh);
             enqueuedSections++;
             pendingTriangles += mesh.triangleCount();
+            pendingBytes += mesh.estimatedBytes();
             if (previous != null) {
                 replacedSections++;
                 pendingTriangles -= previous.triangleCount();
+                pendingBytes -= previous.estimatedBytes();
             }
+            evictOldestUntilWithinBudget(mesh.key());
         }
 
         SectionTriangleMesh pollNext(
@@ -430,6 +474,7 @@ final class RtSectionBlasCache implements AutoCloseable {
 
             iterator.remove();
             pendingTriangles -= mesh.triangleCount();
+            pendingBytes -= mesh.estimatedBytes();
             return mesh;
         }
 
@@ -441,6 +486,7 @@ final class RtSectionBlasCache implements AutoCloseable {
             }
             cancelledSections++;
             pendingTriangles -= removed.triangleCount();
+            pendingBytes -= removed.estimatedBytes();
             return true;
         }
 
@@ -450,6 +496,7 @@ final class RtSectionBlasCache implements AutoCloseable {
             }
             meshes.clear();
             pendingTriangles = 0L;
+            pendingBytes = 0L;
         }
 
         boolean isEmpty() {
@@ -464,6 +511,10 @@ final class RtSectionBlasCache implements AutoCloseable {
             return pendingTriangles;
         }
 
+        long pendingBytes() {
+            return pendingBytes;
+        }
+
         long enqueuedSections() {
             return enqueuedSections;
         }
@@ -474,6 +525,28 @@ final class RtSectionBlasCache implements AutoCloseable {
 
         long cancelledSections() {
             return cancelledSections;
+        }
+
+        long evictedSections() {
+            return evictedSections;
+        }
+
+        private void evictOldestUntilWithinBudget(SectionKey newestKey) {
+            while ((meshes.size() > maxSections || pendingBytes > maxBytes) && meshes.size() > 1) {
+                Iterator<Map.Entry<SectionKey, SectionTriangleMesh>> iterator = meshes.entrySet().iterator();
+                if (!iterator.hasNext()) {
+                    return;
+                }
+                Map.Entry<SectionKey, SectionTriangleMesh> eldest = iterator.next();
+                if (eldest.getKey().equals(newestKey) && iterator.hasNext()) {
+                    eldest = iterator.next();
+                }
+                SectionTriangleMesh evicted = eldest.getValue();
+                iterator.remove();
+                pendingTriangles -= evicted.triangleCount();
+                pendingBytes -= evicted.estimatedBytes();
+                evictedSections++;
+            }
         }
     }
 

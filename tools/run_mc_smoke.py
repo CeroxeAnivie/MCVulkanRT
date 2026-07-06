@@ -137,6 +137,7 @@ def main() -> int:
         natives_dir=natives_dir,
         prefer_high_performance_gpu=args.prefer_high_performance_gpu,
         detach_after_markers=args.detach_after_markers,
+        hold_after_markers=args.hold_after_markers,
     )
 
 
@@ -179,6 +180,11 @@ def parse_args() -> argparse.Namespace:
         "--detach-after-markers",
         action="store_true",
         help="Leave Minecraft running and exit this harness after all expected markers are observed.",
+    )
+    parser.add_argument(
+        "--hold-after-markers",
+        action="store_true",
+        help="Keep Minecraft running after all expected markers until --timeout, then terminate it.",
     )
     parser.set_defaults(prefer_high_performance_gpu=True, require_nvidia_device=True)
     return parser.parse_args()
@@ -386,6 +392,7 @@ def run_and_watch(
     natives_dir: Path,
     prefer_high_performance_gpu: bool,
     detach_after_markers: bool,
+    hold_after_markers: bool,
 ) -> int:
     log_path = game_dir / "logs" / "latest.log"
     start_time = time.time()
@@ -411,6 +418,7 @@ def run_and_watch(
             keep_natives=keep_natives,
             natives_dir=natives_dir,
             detach_after_markers=detach_after_markers,
+            hold_after_markers=hold_after_markers,
         )
 
 
@@ -425,8 +433,10 @@ def watch_process(
     keep_natives: bool,
     natives_dir: Path,
     detach_after_markers: bool,
+    hold_after_markers: bool,
 ) -> int:
     found: set[str] = set()
+    markers_reported = False
     deadline = start_time + timeout_seconds
     try:
         while time.time() < deadline:
@@ -444,6 +454,16 @@ def watch_process(
                         detached_by_harness=True,
                     )
                     return 0
+                if hold_after_markers:
+                    if not markers_reported:
+                        print("all expected markers observed; holding process until timeout")
+                        markers_reported = True
+                    return_code = process.poll()
+                    if return_code is not None:
+                        print_result(found, expected_markers, return_code, log_text, read_output_tail(output_path))
+                        return 0 if return_code == 0 else 1
+                    time.sleep(0.5)
+                    continue
                 print("all expected markers observed")
                 return_code = terminate_process(process)
                 print_result(
