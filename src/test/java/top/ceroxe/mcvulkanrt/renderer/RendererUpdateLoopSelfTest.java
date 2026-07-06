@@ -4,13 +4,17 @@ import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneCacheBudget;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
+import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionGeometryCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMaterialCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 public final class RendererUpdateLoopSelfTest {
     private static final long WAIT_TIMEOUT_NANOS = 5_000_000_000L;
@@ -21,6 +25,9 @@ public final class RendererUpdateLoopSelfTest {
     public static void main(String[] args) {
         carriesLatestFrameStateOnEmptyAndChangedUpdates();
         offloadsLargeChunkSnapshotBatches();
+        prioritizesCameraAdjacentSectionsDuringSnapshotDrain();
+        periodicallyDrainsOldestSectionToAvoidCameraPriorityStarvation();
+        keepsBackpressuredRequeuesEligibleForFairDrain();
         keepsPumpingPendingWorkOnEmptySceneFrames();
         pausesSubmissionsWhenCpuPipelineIsBackpressured();
         countsQueuedCpuWorkAsBackpressure();
@@ -76,6 +83,71 @@ public final class RendererUpdateLoopSelfTest {
                     && update.meshResult().builtInBatch() > 0
                     && loop.summary().contains("meshCachedSections=5"), "all off-thread section builds should reach the mesh cache");
         }
+    }
+
+    private static void prioritizesCameraAdjacentSectionsDuringSnapshotDrain() {
+        RendererUpdateLoop.PendingSceneWork work = new RendererUpdateLoop.PendingSceneWork();
+        SectionKey far = new SectionKey(32, 4, 32);
+        SectionKey middle = new SectionKey(8, 4, 8);
+        SectionKey near = new SectionKey(0, 4, 0);
+
+        work.ingest(batch(
+                filledSection(far, 71),
+                filledSection(middle, 72),
+                filledSection(near, 73)
+        ));
+
+        RendererFrameState frameState = frameStateAt(31L, 1.0D, 65.0D, 1.0D);
+        SceneUpdateBatch first = work.drainFrame(1, frameState);
+        require(onlySnapshotKey(first).equals(near),
+                "camera-adjacent section should be submitted before older far snapshots");
+
+        SceneUpdateBatch second = work.drainFrame(1, frameState);
+        require(onlySnapshotKey(second).equals(middle),
+                "remaining camera-priority work should continue by distance order");
+        require(work.pendingSectionSnapshots() == 1, "one far section should remain pending after two priority drains");
+    }
+
+    private static void periodicallyDrainsOldestSectionToAvoidCameraPriorityStarvation() {
+        RendererUpdateLoop.PendingSceneWork work = new RendererUpdateLoop.PendingSceneWork();
+        SectionKey farOld = new SectionKey(128, 4, 128);
+        RendererFrameState frameState = frameStateAt(32L, 1.0D, 65.0D, 1.0D);
+
+        work.ingest(batch(filledSection(farOld, 80)));
+        for (int index = 0; index < 7; index++) {
+            SectionKey near = new SectionKey(index, 4, 0);
+            work.ingest(batch(filledSection(near, 81 + index)));
+            SceneUpdateBatch drained = work.drainFrame(1, frameState);
+            require(!drained.sectionSnapshots().containsKey(farOld),
+                    "old far section should wait while fairness interval has not elapsed");
+        }
+
+        work.ingest(batch(filledSection(new SectionKey(7, 4, 0), 88)));
+        SceneUpdateBatch fairDrain = work.drainFrame(1, frameState);
+        require(onlySnapshotKey(fairDrain).equals(farOld),
+                "oldest pending section should be drained at the fairness interval");
+    }
+
+    private static void keepsBackpressuredRequeuesEligibleForFairDrain() {
+        RendererUpdateLoop.PendingSceneWork work = new RendererUpdateLoop.PendingSceneWork();
+        SectionKey farOld = new SectionKey(128, 4, 128);
+        RendererFrameState frameState = frameStateAt(33L, 1.0D, 65.0D, 1.0D);
+
+        work.ingest(batch(filledSection(farOld, 90)));
+        work.requeueFront(List.of(filledSection(farOld, 91)));
+        for (int index = 0; index < 7; index++) {
+            work.ingest(batch(filledSection(new SectionKey(index, 4, 0), 92 + index)));
+            SceneUpdateBatch drained = work.drainFrame(1, frameState);
+            require(!drained.sectionSnapshots().containsKey(farOld),
+                    "requeued far section should still wait until fairness interval");
+        }
+
+        work.ingest(batch(filledSection(new SectionKey(7, 4, 0), 99)));
+        SceneUpdateBatch fairDrain = work.drainFrame(1, frameState);
+        require(onlySnapshotKey(fairDrain).equals(farOld),
+                "backpressured requeue should retain oldest fairness eligibility");
+        require(fairDrain.sectionSnapshots().get(farOld).blockStateIdAtLinearIndex(0) == 91,
+                "backpressured requeue should keep the latest snapshot payload");
     }
 
     private static void keepsPumpingPendingWorkOnEmptySceneFrames() {
@@ -415,6 +487,37 @@ public final class RendererUpdateLoopSelfTest {
         return new SectionVoxelSnapshot(key, ids, fluids, false, false);
     }
 
+    private static SceneUpdateBatch batch(SectionVoxelSnapshot... snapshots) {
+        Map<SectionKey, SectionVoxelSnapshot> snapshotMap = new LinkedHashMap<>();
+        java.util.Set<SectionKey> dirtySections = new java.util.LinkedHashSet<>();
+        java.util.Set<ChunkKey> dirtyChunks = new java.util.LinkedHashSet<>();
+        for (SectionVoxelSnapshot snapshot : snapshots) {
+            snapshotMap.put(snapshot.key(), snapshot);
+            dirtySections.add(snapshot.key());
+            dirtyChunks.add(snapshot.key().chunkKey());
+        }
+        return new SceneUpdateBatch(
+                dirtySections,
+                dirtyChunks,
+                Set.of(),
+                Set.of(),
+                snapshotMap,
+                false,
+                dirtySections.size(),
+                0L,
+                0L,
+                0L,
+                0L,
+                0L,
+                0L
+        );
+    }
+
+    private static SectionKey onlySnapshotKey(SceneUpdateBatch batch) {
+        require(batch.sectionSnapshotCount() == 1, "expected exactly one selected snapshot, got " + batch.summary());
+        return batch.sectionSnapshots().keySet().iterator().next();
+    }
+
     private static SectionVoxelSnapshot airSection(SectionKey key) {
         return new SectionVoxelSnapshot(
                 key,
@@ -422,6 +525,28 @@ public final class RendererUpdateLoopSelfTest {
                 new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION],
                 true,
                 false
+        );
+    }
+
+    private static RendererFrameState frameStateAt(long sequence, double cameraX, double cameraY, double cameraZ) {
+        return new RendererFrameState(
+                sequence,
+                true,
+                1280,
+                720,
+                cameraX,
+                cameraY,
+                cameraZ,
+                15.0F,
+                180.0F,
+                1.0F,
+                1.0F,
+                1.0F,
+                0.0F,
+                -1.0F,
+                0.0F,
+                true,
+                true
         );
     }
 

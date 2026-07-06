@@ -16,8 +16,10 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,6 +43,8 @@ public final class RendererUpdateLoop implements AutoCloseable {
     private static final int MAX_DEFAULT_SECTION_BUILD_THREADS = 4;
     private static final int RESERVED_SYSTEM_THREADS = 2;
     private static final int MIN_SECTION_SNAPSHOTS_PER_FRAME = 4;
+    private static final int CAMERA_PRIORITY_FAIR_DRAIN_INTERVAL = 8;
+    private static final int CAMERA_PRIORITY_FAIR_QUOTA_DIVISOR = 8;
     private static final long TARGET_UPDATE_NANOS = 4_000_000L;
     private static final long HIGH_UPDATE_NANOS = 8_000_000L;
     private static final String MAX_SECTION_SNAPSHOTS_PER_FRAME_PROPERTY =
@@ -198,7 +202,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
         pendingSceneWork.ingest(sceneDatabase.drainPendingUpdates());
         int completedDrainBudgetThisFrame = completedBuildDrainBudgetThisFrame();
         int sectionBudgetThisFrame = sectionSubmissionBudgetThisFrame(completedDrainBudgetThisFrame);
-        SceneUpdateBatch submissionBatch = pendingSceneWork.drainFrame(sectionBudgetThisFrame);
+        SceneUpdateBatch submissionBatch = pendingSceneWork.drainFrame(sectionBudgetThisFrame, frameState);
         invalidateStaleBuilds(submissionBatch);
         CompletedBuildBatch completedBuildBatch = drainCompletedBuilds(completedDrainBudgetThisFrame);
         SceneUpdateBatch batch = buildFrameBatch(submissionBatch, completedBuildBatch);
@@ -518,10 +522,12 @@ public final class RendererUpdateLoop implements AutoCloseable {
         }
     }
 
-    private static final class PendingSceneWork {
-        private final LinkedHashMap<SectionKey, SectionVoxelSnapshot> pendingSnapshots = new LinkedHashMap<>();
+    static final class PendingSceneWork {
+        private final LinkedHashMap<SectionKey, PendingSnapshot> pendingSnapshots = new LinkedHashMap<>();
         private final Set<SectionKey> pendingRemovedSections = new HashSet<>();
         private final Set<ChunkKey> pendingUnloadedChunks = new HashSet<>();
+        private long nextPendingSequence = 1L;
+        private long cameraPriorityDrainFrames;
         private boolean pendingFullResync;
         private long totalSectionDirtyMarks;
         private long totalBlockMutationMarks;
@@ -552,21 +558,23 @@ public final class RendererUpdateLoop implements AutoCloseable {
 
             for (SectionVoxelSnapshot snapshot : batch.sectionSnapshots().values()) {
                 pendingRemovedSections.remove(snapshot.key());
-                pendingSnapshots.put(snapshot.key(), snapshot);
+                PendingSnapshot previous = pendingSnapshots.get(snapshot.key());
+                long sequence = previous == null ? nextPendingSequence() : previous.sequence();
+                pendingSnapshots.put(snapshot.key(), new PendingSnapshot(snapshot, sequence));
             }
         }
 
-        SceneUpdateBatch drainFrame(int maxSectionSnapshots) {
+        SceneUpdateBatch drainFrame(int maxSectionSnapshots, RendererFrameState frameState) {
             if (maxSectionSnapshots < 0) {
                 throw new IllegalArgumentException("maxSectionSnapshots must not be negative");
             }
 
             Map<SectionKey, SectionVoxelSnapshot> selectedSnapshots = new LinkedHashMap<>();
-            var iterator = pendingSnapshots.entrySet().iterator();
-            while (iterator.hasNext() && selectedSnapshots.size() < maxSectionSnapshots) {
-                Map.Entry<SectionKey, SectionVoxelSnapshot> entry = iterator.next();
-                selectedSnapshots.put(entry.getKey(), entry.getValue());
-                iterator.remove();
+            for (SectionKey key : selectPendingSnapshotKeys(maxSectionSnapshots, frameState)) {
+                PendingSnapshot pending = pendingSnapshots.remove(key);
+                if (pending != null) {
+                    selectedSnapshots.put(key, pending.snapshot());
+                }
             }
 
             Set<SectionKey> removedSections = Set.copyOf(pendingRemovedSections);
@@ -624,13 +632,21 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 Objects.requireNonNull(snapshot, "snapshot");
                 requeued.put(snapshot.key(), snapshot);
             }
-            for (Map.Entry<SectionKey, SectionVoxelSnapshot> entry : pendingSnapshots.entrySet()) {
+            LinkedHashMap<SectionKey, PendingSnapshot> requeuedPending = new LinkedHashMap<>();
+            for (Map.Entry<SectionKey, SectionVoxelSnapshot> entry : requeued.entrySet()) {
+                requeuedPending.put(entry.getKey(), new PendingSnapshot(entry.getValue(), requeuedPending.size() + 1L));
+            }
+            for (Map.Entry<SectionKey, PendingSnapshot> entry : pendingSnapshots.entrySet()) {
                 if (!requeued.containsKey(entry.getKey())) {
-                    requeued.put(entry.getKey(), entry.getValue());
+                    requeuedPending.put(
+                            entry.getKey(),
+                            new PendingSnapshot(entry.getValue().snapshot(), requeuedPending.size() + 1L)
+                    );
                 }
             }
             pendingSnapshots.clear();
-            pendingSnapshots.putAll(requeued);
+            pendingSnapshots.putAll(requeuedPending);
+            nextPendingSequence = requeuedPending.size() + 1L;
         }
 
         void clear() {
@@ -638,6 +654,8 @@ public final class RendererUpdateLoop implements AutoCloseable {
             pendingRemovedSections.clear();
             pendingUnloadedChunks.clear();
             pendingFullResync = false;
+            nextPendingSequence = 1L;
+            cameraPriorityDrainFrames = 0L;
         }
 
         private void captureTotals(SceneUpdateBatch batch) {
@@ -649,5 +667,133 @@ public final class RendererUpdateLoop implements AutoCloseable {
             totalSectionSnapshotRemovals = batch.totalSectionSnapshotRemovals();
             totalFullResyncRequests = batch.totalFullResyncRequests();
         }
+
+        private List<SectionKey> selectPendingSnapshotKeys(int maxSectionSnapshots, RendererFrameState frameState) {
+            int selectedCount = Math.min(maxSectionSnapshots, pendingSnapshots.size());
+            if (selectedCount <= 0) {
+                return List.of();
+            }
+
+            RendererFrameState effectiveFrameState = frameState == null ? RendererFrameState.unavailable() : frameState;
+            if (!effectiveFrameState.valid() || pendingSnapshots.size() <= selectedCount) {
+                return oldestPendingSnapshotKeys(selectedCount);
+            }
+
+            cameraPriorityDrainFrames++;
+            LinkedHashSet<SectionKey> selected = new LinkedHashSet<>(selectedCount);
+            // Keep a small FIFO escape hatch so distant terrain still converges while the camera keeps moving.
+            addOldestPendingSnapshotKeys(selected, fairDrainSlots(selectedCount));
+
+            List<Map.Entry<SectionKey, PendingSnapshot>> prioritized = new ArrayList<>(pendingSnapshots.size());
+            for (Map.Entry<SectionKey, PendingSnapshot> entry : pendingSnapshots.entrySet()) {
+                if (!selected.contains(entry.getKey())) {
+                    prioritized.add(entry);
+                }
+            }
+            prioritized.sort(cameraPriorityComparator(effectiveFrameState));
+            for (Map.Entry<SectionKey, PendingSnapshot> entry : prioritized) {
+                if (selected.size() >= selectedCount) {
+                    break;
+                }
+                selected.add(entry.getKey());
+            }
+            return new ArrayList<>(selected);
+        }
+
+        private List<SectionKey> oldestPendingSnapshotKeys(int count) {
+            LinkedHashSet<SectionKey> selected = new LinkedHashSet<>(count);
+            addOldestPendingSnapshotKeys(selected, count);
+            return new ArrayList<>(selected);
+        }
+
+        private void addOldestPendingSnapshotKeys(Set<SectionKey> selected, int count) {
+            if (count <= 0) {
+                return;
+            }
+            for (SectionKey key : pendingSnapshots.keySet()) {
+                if (selected.size() >= count || selected.size() >= pendingSnapshots.size()) {
+                    return;
+                }
+                selected.add(key);
+            }
+        }
+
+        private int fairDrainSlots(int selectedCount) {
+            if (cameraPriorityDrainFrames % CAMERA_PRIORITY_FAIR_DRAIN_INTERVAL != 0L) {
+                return 0;
+            }
+            if (selectedCount <= 1) {
+                return selectedCount;
+            }
+            return Math.max(1, selectedCount / CAMERA_PRIORITY_FAIR_QUOTA_DIVISOR);
+        }
+
+        private long nextPendingSequence() {
+            if (nextPendingSequence == Long.MAX_VALUE) {
+                renumberPendingSnapshots();
+            }
+            return nextPendingSequence++;
+        }
+
+        private void renumberPendingSnapshots() {
+            long sequence = 1L;
+            for (Map.Entry<SectionKey, PendingSnapshot> entry : pendingSnapshots.entrySet()) {
+                entry.setValue(new PendingSnapshot(entry.getValue().snapshot(), sequence++));
+            }
+            nextPendingSequence = sequence;
+        }
+    }
+
+    private record PendingSnapshot(SectionVoxelSnapshot snapshot, long sequence) {
+        private PendingSnapshot {
+            snapshot = Objects.requireNonNull(snapshot, "snapshot");
+            if (sequence <= 0L) {
+                throw new IllegalArgumentException("sequence must be positive");
+            }
+        }
+    }
+
+    private record CameraSection(int x, int y, int z) {
+        static CameraSection from(RendererFrameState frameState) {
+            return new CameraSection(
+                    blockToSectionCoord(frameState.cameraX()),
+                    blockToSectionCoord(frameState.cameraY()),
+                    blockToSectionCoord(frameState.cameraZ())
+            );
+        }
+    }
+
+    private static Comparator<Map.Entry<SectionKey, PendingSnapshot>> cameraPriorityComparator(
+            RendererFrameState frameState
+    ) {
+        CameraSection cameraSection = CameraSection.from(frameState);
+        return Comparator
+                .comparingLong((Map.Entry<SectionKey, PendingSnapshot> entry) ->
+                        sectionManhattanDistance(entry.getKey(), cameraSection))
+                .thenComparingLong(entry -> entry.getValue().sequence())
+                .thenComparingInt(entry -> entry.getKey().x())
+                .thenComparingInt(entry -> entry.getKey().y())
+                .thenComparingInt(entry -> entry.getKey().z());
+    }
+
+    private static long sectionManhattanDistance(SectionKey key, CameraSection cameraSection) {
+        return absDifference(key.x(), cameraSection.x())
+                + absDifference(key.y(), cameraSection.y())
+                + absDifference(key.z(), cameraSection.z());
+    }
+
+    private static long absDifference(int first, int second) {
+        return Math.abs((long) first - second);
+    }
+
+    private static int blockToSectionCoord(double blockCoord) {
+        double sectionCoord = Math.floor(blockCoord / SectionVoxelSnapshot.SECTION_SIZE);
+        if (sectionCoord <= Integer.MIN_VALUE) {
+            return Integer.MIN_VALUE;
+        }
+        if (sectionCoord >= Integer.MAX_VALUE) {
+            return Integer.MAX_VALUE;
+        }
+        return (int) sectionCoord;
     }
 }
