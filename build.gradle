@@ -94,6 +94,14 @@ tasks.register('rendererUpdateLoopSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoopSelfTest'
 }
 
+tasks.register('renderObservationHooksSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs dependency-free self checks for render observation hook queues.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.output + sourceSets.main.output
+    mainClass = 'top.ceroxe.mcvulkanrt.bridge.RenderObservationHooksSelfTest'
+}
+
 tasks.register('rtCoreSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs dependency-free self checks for guarded RTCore update ingestion.'
@@ -111,6 +119,7 @@ tasks.register('rtPresentationBridgeSelfTest', JavaExec) {
 }
 
 tasks.named('check') {
+    dependsOn tasks.named('renderObservationHooksSelfTest')
     dependsOn tasks.named('rtCoreSelfTest')
     dependsOn tasks.named('rtPresentationBridgeSelfTest')
     dependsOn tasks.named('sceneDatabaseSelfTest')

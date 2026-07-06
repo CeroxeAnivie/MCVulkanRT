@@ -12,15 +12,20 @@ import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.renderer.RendererTelemetry;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
+import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Mixin 到 renderer core 的窄桥。
@@ -30,9 +35,18 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class RenderObservationHooks {
     private static final long ERROR_LOG_INTERVAL = 64L;
+    private static final int DEFAULT_MAX_CHUNK_SNAPSHOTS_PER_FRAME = 8;
+    private static final int CHUNK_PRIORITY_FAIR_DRAIN_INTERVAL = 8;
+    private static final int CHUNK_PRIORITY_FAIR_QUOTA_DIVISOR = 8;
+    private static final String MAX_CHUNK_SNAPSHOTS_PER_FRAME_PROPERTY =
+            "mcvulkanrt.bridge.maxChunkSnapshotsPerFrame";
     private static final AtomicLong hookErrors = new AtomicLong();
     private static final AtomicLong levelFrameStates = new AtomicLong();
+    private static final AtomicReference<RendererFrameState> LATEST_FRAME_STATE =
+            new AtomicReference<>(RendererFrameState.unavailable());
     private static final ChunkSectionExtractor CHUNK_SECTION_EXTRACTOR = new ChunkSectionExtractor();
+    private static final PendingChunkReplacements<LevelChunk> PENDING_CHUNK_REPLACEMENTS =
+            new PendingChunkReplacements<>();
     private static final Object PENDING_BLOCK_MUTATION_LOCK = new Object();
     private static final Map<SectionKey, PendingBlockMutationSection> PENDING_BLOCK_MUTATION_SECTIONS =
             new LinkedHashMap<>();
@@ -45,6 +59,7 @@ public final class RenderObservationHooks {
     }
 
     public static void frameEnd() {
+        flushPendingChunkReplacements();
         flushPendingBlockMutationSections();
         invokeCore("frameEnd", renderer -> renderer.onObservedFrameEnd());
     }
@@ -71,6 +86,7 @@ public final class RenderObservationHooks {
     ) {
         long sequence = levelFrameStates.incrementAndGet();
         if (cameraRenderState == null || projectionMatrix == null || targetWidth <= 0 || targetHeight <= 0) {
+            LATEST_FRAME_STATE.set(RendererFrameState.unavailable(sequence));
             invokeCore("levelRendererFrameState.unavailable", renderer ->
                     renderer.onObservedLevelFrameState(RendererFrameState.unavailable(sequence))
             );
@@ -79,6 +95,7 @@ public final class RenderObservationHooks {
 
         Vec3 cameraPos = cameraRenderState.pos;
         if (cameraPos == null) {
+            LATEST_FRAME_STATE.set(RendererFrameState.unavailable(sequence));
             invokeCore("levelRendererFrameState.missingCamera", renderer ->
                     renderer.onObservedLevelFrameState(RendererFrameState.unavailable(sequence))
             );
@@ -104,6 +121,7 @@ public final class RenderObservationHooks {
                 renderBlockOutline,
                 renderBlockEntities
         );
+        LATEST_FRAME_STATE.set(frameState);
         invokeCore("levelRendererFrameState", renderer -> renderer.onObservedLevelFrameState(frameState));
     }
 
@@ -179,18 +197,33 @@ public final class RenderObservationHooks {
         ChunkPos pos = chunk.getPos();
         discardPendingBlockMutationSections(pos);
         chunkPacketReplaced(pos);
-        invoke("chunkSnapshotReplaced", telemetry -> {
-            ChunkSnapshot snapshot = CHUNK_SECTION_EXTRACTOR.extract(chunk);
-            telemetry.onChunkSnapshotReplacement(snapshot);
-        });
+        PENDING_CHUNK_REPLACEMENTS.enqueue(new ChunkKey(pos.x(), pos.z()), chunk);
     }
 
     public static void chunkDropped(ChunkPos pos) {
         if (pos == null) {
             return;
         }
+        PENDING_CHUNK_REPLACEMENTS.discard(new ChunkKey(pos.x(), pos.z()));
         discardPendingBlockMutationSections(pos);
         invoke("chunkDropped", telemetry -> telemetry.onChunkUnload(pos.x(), pos.z()));
+    }
+
+    private static void flushPendingChunkReplacements() {
+        List<PendingChunk<LevelChunk>> pending = PENDING_CHUNK_REPLACEMENTS.drain(
+                maxChunkSnapshotsPerFrame(),
+                LATEST_FRAME_STATE.get()
+        );
+        for (PendingChunk<LevelChunk> chunk : pending) {
+            flushPendingChunkReplacement(chunk);
+        }
+    }
+
+    private static void flushPendingChunkReplacement(PendingChunk<LevelChunk> pending) {
+        invoke("chunkSnapshotReplaced", telemetry -> {
+            ChunkSnapshot snapshot = CHUNK_SECTION_EXTRACTOR.extract(pending.value());
+            telemetry.onChunkSnapshotReplacement(snapshot);
+        });
     }
 
     private static void flushPendingBlockMutationSections() {
@@ -223,6 +256,23 @@ public final class RenderObservationHooks {
     private static void discardPendingBlockMutationSections(ChunkPos pos) {
         synchronized (PENDING_BLOCK_MUTATION_LOCK) {
             PENDING_BLOCK_MUTATION_SECTIONS.keySet().removeIf(key -> key.x() == pos.x() && key.z() == pos.z());
+        }
+    }
+
+    private static int maxChunkSnapshotsPerFrame() {
+        return positiveIntProperty(MAX_CHUNK_SNAPSHOTS_PER_FRAME_PROPERTY, DEFAULT_MAX_CHUNK_SNAPSHOTS_PER_FRAME);
+    }
+
+    private static int positiveIntProperty(String name, int defaultValue) {
+        String value = System.getProperty(name);
+        if (value == null || value.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            int parsed = Integer.parseInt(value);
+            return parsed > 0 ? parsed : defaultValue;
+        } catch (NumberFormatException ignored) {
+            return defaultValue;
         }
     }
 
@@ -264,5 +314,176 @@ public final class RenderObservationHooks {
                 throw new IllegalArgumentException("pending block mutation section requires key and chunk");
             }
         }
+    }
+
+    static final class PendingChunkReplacements<T> {
+        private final LinkedHashMap<ChunkKey, PendingChunk<T>> pendingChunks = new LinkedHashMap<>();
+        private long nextPendingSequence = 1L;
+        private long cameraPriorityDrainFrames;
+
+        synchronized void enqueue(ChunkKey key, T value) {
+            if (key == null || value == null) {
+                throw new IllegalArgumentException("pending chunk replacement requires key and value");
+            }
+            PendingChunk<T> previous = pendingChunks.get(key);
+            long sequence = previous == null ? nextPendingSequence() : previous.sequence();
+            pendingChunks.put(key, new PendingChunk<>(key, value, sequence));
+        }
+
+        synchronized void discard(ChunkKey key) {
+            if (key == null) {
+                return;
+            }
+            pendingChunks.remove(key);
+        }
+
+        synchronized List<PendingChunk<T>> drain(int maxChunks, RendererFrameState frameState) {
+            if (maxChunks < 0) {
+                throw new IllegalArgumentException("maxChunks must not be negative");
+            }
+            int selectedCount = Math.min(maxChunks, pendingChunks.size());
+            if (selectedCount <= 0) {
+                return List.of();
+            }
+
+            List<ChunkKey> selectedKeys = selectPendingChunkKeys(selectedCount, frameState);
+            List<PendingChunk<T>> selectedChunks = new ArrayList<>(selectedKeys.size());
+            for (ChunkKey key : selectedKeys) {
+                PendingChunk<T> pending = pendingChunks.remove(key);
+                if (pending != null) {
+                    selectedChunks.add(pending);
+                }
+            }
+            return selectedChunks;
+        }
+
+        synchronized int pendingChunks() {
+            return pendingChunks.size();
+        }
+
+        synchronized void clear() {
+            pendingChunks.clear();
+            nextPendingSequence = 1L;
+            cameraPriorityDrainFrames = 0L;
+        }
+
+        private List<ChunkKey> selectPendingChunkKeys(int selectedCount, RendererFrameState frameState) {
+            RendererFrameState effectiveFrameState = frameState == null ? RendererFrameState.unavailable() : frameState;
+            if (!effectiveFrameState.valid() || pendingChunks.size() <= selectedCount) {
+                return oldestPendingChunkKeys(selectedCount);
+            }
+
+            cameraPriorityDrainFrames++;
+            LinkedHashSet<ChunkKey> selected = new LinkedHashSet<>(selectedCount);
+            // Keep a small FIFO escape hatch so far terrain eventually catches up while nearby chunks stream first.
+            addOldestPendingChunkKeys(selected, fairDrainSlots(selectedCount));
+
+            List<Map.Entry<ChunkKey, PendingChunk<T>>> prioritized = new ArrayList<>(pendingChunks.size());
+            for (Map.Entry<ChunkKey, PendingChunk<T>> entry : pendingChunks.entrySet()) {
+                if (!selected.contains(entry.getKey())) {
+                    prioritized.add(entry);
+                }
+            }
+            prioritized.sort(cameraPriorityComparator(effectiveFrameState));
+            for (Map.Entry<ChunkKey, PendingChunk<T>> entry : prioritized) {
+                if (selected.size() >= selectedCount) {
+                    break;
+                }
+                selected.add(entry.getKey());
+            }
+            return new ArrayList<>(selected);
+        }
+
+        private List<ChunkKey> oldestPendingChunkKeys(int count) {
+            LinkedHashSet<ChunkKey> selected = new LinkedHashSet<>(count);
+            addOldestPendingChunkKeys(selected, count);
+            return new ArrayList<>(selected);
+        }
+
+        private void addOldestPendingChunkKeys(Set<ChunkKey> selected, int count) {
+            if (count <= 0) {
+                return;
+            }
+            for (ChunkKey key : pendingChunks.keySet()) {
+                if (selected.size() >= count || selected.size() >= pendingChunks.size()) {
+                    return;
+                }
+                selected.add(key);
+            }
+        }
+
+        private int fairDrainSlots(int selectedCount) {
+            if (cameraPriorityDrainFrames % CHUNK_PRIORITY_FAIR_DRAIN_INTERVAL != 0L) {
+                return 0;
+            }
+            if (selectedCount <= 1) {
+                return selectedCount;
+            }
+            return Math.max(1, selectedCount / CHUNK_PRIORITY_FAIR_QUOTA_DIVISOR);
+        }
+
+        private long nextPendingSequence() {
+            if (nextPendingSequence == Long.MAX_VALUE) {
+                renumberPendingChunks();
+            }
+            return nextPendingSequence++;
+        }
+
+        private void renumberPendingChunks() {
+            long sequence = 1L;
+            for (Map.Entry<ChunkKey, PendingChunk<T>> entry : pendingChunks.entrySet()) {
+                PendingChunk<T> pending = entry.getValue();
+                entry.setValue(new PendingChunk<>(pending.key(), pending.value(), sequence++));
+            }
+            nextPendingSequence = sequence;
+        }
+    }
+
+    record PendingChunk<T>(ChunkKey key, T value, long sequence) {
+        PendingChunk {
+            if (key == null || value == null) {
+                throw new IllegalArgumentException("pending chunk requires key and value");
+            }
+            if (sequence <= 0L) {
+                throw new IllegalArgumentException("sequence must be positive");
+            }
+        }
+    }
+
+    private record CameraChunk(int x, int z) {
+        static CameraChunk from(RendererFrameState frameState) {
+            return new CameraChunk(blockToChunkCoord(frameState.cameraX()), blockToChunkCoord(frameState.cameraZ()));
+        }
+    }
+
+    private static <T> Comparator<Map.Entry<ChunkKey, PendingChunk<T>>> cameraPriorityComparator(
+            RendererFrameState frameState
+    ) {
+        CameraChunk cameraChunk = CameraChunk.from(frameState);
+        return Comparator
+                .comparingLong((Map.Entry<ChunkKey, PendingChunk<T>> entry) ->
+                        chunkManhattanDistance(entry.getKey(), cameraChunk))
+                .thenComparingLong(entry -> entry.getValue().sequence())
+                .thenComparingInt(entry -> entry.getKey().x())
+                .thenComparingInt(entry -> entry.getKey().z());
+    }
+
+    private static long chunkManhattanDistance(ChunkKey key, CameraChunk cameraChunk) {
+        return absDifference(key.x(), cameraChunk.x()) + absDifference(key.z(), cameraChunk.z());
+    }
+
+    private static long absDifference(int first, int second) {
+        return Math.abs((long) first - second);
+    }
+
+    private static int blockToChunkCoord(double blockCoord) {
+        double chunkCoord = Math.floor(blockCoord / 16.0D);
+        if (chunkCoord <= Integer.MIN_VALUE) {
+            return Integer.MIN_VALUE;
+        }
+        if (chunkCoord >= Integer.MAX_VALUE) {
+            return Integer.MAX_VALUE;
+        }
+        return (int) chunkCoord;
     }
 }

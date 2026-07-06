@@ -1,0 +1,119 @@
+package top.ceroxe.mcvulkanrt.bridge;
+
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
+import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
+
+import java.util.List;
+
+public final class RenderObservationHooksSelfTest {
+    private RenderObservationHooksSelfTest() {
+    }
+
+    public static void main(String[] args) {
+        coalescesChunkReplacementByKey();
+        discardsDroppedChunkReplacement();
+        prioritizesCameraAdjacentChunksDuringDrain();
+        periodicallyDrainsOldestChunkToAvoidStarvation();
+        System.out.println("RenderObservationHooksSelfTest passed");
+    }
+
+    private static void coalescesChunkReplacementByKey() {
+        RenderObservationHooks.PendingChunkReplacements<String> pending =
+                new RenderObservationHooks.PendingChunkReplacements<>();
+        ChunkKey key = new ChunkKey(4, 5);
+
+        pending.enqueue(key, "old");
+        pending.enqueue(key, "new");
+
+        List<RenderObservationHooks.PendingChunk<String>> drained = pending.drain(8, RendererFrameState.unavailable());
+        require(drained.size() == 1, "same chunk should be coalesced into one pending replacement");
+        require(drained.get(0).key().equals(key), "drained chunk key should match replacement key");
+        require(drained.get(0).value().equals("new"), "latest replacement payload should win");
+        require(pending.pendingChunks() == 0, "drain should remove selected replacement");
+    }
+
+    private static void discardsDroppedChunkReplacement() {
+        RenderObservationHooks.PendingChunkReplacements<String> pending =
+                new RenderObservationHooks.PendingChunkReplacements<>();
+        ChunkKey dropped = new ChunkKey(6, 7);
+        ChunkKey retained = new ChunkKey(7, 7);
+
+        pending.enqueue(dropped, "drop");
+        pending.enqueue(retained, "keep");
+        pending.discard(dropped);
+
+        List<RenderObservationHooks.PendingChunk<String>> drained = pending.drain(8, RendererFrameState.unavailable());
+        require(drained.size() == 1, "discard should remove only the dropped chunk");
+        require(drained.get(0).key().equals(retained), "retained chunk should still drain");
+    }
+
+    private static void prioritizesCameraAdjacentChunksDuringDrain() {
+        RenderObservationHooks.PendingChunkReplacements<String> pending =
+                new RenderObservationHooks.PendingChunkReplacements<>();
+        ChunkKey far = new ChunkKey(32, 32);
+        ChunkKey middle = new ChunkKey(8, 8);
+        ChunkKey near = new ChunkKey(0, 0);
+
+        pending.enqueue(far, "far");
+        pending.enqueue(middle, "middle");
+        pending.enqueue(near, "near");
+
+        RendererFrameState frameState = frameStateAt(11L, 1.0D, 65.0D, 1.0D);
+        List<RenderObservationHooks.PendingChunk<String>> first = pending.drain(1, frameState);
+        require(first.size() == 1 && first.get(0).key().equals(near),
+                "camera-adjacent chunk should drain before older far chunks");
+
+        List<RenderObservationHooks.PendingChunk<String>> second = pending.drain(1, frameState);
+        require(second.size() == 1 && second.get(0).key().equals(middle),
+                "remaining chunks should continue draining by camera distance");
+    }
+
+    private static void periodicallyDrainsOldestChunkToAvoidStarvation() {
+        RenderObservationHooks.PendingChunkReplacements<String> pending =
+                new RenderObservationHooks.PendingChunkReplacements<>();
+        ChunkKey farOld = new ChunkKey(128, 128);
+        RendererFrameState frameState = frameStateAt(12L, 1.0D, 65.0D, 1.0D);
+
+        pending.enqueue(farOld, "far-old");
+        for (int index = 0; index < 7; index++) {
+            pending.enqueue(new ChunkKey(index, 0), "near-" + index);
+            List<RenderObservationHooks.PendingChunk<String>> drained = pending.drain(1, frameState);
+            require(drained.size() == 1, "each pre-fairness drain should select one chunk");
+            require(!drained.get(0).key().equals(farOld),
+                    "old far chunk should wait while fairness interval has not elapsed");
+        }
+
+        pending.enqueue(new ChunkKey(7, 0), "near-7");
+        List<RenderObservationHooks.PendingChunk<String>> fairDrain = pending.drain(1, frameState);
+        require(fairDrain.size() == 1 && fairDrain.get(0).key().equals(farOld),
+                "oldest pending chunk should drain at the fairness interval");
+    }
+
+    private static RendererFrameState frameStateAt(long sequence, double cameraX, double cameraY, double cameraZ) {
+        return new RendererFrameState(
+                sequence,
+                true,
+                1280,
+                720,
+                cameraX,
+                cameraY,
+                cameraZ,
+                15.0F,
+                180.0F,
+                1.0F,
+                1.0F,
+                1.0F,
+                0.0F,
+                -1.0F,
+                0.0F,
+                true,
+                true
+        );
+    }
+
+    private static void require(boolean condition, String message) {
+        if (!condition) {
+            throw new AssertionError(message);
+        }
+    }
+}
