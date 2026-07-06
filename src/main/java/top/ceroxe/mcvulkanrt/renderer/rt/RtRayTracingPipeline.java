@@ -67,7 +67,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
     private final long descriptorSet;
     private final long pipelineLayout;
     private final long pipeline;
-    private final long boundTopLevelAccelerationStructure;
+    private long boundTopLevelAccelerationStructure;
     private final RtGpuBuffer shaderBindingTableBuffer;
     private final int shaderBindingTableBaseOffsetBytes;
     private final RtGpuImage outputImage;
@@ -262,6 +262,20 @@ final class RtRayTracingPipeline implements AutoCloseable {
         return BOOTSTRAP_OUTPUT_FORMAT;
     }
 
+    synchronized void bindTopLevelAccelerationStructure(RtAccelerationStructure topLevelAccelerationStructure) {
+        Objects.requireNonNull(topLevelAccelerationStructure, "topLevelAccelerationStructure");
+        if (closed) {
+            throw new IllegalStateException("ray tracing pipeline is already closed");
+        }
+        if (boundTopLevelAccelerationStructure == topLevelAccelerationStructure.handle()) {
+            return;
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            updateTopLevelAccelerationStructureDescriptor(stack, device, descriptorSet, topLevelAccelerationStructure);
+        }
+        boundTopLevelAccelerationStructure = topLevelAccelerationStructure.handle();
+    }
+
     String summary(String name) {
         return name
                 + "{pipeline=0x" + Long.toHexString(pipeline)
@@ -359,10 +373,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
             RtGpuImage outputImage
     ) {
         VkWriteDescriptorSetAccelerationStructureKHR accelerationStructureInfo =
-                VkWriteDescriptorSetAccelerationStructureKHR.calloc(stack)
-                        .sType$Default()
-                        .accelerationStructureCount(1)
-                        .pAccelerationStructures(stack.longs(topLevelAccelerationStructure.handle()));
+                accelerationStructureDescriptorInfo(stack, topLevelAccelerationStructure);
 
         VkDescriptorImageInfo.Buffer imageInfo = VkDescriptorImageInfo.calloc(1, stack);
         imageInfo.get(0)
@@ -371,14 +382,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 .imageLayout(VK10.VK_IMAGE_LAYOUT_GENERAL);
 
         VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(2, stack);
-        writes.get(0)
-                .sType$Default()
-                .pNext(accelerationStructureInfo.address())
-                .dstSet(descriptorSet)
-                .dstBinding(TLAS_BINDING)
-                .dstArrayElement(0)
-                .descriptorType(KHRAccelerationStructure.VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR)
-                .descriptorCount(1);
+        writeTopLevelAccelerationStructureDescriptor(writes.get(0), descriptorSet, accelerationStructureInfo);
         writes.get(1)
                 .sType$Default()
                 .dstSet(descriptorSet)
@@ -388,6 +392,45 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 .descriptorCount(1)
                 .pImageInfo(imageInfo);
         VK10.vkUpdateDescriptorSets(device, writes, null);
+    }
+
+    private static void updateTopLevelAccelerationStructureDescriptor(
+            MemoryStack stack,
+            VkDevice device,
+            long descriptorSet,
+            RtAccelerationStructure topLevelAccelerationStructure
+    ) {
+        VkWriteDescriptorSetAccelerationStructureKHR accelerationStructureInfo =
+                accelerationStructureDescriptorInfo(stack, topLevelAccelerationStructure);
+
+        VkWriteDescriptorSet.Buffer write = VkWriteDescriptorSet.calloc(1, stack);
+        writeTopLevelAccelerationStructureDescriptor(write.get(0), descriptorSet, accelerationStructureInfo);
+        VK10.vkUpdateDescriptorSets(device, write, null);
+    }
+
+    private static VkWriteDescriptorSetAccelerationStructureKHR accelerationStructureDescriptorInfo(
+            MemoryStack stack,
+            RtAccelerationStructure topLevelAccelerationStructure
+    ) {
+        return VkWriteDescriptorSetAccelerationStructureKHR.calloc(stack)
+                .sType$Default()
+                .accelerationStructureCount(1)
+                .pAccelerationStructures(stack.longs(topLevelAccelerationStructure.handle()));
+    }
+
+    private static void writeTopLevelAccelerationStructureDescriptor(
+            VkWriteDescriptorSet write,
+            long descriptorSet,
+            VkWriteDescriptorSetAccelerationStructureKHR accelerationStructureInfo
+    ) {
+        write
+                .sType$Default()
+                .pNext(accelerationStructureInfo.address())
+                .dstSet(descriptorSet)
+                .dstBinding(TLAS_BINDING)
+                .dstArrayElement(0)
+                .descriptorType(KHRAccelerationStructure.VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR)
+                .descriptorCount(1);
     }
 
     private static long createPipelineLayout(MemoryStack stack, VkDevice device, long descriptorSetLayout) {
