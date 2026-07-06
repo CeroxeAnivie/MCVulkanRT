@@ -35,7 +35,9 @@ import java.nio.ByteOrder;
 import java.nio.LongBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
+import top.ceroxe.mcvulkanrt.renderer.RendererCore;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
+import top.ceroxe.mcvulkanrt.renderer.RtPresentationBridge;
 
 /**
  * Minimal ray tracing pipeline bootstrap.
@@ -61,10 +63,13 @@ final class RtRayTracingPipeline implements AutoCloseable {
     private static final int BOOTSTRAP_OUTPUT_HEIGHT = 64;
     private static final int DEFAULT_FRAME_OUTPUT_WIDTH = 320;
     private static final int DEFAULT_FRAME_OUTPUT_HEIGHT = 180;
+    private static final int DEFAULT_FRAME_MAX_PIXELS = 1920 * 1080;
     private static final int DEFAULT_FRAME_DISPATCH_INTERVAL = 8;
+    private static final int PRESENTATION_FRAME_DISPATCH_INTERVAL = 1;
     private static final int BOOTSTRAP_OUTPUT_FORMAT = VK10.VK_FORMAT_R8G8B8A8_UNORM;
     private static final String FRAME_OUTPUT_WIDTH_PROPERTY = "mcvulkanrt.rt.output.width";
     private static final String FRAME_OUTPUT_HEIGHT_PROPERTY = "mcvulkanrt.rt.output.height";
+    private static final String FRAME_OUTPUT_MAX_PIXELS_PROPERTY = "mcvulkanrt.rt.output.maxPixels";
     private static final String FRAME_DISPATCH_INTERVAL_PROPERTY = "mcvulkanrt.rt.output.dispatchInterval";
     private static final String FRAME_READBACK_ENABLED_PROPERTY = "mcvulkanrt.rt.output.readback.enabled";
     private static final int FRAME_UNIFORM_BYTES = 96;
@@ -77,6 +82,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
     private static final int FRAME_UNIFORMS_BINDING = 4;
 
     private final VkDevice device;
+    private final long allocator;
     private final long descriptorSetLayout;
     private final long descriptorPool;
     private final long descriptorSet;
@@ -85,11 +91,12 @@ final class RtRayTracingPipeline implements AutoCloseable {
     private long boundTopLevelAccelerationStructure;
     private final RtGpuBuffer shaderBindingTableBuffer;
     private final int shaderBindingTableBaseOffsetBytes;
-    private final RtGpuImage outputImage;
+    private RtGpuImage outputImage;
     private final RtGpuBuffer frameUniformBuffer;
-    private final RtGpuBuffer frameReadbackBuffer;
+    private RtGpuBuffer frameReadbackBuffer;
     private final RtRayTracingPipelineProperties.ShaderBindingTableLayout shaderBindingTableLayout;
     private final BootstrapReadback bootstrapReadback;
+    private final FrameOutputConfig frameOutputConfig;
     private final int recursionDepth;
     private final int bootstrapDispatchWidth;
     private final int bootstrapDispatchHeight;
@@ -100,15 +107,17 @@ final class RtRayTracingPipeline implements AutoCloseable {
     private long skippedUnavailableFrameStates;
     private long skippedIntervalFrames;
     private long frameDispatches;
+    private long outputResourceReallocations;
     private long lastFrameDispatchMillis;
     private long maxFrameDispatchMillis;
     private long totalFrameDispatchMillis;
     private RtFrameSnapshot lastFrameReadback;
-    private boolean outputImageInGeneralLayout;
+    private int outputImageLayout;
     private boolean closed;
 
     private RtRayTracingPipeline(
             VkDevice device,
+            long allocator,
             long descriptorSetLayout,
             long descriptorPool,
             long descriptorSet,
@@ -122,15 +131,20 @@ final class RtRayTracingPipeline implements AutoCloseable {
             RtGpuBuffer frameReadbackBuffer,
             RtRayTracingPipelineProperties.ShaderBindingTableLayout shaderBindingTableLayout,
             BootstrapReadback bootstrapReadback,
+            FrameOutputConfig frameOutputConfig,
             int recursionDepth,
             int bootstrapDispatchWidth,
             int bootstrapDispatchHeight,
             int bootstrapDispatches,
             int frameDispatchInterval,
             boolean frameReadbackEnabled,
-            boolean outputImageInGeneralLayout
+            int outputImageLayout
     ) {
         this.device = Objects.requireNonNull(device, "device");
+        if (allocator == 0L) {
+            throw new IllegalArgumentException("allocator must not be null");
+        }
+        this.allocator = allocator;
         this.descriptorSetLayout = descriptorSetLayout;
         this.descriptorPool = descriptorPool;
         this.descriptorSet = descriptorSet;
@@ -147,6 +161,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
         this.frameReadbackBuffer = Objects.requireNonNull(frameReadbackBuffer, "frameReadbackBuffer");
         this.shaderBindingTableLayout = Objects.requireNonNull(shaderBindingTableLayout, "shaderBindingTableLayout");
         this.bootstrapReadback = Objects.requireNonNull(bootstrapReadback, "bootstrapReadback");
+        this.frameOutputConfig = Objects.requireNonNull(frameOutputConfig, "frameOutputConfig");
         this.recursionDepth = recursionDepth;
         this.bootstrapDispatchWidth = bootstrapDispatchWidth;
         this.bootstrapDispatchHeight = bootstrapDispatchHeight;
@@ -156,7 +171,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
         }
         this.frameDispatchInterval = frameDispatchInterval;
         this.frameReadbackEnabled = frameReadbackEnabled;
-        this.outputImageInGeneralLayout = outputImageInGeneralLayout;
+        this.outputImageLayout = outputImageLayout;
     }
 
     static RtRayTracingPipeline create(
@@ -208,9 +223,15 @@ final class RtRayTracingPipeline implements AutoCloseable {
                         compileShader("assets/mcvulkanrt/shaders/bootstrap.rchit", Shaderc.shaderc_closesthit_shader)
                 );
                 descriptorSetLayout = createDescriptorSetLayout(stack, device);
-                int frameOutputWidth = positiveIntProperty(FRAME_OUTPUT_WIDTH_PROPERTY, DEFAULT_FRAME_OUTPUT_WIDTH);
-                int frameOutputHeight = positiveIntProperty(FRAME_OUTPUT_HEIGHT_PROPERTY, DEFAULT_FRAME_OUTPUT_HEIGHT);
-                outputImage = createOutputImage(device, allocator, frameOutputWidth, frameOutputHeight);
+                boolean frameReadbackEnabled = frameReadbackEnabledByProperties();
+                FrameOutputConfig frameOutputConfig = frameOutputConfigByProperties(frameReadbackEnabled);
+                FrameOutputExtent initialOutputExtent = frameOutputConfig.initialExtent();
+                outputImage = createOutputImage(
+                        device,
+                        allocator,
+                        initialOutputExtent.width(),
+                        initialOutputExtent.height()
+                );
                 frameUniformBuffer = createFrameUniformBuffer(device, allocator);
                 bootstrapReadbackBuffer = createReadbackBuffer(
                         device,
@@ -218,7 +239,12 @@ final class RtRayTracingPipeline implements AutoCloseable {
                         BOOTSTRAP_OUTPUT_WIDTH,
                         BOOTSTRAP_OUTPUT_HEIGHT
                 );
-                frameReadbackBuffer = createReadbackBuffer(device, allocator, frameOutputWidth, frameOutputHeight);
+                frameReadbackBuffer = createReadbackBuffer(
+                        device,
+                        allocator,
+                        initialOutputExtent.width(),
+                        initialOutputExtent.height()
+                );
                 descriptorPool = createDescriptorPool(stack, device);
                 descriptorSet = allocateDescriptorSet(stack, device, descriptorPool, descriptorSetLayout);
                 updateDescriptors(
@@ -268,6 +294,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
 
                 RtRayTracingPipeline result = new RtRayTracingPipeline(
                         device,
+                        allocator,
                         descriptorSetLayout,
                         descriptorPool,
                         descriptorSet,
@@ -281,13 +308,14 @@ final class RtRayTracingPipeline implements AutoCloseable {
                         frameReadbackBuffer,
                         shaderBindingTable.layout(),
                         bootstrapReadback,
+                        frameOutputConfig,
                         1,
                         BOOTSTRAP_OUTPUT_WIDTH,
                         BOOTSTRAP_OUTPUT_HEIGHT,
                         1,
-                        positiveIntProperty(FRAME_DISPATCH_INTERVAL_PROPERTY, DEFAULT_FRAME_DISPATCH_INTERVAL),
-                        Boolean.getBoolean(FRAME_READBACK_ENABLED_PROPERTY),
-                        false
+                        frameDispatchIntervalByProperties(frameReadbackEnabled),
+                        frameReadbackEnabled,
+                        VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
                 );
                 descriptorSetLayout = 0L;
                 descriptorPool = 0L;
@@ -377,19 +405,23 @@ final class RtRayTracingPipeline implements AutoCloseable {
             return lastFrameReadback;
         }
 
+        ensureFrameOutputResources(frameState);
+
         long dispatchStart = System.nanoTime();
         commandContext.submitOneTime((commandBuffer, commandStack) -> {
             recordFrameUniformUpload(commandBuffer, commandStack, frameUniformBuffer, frameState, outputImage, WORLD_MODE);
-            if (!outputImageInGeneralLayout) {
+            if (outputImageLayout != VK10.VK_IMAGE_LAYOUT_GENERAL) {
                 recordImageLayoutTransition(
                         commandBuffer,
                         commandStack,
                         outputImage.image(),
-                        VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        outputImageLayout,
                         VK10.VK_IMAGE_LAYOUT_GENERAL,
-                        VK10.VK_ACCESS_TRANSFER_READ_BIT,
+                        outputImageLayout == VK10.VK_IMAGE_LAYOUT_UNDEFINED ? 0 : VK10.VK_ACCESS_TRANSFER_READ_BIT,
                         VK10.VK_ACCESS_SHADER_WRITE_BIT,
-                        VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        outputImageLayout == VK10.VK_IMAGE_LAYOUT_UNDEFINED
+                                ? VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT
+                                : VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
                         KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR
                 );
             }
@@ -409,7 +441,9 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 recordFrameReadback(commandBuffer, commandStack);
             }
         });
-        outputImageInGeneralLayout = !frameReadbackEnabled;
+        outputImageLayout = frameReadbackEnabled
+                ? VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+                : VK10.VK_IMAGE_LAYOUT_GENERAL;
 
         frameDispatches++;
         if (frameReadbackEnabled) {
@@ -427,6 +461,40 @@ final class RtRayTracingPipeline implements AutoCloseable {
 
     synchronized RtFrameSnapshot latestFrameSnapshot() {
         return lastFrameReadback;
+    }
+
+    private void ensureFrameOutputResources(RendererFrameState frameState) {
+        FrameOutputExtent desiredExtent = frameOutputConfig.resolve(frameState);
+        if (outputImage.width() == desiredExtent.width() && outputImage.height() == desiredExtent.height()) {
+            return;
+        }
+
+        RtGpuImage nextOutputImage = null;
+        RtGpuBuffer nextReadbackBuffer = null;
+        try {
+            nextOutputImage = createOutputImage(device, allocator, desiredExtent.width(), desiredExtent.height());
+            nextReadbackBuffer = createReadbackBuffer(device, allocator, desiredExtent.width(), desiredExtent.height());
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                updateOutputImageDescriptor(stack, device, descriptorSet, nextOutputImage);
+            }
+
+            RtGpuImage previousOutputImage = outputImage;
+            RtGpuBuffer previousReadbackBuffer = frameReadbackBuffer;
+            outputImage = nextOutputImage;
+            frameReadbackBuffer = nextReadbackBuffer;
+            outputImageLayout = VK10.VK_IMAGE_LAYOUT_UNDEFINED;
+            lastFrameReadback = null;
+            outputResourceReallocations++;
+            nextOutputImage = null;
+            nextReadbackBuffer = null;
+
+            previousReadbackBuffer.close();
+            previousOutputImage.close();
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            closeSuppressing(ex, nextReadbackBuffer);
+            closeSuppressing(ex, nextOutputImage);
+            throw ex;
+        }
     }
 
     String summary(String name) {
@@ -451,6 +519,9 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 + ", skippedIntervalFrames=" + skippedIntervalFrames
                 + ", frameDispatchInterval=" + frameDispatchInterval
                 + ", frameReadbackEnabled=" + frameReadbackEnabled
+                + ", outputResourceReallocations=" + outputResourceReallocations
+                + ", outputImageLayout=" + imageLayoutName(outputImageLayout)
+                + ", " + frameOutputConfig.summary("frameOutputConfig")
                 + ", lastFrameDispatchMillis=" + lastFrameDispatchMillis
                 + ", maxFrameDispatchMillis=" + maxFrameDispatchMillis
                 + ", totalFrameDispatchMillis=" + totalFrameDispatchMillis
@@ -609,6 +680,30 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 FRAME_UNIFORMS_BINDING,
                 bufferInfos.get(2)
         );
+        VK10.vkUpdateDescriptorSets(device, writes, null);
+    }
+
+    private static void updateOutputImageDescriptor(
+            MemoryStack stack,
+            VkDevice device,
+            long descriptorSet,
+            RtGpuImage outputImage
+    ) {
+        VkDescriptorImageInfo.Buffer imageInfo = VkDescriptorImageInfo.calloc(1, stack);
+        imageInfo.get(0)
+                .sampler(VK10.VK_NULL_HANDLE)
+                .imageView(outputImage.imageView())
+                .imageLayout(VK10.VK_IMAGE_LAYOUT_GENERAL);
+
+        VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(1, stack);
+        writes.get(0)
+                .sType$Default()
+                .dstSet(descriptorSet)
+                .dstBinding(OUTPUT_BINDING)
+                .dstArrayElement(0)
+                .descriptorType(VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+                .descriptorCount(1)
+                .pImageInfo(imageInfo);
         VK10.vkUpdateDescriptorSets(device, writes, null);
     }
 
@@ -1332,6 +1427,102 @@ final class RtRayTracingPipeline implements AutoCloseable {
         }
     }
 
+    private static int positiveOptionalIntProperty(String name) {
+        String value = System.getProperty(name);
+        if (value == null || value.isBlank()) {
+            return 0;
+        }
+        try {
+            int parsed = Integer.parseInt(value);
+            return parsed > 0 ? parsed : 0;
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
+    private static FrameOutputConfig frameOutputConfigByProperties(boolean frameReadbackEnabled) {
+        return frameOutputConfig(
+                positiveOptionalIntProperty(FRAME_OUTPUT_WIDTH_PROPERTY),
+                positiveOptionalIntProperty(FRAME_OUTPUT_HEIGHT_PROPERTY),
+                positiveIntProperty(FRAME_OUTPUT_MAX_PIXELS_PROPERTY, DEFAULT_FRAME_MAX_PIXELS),
+                frameReadbackEnabled
+        );
+    }
+
+    static FrameOutputConfig frameOutputConfig(
+            int configuredWidth,
+            int configuredHeight,
+            int maxPixels,
+            boolean frameReadbackEnabled
+    ) {
+        if (configuredWidth < 0 || configuredHeight < 0) {
+            throw new IllegalArgumentException("configured output dimensions must not be negative");
+        }
+        if (maxPixels <= 0) {
+            throw new IllegalArgumentException("maxPixels must be positive");
+        }
+
+        int fixedWidth = configuredWidth;
+        int fixedHeight = configuredHeight;
+        if (fixedWidth > 0 && fixedHeight == 0) {
+            fixedHeight = Math.max(1, Math.round(fixedWidth * (DEFAULT_FRAME_OUTPUT_HEIGHT / (float) DEFAULT_FRAME_OUTPUT_WIDTH)));
+        } else if (fixedHeight > 0 && fixedWidth == 0) {
+            fixedWidth = Math.max(1, Math.round(fixedHeight * (DEFAULT_FRAME_OUTPUT_WIDTH / (float) DEFAULT_FRAME_OUTPUT_HEIGHT)));
+        }
+
+        boolean fixed = fixedWidth > 0 && fixedHeight > 0;
+        return new FrameOutputConfig(
+                fixed ? fixedWidth : DEFAULT_FRAME_OUTPUT_WIDTH,
+                fixed ? fixedHeight : DEFAULT_FRAME_OUTPUT_HEIGHT,
+                maxPixels,
+                frameReadbackEnabled && !fixed
+        );
+    }
+
+    private static int frameDispatchIntervalByProperties(boolean frameReadbackEnabled) {
+        int configuredInterval = positiveOptionalIntProperty(FRAME_DISPATCH_INTERVAL_PROPERTY);
+        if (configuredInterval > 0) {
+            return configuredInterval;
+        }
+        return frameReadbackEnabled ? PRESENTATION_FRAME_DISPATCH_INTERVAL : DEFAULT_FRAME_DISPATCH_INTERVAL;
+    }
+
+    static boolean shouldEnableFrameReadback(
+            boolean explicitReadbackEnabled,
+            boolean presentationEnabled,
+            boolean renderReplacementEnabled
+    ) {
+        return explicitReadbackEnabled || presentationEnabled || renderReplacementEnabled;
+    }
+
+    private static boolean frameReadbackEnabledByProperties() {
+        return shouldEnableFrameReadback(
+                Boolean.getBoolean(FRAME_READBACK_ENABLED_PROPERTY),
+                Boolean.getBoolean(RtPresentationBridge.ENABLED_PROPERTY),
+                Boolean.getBoolean(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY)
+        );
+    }
+
+    private static void closeSuppressing(Throwable failure, AutoCloseable resource) {
+        if (resource == null) {
+            return;
+        }
+        try {
+            resource.close();
+        } catch (Exception ex) {
+            failure.addSuppressed(ex);
+        }
+    }
+
+    private static String imageLayoutName(int layout) {
+        return switch (layout) {
+            case VK10.VK_IMAGE_LAYOUT_UNDEFINED -> "UNDEFINED";
+            case VK10.VK_IMAGE_LAYOUT_GENERAL -> "GENERAL";
+            case VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL -> "TRANSFER_SRC_OPTIMAL";
+            default -> Integer.toString(layout);
+        };
+    }
+
     private static void recordByteArrayUpload(
             VkCommandBuffer commandBuffer,
             long buffer,
@@ -1455,6 +1646,77 @@ final class RtRayTracingPipeline implements AutoCloseable {
             case VK10.VK_ERROR_DEVICE_LOST -> "VK_ERROR_DEVICE_LOST";
             default -> Integer.toString(result);
         };
+    }
+
+    record FrameOutputConfig(
+            int baseWidth,
+            int baseHeight,
+            int maxPixels,
+            boolean followsRenderTarget
+    ) {
+        FrameOutputConfig {
+            if (baseWidth <= 0 || baseHeight <= 0) {
+                throw new IllegalArgumentException("frame output base dimensions must be positive");
+            }
+            if (maxPixels <= 0) {
+                throw new IllegalArgumentException("frame output maxPixels must be positive");
+            }
+        }
+
+        FrameOutputExtent initialExtent() {
+            return new FrameOutputExtent(baseWidth, baseHeight);
+        }
+
+        FrameOutputExtent resolve(RendererFrameState frameState) {
+            Objects.requireNonNull(frameState, "frameState");
+            if (!followsRenderTarget || !frameState.valid()) {
+                return initialExtent();
+            }
+            return FrameOutputExtent.fitWithin(frameState.targetWidth(), frameState.targetHeight(), maxPixels);
+        }
+
+        String summary(String name) {
+            return name
+                    + "{base=" + baseWidth + "x" + baseHeight
+                    + ", maxPixels=" + maxPixels
+                    + ", followsRenderTarget=" + followsRenderTarget
+                    + "}";
+        }
+    }
+
+    record FrameOutputExtent(int width, int height) {
+        FrameOutputExtent {
+            if (width <= 0 || height <= 0) {
+                throw new IllegalArgumentException("frame output extent must be positive");
+            }
+        }
+
+        static FrameOutputExtent fitWithin(int width, int height, int maxPixels) {
+            if (maxPixels <= 0) {
+                throw new IllegalArgumentException("maxPixels must be positive");
+            }
+            long pixels = (long) width * height;
+            if (pixels <= 0L) {
+                throw new IllegalArgumentException("frame output extent must be positive");
+            }
+            if (pixels <= maxPixels) {
+                return new FrameOutputExtent(width, height);
+            }
+
+            double scale = Math.sqrt(maxPixels / (double) pixels);
+            int scaledWidth = Math.max(1, (int) Math.floor(width * scale));
+            int scaledHeight = Math.max(1, (int) Math.floor(height * scale));
+            while ((long) scaledWidth * scaledHeight > maxPixels) {
+                if (scaledWidth >= scaledHeight && scaledWidth > 1) {
+                    scaledWidth--;
+                } else if (scaledHeight > 1) {
+                    scaledHeight--;
+                } else {
+                    break;
+                }
+            }
+            return new FrameOutputExtent(scaledWidth, scaledHeight);
+        }
     }
 
     private record CameraBasis(

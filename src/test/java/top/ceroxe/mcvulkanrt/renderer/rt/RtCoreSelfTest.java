@@ -50,6 +50,8 @@ public final class RtCoreSelfTest {
         packsSectionMaterialRecordsForClosestHitLookup();
         rejectsMismatchedTlasMaterialSnapshots();
         packsFrameUniformsWithStableLayout();
+        enablesReadbackWhenPresentationNeedsCpuFrames();
+        resolvesFrameOutputExtentForPresentation();
         summarizesRtFrameForegroundCoverage();
         defersSparseInitialWorldTlas();
         computesShaderBindingTableLayoutWithBaseAlignment();
@@ -409,6 +411,56 @@ public final class RtCoreSelfTest {
         require(buffer.getLong(80) == 123L, "frame sequence should be stored after frameInfo");
     }
 
+    private static void enablesReadbackWhenPresentationNeedsCpuFrames() {
+        require(
+                !RtRayTracingPipeline.shouldEnableFrameReadback(false, false, false),
+                "background RT dispatch should not force CPU readback when no presentation path needs it"
+        );
+        require(
+                RtRayTracingPipeline.shouldEnableFrameReadback(true, false, false),
+                "explicit readback property should enable frame snapshots"
+        );
+        require(
+                RtRayTracingPipeline.shouldEnableFrameReadback(false, true, false),
+                "presentation bridge requires CPU snapshots until shared-image presentation exists"
+        );
+        require(
+                RtRayTracingPipeline.shouldEnableFrameReadback(false, false, true),
+                "render replacement requires CPU snapshots until shared-image presentation exists"
+        );
+    }
+
+    private static void resolvesFrameOutputExtentForPresentation() {
+        RtRayTracingPipeline.FrameOutputConfig backgroundConfig =
+                RtRayTracingPipeline.frameOutputConfig(0, 0, 1280 * 720, false);
+        require(
+                backgroundConfig.resolve(frameState(124L, 1920, 1080)).equals(new RtRayTracingPipeline.FrameOutputExtent(320, 180)),
+                "background RT output should keep the conservative default extent"
+        );
+
+        RtRayTracingPipeline.FrameOutputConfig presentationConfig =
+                RtRayTracingPipeline.frameOutputConfig(0, 0, 1280 * 720, true);
+        require(
+                presentationConfig.resolve(frameState(125L, 1920, 1080)).equals(new RtRayTracingPipeline.FrameOutputExtent(1280, 720)),
+                "presentation output should follow the render target within the pixel budget"
+        );
+        require(
+                presentationConfig.resolve(frameState(126L, 854, 480)).equals(new RtRayTracingPipeline.FrameOutputExtent(854, 480)),
+                "presentation output should not upscale or distort a target already within budget"
+        );
+
+        RtRayTracingPipeline.FrameOutputConfig fixedFromWidth =
+                RtRayTracingPipeline.frameOutputConfig(854, 0, 1280 * 720, true);
+        require(
+                fixedFromWidth.initialExtent().equals(new RtRayTracingPipeline.FrameOutputExtent(854, 480)),
+                "single fixed width should infer the default 16:9 height"
+        );
+        require(
+                fixedFromWidth.resolve(frameState(127L, 1920, 1080)).equals(new RtRayTracingPipeline.FrameOutputExtent(854, 480)),
+                "explicit output size should take precedence over target-following"
+        );
+    }
+
     private static void summarizesRtFrameForegroundCoverage() {
         int background = rgba8(8, 14, 28, 255);
         byte[] bytes = new byte[3 * Integer.BYTES];
@@ -665,11 +717,15 @@ public final class RtCoreSelfTest {
     }
 
     private static RendererFrameState frameState(long sequence) {
+        return frameState(sequence, 640, 360);
+    }
+
+    private static RendererFrameState frameState(long sequence, int targetWidth, int targetHeight) {
         return new RendererFrameState(
                 sequence,
                 true,
-                640,
-                360,
+                targetWidth,
+                targetHeight,
                 1.0D,
                 2.0D,
                 3.0D,
