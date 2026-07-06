@@ -35,6 +35,7 @@ BOOTSTRAP_TLAS_MARKER = "bootstrapTlas{"
 SECTION_BLAS_CACHE_MARKER = "sectionBlasCache{"
 WORLD_TLAS_CACHE_MARKER = "worldTlasCache{"
 RAY_TRACING_PIPELINE_PROPERTIES_MARKER = "rayTracingPipelineProperties{"
+RAY_TRACING_PIPELINE_MARKER = "rayTracingPipeline{"
 NVIDIA_DEVICE_MARKER = "device=NVIDIA"
 DEFAULT_EXPECTED_MARKERS = (
     HOOK_AUDIT_MARKER,
@@ -49,6 +50,7 @@ DEFAULT_EXPECTED_MARKERS = (
     SECTION_BLAS_CACHE_MARKER,
     WORLD_TLAS_CACHE_MARKER,
     RAY_TRACING_PIPELINE_PROPERTIES_MARKER,
+    RAY_TRACING_PIPELINE_MARKER,
     DEVICE_ADDRESS_MARKER,
 )
 WINDOWS_GPU_PREFERENCE_KEY = r"Software\Microsoft\DirectX\UserGpuPreferences"
@@ -589,6 +591,7 @@ def interesting_log_lines(log_text: str) -> list[str]:
         "sectionBlasCache",
         "worldTlas",
         "rayTracingPipelineProperties",
+        "rayTracingPipeline",
         "observation hook failed",
         "Mixin apply failed",
         "Crash report",

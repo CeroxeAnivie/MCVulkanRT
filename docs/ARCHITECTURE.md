@@ -51,7 +51,7 @@ Fabric Loader entrypoint
 - Material / geometry / mesh cache 都消费同一个 `SceneUpdateBatch.removedSections()`，确保卸载 chunk 时三层 staging 数据同步失效。
 - Scene cache budget 只做 payload 估算、峰值记录和 over-budget 诊断，不做自动 eviction。当前阶段还没有最终可视化输出，自动驱逐会把 correctness 问题藏成缺面。
 - Vulkan RT capability probe 是延迟的一次性硬闸门：只创建临时 `VkInstance`，枚举 physical device extension 和 feature bit，随后立即销毁 instance。它不创建 logical device，不接管 queue/surface/swapchain，也不代表 RT renderer 已启用。
-- RTCore 是 renderer backend 的窄调用边界。当前生产路径在 capability gate 通过后创建独立 Vulkan logical device / queue / VMA allocator / command pool / device-address buffer / bootstrap BLAS / bootstrap TLAS / section BLAS cache / world TLAS cache，并复制 ray tracing pipeline / SBT 对齐限制，再接收不可变 `RendererFrameUpdate`；它仍不创建 surface、swapchain、descriptor pool、SBT 或 shader pipeline。
+- RTCore 是 renderer backend 的窄调用边界。当前生产路径在 capability gate 通过后创建独立 Vulkan logical device / queue / VMA allocator / command pool / device-address buffer / bootstrap BLAS / bootstrap TLAS / section BLAS cache / world TLAS cache，并创建最小 ray tracing pipeline / SBT bootstrap，再接收不可变 `RendererFrameUpdate`；它仍不创建 surface、swapchain、descriptor pool、output image 或 trace dispatch。
 - `RtResourceScope` 固定 native resource 生命周期纪律：按 retain 的逆序释放，单个 resource 关闭失败时继续释放剩余 resource，并把异常聚合抛出。当前它不创建任何 Vulkan handle。
 - Vulkan backend 负责 native handle、command queue、frame resource、BLAS/TLAS 的创建与释放。`RtSectionBlasCache` 只拥有 section BLAS；`RtWorldTlasCache` 只消费 section BLAS 的不可变实例快照和 revision，并在已有 TLAS 且 BLAS backlog 未清空时延后重建，避免 chunk streaming 时每帧同步重建大型 TLAS。
 - 反编译 Minecraft 只能作为只读审计材料，不能进入项目源码。
@@ -151,6 +151,7 @@ bootstrapTlas{handle=0x..., type=topLevel, storageBytes=..., buildScratchBytes=.
 sectionBlasCache{cachedSections=0, ...}
 worldTlasCache{hasTlas=false, ...}
 rayTracingPipelineProperties{shaderGroupHandleSize=..., shaderGroupHandleAlignment=..., shaderGroupBaseAlignment=..., maxRayRecursionDepth=...}
+rayTracingPipeline{pipeline=0x..., layout=0x..., groups=3, sbtBytes=..., sbtBuffer{...}}
 ```
 
 曾发现的 probe 缺陷：`VkExtensionProperties[]` 原先分配在 LWJGL `MemoryStack`，在本机驱动 extension 数量下触发 stack exhaustion。当前实现已改为显式 native buffer 并在 `finally` 中释放，避免 capability thread 异常退出后 renderer 卡在 `VULKAN_CAPABILITY_PROBE`。
@@ -168,9 +169,24 @@ Bootstrap BLAS
 Bootstrap TLAS
 Section BLAS cache
 World TLAS cache
+Ray tracing pipeline bootstrap
 ```
 
-这些 native handle 只由 `RtResourceScope` 管理，关闭时先等待 queue idle，再按 retain 逆序销毁 world TLAS cache、section BLAS cache、bootstrap TLAS、bootstrap BLAS、GPU buffer、command pool、VMA allocator、logical device 和 instance。
+这些 native handle 只由 `RtResourceScope` 管理，关闭时先等待 queue idle，再按 retain 逆序销毁 ray tracing pipeline、world TLAS cache、section BLAS cache、bootstrap TLAS、bootstrap BLAS、GPU buffer、command pool、VMA allocator、logical device 和 instance。
+
+## 长期兼容路线
+
+Sodium / Iris 兼容不是“随手支持 shader pack”的小功能，而是单独的长期工程：
+
+```text
+只读审计 Sodium / Iris 开源代码
+  -> 归纳 chunk renderer、resource reload、material/shader-pack、uniform、shadow pass、post-processing 模型
+  -> 建立与 MCVulkanRT renderer-owned scene database 的等价功能矩阵
+  -> 设计 Iris shader pack GLSL 转译/兼容层
+  -> 将传统 shader pack 语义桥接到 RTX material、lighting、denoise 和 temporal pipeline
+```
+
+这条路线进入实现前必须先固定审计记录和兼容性测试样本，不能在未读源码的情况下把 Iris/Sodium 行为靠猜测硬编码进 RT backend。
 
 ## 下一步关键决策
 

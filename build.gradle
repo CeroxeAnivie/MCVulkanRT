@@ -31,6 +31,7 @@ dependencies {
      */
     compileOnly 'org.lwjgl:lwjgl-vulkan:3.4.1'
     compileOnly 'org.lwjgl:lwjgl-vma:3.4.1'
+    compileOnly 'org.lwjgl:lwjgl-shaderc:3.4.1'
 }
 
 java {
