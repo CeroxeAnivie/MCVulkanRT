@@ -207,6 +207,7 @@ public final class RtCoreSelfTest {
                 32,
                 32,
                 64,
+                4096,
                 2
         );
 
@@ -223,6 +224,7 @@ public final class RtCoreSelfTest {
         require(layout.callable().offsetBytes() == 256, "empty callable region should still expose an aligned offset");
         require(layout.callable().sizeBytes() == 0, "empty callable region should be zero sized");
         require(layout.totalBytes() == 256, "SBT total size should be aligned to base alignment");
+        require(layout.baseAlignmentBytes() == 64, "SBT layout should retain base alignment for runtime address padding");
 
         byte[] handles = new byte[6 * 32];
         for (int group = 0; group < 6; group++) {

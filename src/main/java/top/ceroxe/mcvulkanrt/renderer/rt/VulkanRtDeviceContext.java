@@ -18,6 +18,7 @@ import org.lwjgl.vulkan.VkDevice;
 import org.lwjgl.vulkan.VkDeviceCreateInfo;
 import org.lwjgl.vulkan.VkDeviceQueueCreateInfo;
 import org.lwjgl.vulkan.VkExtensionProperties;
+import org.lwjgl.vulkan.VkFormatProperties;
 import org.lwjgl.vulkan.VkInstance;
 import org.lwjgl.vulkan.VkInstanceCreateInfo;
 import org.lwjgl.vulkan.VkPhysicalDevice;
@@ -140,6 +141,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             int scratchAlignment = queryAccelerationStructureScratchAlignment(stack, physicalDevice.device());
             RtRayTracingPipelineProperties rayTracingPipelineProperties =
                     RtRayTracingPipelineProperties.query(stack, physicalDevice.device());
+            requireBootstrapStorageImageFormat(stack, physicalDevice.device());
 
             long allocator = createAllocator(
                     stack,
@@ -194,6 +196,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                     device,
                     allocator,
                     commandContext,
+                    bootstrapTlas,
                     rayTracingPipelineProperties
             );
             contextScope.retain("rt ray tracing pipeline", rayTracingPipeline);
@@ -463,6 +466,15 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             throw new IllegalStateException("invalid acceleration structure scratch alignment: " + alignment);
         }
         return alignment;
+    }
+
+    private static void requireBootstrapStorageImageFormat(MemoryStack stack, VkPhysicalDevice physicalDevice) {
+        VkFormatProperties properties = VkFormatProperties.calloc(stack);
+        int format = RtRayTracingPipeline.bootstrapOutputFormat();
+        VK10.vkGetPhysicalDeviceFormatProperties(physicalDevice, format, properties);
+        if ((properties.optimalTilingFeatures() & VK10.VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) == 0) {
+            throw new IllegalStateException("selected physical device does not support storage image format: " + format);
+        }
     }
 
     private static int bootstrapBufferUsageFlags() {

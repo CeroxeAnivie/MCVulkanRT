@@ -4,6 +4,7 @@ import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.KHRAccelerationStructure;
+import org.lwjgl.vulkan.KHRRayTracingPipeline;
 import org.lwjgl.vulkan.VK10;
 import org.lwjgl.vulkan.VkAccelerationStructureInstanceKHR;
 import org.lwjgl.vulkan.VkAccelerationStructureBuildGeometryInfoKHR;
@@ -43,11 +44,17 @@ final class RtAccelerationStructure implements AutoCloseable {
     private static final int INSTANCE_MASK_ALL = 0xFF;
     private static final int MAX_INSTANCE_CUSTOM_INDEX = 0x00FF_FFFF;
     private static final int MAX_UPDATE_BUFFER_BYTES = 65_536;
+    // AS writes are consumed by both TLAS builds and the first ray traversal.
+    private static final int ACCELERATION_STRUCTURE_CONSUMER_STAGES =
+            KHRAccelerationStructure.VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR
+                    | KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR;
     private static final float[] BOOTSTRAP_TRIANGLE_POSITIONS = {
-            0.0f, 0.0f, 0.0f,
-            1.0f, 0.0f, 0.0f,
-            0.0f, 1.0f, 0.0f
+            -1.0f, -1.0f, 0.0f,
+            1.0f, -1.0f, 0.0f,
+            -1.0f, 1.0f, 0.0f,
+            1.0f, 1.0f, 0.0f
     };
+    private static final int[] BOOTSTRAP_TRIANGLE_INDICES = {0, 1, 2, 2, 1, 3};
 
     private final VkDevice device;
     private final RtGpuBuffer storageBuffer;
@@ -88,7 +95,7 @@ final class RtAccelerationStructure implements AutoCloseable {
                 commandContext,
                 scratchAlignmentBytes,
                 BOOTSTRAP_TRIANGLE_POSITIONS,
-                null,
+                BOOTSTRAP_TRIANGLE_INDICES,
                 "bootstrap BLAS"
         );
     }
@@ -196,6 +203,7 @@ final class RtAccelerationStructure implements AutoCloseable {
                     .type(KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR)
                     .flags(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)
                     .mode(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR)
+                    .geometryCount(geometry.remaining())
                     .pGeometries(geometry);
 
             IntBuffer maxPrimitiveCounts = stack.ints(primitiveCount);
@@ -299,6 +307,7 @@ final class RtAccelerationStructure implements AutoCloseable {
                     .type(KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR)
                     .flags(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)
                     .mode(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR)
+                    .geometryCount(geometry.remaining())
                     .pGeometries(geometry);
 
             IntBuffer maxPrimitiveCounts = stack.ints(instanceCount);
@@ -362,6 +371,10 @@ final class RtAccelerationStructure implements AutoCloseable {
 
     long deviceAddress() {
         return deviceAddress;
+    }
+
+    long handle() {
+        return accelerationStructure;
     }
 
     String summary(String name) {
@@ -559,7 +572,7 @@ final class RtAccelerationStructure implements AutoCloseable {
         VK10.vkCmdPipelineBarrier(
                 commandBuffer,
                 KHRAccelerationStructure.VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
-                KHRAccelerationStructure.VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                ACCELERATION_STRUCTURE_CONSUMER_STAGES,
                 0,
                 buildBarrier,
                 null,
@@ -612,7 +625,7 @@ final class RtAccelerationStructure implements AutoCloseable {
         VK10.vkCmdPipelineBarrier(
                 commandBuffer,
                 KHRAccelerationStructure.VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
-                KHRAccelerationStructure.VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                ACCELERATION_STRUCTURE_CONSUMER_STAGES,
                 0,
                 buildBarrier,
                 null,

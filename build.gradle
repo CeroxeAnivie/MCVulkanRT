@@ -68,6 +68,16 @@ tasks.withType(ProcessResources).configureEach {
     }
 }
 
+tasks.withType(JavaExec).configureEach {
+    javaLauncher = javaToolchains.launcherFor {
+        languageVersion = JavaLanguageVersion.of(project.java_version as int)
+    }
+}
+
+tasks.named('test') {
+    failOnNoDiscoveredTests = false
+}
+
 tasks.register('sceneDatabaseSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs dependency-free self checks for renderer scene database batching.'
@@ -90,4 +100,10 @@ tasks.register('rtCoreSelfTest', JavaExec) {
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.output + sourceSets.main.output
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.RtCoreSelfTest'
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('rtCoreSelfTest')
+    dependsOn tasks.named('sceneDatabaseSelfTest')
+    dependsOn tasks.named('rendererUpdateLoopSelfTest')
 }
