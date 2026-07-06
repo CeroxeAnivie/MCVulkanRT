@@ -25,6 +25,10 @@ final class RtCommandContext implements AutoCloseable {
     private final VkDevice device;
     private final VkQueue queue;
     private final long commandPool;
+    private long submissions;
+    private long lastSubmissionNanos;
+    private long maxSubmissionNanos;
+    private long totalSubmissionNanos;
     private boolean closed;
 
     private RtCommandContext(VkDevice device, VkQueue queue, long commandPool) {
@@ -75,9 +79,11 @@ final class RtCommandContext implements AutoCloseable {
                 VkSubmitInfo.Buffer submitInfo = VkSubmitInfo.calloc(1, stack)
                         .sType$Default()
                         .pCommandBuffers(commandBuffers);
+                long submitStart = System.nanoTime();
                 checkVk(VK10.vkQueueSubmit(queue, submitInfo, VK10.VK_NULL_HANDLE), "vkQueueSubmit");
                 submitted = true;
                 checkVk(VK10.vkQueueWaitIdle(queue), "vkQueueWaitIdle");
+                recordSubmission(System.nanoTime() - submitStart);
             } finally {
                 if (!submitted) {
                     VK10.vkQueueWaitIdle(queue);
@@ -88,7 +94,13 @@ final class RtCommandContext implements AutoCloseable {
     }
 
     String summary(String name) {
-        return name + "{commandPool=0x" + Long.toHexString(commandPool) + "}";
+        return name
+                + "{commandPool=0x" + Long.toHexString(commandPool)
+                + ", submissions=" + submissions
+                + ", lastSubmissionMillis=" + nanosToMillis(lastSubmissionNanos)
+                + ", maxSubmissionMillis=" + nanosToMillis(maxSubmissionNanos)
+                + ", totalSubmissionMillis=" + nanosToMillis(totalSubmissionNanos)
+                + "}";
     }
 
     @Override
@@ -111,6 +123,17 @@ final class RtCommandContext implements AutoCloseable {
         PointerBuffer commandBufferHandle = stack.mallocPointer(1);
         checkVk(VK10.vkAllocateCommandBuffers(device, allocateInfo, commandBufferHandle), "vkAllocateCommandBuffers");
         return new VkCommandBuffer(commandBufferHandle.get(0), device);
+    }
+
+    private void recordSubmission(long elapsedNanos) {
+        submissions++;
+        lastSubmissionNanos = elapsedNanos;
+        totalSubmissionNanos += elapsedNanos;
+        maxSubmissionNanos = Math.max(maxSubmissionNanos, elapsedNanos);
+    }
+
+    private static long nanosToMillis(long nanos) {
+        return nanos / 1_000_000L;
     }
 
     private static void checkVk(int result, String stage) {

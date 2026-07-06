@@ -48,6 +48,11 @@ final class RtSectionBlasCache implements AutoCloseable {
     private long fullResyncClears;
     private long cachedTriangles;
     private long totalTrianglesBuilt;
+    private long lastBuildBatchMillis;
+    private long maxBuildBatchMillis;
+    private long totalBuildBatchMillis;
+    private int lastBuildBatchSections;
+    private long lastBuildBatchTriangles;
     private long revision;
     private boolean closed;
 
@@ -150,7 +155,9 @@ final class RtSectionBlasCache implements AutoCloseable {
             trianglesInPass += mesh.triangleCount();
         }
         if (!buildBatch.isEmpty()) {
+            long buildStart = System.nanoTime();
             buildAndReplaceSections(buildBatch);
+            recordBuildBatchTelemetry(buildBatch, System.nanoTime() - buildStart);
         }
 
         if (builtInPass > 0) {
@@ -174,6 +181,11 @@ final class RtSectionBlasCache implements AutoCloseable {
                 + ", cachedTriangles=" + cachedTriangles
                 + ", pendingTriangles=" + pendingBuilds.pendingTriangles()
                 + ", totalTrianglesBuilt=" + totalTrianglesBuilt
+                + ", lastBuildBatchSections=" + lastBuildBatchSections
+                + ", lastBuildBatchTriangles=" + lastBuildBatchTriangles
+                + ", lastBuildBatchMillis=" + lastBuildBatchMillis
+                + ", maxBuildBatchMillis=" + maxBuildBatchMillis
+                + ", totalBuildBatchMillis=" + totalBuildBatchMillis
                 + ", revision=" + revision
                 + ", enqueuedSections=" + pendingBuilds.enqueuedSections()
                 + ", replacedPendingSections=" + pendingBuilds.replacedSections()
@@ -284,6 +296,19 @@ final class RtSectionBlasCache implements AutoCloseable {
         }
         totalTrianglesBuilt += mesh.triangleCount();
         revision++;
+    }
+
+    private void recordBuildBatchTelemetry(List<SectionTriangleMesh> meshes, long elapsedNanos) {
+        lastBuildBatchSections = meshes.size();
+        long triangles = 0L;
+        for (SectionTriangleMesh mesh : meshes) {
+            triangles += mesh.triangleCount();
+        }
+        lastBuildBatchTriangles = triangles;
+        long elapsedMillis = elapsedNanos / 1_000_000L;
+        lastBuildBatchMillis = elapsedMillis;
+        totalBuildBatchMillis += elapsedMillis;
+        maxBuildBatchMillis = Math.max(maxBuildBatchMillis, elapsedMillis);
     }
 
     private static void closeUnappliedResultsSuppressing(

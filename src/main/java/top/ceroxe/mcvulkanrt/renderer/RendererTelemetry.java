@@ -17,10 +17,17 @@ public final class RendererTelemetry {
     private static final long INITIAL_VERBOSE_EVENTS = 8;
     private static final long FRAME_LOG_INTERVAL = 600;
     private static final long WORLD_EVENT_LOG_INTERVAL = 256;
+    private static final long SLOW_FRAME_NANOS = 50_000_000L;
 
     private final SceneDatabase sceneDatabase;
     private final AtomicLong framesStarted = new AtomicLong();
     private final AtomicLong framesFinished = new AtomicLong();
+    private final AtomicLong lastFrameStartNanos = new AtomicLong();
+    private final AtomicLong lastFrameIntervalNanos = new AtomicLong();
+    private final AtomicLong maxFrameIntervalNanos = new AtomicLong();
+    private final AtomicLong totalFrameIntervalNanos = new AtomicLong();
+    private final AtomicLong sampledFrameIntervals = new AtomicLong();
+    private final AtomicLong slowFrameIntervals = new AtomicLong();
     private final AtomicLong gameLevelRenderStarted = new AtomicLong();
     private final AtomicLong gameLevelRenderFinished = new AtomicLong();
     private final AtomicLong levelRendererStarted = new AtomicLong();
@@ -36,16 +43,32 @@ public final class RendererTelemetry {
     }
 
     public void onFrameStart(boolean tick) {
+        long now = System.nanoTime();
+        long previousStart = lastFrameStartNanos.getAndSet(now);
+        if (previousStart != 0L) {
+            recordFrameInterval(now - previousStart);
+        }
         long frame = framesStarted.incrementAndGet();
         if (shouldLog(frame, FRAME_LOG_INTERVAL)) {
-            MCVulkanRT.LOGGER.info("frame lifecycle start count={}, tick={}, scene={}", frame, tick, sceneDatabase.summary());
+            MCVulkanRT.LOGGER.info(
+                    "frame lifecycle start count={}, tick={}, {}, scene={}",
+                    frame,
+                    tick,
+                    frameRateSummary(),
+                    sceneDatabase.summary()
+            );
         }
     }
 
     public void onFrameEnd() {
         long frame = framesFinished.incrementAndGet();
         if (shouldLog(frame, FRAME_LOG_INTERVAL)) {
-            MCVulkanRT.LOGGER.info("frame lifecycle end count={}, scene={}", frame, sceneDatabase.summary());
+            MCVulkanRT.LOGGER.info(
+                    "frame lifecycle end count={}, {}, scene={}",
+                    frame,
+                    frameRateSummary(),
+                    sceneDatabase.summary()
+            );
         }
     }
 
@@ -178,6 +201,7 @@ public final class RendererTelemetry {
 
     public String summary() {
         return "frames=" + framesFinished.get() + "/" + framesStarted.get()
+                + ", " + frameRateSummary()
                 + ", gameLevelRender=" + gameLevelRenderFinished.get() + "/" + gameLevelRenderStarted.get()
                 + ", levelRenderer=" + levelRendererFinished.get() + "/" + levelRendererStarted.get()
                 + ", sectionDirty=" + sectionDirtyEvents.get()
@@ -186,6 +210,43 @@ public final class RendererTelemetry {
                 + ", chunkPackets=" + chunkPacketReplacementEvents.get()
                 + ", chunkUnloads=" + chunkUnloadEvents.get()
                 + ", scene=" + sceneDatabase.summary();
+    }
+
+    private void recordFrameInterval(long intervalNanos) {
+        if (intervalNanos <= 0L) {
+            return;
+        }
+        lastFrameIntervalNanos.set(intervalNanos);
+        totalFrameIntervalNanos.addAndGet(intervalNanos);
+        sampledFrameIntervals.incrementAndGet();
+        maxFrameIntervalNanos.accumulateAndGet(intervalNanos, Math::max);
+        if (intervalNanos >= SLOW_FRAME_NANOS) {
+            slowFrameIntervals.incrementAndGet();
+        }
+    }
+
+    private String frameRateSummary() {
+        long samples = sampledFrameIntervals.get();
+        long lastNanos = lastFrameIntervalNanos.get();
+        long averageNanos = samples == 0L ? 0L : totalFrameIntervalNanos.get() / samples;
+        return "fpsCurrent=" + fpsString(lastNanos)
+                + ", fpsAverage=" + fpsString(averageNanos)
+                + ", frameMillisCurrent=" + nanosToMillis(lastNanos)
+                + ", frameMillisAverage=" + nanosToMillis(averageNanos)
+                + ", frameMillisMax=" + nanosToMillis(maxFrameIntervalNanos.get())
+                + ", slowFrames=" + slowFrameIntervals.get();
+    }
+
+    private static String fpsString(long frameNanos) {
+        if (frameNanos <= 0L) {
+            return "0.0";
+        }
+        long tenths = 10_000_000_000L / frameNanos;
+        return (tenths / 10L) + "." + (tenths % 10L);
+    }
+
+    private static long nanosToMillis(long nanos) {
+        return nanos / 1_000_000L;
     }
 
     private static boolean shouldLog(long count, long interval) {
