@@ -9,11 +9,15 @@ public final class SceneDatabaseSelfTest {
         handlesNegativeBlockCoordinates();
         expandsSmallRangesAndProtectsHugeRanges();
         handlesRangeNearIntegerLimit();
+        renderDirtyMarksDoNotRebuildSceneByDefault();
+        renderDirtyCompatibilityModeCanRebuildScene();
         repeatedKeysCanBeMarkedAfterDrain();
         drainsChunkSnapshotsWithDirtyBatch();
         unloadsChunkSnapshotsWithRemovalBatch();
         replacesChunkSnapshotAndRemovesStaleSections();
         omittedChunkSnapshotSectionsRemoveStaleSections();
+        replacesSingleBlockMutationSectionSnapshot();
+        removesSingleBlockMutationSectionSnapshotWhenItTurnsEmpty();
         protectsSectionVoxelSnapshotImmutability();
         protectsSectionSnapshotAccessorImmutability();
         encodesSectionSnapshotsAsPaletteRle();
@@ -91,6 +95,43 @@ public final class SceneDatabaseSelfTest {
                 Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE);
         SceneUpdateBatch hugeBoundaryRange = database.drainPendingUpdates();
         require(hugeBoundaryRange.fullResyncRequested(), "full integer range should request full resync without overflow");
+    }
+
+    private static void renderDirtyMarksDoNotRebuildSceneByDefault() {
+        String oldValue = System.getProperty("mcvulkanrt.scene.rebuildOnRenderDirty.enabled");
+        System.clearProperty("mcvulkanrt.scene.rebuildOnRenderDirty.enabled");
+        try {
+            SceneDatabase database = new SceneDatabase();
+            database.markRenderSectionDirty(1, 2, 3);
+            database.markRenderSectionRangeDirty(0, 0, 0, 1, 1, 1);
+
+            SceneUpdateBatch batch = database.drainPendingUpdates();
+            require(!batch.hasChanges(), "render dirty marks should not rebuild scene by default");
+            require(batch.totalSectionDirtyMarks() == 9L,
+                    "render dirty marks should still be counted for diagnostics");
+        } finally {
+            restoreProperty("mcvulkanrt.scene.rebuildOnRenderDirty.enabled", oldValue);
+        }
+    }
+
+    private static void renderDirtyCompatibilityModeCanRebuildScene() {
+        String oldValue = System.getProperty("mcvulkanrt.scene.rebuildOnRenderDirty.enabled");
+        System.setProperty("mcvulkanrt.scene.rebuildOnRenderDirty.enabled", "true");
+        try {
+            SceneDatabase database = new SceneDatabase();
+            database.markRenderSectionDirty(1, 2, 3);
+            database.markRenderSectionRangeDirty(0, 0, 0, 1, 1, 1);
+
+            SceneUpdateBatch batch = database.drainPendingUpdates();
+            require(batch.dirtySectionCount() == 9,
+                    "compatibility render dirty mode should emit dirty sections");
+            require(batch.dirtySections().contains(new SectionKey(1, 2, 3)),
+                    "compatibility render dirty mode should include single dirty section");
+            require(batch.totalSectionDirtyMarks() == 9L,
+                    "compatibility render dirty mode should preserve diagnostics");
+        } finally {
+            restoreProperty("mcvulkanrt.scene.rebuildOnRenderDirty.enabled", oldValue);
+        }
     }
 
     private static void repeatedKeysCanBeMarkedAfterDrain() {
@@ -180,6 +221,42 @@ public final class SceneDatabaseSelfTest {
                 "empty replacement snapshot should not emit a synthetic air section");
         require(batch.totalSectionSnapshotRemovals() == 1L,
                 "omitted replacement removal total mismatch");
+    }
+
+    private static void replacesSingleBlockMutationSectionSnapshot() {
+        SceneDatabase database = new SceneDatabase();
+        SectionKey key = new SectionKey(17, -1, 18);
+
+        database.replaceBlockMutationSectionSnapshot(filledSection(key, 71));
+        SceneUpdateBatch batch = database.drainPendingUpdates();
+
+        require(batch.dirtySections().contains(key),
+                "single block mutation snapshot should dirty its section");
+        require(batch.dirtyChunks().contains(key.chunkKey()),
+                "single block mutation snapshot should dirty its chunk");
+        require(batch.sectionSnapshots().get(key).blockStateIdAt(0, 0, 0) == 71,
+                "single block mutation snapshot should be emitted as payload");
+        require(batch.totalBlockMutationMarks() == 1L,
+                "single block mutation snapshot total mismatch");
+    }
+
+    private static void removesSingleBlockMutationSectionSnapshotWhenItTurnsEmpty() {
+        SceneDatabase database = new SceneDatabase();
+        SectionKey key = new SectionKey(19, 2, 20);
+
+        database.replaceBlockMutationSectionSnapshot(filledSection(key, 81));
+        database.drainPendingUpdates();
+        database.removeBlockMutationSectionSnapshot(key);
+        SceneUpdateBatch batch = database.drainPendingUpdates();
+
+        require(batch.removedSections().contains(key),
+                "single block mutation removal should remove old section payload");
+        require(batch.sectionSnapshotCount() == 0,
+                "single block mutation removal should not emit a replacement snapshot");
+        require(batch.totalSectionSnapshotRemovals() == 1L,
+                "single block mutation removal total mismatch");
+        require(batch.totalBlockMutationMarks() == 2L,
+                "single block mutation replacement and removal totals should both be counted");
     }
 
     private static void protectsSectionVoxelSnapshotImmutability() {
@@ -579,6 +656,14 @@ public final class SceneDatabaseSelfTest {
     private static void require(boolean condition, String message) {
         if (!condition) {
             throw new AssertionError(message);
+        }
+    }
+
+    private static void restoreProperty(String name, String value) {
+        if (value == null) {
+            System.clearProperty(name);
+        } else {
+            System.setProperty(name, value);
         }
     }
 }

@@ -144,6 +144,7 @@ public final class RendererCore implements AutoCloseable {
         }
         renderReplacementFrames.incrementAndGet();
         maybeLogPresentation();
+        maybeLogRenderReplacementFrame();
         return true;
     }
 
@@ -275,6 +276,20 @@ public final class RendererCore implements AutoCloseable {
         long logged = loggedPresentationFrames.incrementAndGet();
         if (logged <= INITIAL_PRESENTATION_LOGS || logged % PRESENTATION_LOG_INTERVAL == 0L) {
             MCVulkanRT.LOGGER.info("rt presentation frame ready: {}", summary.asLogFragment());
+        }
+    }
+
+    private void maybeLogRenderReplacementFrame() {
+        long frames = renderReplacementFrames.get();
+        if (frames <= INITIAL_PRESENTATION_LOGS || frames % PRESENTATION_LOG_INTERVAL == 0L) {
+            MCVulkanRT.LOGGER.info(
+                    "rt render replacement frame accepted: attempts={}, frames={}, skippedDisabled={}, skippedMissingSnapshot={}, skippedPresentation={}",
+                    renderReplacementAttempts.get(),
+                    frames,
+                    skippedRenderReplacementDisabled.get(),
+                    skippedRenderReplacementMissingSnapshot.get(),
+                    skippedRenderReplacementPresentation.get()
+            );
         }
     }
 

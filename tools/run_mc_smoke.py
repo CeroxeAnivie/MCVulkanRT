@@ -40,6 +40,7 @@ RAY_TRACING_BOOTSTRAP_DISPATCH_MARKER = "bootstrapDispatches=1"
 RAY_TRACING_BOOTSTRAP_READBACK_MARKER = "bootstrapReadback{"
 RAY_TRACING_RUNTIME_FRAME_MARKER = "rt frame snapshot ready:"
 RT_PRESENTATION_MARKER = "rt presentation frame ready:"
+RT_RENDER_REPLACEMENT_MARKER = "rt render replacement frame accepted:"
 NVIDIA_DEVICE_MARKER = "device=NVIDIA"
 EARLY_FAILURE_MARKERS = (
     "nativeBackendFailure=",
@@ -120,12 +121,17 @@ def main() -> int:
         "-Dmcvulkanrt.disableVulkanRtCapabilityProbe=false",
         *(
             ["-Dmcvulkanrt.presentation.enabled=true"]
-            if args.enable_presentation or args.require_presentation
+            if args.enable_presentation or args.require_presentation or args.require_render_replacement
             else []
         ),
         *(
             ["-Dmcvulkanrt.rt.output.readback.enabled=true"]
-            if args.require_runtime_frame or args.require_presentation
+            if args.require_runtime_frame or args.require_presentation or args.require_render_replacement
+            else []
+        ),
+        *(
+            ["-Dmcvulkanrt.renderReplacement.enabled=true"]
+            if args.enable_render_replacement or args.require_render_replacement
             else []
         ),
         f"-Xmx{args.max_heap}",
@@ -146,6 +152,8 @@ def main() -> int:
         expected_markers = (*expected_markers, RAY_TRACING_RUNTIME_FRAME_MARKER)
     if args.require_presentation:
         expected_markers = (*expected_markers, RT_PRESENTATION_MARKER)
+    if args.require_render_replacement:
+        expected_markers = (*expected_markers, RT_PRESENTATION_MARKER, RT_RENDER_REPLACEMENT_MARKER)
 
     return run_and_watch(
         command=command,
@@ -208,6 +216,16 @@ def parse_args() -> argparse.Namespace:
         "--require-presentation",
         action="store_true",
         help="Require both a real RT frame snapshot and the guarded presentation bridge marker.",
+    )
+    parser.add_argument(
+        "--enable-render-replacement",
+        action="store_true",
+        help="Enable the guarded LevelRenderer replacement gate without requiring it to produce a frame.",
+    )
+    parser.add_argument(
+        "--require-render-replacement",
+        action="store_true",
+        help="Require guarded LevelRenderer replacement to present a frame and cancel vanilla world rendering.",
     )
     parser.add_argument(
         "--no-high-performance-gpu-preference",

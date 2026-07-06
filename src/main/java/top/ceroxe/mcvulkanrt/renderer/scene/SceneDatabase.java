@@ -4,6 +4,7 @@ import java.util.HashSet;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -14,6 +15,8 @@ import java.util.Set;
  */
 public final class SceneDatabase {
     private static final long MAX_SECTION_RANGE_EXPANSION = 4096L;
+    private static final String REBUILD_ON_RENDER_DIRTY_PROPERTY =
+            "mcvulkanrt.scene.rebuildOnRenderDirty.enabled";
 
     private final Object lock = new Object();
     private final Set<SectionKey> dirtySections = new HashSet<>();
@@ -33,6 +36,16 @@ public final class SceneDatabase {
     public void markSectionDirty(int sectionX, int sectionY, int sectionZ) {
         synchronized (lock) {
             markSectionDirtyLocked(sectionX, sectionY, sectionZ);
+        }
+    }
+
+    public void markRenderSectionDirty(int sectionX, int sectionY, int sectionZ) {
+        synchronized (lock) {
+            if (rebuildOnRenderDirtyEnabled()) {
+                markSectionDirtyLocked(sectionX, sectionY, sectionZ);
+                return;
+            }
+            sectionDirtyMarks++;
         }
     }
 
@@ -65,10 +78,44 @@ public final class SceneDatabase {
         }
     }
 
+    public void markRenderSectionRangeDirty(int sectionMinX, int sectionMinY, int sectionMinZ,
+                                            int sectionMaxX, int sectionMaxY, int sectionMaxZ) {
+        if (rebuildOnRenderDirtyEnabled()) {
+            markSectionRangeDirty(sectionMinX, sectionMinY, sectionMinZ, sectionMaxX, sectionMaxY, sectionMaxZ);
+            return;
+        }
+
+        int minX = Math.min(sectionMinX, sectionMaxX);
+        int minY = Math.min(sectionMinY, sectionMaxY);
+        int minZ = Math.min(sectionMinZ, sectionMaxZ);
+        int maxX = Math.max(sectionMinX, sectionMaxX);
+        int maxY = Math.max(sectionMinY, sectionMaxY);
+        int maxZ = Math.max(sectionMinZ, sectionMaxZ);
+        synchronized (lock) {
+            sectionDirtyMarks += cappedSectionRangeVolume(minX, minY, minZ, maxX, maxY, maxZ);
+        }
+    }
+
     public void markBlockMutation(int blockX, int blockY, int blockZ) {
         synchronized (lock) {
             markSectionDirtyLocked(Math.floorDiv(blockX, 16), Math.floorDiv(blockY, 16), Math.floorDiv(blockZ, 16));
             blockMutationMarks++;
+        }
+    }
+
+    public void replaceBlockMutationSectionSnapshot(SectionVoxelSnapshot snapshot) {
+        Objects.requireNonNull(snapshot, "snapshot");
+        synchronized (lock) {
+            blockMutationMarks++;
+            replaceSectionSnapshotLocked(snapshot);
+        }
+    }
+
+    public void removeBlockMutationSectionSnapshot(SectionKey key) {
+        Objects.requireNonNull(key, "key");
+        synchronized (lock) {
+            blockMutationMarks++;
+            removeSectionSnapshotLocked(key);
         }
     }
 
@@ -90,9 +137,7 @@ public final class SceneDatabase {
             Set<SectionKey> incomingSections = new HashSet<>();
             for (SectionVoxelSnapshot section : snapshot.sections()) {
                 incomingSections.add(section.key());
-                sectionSnapshots.put(section.key(), section);
-                dirtySections.add(section.key());
-                removedSections.remove(section.key());
+                replaceSectionSnapshotLocked(section);
             }
             sectionSnapshotRemovals += removeStaleChunkSectionsLocked(chunkKey, incomingSections);
             chunkSnapshotReplacements++;
@@ -159,6 +204,31 @@ public final class SceneDatabase {
         }
         dirtySections.add(key);
         dirtyChunks.add(chunkKey);
+    }
+
+    private void replaceSectionSnapshotLocked(SectionVoxelSnapshot snapshot) {
+        SectionKey key = snapshot.key();
+        ChunkKey chunkKey = key.chunkKey();
+        if (unloadedChunks.contains(chunkKey)) {
+            return;
+        }
+        sectionSnapshots.put(key, snapshot);
+        dirtySections.add(key);
+        dirtyChunks.add(chunkKey);
+        removedSections.remove(key);
+    }
+
+    private void removeSectionSnapshotLocked(SectionKey key) {
+        ChunkKey chunkKey = key.chunkKey();
+        if (unloadedChunks.contains(chunkKey)) {
+            return;
+        }
+        dirtySections.remove(key);
+        if (sectionSnapshots.remove(key) != null) {
+            removedSections.add(key);
+            dirtyChunks.add(chunkKey);
+            sectionSnapshotRemovals++;
+        }
     }
 
     private int removeChunkSectionsLocked(ChunkKey chunkKey) {
@@ -238,5 +308,24 @@ public final class SceneDatabase {
         }
         long xyLength = xLength * yLength;
         return zLength > MAX_SECTION_RANGE_EXPANSION / xyLength;
+    }
+
+    private static long cappedSectionRangeVolume(int minX, int minY, int minZ,
+                                                 int maxX, int maxY, int maxZ) {
+        long xLength = axisLength(minX, maxX);
+        long yLength = axisLength(minY, maxY);
+        long zLength = axisLength(minZ, maxZ);
+        if (xLength > MAX_SECTION_RANGE_EXPANSION) {
+            return MAX_SECTION_RANGE_EXPANSION;
+        }
+        long xy = xLength * Math.min(yLength, Math.max(1L, MAX_SECTION_RANGE_EXPANSION / xLength));
+        if (xy >= MAX_SECTION_RANGE_EXPANSION) {
+            return MAX_SECTION_RANGE_EXPANSION;
+        }
+        return Math.min(MAX_SECTION_RANGE_EXPANSION, xy * zLength);
+    }
+
+    private static boolean rebuildOnRenderDirtyEnabled() {
+        return Boolean.getBoolean(REBUILD_ON_RENDER_DIRTY_PROPERTY);
     }
 }

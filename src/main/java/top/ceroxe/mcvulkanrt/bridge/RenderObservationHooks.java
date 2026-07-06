@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.world.level.ChunkPos;
@@ -11,7 +12,14 @@ import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.renderer.RendererTelemetry;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -25,6 +33,9 @@ public final class RenderObservationHooks {
     private static final AtomicLong hookErrors = new AtomicLong();
     private static final AtomicLong levelFrameStates = new AtomicLong();
     private static final ChunkSectionExtractor CHUNK_SECTION_EXTRACTOR = new ChunkSectionExtractor();
+    private static final Object PENDING_BLOCK_MUTATION_LOCK = new Object();
+    private static final Map<SectionKey, PendingBlockMutationSection> PENDING_BLOCK_MUTATION_SECTIONS =
+            new LinkedHashMap<>();
 
     private RenderObservationHooks() {
     }
@@ -34,6 +45,7 @@ public final class RenderObservationHooks {
     }
 
     public static void frameEnd() {
+        flushPendingBlockMutationSections();
         invokeCore("frameEnd", renderer -> renderer.onObservedFrameEnd());
     }
 
@@ -135,6 +147,23 @@ public final class RenderObservationHooks {
         invoke("blockStateChanged", telemetry -> telemetry.onBlockMutation(pos.getX(), pos.getY(), pos.getZ(), changed));
     }
 
+    public static void blockStateChanged(LevelChunk chunk, BlockPos pos, boolean changed) {
+        if (chunk == null || pos == null) {
+            return;
+        }
+        if (!changed) {
+            blockStateChanged(pos, false);
+            return;
+        }
+
+        int sectionY = SectionPos.blockToSectionCoord(pos.getY());
+        ChunkPos chunkPos = chunk.getPos();
+        SectionKey key = new SectionKey(chunkPos.x(), sectionY, chunkPos.z());
+        synchronized (PENDING_BLOCK_MUTATION_LOCK) {
+            PENDING_BLOCK_MUTATION_SECTIONS.put(key, new PendingBlockMutationSection(key, chunk, sectionY));
+        }
+    }
+
     public static void chunkPacketReplaced(ChunkPos pos) {
         if (pos == null) {
             return;
@@ -148,6 +177,7 @@ public final class RenderObservationHooks {
         }
 
         ChunkPos pos = chunk.getPos();
+        discardPendingBlockMutationSections(pos);
         chunkPacketReplaced(pos);
         invoke("chunkSnapshotReplaced", telemetry -> {
             ChunkSnapshot snapshot = CHUNK_SECTION_EXTRACTOR.extract(chunk);
@@ -159,7 +189,41 @@ public final class RenderObservationHooks {
         if (pos == null) {
             return;
         }
+        discardPendingBlockMutationSections(pos);
         invoke("chunkDropped", telemetry -> telemetry.onChunkUnload(pos.x(), pos.z()));
+    }
+
+    private static void flushPendingBlockMutationSections() {
+        List<PendingBlockMutationSection> pending;
+        synchronized (PENDING_BLOCK_MUTATION_LOCK) {
+            if (PENDING_BLOCK_MUTATION_SECTIONS.isEmpty()) {
+                return;
+            }
+            pending = new ArrayList<>(PENDING_BLOCK_MUTATION_SECTIONS.values());
+            PENDING_BLOCK_MUTATION_SECTIONS.clear();
+        }
+
+        for (PendingBlockMutationSection section : pending) {
+            flushPendingBlockMutationSection(section);
+        }
+    }
+
+    private static void flushPendingBlockMutationSection(PendingBlockMutationSection section) {
+        invoke("blockSectionSnapshotFlush", telemetry -> {
+            Optional<SectionVoxelSnapshot> snapshot =
+                    CHUNK_SECTION_EXTRACTOR.extractSection(section.chunk(), section.sectionY());
+            if (snapshot.isPresent()) {
+                telemetry.onBlockMutationSectionSnapshot(snapshot.get());
+                return;
+            }
+            telemetry.onBlockMutationSectionRemoved(section.key());
+        });
+    }
+
+    private static void discardPendingBlockMutationSections(ChunkPos pos) {
+        synchronized (PENDING_BLOCK_MUTATION_LOCK) {
+            PENDING_BLOCK_MUTATION_SECTIONS.keySet().removeIf(key -> key.x() == pos.x() && key.z() == pos.z());
+        }
     }
 
     private static void invoke(String hookName, TelemetryCall call) {
@@ -192,5 +256,13 @@ public final class RenderObservationHooks {
     @FunctionalInterface
     private interface CoreCall {
         void accept(top.ceroxe.mcvulkanrt.renderer.RendererCore renderer);
+    }
+
+    private record PendingBlockMutationSection(SectionKey key, LevelChunk chunk, int sectionY) {
+        private PendingBlockMutationSection {
+            if (key == null || chunk == null) {
+                throw new IllegalArgumentException("pending block mutation section requires key and chunk");
+            }
+        }
     }
 }

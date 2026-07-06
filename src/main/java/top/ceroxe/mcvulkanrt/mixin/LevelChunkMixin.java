@@ -30,7 +30,7 @@ public abstract class LevelChunkMixin {
             int flags,
             CallbackInfoReturnable<BlockState> callbackInfo
     ) {
-        RenderObservationHooks.blockStateChanged(pos, callbackInfo.getReturnValue() != null);
+        RenderObservationHooks.blockStateChanged((LevelChunk) (Object) this, pos, callbackInfo.getReturnValue() != null);
     }
 
     @Inject(

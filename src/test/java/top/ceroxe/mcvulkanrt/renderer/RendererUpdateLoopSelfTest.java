@@ -232,7 +232,7 @@ public final class RendererUpdateLoopSelfTest {
 
             waitUntilSummary(
                     loop,
-                    summary -> summaryValue(summary, "completedWaiting") > budget.maxCompletedBuildsWaiting(),
+                    summary -> summaryValue(summary, "completedWaiting") > budget.maxCompletedBuildsWaiting() + 1,
                     "background completions should be allowed to build a backlog"
             );
             RendererFrameUpdate built = loop.drainFrameUpdates();
