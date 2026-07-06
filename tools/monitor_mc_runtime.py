@@ -36,8 +36,7 @@ def main() -> int:
     args = parse_args()
     log_path = args.version_dir.resolve() / "logs" / "latest.log"
     samples: list[ProcessSample] = []
-    previous_sample: ProcessSample | None = None
-    last_log_size = 0
+    last_log_size = initial_log_offset(log_path, args.from_start)
     start = time.time()
     deadline = start + args.seconds
 
@@ -46,9 +45,6 @@ def main() -> int:
         sample = sample_java_process(args.pid)
         if sample is not None:
             samples.append(sample)
-        cpu_percent = sample_cpu_percent(previous_sample, sample)
-        if sample is not None:
-            previous_sample = sample
 
         log_lines, last_log_size = read_new_log_lines(log_path, last_log_size)
         interesting = [line for line in log_lines if any(needle in line for needle in INTERESTING_LOG_NEEDLES)]
@@ -59,9 +55,9 @@ def main() -> int:
         timestamp = time.strftime("%H:%M:%S")
         if interesting:
             for line in interesting[-args.max_log_lines_per_tick:]:
-                emit_csv_row(timestamp, sample, cpu_percent, line)
+                emit_csv_row(timestamp, sample, line)
         else:
-            emit_csv_row(timestamp, sample, cpu_percent, "")
+            emit_csv_row(timestamp, sample, "")
         time.sleep(args.interval)
 
     print_summary(samples)
@@ -82,47 +78,48 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--seconds", type=float, default=180.0)
     parser.add_argument("--interval", type=float, default=2.0)
     parser.add_argument("--max-log-lines-per-tick", type=int, default=4)
+    parser.add_argument(
+        "--from-start",
+        action="store_true",
+        help="Read existing latest.log content instead of only newly appended lines.",
+    )
     return parser.parse_args()
 
 
 def sample_java_process(pid: int | None) -> "ProcessSample | None":
-    command = [
-        "powershell.exe",
-        "-NoProfile",
-        "-Command",
-        process_query(pid),
-    ]
+    command = process_query(pid)
     completed = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if completed.returncode != 0 or not completed.stdout.strip():
         return None
 
-    lines = completed.stdout.strip().splitlines()
+    lines = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
     reader = csv.DictReader(lines)
-    rows = list(reader)
+    rows = [row for row in reader if row.get("IDProcess") and java_process_name(row.get("Name"))]
     if not rows:
         return None
 
     # Pick the largest Java process when a PID is not supplied; that is normally
     # Minecraft once it has reached the client.
-    row = max(rows, key=lambda item: int_or_zero(item.get("WorkingSet64")))
+    row = max(rows, key=lambda item: int_or_zero(item.get("WorkingSet")))
     return ProcessSample(
-        pid=int_or_zero(row.get("Id")),
-        cpu_seconds=float_or_zero(row.get("CPU")),
-        working_set_bytes=int_or_zero(row.get("WorkingSet64")),
-        captured_at=time.time(),
+        pid=int_or_zero(row.get("IDProcess")),
+        cpu_percent=float_or_zero(row.get("PercentProcessorTime")),
+        working_set_bytes=int_or_zero(row.get("WorkingSet")),
     )
 
 
-def process_query(pid: int | None) -> str:
+def process_query(pid: int | None) -> list[str]:
+    base = ["wmic", "path", "Win32_PerfFormattedData_PerfProc_Process"]
     if pid is not None:
-        return (
-            f"Get-Process -Id {pid} -ErrorAction SilentlyContinue "
-            "| Select-Object Id,CPU,WorkingSet64 | ConvertTo-Csv -NoTypeInformation"
-        )
-    return (
-        "Get-Process -Name java -ErrorAction SilentlyContinue "
-        "| Select-Object Id,CPU,WorkingSet64 | ConvertTo-Csv -NoTypeInformation"
-    )
+        base.extend(["where", f"IDProcess={pid}"])
+    base.extend(["get", "IDProcess,Name,PercentProcessorTime,WorkingSet", "/format:csv"])
+    return base
+
+
+def initial_log_offset(log_path: Path, from_start: bool) -> int:
+    if from_start or not log_path.is_file():
+        return 0
+    return log_path.stat().st_size
 
 
 def read_new_log_lines(log_path: Path, previous_size: int) -> tuple[list[str], int]:
@@ -139,29 +136,21 @@ def read_new_log_lines(log_path: Path, previous_size: int) -> tuple[list[str], i
     return data.decode("utf-8", errors="replace").splitlines(), size
 
 
-def sample_cpu_percent(previous: "ProcessSample | None", current: "ProcessSample | None") -> float | None:
-    if previous is None or current is None or previous.pid != current.pid:
-        return None
-    elapsed = current.captured_at - previous.captured_at
-    if elapsed <= 0.0:
-        return None
-    cpu_delta = current.cpu_seconds - previous.cpu_seconds
-    if cpu_delta < 0.0:
-        return None
-    return (cpu_delta / elapsed) * 100.0
-
-
-def emit_csv_row(timestamp: str, sample: "ProcessSample | None", cpu_percent: float | None, log_line: str) -> None:
+def emit_csv_row(timestamp: str, sample: "ProcessSample | None", log_line: str) -> None:
     if sample is None:
         print_csv([timestamp, "", "", "", log_line])
         return
     print_csv([
         timestamp,
         str(sample.pid),
-        "" if cpu_percent is None else f"{cpu_percent:.1f}",
+        f"{sample.cpu_percent:.1f}",
         f"{sample.working_set_bytes / (1024 * 1024):.1f}",
         log_line,
     ])
+
+
+def java_process_name(name: str | None) -> bool:
+    return (name or "").lower().startswith("java")
 
 
 def print_summary(samples: list["ProcessSample"]) -> None:
@@ -199,9 +188,8 @@ def float_or_zero(value: str | None) -> float:
 @dataclass(frozen=True)
 class ProcessSample:
     pid: int
-    cpu_seconds: float
+    cpu_percent: float
     working_set_bytes: int
-    captured_at: float
 
 
 if __name__ == "__main__":

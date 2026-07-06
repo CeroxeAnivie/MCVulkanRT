@@ -628,6 +628,10 @@ final class RtAccelerationStructure implements AutoCloseable {
         return accelerationStructure;
     }
 
+    long storageBytes() {
+        return storageBuffer.sizeBytes();
+    }
+
     String summary(String name) {
         return name
                 + "{handle=0x" + Long.toHexString(accelerationStructure)
