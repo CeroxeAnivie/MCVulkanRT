@@ -37,6 +37,8 @@ public final class RendererUpdateLoop implements AutoCloseable {
     private static final long UPDATE_LOG_INTERVAL = 256;
     private static final int DEFAULT_MAX_SECTION_SNAPSHOTS_PER_FRAME = 48;
     private static final int DEFAULT_MAX_COMPLETED_SECTION_BUILDS_PER_FRAME = 8;
+    private static final int MAX_DEFAULT_SECTION_BUILD_THREADS = 4;
+    private static final int RESERVED_SYSTEM_THREADS = 2;
     private static final int MIN_SECTION_SNAPSHOTS_PER_FRAME = 4;
     private static final long TARGET_UPDATE_NANOS = 4_000_000L;
     private static final long HIGH_UPDATE_NANOS = 8_000_000L;
@@ -456,7 +458,8 @@ public final class RendererUpdateLoop implements AutoCloseable {
 
     private static int defaultSectionBuildThreads() {
         int processors = Runtime.getRuntime().availableProcessors();
-        return Math.max(1, Math.min(2, processors / 4));
+        int availableForRenderer = Math.max(1, processors - RESERVED_SYSTEM_THREADS);
+        return Math.max(1, Math.min(MAX_DEFAULT_SECTION_BUILD_THREADS, availableForRenderer / 2));
     }
 
     private record CompletedBuildBatch(

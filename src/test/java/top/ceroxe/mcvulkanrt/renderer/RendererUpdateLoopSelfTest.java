@@ -23,6 +23,7 @@ public final class RendererUpdateLoopSelfTest {
         offloadsLargeChunkSnapshotBatches();
         keepsPumpingPendingWorkOnEmptySceneFrames();
         pausesSubmissionsWhenCpuPipelineIsBackpressured();
+        countsQueuedCpuWorkAsBackpressure();
         replacesStalePendingSectionWork();
         fastPathsEmptyAirSections();
         System.out.println("RendererUpdateLoopSelfTest passed");
@@ -139,6 +140,50 @@ public final class RendererUpdateLoopSelfTest {
 
             drainUntil(loop, update -> loop.summary().contains("submittedSectionBuilds=3")
                     && update.hasChanges(), "requeued sections should eventually submit and complete");
+        }
+    }
+
+    private static void countsQueuedCpuWorkAsBackpressure() {
+        SceneDatabase database = new SceneDatabase();
+        SceneCacheBudget budget = new SceneCacheBudget(
+                64L * 1024L,
+                64L * 1024L,
+                64L * 1024L,
+                2,
+                8,
+                8,
+                64L * 1024L
+        );
+        try (RendererUpdateLoop loop = new RendererUpdateLoop(
+                database,
+                new SectionMaterialCache(budget),
+                new SectionGeometryCache(new top.ceroxe.mcvulkanrt.renderer.scene.SectionMesher(), budget),
+                new SectionMeshCache(new top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshBuilder(), budget),
+                8,
+                8,
+                1,
+                budget,
+                false
+        )) {
+            database.replaceChunkSnapshot(new ChunkSnapshot(
+                    new ChunkKey(6, 7),
+                    0,
+                    List.of(
+                            filledSection(new SectionKey(6, 0, 7), 51),
+                            filledSection(new SectionKey(6, 1, 7), 52),
+                            filledSection(new SectionKey(6, 2, 7), 53),
+                            filledSection(new SectionKey(6, 3, 7), 54)
+                    )
+            ));
+
+            RendererFrameUpdate first = loop.drainFrameUpdates();
+            require(!first.hasChanges(), "queued-backpressure first frame should only submit CPU work");
+            require(loop.summary().contains("submittedSectionBuilds=2"),
+                    "queued CPU work should count against max in-flight submissions");
+            require(loop.summary().contains("pendingSceneSections=2"),
+                    "queued CPU work must leave excess scene sections pending");
+            require(loop.summary().contains("inFlightTasks="),
+                    "pipeline summary should expose queue-aware in-flight work");
         }
     }
 
