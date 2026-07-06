@@ -24,6 +24,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * 也使用显式状态机，而不是靠一堆 boolean 标记拼凑生命周期。</p>
  */
 public final class RendererCore implements AutoCloseable {
+    public static final String RENDER_REPLACEMENT_ENABLED_PROPERTY = "mcvulkanrt.renderReplacement.enabled";
+
     private static final long VULKAN_CAPABILITY_PROBE_DELAY_FRAMES = 120L;
     private static final long INITIAL_RTCORE_UPDATE_LOGS = 8L;
     private static final long RTCORE_UPDATE_LOG_INTERVAL = 256L;
@@ -32,7 +34,6 @@ public final class RendererCore implements AutoCloseable {
     private static final long INITIAL_PRESENTATION_LOGS = 4L;
     private static final long PRESENTATION_LOG_INTERVAL = 128L;
     private static final String DISABLE_VULKAN_CAPABILITY_PROBE_PROPERTY = "mcvulkanrt.disableVulkanRtCapabilityProbe";
-    private static final String ENABLE_RENDER_REPLACEMENT_PROPERTY = "mcvulkanrt.renderReplacement.enabled";
 
     private final AtomicReference<RendererState> state = new AtomicReference<>(RendererState.NEW);
     private final SceneDatabase sceneDatabase = new SceneDatabase();
@@ -298,7 +299,7 @@ public final class RendererCore implements AutoCloseable {
     }
 
     private static boolean renderReplacementEnabled() {
-        return Boolean.getBoolean(ENABLE_RENDER_REPLACEMENT_PROPERTY);
+        return Boolean.getBoolean(RENDER_REPLACEMENT_ENABLED_PROPERTY);
     }
 
     @Override
