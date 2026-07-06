@@ -26,10 +26,10 @@ import java.util.Set;
  * stall 面积压到一个明确、可调的预算边界内。</p>
  */
 final class RtSectionBlasCache implements AutoCloseable {
-    private static final int DEFAULT_MAX_BUILDS_PER_FRAME = 8;
-    private static final long DEFAULT_MAX_TRIANGLES_PER_FRAME = 96_000L;
-    private static final long TARGET_BUILD_NANOS = 3_000_000L;
-    private static final long HIGH_BUILD_NANOS = 7_000_000L;
+    private static final int DEFAULT_MAX_BUILDS_PER_FRAME = 16;
+    private static final long DEFAULT_MAX_TRIANGLES_PER_FRAME = 192_000L;
+    private static final long TARGET_BUILD_NANOS = 4_000_000L;
+    private static final long HIGH_BUILD_NANOS = 9_000_000L;
     private static final int MIN_ADAPTIVE_BUILDS_PER_FRAME = 1;
     private static final long MIN_ADAPTIVE_TRIANGLES_PER_FRAME = 12_000L;
     private static final String MAX_BUILDS_PER_FRAME_PROPERTY = "mcvulkanrt.rt.sectionBlas.maxBuildsPerFrame";
@@ -469,6 +469,8 @@ final class RtSectionBlasCache implements AutoCloseable {
         private final long minTriangles;
         private final long targetNanos;
         private final long highNanos;
+        private final int baselineBuilds;
+        private final long baselineTriangles;
         private int currentBuilds;
         private long currentTriangles;
 
@@ -504,8 +506,13 @@ final class RtSectionBlasCache implements AutoCloseable {
             this.minTriangles = minTriangles;
             this.targetNanos = targetNanos;
             this.highNanos = highNanos;
-            this.currentBuilds = maxBuilds;
-            this.currentTriangles = maxTriangles;
+            this.baselineBuilds = Math.min(maxBuilds, Math.max(minBuilds, DEFAULT_MAX_BUILDS_PER_FRAME / 2));
+            this.baselineTriangles = Math.min(
+                    maxTriangles,
+                    Math.max(minTriangles, DEFAULT_MAX_TRIANGLES_PER_FRAME / 2L)
+            );
+            this.currentBuilds = baselineBuilds;
+            this.currentTriangles = baselineTriangles;
         }
 
         Limits currentLimits() {
@@ -522,15 +529,15 @@ final class RtSectionBlasCache implements AutoCloseable {
                 return;
             }
             if (hasBacklog && elapsedNanos < targetNanos) {
-                currentBuilds = Math.min(maxBuilds, currentBuilds + 1);
-                currentTriangles = Math.min(maxTriangles, currentTriangles + Math.max(minTriangles, maxTriangles / 8L));
+                currentBuilds = Math.min(maxBuilds, currentBuilds + Math.max(1, maxBuilds / 4));
+                currentTriangles = Math.min(maxTriangles, currentTriangles + Math.max(minTriangles, maxTriangles / 4L));
             }
         }
 
         void recordIdle(boolean hasBacklog) {
             if (!hasBacklog) {
-                currentBuilds = maxBuilds;
-                currentTriangles = maxTriangles;
+                currentBuilds = baselineBuilds;
+                currentTriangles = baselineTriangles;
             }
         }
 

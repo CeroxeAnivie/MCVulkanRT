@@ -6,5 +6,5 @@ hitAttributeEXT vec2 hitAttributes;
 
 void main()
 {
-    payload = vec4(1.0, 0.0, 0.0, 1.0);
+    payload = vec4(32.0 / 255.0, 128.0 / 255.0, 1.0, 1.0);
 }

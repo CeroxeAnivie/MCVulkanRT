@@ -315,6 +315,20 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 + ", " + sectionMeshCache.summary().asLogFragment();
     }
 
+    public BacklogSnapshot backlogSnapshot() {
+        return new BacklogSnapshot(
+                pendingSceneWork.pendingSectionSnapshots(),
+                pendingSceneWork.pendingRemovedSections(),
+                sectionBuildPipeline.pendingSectionBuilds(),
+                sectionBuildPipeline.completedSectionBuildsWaiting(),
+                adaptiveSectionSnapshotsPerFrame,
+                maxSectionSnapshotsPerFrame,
+                maxCompletedSectionBuildsPerFrame,
+                budget.maxCpuBuildsInFlight(),
+                budget.maxCompletedBuildsWaiting()
+        );
+    }
+
     @Override
     public void close() {
         pendingSceneWork.clear();
@@ -419,20 +433,21 @@ public final class RendererUpdateLoop implements AutoCloseable {
             return maxCompletedSectionBuildsPerFrame;
         }
 
-        int resultsToResumeSubmissions = Math.max(
-                0,
-                completedWaiting - budget.maxCompletedBuildsWaiting() + 1
+        int lowWatermark = Math.max(
+                maxCompletedSectionBuildsPerFrame,
+                budget.maxCompletedBuildsWaiting() / 2
         );
+        int resultsToRestoreHeadroom = Math.max(0, completedWaiting - lowWatermark);
         int burstLimit = Math.max(
                 maxCompletedSectionBuildsPerFrame,
                 Math.min(
                         budget.maxCpuBuildsInFlight(),
-                        Math.max(budget.maxCompletedBuildsWaiting() + 1, adaptiveSectionSnapshotsPerFrame)
+                        Math.max(budget.maxCompletedBuildsWaiting(), adaptiveSectionSnapshotsPerFrame)
                 )
         );
         return Math.min(
                 completedWaiting,
-                Math.min(burstLimit, Math.max(maxCompletedSectionBuildsPerFrame, resultsToResumeSubmissions))
+                Math.min(burstLimit, Math.max(maxCompletedSectionBuildsPerFrame, resultsToRestoreHeadroom))
         );
     }
 
@@ -519,6 +534,56 @@ public final class RendererUpdateLoop implements AutoCloseable {
 
         int size() {
             return snapshots.size();
+        }
+    }
+
+    public record BacklogSnapshot(
+            int pendingSceneSections,
+            int pendingSceneRemovals,
+            int pendingCpuBuilds,
+            int completedCpuBuildsWaiting,
+            int adaptiveSectionSnapshotsPerFrame,
+            int maxSectionSnapshotsPerFrame,
+            int maxCompletedSectionBuildsPerFrame,
+            int maxCpuBuildsInFlight,
+            int maxCompletedBuildsWaiting
+    ) {
+        public BacklogSnapshot {
+            requireNonNegative(pendingSceneSections, "pendingSceneSections");
+            requireNonNegative(pendingSceneRemovals, "pendingSceneRemovals");
+            requireNonNegative(pendingCpuBuilds, "pendingCpuBuilds");
+            requireNonNegative(completedCpuBuildsWaiting, "completedCpuBuildsWaiting");
+            requirePositive(adaptiveSectionSnapshotsPerFrame, "adaptiveSectionSnapshotsPerFrame");
+            requirePositive(maxSectionSnapshotsPerFrame, "maxSectionSnapshotsPerFrame");
+            requirePositive(maxCompletedSectionBuildsPerFrame, "maxCompletedSectionBuildsPerFrame");
+            requirePositive(maxCpuBuildsInFlight, "maxCpuBuildsInFlight");
+            requirePositive(maxCompletedBuildsWaiting, "maxCompletedBuildsWaiting");
+        }
+
+        public static BacklogSnapshot empty() {
+            return new BacklogSnapshot(0, 0, 0, 0, 1, 1, 1, 1, 1);
+        }
+
+        public boolean isCpuBackpressured() {
+            return pendingCpuBuilds >= maxCpuBuildsInFlight
+                    || completedCpuBuildsWaiting >= maxCompletedBuildsWaiting;
+        }
+
+        public boolean hasLargeSceneBacklog() {
+            long sectionBudget = Math.max(maxSectionSnapshotsPerFrame, adaptiveSectionSnapshotsPerFrame);
+            return pendingSceneSections >= sectionBudget * 4L;
+        }
+
+        private static void requireNonNegative(int value, String name) {
+            if (value < 0) {
+                throw new IllegalArgumentException(name + " must not be negative");
+            }
+        }
+
+        private static void requirePositive(int value, String name) {
+            if (value <= 0) {
+                throw new IllegalArgumentException(name + " must be positive");
+            }
         }
     }
 

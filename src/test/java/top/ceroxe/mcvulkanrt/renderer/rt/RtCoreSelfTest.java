@@ -305,7 +305,7 @@ public final class RtCoreSelfTest {
 
         budget.recordBuild(1_000_000L, true);
         RtSectionBlasCache.AdaptiveBuildBudget.Limits recovered = budget.currentLimits();
-        require(recovered.maxBuilds() == 5, "fast backlogged builds should recover build count gradually");
+        require(recovered.maxBuilds() == 6, "fast backlogged builds should recover build count quickly without overshooting");
         require(recovered.maxTriangles() > reduced.maxTriangles(), "fast backlogged builds should recover triangle count");
 
         budget.recordIdle(false);
@@ -315,8 +315,12 @@ public final class RtCoreSelfTest {
     }
 
     private static void keepsDefaultRtPendingMeshSectionBudgetAlignedWithStreaming() {
-        require(top.ceroxe.mcvulkanrt.renderer.scene.SceneCacheBudget.DEFAULT.maxRtPendingMeshSections() >= 2048,
-                "default RT pending mesh section budget should tolerate world-load bursts");
+        top.ceroxe.mcvulkanrt.renderer.scene.SceneCacheBudget budget =
+                top.ceroxe.mcvulkanrt.renderer.scene.SceneCacheBudget.DEFAULT;
+        require(budget.maxRtPendingMeshSections() >= 8192,
+                "default RT pending mesh section budget should tolerate sustained world-load bursts");
+        require(budget.maxRtPendingMeshBytes() >= 384L * 1024L * 1024L,
+                "default RT pending mesh byte budget should avoid dropping normal view-distance bursts");
     }
 
     private static void computesShaderBindingTableLayoutWithBaseAlignment() {
