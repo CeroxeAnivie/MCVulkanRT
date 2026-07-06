@@ -38,6 +38,8 @@ RAY_TRACING_PIPELINE_PROPERTIES_MARKER = "rayTracingPipelineProperties{"
 RAY_TRACING_PIPELINE_MARKER = "rayTracingPipeline{"
 RAY_TRACING_BOOTSTRAP_DISPATCH_MARKER = "bootstrapDispatches=1"
 RAY_TRACING_BOOTSTRAP_READBACK_MARKER = "bootstrapReadback{"
+RAY_TRACING_RUNTIME_FRAME_MARKER = "rt frame snapshot ready:"
+RT_PRESENTATION_MARKER = "rtPresentation{enabled=true"
 NVIDIA_DEVICE_MARKER = "device=NVIDIA"
 EARLY_FAILURE_MARKERS = (
     "nativeBackendFailure=",
@@ -112,6 +114,11 @@ def main() -> int:
         str(java_exe),
         "-Dfile.encoding=UTF-8",
         "-Dmcvulkanrt.disableVulkanRtCapabilityProbe=false",
+        *(
+            ["-Dmcvulkanrt.presentation.enabled=true"]
+            if args.enable_presentation or args.require_presentation
+            else []
+        ),
         f"-Xmx{args.max_heap}",
         *([] if args.use_jvmci_compiler else ["-XX:-UseJVMCICompiler"]),
         *jvm_args,
@@ -126,6 +133,10 @@ def main() -> int:
     expected_markers = DEFAULT_EXPECTED_MARKERS
     if args.require_nvidia_device:
         expected_markers = (*expected_markers, NVIDIA_DEVICE_MARKER)
+    if args.require_runtime_frame or args.require_presentation:
+        expected_markers = (*expected_markers, RAY_TRACING_RUNTIME_FRAME_MARKER)
+    if args.require_presentation:
+        expected_markers = (*expected_markers, RT_PRESENTATION_MARKER)
 
     return run_and_watch(
         command=command,
@@ -164,6 +175,21 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--keep-natives", action="store_true", help="Keep temporary native extraction directory.")
     parser.add_argument("--dry-run", action="store_true", help="Print the resolved launch command and exit.")
+    parser.add_argument(
+        "--enable-presentation",
+        action="store_true",
+        help="Enable the guarded runtime RT presentation bridge for this smoke launch.",
+    )
+    parser.add_argument(
+        "--require-runtime-frame",
+        action="store_true",
+        help="Require a real RT frame snapshot after the renderer starts submitting frame state.",
+    )
+    parser.add_argument(
+        "--require-presentation",
+        action="store_true",
+        help="Require both a real RT frame snapshot and the guarded presentation bridge marker.",
+    )
     parser.add_argument(
         "--no-high-performance-gpu-preference",
         dest="prefer_high_performance_gpu",
@@ -631,6 +657,8 @@ def interesting_log_lines(log_text: str) -> list[str]:
         "worldTlas",
         "rayTracingPipelineProperties",
         "rayTracingPipeline",
+        "rt frame snapshot ready",
+        "rtPresentation",
         "observation hook failed",
         "Mixin apply failed",
         "Crash report",

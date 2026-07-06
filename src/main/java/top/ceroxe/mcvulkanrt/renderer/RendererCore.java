@@ -27,6 +27,8 @@ public final class RendererCore implements AutoCloseable {
     private static final long VULKAN_CAPABILITY_PROBE_DELAY_FRAMES = 120L;
     private static final long INITIAL_RTCORE_UPDATE_LOGS = 8L;
     private static final long RTCORE_UPDATE_LOG_INTERVAL = 256L;
+    private static final long INITIAL_RT_FRAME_SNAPSHOT_LOGS = 4L;
+    private static final long RT_FRAME_SNAPSHOT_LOG_INTERVAL = 128L;
     private static final String DISABLE_VULKAN_CAPABILITY_PROBE_PROPERTY = "mcvulkanrt.disableVulkanRtCapabilityProbe";
 
     private final AtomicReference<RendererState> state = new AtomicReference<>(RendererState.NEW);
@@ -45,6 +47,8 @@ public final class RendererCore implements AutoCloseable {
     );
     private final AtomicLong observedFrameEnds = new AtomicLong();
     private final AtomicLong loggedRtCoreFrameUpdates = new AtomicLong();
+    private final AtomicLong loggedRtFrameSnapshots = new AtomicLong();
+    private final AtomicLong lastLoggedRtFrameSnapshotSequence = new AtomicLong(-1L);
     private final AtomicBoolean vulkanCapabilityProbeScheduled = new AtomicBoolean();
     private final AtomicReference<VulkanRtCapabilityProbe.Result> vulkanRtCapability = new AtomicReference<>();
     private volatile MinecraftBridge bridge;
@@ -117,6 +121,7 @@ public final class RendererCore implements AutoCloseable {
         if (shouldLogRtCoreFrameUpdate(update)) {
             MCVulkanRT.LOGGER.info("rtcore frame update accepted: {}", rtCore.summary().asLogFragment());
         }
+        maybeLogRtFrameSnapshot();
         long frameEnds = observedFrameEnds.incrementAndGet();
         maybeStartDeferredVulkanCapabilityProbe(frameEnds);
     }
@@ -195,6 +200,22 @@ public final class RendererCore implements AutoCloseable {
         }
         long logged = loggedRtCoreFrameUpdates.incrementAndGet();
         return logged <= INITIAL_RTCORE_UPDATE_LOGS || logged % RTCORE_UPDATE_LOG_INTERVAL == 0L;
+    }
+
+    private void maybeLogRtFrameSnapshot() {
+        top.ceroxe.mcvulkanrt.renderer.rt.RtFrameSnapshot snapshot = rtCore.latestFrameSnapshot();
+        if (snapshot == null) {
+            return;
+        }
+        long sequence = snapshot.frameStateSequence();
+        long previous = lastLoggedRtFrameSnapshotSequence.get();
+        if (sequence == previous || !lastLoggedRtFrameSnapshotSequence.compareAndSet(previous, sequence)) {
+            return;
+        }
+        long logged = loggedRtFrameSnapshots.incrementAndGet();
+        if (logged <= INITIAL_RT_FRAME_SNAPSHOT_LOGS || logged % RT_FRAME_SNAPSHOT_LOG_INTERVAL == 0L) {
+            MCVulkanRT.LOGGER.info("rt frame snapshot ready: {}", snapshot.asLogFragment());
+        }
     }
 
     @Override
