@@ -64,6 +64,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     private final RtGpuBuffer bootstrapBuffer;
     private final RtAccelerationStructure bootstrapBlas;
     private final RtAccelerationStructure bootstrapTlas;
+    private final RtSceneMaterialTable sceneMaterialTable;
     private final RtSectionBlasCache sectionBlasCache;
     private final RtWorldTlasCache worldTlasCache;
     private final RtRayTracingPipelineProperties rayTracingPipelineProperties;
@@ -81,6 +82,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             RtGpuBuffer bootstrapBuffer,
             RtAccelerationStructure bootstrapBlas,
             RtAccelerationStructure bootstrapTlas,
+            RtSceneMaterialTable sceneMaterialTable,
             RtSectionBlasCache sectionBlasCache,
             RtWorldTlasCache worldTlasCache,
             RtRayTracingPipelineProperties rayTracingPipelineProperties,
@@ -97,6 +99,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         this.bootstrapBuffer = Objects.requireNonNull(bootstrapBuffer, "bootstrapBuffer");
         this.bootstrapBlas = Objects.requireNonNull(bootstrapBlas, "bootstrapBlas");
         this.bootstrapTlas = Objects.requireNonNull(bootstrapTlas, "bootstrapTlas");
+        this.sceneMaterialTable = Objects.requireNonNull(sceneMaterialTable, "sceneMaterialTable");
         this.sectionBlasCache = Objects.requireNonNull(sectionBlasCache, "sectionBlasCache");
         this.worldTlasCache = Objects.requireNonNull(worldTlasCache, "worldTlasCache");
         this.rayTracingPipelineProperties = Objects.requireNonNull(rayTracingPipelineProperties, "rayTracingPipelineProperties");
@@ -178,6 +181,9 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                     bootstrapBlas
             );
             contextScope.retain("rt bootstrap tlas", bootstrapTlas);
+            RtSceneMaterialTable sceneMaterialTable = new RtSceneMaterialTable(device, allocator);
+            sceneMaterialTable.upload(commandContext, RtSceneMaterialTable.bootstrapSnapshot());
+            contextScope.retain("rt scene material table", sceneMaterialTable);
             RtSectionBlasCache sectionBlasCache = new RtSectionBlasCache(
                     device,
                     allocator,
@@ -197,6 +203,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                     allocator,
                     commandContext,
                     bootstrapTlas,
+                    sceneMaterialTable,
                     rayTracingPipelineProperties
             );
             contextScope.retain("rt ray tracing pipeline", rayTracingPipeline);
@@ -213,6 +220,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                     bootstrapBuffer,
                     bootstrapBlas,
                     bootstrapTlas,
+                    sceneMaterialTable,
                     sectionBlasCache,
                     worldTlasCache,
                     rayTracingPipelineProperties,
@@ -239,10 +247,12 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             );
         }
         sectionBlasCache.processFrameBudget();
-        RtAccelerationStructure updatedWorldTlas = worldTlasCache.processFrameBudget(sectionBlasCache);
+        RtWorldTlasCache.WorldTlasUpdate updatedWorldTlas = worldTlasCache.processFrameBudget(sectionBlasCache);
         if (updatedWorldTlas != null) {
-            rayTracingPipeline.bindTopLevelAccelerationStructure(updatedWorldTlas);
+            boolean materialBuffersChanged = sceneMaterialTable.upload(commandContext, updatedWorldTlas.materialSnapshot());
+            rayTracingPipeline.bindWorldScene(updatedWorldTlas.topLevelAccelerationStructure(), sceneMaterialTable, materialBuffersChanged);
         }
+        sectionBlasCache.releaseRetiredBlasesThrough(worldTlasCache.protectedSectionRevision());
         rayTracingPipeline.dispatchFrameIfDue(commandContext, update.frameState());
     }
 
@@ -263,6 +273,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                 + ", asScratchAlign=" + accelerationStructureScratchAlignment
                 + ", " + bootstrapBlas.summary("bootstrapBlas")
                 + ", " + bootstrapTlas.summary("bootstrapTlas")
+                + ", " + sceneMaterialTable.summary("sceneMaterialTable")
                 + ", " + sectionBlasCache.summary("sectionBlasCache")
                 + ", " + worldTlasCache.summary("worldTlasCache")
                 + ", " + rayTracingPipelineProperties.summary("rayTracingPipelineProperties")

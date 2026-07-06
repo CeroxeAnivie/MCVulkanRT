@@ -17,13 +17,16 @@ import java.util.Objects;
 final class RtWorldTlasCache implements AutoCloseable {
     private static final long UNBUILT_REVISION = -1L;
     private static final long DEFAULT_MIN_REBUILD_INTERVAL_MILLIS = 100L;
+    private static final int DEFAULT_MIN_INITIAL_INSTANCES = 64;
     private static final String MIN_REBUILD_INTERVAL_MILLIS_PROPERTY = "mcvulkanrt.rt.worldTlas.minRebuildIntervalMillis";
+    private static final String MIN_INITIAL_INSTANCES_PROPERTY = "mcvulkanrt.rt.worldTlas.minInitialInstances";
 
     private final VkDevice device;
     private final long allocator;
     private final RtCommandContext commandContext;
     private final int scratchAlignmentBytes;
     private final long minRebuildIntervalNanos;
+    private final int minInitialInstances;
 
     private RtAccelerationStructure currentTlas;
     private long builtRevision = UNBUILT_REVISION;
@@ -58,7 +61,8 @@ final class RtWorldTlasCache implements AutoCloseable {
                 positiveLongProperty(
                         MIN_REBUILD_INTERVAL_MILLIS_PROPERTY,
                         DEFAULT_MIN_REBUILD_INTERVAL_MILLIS
-                )
+                ),
+                positiveIntProperty(MIN_INITIAL_INSTANCES_PROPERTY, DEFAULT_MIN_INITIAL_INSTANCES)
         );
     }
 
@@ -67,7 +71,8 @@ final class RtWorldTlasCache implements AutoCloseable {
             long allocator,
             RtCommandContext commandContext,
             int scratchAlignmentBytes,
-            long minRebuildIntervalMillis
+            long minRebuildIntervalMillis,
+            int minInitialInstances
     ) {
         this.device = Objects.requireNonNull(device, "device");
         if (allocator == 0L) {
@@ -82,10 +87,14 @@ final class RtWorldTlasCache implements AutoCloseable {
         if (minRebuildIntervalMillis < 0L) {
             throw new IllegalArgumentException("minRebuildIntervalMillis must not be negative");
         }
+        if (minInitialInstances <= 0) {
+            throw new IllegalArgumentException("minInitialInstances must be positive");
+        }
         this.minRebuildIntervalNanos = minRebuildIntervalMillis * 1_000_000L;
+        this.minInitialInstances = minInitialInstances;
     }
 
-    synchronized RtAccelerationStructure processFrameBudget(RtSectionBlasCache sectionBlasCache) {
+    synchronized WorldTlasUpdate processFrameBudget(RtSectionBlasCache sectionBlasCache) {
         Objects.requireNonNull(sectionBlasCache, "sectionBlasCache");
         if (closed) {
             throw new IllegalStateException("RT world TLAS cache is already closed");
@@ -103,6 +112,11 @@ final class RtWorldTlasCache implements AutoCloseable {
         }
         if (input.instances().isEmpty()) {
             transitionToEmpty(input.revision());
+            return null;
+        }
+        if (shouldDeferInitialBuild(currentTlas == null, input.instances().size(), input.pendingSectionBuilds(), minInitialInstances)) {
+            deferredPasses++;
+            deferredByPendingBacklog = true;
             return null;
         }
 
@@ -124,7 +138,7 @@ final class RtWorldTlasCache implements AutoCloseable {
         }
 
         rebuild(input);
-        return currentTlas;
+        return new WorldTlasUpdate(currentTlas, builtRevision, input.materialSnapshot());
     }
 
     synchronized String summary(String name) {
@@ -145,8 +159,13 @@ final class RtWorldTlasCache implements AutoCloseable {
                 + ", maxRebuildMillis=" + maxRebuildMillis
                 + ", totalRebuildMillis=" + totalRebuildMillis
                 + ", minRebuildIntervalMillis=" + minRebuildIntervalNanos / 1_000_000L
+                + ", minInitialInstances=" + minInitialInstances
                 + (currentTlas == null ? ", worldTlas=empty" : ", " + currentTlas.summary("worldTlas"))
                 + "}";
+    }
+
+    synchronized long protectedSectionRevision() {
+        return builtRevision;
     }
 
     @Override
@@ -210,6 +229,44 @@ final class RtWorldTlasCache implements AutoCloseable {
         nextCoalescedRebuildNanos = System.nanoTime() + minRebuildIntervalNanos;
     }
 
+    static boolean shouldDeferInitialBuild(
+            boolean currentTlasMissing,
+            int instanceCount,
+            int pendingSectionBuilds,
+            int minInitialInstances
+    ) {
+        if (instanceCount < 0) {
+            throw new IllegalArgumentException("instanceCount must not be negative");
+        }
+        if (pendingSectionBuilds < 0) {
+            throw new IllegalArgumentException("pendingSectionBuilds must not be negative");
+        }
+        if (minInitialInstances <= 0) {
+            throw new IllegalArgumentException("minInitialInstances must be positive");
+        }
+        return currentTlasMissing && pendingSectionBuilds > 0 && instanceCount < minInitialInstances;
+    }
+
+    record WorldTlasUpdate(
+            RtAccelerationStructure topLevelAccelerationStructure,
+            long revision,
+            RtSceneMaterialTable.Snapshot materialSnapshot
+    ) {
+        WorldTlasUpdate {
+            topLevelAccelerationStructure = Objects.requireNonNull(
+                    topLevelAccelerationStructure,
+                    "topLevelAccelerationStructure"
+            );
+            materialSnapshot = Objects.requireNonNull(materialSnapshot, "materialSnapshot");
+            if (revision < 0L) {
+                throw new IllegalArgumentException("revision must not be negative");
+            }
+            if (materialSnapshot.sectionCount() <= 0) {
+                throw new IllegalArgumentException("world TLAS material snapshot must not be empty");
+            }
+        }
+    }
+
     private void recordRebuildTelemetry(long elapsedNanos) {
         long elapsedMillis = elapsedNanos / 1_000_000L;
         lastRebuildMillis = elapsedMillis;
@@ -225,6 +282,19 @@ final class RtWorldTlasCache implements AutoCloseable {
         try {
             long parsed = Long.parseLong(value);
             return parsed >= 0L ? parsed : defaultValue;
+        } catch (NumberFormatException ignored) {
+            return defaultValue;
+        }
+    }
+
+    private static int positiveIntProperty(String name, int defaultValue) {
+        String value = System.getProperty(name);
+        if (value == null || value.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            int parsed = Integer.parseInt(value);
+            return parsed > 0 ? parsed : defaultValue;
         } catch (NumberFormatException ignored) {
             return defaultValue;
         }
