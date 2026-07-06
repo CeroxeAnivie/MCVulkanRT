@@ -196,6 +196,10 @@ public final class RtPresentationBridge implements AutoCloseable {
             lastFailure = lastFailure == null ? "" : lastFailure;
         }
 
+        public boolean hasPresentedFrame() {
+            return uploads > 0L && blits > 0L && lastUploadedSequence >= 0L;
+        }
+
         public String asLogFragment() {
             return "rtPresentation{enabled=" + enabled
                     + ", calls=" + calls

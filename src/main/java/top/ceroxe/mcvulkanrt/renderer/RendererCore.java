@@ -29,6 +29,8 @@ public final class RendererCore implements AutoCloseable {
     private static final long RTCORE_UPDATE_LOG_INTERVAL = 256L;
     private static final long INITIAL_RT_FRAME_SNAPSHOT_LOGS = 4L;
     private static final long RT_FRAME_SNAPSHOT_LOG_INTERVAL = 128L;
+    private static final long INITIAL_PRESENTATION_LOGS = 4L;
+    private static final long PRESENTATION_LOG_INTERVAL = 128L;
     private static final String DISABLE_VULKAN_CAPABILITY_PROBE_PROPERTY = "mcvulkanrt.disableVulkanRtCapabilityProbe";
 
     private final AtomicReference<RendererState> state = new AtomicReference<>(RendererState.NEW);
@@ -49,6 +51,9 @@ public final class RendererCore implements AutoCloseable {
     private final AtomicLong loggedRtCoreFrameUpdates = new AtomicLong();
     private final AtomicLong loggedRtFrameSnapshots = new AtomicLong();
     private final AtomicLong lastLoggedRtFrameSnapshotSequence = new AtomicLong(-1L);
+    private final AtomicLong loggedPresentationFrames = new AtomicLong();
+    private final AtomicLong lastLoggedPresentationBlits = new AtomicLong();
+    private final AtomicLong lastLoggedPresentationFailures = new AtomicLong();
     private final AtomicBoolean vulkanCapabilityProbeScheduled = new AtomicBoolean();
     private final AtomicReference<VulkanRtCapabilityProbe.Result> vulkanRtCapability = new AtomicReference<>();
     private volatile MinecraftBridge bridge;
@@ -112,6 +117,7 @@ public final class RendererCore implements AutoCloseable {
 
     public void onObservedLevelRendererEnd(RenderTarget mainRenderTarget) {
         presentationBridge.present(mainRenderTarget, rtCore.latestFrameSnapshot());
+        maybeLogPresentation();
     }
 
     public void onObservedFrameEnd() {
@@ -215,6 +221,33 @@ public final class RendererCore implements AutoCloseable {
         long logged = loggedRtFrameSnapshots.incrementAndGet();
         if (logged <= INITIAL_RT_FRAME_SNAPSHOT_LOGS || logged % RT_FRAME_SNAPSHOT_LOG_INTERVAL == 0L) {
             MCVulkanRT.LOGGER.info("rt frame snapshot ready: {}", snapshot.asLogFragment());
+        }
+    }
+
+    private void maybeLogPresentation() {
+        RtPresentationBridge.PresentationSummary summary = presentationBridge.summary();
+        if (!summary.enabled()) {
+            return;
+        }
+
+        long failures = summary.failures();
+        long previousFailures = lastLoggedPresentationFailures.get();
+        if (failures > previousFailures && lastLoggedPresentationFailures.compareAndSet(previousFailures, failures)) {
+            MCVulkanRT.LOGGER.warn("rt presentation bridge failure: {}", summary.asLogFragment());
+            return;
+        }
+
+        if (!summary.hasPresentedFrame()) {
+            return;
+        }
+        long blits = summary.blits();
+        long previousBlits = lastLoggedPresentationBlits.get();
+        if (blits == previousBlits || !lastLoggedPresentationBlits.compareAndSet(previousBlits, blits)) {
+            return;
+        }
+        long logged = loggedPresentationFrames.incrementAndGet();
+        if (logged <= INITIAL_PRESENTATION_LOGS || logged % PRESENTATION_LOG_INTERVAL == 0L) {
+            MCVulkanRT.LOGGER.info("rt presentation frame ready: {}", summary.asLogFragment());
         }
     }
 

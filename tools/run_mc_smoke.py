@@ -39,7 +39,7 @@ RAY_TRACING_PIPELINE_MARKER = "rayTracingPipeline{"
 RAY_TRACING_BOOTSTRAP_DISPATCH_MARKER = "bootstrapDispatches=1"
 RAY_TRACING_BOOTSTRAP_READBACK_MARKER = "bootstrapReadback{"
 RAY_TRACING_RUNTIME_FRAME_MARKER = "rt frame snapshot ready:"
-RT_PRESENTATION_MARKER = "rtPresentation{enabled=true"
+RT_PRESENTATION_MARKER = "rt presentation frame ready:"
 NVIDIA_DEVICE_MARKER = "device=NVIDIA"
 EARLY_FAILURE_MARKERS = (
     "nativeBackendFailure=",
@@ -685,6 +685,7 @@ def interesting_log_lines(log_text: str) -> list[str]:
         "rayTracingPipelineProperties",
         "rayTracingPipeline",
         "rt frame snapshot ready",
+        "rt presentation frame ready",
         "rtPresentation",
         "observation hook failed",
         "Mixin apply failed",
