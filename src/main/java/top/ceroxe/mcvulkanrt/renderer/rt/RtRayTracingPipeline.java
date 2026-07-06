@@ -63,6 +63,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
     private static final String FRAME_OUTPUT_WIDTH_PROPERTY = "mcvulkanrt.rt.output.width";
     private static final String FRAME_OUTPUT_HEIGHT_PROPERTY = "mcvulkanrt.rt.output.height";
     private static final String FRAME_DISPATCH_INTERVAL_PROPERTY = "mcvulkanrt.rt.output.dispatchInterval";
+    private static final String FRAME_READBACK_ENABLED_PROPERTY = "mcvulkanrt.rt.output.readback.enabled";
     private static final int TLAS_BINDING = 0;
     private static final int OUTPUT_BINDING = 1;
 
@@ -84,6 +85,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
     private final int bootstrapDispatchHeight;
     private final int bootstrapDispatches;
     private final int frameDispatchInterval;
+    private final boolean frameReadbackEnabled;
     private long observedFrameStates;
     private long skippedUnavailableFrameStates;
     private long skippedIntervalFrames;
@@ -114,6 +116,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
             int bootstrapDispatchHeight,
             int bootstrapDispatches,
             int frameDispatchInterval,
+            boolean frameReadbackEnabled,
             boolean outputImageInGeneralLayout
     ) {
         this.device = Objects.requireNonNull(device, "device");
@@ -140,6 +143,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
             throw new IllegalArgumentException("frameDispatchInterval must be positive");
         }
         this.frameDispatchInterval = frameDispatchInterval;
+        this.frameReadbackEnabled = frameReadbackEnabled;
         this.outputImageInGeneralLayout = outputImageInGeneralLayout;
     }
 
@@ -256,6 +260,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
                         BOOTSTRAP_OUTPUT_HEIGHT,
                         1,
                         positiveIntProperty(FRAME_DISPATCH_INTERVAL_PROPERTY, DEFAULT_FRAME_DISPATCH_INTERVAL),
+                        Boolean.getBoolean(FRAME_READBACK_ENABLED_PROPERTY),
                         false
                 );
                 descriptorSetLayout = 0L;
@@ -364,46 +369,23 @@ final class RtRayTracingPipeline implements AutoCloseable {
                     outputImage.width(),
                     outputImage.height()
             );
-            recordImageLayoutTransition(
-                    commandBuffer,
-                    commandStack,
-                    outputImage.image(),
-                    VK10.VK_IMAGE_LAYOUT_GENERAL,
-                    VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                    VK10.VK_ACCESS_SHADER_WRITE_BIT,
-                    VK10.VK_ACCESS_TRANSFER_READ_BIT,
-                    KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR,
-                    VK10.VK_PIPELINE_STAGE_TRANSFER_BIT
-            );
-            recordImageToBufferCopy(
-                    commandBuffer,
-                    commandStack,
-                    outputImage,
-                    frameReadbackBuffer.buffer(),
-                    outputImage.width(),
-                    outputImage.height()
-            );
-            recordMemoryBarrier(
-                    commandBuffer,
-                    commandStack,
-                    VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
-                    VK10.VK_ACCESS_HOST_READ_BIT,
-                    VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK10.VK_PIPELINE_STAGE_HOST_BIT
-            );
+            if (frameReadbackEnabled) {
+                recordFrameReadback(commandBuffer, commandStack);
+            }
         });
-        outputImageInGeneralLayout = false;
+        outputImageInGeneralLayout = !frameReadbackEnabled;
 
-        RtFrameSnapshot readback = RtFrameSnapshot.capture(
-                frameReadbackBuffer.readBytes(),
-                outputImage.width(),
-                outputImage.height(),
-                frameState.sequence()
-        );
-        lastFrameReadback = readback;
         frameDispatches++;
+        if (frameReadbackEnabled) {
+            lastFrameReadback = RtFrameSnapshot.capture(
+                    frameReadbackBuffer.readBytes(),
+                    outputImage.width(),
+                    outputImage.height(),
+                    frameState.sequence()
+            );
+        }
         recordFrameDispatchTelemetry(System.nanoTime() - dispatchStart);
-        return readback;
+        return lastFrameReadback;
     }
 
     synchronized RtFrameSnapshot latestFrameSnapshot() {
@@ -431,6 +413,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 + ", skippedUnavailableFrameStates=" + skippedUnavailableFrameStates
                 + ", skippedIntervalFrames=" + skippedIntervalFrames
                 + ", frameDispatchInterval=" + frameDispatchInterval
+                + ", frameReadbackEnabled=" + frameReadbackEnabled
                 + ", lastFrameDispatchMillis=" + lastFrameDispatchMillis
                 + ", maxFrameDispatchMillis=" + maxFrameDispatchMillis
                 + ", totalFrameDispatchMillis=" + totalFrameDispatchMillis
@@ -822,6 +805,36 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 readbackBuffer.readBytes(),
                 BOOTSTRAP_OUTPUT_WIDTH,
                 BOOTSTRAP_OUTPUT_HEIGHT
+        );
+    }
+
+    private void recordFrameReadback(VkCommandBuffer commandBuffer, MemoryStack commandStack) {
+        recordImageLayoutTransition(
+                commandBuffer,
+                commandStack,
+                outputImage.image(),
+                VK10.VK_IMAGE_LAYOUT_GENERAL,
+                VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK10.VK_ACCESS_SHADER_WRITE_BIT,
+                VK10.VK_ACCESS_TRANSFER_READ_BIT,
+                KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR,
+                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT
+        );
+        recordImageToBufferCopy(
+                commandBuffer,
+                commandStack,
+                outputImage,
+                frameReadbackBuffer.buffer(),
+                outputImage.width(),
+                outputImage.height()
+        );
+        recordMemoryBarrier(
+                commandBuffer,
+                commandStack,
+                VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK10.VK_ACCESS_HOST_READ_BIT,
+                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK10.VK_PIPELINE_STAGE_HOST_BIT
         );
     }
 

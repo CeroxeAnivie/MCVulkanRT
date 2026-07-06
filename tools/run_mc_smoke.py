@@ -122,6 +122,11 @@ def main() -> int:
             if args.enable_presentation or args.require_presentation
             else []
         ),
+        *(
+            ["-Dmcvulkanrt.rt.output.readback.enabled=true"]
+            if args.require_runtime_frame or args.require_presentation
+            else []
+        ),
         f"-Xmx{args.max_heap}",
         *([] if args.use_jvmci_compiler else ["-XX:-UseJVMCICompiler"]),
         *jvm_args,
