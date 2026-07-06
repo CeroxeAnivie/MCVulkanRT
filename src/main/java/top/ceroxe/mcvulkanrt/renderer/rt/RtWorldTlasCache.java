@@ -85,7 +85,7 @@ final class RtWorldTlasCache implements AutoCloseable {
         this.minRebuildIntervalNanos = minRebuildIntervalMillis * 1_000_000L;
     }
 
-    synchronized void processFrameBudget(RtSectionBlasCache sectionBlasCache) {
+    synchronized RtAccelerationStructure processFrameBudget(RtSectionBlasCache sectionBlasCache) {
         Objects.requireNonNull(sectionBlasCache, "sectionBlasCache");
         if (closed) {
             throw new IllegalStateException("RT world TLAS cache is already closed");
@@ -99,11 +99,11 @@ final class RtWorldTlasCache implements AutoCloseable {
         latestObservedCachedTriangles = input.cachedTriangles();
 
         if (input.revision() == builtRevision) {
-            return;
+            return null;
         }
         if (input.instances().isEmpty()) {
             transitionToEmpty(input.revision());
-            return;
+            return null;
         }
 
         /*
@@ -115,15 +115,16 @@ final class RtWorldTlasCache implements AutoCloseable {
         if (currentTlas != null && input.hasPendingSectionBuilds()) {
             deferredPasses++;
             deferredByPendingBacklog = true;
-            return;
+            return null;
         }
 
         if (shouldCoalesceStableUpdate()) {
             coalescedPasses++;
-            return;
+            return null;
         }
 
         rebuild(input);
+        return currentTlas;
     }
 
     synchronized String summary(String name) {

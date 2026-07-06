@@ -239,7 +239,10 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             );
         }
         sectionBlasCache.processFrameBudget();
-        worldTlasCache.processFrameBudget(sectionBlasCache);
+        RtAccelerationStructure updatedWorldTlas = worldTlasCache.processFrameBudget(sectionBlasCache);
+        if (updatedWorldTlas != null) {
+            rayTracingPipeline.bindTopLevelAccelerationStructure(updatedWorldTlas);
+        }
     }
 
     @Override
