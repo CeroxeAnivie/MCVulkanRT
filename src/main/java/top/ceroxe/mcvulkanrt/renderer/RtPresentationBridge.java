@@ -36,23 +36,23 @@ public final class RtPresentationBridge implements AutoCloseable {
     private long failures;
     private String lastFailure = "";
 
-    public void present(RenderTarget mainTarget, RtFrameSnapshot snapshot) {
+    public boolean present(RenderTarget mainTarget, RtFrameSnapshot snapshot) {
         calls++;
         if (!enabled()) {
             skippedDisabled++;
-            return;
+            return false;
         }
         if (!RenderSystem.isOnRenderThread()) {
             skippedWrongThread++;
-            return;
+            return false;
         }
         if (mainTarget == null || mainTarget.getColorTextureView() == null) {
             skippedMissingTarget++;
-            return;
+            return false;
         }
         if (snapshot == null) {
             skippedMissingSnapshot++;
-            return;
+            return false;
         }
 
         try {
@@ -64,10 +64,12 @@ public final class RtPresentationBridge implements AutoCloseable {
             }
             presentationTarget.blitAndBlendToTexture(mainTarget.getColorTextureView(), mainTarget.getDepthTextureView());
             blits++;
+            return true;
         } catch (RuntimeException | LinkageError ex) {
             failures++;
             lastFailure = ex.getClass().getSimpleName() + ": " + ex.getMessage();
             destroyRenderThreadResources();
+            return false;
         }
     }
 

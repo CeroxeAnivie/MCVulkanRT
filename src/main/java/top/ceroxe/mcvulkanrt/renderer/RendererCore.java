@@ -32,6 +32,7 @@ public final class RendererCore implements AutoCloseable {
     private static final long INITIAL_PRESENTATION_LOGS = 4L;
     private static final long PRESENTATION_LOG_INTERVAL = 128L;
     private static final String DISABLE_VULKAN_CAPABILITY_PROBE_PROPERTY = "mcvulkanrt.disableVulkanRtCapabilityProbe";
+    private static final String ENABLE_RENDER_REPLACEMENT_PROPERTY = "mcvulkanrt.renderReplacement.enabled";
 
     private final AtomicReference<RendererState> state = new AtomicReference<>(RendererState.NEW);
     private final SceneDatabase sceneDatabase = new SceneDatabase();
@@ -54,6 +55,11 @@ public final class RendererCore implements AutoCloseable {
     private final AtomicLong loggedPresentationFrames = new AtomicLong();
     private final AtomicLong lastLoggedPresentationBlits = new AtomicLong();
     private final AtomicLong lastLoggedPresentationFailures = new AtomicLong();
+    private final AtomicLong renderReplacementAttempts = new AtomicLong();
+    private final AtomicLong renderReplacementFrames = new AtomicLong();
+    private final AtomicLong skippedRenderReplacementDisabled = new AtomicLong();
+    private final AtomicLong skippedRenderReplacementMissingSnapshot = new AtomicLong();
+    private final AtomicLong skippedRenderReplacementPresentation = new AtomicLong();
     private final AtomicBoolean vulkanCapabilityProbeScheduled = new AtomicBoolean();
     private final AtomicReference<VulkanRtCapabilityProbe.Result> vulkanRtCapability = new AtomicReference<>();
     private volatile MinecraftBridge bridge;
@@ -118,6 +124,27 @@ public final class RendererCore implements AutoCloseable {
     public void onObservedLevelRendererEnd(RenderTarget mainRenderTarget) {
         presentationBridge.present(mainRenderTarget, rtCore.latestFrameSnapshot());
         maybeLogPresentation();
+    }
+
+    public boolean tryReplaceLevelRender(RenderTarget mainRenderTarget) {
+        renderReplacementAttempts.incrementAndGet();
+        if (!renderReplacementEnabled()) {
+            skippedRenderReplacementDisabled.incrementAndGet();
+            return false;
+        }
+        top.ceroxe.mcvulkanrt.renderer.rt.RtFrameSnapshot snapshot = rtCore.latestFrameSnapshot();
+        if (snapshot == null) {
+            skippedRenderReplacementMissingSnapshot.incrementAndGet();
+            return false;
+        }
+        if (!presentationBridge.present(mainRenderTarget, snapshot)) {
+            skippedRenderReplacementPresentation.incrementAndGet();
+            maybeLogPresentation();
+            return false;
+        }
+        renderReplacementFrames.incrementAndGet();
+        maybeLogPresentation();
+        return true;
     }
 
     public void onObservedFrameEnd() {
@@ -249,6 +276,10 @@ public final class RendererCore implements AutoCloseable {
         if (logged <= INITIAL_PRESENTATION_LOGS || logged % PRESENTATION_LOG_INTERVAL == 0L) {
             MCVulkanRT.LOGGER.info("rt presentation frame ready: {}", summary.asLogFragment());
         }
+    }
+
+    private static boolean renderReplacementEnabled() {
+        return Boolean.getBoolean(ENABLE_RENDER_REPLACEMENT_PROPERTY);
     }
 
     @Override
