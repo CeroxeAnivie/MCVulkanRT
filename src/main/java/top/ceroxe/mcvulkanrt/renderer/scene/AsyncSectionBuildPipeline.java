@@ -106,7 +106,7 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
     }
 
     public boolean hasPendingWork() {
-        return !latestTasks.isEmpty() || !completedBuilds.isEmpty();
+        return !latestTasks.isEmpty() || !queuedTasks.isEmpty() || !completedBuilds.isEmpty();
     }
 
     public int pendingSectionBuilds() {
@@ -124,7 +124,7 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
         if (maxCompletedResultsWaiting <= 0) {
             throw new IllegalArgumentException("maxCompletedResultsWaiting must be positive");
         }
-        return latestTasks.size() < maxInFlightTasks
+        return inFlightTaskCount() < maxInFlightTasks
                 && completedBuilds.size() < maxCompletedResultsWaiting;
     }
 
@@ -133,6 +133,7 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
                 + "{workers=" + workers.size()
                 + ", queuedTasks=" + queuedTasks.size()
                 + ", latestTasks=" + latestTasks.size()
+                + ", inFlightTasks=" + inFlightTaskCount()
                 + ", completedWaiting=" + completedBuilds.size()
                 + ", submittedSections=" + submittedSections.get()
                 + ", supersededSections=" + supersededSections.get()
@@ -214,6 +215,10 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
                 );
             }
         }
+    }
+
+    private int inFlightTaskCount() {
+        return Math.max(latestTasks.size(), queuedTasks.size());
     }
 
     private CompletedSectionPayload buildPayload(
