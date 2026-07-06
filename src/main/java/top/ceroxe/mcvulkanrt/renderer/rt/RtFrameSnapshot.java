@@ -19,6 +19,9 @@ public record RtFrameSnapshot(
         int center,
         int last,
         long checksum,
+        int backgroundPixels,
+        int foregroundPixels,
+        int uniqueSampledColors,
         byte[] rgba8
 ) {
     public RtFrameSnapshot {
@@ -42,6 +45,16 @@ public record RtFrameSnapshot(
     }
 
     public static RtFrameSnapshot capture(byte[] rgba8, int width, int height, long frameStateSequence) {
+        return capture(rgba8, width, height, frameStateSequence, Integer.MIN_VALUE);
+    }
+
+    public static RtFrameSnapshot capture(
+            byte[] rgba8,
+            int width,
+            int height,
+            long frameStateSequence,
+            int backgroundPixel
+    ) {
         if (rgba8 == null) {
             throw new IllegalArgumentException("rgba8 must not be null");
         }
@@ -54,6 +67,7 @@ public record RtFrameSnapshot(
         int origin = pixel(rgba8, width, 0, 0);
         int center = pixel(rgba8, width, width / 2, height / 2);
         int last = pixel(rgba8, width, width - 1, height - 1);
+        PixelSummary summary = summarizePixels(rgba8, backgroundPixel);
         return new RtFrameSnapshot(
                 frameStateSequence,
                 width,
@@ -62,6 +76,9 @@ public record RtFrameSnapshot(
                 center,
                 last,
                 checksum(rgba8),
+                summary.backgroundPixels(),
+                summary.foregroundPixels(),
+                summary.uniqueSampledColors(),
                 rgba8
         );
     }
@@ -76,6 +93,9 @@ public record RtFrameSnapshot(
                 + ", origin=" + hex(origin)
                 + ", center=" + hex(center)
                 + ", last=" + hex(last)
+                + ", foregroundPixels=" + foregroundPixels
+                + ", backgroundPixels=" + backgroundPixels
+                + ", uniqueSampledColors=" + uniqueSampledColors
                 + ", checksum=" + hex(checksum)
                 + "}";
     }
@@ -97,6 +117,37 @@ public record RtFrameSnapshot(
         return result;
     }
 
+    private static PixelSummary summarizePixels(byte[] bytes, int backgroundPixel) {
+        int backgroundPixels = 0;
+        int foregroundPixels = 0;
+        int[] sampledColors = new int[32];
+        int uniqueSampledColors = 0;
+        for (int offset = 0; offset < bytes.length; offset += Integer.BYTES) {
+            int pixel = Byte.toUnsignedInt(bytes[offset])
+                    | (Byte.toUnsignedInt(bytes[offset + 1]) << 8)
+                    | (Byte.toUnsignedInt(bytes[offset + 2]) << 16)
+                    | (Byte.toUnsignedInt(bytes[offset + 3]) << 24);
+            if (pixel == backgroundPixel) {
+                backgroundPixels++;
+            } else {
+                foregroundPixels++;
+            }
+            if ((offset / Integer.BYTES) % 257 == 0) {
+                boolean known = false;
+                for (int index = 0; index < uniqueSampledColors; index++) {
+                    if (sampledColors[index] == pixel) {
+                        known = true;
+                        break;
+                    }
+                }
+                if (!known && uniqueSampledColors < sampledColors.length) {
+                    sampledColors[uniqueSampledColors++] = pixel;
+                }
+            }
+        }
+        return new PixelSummary(backgroundPixels, foregroundPixels, uniqueSampledColors);
+    }
+
     public static String hex(int value) {
         return String.format(Locale.ROOT, "0x%08x", value);
     }
@@ -115,6 +166,9 @@ public record RtFrameSnapshot(
                 && center == that.center
                 && last == that.last
                 && checksum == that.checksum
+                && backgroundPixels == that.backgroundPixels
+                && foregroundPixels == that.foregroundPixels
+                && uniqueSampledColors == that.uniqueSampledColors
                 && Arrays.equals(rgba8, that.rgba8);
     }
 
@@ -127,7 +181,13 @@ public record RtFrameSnapshot(
         result = 31 * result + center;
         result = 31 * result + last;
         result = 31 * result + Long.hashCode(checksum);
+        result = 31 * result + backgroundPixels;
+        result = 31 * result + foregroundPixels;
+        result = 31 * result + uniqueSampledColors;
         result = 31 * result + Arrays.hashCode(rgba8);
         return result;
+    }
+
+    private record PixelSummary(int backgroundPixels, int foregroundPixels, int uniqueSampledColors) {
     }
 }

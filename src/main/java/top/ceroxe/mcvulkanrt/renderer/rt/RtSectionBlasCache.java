@@ -54,6 +54,8 @@ final class RtSectionBlasCache implements AutoCloseable {
     private final Map<SectionKey, RtAccelerationStructure> sections = new LinkedHashMap<>(16, 0.75f, true);
     private final Map<SectionKey, Integer> sectionTriangleCounts = new HashMap<>();
     private final Map<SectionKey, Long> sectionBlasStorageBytes = new HashMap<>();
+    private final Map<SectionKey, RtSceneMaterialTable.SectionMaterial> sectionMaterials = new HashMap<>();
+    private final List<RetiredSectionBlas> retiredSectionBlases = new ArrayList<>();
     private long appliedBatches;
     private long buildPasses;
     private long budgetLimitedPasses;
@@ -66,6 +68,9 @@ final class RtSectionBlasCache implements AutoCloseable {
     private long peakCachedBlasBytes;
     private long evictedCachedSections;
     private long totalTrianglesBuilt;
+    private long retiredSectionBlasesClosed;
+    private long retiredSectionBlasBytes;
+    private long peakRetiredSectionBlasBytes;
     private long lastBuildBatchMillis;
     private long maxBuildBatchMillis;
     private long totalBuildBatchMillis;
@@ -164,10 +169,11 @@ final class RtSectionBlasCache implements AutoCloseable {
 
         if (fullResyncRequested) {
             pendingBuilds.clear();
-            closeAllSections();
+            retireAllSections(revision + 1L);
             sections.clear();
             sectionTriangleCounts.clear();
             sectionBlasStorageBytes.clear();
+            sectionMaterials.clear();
             cachedTriangles = 0L;
             cachedBlasBytes = 0L;
             fullResyncClears++;
@@ -244,6 +250,10 @@ final class RtSectionBlasCache implements AutoCloseable {
                 + ", pendingTriangles=" + pendingBuilds.pendingTriangles()
                 + ", pendingBytes=" + pendingBuilds.pendingBytes()
                 + ", totalTrianglesBuilt=" + totalTrianglesBuilt
+                + ", retiredSectionBlases=" + retiredSectionBlases.size()
+                + ", retiredSectionBlasesClosed=" + retiredSectionBlasesClosed
+                + ", retiredSectionBlasBytes=" + retiredSectionBlasBytes
+                + ", peakRetiredSectionBlasBytes=" + peakRetiredSectionBlasBytes
                 + ", lastBuildBatchSections=" + lastBuildBatchSections
                 + ", lastBuildBatchTriangles=" + lastBuildBatchTriangles
                 + ", lastBuildBatchMillis=" + lastBuildBatchMillis
@@ -266,6 +276,13 @@ final class RtSectionBlasCache implements AutoCloseable {
                 + "}";
     }
 
+    synchronized void releaseRetiredBlasesThrough(long protectedRevision) {
+        if (closed) {
+            throw new IllegalStateException("RT section BLAS cache is already closed");
+        }
+        closeRetiredBlasesThrough(protectedRevision);
+    }
+
     synchronized TlasBuildInput snapshotTlasBuildInput() {
         if (closed) {
             throw new IllegalStateException("RT section BLAS cache is already closed");
@@ -278,6 +295,7 @@ final class RtSectionBlasCache implements AutoCloseable {
                 .thenComparingInt(entry -> entry.getKey().z()));
 
         List<RtAccelerationStructure.TlasInstance> instances = new ArrayList<>(entries.size());
+        List<RtSceneMaterialTable.SectionMaterial> materials = new ArrayList<>(entries.size());
         for (int index = 0; index < entries.size(); index++) {
             Map.Entry<SectionKey, RtAccelerationStructure> entry = entries.get(index);
             instances.add(RtAccelerationStructure.TlasInstance.section(
@@ -285,11 +303,17 @@ final class RtSectionBlasCache implements AutoCloseable {
                     entry.getValue().deviceAddress(),
                     index
             ));
+            RtSceneMaterialTable.SectionMaterial material = sectionMaterials.get(entry.getKey());
+            if (material == null) {
+                throw new IllegalStateException("missing RT section material for " + entry.getKey());
+            }
+            materials.add(material);
         }
 
         return new TlasBuildInput(
                 revision,
                 instances,
+                RtSceneMaterialTable.Snapshot.fromSectionMaterials(materials),
                 pendingBuilds.size(),
                 pendingBuilds.pendingTriangles(),
                 cachedTriangles
@@ -303,12 +327,22 @@ final class RtSectionBlasCache implements AutoCloseable {
         }
         closed = true;
         pendingBuilds.clear();
-        closeAllSections();
-        sections.clear();
-        sectionTriangleCounts.clear();
-        sectionBlasStorageBytes.clear();
-        cachedTriangles = 0L;
-        cachedBlasBytes = 0L;
+        RuntimeException failure = null;
+        failure = closeAllSectionsCollecting(failure);
+        failure = closeAllRetiredSectionBlasesCollecting(failure);
+        try {
+            sections.clear();
+            sectionTriangleCounts.clear();
+            sectionBlasStorageBytes.clear();
+            sectionMaterials.clear();
+            cachedTriangles = 0L;
+            cachedBlasBytes = 0L;
+            retiredSectionBlasBytes = 0L;
+        } finally {
+            if (failure != null) {
+                throw failure;
+            }
+        }
     }
 
     private void enqueueOrRemoveEmptyMesh(SectionTriangleMesh mesh) {
@@ -348,21 +382,13 @@ final class RtSectionBlasCache implements AutoCloseable {
         Integer previousTriangles = sectionTriangleCounts.get(key);
         Long previousStorageBytes = sectionBlasStorageBytes.get(key);
         if (previous != null) {
-            try {
-                previous.close();
-            } catch (RuntimeException ex) {
-                try {
-                    blas.close();
-                } catch (RuntimeException closeException) {
-                    ex.addSuppressed(closeException);
-                }
-                throw ex;
-            }
+            retireSectionBlas(revision + 1L, previous);
         }
 
         sections.put(key, blas);
         sectionTriangleCounts.put(key, mesh.triangleCount());
         sectionBlasStorageBytes.put(key, blas.storageBytes());
+        sectionMaterials.put(key, RtSceneMaterialTable.SectionMaterial.fromMesh(mesh));
         builtSections++;
         cachedTriangles += mesh.triangleCount();
         if (previousTriangles != null) {
@@ -415,7 +441,7 @@ final class RtSectionBlasCache implements AutoCloseable {
     private void removeSection(SectionKey key) {
         RtAccelerationStructure removed = sections.get(key);
         if (removed != null) {
-            removed.close();
+            retireSectionBlas(revision + 1L, removed);
             sections.remove(key);
             Integer triangles = sectionTriangleCounts.remove(key);
             if (triangles != null) {
@@ -425,6 +451,7 @@ final class RtSectionBlasCache implements AutoCloseable {
             if (storageBytes != null) {
                 cachedBlasBytes -= storageBytes;
             }
+            sectionMaterials.remove(key);
             removedSections++;
             revision++;
         }
@@ -442,7 +469,7 @@ final class RtSectionBlasCache implements AutoCloseable {
             }
             SectionKey evictedKey = eldest.getKey();
             RtAccelerationStructure evicted = eldest.getValue();
-            evicted.close();
+            retireSectionBlas(revision + 1L, evicted);
             iterator.remove();
             Integer triangles = sectionTriangleCounts.remove(evictedKey);
             if (triangles != null) {
@@ -452,6 +479,7 @@ final class RtSectionBlasCache implements AutoCloseable {
             if (storageBytes != null) {
                 cachedBlasBytes -= storageBytes;
             }
+            sectionMaterials.remove(evictedKey);
             evictedCachedSections++;
             removedSections++;
             revision++;
@@ -460,6 +488,59 @@ final class RtSectionBlasCache implements AutoCloseable {
 
     private boolean cachedResourcesOverBudget() {
         return sections.size() > maxCachedSections || cachedBlasBytes > maxCachedBytes;
+    }
+
+    private void retireAllSections(long safeAfterRevision) {
+        for (RtAccelerationStructure blas : sections.values()) {
+            retireSectionBlas(safeAfterRevision, blas);
+        }
+    }
+
+    private void retireSectionBlas(long safeAfterRevision, RtAccelerationStructure blas) {
+        retiredSectionBlases.add(new RetiredSectionBlas(safeAfterRevision, blas));
+        retiredSectionBlasBytes += blas.storageBytes();
+        peakRetiredSectionBlasBytes = Math.max(peakRetiredSectionBlasBytes, retiredSectionBlasBytes);
+    }
+
+    private void closeRetiredBlasesThrough(long protectedRevision) {
+        RuntimeException failure = null;
+        Iterator<RetiredSectionBlas> iterator = retiredSectionBlases.iterator();
+        while (iterator.hasNext()) {
+            RetiredSectionBlas retired = iterator.next();
+            if (retired.safeAfterRevision() > protectedRevision) {
+                continue;
+            }
+            failure = closeRetiredSectionBlasCollecting(failure, retired);
+            iterator.remove();
+        }
+        if (failure != null) {
+            throw failure;
+        }
+    }
+
+    private RuntimeException closeAllRetiredSectionBlasesCollecting(RuntimeException failure) {
+        for (RetiredSectionBlas retired : retiredSectionBlases) {
+            failure = closeRetiredSectionBlasCollecting(failure, retired);
+        }
+        retiredSectionBlases.clear();
+        return failure;
+    }
+
+    private RuntimeException closeRetiredSectionBlasCollecting(RuntimeException failure, RetiredSectionBlas retired) {
+        long storageBytes = retired.accelerationStructure().storageBytes();
+        try {
+            retired.accelerationStructure().close();
+            retiredSectionBlasesClosed++;
+            return failure;
+        } catch (RuntimeException ex) {
+            if (failure == null) {
+                return ex;
+            }
+            failure.addSuppressed(ex);
+            return failure;
+        } finally {
+            retiredSectionBlasBytes = Math.max(0L, retiredSectionBlasBytes - storageBytes);
+        }
     }
 
     static final class AdaptiveBuildBudget {
@@ -553,8 +634,7 @@ final class RtSectionBlasCache implements AutoCloseable {
         }
     }
 
-    private void closeAllSections() {
-        RuntimeException failure = null;
+    private RuntimeException closeAllSectionsCollecting(RuntimeException failure) {
         for (Map.Entry<SectionKey, RtAccelerationStructure> entry : sections.entrySet()) {
             try {
                 entry.getValue().close();
@@ -567,9 +647,7 @@ final class RtSectionBlasCache implements AutoCloseable {
                 }
             }
         }
-        if (failure != null) {
-            throw failure;
-        }
+        return failure;
     }
 
     private static int positiveIntProperty(String name, int defaultValue) {
@@ -739,14 +817,22 @@ final class RtSectionBlasCache implements AutoCloseable {
     record TlasBuildInput(
             long revision,
             List<RtAccelerationStructure.TlasInstance> instances,
+            RtSceneMaterialTable.Snapshot materialSnapshot,
             int pendingSectionBuilds,
             long pendingTriangles,
             long cachedTriangles
     ) {
         TlasBuildInput {
             instances = List.copyOf(instances);
+            materialSnapshot = Objects.requireNonNull(materialSnapshot, "materialSnapshot");
             if (revision < 0L) {
                 throw new IllegalArgumentException("revision must not be negative");
+            }
+            if (instances.isEmpty() != (materialSnapshot.sectionCount() == 0)) {
+                throw new IllegalArgumentException("TLAS instances and material sections must agree on emptiness");
+            }
+            if (!instances.isEmpty() && instances.size() != materialSnapshot.sectionCount()) {
+                throw new IllegalArgumentException("TLAS instances and material sections must have matching counts");
             }
             if (pendingSectionBuilds < 0) {
                 throw new IllegalArgumentException("pendingSectionBuilds must not be negative");
@@ -761,6 +847,15 @@ final class RtSectionBlasCache implements AutoCloseable {
 
         boolean hasPendingSectionBuilds() {
             return pendingSectionBuilds > 0;
+        }
+    }
+
+    private record RetiredSectionBlas(long safeAfterRevision, RtAccelerationStructure accelerationStructure) {
+        private RetiredSectionBlas {
+            if (safeAfterRevision < 0L) {
+                throw new IllegalArgumentException("safeAfterRevision must not be negative");
+            }
+            accelerationStructure = Objects.requireNonNull(accelerationStructure, "accelerationStructure");
         }
     }
 }

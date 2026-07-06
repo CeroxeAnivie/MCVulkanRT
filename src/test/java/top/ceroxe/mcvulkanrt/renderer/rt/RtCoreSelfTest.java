@@ -47,6 +47,11 @@ public final class RtCoreSelfTest {
         evictsOldPendingSectionBlasBuildsWhenQueueBudgetIsExceeded();
         adaptsSectionBlasBuildBudgetToFrameCost();
         keepsDefaultRtPendingMeshSectionBudgetAlignedWithStreaming();
+        packsSectionMaterialRecordsForClosestHitLookup();
+        rejectsMismatchedTlasMaterialSnapshots();
+        packsFrameUniformsWithStableLayout();
+        summarizesRtFrameForegroundCoverage();
+        defersSparseInitialWorldTlas();
         computesShaderBindingTableLayoutWithBaseAlignment();
         closesResourcesInReverseOrder();
         closesAllResourcesWhenSomeCloseFails();
@@ -323,6 +328,136 @@ public final class RtCoreSelfTest {
                 "default RT pending mesh byte budget should avoid dropping normal view-distance bursts");
     }
 
+    private static void packsSectionMaterialRecordsForClosestHitLookup() {
+        SectionTriangleMesh mesh = new SectionTriangleMesh(
+                new SectionKey(51, 4, 52),
+                new short[]{
+                        0, 0, 0,
+                        1, 0, 0,
+                        1, 1, 0,
+                        0, 1, 0,
+                },
+                new int[]{0, 1, 2, 0, 2, 3},
+                new int[]{12345},
+                new byte[]{7},
+                new byte[]{3}
+        );
+
+        RtSceneMaterialTable.SectionMaterial material = RtSceneMaterialTable.SectionMaterial.fromMesh(mesh);
+        RtSceneMaterialTable.Snapshot snapshot = RtSceneMaterialTable.Snapshot.fromSectionMaterials(List.of(material));
+
+        require(material.faceCount() == 1, "single-face mesh should produce one material face");
+        require(material.estimatedBytes() == 8, "face material record should be two packed ints");
+        require(snapshot.sectionCount() == 1, "snapshot should contain one section range");
+        require(snapshot.faceCount() == 1, "snapshot should contain one face record");
+        require(snapshot.sectionRecords()[0] == 0, "first section face offset should be zero");
+        require(snapshot.sectionRecords()[1] == 1, "first section face count should be one");
+        require(snapshot.faceRecords()[0] == 12345, "block state id should be stored verbatim");
+        require(snapshot.faceRecords()[1] == (7 | (3 << 8)), "fluid and direction should share the metadata word");
+        require(
+                snapshot.equals(RtSceneMaterialTable.Snapshot.fromSectionMaterials(List.of(material))),
+                "equivalent material snapshots should compare by packed contents"
+        );
+        int[] copiedSectionRecords = snapshot.sectionRecords();
+        copiedSectionRecords[0] = 99;
+        require(snapshot.sectionRecords()[0] == 0, "material snapshot accessors must return defensive copies");
+
+        RuntimeException failure = expectFailure(() -> RtSceneMaterialTable.SectionMaterial.fromMesh(new SectionTriangleMesh(
+                new SectionKey(52, 4, 53),
+                new short[]{
+                        0, 0, 0,
+                        1, 0, 0,
+                        1, 1, 0,
+                        0, 1, 0,
+                },
+                new int[]{0, 1, 2, 0, 2, 3},
+                new int[]{1},
+                new byte[]{0},
+                new byte[]{9}
+        )));
+        require(failure instanceof IllegalArgumentException, "invalid face direction should be rejected before GPU upload");
+    }
+
+    private static void rejectsMismatchedTlasMaterialSnapshots() {
+        RtSceneMaterialTable.Snapshot empty = RtSceneMaterialTable.Snapshot.empty();
+        RuntimeException failure = expectFailure(() -> new RtSectionBlasCache.TlasBuildInput(
+                1L,
+                List.of(RtAccelerationStructure.TlasInstance.identity(1L)),
+                empty,
+                0,
+                0L,
+                0L
+        ));
+        require(failure instanceof IllegalArgumentException, "TLAS input must reject mismatched material snapshots");
+    }
+
+    private static void packsFrameUniformsWithStableLayout() {
+        byte[] uniforms = RtRayTracingPipeline.packFrameUniforms(
+                frameState(123L),
+                320,
+                180,
+                0
+        );
+        require(uniforms.length == 96, "frame uniform byte size must match shader std430 layout");
+        java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(uniforms).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        require(buffer.getFloat(0) == 1.0f, "camera x should be stored first");
+        require(buffer.getFloat(4) == 2.0f, "camera y should be stored first");
+        require(buffer.getFloat(8) == 3.0f, "camera z should be stored first");
+        require(buffer.getInt(64) == 320, "output width should be stored in frameInfo.x");
+        require(buffer.getInt(68) == 180, "output height should be stored in frameInfo.y");
+        require(buffer.getInt(72) == 0, "render mode should be stored in frameInfo.z");
+        require(buffer.getLong(80) == 123L, "frame sequence should be stored after frameInfo");
+    }
+
+    private static void summarizesRtFrameForegroundCoverage() {
+        int background = rgba8(8, 14, 28, 255);
+        byte[] bytes = new byte[3 * Integer.BYTES];
+        putPixel(bytes, 0, background);
+        putPixel(bytes, 1, background);
+        putPixel(bytes, 2, rgba8(64, 128, 255, 255));
+
+        RtFrameSnapshot snapshot = RtFrameSnapshot.capture(bytes, 3, 1, 5L, background);
+
+        require(snapshot.backgroundPixels() == 2, "snapshot should count background pixels");
+        require(snapshot.foregroundPixels() == 1, "snapshot should count foreground pixels");
+        require(snapshot.uniqueSampledColors() >= 1, "snapshot should summarize sampled color diversity");
+    }
+
+    private static void defersSparseInitialWorldTlas() {
+        RtSectionBlasCache.TlasBuildInput input = new RtSectionBlasCache.TlasBuildInput(
+                9L,
+                List.of(RtAccelerationStructure.TlasInstance.identity(1L)),
+                RtSceneMaterialTable.bootstrapSnapshot(),
+                4,
+                12L,
+                2L
+        );
+
+        require(input.hasPendingSectionBuilds(), "test input should have pending backlog");
+        require(input.instances().size() < 64, "test input should model sparse initial world data");
+        require(
+                RtWorldTlasCache.shouldDeferInitialBuild(
+                        true,
+                        input.instances().size(),
+                        input.pendingSectionBuilds(),
+                        64
+                ),
+                "initial world TLAS should wait for enough sections while backlog exists"
+        );
+        require(
+                !RtWorldTlasCache.shouldDeferInitialBuild(false, 1, 4, 64),
+                "existing world TLAS should stay visible while later rebuilds are deferred"
+        );
+        require(
+                !RtWorldTlasCache.shouldDeferInitialBuild(true, 1, 0, 64),
+                "initial world TLAS should build sparse data when no backlog remains"
+        );
+        require(
+                !RtWorldTlasCache.shouldDeferInitialBuild(true, 64, 4, 64),
+                "initial world TLAS should build once the minimum useful section count is reached"
+        );
+    }
+
     private static void computesShaderBindingTableLayoutWithBaseAlignment() {
         RtRayTracingPipelineProperties properties = new RtRayTracingPipelineProperties(
                 32,
@@ -549,6 +684,18 @@ public final class RtCoreSelfTest {
                 false,
                 true
         );
+    }
+
+    private static int rgba8(int red, int green, int blue, int alpha) {
+        return red | (green << 8) | (blue << 16) | (alpha << 24);
+    }
+
+    private static void putPixel(byte[] target, int pixelIndex, int rgba8) {
+        int byteOffset = pixelIndex * Integer.BYTES;
+        target[byteOffset] = (byte) rgba8;
+        target[byteOffset + 1] = (byte) (rgba8 >>> 8);
+        target[byteOffset + 2] = (byte) (rgba8 >>> 16);
+        target[byteOffset + 3] = (byte) (rgba8 >>> 24);
     }
 
     private static void require(boolean condition, String message) {
