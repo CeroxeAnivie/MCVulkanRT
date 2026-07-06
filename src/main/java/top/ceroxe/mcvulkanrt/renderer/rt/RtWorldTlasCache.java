@@ -37,6 +37,9 @@ final class RtWorldTlasCache implements AutoCloseable {
     private long coalescedPasses;
     private long emptyTransitions;
     private long totalInstancesBuilt;
+    private long lastRebuildMillis;
+    private long maxRebuildMillis;
+    private long totalRebuildMillis;
     private long nextCoalescedRebuildNanos;
     private boolean deferredByPendingBacklog;
     private boolean closed;
@@ -137,6 +140,9 @@ final class RtWorldTlasCache implements AutoCloseable {
                 + ", coalescedPasses=" + coalescedPasses
                 + ", emptyTransitions=" + emptyTransitions
                 + ", totalInstancesBuilt=" + totalInstancesBuilt
+                + ", lastRebuildMillis=" + lastRebuildMillis
+                + ", maxRebuildMillis=" + maxRebuildMillis
+                + ", totalRebuildMillis=" + totalRebuildMillis
                 + ", minRebuildIntervalMillis=" + minRebuildIntervalNanos / 1_000_000L
                 + (currentTlas == null ? ", worldTlas=empty" : ", " + currentTlas.summary("worldTlas"))
                 + "}";
@@ -175,6 +181,7 @@ final class RtWorldTlasCache implements AutoCloseable {
     }
 
     private void rebuild(RtSectionBlasCache.TlasBuildInput input) {
+        long rebuildStart = System.nanoTime();
         RtAccelerationStructure next = RtAccelerationStructure.buildWorldTlas(
                 device,
                 allocator,
@@ -197,8 +204,16 @@ final class RtWorldTlasCache implements AutoCloseable {
         builtRevision = input.revision();
         rebuildPasses++;
         totalInstancesBuilt += input.instances().size();
+        recordRebuildTelemetry(System.nanoTime() - rebuildStart);
         deferredByPendingBacklog = false;
         nextCoalescedRebuildNanos = System.nanoTime() + minRebuildIntervalNanos;
+    }
+
+    private void recordRebuildTelemetry(long elapsedNanos) {
+        long elapsedMillis = elapsedNanos / 1_000_000L;
+        lastRebuildMillis = elapsedMillis;
+        maxRebuildMillis = Math.max(maxRebuildMillis, elapsedMillis);
+        totalRebuildMillis += elapsedMillis;
     }
 
     private static long positiveLongProperty(String name, long defaultValue) {
