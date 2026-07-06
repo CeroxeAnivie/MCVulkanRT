@@ -15,6 +15,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -195,10 +196,11 @@ public final class RendererUpdateLoop implements AutoCloseable {
         drainedFrames.incrementAndGet();
         RendererFrameState frameState = latestFrameState.get();
         pendingSceneWork.ingest(sceneDatabase.drainPendingUpdates());
-        int sectionBudgetThisFrame = sectionSubmissionBudgetThisFrame();
+        int completedDrainBudgetThisFrame = completedBuildDrainBudgetThisFrame();
+        int sectionBudgetThisFrame = sectionSubmissionBudgetThisFrame(completedDrainBudgetThisFrame);
         SceneUpdateBatch submissionBatch = pendingSceneWork.drainFrame(sectionBudgetThisFrame);
         invalidateStaleBuilds(submissionBatch);
-        CompletedBuildBatch completedBuildBatch = drainCompletedBuilds(maxCompletedSectionBuildsPerFrame);
+        CompletedBuildBatch completedBuildBatch = drainCompletedBuilds(completedDrainBudgetThisFrame);
         SceneUpdateBatch batch = buildFrameBatch(submissionBatch, completedBuildBatch);
         int submittedBuilds = submitSectionBuilds(submissionBatch);
         boolean stillPending = pendingSceneWork.hasPendingWork() || sectionBuildPipeline.hasPendingWork();
@@ -386,12 +388,13 @@ public final class RendererUpdateLoop implements AutoCloseable {
 
     private int submitSectionBuilds(SceneUpdateBatch submissionBatch) {
         int submitted = 0;
+        List<SectionVoxelSnapshot> deferredSnapshots = new ArrayList<>();
         for (SectionVoxelSnapshot snapshot : submissionBatch.sectionSnapshots().values()) {
             if (!sectionBuildPipeline.acceptsMoreWork(
                     budget.maxCpuBuildsInFlight(),
                     budget.maxCompletedBuildsWaiting()
             )) {
-                pendingSceneWork.requeueFront(snapshot);
+                deferredSnapshots.add(snapshot);
                 continue;
             }
             long generation = nextSectionBuildGeneration();
@@ -399,20 +402,46 @@ public final class RendererUpdateLoop implements AutoCloseable {
             sectionBuildPipeline.submit(snapshot, generation);
             submitted++;
         }
+        pendingSceneWork.requeueFront(deferredSnapshots);
         if (submitted > 0) {
             submittedSectionBuilds.addAndGet(submitted);
         }
         return submitted;
     }
 
-    private int sectionSubmissionBudgetThisFrame() {
-        if (!sectionBuildPipeline.acceptsMoreWork(
-                budget.maxCpuBuildsInFlight(),
-                budget.maxCompletedBuildsWaiting()
-        )) {
-            return 1;
+    private int completedBuildDrainBudgetThisFrame() {
+        int completedWaiting = sectionBuildPipeline.completedSectionBuildsWaiting();
+        if (completedWaiting <= maxCompletedSectionBuildsPerFrame) {
+            return maxCompletedSectionBuildsPerFrame;
         }
-        return adaptiveSectionSnapshotsPerFrame;
+
+        int resultsToResumeSubmissions = Math.max(
+                0,
+                completedWaiting - budget.maxCompletedBuildsWaiting() + 1
+        );
+        int burstLimit = Math.max(
+                maxCompletedSectionBuildsPerFrame,
+                Math.min(
+                        budget.maxCpuBuildsInFlight(),
+                        Math.max(budget.maxCompletedBuildsWaiting() + 1, adaptiveSectionSnapshotsPerFrame)
+                )
+        );
+        return Math.min(
+                completedWaiting,
+                Math.min(burstLimit, Math.max(maxCompletedSectionBuildsPerFrame, resultsToResumeSubmissions))
+        );
+    }
+
+    private int sectionSubmissionBudgetThisFrame(int completedDrainBudgetThisFrame) {
+        int availableSlots = sectionBuildPipeline.availableSubmissionSlotsAfterDrainingCompleted(
+                budget.maxCpuBuildsInFlight(),
+                budget.maxCompletedBuildsWaiting(),
+                completedDrainBudgetThisFrame
+        );
+        if (availableSlots <= 0) {
+            return 0;
+        }
+        return Math.min(adaptiveSectionSnapshotsPerFrame, availableSlots);
     }
 
     private long nextSectionBuildGeneration() {
@@ -528,8 +557,8 @@ public final class RendererUpdateLoop implements AutoCloseable {
         }
 
         SceneUpdateBatch drainFrame(int maxSectionSnapshots) {
-            if (maxSectionSnapshots <= 0) {
-                throw new IllegalArgumentException("maxSectionSnapshots must be positive");
+            if (maxSectionSnapshots < 0) {
+                throw new IllegalArgumentException("maxSectionSnapshots must not be negative");
             }
 
             Map<SectionKey, SectionVoxelSnapshot> selectedSnapshots = new LinkedHashMap<>();
@@ -585,12 +614,18 @@ public final class RendererUpdateLoop implements AutoCloseable {
             return pendingRemovedSections.size();
         }
 
-        void requeueFront(SectionVoxelSnapshot snapshot) {
-            Objects.requireNonNull(snapshot, "snapshot");
+        void requeueFront(List<SectionVoxelSnapshot> snapshots) {
+            Objects.requireNonNull(snapshots, "snapshots");
+            if (snapshots.isEmpty()) {
+                return;
+            }
             LinkedHashMap<SectionKey, SectionVoxelSnapshot> requeued = new LinkedHashMap<>();
-            requeued.put(snapshot.key(), snapshot);
+            for (SectionVoxelSnapshot snapshot : snapshots) {
+                Objects.requireNonNull(snapshot, "snapshot");
+                requeued.put(snapshot.key(), snapshot);
+            }
             for (Map.Entry<SectionKey, SectionVoxelSnapshot> entry : pendingSnapshots.entrySet()) {
-                if (!entry.getKey().equals(snapshot.key())) {
+                if (!requeued.containsKey(entry.getKey())) {
                     requeued.put(entry.getKey(), entry.getValue());
                 }
             }

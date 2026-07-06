@@ -1,6 +1,8 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
 import java.util.Objects;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 
@@ -31,7 +33,9 @@ public record SceneUpdateBatch(
         dirtyChunks = Set.copyOf(Objects.requireNonNull(dirtyChunks, "dirtyChunks"));
         removedSections = Set.copyOf(Objects.requireNonNull(removedSections, "removedSections"));
         unloadedChunks = Set.copyOf(Objects.requireNonNull(unloadedChunks, "unloadedChunks"));
-        sectionSnapshots = Map.copyOf(Objects.requireNonNull(sectionSnapshots, "sectionSnapshots"));
+        sectionSnapshots = Collections.unmodifiableMap(new LinkedHashMap<>(
+                Objects.requireNonNull(sectionSnapshots, "sectionSnapshots")
+        ));
     }
 
     public boolean hasChanges() {
