@@ -8,6 +8,8 @@ public interface RtCore extends AutoCloseable {
 
     void acceptFrameUpdate(RendererFrameUpdate update);
 
+    RtFrameSnapshot latestFrameSnapshot();
+
     State state();
 
     Summary summary();

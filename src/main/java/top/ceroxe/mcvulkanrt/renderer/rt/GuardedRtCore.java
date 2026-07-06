@@ -20,6 +20,7 @@ public final class GuardedRtCore implements RtCore {
     private final NativeBackendFactory nativeBackendFactory;
     private final AtomicReference<NativeBackend> nativeBackend = new AtomicReference<>(NoopNativeBackend.INSTANCE);
     private final AtomicReference<String> backendSummary = new AtomicReference<>(NoopNativeBackend.INSTANCE.summary());
+    private final AtomicReference<RtFrameSnapshot> latestFrameSnapshot = new AtomicReference<>();
     private final AtomicLong acceptedCapabilities = new AtomicLong();
     private final AtomicLong acceptedFrameUpdates = new AtomicLong();
     private final AtomicLong observedMeshSections = new AtomicLong();
@@ -78,6 +79,7 @@ public final class GuardedRtCore implements RtCore {
         try {
             NativeBackend backend = nativeBackend.get();
             backend.acceptFrameUpdate(update);
+            latestFrameSnapshot.set(backend.latestFrameSnapshot());
             backendSummary.set(backend.summary());
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             backendSummary.set("nativeBackendFailure=" + ex.getClass().getSimpleName() + ": " + ex.getMessage());
@@ -100,6 +102,11 @@ public final class GuardedRtCore implements RtCore {
     @Override
     public State state() {
         return state.get();
+    }
+
+    @Override
+    public RtFrameSnapshot latestFrameSnapshot() {
+        return latestFrameSnapshot.get();
     }
 
     @Override
@@ -143,6 +150,10 @@ public final class GuardedRtCore implements RtCore {
 
     interface NativeBackend {
         void acceptFrameUpdate(RendererFrameUpdate update);
+
+        default RtFrameSnapshot latestFrameSnapshot() {
+            return null;
+        }
 
         String summary();
     }

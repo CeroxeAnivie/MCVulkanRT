@@ -102,8 +102,17 @@ tasks.register('rtCoreSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.RtCoreSelfTest'
 }
 
+tasks.register('rtPresentationBridgeSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs dependency-free self checks for RT presentation upload contracts.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.output + sourceSets.main.output
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RtPresentationBridgeSelfTest'
+}
+
 tasks.named('check') {
     dependsOn tasks.named('rtCoreSelfTest')
+    dependsOn tasks.named('rtPresentationBridgeSelfTest')
     dependsOn tasks.named('sceneDatabaseSelfTest')
     dependsOn tasks.named('rendererUpdateLoopSelfTest')
 }

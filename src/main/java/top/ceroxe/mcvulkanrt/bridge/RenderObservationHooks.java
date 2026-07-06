@@ -1,10 +1,15 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
 import net.minecraft.core.BlockPos;
+import com.mojang.blaze3d.pipeline.RenderTarget;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.phys.Vec3;
+import org.joml.Matrix4fc;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.renderer.RendererTelemetry;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 
 import java.util.concurrent.atomic.AtomicLong;
@@ -18,6 +23,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class RenderObservationHooks {
     private static final long ERROR_LOG_INTERVAL = 64L;
     private static final AtomicLong hookErrors = new AtomicLong();
+    private static final AtomicLong levelFrameStates = new AtomicLong();
     private static final ChunkSectionExtractor CHUNK_SECTION_EXTRACTOR = new ChunkSectionExtractor();
 
     private RenderObservationHooks() {
@@ -43,8 +49,55 @@ public final class RenderObservationHooks {
         invoke("levelRendererStart", telemetry -> telemetry.onLevelRendererStart(renderBlockOutline, renderBlockEntities));
     }
 
-    public static void levelRendererEnd() {
+    public static void levelRendererFrameState(
+            CameraRenderState cameraRenderState,
+            Matrix4fc projectionMatrix,
+            int targetWidth,
+            int targetHeight,
+            boolean renderBlockOutline,
+            boolean renderBlockEntities
+    ) {
+        long sequence = levelFrameStates.incrementAndGet();
+        if (cameraRenderState == null || projectionMatrix == null || targetWidth <= 0 || targetHeight <= 0) {
+            invokeCore("levelRendererFrameState.unavailable", renderer ->
+                    renderer.onObservedLevelFrameState(RendererFrameState.unavailable(sequence))
+            );
+            return;
+        }
+
+        Vec3 cameraPos = cameraRenderState.pos;
+        if (cameraPos == null) {
+            invokeCore("levelRendererFrameState.missingCamera", renderer ->
+                    renderer.onObservedLevelFrameState(RendererFrameState.unavailable(sequence))
+            );
+            return;
+        }
+
+        RendererFrameState frameState = new RendererFrameState(
+                sequence,
+                true,
+                targetWidth,
+                targetHeight,
+                cameraPos.x,
+                cameraPos.y,
+                cameraPos.z,
+                cameraRenderState.xRot,
+                cameraRenderState.yRot,
+                projectionMatrix.m00(),
+                projectionMatrix.m11(),
+                projectionMatrix.m22(),
+                projectionMatrix.m23(),
+                projectionMatrix.m32(),
+                projectionMatrix.m33(),
+                renderBlockOutline,
+                renderBlockEntities
+        );
+        invokeCore("levelRendererFrameState", renderer -> renderer.onObservedLevelFrameState(frameState));
+    }
+
+    public static void levelRendererEnd(RenderTarget mainRenderTarget) {
         invoke("levelRendererEnd", RendererTelemetry::onLevelRendererEnd);
+        invokeCore("levelRendererPresentation", renderer -> renderer.onObservedLevelRendererEnd(mainRenderTarget));
     }
 
     public static void sectionDirtyWithNeighbors(int sectionX, int sectionY, int sectionZ) {

@@ -32,7 +32,6 @@ import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.LongBuffer;
 import java.nio.charset.StandardCharsets;
-import java.util.Locale;
 import java.util.Objects;
 
 /**
@@ -57,7 +56,13 @@ final class RtRayTracingPipeline implements AutoCloseable {
     private static final int MAX_UPDATE_BUFFER_BYTES = 65_536;
     private static final int BOOTSTRAP_OUTPUT_WIDTH = 64;
     private static final int BOOTSTRAP_OUTPUT_HEIGHT = 64;
+    private static final int DEFAULT_FRAME_OUTPUT_WIDTH = 320;
+    private static final int DEFAULT_FRAME_OUTPUT_HEIGHT = 180;
+    private static final int DEFAULT_FRAME_DISPATCH_INTERVAL = 8;
     private static final int BOOTSTRAP_OUTPUT_FORMAT = VK10.VK_FORMAT_R8G8B8A8_UNORM;
+    private static final String FRAME_OUTPUT_WIDTH_PROPERTY = "mcvulkanrt.rt.output.width";
+    private static final String FRAME_OUTPUT_HEIGHT_PROPERTY = "mcvulkanrt.rt.output.height";
+    private static final String FRAME_DISPATCH_INTERVAL_PROPERTY = "mcvulkanrt.rt.output.dispatchInterval";
     private static final int TLAS_BINDING = 0;
     private static final int OUTPUT_BINDING = 1;
 
@@ -71,12 +76,23 @@ final class RtRayTracingPipeline implements AutoCloseable {
     private final RtGpuBuffer shaderBindingTableBuffer;
     private final int shaderBindingTableBaseOffsetBytes;
     private final RtGpuImage outputImage;
+    private final RtGpuBuffer frameReadbackBuffer;
     private final RtRayTracingPipelineProperties.ShaderBindingTableLayout shaderBindingTableLayout;
     private final BootstrapReadback bootstrapReadback;
     private final int recursionDepth;
     private final int bootstrapDispatchWidth;
     private final int bootstrapDispatchHeight;
     private final int bootstrapDispatches;
+    private final int frameDispatchInterval;
+    private long observedFrameStates;
+    private long skippedUnavailableFrameStates;
+    private long skippedIntervalFrames;
+    private long frameDispatches;
+    private long lastFrameDispatchMillis;
+    private long maxFrameDispatchMillis;
+    private long totalFrameDispatchMillis;
+    private RtFrameSnapshot lastFrameReadback;
+    private boolean outputImageInGeneralLayout;
     private boolean closed;
 
     private RtRayTracingPipeline(
@@ -90,12 +106,15 @@ final class RtRayTracingPipeline implements AutoCloseable {
             RtGpuBuffer shaderBindingTableBuffer,
             int shaderBindingTableBaseOffsetBytes,
             RtGpuImage outputImage,
+            RtGpuBuffer frameReadbackBuffer,
             RtRayTracingPipelineProperties.ShaderBindingTableLayout shaderBindingTableLayout,
             BootstrapReadback bootstrapReadback,
             int recursionDepth,
             int bootstrapDispatchWidth,
             int bootstrapDispatchHeight,
-            int bootstrapDispatches
+            int bootstrapDispatches,
+            int frameDispatchInterval,
+            boolean outputImageInGeneralLayout
     ) {
         this.device = Objects.requireNonNull(device, "device");
         this.descriptorSetLayout = descriptorSetLayout;
@@ -110,12 +129,18 @@ final class RtRayTracingPipeline implements AutoCloseable {
         }
         this.shaderBindingTableBaseOffsetBytes = shaderBindingTableBaseOffsetBytes;
         this.outputImage = Objects.requireNonNull(outputImage, "outputImage");
+        this.frameReadbackBuffer = Objects.requireNonNull(frameReadbackBuffer, "frameReadbackBuffer");
         this.shaderBindingTableLayout = Objects.requireNonNull(shaderBindingTableLayout, "shaderBindingTableLayout");
         this.bootstrapReadback = Objects.requireNonNull(bootstrapReadback, "bootstrapReadback");
         this.recursionDepth = recursionDepth;
         this.bootstrapDispatchWidth = bootstrapDispatchWidth;
         this.bootstrapDispatchHeight = bootstrapDispatchHeight;
         this.bootstrapDispatches = bootstrapDispatches;
+        if (frameDispatchInterval <= 0) {
+            throw new IllegalArgumentException("frameDispatchInterval must be positive");
+        }
+        this.frameDispatchInterval = frameDispatchInterval;
+        this.outputImageInGeneralLayout = outputImageInGeneralLayout;
     }
 
     static RtRayTracingPipeline create(
@@ -145,7 +170,8 @@ final class RtRayTracingPipeline implements AutoCloseable {
             RtGpuBuffer sbtBuffer = null;
             int sbtBaseOffsetBytes = 0;
             RtGpuImage outputImage = null;
-            RtGpuBuffer readbackBuffer = null;
+            RtGpuBuffer bootstrapReadbackBuffer = null;
+            RtGpuBuffer frameReadbackBuffer = null;
             try {
                 raygenModule = createShaderModule(
                         stack,
@@ -163,8 +189,16 @@ final class RtRayTracingPipeline implements AutoCloseable {
                         compileShader("assets/mcvulkanrt/shaders/bootstrap.rchit", Shaderc.shaderc_closesthit_shader)
                 );
                 descriptorSetLayout = createDescriptorSetLayout(stack, device);
-                outputImage = createOutputImage(device, allocator);
-                readbackBuffer = createReadbackBuffer(device, allocator);
+                int frameOutputWidth = positiveIntProperty(FRAME_OUTPUT_WIDTH_PROPERTY, DEFAULT_FRAME_OUTPUT_WIDTH);
+                int frameOutputHeight = positiveIntProperty(FRAME_OUTPUT_HEIGHT_PROPERTY, DEFAULT_FRAME_OUTPUT_HEIGHT);
+                outputImage = createOutputImage(device, allocator, frameOutputWidth, frameOutputHeight);
+                bootstrapReadbackBuffer = createReadbackBuffer(
+                        device,
+                        allocator,
+                        BOOTSTRAP_OUTPUT_WIDTH,
+                        BOOTSTRAP_OUTPUT_HEIGHT
+                );
+                frameReadbackBuffer = createReadbackBuffer(device, allocator, frameOutputWidth, frameOutputHeight);
                 descriptorPool = createDescriptorPool(stack, device);
                 descriptorSet = allocateDescriptorSet(stack, device, descriptorPool, descriptorSetLayout);
                 updateDescriptors(stack, device, descriptorSet, topLevelAccelerationStructure, outputImage);
@@ -199,7 +233,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
                         sbtBuffer,
                         sbtBaseOffsetBytes,
                         outputImage,
-                        readbackBuffer,
+                        bootstrapReadbackBuffer,
                         shaderBindingTable.layout()
                 );
 
@@ -214,12 +248,15 @@ final class RtRayTracingPipeline implements AutoCloseable {
                         sbtBuffer,
                         sbtBaseOffsetBytes,
                         outputImage,
+                        frameReadbackBuffer,
                         shaderBindingTable.layout(),
                         bootstrapReadback,
                         1,
                         BOOTSTRAP_OUTPUT_WIDTH,
                         BOOTSTRAP_OUTPUT_HEIGHT,
-                        1
+                        1,
+                        positiveIntProperty(FRAME_DISPATCH_INTERVAL_PROPERTY, DEFAULT_FRAME_DISPATCH_INTERVAL),
+                        false
                 );
                 descriptorSetLayout = 0L;
                 descriptorPool = 0L;
@@ -228,10 +265,14 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 pipeline = 0L;
                 sbtBuffer = null;
                 outputImage = null;
+                frameReadbackBuffer = null;
                 return result;
             } finally {
-                if (readbackBuffer != null) {
-                    readbackBuffer.close();
+                if (frameReadbackBuffer != null) {
+                    frameReadbackBuffer.close();
+                }
+                if (bootstrapReadbackBuffer != null) {
+                    bootstrapReadbackBuffer.close();
                 }
                 if (outputImage != null) {
                     outputImage.close();
@@ -276,6 +317,99 @@ final class RtRayTracingPipeline implements AutoCloseable {
         boundTopLevelAccelerationStructure = topLevelAccelerationStructure.handle();
     }
 
+    synchronized RtFrameSnapshot dispatchFrameIfDue(
+            RtCommandContext commandContext,
+            top.ceroxe.mcvulkanrt.renderer.RendererFrameState frameState
+    ) {
+        Objects.requireNonNull(commandContext, "commandContext");
+        Objects.requireNonNull(frameState, "frameState");
+        if (closed) {
+            throw new IllegalStateException("ray tracing pipeline is already closed");
+        }
+
+        observedFrameStates++;
+        if (!frameState.valid()) {
+            skippedUnavailableFrameStates++;
+            return lastFrameReadback;
+        }
+        if ((observedFrameStates - 1L) % frameDispatchInterval != 0L) {
+            skippedIntervalFrames++;
+            return lastFrameReadback;
+        }
+
+        long dispatchStart = System.nanoTime();
+        commandContext.submitOneTime((commandBuffer, commandStack) -> {
+            if (!outputImageInGeneralLayout) {
+                recordImageLayoutTransition(
+                        commandBuffer,
+                        commandStack,
+                        outputImage.image(),
+                        VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK10.VK_IMAGE_LAYOUT_GENERAL,
+                        VK10.VK_ACCESS_TRANSFER_READ_BIT,
+                        VK10.VK_ACCESS_SHADER_WRITE_BIT,
+                        VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR
+                );
+            }
+            recordTraceRays(
+                    commandBuffer,
+                    commandStack,
+                    pipelineLayout,
+                    pipeline,
+                    descriptorSet,
+                    shaderBindingTableBuffer,
+                    shaderBindingTableBaseOffsetBytes,
+                    shaderBindingTableLayout,
+                    outputImage.width(),
+                    outputImage.height()
+            );
+            recordImageLayoutTransition(
+                    commandBuffer,
+                    commandStack,
+                    outputImage.image(),
+                    VK10.VK_IMAGE_LAYOUT_GENERAL,
+                    VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    VK10.VK_ACCESS_SHADER_WRITE_BIT,
+                    VK10.VK_ACCESS_TRANSFER_READ_BIT,
+                    KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR,
+                    VK10.VK_PIPELINE_STAGE_TRANSFER_BIT
+            );
+            recordImageToBufferCopy(
+                    commandBuffer,
+                    commandStack,
+                    outputImage,
+                    frameReadbackBuffer.buffer(),
+                    outputImage.width(),
+                    outputImage.height()
+            );
+            recordMemoryBarrier(
+                    commandBuffer,
+                    commandStack,
+                    VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK10.VK_ACCESS_HOST_READ_BIT,
+                    VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK10.VK_PIPELINE_STAGE_HOST_BIT
+            );
+        });
+        outputImageInGeneralLayout = false;
+
+        RtFrameSnapshot readback = RtFrameSnapshot.capture(
+                frameReadbackBuffer.readBytes(),
+                outputImage.width(),
+                outputImage.height(),
+                frameState.sequence()
+        );
+        lastFrameReadback = readback;
+        frameDispatches++;
+        recordFrameDispatchTelemetry(System.nanoTime() - dispatchStart);
+        return readback;
+    }
+
+    synchronized RtFrameSnapshot latestFrameSnapshot() {
+        return lastFrameReadback;
+    }
+
     String summary(String name) {
         return name
                 + "{pipeline=0x" + Long.toHexString(pipeline)
@@ -292,8 +426,18 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 + ", tlasDescriptor=0x" + Long.toHexString(boundTopLevelAccelerationStructure)
                 + ", bootstrapDispatches=" + bootstrapDispatches
                 + ", bootstrapDispatch=" + bootstrapDispatchWidth + "x" + bootstrapDispatchHeight
+                + ", frameDispatches=" + frameDispatches
+                + ", observedFrameStates=" + observedFrameStates
+                + ", skippedUnavailableFrameStates=" + skippedUnavailableFrameStates
+                + ", skippedIntervalFrames=" + skippedIntervalFrames
+                + ", frameDispatchInterval=" + frameDispatchInterval
+                + ", lastFrameDispatchMillis=" + lastFrameDispatchMillis
+                + ", maxFrameDispatchMillis=" + maxFrameDispatchMillis
+                + ", totalFrameDispatchMillis=" + totalFrameDispatchMillis
+                + ", lastFrameReadback=" + (lastFrameReadback == null ? "none" : lastFrameReadback.asLogFragment())
                 + ", " + bootstrapReadback.summary("bootstrapReadback")
-                + ", " + outputImage.summary("bootstrapOutputImage")
+                + ", " + outputImage.summary("rtOutputImage")
+                + ", " + frameReadbackBuffer.summary("rtFrameReadbackBuffer")
                 + ", " + shaderBindingTableBuffer.summary("sbtBuffer")
                 + "}";
     }
@@ -309,6 +453,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
         VK10.vkDestroyDescriptorPool(device, descriptorPool, null);
         VK10.vkDestroyDescriptorSetLayout(device, descriptorSetLayout, null);
         shaderBindingTableBuffer.close();
+        frameReadbackBuffer.close();
         outputImage.close();
     }
 
@@ -591,21 +736,21 @@ final class RtRayTracingPipeline implements AutoCloseable {
         }
     }
 
-    private static RtGpuImage createOutputImage(VkDevice device, long allocator) {
+    private static RtGpuImage createOutputImage(VkDevice device, long allocator, int width, int height) {
         return RtGpuImage.createStorageImage(
                 device,
                 allocator,
-                BOOTSTRAP_OUTPUT_WIDTH,
-                BOOTSTRAP_OUTPUT_HEIGHT,
+                width,
+                height,
                 BOOTSTRAP_OUTPUT_FORMAT
         );
     }
 
-    private static RtGpuBuffer createReadbackBuffer(VkDevice device, long allocator) {
+    private static RtGpuBuffer createReadbackBuffer(VkDevice device, long allocator, int width, int height) {
         return RtGpuBuffer.createHostVisibleBuffer(
                 device,
                 allocator,
-                (long) BOOTSTRAP_OUTPUT_WIDTH * BOOTSTRAP_OUTPUT_HEIGHT * Integer.BYTES,
+                (long) width * height * Integer.BYTES,
                 VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT
         );
     }
@@ -633,52 +778,17 @@ final class RtRayTracingPipeline implements AutoCloseable {
                     VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                     KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR
             );
-            VK10.vkCmdBindPipeline(
+            recordTraceRays(
                     commandBuffer,
-                    KHRRayTracingPipeline.VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR,
-                    pipeline
-            );
-            VK10.vkCmdBindDescriptorSets(
-                    commandBuffer,
-                    KHRRayTracingPipeline.VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR,
+                    commandStack,
                     pipelineLayout,
-                    0,
-                    commandStack.longs(descriptorSet),
-                    null
-            );
-
-            VkStridedDeviceAddressRegionKHR raygenRegion = sbtRegion(
-                    commandStack,
+                    pipeline,
+                    descriptorSet,
                     shaderBindingTableBuffer,
                     shaderBindingTableBaseOffsetBytes,
                     layout,
-                    layout.raygen()
-            );
-            VkStridedDeviceAddressRegionKHR missRegion = sbtRegion(
-                    commandStack,
-                    shaderBindingTableBuffer,
-                    shaderBindingTableBaseOffsetBytes,
-                    layout,
-                    layout.miss()
-            );
-            VkStridedDeviceAddressRegionKHR hitRegion = sbtRegion(
-                    commandStack,
-                    shaderBindingTableBuffer,
-                    shaderBindingTableBaseOffsetBytes,
-                    layout,
-                    layout.hit()
-            );
-            VkStridedDeviceAddressRegionKHR callableRegion = VkStridedDeviceAddressRegionKHR.calloc(commandStack);
-
-            KHRRayTracingPipeline.vkCmdTraceRaysKHR(
-                    commandBuffer,
-                    raygenRegion,
-                    missRegion,
-                    hitRegion,
-                    callableRegion,
                     BOOTSTRAP_OUTPUT_WIDTH,
-                    BOOTSTRAP_OUTPUT_HEIGHT,
-                    1
+                    BOOTSTRAP_OUTPUT_HEIGHT
             );
             recordImageLayoutTransition(
                     commandBuffer,
@@ -691,7 +801,14 @@ final class RtRayTracingPipeline implements AutoCloseable {
                     KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR,
                     VK10.VK_PIPELINE_STAGE_TRANSFER_BIT
             );
-            recordImageToBufferCopy(commandBuffer, commandStack, outputImage, readbackBuffer.buffer());
+            recordImageToBufferCopy(
+                    commandBuffer,
+                    commandStack,
+                    outputImage,
+                    readbackBuffer.buffer(),
+                    BOOTSTRAP_OUTPUT_WIDTH,
+                    BOOTSTRAP_OUTPUT_HEIGHT
+            );
             recordMemoryBarrier(
                     commandBuffer,
                     commandStack,
@@ -705,6 +822,70 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 readbackBuffer.readBytes(),
                 BOOTSTRAP_OUTPUT_WIDTH,
                 BOOTSTRAP_OUTPUT_HEIGHT
+        );
+    }
+
+    private static void recordTraceRays(
+            VkCommandBuffer commandBuffer,
+            MemoryStack stack,
+            long pipelineLayout,
+            long pipeline,
+            long descriptorSet,
+            RtGpuBuffer shaderBindingTableBuffer,
+            int shaderBindingTableBaseOffsetBytes,
+            RtRayTracingPipelineProperties.ShaderBindingTableLayout layout,
+            int width,
+            int height
+    ) {
+        if (width <= 0 || height <= 0) {
+            throw new IllegalArgumentException("trace dimensions must be positive");
+        }
+        VK10.vkCmdBindPipeline(
+                commandBuffer,
+                KHRRayTracingPipeline.VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR,
+                pipeline
+        );
+        VK10.vkCmdBindDescriptorSets(
+                commandBuffer,
+                KHRRayTracingPipeline.VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR,
+                pipelineLayout,
+                0,
+                stack.longs(descriptorSet),
+                null
+        );
+
+        VkStridedDeviceAddressRegionKHR raygenRegion = sbtRegion(
+                stack,
+                shaderBindingTableBuffer,
+                shaderBindingTableBaseOffsetBytes,
+                layout,
+                layout.raygen()
+        );
+        VkStridedDeviceAddressRegionKHR missRegion = sbtRegion(
+                stack,
+                shaderBindingTableBuffer,
+                shaderBindingTableBaseOffsetBytes,
+                layout,
+                layout.miss()
+        );
+        VkStridedDeviceAddressRegionKHR hitRegion = sbtRegion(
+                stack,
+                shaderBindingTableBuffer,
+                shaderBindingTableBaseOffsetBytes,
+                layout,
+                layout.hit()
+        );
+        VkStridedDeviceAddressRegionKHR callableRegion = VkStridedDeviceAddressRegionKHR.calloc(stack);
+
+        KHRRayTracingPipeline.vkCmdTraceRaysKHR(
+                commandBuffer,
+                raygenRegion,
+                missRegion,
+                hitRegion,
+                callableRegion,
+                width,
+                height,
+                1
         );
     }
 
@@ -730,8 +911,16 @@ final class RtRayTracingPipeline implements AutoCloseable {
             VkCommandBuffer commandBuffer,
             MemoryStack stack,
             RtGpuImage sourceImage,
-            long destinationBuffer
+            long destinationBuffer,
+            int copyWidth,
+            int copyHeight
     ) {
+        if (copyWidth <= 0 || copyHeight <= 0) {
+            throw new IllegalArgumentException("copy dimensions must be positive");
+        }
+        if (copyWidth > sourceImage.width() || copyHeight > sourceImage.height()) {
+            throw new IllegalArgumentException("copy dimensions exceed source image");
+        }
         VkBufferImageCopy.Buffer copyRegion = VkBufferImageCopy.calloc(1, stack);
         copyRegion.get(0)
                 .bufferOffset(0L)
@@ -747,8 +936,8 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 .y(0)
                 .z(0);
         copyRegion.get(0).imageExtent()
-                .width(sourceImage.width())
-                .height(sourceImage.height())
+                .width(copyWidth)
+                .height(copyHeight)
                 .depth(1);
         VK10.vkCmdCopyImageToBuffer(
                 commandBuffer,
@@ -880,6 +1069,26 @@ final class RtRayTracingPipeline implements AutoCloseable {
             throw new IllegalArgumentException(label + " outside int range: " + value);
         }
         return (int) value;
+    }
+
+    private void recordFrameDispatchTelemetry(long elapsedNanos) {
+        long elapsedMillis = elapsedNanos / 1_000_000L;
+        lastFrameDispatchMillis = elapsedMillis;
+        totalFrameDispatchMillis += elapsedMillis;
+        maxFrameDispatchMillis = Math.max(maxFrameDispatchMillis, elapsedMillis);
+    }
+
+    private static int positiveIntProperty(String name, int defaultValue) {
+        String value = System.getProperty(name);
+        if (value == null || value.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            int parsed = Integer.parseInt(value);
+            return parsed > 0 ? parsed : defaultValue;
+        } catch (NumberFormatException ignored) {
+            return defaultValue;
+        }
     }
 
     private static void recordByteArrayUpload(
@@ -1022,12 +1231,12 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 );
             }
 
-            int origin = pixel(bytes, width, 0, 0);
+            int origin = RtFrameSnapshot.pixel(bytes, width, 0, 0);
             int centerX = width / 2;
             int centerY = height / 2;
-            int center = pixel(bytes, width, centerX, centerY);
-            int last = pixel(bytes, width, width - 1, height - 1);
-            BootstrapReadback readback = new BootstrapReadback(origin, center, last, checksum(bytes));
+            int center = RtFrameSnapshot.pixel(bytes, width, centerX, centerY);
+            int last = RtFrameSnapshot.pixel(bytes, width, width - 1, height - 1);
+            BootstrapReadback readback = new BootstrapReadback(origin, center, last, RtFrameSnapshot.checksum(bytes));
             assertPixel(origin, expectedPixel(0, 0, width, height), 0, 0, readback);
             assertPixel(center, expectedPixel(centerX, centerY, width, height), centerX, centerY, readback);
             assertPixel(last, expectedPixel(width - 1, height - 1, width, height), width - 1, height - 1, readback);
@@ -1041,14 +1250,6 @@ final class RtRayTracingPipeline implements AutoCloseable {
                     + ", last=" + hex(last)
                     + ", checksum=" + hex(checksum)
                     + "}";
-        }
-
-        private static int pixel(byte[] bytes, int width, int x, int y) {
-            int byteOffset = (y * width + x) * Integer.BYTES;
-            return Byte.toUnsignedInt(bytes[byteOffset])
-                    | (Byte.toUnsignedInt(bytes[byteOffset + 1]) << 8)
-                    | (Byte.toUnsignedInt(bytes[byteOffset + 2]) << 16)
-                    | (Byte.toUnsignedInt(bytes[byteOffset + 3]) << 24);
         }
 
         private static int expectedPixel(int x, int y, int width, int height) {
@@ -1077,21 +1278,12 @@ final class RtRayTracingPipeline implements AutoCloseable {
             }
         }
 
-        private static long checksum(byte[] bytes) {
-            long result = 0xcbf29ce484222325L;
-            for (byte value : bytes) {
-                result ^= Byte.toUnsignedInt(value);
-                result *= 0x100000001b3L;
-            }
-            return result;
-        }
-
         private static String hex(int value) {
-            return String.format(Locale.ROOT, "0x%08x", value);
+            return RtFrameSnapshot.hex(value);
         }
 
         private static String hex(long value) {
-            return String.format(Locale.ROOT, "0x%016x", value);
+            return RtFrameSnapshot.hex(value);
         }
     }
 }
