@@ -6,23 +6,54 @@ import java.util.Objects;
 /**
  * 一个 16x16x16 chunk section 的 renderer-owned 体素材料快照。
  *
- * <p>当前只保存 block state id 和 fluid amount。它不是最终 RT 几何格式，但已经是
+ * <p>快照只保存 primitive material facts。它不是最终 RT 几何格式，但已经是
  * Vulkan BLAS 构建前必须拥有的稳定输入：不引用 Minecraft 对象，不会被世界线程继续修改。</p>
  */
 public record SectionVoxelSnapshot(
         SectionKey key,
         int[] blockStateIds,
         byte[] fluidAmounts,
+        int[] mapColors,
+        byte[] lightEmissions,
+        byte[] materialFlags,
         boolean hasOnlyAir,
         boolean hasFluid
 ) {
     public static final int SECTION_SIZE = 16;
     public static final int BLOCKS_PER_SECTION = SECTION_SIZE * SECTION_SIZE * SECTION_SIZE;
+    public static final int NO_MAP_COLOR = 0;
+    public static final int FLAG_RENDER_SHAPE_VISIBLE = 1;
+    public static final int FLAG_AIR = 1 << 1;
+    public static final int FLAG_LIQUID = 1 << 2;
+    public static final int FLAG_OCCLUDES_NEIGHBORS = 1 << 3;
+    public static final int FLAG_VANILLA_OCCLUSION_KNOWN = 1 << 4;
 
     public SectionVoxelSnapshot {
         key = Objects.requireNonNull(key, "key");
         blockStateIds = copyIntArray(blockStateIds, "blockStateIds");
         fluidAmounts = copyByteArray(fluidAmounts, "fluidAmounts");
+        mapColors = copyIntArray(mapColors, "mapColors");
+        lightEmissions = copyByteArray(lightEmissions, "lightEmissions");
+        materialFlags = copyByteArray(materialFlags, "materialFlags");
+    }
+
+    public SectionVoxelSnapshot(
+            SectionKey key,
+            int[] blockStateIds,
+            byte[] fluidAmounts,
+            boolean hasOnlyAir,
+            boolean hasFluid
+    ) {
+        this(
+                key,
+                blockStateIds,
+                fluidAmounts,
+                defaultMapColors(),
+                defaultLightEmissions(),
+                defaultMaterialFlags(blockStateIds, fluidAmounts),
+                hasOnlyAir,
+                hasFluid
+        );
     }
 
     public static int localBlockIndex(int x, int y, int z) {
@@ -41,6 +72,18 @@ public record SectionVoxelSnapshot(
         return fluidAmountAtLinearIndex(localBlockIndex(x, y, z));
     }
 
+    public int mapColorAt(int x, int y, int z) {
+        return mapColorAtLinearIndex(localBlockIndex(x, y, z));
+    }
+
+    public int lightEmissionAt(int x, int y, int z) {
+        return lightEmissionAtLinearIndex(localBlockIndex(x, y, z));
+    }
+
+    public int materialFlagsAt(int x, int y, int z) {
+        return materialFlagsAtLinearIndex(localBlockIndex(x, y, z));
+    }
+
     public int blockStateIdAtLinearIndex(int index) {
         checkLinearIndex(index);
         return blockStateIds[index];
@@ -51,6 +94,25 @@ public record SectionVoxelSnapshot(
         return Byte.toUnsignedInt(fluidAmounts[index]);
     }
 
+    public int mapColorAtLinearIndex(int index) {
+        checkLinearIndex(index);
+        return mapColors[index];
+    }
+
+    public int lightEmissionAtLinearIndex(int index) {
+        checkLinearIndex(index);
+        return Byte.toUnsignedInt(lightEmissions[index]);
+    }
+
+    public int materialFlagsAtLinearIndex(int index) {
+        checkLinearIndex(index);
+        return Byte.toUnsignedInt(materialFlags[index]);
+    }
+
+    public boolean visibleRenderShapeAtLinearIndex(int index) {
+        return (materialFlagsAtLinearIndex(index) & FLAG_RENDER_SHAPE_VISIBLE) != 0;
+    }
+
     @Override
     public int[] blockStateIds() {
         return Arrays.copyOf(blockStateIds, blockStateIds.length);
@@ -59,6 +121,21 @@ public record SectionVoxelSnapshot(
     @Override
     public byte[] fluidAmounts() {
         return Arrays.copyOf(fluidAmounts, fluidAmounts.length);
+    }
+
+    @Override
+    public int[] mapColors() {
+        return Arrays.copyOf(mapColors, mapColors.length);
+    }
+
+    @Override
+    public byte[] lightEmissions() {
+        return Arrays.copyOf(lightEmissions, lightEmissions.length);
+    }
+
+    @Override
+    public byte[] materialFlags() {
+        return Arrays.copyOf(materialFlags, materialFlags.length);
     }
 
     private static int[] copyIntArray(int[] source, String name) {
@@ -75,6 +152,31 @@ public record SectionVoxelSnapshot(
             throw new IllegalArgumentException(name + " length must be " + BLOCKS_PER_SECTION + ", got " + source.length);
         }
         return Arrays.copyOf(source, source.length);
+    }
+
+    private static int[] defaultMapColors() {
+        return new int[BLOCKS_PER_SECTION];
+    }
+
+    private static byte[] defaultLightEmissions() {
+        return new byte[BLOCKS_PER_SECTION];
+    }
+
+    private static byte[] defaultMaterialFlags(int[] blockStateIds, byte[] fluidAmounts) {
+        Objects.requireNonNull(blockStateIds, "blockStateIds");
+        Objects.requireNonNull(fluidAmounts, "fluidAmounts");
+        if (blockStateIds.length != BLOCKS_PER_SECTION || fluidAmounts.length != BLOCKS_PER_SECTION) {
+            throw new IllegalArgumentException("legacy material defaults require full section arrays");
+        }
+        byte[] flags = new byte[BLOCKS_PER_SECTION];
+        for (int index = 0; index < BLOCKS_PER_SECTION; index++) {
+            if (blockStateIds[index] != 0 || Byte.toUnsignedInt(fluidAmounts[index]) > 0) {
+                flags[index] = FLAG_RENDER_SHAPE_VISIBLE | FLAG_OCCLUDES_NEIGHBORS;
+            } else {
+                flags[index] = FLAG_AIR;
+            }
+        }
+        return flags;
     }
 
     private static void checkLinearIndex(int index) {

@@ -5,6 +5,7 @@
   "client": [
     "MinecraftMixin",
     "GameRendererMixin",
+    "GuiMixin",
     "LevelRendererMixin",
     "ClientChunkCacheMixin",
     "ClientLevelMixin",

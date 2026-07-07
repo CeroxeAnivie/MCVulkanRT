@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
+import org.joml.Quaternionf;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
@@ -16,6 +17,7 @@ public final class RenderObservationHooksSelfTest {
         prioritizesCameraAdjacentChunksDuringDrain();
         periodicallyDrainsOldestChunkToAvoidStarvation();
         adaptsChunkDrainBudgetToRendererBacklog();
+        decodesMinecraftCameraOrientationHandedness();
         System.out.println("RenderObservationHooksSelfTest passed");
     }
 
@@ -104,6 +106,46 @@ public final class RenderObservationHooksSelfTest {
                 "full completed-build queue should reduce chunk extraction to one chunk");
     }
 
+    private static void decodesMinecraftCameraOrientationHandedness() {
+        RenderObservationHooks.CameraBasis north = cameraBasisFromMinecraftRotation(180.0F, 0.0F);
+        requireNear(north.forward().x(), 0.0F, "yaw 180 forward x");
+        requireNear(north.forward().y(), 0.0F, "yaw 180 forward y");
+        requireNear(north.forward().z(), -1.0F, "yaw 180 should look north");
+        requireNear(north.right().x(), 1.0F, "yaw 180 right x should point east");
+        requireNear(north.right().z(), 0.0F, "yaw 180 right z");
+
+        RenderObservationHooks.CameraBasis east = cameraBasisFromMinecraftRotation(-90.0F, 0.0F);
+        requireNear(east.forward().x(), 1.0F, "yaw -90 should look east");
+        requireNear(east.forward().z(), 0.0F, "yaw -90 forward z");
+        requireNear(east.right().x(), 0.0F, "yaw -90 right x");
+        requireNear(east.right().z(), 1.0F, "yaw -90 right should point south");
+
+        RenderObservationHooks.CameraBasis west = cameraBasisFromMinecraftRotation(90.0F, 0.0F);
+        requireNear(west.forward().x(), -1.0F, "yaw 90 should look west");
+        requireNear(west.forward().z(), 0.0F, "yaw 90 forward z");
+        requireNear(west.right().x(), 0.0F, "yaw 90 right x");
+        requireNear(west.right().z(), -1.0F, "yaw 90 right should point north");
+
+        RenderObservationHooks.CameraBasis steepUp = cameraBasisFromMinecraftRotation(180.0F, -89.0F);
+        require(steepUp.forward().y() > 0.99F, "negative Minecraft xRot should pitch the forward vector upward");
+        require(steepUp.up().z() > 0.0F, "steep upward pitch should keep up vector finite and screen-up consistent");
+
+        RenderObservationHooks.CameraBasis steepDown = cameraBasisFromMinecraftRotation(180.0F, 89.0F);
+        require(steepDown.forward().y() < -0.99F, "positive Minecraft xRot should pitch the forward vector downward");
+        require(steepDown.up().z() < 0.0F, "steep downward pitch should keep up vector finite and screen-up consistent");
+    }
+
+    private static RenderObservationHooks.CameraBasis cameraBasisFromMinecraftRotation(float yRot, float xRot) {
+        Quaternionf orientation = new Quaternionf().rotationYXZ(
+                (float) Math.PI - yRot * ((float) Math.PI / 180.0F),
+                -xRot * ((float) Math.PI / 180.0F),
+                0.0F
+        );
+        RenderObservationHooks.CameraBasis basis = RenderObservationHooks.CameraBasis.fromOrientation(orientation);
+        require(basis != null, "camera basis should decode Minecraft orientation");
+        return basis;
+    }
+
     private static RendererUpdateLoop.BacklogSnapshot backlog(
             int pendingSceneSections,
             int pendingCpuBuilds,
@@ -136,6 +178,15 @@ public final class RenderObservationHooksSelfTest {
                 cameraZ,
                 15.0F,
                 180.0F,
+                0.0F,
+                0.0F,
+                -1.0F,
+                1.0F,
+                0.0F,
+                0.0F,
+                0.0F,
+                1.0F,
+                0.0F,
                 1.0F,
                 1.0F,
                 1.0F,
@@ -150,6 +201,12 @@ public final class RenderObservationHooksSelfTest {
     private static void require(boolean condition, String message) {
         if (!condition) {
             throw new AssertionError(message);
+        }
+    }
+
+    private static void requireNear(float actual, float expected, String message) {
+        if (Math.abs(actual - expected) > 1.0e-5F) {
+            throw new AssertionError(message + ": expected=" + expected + ", actual=" + actual);
         }
     }
 }

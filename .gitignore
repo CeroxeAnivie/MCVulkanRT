@@ -2,6 +2,9 @@
 /build/
 /out/
 /run/
+/logs/
+/%OUT%
+/%SRC_TMP%/
 
 /.idea/
 *.iml
@@ -9,4 +12,3 @@
 hs_err_pid*.log
 replay_pid*.log
 *.hprof
-

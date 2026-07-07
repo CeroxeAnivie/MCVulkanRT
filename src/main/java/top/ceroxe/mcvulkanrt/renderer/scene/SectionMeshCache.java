@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
 import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -10,6 +11,7 @@ public final class SectionMeshCache {
     private final SectionMeshBuilder builder;
     private final SceneCacheBudget budget;
     private final Map<SectionKey, SectionTriangleMesh> sections = new LinkedHashMap<>(16, 0.75f, true);
+    private final Set<SectionKey> knownRenderableSections = new HashSet<>();
     private long appliedBatches;
     private long builtSections;
     private long removedSections;
@@ -64,6 +66,7 @@ public final class SectionMeshCache {
         synchronized (lock) {
             if (fullResyncRequested) {
                 sections.clear();
+                knownRenderableSections.clear();
                 cachedEstimatedBytes = 0L;
                 fullResyncClears++;
             } else {
@@ -96,6 +99,7 @@ public final class SectionMeshCache {
                     trianglesInBatch,
                     estimatedBytesInBatch,
                     sections.size(),
+                    knownRenderableSections.size(),
                     removedSections,
                     evictedInBatch,
                     evictedSections,
@@ -117,22 +121,55 @@ public final class SectionMeshCache {
         }
     }
 
+    public BackfillBatch snapshotRenderableBackfill(
+            Set<SectionKey> excludedSectionKeys,
+            int maxSections,
+            long maxEstimatedBytes
+    ) {
+        Objects.requireNonNull(excludedSectionKeys, "excludedSectionKeys");
+        if (maxSections <= 0) {
+            throw new IllegalArgumentException("maxSections must be positive");
+        }
+        if (maxEstimatedBytes <= 0L) {
+            throw new IllegalArgumentException("maxEstimatedBytes must be positive");
+        }
+
+        Set<SectionKey> excluded = Set.copyOf(excludedSectionKeys);
+        synchronized (lock) {
+            Map<SectionKey, SectionTriangleMesh> selected = new LinkedHashMap<>();
+            int trianglesInBatch = 0;
+            long estimatedBytesInBatch = 0L;
+            for (Map.Entry<SectionKey, SectionTriangleMesh> entry : sections.entrySet()) {
+                if (excluded.contains(entry.getKey())) {
+                    continue;
+                }
+
+                SectionTriangleMesh mesh = entry.getValue();
+                if (mesh.triangleCount() <= 0) {
+                    continue;
+                }
+
+                long meshBytes = mesh.estimatedBytes();
+                if (!selected.isEmpty()
+                        && (selected.size() >= maxSections
+                        || estimatedBytesInBatch + meshBytes > maxEstimatedBytes)) {
+                    break;
+                }
+
+                selected.put(entry.getKey(), mesh);
+                trianglesInBatch += mesh.triangleCount();
+                estimatedBytesInBatch += meshBytes;
+                if (selected.size() >= maxSections || estimatedBytesInBatch >= maxEstimatedBytes) {
+                    break;
+                }
+            }
+            return new BackfillBatch(selected, trianglesInBatch, estimatedBytesInBatch, summaryLocked());
+        }
+    }
+
     public Summary summary() {
         synchronized (lock) {
-            return new Summary(
-                    sections.size(),
-                    appliedBatches,
-                    builtSections,
-                    removedSections,
-                    evictedSections,
-                    cachedEstimatedBytes,
-                    peakCachedEstimatedBytes,
-                    budget.meshBytes(),
-                    cachedEstimatedBytes > budget.meshBytes(),
-                    totalTrianglesBuilt,
-                    totalEstimatedBytes,
-                    fullResyncClears
-            );
+            return summaryLocked();
         }
     }
 
@@ -140,6 +177,11 @@ public final class SectionMeshCache {
         SectionTriangleMesh previous = sections.put(key, mesh);
         if (previous != null) {
             cachedEstimatedBytes -= previous.estimatedBytes();
+        }
+        if (mesh.triangleCount() > 0) {
+            knownRenderableSections.add(key);
+        } else {
+            knownRenderableSections.remove(key);
         }
         cachedEstimatedBytes += mesh.estimatedBytes();
         peakCachedEstimatedBytes = Math.max(peakCachedEstimatedBytes, cachedEstimatedBytes);
@@ -153,6 +195,7 @@ public final class SectionMeshCache {
                 cachedEstimatedBytes -= removed.estimatedBytes();
                 removedInBatch++;
             }
+            knownRenderableSections.remove(key);
         }
         return removedInBatch;
     }
@@ -165,6 +208,11 @@ public final class SectionMeshCache {
             while (iterator.hasNext()) {
                 Map.Entry<SectionKey, SectionTriangleMesh> entry = iterator.next();
                 if (protectedKeys.contains(entry.getKey())) {
+                    continue;
+                }
+                // Renderable CPU meshes are the only authoritative RT backfill source;
+                // evicting them makes coverage look complete while TLAS instances are missing.
+                if (entry.getValue().triangleCount() > 0) {
                     continue;
                 }
                 SectionTriangleMesh removed = entry.getValue();
@@ -182,6 +230,62 @@ public final class SectionMeshCache {
         return evictedInBatch;
     }
 
+    private int cachedRenderableSectionsLocked() {
+        int renderable = 0;
+        for (SectionTriangleMesh mesh : sections.values()) {
+            if (mesh.triangleCount() > 0) {
+                renderable++;
+            }
+        }
+        return renderable;
+    }
+
+    private Summary summaryLocked() {
+        return new Summary(
+                sections.size(),
+                cachedRenderableSectionsLocked(),
+                knownRenderableSections.size(),
+                appliedBatches,
+                builtSections,
+                removedSections,
+                evictedSections,
+                cachedEstimatedBytes,
+                peakCachedEstimatedBytes,
+                budget.meshBytes(),
+                cachedEstimatedBytes > budget.meshBytes(),
+                totalTrianglesBuilt,
+                totalEstimatedBytes,
+                fullResyncClears
+        );
+    }
+
+    public record BackfillBatch(
+            Map<SectionKey, SectionTriangleMesh> meshes,
+            int trianglesInBatch,
+            long estimatedBytesInBatch,
+            Summary cacheSummary
+    ) {
+        public BackfillBatch {
+            meshes = Map.copyOf(Objects.requireNonNull(meshes, "meshes"));
+            cacheSummary = Objects.requireNonNull(cacheSummary, "cacheSummary");
+            if (trianglesInBatch < 0) {
+                throw new IllegalArgumentException("trianglesInBatch must not be negative");
+            }
+            if (estimatedBytesInBatch < 0L) {
+                throw new IllegalArgumentException("estimatedBytesInBatch must not be negative");
+            }
+            for (Map.Entry<SectionKey, SectionTriangleMesh> entry : meshes.entrySet()) {
+                if (!entry.getKey().equals(entry.getValue().key())) {
+                    throw new IllegalArgumentException("backfill mesh key must match mesh payload key");
+                }
+            }
+        }
+
+        public boolean isEmpty() {
+            return meshes.isEmpty();
+        }
+    }
+
     public record ApplyResult(
             long appliedBatches,
             int builtInBatch,
@@ -189,6 +293,7 @@ public final class SectionMeshCache {
             int trianglesInBatch,
             long estimatedBytesInBatch,
             int cachedSections,
+            int knownRenderableSections,
             long totalRemovedSections,
             int evictedInBatch,
             long totalEvictedSections,
@@ -208,6 +313,8 @@ public final class SectionMeshCache {
 
     public record Summary(
             int cachedSections,
+            int cachedRenderableSections,
+            int knownRenderableSections,
             long appliedBatches,
             long builtSections,
             long totalRemovedSections,
@@ -220,8 +327,22 @@ public final class SectionMeshCache {
             long totalEstimatedBytes,
             long fullResyncClears
     ) {
+        public Summary {
+            if (cachedSections < 0) {
+                throw new IllegalArgumentException("cachedSections must not be negative");
+            }
+            if (cachedRenderableSections < 0 || cachedRenderableSections > cachedSections) {
+                throw new IllegalArgumentException("cachedRenderableSections must be in range 0..cachedSections");
+            }
+            if (knownRenderableSections < 0) {
+                throw new IllegalArgumentException("knownRenderableSections must not be negative");
+            }
+        }
+
         public String asLogFragment() {
             return "meshCachedSections=" + cachedSections
+                    + ", meshCachedRenderableSections=" + cachedRenderableSections
+                    + ", meshKnownRenderableSections=" + knownRenderableSections
                     + ", meshAppliedBatches=" + appliedBatches
                     + ", meshBuiltSections=" + builtSections
                     + ", meshRemovedSections=" + totalRemovedSections

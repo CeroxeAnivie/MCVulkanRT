@@ -25,13 +25,13 @@ public record SceneCacheBudget(
     public static final SceneCacheBudget DEFAULT = new SceneCacheBudget(
             positiveLongProperty(MATERIAL_BYTES_PROPERTY, 16L * MEBIBYTE),
             positiveLongProperty(GEOMETRY_BYTES_PROPERTY, 48L * MEBIBYTE),
-            positiveLongProperty(MESH_BYTES_PROPERTY, 96L * MEBIBYTE),
-            positiveIntProperty(MAX_CPU_BUILDS_IN_FLIGHT_PROPERTY, 64),
-            positiveIntProperty(MAX_COMPLETED_BUILDS_WAITING_PROPERTY, 32),
-            positiveIntProperty(MAX_RT_PENDING_MESH_SECTIONS_PROPERTY, 8192),
-            positiveLongProperty(MAX_RT_PENDING_MESH_BYTES_PROPERTY, 384L * MEBIBYTE),
-            positiveIntProperty(MAX_RT_CACHED_MESH_SECTIONS_PROPERTY, 1536),
-            positiveLongProperty(MAX_RT_CACHED_BLAS_BYTES_PROPERTY, 256L * MEBIBYTE)
+            positiveLongProperty(MESH_BYTES_PROPERTY, 384L * MEBIBYTE),
+            positiveIntProperty(MAX_CPU_BUILDS_IN_FLIGHT_PROPERTY, 512),
+            positiveIntProperty(MAX_COMPLETED_BUILDS_WAITING_PROPERTY, 384),
+            positiveIntProperty(MAX_RT_PENDING_MESH_SECTIONS_PROPERTY, 16384),
+            positiveLongProperty(MAX_RT_PENDING_MESH_BYTES_PROPERTY, 1536L * MEBIBYTE),
+            positiveIntProperty(MAX_RT_CACHED_MESH_SECTIONS_PROPERTY, 16384),
+            positiveLongProperty(MAX_RT_CACHED_BLAS_BYTES_PROPERTY, 3072L * MEBIBYTE)
     );
 
     public SceneCacheBudget(long materialBytes, long geometryBytes, long meshBytes) {
@@ -63,8 +63,8 @@ public record SceneCacheBudget(
                 maxCompletedBuildsWaiting,
                 maxRtPendingMeshSections,
                 maxRtPendingMeshBytes,
-                1536,
-                Math.max(meshBytes, 256L * MEBIBYTE)
+                8192,
+                Math.max(meshBytes, 1024L * MEBIBYTE)
         );
     }
 

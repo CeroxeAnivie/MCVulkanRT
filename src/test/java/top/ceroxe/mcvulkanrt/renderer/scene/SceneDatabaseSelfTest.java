@@ -22,11 +22,16 @@ public final class SceneDatabaseSelfTest {
         protectsSectionSnapshotAccessorImmutability();
         encodesSectionSnapshotsAsPaletteRle();
         protectsEncodedSnapshotAccessorImmutability();
+        reportsMaterialFactsForEncodedSections();
         appliesSceneBatchesToMaterialCache();
         tracksMaterialCacheBudgetPressure();
         evictsOldMaterialStagingWhenBudgetIsExceeded();
         buildsConservativeSectionGeometry();
+        cullsFacesAcrossSectionBoundaries();
+        marksNeighborSectionsDirtyWhenBoundaryDependenciesChange();
         buildsSnapshotGeometryEquivalentToEncodedGeometry();
+        preservesRendererMaterialFactsThroughMeshing();
+        skipsInvisibleNonFluidBlocksDuringMeshing();
         appliesEncodedSectionsToGeometryCache();
         tracksGeometryCacheBudgetPressure();
         evictsOldGeometryStagingWhenBudgetIsExceeded();
@@ -34,8 +39,11 @@ public final class SceneDatabaseSelfTest {
         emitsOutwardTriangleWindingForEachFaceDirection();
         appliesGeometryBatchesToMeshCache();
         tracksMeshCacheBudgetPressure();
-        evictsOldMeshStagingWhenBudgetIsExceeded();
+        retainsRenderableMeshStagingWhenBudgetIsExceeded();
+        tracksKnownRenderableMeshSectionsAcrossBudgetPressure();
+        snapshotsRenderableMeshBackfillFromRetainedCpuStaging();
         appliesSectionRemovalsAcrossCaches();
+        ignoresSupersededQueuedTasksForCpuBuildPressure();
         System.out.println("SceneDatabaseSelfTest passed");
     }
 
@@ -310,6 +318,45 @@ public final class SceneDatabaseSelfTest {
                 "encoded run accessor must not expose internal array");
     }
 
+    private static void reportsMaterialFactsForEncodedSections() {
+        SectionKey key = new SectionKey(0, 0, 0);
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] flags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int first = SectionVoxelSnapshot.localBlockIndex(1, 1, 1);
+        int second = SectionVoxelSnapshot.localBlockIndex(2, 1, 1);
+        ids[first] = 10;
+        flags[first] = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE;
+        mapColors[first] = 0x335577;
+        ids[second] = 11;
+        flags[second] = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE | SectionVoxelSnapshot.FLAG_LIQUID;
+        fluids[second] = 8;
+        lightEmissions[second] = 15;
+
+        SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(
+                key,
+                ids,
+                fluids,
+                mapColors,
+                lightEmissions,
+                flags,
+                false,
+                true
+        );
+        SectionMaterialCache.ApplyResult result = new SectionMaterialCache().apply(singleSectionBatch(key, snapshot));
+        SectionMaterialCache.MaterialFacts facts = result.materialFacts();
+
+        require(facts.sections() == 1, "material facts should count encoded sections");
+        require(facts.blocks() == SectionVoxelSnapshot.BLOCKS_PER_SECTION, "material facts should count section blocks");
+        require(facts.visibleBlocks() == 2, "material facts should count visible blocks");
+        require(facts.fluidBlocks() == 1, "material facts should count fluid blocks");
+        require(facts.emissiveBlocks() == 1, "material facts should count emissive blocks");
+        require(facts.mapColorBlocks() == 1, "material facts should count map-colored blocks");
+        require(facts.missingMapColorVisibleBlocks() == 1, "material facts should count visible fallback colors");
+    }
+
     private static void appliesSceneBatchesToMaterialCache() {
         SceneDatabase database = new SceneDatabase();
         SectionMaterialCache cache = new SectionMaterialCache();
@@ -382,6 +429,54 @@ public final class SceneDatabaseSelfTest {
         require(geometry.faceCount() == 10, "two adjacent solid voxels should expose 10 faces");
     }
 
+    private static void cullsFacesAcrossSectionBoundaries() {
+        SectionKey leftKey = new SectionKey(0, 0, 0);
+        SectionKey rightKey = new SectionKey(1, 0, 0);
+        SectionVoxelSnapshot left = singleVoxelSection(leftKey, 15, 4, 4, 5);
+        SectionVoxelSnapshot right = singleVoxelSection(rightKey, 0, 4, 4, 6);
+        SectionEncodedSnapshot encodedLeft = SectionEncodedSnapshot.encode(left);
+        SectionMesher mesher = new SectionMesher();
+
+        SectionGeometrySnapshot isolated = mesher.build(left, encodedLeft.paletteSize(), encodedLeft.runCount());
+        SectionGeometrySnapshot withNeighbor = mesher.build(
+                left,
+                encodedLeft.paletteSize(),
+                encodedLeft.runCount(),
+                java.util.Map.of(FaceDirection.POSITIVE_X, right)
+        );
+
+        require(isolated.faceCount() == 6, "isolated boundary voxel should expose all six faces");
+        require(withNeighbor.faceCount() == 5, "neighbor section should occlude the shared boundary face");
+        require(withNeighbor.faces().stream().noneMatch(face -> face.direction() == FaceDirection.POSITIVE_X),
+                "positive-X boundary face should be removed when the adjacent section is solid");
+    }
+
+    private static void marksNeighborSectionsDirtyWhenBoundaryDependenciesChange() {
+        SceneDatabase database = new SceneDatabase();
+        SectionKey left = new SectionKey(30, 0, 31);
+        SectionKey right = new SectionKey(31, 0, 31);
+
+        database.replaceChunkSnapshot(new ChunkSnapshot(left.chunkKey(), 0, java.util.List.of(filledSection(left, 11))));
+        database.drainPendingUpdates();
+
+        database.replaceChunkSnapshot(new ChunkSnapshot(right.chunkKey(), 0, java.util.List.of(filledSection(right, 12))));
+        SceneUpdateBatch rightLoaded = database.drainPendingUpdates();
+        require(rightLoaded.sectionSnapshots().containsKey(left),
+                "loading an adjacent section must rebuild the existing neighbor boundary");
+        require(rightLoaded.sectionSnapshots().containsKey(right),
+                "loading an adjacent section must include the new section snapshot");
+        require(database.snapshotNeighborSections(left).get(FaceDirection.POSITIVE_X).key().equals(right),
+                "scene database should expose the positive-X neighbor snapshot");
+
+        database.unloadChunk(right.chunkKey().x(), right.chunkKey().z());
+        SceneUpdateBatch rightUnloaded = database.drainPendingUpdates();
+        require(rightUnloaded.removedSections().contains(right), "unloaded section should be removed");
+        require(rightUnloaded.sectionSnapshots().containsKey(left),
+                "unloading an adjacent section must rebuild the surviving neighbor boundary");
+        require(!database.snapshotNeighborSections(left).containsKey(FaceDirection.POSITIVE_X),
+                "unloaded neighbor must disappear from boundary meshing input");
+    }
+
     private static void buildsSnapshotGeometryEquivalentToEncodedGeometry() {
         SectionKey key = new SectionKey(0, 0, 0);
         int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
@@ -402,6 +497,69 @@ public final class SceneDatabaseSelfTest {
                 "snapshot direct meshing should retain encoded palette diagnostic");
         require(fromSnapshot.sourceRunCount() == encoded.runCount(),
                 "snapshot direct meshing should retain encoded run diagnostic");
+    }
+
+    private static void preservesRendererMaterialFactsThroughMeshing() {
+        SectionKey key = new SectionKey(0, 0, 0);
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] flags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int index = SectionVoxelSnapshot.localBlockIndex(1, 1, 1);
+        ids[index] = 5;
+        mapColors[index] = 0x2255AA;
+        lightEmissions[index] = 11;
+        flags[index] = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE;
+
+        SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(
+                key,
+                ids,
+                fluids,
+                mapColors,
+                lightEmissions,
+                flags,
+                false,
+                false
+        );
+        SectionTriangleMesh mesh = new SectionMeshBuilder().build(
+                new SectionMesher().build(snapshot, 1, 1)
+        );
+
+        require(mesh.faceCount() == 6, "single visible voxel should still produce 6 mesh faces");
+        int[] faceMapColors = mesh.faceMapColors();
+        byte[] faceLightEmissions = mesh.faceLightEmissions();
+        byte[] faceMaterialFlags = mesh.faceMaterialFlags();
+        for (int face = 0; face < mesh.faceCount(); face++) {
+            require(faceMapColors[face] == 0x2255AA, "mesh face should preserve map color");
+            require(Byte.toUnsignedInt(faceLightEmissions[face]) == 11, "mesh face should preserve light emission");
+            require((Byte.toUnsignedInt(faceMaterialFlags[face])
+                    & SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE) != 0, "mesh face should preserve material flags");
+        }
+    }
+
+    private static void skipsInvisibleNonFluidBlocksDuringMeshing() {
+        SectionKey key = new SectionKey(0, 0, 0);
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] flags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        ids[SectionVoxelSnapshot.localBlockIndex(1, 1, 1)] = 123;
+
+        SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(
+                key,
+                ids,
+                fluids,
+                mapColors,
+                lightEmissions,
+                flags,
+                false,
+                false
+        );
+
+        require(new SectionMesher().build(snapshot, 1, 1).faceCount() == 0,
+                "invisible non-fluid blocks must not create RT geometry");
     }
 
     private static void appliesEncodedSectionsToGeometryCache() {
@@ -495,9 +653,9 @@ public final class SceneDatabaseSelfTest {
             int indexBase = faceIndex * 6;
             int[] normal = triangleNormal(positions, indices[indexBase], indices[indexBase + 1], indices[indexBase + 2]);
             FaceDirection direction = FaceDirection.values()[Byte.toUnsignedInt(directions[faceIndex])];
-            require(normal[0] == direction.stepX()
-                            && normal[1] == direction.stepY()
-                            && normal[2] == direction.stepZ(),
+            require(Integer.signum(normal[0]) == direction.stepX()
+                            && Integer.signum(normal[1]) == direction.stepY()
+                            && Integer.signum(normal[2]) == direction.stepZ(),
                     "mesh winding normal mismatch for " + direction);
         }
     }
@@ -554,7 +712,7 @@ public final class SceneDatabaseSelfTest {
         require(!removal.overBudget(), "empty mesh cache should not be over budget");
     }
 
-    private static void evictsOldMeshStagingWhenBudgetIsExceeded() {
+    private static void retainsRenderableMeshStagingWhenBudgetIsExceeded() {
         SectionKey first = new SectionKey(13, 0, 14);
         SectionKey second = new SectionKey(13, 1, 14);
         SectionGeometrySnapshot firstGeometry = new SectionMesher().build(SectionEncodedSnapshot.encode(filledSection(first, 31)));
@@ -575,11 +733,86 @@ public final class SceneDatabaseSelfTest {
                 false
         );
 
-        require(cache.snapshot(first) == null, "old mesh staging should be evicted under budget pressure");
+        require(cache.snapshot(first) != null, "renderable mesh staging must survive budget pressure for RT backfill");
         require(cache.snapshot(second) != null, "new mesh staging must survive the frame that produced it");
-        require(secondResult.evictedInBatch() == 1, "mesh eviction count mismatch");
-        require(secondResult.cachedSections() == 1, "mesh cache should stay bounded after eviction");
-        require(secondResult.builtMeshes().containsKey(second), "evicted cache must still expose this frame's RT payload");
+        require(secondResult.evictedInBatch() == 0, "renderable mesh staging must not be evicted");
+        require(secondResult.cachedSections() == 2, "mesh cache must retain all renderable RT backfill sources");
+        require(secondResult.overBudget(), "retaining renderable mesh staging should report budget pressure");
+        require(secondResult.builtMeshes().containsKey(second), "mesh apply result must still expose this frame's RT payload");
+    }
+
+    private static void tracksKnownRenderableMeshSectionsAcrossBudgetPressure() {
+        SectionKey first = new SectionKey(14, 0, 15);
+        SectionKey second = new SectionKey(14, 1, 15);
+        SectionTriangleMesh firstMesh = new SectionMeshBuilder().build(
+                new SectionMesher().build(SectionEncodedSnapshot.encode(filledSection(first, 61)))
+        );
+        SceneCacheBudget budget = new SceneCacheBudget(1L, 1L, firstMesh.estimatedBytes());
+        SectionMeshCache cache = new SectionMeshCache(new SectionMeshBuilder(), budget);
+
+        cache.applyPrepared(java.util.Map.of(first, firstMesh), java.util.Set.of(), false);
+        SectionTriangleMesh secondMesh = new SectionMeshBuilder().build(
+                new SectionMesher().build(SectionEncodedSnapshot.encode(filledSection(second, 62)))
+        );
+        cache.applyPrepared(java.util.Map.of(second, secondMesh), java.util.Set.of(), false);
+
+        SectionMeshCache.Summary afterBudgetPressure = cache.summary();
+        require(afterBudgetPressure.cachedSections() == 2, "renderable CPU staging must remain available for RT backfill");
+        require(afterBudgetPressure.cachedRenderableSections() == 2,
+                "cached renderable sections should describe retained RT backfill staging");
+        require(afterBudgetPressure.knownRenderableSections() == 2,
+                "known renderable sections must match retained RT backfill coverage");
+
+        cache.applyPrepared(java.util.Map.of(), java.util.Set.of(first), false);
+        require(cache.summary().knownRenderableSections() == 1, "explicit removal must clear known renderable coverage");
+
+        cache.applyPrepared(java.util.Map.of(), java.util.Set.of(), true);
+        require(cache.summary().knownRenderableSections() == 0, "full resync must clear known renderable coverage");
+    }
+
+    private static void snapshotsRenderableMeshBackfillFromRetainedCpuStaging() {
+        SectionKey first = new SectionKey(15, 0, 16);
+        SectionKey empty = new SectionKey(15, 1, 16);
+        SectionKey second = new SectionKey(15, 2, 16);
+        SectionTriangleMesh firstMesh = singleFaceMesh(first, 71);
+        SectionTriangleMesh emptyMesh = emptyMesh(empty);
+        SectionTriangleMesh secondMesh = singleFaceMesh(second, 72);
+        java.util.Map<SectionKey, SectionTriangleMesh> meshes = new java.util.LinkedHashMap<>();
+        meshes.put(first, firstMesh);
+        meshes.put(empty, emptyMesh);
+        meshes.put(second, secondMesh);
+
+        SectionMeshCache cache = new SectionMeshCache();
+        cache.applyPrepared(meshes, java.util.Set.of(), false);
+
+        SectionMeshCache.BackfillBatch excludingFirst = cache.snapshotRenderableBackfill(
+                java.util.Set.of(first),
+                8,
+                Long.MAX_VALUE
+        );
+        require(excludingFirst.meshes().size() == 1, "RT mesh backfill should skip excluded and empty sections");
+        require(excludingFirst.meshes().containsKey(second), "RT mesh backfill should include retained renderable CPU mesh");
+        require(!excludingFirst.meshes().containsKey(first), "RT mesh backfill must not resend excluded mesh");
+        require(!excludingFirst.meshes().containsKey(empty), "RT mesh backfill must not submit air-only mesh");
+        require(excludingFirst.trianglesInBatch() == secondMesh.triangleCount(), "backfill triangle count mismatch");
+        require(excludingFirst.estimatedBytesInBatch() == secondMesh.estimatedBytes(), "backfill byte count mismatch");
+        require(excludingFirst.cacheSummary().cachedRenderableSections() == 2,
+                "backfill summary should describe current renderable CPU staging");
+
+        SectionMeshCache.BackfillBatch oneSection = cache.snapshotRenderableBackfill(
+                java.util.Set.of(),
+                1,
+                Long.MAX_VALUE
+        );
+        require(oneSection.meshes().size() == 1, "RT mesh backfill should respect section count budget");
+
+        SectionMeshCache.BackfillBatch oversized = cache.snapshotRenderableBackfill(
+                java.util.Set.of(),
+                8,
+                1L
+        );
+        require(oversized.meshes().size() == 1, "RT mesh backfill must not stall on a single oversized section");
+        require(oversized.estimatedBytesInBatch() > 1L, "oversized backfill should report real mesh bytes");
     }
 
     private static void appliesSectionRemovalsAcrossCaches() {
@@ -628,11 +861,66 @@ public final class SceneDatabaseSelfTest {
         require(meshCache.snapshot(sectionKey) == null, "mesh cache should not retain unloaded section");
     }
 
+    private static void ignoresSupersededQueuedTasksForCpuBuildPressure() {
+        require(
+                AsyncSectionBuildPipeline.currentTaskPressure(3, 40, 0) == 3,
+                "stale queued section builds must not consume new CPU submission headroom"
+        );
+        require(
+                AsyncSectionBuildPipeline.currentTaskPressure(0, 40, 4) == 4,
+                "actively executing stale work should still be visible as worker pressure"
+        );
+        require(
+                AsyncSectionBuildPipeline.currentTaskPressure(7, 2, 4) == 7,
+                "latest per-section work should remain the dominant pressure signal"
+        );
+    }
+
     private static SectionVoxelSnapshot filledSection(SectionKey key, int blockStateId) {
         int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         java.util.Arrays.fill(ids, blockStateId);
         return new SectionVoxelSnapshot(key, ids, fluids, false, false);
+    }
+
+    private static SectionVoxelSnapshot singleVoxelSection(
+            SectionKey key,
+            int x,
+            int y,
+            int z,
+            int blockStateId
+    ) {
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        ids[SectionVoxelSnapshot.localBlockIndex(x, y, z)] = blockStateId;
+        return new SectionVoxelSnapshot(key, ids, fluids, false, false);
+    }
+
+    private static SectionTriangleMesh singleFaceMesh(SectionKey key, int blockStateId) {
+        return new SectionTriangleMesh(
+                key,
+                new short[]{
+                        0, 0, 0,
+                        1, 0, 0,
+                        1, 1, 0,
+                        0, 1, 0,
+                },
+                new int[]{0, 1, 2, 0, 2, 3},
+                new int[]{blockStateId},
+                new byte[]{0},
+                new byte[]{0}
+        );
+    }
+
+    private static SectionTriangleMesh emptyMesh(SectionKey key) {
+        return new SectionTriangleMesh(
+                key,
+                new short[0],
+                new int[0],
+                new int[0],
+                new byte[0],
+                new byte[0]
+        );
     }
 
     private static SceneUpdateBatch singleSectionBatch(SectionKey key, SectionVoxelSnapshot snapshot) {

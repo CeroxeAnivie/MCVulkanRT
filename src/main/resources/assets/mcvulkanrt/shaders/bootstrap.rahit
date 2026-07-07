@@ -1,0 +1,90 @@
+#version 460
+#extension GL_EXT_ray_tracing : require
+
+layout(location = 0) rayPayloadInEXT vec4 payload;
+hitAttributeEXT vec2 hitAttributes;
+
+layout(set = 0, binding = 2, std430) readonly buffer SectionRecords
+{
+    uvec2 sections[];
+} sectionRecords;
+
+layout(set = 0, binding = 3, std430) readonly buffer FaceRecords
+{
+    uvec4 faces[];
+} faceRecords;
+
+layout(set = 0, binding = 5, std430) readonly buffer TextureRecords
+{
+    uvec4 textures[];
+} textureRecords;
+
+layout(set = 0, binding = 6, std430) readonly buffer TexturePixels
+{
+    uint pixels[];
+} texturePixels;
+
+const uint BOOTSTRAP_SENTINEL_DIRECTION = 255u;
+
+vec2 unpackUv16(uint packedUv)
+{
+    return vec2(
+        float(packedUv & 0xffffu) / 65535.0,
+        float((packedUv >> 16u) & 0xffffu) / 65535.0
+    );
+}
+
+float unpackAlpha8(uint packedRgba)
+{
+    return float((packedRgba >> 24u) & 0xffu) / 255.0;
+}
+
+vec2 primitiveUv(uint primitiveId, uvec4 faceUv)
+{
+    vec3 barycentric = vec3(
+        1.0 - hitAttributes.x - hitAttributes.y,
+        hitAttributes.x,
+        hitAttributes.y
+    );
+    vec2 uv0 = unpackUv16(faceUv.x);
+    vec2 uv1 = unpackUv16(faceUv.y);
+    vec2 uv2 = unpackUv16(faceUv.z);
+    vec2 uv3 = unpackUv16(faceUv.w);
+    if ((primitiveId & 1u) == 0u) {
+        return uv0 * barycentric.x + uv1 * barycentric.y + uv2 * barycentric.z;
+    }
+    return uv0 * barycentric.x + uv2 * barycentric.y + uv3 * barycentric.z;
+}
+
+float sampleTextureAlphaNearest(uint textureId, vec2 uv)
+{
+    uvec4 textureRecord = textureRecords.textures[textureId];
+    uint pixelOffset = textureRecord.x;
+    uint width = max(textureRecord.y, 1u);
+    uint height = max(textureRecord.z, 1u);
+    vec2 clampedUv = clamp(uv, vec2(0.0), vec2(1.0));
+    uint x = min(uint(floor(clampedUv.x * float(width))), width - 1u);
+    uint y = min(uint(floor(clampedUv.y * float(height))), height - 1u);
+    uint packed = texturePixels.pixels[pixelOffset + y * width + x];
+    return unpackAlpha8(packed);
+}
+
+void main()
+{
+    uvec2 section = sectionRecords.sections[gl_InstanceCustomIndexEXT];
+    uint faceIndex = gl_PrimitiveID / 2u;
+    faceIndex = min(faceIndex, max(section.y, 1u) - 1u);
+    uint faceRecordIndex = (section.x + faceIndex) * 2u;
+    uvec4 face = faceRecords.faces[faceRecordIndex];
+    uvec4 faceUv = faceRecords.faces[faceRecordIndex + 1u];
+    uint direction = (face.y >> 8u) & 0xffu;
+    if (direction == BOOTSTRAP_SENTINEL_DIRECTION) {
+        return;
+    }
+    uint textureInfo = face.w;
+    uint textureId = textureInfo & 0x7fffffffu;
+
+    if (sampleTextureAlphaNearest(textureId, primitiveUv(gl_PrimitiveID, faceUv)) < 0.5) {
+        ignoreIntersectionEXT;
+    }
+}

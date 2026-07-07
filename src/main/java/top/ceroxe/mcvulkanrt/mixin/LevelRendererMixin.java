@@ -34,7 +34,7 @@ public abstract class LevelRendererMixin {
             DeltaTracker deltaTracker,
             boolean renderBlockOutline,
             CameraRenderState cameraRenderState,
-            Matrix4fc projectionMatrix,
+            Matrix4fc levelModelViewMatrix,
             GpuBufferSlice fogBuffer,
             Vector4f fogColor,
             boolean renderBlockEntities,
@@ -44,7 +44,7 @@ public abstract class LevelRendererMixin {
         RenderTarget target = gameRenderer.mainRenderTarget();
         RenderObservationHooks.levelRendererFrameState(
                 cameraRenderState,
-                projectionMatrix,
+                levelModelViewMatrix,
                 target == null ? 0 : target.width,
                 target == null ? 0 : target.height,
                 renderBlockOutline,
@@ -65,7 +65,7 @@ public abstract class LevelRendererMixin {
             DeltaTracker deltaTracker,
             boolean renderBlockOutline,
             CameraRenderState cameraRenderState,
-            Matrix4fc projectionMatrix,
+            Matrix4fc levelModelViewMatrix,
             GpuBufferSlice fogBuffer,
             Vector4f fogColor,
             boolean renderBlockEntities,

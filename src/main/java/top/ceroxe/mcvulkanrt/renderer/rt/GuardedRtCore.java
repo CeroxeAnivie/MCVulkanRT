@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.renderer.rt;
 
+import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
 
@@ -15,18 +16,25 @@ import java.util.concurrent.atomic.AtomicReference;
  * mesh/removal update。这样可以把 unsupported hardware 和 backend failure 明确隔离。</p>
  */
 public final class GuardedRtCore implements RtCore {
+    private static final long EMPTY_FRAME_BACKEND_SUMMARY_REFRESH_INTERVAL = 128L;
+
     private final AtomicReference<State> state = new AtomicReference<>(State.WAITING_FOR_CAPABILITY);
     private final RtResourceScope resourceScope = new RtResourceScope();
     private final NativeBackendFactory nativeBackendFactory;
     private final AtomicReference<NativeBackend> nativeBackend = new AtomicReference<>(NoopNativeBackend.INSTANCE);
     private final AtomicReference<String> backendSummary = new AtomicReference<>(NoopNativeBackend.INSTANCE.summary());
     private final AtomicReference<RtFrameSnapshot> latestFrameSnapshot = new AtomicReference<>();
+    private final AtomicReference<RuntimeActivity> runtimeActivity =
+            new AtomicReference<>(RuntimeActivity.unavailable());
+    private final AtomicReference<RtSceneReadiness> sceneReadiness =
+            new AtomicReference<>(RtSceneReadiness.unavailable());
     private final AtomicLong acceptedCapabilities = new AtomicLong();
     private final AtomicLong acceptedFrameUpdates = new AtomicLong();
     private final AtomicLong observedMeshSections = new AtomicLong();
     private final AtomicLong observedRemovedSections = new AtomicLong();
     private final AtomicLong lastMeshBatchBytes = new AtomicLong();
     private final AtomicLong totalMeshBatchBytes = new AtomicLong();
+    private final AtomicLong backendPumps = new AtomicLong();
 
     public GuardedRtCore() {
         this((capability, scope) -> NoopNativeBackend.INSTANCE);
@@ -50,6 +58,7 @@ public final class GuardedRtCore implements RtCore {
         if (!capability.hardwareRayTracingReady()) {
             state.compareAndSet(State.WAITING_FOR_CAPABILITY, State.DISABLED_UNSUPPORTED);
             backendSummary.set("nativeBackend=unsupported");
+            sceneReadiness.set(RtSceneReadiness.unavailable());
             return;
         }
         if (!state.compareAndSet(State.WAITING_FOR_CAPABILITY, State.INITIALIZING_BACKEND)) {
@@ -60,11 +69,18 @@ public final class GuardedRtCore implements RtCore {
             NativeBackend openedBackend = nativeBackendFactory.open(capability, resourceScope);
             nativeBackend.set(Objects.requireNonNull(openedBackend, "openedBackend"));
             backendSummary.set(openedBackend.summary());
+            sceneReadiness.set(openedBackend.sceneReadiness());
             if (!state.compareAndSet(State.INITIALIZING_BACKEND, State.READY_FOR_SCENE_UPDATES)) {
                 closeResourceScopeAfterBackendFailure(new IllegalStateException("RTCore state changed during backend initialization"));
             }
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             backendSummary.set("nativeBackendFailure=" + ex.getClass().getSimpleName() + ": " + ex.getMessage());
+            sceneReadiness.set(RtSceneReadiness.unavailable());
+            MCVulkanRT.LOGGER.error(
+                    "native Vulkan RT backend failed during initialization after acceptedCapabilities={}",
+                    acceptedCapabilities.get(),
+                    ex
+            );
             state.compareAndSet(State.INITIALIZING_BACKEND, State.DISABLED_BACKEND_FAILURE);
         }
     }
@@ -80,10 +96,26 @@ public final class GuardedRtCore implements RtCore {
             NativeBackend backend = nativeBackend.get();
             backend.acceptFrameUpdate(update);
             latestFrameSnapshot.set(backend.latestFrameSnapshot());
-            backendSummary.set(backend.summary());
+            runtimeActivity.set(backend.runtimeActivity());
+            sceneReadiness.set(backend.sceneReadiness());
+            long pumps = backendPumps.incrementAndGet();
+            if (shouldRefreshBackendSummary(update, pumps)) {
+                backendSummary.set(backend.summary());
+            }
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             backendSummary.set("nativeBackendFailure=" + ex.getClass().getSimpleName() + ": " + ex.getMessage());
+            sceneReadiness.set(RtSceneReadiness.unavailable());
             if (state.compareAndSet(State.READY_FOR_SCENE_UPDATES, State.DISABLED_BACKEND_FAILURE)) {
+                MCVulkanRT.LOGGER.error(
+                        "native Vulkan RT backend failed while accepting frame update: acceptedFrameUpdates={}, observedMeshSections={}, observedRemovedSections={}, updateHasChanges={}, frameState={}, backlog={}",
+                        acceptedFrameUpdates.get(),
+                        observedMeshSections.get(),
+                        observedRemovedSections.get(),
+                        update.hasChanges(),
+                        update.frameState().asLogFragment(),
+                        update.backlogSnapshot().asLogFragment(),
+                        ex
+                );
                 closeResourceScopeAfterBackendFailure(ex);
             }
             return;
@@ -99,6 +131,10 @@ public final class GuardedRtCore implements RtCore {
         totalMeshBatchBytes.addAndGet(update.meshResult().estimatedBytesInBatch());
     }
 
+    private static boolean shouldRefreshBackendSummary(RendererFrameUpdate update, long backendPumps) {
+        return update.hasChanges() || backendPumps <= 4L || backendPumps % EMPTY_FRAME_BACKEND_SUMMARY_REFRESH_INTERVAL == 0L;
+    }
+
     @Override
     public State state() {
         return state.get();
@@ -107,6 +143,90 @@ public final class GuardedRtCore implements RtCore {
     @Override
     public RtFrameSnapshot latestFrameSnapshot() {
         return latestFrameSnapshot.get();
+    }
+
+    @Override
+    public long latestSharedFrameSequence() {
+        if (state.get() != State.READY_FOR_SCENE_UPDATES) {
+            return -1L;
+        }
+        try {
+            return nativeBackend.get().latestSharedFrameSequence();
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            backendSummary.set("nativeBackendSharedFrameSequenceFailure="
+                    + ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""));
+            return -1L;
+        }
+    }
+
+    @Override
+    public SharedFrameImage exportLatestSharedFrameImage() {
+        if (state.get() != State.READY_FOR_SCENE_UPDATES) {
+            return null;
+        }
+        try {
+            return nativeBackend.get().exportLatestSharedFrameImage();
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            backendSummary.set("nativeBackendSharedFrameExportFailure="
+                    + ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""));
+            return null;
+        }
+    }
+
+    @Override
+    public RuntimeActivity runtimeActivity() {
+        return runtimeActivity.get();
+    }
+
+    @Override
+    public RtSceneReadiness sceneReadiness() {
+        return sceneReadiness.get();
+    }
+
+    @Override
+    public OpenGlExternalMemoryInteropProbe probeOpenGlExternalMemoryInterop() {
+        if (state.get() != State.READY_FOR_SCENE_UPDATES) {
+            return OpenGlExternalMemoryInteropProbe.skipped("rtCoreNotReady:" + state.get());
+        }
+        try {
+            return nativeBackend.get().probeOpenGlExternalMemoryInterop();
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            return OpenGlExternalMemoryInteropProbe.failed(
+                    ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""),
+                    0,
+                    0,
+                    0,
+                    0,
+                    0L,
+                    -1,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    0
+            );
+        }
+    }
+
+    @Override
+    public OpenGlExternalSemaphoreInteropProbe probeOpenGlExternalSemaphoreInterop() {
+        if (state.get() != State.READY_FOR_SCENE_UPDATES) {
+            return OpenGlExternalSemaphoreInteropProbe.skipped("rtCoreNotReady:" + state.get());
+        }
+        try {
+            return nativeBackend.get().probeOpenGlExternalSemaphoreInterop();
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            return OpenGlExternalSemaphoreInteropProbe.failed(
+                    ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""),
+                    0,
+                    false,
+                    false,
+                    false,
+                    0
+            );
+        }
     }
 
     @Override
@@ -153,6 +273,30 @@ public final class GuardedRtCore implements RtCore {
 
         default RtFrameSnapshot latestFrameSnapshot() {
             return null;
+        }
+
+        default long latestSharedFrameSequence() {
+            return -1L;
+        }
+
+        default SharedFrameImage exportLatestSharedFrameImage() {
+            return null;
+        }
+
+        default RuntimeActivity runtimeActivity() {
+            return RuntimeActivity.unavailable();
+        }
+
+        default RtSceneReadiness sceneReadiness() {
+            return RtSceneReadiness.unavailable();
+        }
+
+        default OpenGlExternalMemoryInteropProbe probeOpenGlExternalMemoryInterop() {
+            return OpenGlExternalMemoryInteropProbe.skipped("nativeBackendDoesNotSupportOpenGlInteropProbe");
+        }
+
+        default OpenGlExternalSemaphoreInteropProbe probeOpenGlExternalSemaphoreInterop() {
+            return OpenGlExternalSemaphoreInteropProbe.skipped("nativeBackendDoesNotSupportOpenGlInteropProbe");
         }
 
         String summary();

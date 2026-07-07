@@ -1,8 +1,11 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
+import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -168,6 +171,20 @@ public final class SceneDatabase {
         }
     }
 
+    public Map<FaceDirection, SectionVoxelSnapshot> snapshotNeighborSections(SectionKey key) {
+        Objects.requireNonNull(key, "key");
+        synchronized (lock) {
+            EnumMap<FaceDirection, SectionVoxelSnapshot> neighbors = new EnumMap<>(FaceDirection.class);
+            for (FaceDirection direction : FaceDirection.values()) {
+                SectionVoxelSnapshot snapshot = sectionSnapshots.get(neighborKey(key, direction));
+                if (snapshot != null) {
+                    neighbors.put(direction, snapshot);
+                }
+            }
+            return Map.copyOf(neighbors);
+        }
+    }
+
     public SceneUpdateBatch drainPendingUpdates() {
         synchronized (lock) {
             SceneUpdateBatch batch = batchLocked();
@@ -216,6 +233,7 @@ public final class SceneDatabase {
         dirtySections.add(key);
         dirtyChunks.add(chunkKey);
         removedSections.remove(key);
+        markExistingNeighborSectionsDirtyLocked(key);
     }
 
     private void removeSectionSnapshotLocked(SectionKey key) {
@@ -228,6 +246,7 @@ public final class SceneDatabase {
             removedSections.add(key);
             dirtyChunks.add(chunkKey);
             sectionSnapshotRemovals++;
+            markExistingNeighborSectionsDirtyLocked(key);
         }
     }
 
@@ -241,6 +260,7 @@ public final class SceneDatabase {
 
     private int removeChunkSectionsLocked(ChunkKey chunkKey, Set<SectionKey> retainedSections) {
         int removedCount = 0;
+        List<SectionKey> removedKeys = new ArrayList<>();
         Iterator<Map.Entry<SectionKey, SectionVoxelSnapshot>> iterator = sectionSnapshots.entrySet().iterator();
         while (iterator.hasNext()) {
             SectionKey sectionKey = iterator.next().getKey();
@@ -250,9 +270,23 @@ public final class SceneDatabase {
             iterator.remove();
             dirtySections.remove(sectionKey);
             removedSections.add(sectionKey);
+            removedKeys.add(sectionKey);
             removedCount++;
         }
+        for (SectionKey removedKey : removedKeys) {
+            markExistingNeighborSectionsDirtyLocked(removedKey);
+        }
         return removedCount;
+    }
+
+    private void markExistingNeighborSectionsDirtyLocked(SectionKey key) {
+        for (FaceDirection direction : FaceDirection.values()) {
+            SectionKey neighborKey = neighborKey(key, direction);
+            if (sectionSnapshots.containsKey(neighborKey)) {
+                dirtySections.add(neighborKey);
+                dirtyChunks.add(neighborKey.chunkKey());
+            }
+        }
     }
 
     private void removeDirtySectionsLocked(ChunkKey chunkKey) {
@@ -287,6 +321,14 @@ public final class SceneDatabase {
                 chunkUnloadMarks,
                 sectionSnapshotRemovals,
                 fullResyncRequests
+        );
+    }
+
+    private static SectionKey neighborKey(SectionKey key, FaceDirection direction) {
+        return new SectionKey(
+                key.x() + direction.stepX(),
+                key.y() + direction.stepY(),
+                key.z() + direction.stepZ()
         );
     }
 

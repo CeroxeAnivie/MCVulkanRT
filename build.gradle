@@ -82,15 +82,23 @@ tasks.register('sceneDatabaseSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs dependency-free self checks for renderer scene database batching.'
     dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.output + sourceSets.main.output
+    classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabaseSelfTest'
+}
+
+tasks.register('rtTextureCatalogSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs dependency-free self checks for RT texture UV vertex-order matching.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalogSelfTest'
 }
 
 tasks.register('rendererUpdateLoopSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs dependency-free self checks for renderer update throttling.'
     dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.output + sourceSets.main.output
+    classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoopSelfTest'
 }
 
@@ -98,30 +106,66 @@ tasks.register('renderObservationHooksSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs dependency-free self checks for render observation hook queues.'
     dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.output + sourceSets.main.output
+    classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.bridge.RenderObservationHooksSelfTest'
+}
+
+tasks.register('smokeScreenshotCaptureSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs dependency-free self checks for smoke screenshot capture contracts.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.diagnostics.SmokeScreenshotCaptureSelfTest'
+}
+
+tasks.register('smokeAutoWorldLoaderSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs dependency-free self checks for smoke auto-world launch contracts.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.diagnostics.SmokeAutoWorldLoaderSelfTest'
+}
+
+tasks.register('hardwarePressureMonitorSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs dependency-free self checks for hardware pressure telemetry parsing.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.diagnostics.HardwarePressureMonitorSelfTest'
 }
 
 tasks.register('rtCoreSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs dependency-free self checks for guarded RTCore update ingestion.'
     dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.output + sourceSets.main.output
+    classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.RtCoreSelfTest'
+}
+
+tasks.register('rtNativeMicroSceneSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs hardware-backed Vulkan RT self checks against a known one-section scene.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeMicroSceneSelfTest'
 }
 
 tasks.register('rtPresentationBridgeSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs dependency-free self checks for RT presentation upload contracts.'
     dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.output + sourceSets.main.output
+    classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.RtPresentationBridgeSelfTest'
 }
 
 tasks.named('check') {
     dependsOn tasks.named('renderObservationHooksSelfTest')
+    dependsOn tasks.named('hardwarePressureMonitorSelfTest')
+    dependsOn tasks.named('smokeScreenshotCaptureSelfTest')
+    dependsOn tasks.named('smokeAutoWorldLoaderSelfTest')
     dependsOn tasks.named('rtCoreSelfTest')
     dependsOn tasks.named('rtPresentationBridgeSelfTest')
     dependsOn tasks.named('sceneDatabaseSelfTest')
+    dependsOn tasks.named('rtTextureCatalogSelfTest')
     dependsOn tasks.named('rendererUpdateLoopSelfTest')
 }

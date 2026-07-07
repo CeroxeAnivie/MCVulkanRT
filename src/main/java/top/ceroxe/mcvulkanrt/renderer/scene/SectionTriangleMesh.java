@@ -6,9 +6,9 @@ import java.util.Objects;
 /**
  * section-local triangle/index buffer 的 CPU staging 表示。
  *
- * <p>坐标使用 section-local 整数网格 [0, 16]，每个 face 独立持有四个顶点和两个三角形。
- * 这不是最终去重/greedy mesh 格式，但非常适合早期 BLAS 输入验证：结构简单、可预测、
- * 不会把材质边界错误藏进顶点复用逻辑里。</p>
+ * <p>坐标使用 section-local fixed-point 网格。单位立方体面仍然精确落在 [0, 16]，
+ * baked model quad 的 1/16 方块坐标也能无损进入 BLAS；这样不会为了草、植物、
+ * 可可豆等非整块模型把几何偷偷截断回整数格。</p>
  */
 public record SectionTriangleMesh(
         SectionKey key,
@@ -16,11 +16,21 @@ public record SectionTriangleMesh(
         int[] indices,
         int[] faceBlockStateIds,
         byte[] faceFluidAmounts,
-        byte[] faceDirections
+        byte[] faceDirections,
+        int[] faceMapColors,
+        byte[] faceLightEmissions,
+        byte[] faceMaterialFlags,
+        int[] faceTextureIds,
+        int[] faceUv0,
+        int[] faceUv1,
+        int[] faceUv2,
+        int[] faceUv3,
+        byte[] faceTintFlags
 ) {
     private static final int COMPONENTS_PER_VERTEX = 3;
     private static final int VERTICES_PER_FACE = 4;
     private static final int INDICES_PER_FACE = 6;
+    public static final int POSITION_SCALE = 1024;
 
     public SectionTriangleMesh {
         key = Objects.requireNonNull(key, "key");
@@ -29,6 +39,15 @@ public record SectionTriangleMesh(
         faceBlockStateIds = copyIntArray(faceBlockStateIds, "faceBlockStateIds");
         faceFluidAmounts = copyByteArray(faceFluidAmounts, "faceFluidAmounts", faceBlockStateIds.length);
         faceDirections = copyByteArray(faceDirections, "faceDirections", faceBlockStateIds.length);
+        faceMapColors = copyIntArray(faceMapColors, "faceMapColors", faceBlockStateIds.length);
+        faceLightEmissions = copyByteArray(faceLightEmissions, "faceLightEmissions", faceBlockStateIds.length);
+        faceMaterialFlags = copyByteArray(faceMaterialFlags, "faceMaterialFlags", faceBlockStateIds.length);
+        faceTextureIds = copyIntArray(faceTextureIds, "faceTextureIds", faceBlockStateIds.length);
+        faceUv0 = copyIntArray(faceUv0, "faceUv0", faceBlockStateIds.length);
+        faceUv1 = copyIntArray(faceUv1, "faceUv1", faceBlockStateIds.length);
+        faceUv2 = copyIntArray(faceUv2, "faceUv2", faceBlockStateIds.length);
+        faceUv3 = copyIntArray(faceUv3, "faceUv3", faceBlockStateIds.length);
+        faceTintFlags = copyByteArray(faceTintFlags, "faceTintFlags", faceBlockStateIds.length);
 
         if (vertexPositions.length % COMPONENTS_PER_VERTEX != 0) {
             throw new IllegalArgumentException("vertexPositions length must be divisible by " + COMPONENTS_PER_VERTEX);
@@ -45,6 +64,64 @@ public record SectionTriangleMesh(
             throw new IllegalArgumentException("index count must equal faceCount * " + INDICES_PER_FACE);
         }
         validateIndices(indices, vertexCount);
+        validateTextureIds(faceTextureIds);
+    }
+
+    public SectionTriangleMesh(
+            SectionKey key,
+            short[] vertexPositions,
+            int[] indices,
+            int[] faceBlockStateIds,
+            byte[] faceFluidAmounts,
+            byte[] faceDirections
+    ) {
+        this(
+                key,
+                vertexPositions,
+                indices,
+                faceBlockStateIds,
+                faceFluidAmounts,
+                faceDirections,
+                new int[faceBlockStateIds.length],
+                new byte[faceBlockStateIds.length],
+                defaultMaterialFlags(faceBlockStateIds, faceFluidAmounts),
+                defaultTextureIds(faceBlockStateIds.length),
+                defaultUv0(faceBlockStateIds.length),
+                defaultUv1(faceBlockStateIds.length),
+                defaultUv2(faceBlockStateIds.length),
+                defaultUv3(faceBlockStateIds.length),
+                new byte[faceBlockStateIds.length]
+        );
+    }
+
+    public SectionTriangleMesh(
+            SectionKey key,
+            short[] vertexPositions,
+            int[] indices,
+            int[] faceBlockStateIds,
+            byte[] faceFluidAmounts,
+            byte[] faceDirections,
+            int[] faceMapColors,
+            byte[] faceLightEmissions,
+            byte[] faceMaterialFlags
+    ) {
+        this(
+                key,
+                vertexPositions,
+                indices,
+                faceBlockStateIds,
+                faceFluidAmounts,
+                faceDirections,
+                faceMapColors,
+                faceLightEmissions,
+                faceMaterialFlags,
+                defaultTextureIds(faceBlockStateIds.length),
+                defaultUv0(faceBlockStateIds.length),
+                defaultUv1(faceBlockStateIds.length),
+                defaultUv2(faceBlockStateIds.length),
+                defaultUv3(faceBlockStateIds.length),
+                new byte[faceBlockStateIds.length]
+        );
     }
 
     public int vertexCount() {
@@ -68,7 +145,24 @@ public record SectionTriangleMesh(
                 + Integer.BYTES * indices.length
                 + Integer.BYTES * faceBlockStateIds.length
                 + faceFluidAmounts.length
-                + faceDirections.length;
+                + faceDirections.length
+                + Integer.BYTES * faceMapColors.length
+                + faceLightEmissions.length
+                + faceMaterialFlags.length
+                + Integer.BYTES * faceTextureIds.length
+                + Integer.BYTES * faceUv0.length
+                + Integer.BYTES * faceUv1.length
+                + Integer.BYTES * faceUv2.length
+                + Integer.BYTES * faceUv3.length
+                + faceTintFlags.length;
+    }
+
+    public float[] vertexPositionsAsFloats() {
+        float[] positions = new float[vertexPositions.length];
+        for (int index = 0; index < vertexPositions.length; index++) {
+            positions[index] = vertexPositions[index] / (float) POSITION_SCALE;
+        }
+        return positions;
     }
 
     @Override
@@ -96,6 +190,51 @@ public record SectionTriangleMesh(
         return Arrays.copyOf(faceDirections, faceDirections.length);
     }
 
+    @Override
+    public int[] faceMapColors() {
+        return Arrays.copyOf(faceMapColors, faceMapColors.length);
+    }
+
+    @Override
+    public byte[] faceLightEmissions() {
+        return Arrays.copyOf(faceLightEmissions, faceLightEmissions.length);
+    }
+
+    @Override
+    public byte[] faceMaterialFlags() {
+        return Arrays.copyOf(faceMaterialFlags, faceMaterialFlags.length);
+    }
+
+    @Override
+    public int[] faceTextureIds() {
+        return Arrays.copyOf(faceTextureIds, faceTextureIds.length);
+    }
+
+    @Override
+    public int[] faceUv0() {
+        return Arrays.copyOf(faceUv0, faceUv0.length);
+    }
+
+    @Override
+    public int[] faceUv1() {
+        return Arrays.copyOf(faceUv1, faceUv1.length);
+    }
+
+    @Override
+    public int[] faceUv2() {
+        return Arrays.copyOf(faceUv2, faceUv2.length);
+    }
+
+    @Override
+    public int[] faceUv3() {
+        return Arrays.copyOf(faceUv3, faceUv3.length);
+    }
+
+    @Override
+    public byte[] faceTintFlags() {
+        return Arrays.copyOf(faceTintFlags, faceTintFlags.length);
+    }
+
     private static short[] copyShortArray(short[] source, String name) {
         Objects.requireNonNull(source, name);
         return Arrays.copyOf(source, source.length);
@@ -103,6 +242,14 @@ public record SectionTriangleMesh(
 
     private static int[] copyIntArray(int[] source, String name) {
         Objects.requireNonNull(source, name);
+        return Arrays.copyOf(source, source.length);
+    }
+
+    private static int[] copyIntArray(int[] source, String name, int expectedLength) {
+        Objects.requireNonNull(source, name);
+        if (source.length != expectedLength) {
+            throw new IllegalArgumentException(name + " length must be " + expectedLength + ", got " + source.length);
+        }
         return Arrays.copyOf(source, source.length);
     }
 
@@ -120,5 +267,58 @@ public record SectionTriangleMesh(
                 throw new IllegalArgumentException("triangle index outside vertex buffer: " + index);
             }
         }
+    }
+
+    private static void validateTextureIds(int[] textureIds) {
+        for (int textureId : textureIds) {
+            if (textureId < 0) {
+                throw new IllegalArgumentException("face texture id must not be negative: " + textureId);
+            }
+        }
+    }
+
+    private static byte[] defaultMaterialFlags(int[] blockStateIds, byte[] fluidAmounts) {
+        Objects.requireNonNull(blockStateIds, "blockStateIds");
+        Objects.requireNonNull(fluidAmounts, "fluidAmounts");
+        if (blockStateIds.length != fluidAmounts.length) {
+            throw new IllegalArgumentException("legacy face material arrays must have matching lengths");
+        }
+        byte[] flags = new byte[blockStateIds.length];
+        for (int index = 0; index < flags.length; index++) {
+            if (blockStateIds[index] != 0 || Byte.toUnsignedInt(fluidAmounts[index]) > 0) {
+                flags[index] = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE;
+            } else {
+                flags[index] = SectionVoxelSnapshot.FLAG_AIR;
+            }
+        }
+        return flags;
+    }
+
+    private static int[] defaultTextureIds(int faceCount) {
+        return new int[faceCount];
+    }
+
+    private static int[] defaultUv0(int faceCount) {
+        int[] values = new int[faceCount];
+        Arrays.fill(values, RtTextureCatalog.packUv16(0.0F, 0.0F));
+        return values;
+    }
+
+    private static int[] defaultUv1(int faceCount) {
+        int[] values = new int[faceCount];
+        Arrays.fill(values, RtTextureCatalog.packUv16(1.0F, 0.0F));
+        return values;
+    }
+
+    private static int[] defaultUv2(int faceCount) {
+        int[] values = new int[faceCount];
+        Arrays.fill(values, RtTextureCatalog.packUv16(1.0F, 1.0F));
+        return values;
+    }
+
+    private static int[] defaultUv3(int faceCount) {
+        int[] values = new int[faceCount];
+        Arrays.fill(values, RtTextureCatalog.packUv16(0.0F, 1.0F));
+        return values;
     }
 }

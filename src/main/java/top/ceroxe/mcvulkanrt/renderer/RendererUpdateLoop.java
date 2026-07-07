@@ -38,9 +38,9 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class RendererUpdateLoop implements AutoCloseable {
     private static final long INITIAL_VERBOSE_BATCHES = 8;
     private static final long UPDATE_LOG_INTERVAL = 256;
-    private static final int DEFAULT_MAX_SECTION_SNAPSHOTS_PER_FRAME = 48;
-    private static final int DEFAULT_MAX_COMPLETED_SECTION_BUILDS_PER_FRAME = 8;
-    private static final int MAX_DEFAULT_SECTION_BUILD_THREADS = 4;
+    private static final int DEFAULT_MAX_SECTION_SNAPSHOTS_PER_FRAME = 384;
+    private static final int DEFAULT_MAX_COMPLETED_SECTION_BUILDS_PER_FRAME = 192;
+    private static final int MAX_DEFAULT_SECTION_BUILD_THREADS = 20;
     private static final int RESERVED_SYSTEM_THREADS = 2;
     private static final int MIN_SECTION_SNAPSHOTS_PER_FRAME = 4;
     private static final int CAMERA_PRIORITY_FAIR_DRAIN_INTERVAL = 8;
@@ -212,7 +212,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
             if (stillPending) {
                 budgetLimitedBatches.incrementAndGet();
             }
-            return RendererFrameUpdate.empty(batch, frameState);
+            return RendererFrameUpdate.empty(batch, frameState, backlogSnapshot());
         }
 
         long updateStartNanos = System.nanoTime();
@@ -233,7 +233,14 @@ public final class RendererUpdateLoop implements AutoCloseable {
         long updateNanos = System.nanoTime() - updateStartNanos;
         adjustSectionBudget(updateNanos, meshResult.builtInBatch() + submittedBuilds);
 
-        RendererFrameUpdate update = new RendererFrameUpdate(batch, cacheResult, geometryResult, meshResult, frameState);
+        RendererFrameUpdate update = new RendererFrameUpdate(
+                batch,
+                cacheResult,
+                geometryResult,
+                meshResult,
+                frameState,
+                backlogSnapshot()
+        );
         lastChangedUpdate.set(update);
         long changed = changedBatches.incrementAndGet();
         if (batch.fullResyncRequested()) {
@@ -244,12 +251,13 @@ public final class RendererUpdateLoop implements AutoCloseable {
         }
         if (logUpdates && shouldLog(changed, UPDATE_LOG_INTERVAL)) {
             MCVulkanRT.LOGGER.info(
-                    "renderer update batch drained count={}, {}, encodedSections={}, removedMaterialSections={}, cachedSections={}, builtGeometrySections={}, removedGeometrySections={}, facesInBatch={}, builtMeshSections={}, removedMeshSections={}, trianglesInBatch={}, updateMillis={}, submittedSectionBuilds={}, completedSectionBuilds={}, staleCompletedSectionBuilds={}, pendingSceneSections={}, pendingSceneRemovals={}, pendingCpuBuilds={}, completedCpuBuildsWaiting={}, sectionBudgetThisFrame={}, nextSectionBudget={}, maxSectionSnapshotsPerFrame={}, maxCompletedSectionBuildsPerFrame={}, budgetLimited={}",
+                    "renderer update batch drained count={}, {}, encodedSections={}, removedMaterialSections={}, cachedSections={}, {}, builtGeometrySections={}, removedGeometrySections={}, facesInBatch={}, builtMeshSections={}, removedMeshSections={}, trianglesInBatch={}, updateMillis={}, submittedSectionBuilds={}, completedSectionBuilds={}, staleCompletedSectionBuilds={}, pendingSceneSections={}, pendingSceneRemovals={}, pendingCpuBuilds={}, completedCpuBuildsWaiting={}, sectionBudgetThisFrame={}, nextSectionBudget={}, maxSectionSnapshotsPerFrame={}, maxCompletedSectionBuildsPerFrame={}, budgetLimited={}",
                     changed,
                     batch.summary(),
                     cacheResult.encodedInBatch(),
                     cacheResult.removedInBatch(),
                     cacheResult.cachedSections(),
+                    cacheResult.materialFacts().asLogFragment(),
                     geometryResult.builtInBatch(),
                     geometryResult.removedInBatch(),
                     geometryResult.facesInBatch(),
@@ -316,6 +324,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
     }
 
     public BacklogSnapshot backlogSnapshot() {
+        SectionMeshCache.Summary meshSummary = sectionMeshCache.summary();
         return new BacklogSnapshot(
                 pendingSceneWork.pendingSectionSnapshots(),
                 pendingSceneWork.pendingRemovedSections(),
@@ -325,7 +334,10 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 maxSectionSnapshotsPerFrame,
                 maxCompletedSectionBuildsPerFrame,
                 budget.maxCpuBuildsInFlight(),
-                budget.maxCompletedBuildsWaiting()
+                budget.maxCompletedBuildsWaiting(),
+                meshSummary.cachedRenderableSections(),
+                meshSummary.knownRenderableSections(),
+                meshSummary.totalEvictedSections()
         );
     }
 
@@ -417,7 +429,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
             }
             long generation = nextSectionBuildGeneration();
             sectionBuildGenerations.put(snapshot.key(), generation);
-            sectionBuildPipeline.submit(snapshot, generation);
+            sectionBuildPipeline.submit(snapshot, generation, sceneDatabase.snapshotNeighborSections(snapshot.key()));
             submitted++;
         }
         pendingSceneWork.requeueFront(deferredSnapshots);
@@ -442,7 +454,10 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 maxCompletedSectionBuildsPerFrame,
                 Math.min(
                         budget.maxCpuBuildsInFlight(),
-                        Math.max(budget.maxCompletedBuildsWaiting(), adaptiveSectionSnapshotsPerFrame)
+                        Math.max(
+                                budget.maxCompletedBuildsWaiting(),
+                                adaptiveSectionSnapshotsPerFrame + maxCompletedSectionBuildsPerFrame
+                        )
                 )
         );
         return Math.min(
@@ -507,7 +522,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
     private static int defaultSectionBuildThreads() {
         int processors = Runtime.getRuntime().availableProcessors();
         int availableForRenderer = Math.max(1, processors - RESERVED_SYSTEM_THREADS);
-        return Math.max(1, Math.min(MAX_DEFAULT_SECTION_BUILD_THREADS, availableForRenderer / 2));
+        return Math.max(1, Math.min(MAX_DEFAULT_SECTION_BUILD_THREADS, availableForRenderer));
     }
 
     private record CompletedBuildBatch(
@@ -546,8 +561,38 @@ public final class RendererUpdateLoop implements AutoCloseable {
             int maxSectionSnapshotsPerFrame,
             int maxCompletedSectionBuildsPerFrame,
             int maxCpuBuildsInFlight,
-            int maxCompletedBuildsWaiting
+            int maxCompletedBuildsWaiting,
+            int cachedMeshSections,
+            int knownRenderableMeshSections,
+            long totalEvictedMeshSections
     ) {
+        public BacklogSnapshot(
+                int pendingSceneSections,
+                int pendingSceneRemovals,
+                int pendingCpuBuilds,
+                int completedCpuBuildsWaiting,
+                int adaptiveSectionSnapshotsPerFrame,
+                int maxSectionSnapshotsPerFrame,
+                int maxCompletedSectionBuildsPerFrame,
+                int maxCpuBuildsInFlight,
+                int maxCompletedBuildsWaiting
+        ) {
+            this(
+                    pendingSceneSections,
+                    pendingSceneRemovals,
+                    pendingCpuBuilds,
+                    completedCpuBuildsWaiting,
+                    adaptiveSectionSnapshotsPerFrame,
+                    maxSectionSnapshotsPerFrame,
+                    maxCompletedSectionBuildsPerFrame,
+                    maxCpuBuildsInFlight,
+                    maxCompletedBuildsWaiting,
+                    0,
+                    0,
+                    0L
+            );
+        }
+
         public BacklogSnapshot {
             requireNonNegative(pendingSceneSections, "pendingSceneSections");
             requireNonNegative(pendingSceneRemovals, "pendingSceneRemovals");
@@ -558,10 +603,18 @@ public final class RendererUpdateLoop implements AutoCloseable {
             requirePositive(maxCompletedSectionBuildsPerFrame, "maxCompletedSectionBuildsPerFrame");
             requirePositive(maxCpuBuildsInFlight, "maxCpuBuildsInFlight");
             requirePositive(maxCompletedBuildsWaiting, "maxCompletedBuildsWaiting");
+            requireNonNegative(cachedMeshSections, "cachedMeshSections");
+            requireNonNegative(knownRenderableMeshSections, "knownRenderableMeshSections");
+            if (cachedMeshSections > knownRenderableMeshSections) {
+                throw new IllegalArgumentException("cachedMeshSections must not exceed knownRenderableMeshSections");
+            }
+            if (totalEvictedMeshSections < 0L) {
+                throw new IllegalArgumentException("totalEvictedMeshSections must not be negative");
+            }
         }
 
         public static BacklogSnapshot empty() {
-            return new BacklogSnapshot(0, 0, 0, 0, 1, 1, 1, 1, 1);
+            return new BacklogSnapshot(0, 0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0L);
         }
 
         public boolean isCpuBackpressured() {
@@ -572,6 +625,56 @@ public final class RendererUpdateLoop implements AutoCloseable {
         public boolean hasLargeSceneBacklog() {
             long sectionBudget = Math.max(maxSectionSnapshotsPerFrame, adaptiveSectionSnapshotsPerFrame);
             return pendingSceneSections >= sectionBudget * 4L;
+        }
+
+        public boolean hasPendingRendererWork() {
+            return pendingSceneSections > 0
+                    || pendingSceneRemovals > 0
+                    || pendingCpuBuilds > 0
+                    || completedCpuBuildsWaiting > 0;
+        }
+
+        public boolean hasPresentationBlockingRendererWork() {
+            return pendingSceneSections > 0
+                    || pendingSceneRemovals > 0
+                    || pendingCpuBuilds > 0;
+        }
+
+        public boolean hasRtCoverageGap(int observedRtInstances) {
+            if (observedRtInstances < 0) {
+                throw new IllegalArgumentException("observedRtInstances must not be negative");
+            }
+            return rtCoverageReferenceSections() > observedRtInstances;
+        }
+
+        public boolean hasUnaccountedRtCoverageGap(int observedRtInstances, int pendingRtSectionBuilds) {
+            if (observedRtInstances < 0) {
+                throw new IllegalArgumentException("observedRtInstances must not be negative");
+            }
+            if (pendingRtSectionBuilds < 0) {
+                throw new IllegalArgumentException("pendingRtSectionBuilds must not be negative");
+            }
+            long accountedRtSections = (long) observedRtInstances + pendingRtSectionBuilds;
+            return rtCoverageReferenceSections() > accountedRtSections;
+        }
+
+        public int rtCoverageReferenceSections() {
+            // The RT scene must match the renderable world contract, not only the
+            // still-cached CPU staging subset. Otherwise mesh eviction can hide TLAS holes.
+            return knownRenderableMeshSections;
+        }
+
+        public String asLogFragment() {
+            return "rendererBacklog{pendingSceneSections=" + pendingSceneSections
+                    + ", pendingSceneRemovals=" + pendingSceneRemovals
+                    + ", pendingCpuBuilds=" + pendingCpuBuilds
+                    + ", completedCpuBuildsWaiting=" + completedCpuBuildsWaiting
+                    + ", presentationBlocking=" + hasPresentationBlockingRendererWork()
+                    + ", cachedRenderableMeshSections=" + cachedMeshSections
+                    + ", knownRenderableMeshSections=" + knownRenderableMeshSections
+                    + ", rtCoverageReferenceSections=" + rtCoverageReferenceSections()
+                    + ", totalEvictedMeshSections=" + totalEvictedMeshSections
+                    + "}";
         }
 
         private static void requireNonNegative(int value, String name) {

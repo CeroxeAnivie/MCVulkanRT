@@ -10,6 +10,18 @@ public interface RtCore extends AutoCloseable {
 
     RtFrameSnapshot latestFrameSnapshot();
 
+    long latestSharedFrameSequence();
+
+    SharedFrameImage exportLatestSharedFrameImage();
+
+    RuntimeActivity runtimeActivity();
+
+    RtSceneReadiness sceneReadiness();
+
+    OpenGlExternalMemoryInteropProbe probeOpenGlExternalMemoryInterop();
+
+    OpenGlExternalSemaphoreInteropProbe probeOpenGlExternalSemaphoreInterop();
+
     State state();
 
     Summary summary();
@@ -24,6 +36,112 @@ public interface RtCore extends AutoCloseable {
         DISABLED_UNSUPPORTED,
         DISABLED_BACKEND_FAILURE,
         CLOSED
+    }
+
+    record SharedFrameImage(
+            long frameStateSequence,
+            int width,
+            int height,
+            int vulkanFormat,
+            int glInternalFormat,
+            long vulkanImage,
+            long vulkanMemory,
+            long allocationSize,
+            int memoryTypeIndex,
+            boolean dedicatedAllocation,
+            long win32Handle,
+            long syncWin32Handle,
+            int syncHandleType
+    ) implements AutoCloseable {
+        public SharedFrameImage {
+            if (frameStateSequence < 0L) {
+                throw new IllegalArgumentException("frameStateSequence must not be negative");
+            }
+            if (width <= 0 || height <= 0) {
+                throw new IllegalArgumentException("shared frame dimensions must be positive");
+            }
+            if (vulkanImage == 0L) {
+                throw new IllegalArgumentException("vulkanImage must not be null");
+            }
+            if (vulkanMemory == 0L) {
+                throw new IllegalArgumentException("vulkanMemory must not be null");
+            }
+            if (allocationSize <= 0L) {
+                throw new IllegalArgumentException("allocationSize must be positive");
+            }
+            if (memoryTypeIndex < 0) {
+                throw new IllegalArgumentException("memoryTypeIndex must not be negative");
+            }
+            if (win32Handle == 0L) {
+                throw new IllegalArgumentException("win32Handle must not be null");
+            }
+            if (syncWin32Handle != 0L && syncHandleType == 0) {
+                throw new IllegalArgumentException("syncHandleType must be set when syncWin32Handle is present");
+            }
+        }
+
+        @Override
+        public void close() {
+            Win32HandleSupport.close(win32Handle);
+            if (syncWin32Handle != 0L) {
+                Win32HandleSupport.close(syncWin32Handle);
+            }
+        }
+
+        public String asLogFragment() {
+            return "sharedFrameImage{seq=" + frameStateSequence
+                    + ", extent=" + width + "x" + height
+                    + ", vulkanFormat=" + vulkanFormat
+                    + ", glInternalFormat=0x" + Integer.toHexString(glInternalFormat)
+                    + ", vulkanImage=0x" + Long.toHexString(vulkanImage)
+                    + ", vulkanMemory=0x" + Long.toHexString(vulkanMemory)
+                    + ", allocationSize=" + allocationSize
+                    + ", memoryTypeIndex=" + memoryTypeIndex
+                    + ", dedicatedAllocation=" + dedicatedAllocation
+                    + ", win32Handle=0x" + Long.toHexString(win32Handle)
+                    + ", syncWin32Handle=0x" + Long.toHexString(syncWin32Handle)
+                    + ", syncHandleType=0x" + Integer.toHexString(syncHandleType)
+                    + "}";
+        }
+    }
+
+    record RuntimeActivity(
+            long frameDispatches,
+            long frameReadbacks,
+            long latestFrameReadbackSequence
+    ) {
+        private static final long UNAVAILABLE_SEQUENCE = -1L;
+        private static final RuntimeActivity UNAVAILABLE = new RuntimeActivity(0L, 0L, UNAVAILABLE_SEQUENCE);
+
+        public RuntimeActivity {
+            if (frameDispatches < 0L) {
+                throw new IllegalArgumentException("frameDispatches must not be negative");
+            }
+            if (frameReadbacks < 0L) {
+                throw new IllegalArgumentException("frameReadbacks must not be negative");
+            }
+            if (latestFrameReadbackSequence < UNAVAILABLE_SEQUENCE) {
+                throw new IllegalArgumentException("latestFrameReadbackSequence must be -1 or greater");
+            }
+            if (frameReadbacks == 0L && latestFrameReadbackSequence != UNAVAILABLE_SEQUENCE) {
+                throw new IllegalArgumentException("readback sequence requires at least one frame readback");
+            }
+        }
+
+        public static RuntimeActivity unavailable() {
+            return UNAVAILABLE;
+        }
+
+        public boolean hasFrameDispatch() {
+            return frameDispatches > 0L;
+        }
+
+        public String asLogFragment() {
+            return "rtRuntimeActivity{frameDispatches=" + frameDispatches
+                    + ", frameReadbacks=" + frameReadbacks
+                    + ", latestFrameReadbackSequence=" + latestFrameReadbackSequence
+                    + "}";
+        }
     }
 
     record Summary(
@@ -49,6 +167,207 @@ public interface RtCore extends AutoCloseable {
                     + ", rtLastMeshBatchBytes=" + lastMeshBatchBytes
                     + ", rtTotalMeshBatchBytes=" + totalMeshBatchBytes
                     + (backendSummary.isBlank() ? "" : ", " + backendSummary);
+        }
+    }
+
+    record OpenGlExternalMemoryInteropProbe(
+            boolean attempted,
+            boolean successful,
+            int width,
+            int height,
+            int vulkanFormat,
+            int glInternalFormat,
+            long allocationSize,
+            int memoryTypeIndex,
+            boolean dedicatedAllocation,
+            boolean memoryObjectCreated,
+            boolean memoryImported,
+            boolean win32HandleClosed,
+            boolean textureCreated,
+            boolean textureStorageCreated,
+            int glError,
+            String reason
+    ) {
+        public OpenGlExternalMemoryInteropProbe {
+            reason = reason == null ? "" : reason;
+        }
+
+        public static OpenGlExternalMemoryInteropProbe skipped(String reason) {
+            return new OpenGlExternalMemoryInteropProbe(
+                    false,
+                    false,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0L,
+                    -1,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    0,
+                    reason
+            );
+        }
+
+        public static OpenGlExternalMemoryInteropProbe failed(
+                String reason,
+                int width,
+                int height,
+                int vulkanFormat,
+                int glInternalFormat,
+                long allocationSize,
+                int memoryTypeIndex,
+                boolean dedicatedAllocation,
+                boolean memoryObjectCreated,
+                boolean memoryImported,
+                boolean win32HandleClosed,
+                boolean textureCreated,
+                boolean textureStorageCreated,
+                int glError
+        ) {
+            return new OpenGlExternalMemoryInteropProbe(
+                    true,
+                    false,
+                    width,
+                    height,
+                    vulkanFormat,
+                    glInternalFormat,
+                    allocationSize,
+                    memoryTypeIndex,
+                    dedicatedAllocation,
+                    memoryObjectCreated,
+                    memoryImported,
+                    win32HandleClosed,
+                    textureCreated,
+                    textureStorageCreated,
+                    glError,
+                    reason
+            );
+        }
+
+        public static OpenGlExternalMemoryInteropProbe success(
+                int width,
+                int height,
+                int vulkanFormat,
+                int glInternalFormat,
+                long allocationSize,
+                int memoryTypeIndex,
+                boolean dedicatedAllocation
+        ) {
+            return new OpenGlExternalMemoryInteropProbe(
+                    true,
+                    true,
+                    width,
+                    height,
+                    vulkanFormat,
+                    glInternalFormat,
+                    allocationSize,
+                    memoryTypeIndex,
+                    dedicatedAllocation,
+                    true,
+                    true,
+                    true,
+                    true,
+                    true,
+                    0,
+                    "ready"
+            );
+        }
+
+        public String asLogFragment() {
+            return "openGlExternalMemoryInteropProbe{attempted=" + attempted
+                    + ", successful=" + successful
+                    + ", extent=" + width + "x" + height
+                    + ", vulkanFormat=" + vulkanFormat
+                    + ", glInternalFormat=0x" + Integer.toHexString(glInternalFormat)
+                    + ", allocationSize=" + allocationSize
+                    + ", memoryTypeIndex=" + memoryTypeIndex
+                    + ", dedicatedAllocation=" + dedicatedAllocation
+                    + ", memoryObjectCreated=" + memoryObjectCreated
+                    + ", memoryImported=" + memoryImported
+                    + ", win32HandleClosed=" + win32HandleClosed
+                    + ", textureCreated=" + textureCreated
+                    + ", textureStorageCreated=" + textureStorageCreated
+                    + ", glError=0x" + Integer.toHexString(glError)
+                    + ", reason=" + reason
+                    + "}";
+        }
+    }
+
+    record OpenGlExternalSemaphoreInteropProbe(
+            boolean attempted,
+            boolean successful,
+            int handleType,
+            boolean semaphoreCreated,
+            boolean semaphoreImported,
+            boolean win32HandleClosed,
+            int glError,
+            String reason
+    ) {
+        public OpenGlExternalSemaphoreInteropProbe {
+            reason = reason == null ? "" : reason;
+        }
+
+        public static OpenGlExternalSemaphoreInteropProbe skipped(String reason) {
+            return new OpenGlExternalSemaphoreInteropProbe(
+                    false,
+                    false,
+                    0,
+                    false,
+                    false,
+                    false,
+                    0,
+                    reason
+            );
+        }
+
+        public static OpenGlExternalSemaphoreInteropProbe failed(
+                String reason,
+                int handleType,
+                boolean semaphoreCreated,
+                boolean semaphoreImported,
+                boolean win32HandleClosed,
+                int glError
+        ) {
+            return new OpenGlExternalSemaphoreInteropProbe(
+                    true,
+                    false,
+                    handleType,
+                    semaphoreCreated,
+                    semaphoreImported,
+                    win32HandleClosed,
+                    glError,
+                    reason
+            );
+        }
+
+        public static OpenGlExternalSemaphoreInteropProbe success(int handleType) {
+            return new OpenGlExternalSemaphoreInteropProbe(
+                    true,
+                    true,
+                    handleType,
+                    true,
+                    true,
+                    true,
+                    0,
+                    "ready"
+            );
+        }
+
+        public String asLogFragment() {
+            return "openGlExternalSemaphoreInteropProbe{attempted=" + attempted
+                    + ", successful=" + successful
+                    + ", handleType=0x" + Integer.toHexString(handleType)
+                    + ", semaphoreCreated=" + semaphoreCreated
+                    + ", semaphoreImported=" + semaphoreImported
+                    + ", win32HandleClosed=" + win32HandleClosed
+                    + ", glError=0x" + Integer.toHexString(glError)
+                    + ", reason=" + reason
+                    + "}";
         }
     }
 }
