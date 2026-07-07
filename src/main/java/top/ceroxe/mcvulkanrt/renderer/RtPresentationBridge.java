@@ -38,6 +38,7 @@ public final class RtPresentationBridge implements AutoCloseable {
 
     private TextureTarget presentationTarget;
     private SharedImport sharedImport;
+    private SharedImport alternateSharedImport;
     private SharedDrawTarget sharedDrawTarget;
     private MainTargetInterop cachedMainTargetInterop;
     private ByteBuffer uploadBuffer;
@@ -50,6 +51,7 @@ public final class RtPresentationBridge implements AutoCloseable {
     private long sharedAttempts;
     private long sharedImports;
     private long sharedBlits;
+    private long sharedCachedBlits;
     private long sharedSemaphoreWaits;
     private long sharedSemaphoreWaitSkippedAlreadySatisfied;
     private long sharedSemaphoreWaitFailures;
@@ -149,6 +151,7 @@ public final class RtPresentationBridge implements AutoCloseable {
                 sharedAttempts,
                 sharedImports,
                 sharedBlits,
+                sharedCachedBlits,
                 sharedSemaphoreWaits,
                 sharedSemaphoreWaitSkippedAlreadySatisfied,
                 sharedSemaphoreWaitFailures,
@@ -297,6 +300,14 @@ public final class RtPresentationBridge implements AutoCloseable {
 
         long sharedStart = System.nanoTime();
         try {
+            if (tryPresentCachedSharedFrame(
+                    mainTarget,
+                    rtCore,
+                    snapshot == null ? -1L : snapshot.frameStateSequence()
+            )) {
+                return true;
+            }
+
             RtCore.SharedFrameImage sharedImage;
             long exportStart = System.nanoTime();
             try {
@@ -383,7 +394,14 @@ public final class RtPresentationBridge implements AutoCloseable {
         }
 
         long blitStart = System.nanoTime();
-        blitSharedImageWithoutInheritedScissor(importState, drawTarget.framebuffer, sharedImage, mainWidth, mainHeight);
+        blitSharedImageWithoutInheritedScissor(
+                importState,
+                drawTarget.framebuffer,
+                sharedImage.width(),
+                sharedImage.height(),
+                mainWidth,
+                mainHeight
+        );
         recordSharedBlitTelemetry(System.nanoTime() - blitStart);
         int blitError = GL11C.glGetError();
         if (blitError != GL11C.GL_NO_ERROR) {
@@ -397,6 +415,67 @@ public final class RtPresentationBridge implements AutoCloseable {
             MCVulkanRT.LOGGER.info("rt gpu shared presentation frame ready: {}", summary().asLogFragment());
         }
         return true;
+    }
+
+    private boolean tryPresentCachedSharedFrame(
+            RenderTarget mainTarget,
+            RtCore rtCore,
+            long expectedFrameStateSequence
+    ) {
+        long latestSharedSequence = rtCore.latestSharedFrameSequence();
+        if (!cachedSharedBlitAvailable(latestSharedSequence, lastSharedSequence, sharedImport != null)) {
+            return false;
+        }
+        if (expectedFrameStateSequence >= 0L && latestSharedSequence != expectedFrameStateSequence) {
+            return false;
+        }
+
+        try {
+            MainTargetInterop targetInfo = cachedMainTargetInterop(mainTarget);
+            long mainColorTexture = targetInfo.colorTextureHandle();
+            if (!targetInfo.openGlExternalMemoryCandidate() || mainColorTexture == 0L) {
+                return false;
+            }
+            SharedDrawTarget drawTarget = ensureSharedDrawTarget(
+                    checkedGlTextureName(mainColorTexture),
+                    mainTarget.width,
+                    mainTarget.height
+            );
+            if (drawTarget == null) {
+                return false;
+            }
+
+            sharedSemaphoreWaitSkippedAlreadySatisfied++;
+            lastSharedWaitedSequence = latestSharedSequence;
+            lastSharedSourceWidth = sharedImport.width;
+            lastSharedSourceHeight = sharedImport.height;
+            lastSharedTargetWidth = mainTarget.width;
+            lastSharedTargetHeight = mainTarget.height;
+
+            long blitStart = System.nanoTime();
+            blitSharedImageWithoutInheritedScissor(
+                    sharedImport,
+                    drawTarget.framebuffer,
+                    sharedImport.width,
+                    sharedImport.height,
+                    mainTarget.width,
+                    mainTarget.height
+            );
+            recordSharedBlitTelemetry(System.nanoTime() - blitStart);
+            int blitError = GL11C.glGetError();
+            if (blitError != GL11C.GL_NO_ERROR) {
+                return failShared("cachedSharedBlitFailed", blitError);
+            }
+            sharedCachedBlits++;
+            sharedBlits++;
+            blits++;
+            recordPresentedFrame();
+            return true;
+        } catch (RuntimeException | LinkageError ex) {
+            sharedFailures++;
+            lastSharedFailure = "cachedSharedBlit:" + ex.getClass().getSimpleName() + ": " + ex.getMessage();
+            return false;
+        }
     }
 
     private MainTargetInterop cachedMainTargetInterop(RenderTarget mainTarget) {
@@ -454,7 +533,8 @@ public final class RtPresentationBridge implements AutoCloseable {
     private void blitSharedImageWithoutInheritedScissor(
             SharedImport importState,
             int drawFramebuffer,
-            RtCore.SharedFrameImage sharedImage,
+            int sourceWidth,
+            int sourceHeight,
             int mainWidth,
             int mainHeight
     ) {
@@ -474,9 +554,9 @@ public final class RtPresentationBridge implements AutoCloseable {
                     importState.readFramebuffer,
                     drawFramebuffer,
                     0,
-                    verticalFlipEnabled() ? sharedImage.height() : 0,
-                    sharedImage.width(),
-                    verticalFlipEnabled() ? 0 : sharedImage.height(),
+                    verticalFlipEnabled() ? sourceHeight : 0,
+                    sourceWidth,
+                    verticalFlipEnabled() ? 0 : sourceHeight,
                     0,
                     0,
                     mainWidth,
@@ -549,7 +629,12 @@ public final class RtPresentationBridge implements AutoCloseable {
         if (sharedImport != null && sharedImport.matches(sharedImage)) {
             return sharedImport;
         }
-        closeSharedImport();
+        if (alternateSharedImport != null && alternateSharedImport.matches(sharedImage)) {
+            SharedImport matched = alternateSharedImport;
+            alternateSharedImport = sharedImport;
+            sharedImport = matched;
+            return sharedImport;
+        }
 
         int memoryObject = 0;
         int sharedTexture = 0;
@@ -610,7 +695,7 @@ public final class RtPresentationBridge implements AutoCloseable {
                 return null;
             }
 
-            sharedImport = new SharedImport(
+            SharedImport imported = new SharedImport(
                     sharedImage.vulkanImage(),
                     sharedImage.vulkanMemory(),
                     sharedImage.width(),
@@ -624,6 +709,11 @@ public final class RtPresentationBridge implements AutoCloseable {
             memoryObject = 0;
             sharedTexture = 0;
             readFramebuffer = 0;
+            if (alternateSharedImport != null) {
+                alternateSharedImport.close();
+            }
+            alternateSharedImport = sharedImport;
+            sharedImport = imported;
             return sharedImport;
         } finally {
             if (readFramebuffer != 0) {
@@ -689,6 +779,10 @@ public final class RtPresentationBridge implements AutoCloseable {
         if (sharedImport != null) {
             sharedImport.close();
             sharedImport = null;
+        }
+        if (alternateSharedImport != null) {
+            alternateSharedImport.close();
+            alternateSharedImport = null;
         }
     }
 
@@ -757,6 +851,7 @@ public final class RtPresentationBridge implements AutoCloseable {
             long sharedAttempts,
             long sharedImports,
             long sharedBlits,
+            long sharedCachedBlits,
             long sharedSemaphoreWaits,
             long sharedSemaphoreWaitSkippedAlreadySatisfied,
             long sharedSemaphoreWaitFailures,
@@ -832,6 +927,7 @@ public final class RtPresentationBridge implements AutoCloseable {
                     + ", sharedAttempts=" + sharedAttempts
                     + ", sharedImports=" + sharedImports
                     + ", sharedBlits=" + sharedBlits
+                    + ", sharedCachedBlits=" + sharedCachedBlits
                     + ", sharedSemaphoreWaits=" + sharedSemaphoreWaits
                     + ", sharedSemaphoreWaitSkippedAlreadySatisfied=" + sharedSemaphoreWaitSkippedAlreadySatisfied
                     + ", sharedSemaphoreWaitFailures=" + sharedSemaphoreWaitFailures
@@ -958,6 +1054,16 @@ public final class RtPresentationBridge implements AutoCloseable {
 
     static String fpsString(long tenths) {
         return (tenths / 10L) + "." + Math.abs(tenths % 10L);
+    }
+
+    static boolean cachedSharedBlitAvailable(
+            long latestSharedSequence,
+            long lastPresentedSharedSequence,
+            boolean hasCachedSharedImport
+    ) {
+        return hasCachedSharedImport
+                && latestSharedSequence >= 0L
+                && latestSharedSequence == lastPresentedSharedSequence;
     }
 
     private record MainTargetInterop(

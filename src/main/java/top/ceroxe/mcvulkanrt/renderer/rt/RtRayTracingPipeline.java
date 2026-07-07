@@ -666,6 +666,10 @@ final class RtRayTracingPipeline implements AutoCloseable {
         }
         long handle = sharedImage.exportWin32MemoryHandle();
         long syncHandle = detachLatestSharedFrameSignalHandle();
+        int syncHandleType = sharedFrameSyncHandleType(
+                syncHandle,
+                latestSharedFrameSignalSemaphore == null ? 0 : latestSharedFrameSignalSemaphore.handleType()
+        );
         try {
             return new RtCore.SharedFrameImage(
                     latestCompletedFrameStateSequence,
@@ -680,7 +684,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
                     sharedImage.dedicatedAllocation(),
                     handle,
                     syncHandle,
-                    latestSharedFrameSignalSemaphore == null ? 0 : latestSharedFrameSignalSemaphore.handleType()
+                    syncHandleType
             );
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             Win32HandleSupport.close(handle);
@@ -939,6 +943,16 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 && !pendingWritesSharedImage
                 && latestCompletedFrameStateSequence >= 0L
                 && sharedImageExportable;
+    }
+
+    static int sharedFrameSyncHandleType(long syncHandle, int exportedSemaphoreHandleType) {
+        if (syncHandle == 0L) {
+            return 0;
+        }
+        if (exportedSemaphoreHandleType == 0) {
+            throw new IllegalArgumentException("exported semaphore handle type must be set when sync handle is present");
+        }
+        return exportedSemaphoreHandleType;
     }
 
     private VulkanWin32ExternalSemaphoreProbe.ExportedSemaphore createSharedFrameSignalSemaphore(RtGpuImage outputImage) {

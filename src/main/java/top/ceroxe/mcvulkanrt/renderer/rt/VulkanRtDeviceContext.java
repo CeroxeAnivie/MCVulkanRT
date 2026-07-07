@@ -494,7 +494,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
 
     @Override
     public long latestSharedFrameSequence() {
-        if (!externalInteropSupport.gpuInteropCandidate() || !externalMemoryProbe.successful()) {
+        if (!sharedPresentationReady()) {
             return -1L;
         }
         return rayTracingPipeline.latestSharedFrameSequence();
@@ -502,7 +502,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
 
     @Override
     public RtCore.SharedFrameImage exportLatestSharedFrameImage() {
-        if (!externalInteropSupport.gpuInteropCandidate() || !externalMemoryProbe.successful()) {
+        if (!sharedPresentationReady()) {
             return null;
         }
         return rayTracingPipeline.exportLatestSharedFrameImage();
@@ -610,6 +610,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                 + ", queueFamily=" + queueFamilyIndex
                 + ", queueHandle=0x" + Long.toHexString(queue.address())
                 + ", allocator=0x" + Long.toHexString(allocator)
+                + ", gpuSharedReady=" + sharedPresentationReady()
                 + ", pendingWorldSceneBind=" + (pendingWorldSceneBind != null)
                 + ", pendingWorldSceneBindRevision=" + (pendingWorldSceneBind == null
                 ? -1L
@@ -633,6 +634,22 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                 + ", " + externalMemoryProbe.summary("externalMemoryProbe")
                 + ", " + externalSemaphoreProbe.summary("externalSemaphoreProbe")
                 + ", enabledExtensions=" + enabledExtensions;
+    }
+
+    private boolean sharedPresentationReady() {
+        return sharedPresentationReady(
+                externalInteropSupport.gpuInteropCandidate(),
+                externalMemoryProbe.successful(),
+                externalSemaphoreProbe.successful()
+        );
+    }
+
+    static boolean sharedPresentationReady(
+            boolean gpuInteropCandidate,
+            boolean externalMemoryProbeSuccessful,
+            boolean externalSemaphoreProbeSuccessful
+    ) {
+        return gpuInteropCandidate && externalMemoryProbeSuccessful && externalSemaphoreProbeSuccessful;
     }
 
     private static VkInstance createInstance(MemoryStack stack) {

@@ -66,11 +66,32 @@ renderer contract，再逐步放宽 gate。
 chunk rebuild 或 debug overlay，而不是 GPU 算不动。排查顺序：
 
 1. 先确认 RTCore 是否真的在执行硬件 Vulkan RT dispatch。
-2. 再确认是否存在 CPU readback 或每帧同步等待。
-3. 检查 chunk load 时 section rebuild、BLAS/TLAS rebuild、upload、readback 是否被
+2. 再确认是否命中 GPU-to-GPU present：`gpuSharedReady=true`、`sharedBlits` 增长、
+   `sharedCachedBlits` 在重复显示同一 shared frame 时增长、`uploads`/CPU readback 不在
+   热路径增长。
+3. 确认是否存在每帧 CPU readback、texture upload、`vkQueueWaitIdle` 或 GL/Vulkan
+   semaphore 等待把 render thread 串行化。
+4. 检查 chunk load 时 section rebuild、BLAS/TLAS rebuild、upload、readback 是否被
    串行化。
-4. 检查是否在主线程做了过重的 meshing、logging、allocation 或 defensive copy。
-5. 最后再判断 shader/trace 本身是否需要优化。
+5. 检查是否在主线程做了过重的 meshing、logging、allocation 或 defensive copy。
+6. 最后再判断 shader/trace 本身是否需要优化。
+
+GPU-to-GPU 当前是明确的实验路径，不是默认正式 present。启用时至少需要：
+
+```text
+-Dmcvulkanrt.presentation.gpuShared.enabled=true
+```
+
+做 FPS 上限测试时，先分别记录：
+
+- vanilla/OpenGL 基线 FPS。
+- RTCore background dispatch FPS 和 `frameDispatchInterval`。
+- GPU shared presentation FPS、`sharedBlits`、`sharedCachedBlits`、`sharedImports`。
+- CPU readback/upload 是否为 0 或低频诊断采样。
+
+老式 OpenGL 空场景能跑到上千 FPS，不等于硬件 RT 每帧全场景 trace 应该自然上万。
+合理目标是先消灭 CPU readback/upload 和多余同步，确认 GPU shared path 后，再根据
+真实瓶颈决定是否降低 ray workload、降低 dispatch interval、复用同帧 blit、或优化 shader。
 
 目标是让 RTX 30 系以上能正确启用，RTX 5080/5090 级硬件能被充分利用，同时保留
 RTX 3050、RTX 6000/8000 等两端硬件的诊断可解释性。
