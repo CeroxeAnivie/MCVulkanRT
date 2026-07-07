@@ -29,6 +29,7 @@ public final class RtPresentationBridgeSelfTest {
         renderReplacementRejectsRejectedVisualDecisions();
         renderReplacementAllowsStableRtHoldDuringTransientSceneCatchup();
         renderReplacementFailClosedModeIsMandatory();
+        pipelineStatusLogGateRatesInitialPeriodicSlowFramesAndFailures();
         postVanillaPresentationNeverCoversMainWorld();
         visualCandidateGateAllowsAccountedStreamingReplacement();
         visualStabilityGateHoldsTransientReadyFramesAfterStableOutput();
@@ -612,6 +613,51 @@ public final class RtPresentationBridgeSelfTest {
         } finally {
             restoreProperty(RendererCore.RENDER_REPLACEMENT_FAIL_CLOSED_PROPERTY, previous);
         }
+    }
+
+    private static void pipelineStatusLogGateRatesInitialPeriodicSlowFramesAndFailures() {
+        RendererCore.PipelineStatusLogGate gate = new RendererCore.PipelineStatusLogGate(10L, 4L);
+
+        for (long frame = 1L; frame <= 8L; frame++) {
+            RendererCore.PipelineStatusLogGate.Decision decision = gate.evaluate(frame, 0L, 0L);
+            require(decision.shouldLog(), "initial pipeline status frames should be logged");
+            require(decision.reason().contains("initial"), "initial pipeline status reason missing");
+        }
+        require(
+                !gate.evaluate(8L, 0L, 0L).shouldLog(),
+                "duplicate status evaluation for the same frame must not spam logs"
+        );
+        require(!gate.evaluate(9L, 0L, 0L).shouldLog(), "non-periodic quiet frame should be skipped");
+
+        RendererCore.PipelineStatusLogGate.Decision periodic = gate.evaluate(10L, 0L, 0L);
+        require(periodic.shouldLog(), "periodic pipeline status frame should be logged");
+        require("periodic".equals(periodic.reason()), "periodic status reason mismatch");
+
+        RendererCore.PipelineStatusLogGate.Decision firstSlow = gate.evaluate(11L, 1L, 0L);
+        require(firstSlow.shouldLog(), "first slow-frame milestone should be logged");
+        require(firstSlow.reason().contains("slowFrame"), "slow-frame status reason missing");
+
+        RendererCore.PipelineStatusLogGate.Decision eighthSlow = gate.evaluate(12L, 8L, 0L);
+        require(eighthSlow.shouldLog(), "initial slow-frame milestones should be logged");
+        require(!gate.evaluate(13L, 9L, 0L).shouldLog(), "slow-frame logs must be rate-limited after the initial window");
+
+        RendererCore.PipelineStatusLogGate.Decision twelfthSlow = gate.evaluate(14L, 12L, 0L);
+        require(twelfthSlow.shouldLog(), "slow-frame interval milestone should be logged");
+        require(twelfthSlow.reason().contains("slowFrame"), "slow-frame interval reason missing");
+
+        RendererCore.PipelineStatusLogGate.Decision failure = gate.evaluate(14L, 12L, 1L);
+        require(failure.shouldLog(), "new presentation failure should log even on an already logged frame");
+        require(failure.warn(), "presentation failure status should be warning-level");
+        require("presentationFailure".equals(failure.reason()), "presentation failure reason mismatch");
+
+        require(
+                expectFailure(() -> new RendererCore.PipelineStatusLogGate(0L, 1L)) instanceof IllegalArgumentException,
+                "invalid pipeline status frame interval should be rejected"
+        );
+        require(
+                expectFailure(() -> gate.evaluate(0L, 0L, 0L)) instanceof IllegalArgumentException,
+                "invalid pipeline status frame count should be rejected"
+        );
     }
 
     private static void postVanillaPresentationNeverCoversMainWorld() {

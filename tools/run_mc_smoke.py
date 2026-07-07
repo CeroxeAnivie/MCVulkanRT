@@ -1702,6 +1702,7 @@ def interesting_log_lines(log_text: str) -> list[str]:
         "rt world TLAS dispatch active",
         "rt frame snapshot ready",
         "rt presentation frame ready",
+        "rt pipeline status",
         "rt render replacement frame accepted",
         "rt render replacement fail-closed",
         "rt presentation gated",

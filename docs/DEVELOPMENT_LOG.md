@@ -149,7 +149,9 @@ GPU-to-GPU / FPS 验证建议先用显式 shared present，再看 telemetry：
 cmd.exe /d /s /c "chcp 65001 >nul && cd /d <local-root>\code\MCVulkanRT && set JAVA_HOME=C:\Program Files\Java\graalvm-jdk-25.0.3+9.1&& set PATH=C:\Program Files\Java\graalvm-jdk-25.0.3+9.1\bin;%PATH%&& python tools\run_mc_smoke.py --version-dir ""D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST"" --java ""C:\Program Files\Java\graalvm-jdk-25.0.3+9.1\bin\java.exe"" --timeout 120 --max-heap 2G --enable-gpu-shared-presentation --require-gpu-shared-presentation --require-opengl-external-interop --require-runtime-dispatch"
 ```
 
-关注日志中的 `gpuSharedReady`、`sharedBlits`、`sharedCachedBlits`、`sharedImports`、`uploads`、`frameReadbacks`、`frameDispatches`、`lastAsyncLatencyMillis` 和 overlay FPS。若 shared path 生效但 FPS 仍低，先查同步/dispatch/readback，再查 shader trace workload。
+关注日志中的 `rt pipeline status`、`gpuSharedReady`、`sharedBlits`、`sharedCachedBlits`、`sharedImports`、`uploads`、`frameReadbacks`、`frameDispatches`、`lastAsyncLatencyMillis` 和 overlay FPS。若 shared path 生效但 FPS 仍低，先查同步/dispatch/readback，再查 shader trace workload。
+
+`rt pipeline status` 是当前优先入口：前 8 次 frame end、周期帧、慢帧里程碑和 presentation failure 会输出同一条全链路状态，覆盖 FPS low/current/average、hardware pressure、scene/update backlog、RTCore readiness/runtime、presentation shared/cache/upload 和 frame-end stage timing。默认限频参数是 `mcvulkanrt.telemetry.pipelineStatusFrameInterval=120` 与 `mcvulkanrt.telemetry.pipelineStatusSlowFrameInterval=16`。
 
 GraalVM Java 25 自动 smoke 默认禁用 JVMCI compiler：曾在 Mixin 初始化早期遇到 `jvmcicompiler.dll EXCEPTION_ILLEGAL_INSTRUCTION`，发生在进入本 Mod hook 前。`tools\run_mc_smoke.cmd` 默认添加 `-XX:-UseJVMCICompiler` 只影响 smoke 进程，不写入 HMCL 或项目持久配置。
 
