@@ -45,9 +45,16 @@ public final class RendererCore implements AutoCloseable {
     private static final long RT_RUNTIME_ACTIVITY_LOG_INTERVAL = 128L;
     private static final long INITIAL_PRESENTATION_LOGS = 4L;
     private static final long PRESENTATION_LOG_INTERVAL = 128L;
+    private static final long INITIAL_PIPELINE_STATUS_LOGS = 8L;
+    private static final long DEFAULT_PIPELINE_STATUS_LOG_INTERVAL = 120L;
+    private static final long DEFAULT_PIPELINE_STATUS_SLOW_FRAME_LOG_INTERVAL = 16L;
     private static final long FRAME_END_TIMING_SLOW_NANOS = 5_000_000L;
     private static final long GPU_INTEROP_PROBE_FALLBACK_FRAME_ENDS = 180L;
     private static final String DISABLE_VULKAN_CAPABILITY_PROBE_PROPERTY = "mcvulkanrt.disableVulkanRtCapabilityProbe";
+    static final String PIPELINE_STATUS_LOG_INTERVAL_PROPERTY =
+            "mcvulkanrt.telemetry.pipelineStatusFrameInterval";
+    static final String PIPELINE_STATUS_SLOW_FRAME_LOG_INTERVAL_PROPERTY =
+            "mcvulkanrt.telemetry.pipelineStatusSlowFrameInterval";
     private static final String VISUAL_OUTPUT_MIN_STABLE_FRAMES_PROPERTY =
             "mcvulkanrt.visualOutput.minStableFrames";
     private static final String VISUAL_OUTPUT_MAX_TRANSIENT_UNREADY_FRAMES_PROPERTY =
@@ -67,6 +74,13 @@ public final class RendererCore implements AutoCloseable {
     private final RtCore rtCore = GuardedRtCore.production();
     private final RtPresentationBridge presentationBridge = new RtPresentationBridge();
     private final FrameEndTiming frameEndTiming = new FrameEndTiming();
+    private final PipelineStatusLogGate pipelineStatusLogGate = new PipelineStatusLogGate(
+            positiveLongProperty(PIPELINE_STATUS_LOG_INTERVAL_PROPERTY, DEFAULT_PIPELINE_STATUS_LOG_INTERVAL),
+            positiveLongProperty(
+                    PIPELINE_STATUS_SLOW_FRAME_LOG_INTERVAL_PROPERTY,
+                    DEFAULT_PIPELINE_STATUS_SLOW_FRAME_LOG_INTERVAL
+            )
+    );
     private final VisualStabilityTracker presentationStability =
             new VisualStabilityTracker(
                     visualOutputMinStableFramesByProperty(),
@@ -378,6 +392,7 @@ public final class RendererCore implements AutoCloseable {
         long totalNanos = System.nanoTime() - totalStart;
         frameEndTiming.total.record(totalNanos);
         maybeLogFrameEndTiming(frameEnds, totalNanos);
+        maybeLogPipelineStatus(frameEnds);
     }
 
     private void maybeLogFrameEndTiming(long frameEnds, long totalNanos) {
@@ -638,6 +653,40 @@ public final class RendererCore implements AutoCloseable {
         long logged = loggedPresentationFrames.incrementAndGet();
         if (logged <= INITIAL_PRESENTATION_LOGS || logged % PRESENTATION_LOG_INTERVAL == 0L) {
             MCVulkanRT.LOGGER.info("rt presentation frame ready: {}", summary.asLogFragment());
+        }
+    }
+
+    private void maybeLogPipelineStatus(long frameEnds) {
+        RendererTelemetry.FrameRateSnapshot frameRate = telemetry.frameRateSnapshot();
+        RtPresentationBridge.PresentationSummary presentation = presentationBridge.summary();
+        PipelineStatusLogGate.Decision decision = pipelineStatusLogGate.evaluate(
+                frameEnds,
+                frameRate.slowFrames(),
+                presentation.failures()
+        );
+        if (!decision.shouldLog()) {
+            return;
+        }
+
+        String message =
+                "rt pipeline status: reason={}, frameEnds={}, {}, telemetry={}, updateLoop={}, rtCore={}, {}, {}, {}, presentation={}, timing={}";
+        Object[] args = {
+                decision.reason(),
+                frameEnds,
+                frameRate.asLogFragment(),
+                telemetry.summary(),
+                updateLoop.summary(),
+                rtCore.summary().asLogFragment(),
+                rtCore.sceneReadiness().asLogFragment(),
+                rendererBacklogSnapshot().asLogFragment(),
+                rtCore.runtimeActivity().asLogFragment(),
+                presentation.asLogFragment(),
+                frameEndTiming.snapshot().asLogFragment()
+        };
+        if (decision.warn()) {
+            MCVulkanRT.LOGGER.warn(message, args);
+        } else {
+            MCVulkanRT.LOGGER.info(message, args);
         }
     }
 
@@ -927,6 +976,122 @@ public final class RendererCore implements AutoCloseable {
             return 0L;
         }
         return Math.max(1L, (nanos + 999L) / 1_000L);
+    }
+
+    private static long positiveLongProperty(String name, long defaultValue) {
+        if (defaultValue <= 0L) {
+            throw new IllegalArgumentException("defaultValue must be positive");
+        }
+        String value = System.getProperty(name);
+        if (value == null || value.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            long parsed = Long.parseLong(value);
+            return parsed > 0L ? parsed : defaultValue;
+        } catch (NumberFormatException ignored) {
+            return defaultValue;
+        }
+    }
+
+    static final class PipelineStatusLogGate {
+        private final long frameInterval;
+        private final long slowFrameInterval;
+        private long lastLoggedFrameEnds;
+        private long lastLoggedSlowFrames;
+        private long lastLoggedPresentationFailures;
+
+        PipelineStatusLogGate(long frameInterval, long slowFrameInterval) {
+            if (frameInterval <= 0L) {
+                throw new IllegalArgumentException("frameInterval must be positive");
+            }
+            if (slowFrameInterval <= 0L) {
+                throw new IllegalArgumentException("slowFrameInterval must be positive");
+            }
+            this.frameInterval = frameInterval;
+            this.slowFrameInterval = slowFrameInterval;
+        }
+
+        synchronized Decision evaluate(long frameEnds, long slowFrames, long presentationFailures) {
+            if (frameEnds <= 0L) {
+                throw new IllegalArgumentException("frameEnds must be positive");
+            }
+            if (slowFrames < 0L) {
+                throw new IllegalArgumentException("slowFrames must not be negative");
+            }
+            if (presentationFailures < 0L) {
+                throw new IllegalArgumentException("presentationFailures must not be negative");
+            }
+
+            boolean newSlowFrameMilestone = slowFrames > lastLoggedSlowFrames
+                    && shouldLogCount(slowFrames, slowFrameInterval);
+            boolean newPresentationFailure = presentationFailures > lastLoggedPresentationFailures;
+            if (frameEnds == lastLoggedFrameEnds && !newSlowFrameMilestone && !newPresentationFailure) {
+                return Decision.skip();
+            }
+
+            boolean initial = frameEnds <= INITIAL_PIPELINE_STATUS_LOGS;
+            boolean periodic = frameEnds % frameInterval == 0L;
+            if (!initial && !periodic && !newSlowFrameMilestone && !newPresentationFailure) {
+                return Decision.skip();
+            }
+
+            lastLoggedFrameEnds = frameEnds;
+            if (newSlowFrameMilestone) {
+                lastLoggedSlowFrames = slowFrames;
+            }
+            if (newPresentationFailure) {
+                lastLoggedPresentationFailures = presentationFailures;
+            }
+            return Decision.log(
+                    reason(initial, periodic, newSlowFrameMilestone, newPresentationFailure),
+                    newPresentationFailure
+            );
+        }
+
+        private static boolean shouldLogCount(long count, long interval) {
+            return count > 0L && (count <= INITIAL_PIPELINE_STATUS_LOGS || count % interval == 0L);
+        }
+
+        private static String reason(
+                boolean initial,
+                boolean periodic,
+                boolean slowFrame,
+                boolean presentationFailure
+        ) {
+            StringBuilder reason = new StringBuilder();
+            appendReason(reason, initial, "initial");
+            appendReason(reason, periodic, "periodic");
+            appendReason(reason, slowFrame, "slowFrame");
+            appendReason(reason, presentationFailure, "presentationFailure");
+            return reason.toString();
+        }
+
+        private static void appendReason(StringBuilder reason, boolean active, String value) {
+            if (!active) {
+                return;
+            }
+            if (!reason.isEmpty()) {
+                reason.append('+');
+            }
+            reason.append(value);
+        }
+
+        record Decision(boolean shouldLog, boolean warn, String reason) {
+            private static final Decision SKIP = new Decision(false, false, "");
+
+            Decision {
+                reason = reason == null ? "" : reason;
+            }
+
+            static Decision skip() {
+                return SKIP;
+            }
+
+            static Decision log(String reason, boolean warn) {
+                return new Decision(true, warn, reason);
+            }
+        }
     }
 
     private static boolean renderReplacementEnabled() {

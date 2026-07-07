@@ -76,6 +76,23 @@ chunk rebuild 或 debug overlay，而不是 GPU 算不动。排查顺序：
 5. 检查是否在主线程做了过重的 meshing、logging、allocation 或 defensive copy。
 6. 最后再判断 shader/trace 本身是否需要优化。
 
+### Lightweight full-chain diagnostics
+
+`RendererCore` emits a compact but full-chain `rt pipeline status` line after
+frame-end work has settled. It is intentionally rate-limited: the first 8 frame
+ends are logged, then every `mcvulkanrt.telemetry.pipelineStatusFrameInterval`
+frames, with additional slow-frame milestones controlled by
+`mcvulkanrt.telemetry.pipelineStatusSlowFrameInterval`. New presentation
+failures are logged immediately at warn level.
+
+Use this single line as the first FPS/root-cause index. It includes frame-rate
+low/current/average data, hardware pressure, scene event counts, renderer
+backlog, material/geometry/mesh cache summaries, RTCore state, scene readiness,
+runtime dispatch/readback counts, presentation shared/import/cache/upload
+telemetry, and frame-end stage timing. If FPS is low while GPU utilization is
+low, compare `frameEndTiming`, `rendererBacklog`, `frameReadbacks`, `uploads`,
+`sharedBlits`, and `sharedCachedBlits` before changing shader workload.
+
 GPU-to-GPU 当前是明确的实验路径，不是默认正式 present。启用时至少需要：
 
 ```text
