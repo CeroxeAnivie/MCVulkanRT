@@ -22,6 +22,7 @@ public final class SectionMaterialCache {
     private long cachedEstimatedBytes;
     private long peakCachedEstimatedBytes;
     private long fullResyncClears;
+    private MaterialFacts latestBatchFacts = MaterialFacts.empty();
 
     public SectionMaterialCache() {
         this(SceneCacheBudget.DEFAULT);
@@ -37,15 +38,24 @@ public final class SectionMaterialCache {
         for (SectionVoxelSnapshot snapshot : batch.sectionSnapshots().values()) {
             encodedBatch.put(snapshot.key(), SectionEncodedSnapshot.encode(snapshot));
         }
-        return applyPrepared(batch, encodedBatch);
+        return applyPrepared(batch, encodedBatch, MaterialFacts.fromEncoded(encodedBatch.values()));
     }
 
     public ApplyResult applyPrepared(
             SceneUpdateBatch batch,
             Map<SectionKey, SectionEncodedSnapshot> encodedBatch
     ) {
+        return applyPrepared(batch, encodedBatch, MaterialFacts.fromEncoded(encodedBatch.values()));
+    }
+
+    private ApplyResult applyPrepared(
+            SceneUpdateBatch batch,
+            Map<SectionKey, SectionEncodedSnapshot> encodedBatch,
+            MaterialFacts batchFacts
+    ) {
         Objects.requireNonNull(batch, "batch");
         Objects.requireNonNull(encodedBatch, "encodedBatch");
+        batchFacts = Objects.requireNonNull(batchFacts, "batchFacts");
         requirePreparedKeys(batch.sectionSnapshots().keySet(), encodedBatch.keySet(), "encodedBatch");
         int encodedInBatch = 0;
         int removedInBatch = 0;
@@ -70,6 +80,7 @@ public final class SectionMaterialCache {
             }
             encodedSections += encodedInBatch;
             removedSections += removedInBatch;
+            latestBatchFacts = batchFacts;
             return new ApplyResult(
                     appliedBatches,
                     encodedInBatch,
@@ -84,6 +95,7 @@ public final class SectionMaterialCache {
                     budget.materialBytes(),
                     cachedEstimatedBytes > budget.materialBytes(),
                     fullResyncClears,
+                    batchFacts,
                     encodedBatch
             );
         }
@@ -107,7 +119,8 @@ public final class SectionMaterialCache {
                     peakCachedEstimatedBytes,
                     budget.materialBytes(),
                     cachedEstimatedBytes > budget.materialBytes(),
-                    fullResyncClears
+                    fullResyncClears,
+                    latestBatchFacts
             );
         }
     }
@@ -178,10 +191,139 @@ public final class SectionMaterialCache {
             long budgetBytes,
             boolean overBudget,
             long fullResyncClears,
+            MaterialFacts materialFacts,
             Map<SectionKey, SectionEncodedSnapshot> encodedSections
     ) {
         public ApplyResult {
+            materialFacts = Objects.requireNonNull(materialFacts, "materialFacts");
             encodedSections = Map.copyOf(Objects.requireNonNull(encodedSections, "encodedSections"));
+        }
+    }
+
+    public record MaterialFacts(
+            long sections,
+            long blocks,
+            long visibleBlocks,
+            long airBlocks,
+            long fluidBlocks,
+            long emissiveBlocks,
+            long mapColorBlocks,
+            long missingMapColorVisibleBlocks
+    ) {
+        public MaterialFacts {
+            if ((sections | blocks | visibleBlocks | airBlocks | fluidBlocks | emissiveBlocks
+                    | mapColorBlocks | missingMapColorVisibleBlocks) < 0L) {
+                throw new IllegalArgumentException("material fact counters must not be negative");
+            }
+        }
+
+        public static MaterialFacts empty() {
+            return new MaterialFacts(0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L);
+        }
+
+        public static MaterialFacts fromEncoded(Iterable<SectionEncodedSnapshot> encodedSections) {
+            Objects.requireNonNull(encodedSections, "encodedSections");
+            Builder builder = new Builder();
+            for (SectionEncodedSnapshot encoded : encodedSections) {
+                builder.add(encoded);
+            }
+            return builder.build();
+        }
+
+        public double visibleMapColorCoverage() {
+            if (visibleBlocks == 0L) {
+                return 1.0D;
+            }
+            return (double) (visibleBlocks - missingMapColorVisibleBlocks) / (double) visibleBlocks;
+        }
+
+        public String asLogFragment() {
+            return "materialFacts{sections=" + sections
+                    + ", blocks=" + blocks
+                    + ", visibleBlocks=" + visibleBlocks
+                    + ", fluidBlocks=" + fluidBlocks
+                    + ", emissiveBlocks=" + emissiveBlocks
+                    + ", mapColorBlocks=" + mapColorBlocks
+                    + ", missingMapColorVisibleBlocks=" + missingMapColorVisibleBlocks
+                    + ", visibleMapColorCoverage=" + String.format(java.util.Locale.ROOT, "%.4f", visibleMapColorCoverage())
+                    + "}";
+        }
+
+        private static final class Builder {
+            private long sections;
+            private long blocks;
+            private long visibleBlocks;
+            private long airBlocks;
+            private long fluidBlocks;
+            private long emissiveBlocks;
+            private long mapColorBlocks;
+            private long missingMapColorVisibleBlocks;
+
+            private void add(SectionEncodedSnapshot encoded) {
+                Objects.requireNonNull(encoded, "encoded");
+                sections++;
+                int[] runPaletteIndices = encoded.runPaletteIndices();
+                int[] runLengths = encoded.runLengths();
+                byte[] fluidPalette = encoded.fluidAmountPalette();
+                int[] mapColorPalette = encoded.mapColorPalette();
+                byte[] lightPalette = encoded.lightEmissionPalette();
+                byte[] flagPalette = encoded.materialFlagPalette();
+                for (int run = 0; run < runLengths.length; run++) {
+                    int paletteIndex = runPaletteIndices[run];
+                    addRepeatedBlock(
+                            Byte.toUnsignedInt(fluidPalette[paletteIndex]),
+                            mapColorPalette[paletteIndex],
+                            Byte.toUnsignedInt(lightPalette[paletteIndex]),
+                            Byte.toUnsignedInt(flagPalette[paletteIndex]),
+                            runLengths[run]
+                    );
+                }
+            }
+
+            private void addRepeatedBlock(
+                    int fluidAmount,
+                    int mapColor,
+                    int lightEmission,
+                    int materialFlags,
+                    int count
+            ) {
+                if (count <= 0) {
+                    throw new IllegalArgumentException("material fact run length must be positive");
+                }
+                blocks += count;
+                boolean visible = (materialFlags & SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE) != 0 || fluidAmount > 0;
+                if (visible) {
+                    visibleBlocks += count;
+                    if (mapColor == SectionVoxelSnapshot.NO_MAP_COLOR) {
+                        missingMapColorVisibleBlocks += count;
+                    }
+                }
+                if ((materialFlags & SectionVoxelSnapshot.FLAG_AIR) != 0) {
+                    airBlocks += count;
+                }
+                if ((materialFlags & SectionVoxelSnapshot.FLAG_LIQUID) != 0 || fluidAmount > 0) {
+                    fluidBlocks += count;
+                }
+                if (lightEmission > 0) {
+                    emissiveBlocks += count;
+                }
+                if (mapColor != SectionVoxelSnapshot.NO_MAP_COLOR) {
+                    mapColorBlocks += count;
+                }
+            }
+
+            private MaterialFacts build() {
+                return new MaterialFacts(
+                        sections,
+                        blocks,
+                        visibleBlocks,
+                        airBlocks,
+                        fluidBlocks,
+                        emissiveBlocks,
+                        mapColorBlocks,
+                        missingMapColorVisibleBlocks
+                );
+            }
         }
     }
 
@@ -195,8 +337,13 @@ public final class SectionMaterialCache {
             long peakCachedEstimatedBytes,
             long budgetBytes,
             boolean overBudget,
-            long fullResyncClears
+            long fullResyncClears,
+            MaterialFacts latestBatchFacts
     ) {
+        public Summary {
+            latestBatchFacts = Objects.requireNonNull(latestBatchFacts, "latestBatchFacts");
+        }
+
         public String asLogFragment() {
             return "cachedSections=" + cachedSections
                     + ", appliedBatches=" + appliedBatches
@@ -207,7 +354,8 @@ public final class SectionMaterialCache {
                     + ", materialPeakBytes=" + peakCachedEstimatedBytes
                     + ", materialBudgetBytes=" + budgetBytes
                     + ", materialOverBudget=" + overBudget
-                    + ", fullResyncClears=" + fullResyncClears;
+                    + ", fullResyncClears=" + fullResyncClears
+                    + ", " + latestBatchFacts.asLogFragment();
         }
     }
 }

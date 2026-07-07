@@ -4,12 +4,15 @@ import top.ceroxe.mcvulkanrt.MCVulkanRT;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -25,12 +28,17 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public final class AsyncSectionBuildPipeline implements AutoCloseable {
     private static final int CLOSE_JOIN_MILLIS = 100;
+    private static final int DEFAULT_WORKER_PRIORITY = Thread.NORM_PRIORITY;
+    private static final String WORKER_PRIORITY_PROPERTY = "mcvulkanrt.renderer.sectionBuildThreadPriority";
 
-    private final BlockingQueue<Task> queuedTasks = new LinkedBlockingQueue<>();
+    private final BlockingQueue<SectionKey> queuedTasks = new LinkedBlockingQueue<>();
     private final ConcurrentHashMap<SectionKey, Task> latestTasks = new ConcurrentHashMap<>();
+    private final Set<SectionKey> scheduledKeys = ConcurrentHashMap.newKeySet();
     private final ConcurrentLinkedQueue<CompletedSectionBuild> completedBuilds = new ConcurrentLinkedQueue<>();
     private final List<Thread> workers;
+    private final int workerPriority;
     private final AtomicBoolean closed = new AtomicBoolean();
+    private final AtomicInteger activeWorkerTasks = new AtomicInteger();
     private final AtomicLong submittedSections = new AtomicLong();
     private final AtomicLong supersededSections = new AtomicLong();
     private final AtomicLong cancelledSections = new AtomicLong();
@@ -42,21 +50,43 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
     private final AtomicReference<String> lastFailure = new AtomicReference<>("none");
 
     public AsyncSectionBuildPipeline(int workerCount) {
+        this(workerCount, intProperty(WORKER_PRIORITY_PROPERTY, DEFAULT_WORKER_PRIORITY));
+    }
+
+    public AsyncSectionBuildPipeline(int workerCount, int workerPriority) {
         if (workerCount <= 0) {
             throw new IllegalArgumentException("workerCount must be positive");
         }
+        if (workerPriority < Thread.MIN_PRIORITY || workerPriority > Thread.MAX_PRIORITY) {
+            throw new IllegalArgumentException(
+                    "workerPriority must be in range "
+                            + Thread.MIN_PRIORITY
+                            + ".."
+                            + Thread.MAX_PRIORITY
+            );
+        }
+        this.workerPriority = workerPriority;
         this.workers = new ArrayList<>(workerCount);
         for (int index = 0; index < workerCount; index++) {
             Thread worker = new Thread(this::runWorker, "MCVulkanRT-SectionBuild-" + (index + 1));
             worker.setDaemon(true);
-            worker.setPriority(Math.max(Thread.MIN_PRIORITY, Thread.NORM_PRIORITY - 2));
+            worker.setPriority(workerPriority);
             workers.add(worker);
             worker.start();
         }
     }
 
     public void submit(SectionVoxelSnapshot snapshot, long generation) {
+        submit(snapshot, generation, Map.of());
+    }
+
+    public void submit(
+            SectionVoxelSnapshot snapshot,
+            long generation,
+            Map<FaceDirection, SectionVoxelSnapshot> neighborSections
+    ) {
         Objects.requireNonNull(snapshot, "snapshot");
+        Objects.requireNonNull(neighborSections, "neighborSections");
         if (generation <= 0L) {
             throw new IllegalArgumentException("generation must be positive");
         }
@@ -64,13 +94,15 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
             throw new IllegalStateException("section build pipeline is closed");
         }
 
-        Task task = new Task(snapshot, generation);
+        Task task = new Task(snapshot, generation, neighborSections);
         Task previous = latestTasks.put(snapshot.key(), task);
         submittedSections.incrementAndGet();
         if (previous != null) {
             supersededSections.incrementAndGet();
         }
-        queuedTasks.offer(task);
+        if (scheduledKeys.add(snapshot.key())) {
+            queuedTasks.offer(snapshot.key());
+        }
     }
 
     public void cancel(SectionKey key) {
@@ -86,6 +118,7 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
             cancelledSections.addAndGet(pending);
         }
         latestTasks.clear();
+        scheduledKeys.clear();
         queuedTasks.clear();
         completedBuilds.clear();
     }
@@ -149,8 +182,11 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
     public String summary(String name) {
         return name
                 + "{workers=" + workers.size()
+                + ", workerPriority=" + workerPriority
                 + ", queuedTasks=" + queuedTasks.size()
                 + ", latestTasks=" + latestTasks.size()
+                + ", scheduledKeys=" + scheduledKeys.size()
+                + ", activeWorkerTasks=" + activeWorkerTasks.get()
                 + ", inFlightTasks=" + inFlightTaskCount()
                 + ", completedWaiting=" + completedBuilds.size()
                 + ", submittedSections=" + submittedSections.get()
@@ -171,6 +207,7 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
             return;
         }
         latestTasks.clear();
+        scheduledKeys.clear();
         queuedTasks.clear();
         completedBuilds.clear();
         for (Thread worker : workers) {
@@ -190,9 +227,9 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
         SectionMesher mesher = new SectionMesher();
         SectionMeshBuilder meshBuilder = new SectionMeshBuilder();
         while (!closed.get()) {
-            Task task;
+            SectionKey key;
             try {
-                task = queuedTasks.take();
+                key = queuedTasks.take();
             } catch (InterruptedException ex) {
                 if (closed.get()) {
                     return;
@@ -201,14 +238,22 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
                 return;
             }
 
-            if (latestTasks.get(task.snapshot().key()) != task) {
+            Task task = latestTasks.get(key);
+            if (task == null) {
                 discardedSections.incrementAndGet();
+                rescheduleIfLatestTaskRemains(key);
                 continue;
             }
 
             startedSections.incrementAndGet();
+            activeWorkerTasks.incrementAndGet();
             try {
-                CompletedSectionPayload payload = buildPayload(task.snapshot(), mesher, meshBuilder);
+                CompletedSectionPayload payload = buildPayload(
+                        task.snapshot(),
+                        task.neighborSections(),
+                        mesher,
+                        meshBuilder
+                );
                 if (latestTasks.remove(task.snapshot().key(), task)) {
                     completedBuilds.offer(new CompletedSectionBuild(
                             task.snapshot(),
@@ -224,23 +269,54 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
             } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
                 failedSections.incrementAndGet();
                 lastFailure.set(ex.getClass().getSimpleName() + ": " + ex.getMessage());
-                latestTasks.remove(task.snapshot().key(), task);
+                latestTasks.remove(key, task);
                 MCVulkanRT.LOGGER.warn(
                         "section build worker discarded failed section {}, generation={}",
                         task.snapshot().key(),
                         task.generation(),
                         ex
                 );
+            } finally {
+                activeWorkerTasks.decrementAndGet();
+                rescheduleIfLatestTaskRemains(key);
             }
         }
     }
 
+    private void rescheduleIfLatestTaskRemains(SectionKey key) {
+        scheduledKeys.remove(key);
+        if (!closed.get() && latestTasks.containsKey(key) && scheduledKeys.add(key)) {
+            queuedTasks.offer(key);
+        }
+    }
+
     private int inFlightTaskCount() {
-        return Math.max(latestTasks.size(), queuedTasks.size());
+        return currentTaskPressure(latestTasks.size(), queuedTasks.size(), activeWorkerTasks.get());
+    }
+
+    static int currentTaskPressure(int latestTaskCount, int queuedTaskCount, int activeWorkerTaskCount) {
+        if (latestTaskCount < 0) {
+            throw new IllegalArgumentException("latestTaskCount must not be negative");
+        }
+        if (queuedTaskCount < 0) {
+            throw new IllegalArgumentException("queuedTaskCount must not be negative");
+        }
+        if (activeWorkerTaskCount < 0) {
+            throw new IllegalArgumentException("activeWorkerTaskCount must not be negative");
+        }
+
+        /*
+         * queuedTasks intentionally is not part of this pressure value. Replaced section snapshots
+         * leave stale queue entries behind until a worker observes and discards them; counting those
+         * stale objects as in-flight work makes chunk streaming self-throttle long after the latest
+         * renderer state has moved on.
+         */
+        return Math.max(latestTaskCount, activeWorkerTaskCount);
     }
 
     private CompletedSectionPayload buildPayload(
             SectionVoxelSnapshot snapshot,
+            Map<FaceDirection, SectionVoxelSnapshot> neighborSections,
             SectionMesher mesher,
             SectionMeshBuilder meshBuilder
     ) {
@@ -250,6 +326,9 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
                     snapshot.key(),
                     new int[]{0},
                     new byte[]{0},
+                    new int[]{SectionVoxelSnapshot.NO_MAP_COLOR},
+                    new byte[]{0},
+                    new byte[]{SectionVoxelSnapshot.FLAG_AIR},
                     new int[]{0},
                     new int[]{SectionVoxelSnapshot.BLOCKS_PER_SECTION},
                     true,
@@ -267,20 +346,33 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
                     new int[0],
                     new int[0],
                     new byte[0],
+                    new byte[0],
+                    new int[0],
+                    new byte[0],
                     new byte[0]
             );
             return new CompletedSectionPayload(encoded, geometry, mesh);
         }
 
         SectionEncodedSnapshot encoded = SectionEncodedSnapshot.encode(snapshot);
-        SectionGeometrySnapshot geometry = mesher.build(snapshot, encoded.paletteSize(), encoded.runCount());
+        SectionGeometrySnapshot geometry = mesher.build(
+                snapshot,
+                encoded.paletteSize(),
+                encoded.runCount(),
+                neighborSections
+        );
         SectionTriangleMesh mesh = meshBuilder.build(geometry);
         return new CompletedSectionPayload(encoded, geometry, mesh);
     }
 
-    private record Task(SectionVoxelSnapshot snapshot, long generation) {
+    private record Task(
+            SectionVoxelSnapshot snapshot,
+            long generation,
+            Map<FaceDirection, SectionVoxelSnapshot> neighborSections
+    ) {
         private Task {
             snapshot = Objects.requireNonNull(snapshot, "snapshot");
+            neighborSections = Map.copyOf(Objects.requireNonNull(neighborSections, "neighborSections"));
         }
     }
 
@@ -323,6 +415,19 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
 
         public SectionKey key() {
             return snapshot.key();
+        }
+    }
+
+    private static int intProperty(String name, int defaultValue) {
+        String value = System.getProperty(name);
+        if (value == null || value.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            int parsed = Integer.parseInt(value);
+            return parsed >= Thread.MIN_PRIORITY && parsed <= Thread.MAX_PRIORITY ? parsed : defaultValue;
+        } catch (NumberFormatException ignored) {
+            return defaultValue;
         }
     }
 }

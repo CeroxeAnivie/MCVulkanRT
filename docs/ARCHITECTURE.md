@@ -51,9 +51,11 @@ Fabric Loader entrypoint
 - Material / geometry / mesh cache 都消费同一个 `SceneUpdateBatch.removedSections()`，确保卸载 chunk 时三层 staging 数据同步失效。
 - Scene cache budget 只做 payload 估算、峰值记录和 over-budget 诊断，不做自动 eviction。当前阶段还没有最终可视化输出，自动驱逐会把 correctness 问题藏成缺面。
 - Vulkan RT capability probe 是延迟的一次性硬闸门：只创建临时 `VkInstance`，枚举 physical device extension 和 feature bit，随后立即销毁 instance。它不创建 logical device，不接管 queue/surface/swapchain，也不代表 RT renderer 已启用。
-- RTCore 是 renderer backend 的窄调用边界。当前生产路径在 capability gate 通过后创建独立 Vulkan logical device / queue / VMA allocator / command pool / device-address buffer / bootstrap BLAS / bootstrap TLAS / section BLAS cache / world TLAS cache，并创建最小 ray tracing pipeline / SBT bootstrap，再接收不可变 `RendererFrameUpdate`；它仍不创建 surface、swapchain、descriptor pool、output image 或 trace dispatch。
+- RTCore 是 renderer backend 的窄调用边界。当前生产路径在 capability gate 通过后创建独立 Vulkan logical device / queue / VMA allocator / command pool / device-address buffer / bootstrap BLAS / bootstrap TLAS / section BLAS cache / world TLAS cache，并创建 ray tracing pipeline、descriptor set、storage image、SBT 和诊断 trace dispatch，再接收不可变 `RendererFrameUpdate`；它仍不拥有 Minecraft window surface、swapchain、main render target 或 final present。
 - `RtResourceScope` 固定 native resource 生命周期纪律：按 retain 的逆序释放，单个 resource 关闭失败时继续释放剩余 resource，并把异常聚合抛出。当前它不创建任何 Vulkan handle。
 - Vulkan backend 负责 native handle、command queue、frame resource、BLAS/TLAS 的创建与释放。`RtSectionBlasCache` 只拥有 section BLAS；`RtWorldTlasCache` 只消费 section BLAS 的不可变实例快照和 revision，并在已有 TLAS 且 BLAS backlog 未清空时延后重建，避免 chunk streaming 时每帧同步重建大型 TLAS。
+- `RtRayTracingPipeline` 只拥有 ray tracing pipeline、pipeline layout、descriptor set、storage image、SBT 和 readback staging 路径。它可以生成诊断 `RtFrameSnapshot`，但不拥有 Minecraft main render target 或 final present。
+- `RtVisualOutputGate` 是 RT 诊断帧与主世界视觉接管之间的硬边界。默认配置下，RTCore 可以初始化、dispatch、readback 和记录 snapshot，但不能覆盖 vanilla world view；只有显式打开实验开关并且 `RtScenePresentationGate` 判定 scene 足够完整时，才允许可见替换。
 - 反编译 Minecraft 只能作为只读审计材料，不能进入项目源码。
 
 ## 26.2 已确认 Hook 面
@@ -90,6 +92,8 @@ Mixin hook
   -> GuardedRtCore
   -> RtSectionBlasCache queued BLAS build
   -> RtWorldTlasCache world TLAS rebuild when section BLAS revision stabilizes
+  -> RtRayTracingPipeline diagnostic dispatch / RtFrameSnapshot readback
+  -> RtScenePresentationGate / RtVisualOutputGate
 ```
 
 异常边界：
@@ -170,13 +174,52 @@ Bootstrap TLAS
 Section BLAS cache
 World TLAS cache
 Ray tracing pipeline bootstrap
+Descriptor set / storage image / SBT
+Diagnostic trace dispatch and readback snapshot
 ```
 
 这些 native handle 只由 `RtResourceScope` 管理，关闭时先等待 queue idle，再按 retain 逆序销毁 ray tracing pipeline、world TLAS cache、section BLAS cache、bootstrap TLAS、bootstrap BLAS、GPU buffer、command pool、VMA allocator、logical device 和 instance。
 
+## Visual Output 接管原则
+
+最近的可视化根因判断：
+
+```text
+RTCore 已经可以运行硬件 Vulkan RT
+  -> 但当前 RT frame 仍是诊断输出
+  -> 它缺少完整 world renderer contract
+  -> 如果直接覆盖 vanilla world，会出现黑底、闪烁、切片、材质缺失或隐形区块
+```
+
+正式视觉接管必须同时满足：
+
+- scene readiness 覆盖足够多的 section、material、face、TLAS 和 frame snapshot。
+- section visibility / render list 行为达到 Sodium-class 稳定性。
+- sky、terrain layer、transparent/fluid、entity、hand、weather、GUI 前后关系明确。
+- Iris shader-pack phase、resource reload、composite/final pass 有清晰兼容策略。
+- final composite / present 不依赖每帧 CPU readback 作为长期路径。
+
+默认生产路径只允许诊断，不允许主画面替换：
+
+```text
+RtCore dispatch/readback/logging: allowed
+RtPresentationBridge replacing LevelRenderer output: rejected by default
+```
+
+可见实验必须显式打开：
+
+```text
+-Dmcvulkanrt.visualOutput.experimental.enabled=true
+```
+
+这条 gate 的存在是为了阻止“不完整 debug frame 被误认为正式 renderer”。后续每次想放宽
+gate，都必须回顾 `docs/REFERENCE_PROJECTS.md` 中的 VulkanMod/Sodium/Iris 参考约束。
+
 ## 长期兼容路线
 
-Sodium / Iris 兼容不是“随手支持 shader pack”的小功能，而是单独的长期工程：
+Sodium / Iris 兼容不是“随手支持 shader pack”的小功能，而是单独的长期工程。最终
+兼容目标是：其他 mod 和用户感知上应尽量像安装了 Sodium + Iris，同时底层使用
+MCVulkanRT 的 renderer-owned scene database 与 RTX backend。
 
 ```text
 只读审计 Sodium / Iris 开源代码

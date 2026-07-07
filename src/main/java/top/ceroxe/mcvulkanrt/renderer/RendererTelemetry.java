@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
+import top.ceroxe.mcvulkanrt.diagnostics.HardwarePressureMonitor;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
@@ -8,6 +9,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 第一阶段 renderer telemetry：只观察，不接管 Minecraft 渲染。
@@ -19,15 +21,21 @@ public final class RendererTelemetry {
     private static final long INITIAL_VERBOSE_EVENTS = 8;
     private static final long DEFAULT_FRAME_LOG_INTERVAL = 600;
     private static final long DEFAULT_WORLD_EVENT_LOG_INTERVAL = 256;
-    private static final long DEFAULT_SLOW_FRAME_NANOS = 50_000_000L;
+    private static final long DEFAULT_SLOW_FRAME_MILLIS = 16L;
+    private static final long DEFAULT_SLOW_FRAME_NANOS = DEFAULT_SLOW_FRAME_MILLIS * 1_000_000L;
+    private static final long DEFAULT_SLOW_FRAME_LOG_INTERVAL = 16L;
     private static final String FRAME_LOG_INTERVAL_PROPERTY = "mcvulkanrt.telemetry.frameLogInterval";
     private static final String WORLD_EVENT_LOG_INTERVAL_PROPERTY = "mcvulkanrt.telemetry.worldEventLogInterval";
     private static final String SLOW_FRAME_MILLIS_PROPERTY = "mcvulkanrt.telemetry.slowFrameMillis";
+    private static final String SLOW_FRAME_LOG_INTERVAL_PROPERTY =
+            "mcvulkanrt.telemetry.slowFrameLogInterval";
 
     private final SceneDatabase sceneDatabase;
+    private final HardwarePressureMonitor hardwarePressureMonitor;
     private final long frameLogInterval;
     private final long worldEventLogInterval;
     private final long slowFrameNanos;
+    private final long slowFrameLogInterval;
     private final AtomicLong framesStarted = new AtomicLong();
     private final AtomicLong framesFinished = new AtomicLong();
     private final AtomicLong lastFrameStartNanos = new AtomicLong();
@@ -45,13 +53,16 @@ public final class RendererTelemetry {
     private final AtomicLong blockMutationEvents = new AtomicLong();
     private final AtomicLong chunkPacketReplacementEvents = new AtomicLong();
     private final AtomicLong chunkUnloadEvents = new AtomicLong();
+    private final AtomicReference<String> latestFrameThrottleState =
+            new AtomicReference<>("frameThrottle{available=false, reason=notSampledYet}");
 
     public RendererTelemetry(SceneDatabase sceneDatabase) {
         this(
                 sceneDatabase,
                 positiveLongProperty(FRAME_LOG_INTERVAL_PROPERTY, DEFAULT_FRAME_LOG_INTERVAL),
                 positiveLongProperty(WORLD_EVENT_LOG_INTERVAL_PROPERTY, DEFAULT_WORLD_EVENT_LOG_INTERVAL),
-                positiveLongProperty(SLOW_FRAME_MILLIS_PROPERTY, DEFAULT_SLOW_FRAME_NANOS / 1_000_000L) * 1_000_000L
+                positiveLongProperty(SLOW_FRAME_MILLIS_PROPERTY, DEFAULT_SLOW_FRAME_MILLIS) * 1_000_000L,
+                positiveLongProperty(SLOW_FRAME_LOG_INTERVAL_PROPERTY, DEFAULT_SLOW_FRAME_LOG_INTERVAL)
         );
     }
 
@@ -61,7 +72,24 @@ public final class RendererTelemetry {
             long worldEventLogInterval,
             long slowFrameNanos
     ) {
+        this(
+                sceneDatabase,
+                frameLogInterval,
+                worldEventLogInterval,
+                slowFrameNanos,
+                DEFAULT_SLOW_FRAME_LOG_INTERVAL
+        );
+    }
+
+    RendererTelemetry(
+            SceneDatabase sceneDatabase,
+            long frameLogInterval,
+            long worldEventLogInterval,
+            long slowFrameNanos,
+            long slowFrameLogInterval
+    ) {
         this.sceneDatabase = Objects.requireNonNull(sceneDatabase, "sceneDatabase");
+        this.hardwarePressureMonitor = new HardwarePressureMonitor();
         if (frameLogInterval <= 0L) {
             throw new IllegalArgumentException("frameLogInterval must be positive");
         }
@@ -71,16 +99,21 @@ public final class RendererTelemetry {
         if (slowFrameNanos <= 0L) {
             throw new IllegalArgumentException("slowFrameNanos must be positive");
         }
+        if (slowFrameLogInterval <= 0L) {
+            throw new IllegalArgumentException("slowFrameLogInterval must be positive");
+        }
         this.frameLogInterval = frameLogInterval;
         this.worldEventLogInterval = worldEventLogInterval;
         this.slowFrameNanos = slowFrameNanos;
+        this.slowFrameLogInterval = slowFrameLogInterval;
     }
 
-    public void onFrameStart(boolean tick) {
+    public FrameIntervalSample onFrameStart(boolean tick) {
         long now = System.nanoTime();
         long previousStart = lastFrameStartNanos.getAndSet(now);
+        FrameIntervalSample frameInterval = null;
         if (previousStart != 0L) {
-            recordFrameInterval(now - previousStart);
+            frameInterval = recordFrameInterval(now - previousStart);
         }
         long frame = framesStarted.incrementAndGet();
         if (shouldLog(frame, frameLogInterval)) {
@@ -92,18 +125,29 @@ public final class RendererTelemetry {
                     sceneDatabase.summary()
             );
         }
+        return frameInterval;
     }
 
     public void onFrameEnd() {
         long frame = framesFinished.incrementAndGet();
+        hardwarePressureMonitor.requestSample();
         if (shouldLog(frame, frameLogInterval)) {
             MCVulkanRT.LOGGER.info(
-                    "frame lifecycle end count={}, {}, scene={}",
+                    "frame lifecycle end count={}, {}, {}, scene={}",
                     frame,
                     frameRateSummary(),
+                    hardwarePressureMonitor.snapshot().asLogFragment(),
                     sceneDatabase.summary()
             );
         }
+    }
+
+    public void onFrameThrottleState(String frameThrottleState) {
+        latestFrameThrottleState.set(
+                frameThrottleState == null || frameThrottleState.isBlank()
+                        ? "frameThrottle{available=false, reason=blankSample}"
+                        : frameThrottleState
+        );
     }
 
     public void onGameLevelRenderStart() {
@@ -268,6 +312,7 @@ public final class RendererTelemetry {
     public String summary() {
         return "frames=" + framesFinished.get() + "/" + framesStarted.get()
                 + ", " + frameRateSummary()
+                + ", " + hardwarePressureMonitor.snapshot().asLogFragment()
                 + ", gameLevelRender=" + gameLevelRenderFinished.get() + "/" + gameLevelRenderStarted.get()
                 + ", levelRenderer=" + levelRendererFinished.get() + "/" + levelRendererStarted.get()
                 + ", sectionDirty=" + sectionDirtyEvents.get()
@@ -278,29 +323,70 @@ public final class RendererTelemetry {
                 + ", scene=" + sceneDatabase.summary();
     }
 
-    private void recordFrameInterval(long intervalNanos) {
-        if (intervalNanos <= 0L) {
-            return;
-        }
-        lastFrameIntervalNanos.set(intervalNanos);
-        totalFrameIntervalNanos.addAndGet(intervalNanos);
-        sampledFrameIntervals.incrementAndGet();
-        maxFrameIntervalNanos.accumulateAndGet(intervalNanos, Math::max);
-        if (intervalNanos >= slowFrameNanos) {
-            slowFrameIntervals.incrementAndGet();
-        }
-    }
-
-    private String frameRateSummary() {
+    public FrameRateSnapshot frameRateSnapshot() {
         long samples = sampledFrameIntervals.get();
         long lastNanos = lastFrameIntervalNanos.get();
         long averageNanos = samples == 0L ? 0L : totalFrameIntervalNanos.get() / samples;
-        return "fpsCurrent=" + fpsString(lastNanos)
-                + ", fpsAverage=" + fpsString(averageNanos)
-                + ", frameMillisCurrent=" + nanosToMillis(lastNanos)
-                + ", frameMillisAverage=" + nanosToMillis(averageNanos)
-                + ", frameMillisMax=" + nanosToMillis(maxFrameIntervalNanos.get())
-                + ", slowFrames=" + slowFrameIntervals.get();
+        long maxNanos = maxFrameIntervalNanos.get();
+        return new FrameRateSnapshot(
+                fpsString(lastNanos),
+                fpsString(averageNanos),
+                fpsString(maxNanos),
+                nanosToMicros(lastNanos),
+                nanosToMicros(averageNanos),
+                nanosToMicros(maxNanos),
+                nanosToMillis(lastNanos),
+                nanosToMillis(averageNanos),
+                nanosToMillis(maxNanos),
+                slowFrameIntervals.get(),
+                nanosToMillis(slowFrameNanos)
+        );
+    }
+
+    public HardwarePressureMonitor.Snapshot hardwarePressureSnapshot() {
+        hardwarePressureMonitor.requestSample();
+        return hardwarePressureMonitor.snapshot();
+    }
+
+    private FrameIntervalSample recordFrameInterval(long intervalNanos) {
+        if (intervalNanos <= 0L) {
+            return null;
+        }
+        lastFrameIntervalNanos.set(intervalNanos);
+        totalFrameIntervalNanos.addAndGet(intervalNanos);
+        long sampledIntervals = sampledFrameIntervals.incrementAndGet();
+        long maxNanos = maxFrameIntervalNanos.accumulateAndGet(intervalNanos, Math::max);
+        boolean slowFrame = intervalNanos >= slowFrameNanos;
+        long slowFrames = slowFrame ? slowFrameIntervals.incrementAndGet() : slowFrameIntervals.get();
+        boolean shouldLogSlowFrame = slowFrame && shouldLog(slowFrames, slowFrameLogInterval);
+        return new FrameIntervalSample(
+                intervalNanos,
+                nanosToMicros(intervalNanos),
+                nanosToMillis(intervalNanos),
+                fpsString(intervalNanos),
+                sampledIntervals,
+                slowFrame,
+                slowFrames,
+                shouldLogSlowFrame,
+                nanosToMicros(maxNanos),
+                fpsString(maxNanos)
+        );
+    }
+
+    private String frameRateSummary() {
+        FrameRateSnapshot snapshot = frameRateSnapshot();
+        return "fpsCurrent=" + snapshot.currentFps()
+                + ", fpsAverage=" + snapshot.averageFps()
+                + ", fpsLow=" + snapshot.lowFps()
+                + ", frameMicrosCurrent=" + snapshot.currentFrameMicros()
+                + ", frameMicrosAverage=" + snapshot.averageFrameMicros()
+                + ", frameMicrosMax=" + snapshot.maxFrameMicros()
+                + ", frameMillisCurrent=" + snapshot.currentFrameMillis()
+                + ", frameMillisAverage=" + snapshot.averageFrameMillis()
+                + ", frameMillisMax=" + snapshot.maxFrameMillis()
+                + ", slowFrames=" + snapshot.slowFrames()
+                + ", slowFrameMillisThreshold=" + snapshot.slowFrameThresholdMillis()
+                + ", " + latestFrameThrottleState.get();
     }
 
     private static String fpsString(long frameNanos) {
@@ -313,6 +399,10 @@ public final class RendererTelemetry {
 
     private static long nanosToMillis(long nanos) {
         return nanos / 1_000_000L;
+    }
+
+    private static long nanosToMicros(long nanos) {
+        return nanos / 1_000L;
     }
 
     private static boolean shouldLog(long count, long interval) {
@@ -329,6 +419,89 @@ public final class RendererTelemetry {
             return parsed > 0L ? parsed : defaultValue;
         } catch (NumberFormatException ignored) {
             return defaultValue;
+        }
+    }
+
+    public record FrameRateSnapshot(
+            String currentFps,
+            String averageFps,
+            String lowFps,
+            long currentFrameMicros,
+            long averageFrameMicros,
+            long maxFrameMicros,
+            long currentFrameMillis,
+            long averageFrameMillis,
+            long maxFrameMillis,
+            long slowFrames,
+            long slowFrameThresholdMillis
+    ) {
+        public FrameRateSnapshot {
+            currentFps = Objects.requireNonNull(currentFps, "currentFps");
+            averageFps = Objects.requireNonNull(averageFps, "averageFps");
+            lowFps = Objects.requireNonNull(lowFps, "lowFps");
+            if (currentFrameMicros < 0L
+                    || averageFrameMicros < 0L
+                    || maxFrameMicros < 0L
+                    || currentFrameMillis < 0L
+                    || averageFrameMillis < 0L
+                    || maxFrameMillis < 0L
+                    || slowFrames < 0L
+                    || slowFrameThresholdMillis < 0L) {
+                throw new IllegalArgumentException("frame rate values must not be negative");
+            }
+        }
+
+        String asLogFragment() {
+            return "frameRate{currentFps=" + currentFps
+                    + ", averageFps=" + averageFps
+                    + ", lowFps=" + lowFps
+                    + ", currentFrameMicros=" + currentFrameMicros
+                    + ", averageFrameMicros=" + averageFrameMicros
+                    + ", maxFrameMicros=" + maxFrameMicros
+                    + ", currentFrameMillis=" + currentFrameMillis
+                    + ", averageFrameMillis=" + averageFrameMillis
+                    + ", maxFrameMillis=" + maxFrameMillis
+                    + ", slowFrames=" + slowFrames
+                    + ", slowFrameThresholdMillis=" + slowFrameThresholdMillis
+                    + "}";
+        }
+    }
+
+    public record FrameIntervalSample(
+            long intervalNanos,
+            long intervalMicros,
+            long intervalMillis,
+            String fps,
+            long sampledIntervals,
+            boolean slowFrame,
+            long slowFrames,
+            boolean shouldLogSlowFrame,
+            long maxIntervalMicros,
+            String lowFps
+    ) {
+        public FrameIntervalSample {
+            fps = Objects.requireNonNull(fps, "fps");
+            lowFps = Objects.requireNonNull(lowFps, "lowFps");
+            if (intervalNanos < 0L
+                    || intervalMicros < 0L
+                    || intervalMillis < 0L
+                    || sampledIntervals < 0L
+                    || slowFrames < 0L
+                    || maxIntervalMicros < 0L) {
+                throw new IllegalArgumentException("frame interval values must not be negative");
+            }
+        }
+
+        String asLogFragment() {
+            return "frameInterval{fps=" + fps
+                    + ", intervalMicros=" + intervalMicros
+                    + ", intervalMillis=" + intervalMillis
+                    + ", sampledIntervals=" + sampledIntervals
+                    + ", slowFrame=" + slowFrame
+                    + ", slowFrames=" + slowFrames
+                    + ", maxIntervalMicros=" + maxIntervalMicros
+                    + ", lowFps=" + lowFps
+                    + "}";
         }
     }
 }

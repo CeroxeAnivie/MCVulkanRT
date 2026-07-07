@@ -18,6 +18,15 @@ public record RendererFrameState(
         double cameraZ,
         float cameraPitch,
         float cameraYaw,
+        float cameraForwardX,
+        float cameraForwardY,
+        float cameraForwardZ,
+        float cameraRightX,
+        float cameraRightY,
+        float cameraRightZ,
+        float cameraUpX,
+        float cameraUpY,
+        float cameraUpZ,
         float projection00,
         float projection11,
         float projection22,
@@ -36,6 +45,15 @@ public record RendererFrameState(
             0.0D,
             0.0D,
             0.0F,
+            0.0F,
+            0.0F,
+            0.0F,
+            -1.0F,
+            1.0F,
+            0.0F,
+            0.0F,
+            0.0F,
+            1.0F,
             0.0F,
             0.0F,
             0.0F,
@@ -59,12 +77,15 @@ public record RendererFrameState(
             requireFinite(cameraZ, "cameraZ");
             requireFinite(cameraPitch, "cameraPitch");
             requireFinite(cameraYaw, "cameraYaw");
-            requireFinite(projection00, "projection00");
-            requireFinite(projection11, "projection11");
-            requireFinite(projection22, "projection22");
-            requireFinite(projection23, "projection23");
-            requireFinite(projection32, "projection32");
-            requireFinite(projection33, "projection33");
+            requireUnitVector(cameraForwardX, cameraForwardY, cameraForwardZ, "cameraForward");
+            requireUnitVector(cameraRightX, cameraRightY, cameraRightZ, "cameraRight");
+            requireUnitVector(cameraUpX, cameraUpY, cameraUpZ, "cameraUp");
+            requireOrthogonal(cameraForwardX, cameraForwardY, cameraForwardZ, cameraRightX, cameraRightY, cameraRightZ,
+                    "cameraForward", "cameraRight");
+            requireOrthogonal(cameraForwardX, cameraForwardY, cameraForwardZ, cameraUpX, cameraUpY, cameraUpZ,
+                    "cameraForward", "cameraUp");
+            requireOrthogonal(cameraRightX, cameraRightY, cameraRightZ, cameraUpX, cameraUpY, cameraUpZ,
+                    "cameraRight", "cameraUp");
         } else {
             targetWidth = 0;
             targetHeight = 0;
@@ -88,6 +109,15 @@ public record RendererFrameState(
                 0.0F,
                 0.0F,
                 0.0F,
+                -1.0F,
+                1.0F,
+                0.0F,
+                0.0F,
+                0.0F,
+                1.0F,
+                0.0F,
+                0.0F,
+                0.0F,
                 0.0F,
                 0.0F,
                 0.0F,
@@ -106,6 +136,9 @@ public record RendererFrameState(
                 + ", camera=(" + cameraX + ", " + cameraY + ", " + cameraZ + ")"
                 + ", cameraPitch=" + cameraPitch
                 + ", cameraYaw=" + cameraYaw
+                + ", cameraForward=(" + cameraForwardX + ", " + cameraForwardY + ", " + cameraForwardZ + ")"
+                + ", cameraRight=(" + cameraRightX + ", " + cameraRightY + ", " + cameraRightZ + ")"
+                + ", cameraUp=(" + cameraUpX + ", " + cameraUpY + ", " + cameraUpZ + ")"
                 + ", renderBlockOutline=" + renderBlockOutline
                 + ", renderBlockEntities=" + renderBlockEntities;
     }
@@ -125,6 +158,32 @@ public record RendererFrameState(
     private static void requireFinite(float value, String name) {
         if (!Float.isFinite(value)) {
             throw new IllegalArgumentException(name + " must be finite");
+        }
+    }
+
+    private static void requireUnitVector(float x, float y, float z, String name) {
+        requireFinite(x, name + ".x");
+        requireFinite(y, name + ".y");
+        requireFinite(z, name + ".z");
+        float lengthSquared = x * x + y * y + z * z;
+        if (Math.abs(lengthSquared - 1.0F) > 1.0e-3F) {
+            throw new IllegalArgumentException(name + " must be normalized");
+        }
+    }
+
+    private static void requireOrthogonal(
+            float leftX,
+            float leftY,
+            float leftZ,
+            float rightX,
+            float rightY,
+            float rightZ,
+            String leftName,
+            String rightName
+    ) {
+        float dot = leftX * rightX + leftY * rightY + leftZ * rightZ;
+        if (Math.abs(dot) > 1.0e-3F) {
+            throw new IllegalArgumentException(leftName + " must be orthogonal to " + rightName);
         }
     }
 }

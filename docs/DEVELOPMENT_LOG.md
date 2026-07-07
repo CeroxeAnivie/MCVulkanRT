@@ -32,11 +32,19 @@ D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkan
 
 - `<local-root>\code\AgentBridge`
 - `<local-root>\code\NeoLinkMC-Root\NeoLinkMC-Fabric-NeoForge`
-- `<user-home>\AppData\Local\Temp\mcvulkanrt_refs\VulkanMod`
+- `<user-home>\AppData\Local\Temp\mcvulkanrt-refs\VulkanMod`
+- `<user-home>\AppData\Local\Temp\mcvulkanrt-refs\sodium`
+- `<user-home>\AppData\Local\Temp\mcvulkanrt-refs\Iris`
 
 `NeoLinkMC-Fabric-NeoForge` 对 Minecraft 26.x 的 Loader-only / Java 25 / empty named mapping 处理有参考价值。
 
 `xCollateral/VulkanMod` 对 Vulkan raster 工程组织有参考价值，特别是 device / swapchain / queue / staging upload / chunk build 调度。未发现 acceleration structure / ray tracing pipeline / SBT 路径。其许可证为 LGPL-3.0，因此只参考架构边界和公开 API 用法，不复制实现代码。
+
+`CaffeineMC/Sodium` 对 section visibility、render list、occlusion、chunk rebuild、upload pacing 和其他 mod 兼容预期有最高参考价值。
+
+`IrisShaders/Iris` 对 shader-pack lifecycle、gbuffer/composite/final pass、material/uniform/resource reload 和 Sodium integration 有最高参考价值。
+
+遇到画面闪烁、黑底、隐形区块、材质错误、GPU 占用低但帧率低、或准备接管更大范围 visual output 时，必须先回顾 `docs/REFERENCE_PROJECTS.md` 和用户 tips。
 
 ## 阶段状态
 
@@ -61,17 +69,21 @@ D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkan
 - Section mesh apply result 携带本帧 built mesh map。
 - Section BLAS cache 已接入生产 RTCore frame update 路径；真实 cached section 需要进入世界后由 chunk snapshot 触发。
 - RTCore 在接收真实 mesh update 后会低频输出 `rtcore frame update accepted`，用于进入世界后的 section BLAS 验收。
+- World TLAS cache 已接入生产 RTCore frame update 路径，并在 section BLAS revision 稳定后重建。
+- Ray tracing pipeline、pipeline layout、descriptor set、storage image、SBT 和 `vkCmdTraceRaysKHR` 诊断 dispatch 已接入。
+- `RtFrameSnapshot` readback、`RtPresentationBridge` 和 `RtScenePresentationGate` 已接入，用于区分“RTCore 正在运行”和“主世界可见替换是否安全”。
+- `RtVisualOutputGate` 已接入：默认禁止不完整 RT debug frame 覆盖 vanilla 主世界；只有显式视觉实验开关才允许尝试可见替换。
 
 仍未完成：
 
-- Section BLAS cache。
-- World TLAS。
-- Shader module / pipeline layout / ray tracing pipeline。
-- Shader binding table。
 - Frame resource model。
 - Surface / swapchain / final composite 策略。
 - Temporal accumulation 和 denoising。
+- 正式 world renderer contract：sky、terrain layer、transparent/fluid、entity、hand、weather、GUI 前后关系、Iris shader phases。
+- Sodium-class section visibility、render list、occlusion、rebuild/upload pacing 和 chunk streaming 稳定性。
+- Iris-class shader-pack GLSL compatibility / translation layer。
 - 可视化进入世界后的真实 block shape、透明材质、fluid、跨 section 邻接剔除校准。
+- 高性能 final present 路径；当前 readback snapshot 只能作为诊断，不应成为长期画面输出方案。
 
 ## 最新真实客户端 smoke 事实
 
@@ -136,8 +148,8 @@ GraalVM Java 25 自动 smoke 默认禁用 JVMCI compiler：曾在 Mixin 初始�
 
 ## 下一步
 
-1. 把 bootstrap BLAS wrapper 推进为 section BLAS cache。
-2. 为 section mesh upload 建立 GPU vertex/index/storage buffer 角色，而不是继续使用硬编码 bootstrap triangle。
-3. 引入 TLAS instance buffer 和 world TLAS bootstrap。
-4. 准备 shader module / pipeline layout / ray tracing pipeline / SBT 前置 wrapper。
-5. 进入可视化 MC 后验证真实世界 chunk dirty、packet replacement、unload 和 transparent/fluid/block shape 行为。
+1. 保持 `RtVisualOutputGate` 默认关闭可见替换，先让 RTCore 诊断路径稳定、可解释、可复现。
+2. 对照 Sodium 推进 section visibility、render list、occlusion、rebuild/upload pacing，修复隐形区块和 chunk-load stutter 的根因。
+3. 对照 Iris 建立 terrain layer、transparent/fluid、sky、entity、hand、weather、shader-pack phase 与 final composite 的兼容矩阵。
+4. 降低诊断 readback / logging / upload 同步成本，区分 CPU 瓶颈和 GPU trace 瓶颈，避免把低 GPU 占用误判为显卡问题。
+5. 进入可视化 MC 后验证真实世界 chunk dirty、packet replacement、unload、transparent/fluid/block shape、RT snapshot gate 和 FPS overlay 行为。

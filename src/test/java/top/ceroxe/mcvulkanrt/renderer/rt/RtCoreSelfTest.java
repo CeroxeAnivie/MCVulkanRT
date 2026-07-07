@@ -1,8 +1,10 @@
 package top.ceroxe.mcvulkanrt.renderer.rt;
 
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
+import top.ceroxe.mcvulkanrt.renderer.CameraRayMath;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
+import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
@@ -34,26 +36,49 @@ public final class RtCoreSelfTest {
     public static void main(String[] args) {
         ignoresUpdatesBeforeCapabilityGate();
         acceptsUpdatesAfterCapabilityGate();
+        acceptsRtMeshBackfillUpdatesAfterCapabilityGate();
         disablesUnsupportedCapability();
         disablesWhenNativeBackendFails();
         closesRetainedNativeBackendResources();
         disablesWhenNativeBackendUpdateFailsAndClosesResources();
         pumpsReadyBackendOnEmptyFrames();
+        throttlesBackendSummaryOnEmptyFramePumps();
         forwardsFrameStateToReadyBackendOnEmptyFrames();
         forwardsLatestFrameSnapshotFromReadyBackend();
+        forwardsLatestSharedFrameSequenceFromReadyBackend();
+        forwardsRuntimeActivityFromReadyBackend();
+        forwardsSceneReadinessFromReadyBackend();
         prefersNvidiaDiscreteRtDevice();
         rejectsIntegratedRtDeviceForProduction();
         queuesSectionBlasBuildsWithBackpressure();
         evictsOldPendingSectionBlasBuildsWhenQueueBudgetIsExceeded();
         adaptsSectionBlasBuildBudgetToFrameCost();
-        keepsDefaultRtPendingMeshSectionBudgetAlignedWithStreaming();
+        keepsAsyncSectionBlasLatencyOutOfSubmissionBudget();
+        keepsDefaultStreamingBudgetsAlignedWithRtWorldLoading();
         packsSectionMaterialRecordsForClosestHitLookup();
         rejectsMismatchedTlasMaterialSnapshots();
         packsFrameUniformsWithStableLayout();
+        packsFrameUniformsFromCapturedCameraBasis();
+        derivesCameraRaysFromCapturedProjectionForPlayerMotion();
+        simulatesPlayerCameraMotionWithRtRayLogic();
+        fallsBackWhenModelViewTermsReachRayScaleMath();
+        toleratesTransientNonFiniteProjectionTerms();
         enablesReadbackWhenPresentationNeedsCpuFrames();
+        followsRenderTargetForVisibleRtOutput();
+        throttlesDiagnosticFrameDispatchAndReadback();
+        gatesPresentationReadbackWithoutDisablingDiagnostics();
+        keepsSharedFrameAvailableDuringBackBufferDispatch();
         resolvesFrameOutputExtentForPresentation();
         summarizesRtFrameForegroundCoverage();
         defersSparseInitialWorldTlas();
+        defersBackloggedStreamingWorldTlasWhenStreamingBuildsAreDisabled();
+        coalescesBackloggedStreamingWorldTlasByDefault();
+        predictsWorldTlasPresentationBlockBeforeSubmission();
+        bindsCompletedStreamingWorldTlasSnapshotsForDispatch();
+        defersWorldTlasDescriptorMutationWhileFrameIsPending();
+        preservesLiveWorldTlasAcrossTransientEmptyInput();
+        protectsOnlyLiveWorldTlasSectionRevisions();
+        selectsExternalMemoryTypeFromCompatibleDeviceLocalHeap();
         computesShaderBindingTableLayoutWithBaseAlignment();
         closesResourcesInReverseOrder();
         closesAllResourcesWhenSomeCloseFails();
@@ -81,6 +106,41 @@ public final class RtCoreSelfTest {
         require(summary.acceptedFrameUpdates() == 1L, "frame update count mismatch");
         require(summary.observedMeshSections() == update.meshResult().builtInBatch(), "mesh section count mismatch");
         require(summary.lastMeshBatchBytes() == update.meshResult().estimatedBytesInBatch(), "mesh byte count mismatch");
+    }
+
+    private static void acceptsRtMeshBackfillUpdatesAfterCapabilityGate() {
+        SectionKey key = new SectionKey(4, 6, 7);
+        SectionTriangleMesh mesh = singleFaceMesh(key, 321);
+        SectionMeshCache cache = new SectionMeshCache();
+        cache.applyPrepared(Map.of(key, mesh), Set.of(), false);
+        RendererFrameUpdate backfillUpdate = RendererFrameUpdate.rtMeshBackfill(
+                cache.snapshotRenderableBackfill(Set.of(), 16, 1024L * 1024L),
+                frameState(92L),
+                new RendererUpdateLoop.BacklogSnapshot(0, 0, 0, 0, 4, 4, 4, 4, 4, 1, 1, 0L)
+        );
+
+        require(backfillUpdate.hasChanges(), "RT mesh backfill must be a changed frame update");
+        require(backfillUpdate.batch().dirtySections().contains(key), "RT mesh backfill should mark section dirty");
+        require(backfillUpdate.batch().dirtyChunks().contains(key.chunkKey()), "RT mesh backfill should mark chunk dirty");
+        require(backfillUpdate.batch().sectionSnapshots().isEmpty(),
+                "RT mesh backfill must not pretend to carry fresh MC snapshots");
+        require(backfillUpdate.materialResult().encodedSections().isEmpty(),
+                "RT mesh backfill should not mutate material cache state");
+        require(backfillUpdate.geometryResult().geometrySections().isEmpty(),
+                "RT mesh backfill should not mutate geometry cache state");
+        require(backfillUpdate.meshResult().builtMeshes().get(key).equals(mesh),
+                "RT mesh backfill must expose the retained CPU mesh as RT payload");
+        require(backfillUpdate.meshResult().estimatedBytesInBatch() == mesh.estimatedBytes(),
+                "RT mesh backfill byte estimate mismatch");
+
+        GuardedRtCore rtCore = new GuardedRtCore();
+        rtCore.acceptCapability(capability(true));
+        rtCore.acceptFrameUpdate(backfillUpdate);
+
+        RtCore.Summary summary = rtCore.summary();
+        require(summary.acceptedFrameUpdates() == 1L, "RTCore should count mesh backfill as a real frame update");
+        require(summary.observedMeshSections() == 1L, "RTCore should observe one backfilled mesh section");
+        require(summary.lastMeshBatchBytes() == mesh.estimatedBytes(), "RTCore should record backfilled mesh bytes");
     }
 
     private static void disablesUnsupportedCapability() {
@@ -172,6 +232,32 @@ public final class RtCoreSelfTest {
         require(rtCore.summary().acceptedFrameUpdates() == 0L, "empty backend pumps must not inflate accepted update telemetry");
     }
 
+    private static void throttlesBackendSummaryOnEmptyFramePumps() {
+        int[] summaryCalls = {0};
+        GuardedRtCore rtCore = new GuardedRtCore((capability, scope) -> new GuardedRtCore.NativeBackend() {
+            @Override
+            public void acceptFrameUpdate(RendererFrameUpdate update) {
+                require(!update.hasChanges(), "test backend should receive only empty frame pumps");
+            }
+
+            @Override
+            public String summary() {
+                summaryCalls[0]++;
+                return "nativeBackend=summaryThrottleProbe,calls=" + summaryCalls[0];
+            }
+        });
+        rtCore.acceptCapability(capability(true));
+
+        for (int index = 0; index < 5; index++) {
+            rtCore.acceptFrameUpdate(emptyFrameUpdate());
+        }
+
+        require(summaryCalls[0] == 5,
+                "empty frame pumps should refresh backend summary during warmup, then leave it off the per-frame hot path");
+        require(rtCore.summary().backendSummary().contains("calls=5"),
+                "cached backend summary should retain the latest throttled refresh");
+    }
+
     private static void forwardsFrameStateToReadyBackendOnEmptyFrames() {
         RendererFrameState expected = frameState(91L);
         RendererFrameState[] observed = {RendererFrameState.unavailable()};
@@ -221,6 +307,123 @@ public final class RtCoreSelfTest {
         require(rtCore.summary().backendSummary().contains("snapshotProbe"), "backend summary should still update");
     }
 
+    private static void forwardsLatestSharedFrameSequenceFromReadyBackend() {
+        GuardedRtCore rtCore = new GuardedRtCore((capability, scope) -> new GuardedRtCore.NativeBackend() {
+            @Override
+            public void acceptFrameUpdate(RendererFrameUpdate update) {
+            }
+
+            @Override
+            public long latestSharedFrameSequence() {
+                return 44L;
+            }
+
+            @Override
+            public String summary() {
+                return "nativeBackend=sharedSequenceProbe";
+            }
+        });
+        require(rtCore.latestSharedFrameSequence() == -1L, "not-ready RT core must not expose shared frame sequence");
+
+        rtCore.acceptCapability(capability(true));
+        rtCore.acceptFrameUpdate(RendererFrameUpdate.empty(emptyBatch(), frameState(44L)));
+
+        require(rtCore.latestSharedFrameSequence() == 44L, "ready backend shared frame sequence should be exposed");
+
+        GuardedRtCore failing = new GuardedRtCore((capability, scope) -> new GuardedRtCore.NativeBackend() {
+            @Override
+            public void acceptFrameUpdate(RendererFrameUpdate update) {
+            }
+
+            @Override
+            public long latestSharedFrameSequence() {
+                throw new IllegalStateException("sequence boom");
+            }
+
+            @Override
+            public String summary() {
+                return "nativeBackend=failingSharedSequenceProbe";
+            }
+        });
+        failing.acceptCapability(capability(true));
+        failing.acceptFrameUpdate(RendererFrameUpdate.empty(emptyBatch(), frameState(45L)));
+
+        require(failing.latestSharedFrameSequence() == -1L, "shared frame sequence failure should be guarded");
+        require(
+                failing.summary().backendSummary().contains("nativeBackendSharedFrameSequenceFailure"),
+                "shared frame sequence failure should update backend summary"
+        );
+    }
+
+    private static void forwardsRuntimeActivityFromReadyBackend() {
+        RtCore.RuntimeActivity expected = new RtCore.RuntimeActivity(7L, 2L, 34L);
+        GuardedRtCore rtCore = new GuardedRtCore((capability, scope) -> new GuardedRtCore.NativeBackend() {
+            @Override
+            public void acceptFrameUpdate(RendererFrameUpdate update) {
+            }
+
+            @Override
+            public RtCore.RuntimeActivity runtimeActivity() {
+                return expected;
+            }
+
+            @Override
+            public String summary() {
+                return "nativeBackend=activityProbe";
+            }
+        });
+        rtCore.acceptCapability(capability(true));
+        rtCore.acceptFrameUpdate(RendererFrameUpdate.empty(emptyBatch(), frameState(35L)));
+
+        require(rtCore.runtimeActivity().equals(expected), "ready backend runtime activity should be exposed");
+        require(rtCore.runtimeActivity().hasFrameDispatch(), "runtime activity should report frame dispatches");
+        require(
+                rtCore.runtimeActivity().asLogFragment().contains("frameDispatches=7"),
+                "runtime activity log fragment should include dispatch count"
+        );
+        require(
+                expectFailure(() -> new RtCore.RuntimeActivity(-1L, 0L, -1L)) instanceof IllegalArgumentException,
+                "negative dispatch count should be rejected"
+        );
+        require(
+                expectFailure(() -> new RtCore.RuntimeActivity(1L, 0L, 1L)) instanceof IllegalArgumentException,
+                "readback sequence without readbacks should be rejected"
+        );
+    }
+
+    private static void forwardsSceneReadinessFromReadyBackend() {
+        RtSceneReadiness expected = new RtSceneReadiness(
+                true,
+                72,
+                0,
+                0L,
+                1000L,
+                4L,
+                4L,
+                false
+        );
+        GuardedRtCore rtCore = new GuardedRtCore((capability, scope) -> new GuardedRtCore.NativeBackend() {
+            @Override
+            public void acceptFrameUpdate(RendererFrameUpdate update) {
+            }
+
+            @Override
+            public RtSceneReadiness sceneReadiness() {
+                return expected;
+            }
+
+            @Override
+            public String summary() {
+                return "nativeBackend=readinessProbe";
+            }
+        });
+        rtCore.acceptCapability(capability(true));
+        rtCore.acceptFrameUpdate(RendererFrameUpdate.empty(emptyBatch(), frameState(34L)));
+
+        require(rtCore.sceneReadiness().equals(expected), "ready backend scene readiness should be exposed");
+        require(rtCore.sceneReadiness().builtRevisionIsCurrent(), "scene readiness should retain revision status");
+    }
+
     private static void prefersNvidiaDiscreteRtDevice() {
         VulkanRtCapabilityProbe.Result result = capability(List.of(
                 device("AMD RT Device", AMD_VENDOR_ID, 10, VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, true),
@@ -262,6 +465,31 @@ public final class RtCoreSelfTest {
         require(queue.cancel(second), "queued section removal should cancel pending work");
         require(queue.size() == 0, "cancelled work should leave no pending mesh");
         require(queue.cancelledSections() == 1L, "cancel telemetry mismatch");
+
+        SectionTriangleMesh byteLimitedFirst = singleFaceMesh(first, 4);
+        SectionTriangleMesh byteLimitedSecond = singleFaceMesh(second, 5);
+        queue.enqueue(byteLimitedFirst);
+        queue.enqueue(byteLimitedSecond);
+        SectionTriangleMesh byteBudgetPolled = queue.pollNext(
+                0,
+                0L,
+                8,
+                Long.MAX_VALUE,
+                0L,
+                byteLimitedFirst.estimatedBytes()
+        );
+        require(byteBudgetPolled != null && byteBudgetPolled.key().equals(first),
+                "byte-budgeted drain should poll the first fitting section");
+        require(queue.pollNext(
+                1,
+                byteBudgetPolled.triangleCount(),
+                8,
+                Long.MAX_VALUE,
+                byteBudgetPolled.estimatedBytes(),
+                byteBudgetPolled.estimatedBytes()
+        ) == null, "byte budget should stop after first build");
+        require(queue.size() == 1, "byte budget stop must leave later work pending");
+        require(queue.cancel(second), "queued section should remain cancellable after byte-budget stop");
     }
 
     private static void evictsOldPendingSectionBlasBuildsWhenQueueBudgetIsExceeded() {
@@ -302,32 +530,69 @@ public final class RtCoreSelfTest {
         );
 
         RtSectionBlasCache.AdaptiveBuildBudget.Limits initial = budget.currentLimits();
-        require(initial.maxBuilds() == 8, "adaptive budget should start at the configured max build count");
-        require(initial.maxTriangles() == 96_000L, "adaptive budget should start at the configured triangle max");
+        require(initial.maxBuilds() == 2, "adaptive budget should start at a conservative warm-up build count");
+        require(initial.maxTriangles() == 12_000L, "adaptive budget should start at a conservative warm-up triangle count");
 
         budget.recordBuild(8_000_000L, true);
         RtSectionBlasCache.AdaptiveBuildBudget.Limits reduced = budget.currentLimits();
-        require(reduced.maxBuilds() == 4, "slow BLAS builds should reduce per-frame build count");
-        require(reduced.maxTriangles() == 48_000L, "slow BLAS builds should reduce per-frame triangle count");
+        require(reduced.maxBuilds() == 1, "slow BLAS builds should reduce per-frame build count");
+        require(reduced.maxTriangles() == 12_000L, "slow BLAS builds should reduce per-frame triangle count");
 
         budget.recordBuild(1_000_000L, true);
         RtSectionBlasCache.AdaptiveBuildBudget.Limits recovered = budget.currentLimits();
-        require(recovered.maxBuilds() == 6, "fast backlogged builds should recover build count quickly without overshooting");
+        require(recovered.maxBuilds() == 3, "fast backlogged builds should recover build count without jumping to max");
         require(recovered.maxTriangles() > reduced.maxTriangles(), "fast backlogged builds should recover triangle count");
 
         budget.recordIdle(false);
         RtSectionBlasCache.AdaptiveBuildBudget.Limits reset = budget.currentLimits();
-        require(reset.maxBuilds() == 8, "idle budget should reset build count");
-        require(reset.maxTriangles() == 96_000L, "idle budget should reset triangle count");
+        require(reset.maxBuilds() == 2, "idle budget should reset to the warm-up build count");
+        require(reset.maxTriangles() == 12_000L, "idle budget should reset to the warm-up triangle count");
     }
 
-    private static void keepsDefaultRtPendingMeshSectionBudgetAlignedWithStreaming() {
+    private static void keepsAsyncSectionBlasLatencyOutOfSubmissionBudget() {
+        RtSectionBlasCache.AdaptiveBuildBudget budget = new RtSectionBlasCache.AdaptiveBuildBudget(
+                8,
+                96_000L,
+                1,
+                12_000L,
+                3_000_000L,
+                7_000_000L
+        );
+
+        budget.recordBuild(600_000L, true);
+        RtSectionBlasCache.AdaptiveBuildBudget.Limits afterFastSubmit = budget.currentLimits();
+        require(afterFastSubmit.maxBuilds() == 4,
+                "fast async BLAS submission should ramp build count despite later fence latency");
+        require(afterFastSubmit.maxTriangles() == 24_000L,
+                "fast async BLAS submission should ramp triangle budget despite later fence latency");
+
+        budget.recordBuild(600_000L, true);
+        RtSectionBlasCache.AdaptiveBuildBudget.Limits afterSecondFastSubmit = budget.currentLimits();
+        require(afterSecondFastSubmit.maxBuilds() == 6,
+                "async BLAS budget should keep feeding the GPU while main-thread submission is cheap");
+        require(afterSecondFastSubmit.maxTriangles() == 36_000L,
+                "async BLAS triangle budget should keep increasing while submissions are cheap");
+    }
+
+    private static void keepsDefaultStreamingBudgetsAlignedWithRtWorldLoading() {
         top.ceroxe.mcvulkanrt.renderer.scene.SceneCacheBudget budget =
                 top.ceroxe.mcvulkanrt.renderer.scene.SceneCacheBudget.DEFAULT;
+        require(budget.maxCpuBuildsInFlight() >= 96,
+                "default CPU section build budget should keep RTX-class RT upload queues fed");
+        require(budget.maxCompletedBuildsWaiting() >= 64,
+                "default completed-build queue should absorb worker bursts without stalling submissions");
+        require(budget.maxCpuBuildsInFlight() >= 192,
+                "default CPU section build budget should absorb normal chunk-stream bursts on RTX-class hardware");
+        require(budget.maxCompletedBuildsWaiting() >= 128,
+                "default completed-build queue should avoid throttling healthy worker bursts too early");
         require(budget.maxRtPendingMeshSections() >= 8192,
                 "default RT pending mesh section budget should tolerate sustained world-load bursts");
         require(budget.maxRtPendingMeshBytes() >= 384L * 1024L * 1024L,
                 "default RT pending mesh byte budget should avoid dropping normal view-distance bursts");
+        require(budget.maxRtCachedMeshSections() >= 8192,
+                "default RT BLAS section cache should cover normal terrain streaming without churn");
+        require(budget.maxRtCachedBlasBytes() >= 1024L * 1024L * 1024L,
+                "default RT BLAS byte cache should spend RTX-class GPU memory instead of rebuilding loaded sections");
     }
 
     private static void packsSectionMaterialRecordsForClosestHitLookup() {
@@ -342,20 +607,42 @@ public final class RtCoreSelfTest {
                 new int[]{0, 1, 2, 0, 2, 3},
                 new int[]{12345},
                 new byte[]{7},
-                new byte[]{3}
+                new byte[]{3},
+                new int[]{0x3366CC},
+                new byte[]{12},
+                new byte[]{top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE},
+                new int[]{42},
+                new int[]{top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(0.0F, 0.0F)},
+                new int[]{top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(1.0F, 0.0F)},
+                new int[]{top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(1.0F, 1.0F)},
+                new int[]{top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(0.0F, 1.0F)},
+                new byte[]{1}
         );
 
         RtSceneMaterialTable.SectionMaterial material = RtSceneMaterialTable.SectionMaterial.fromMesh(mesh);
         RtSceneMaterialTable.Snapshot snapshot = RtSceneMaterialTable.Snapshot.fromSectionMaterials(List.of(material));
 
         require(material.faceCount() == 1, "single-face mesh should produce one material face");
-        require(material.estimatedBytes() == 8, "face material record should be two packed ints");
+        require(material.estimatedBytes() == 32, "face material record should be two std430-friendly uvec4 values");
         require(snapshot.sectionCount() == 1, "snapshot should contain one section range");
         require(snapshot.faceCount() == 1, "snapshot should contain one face record");
         require(snapshot.sectionRecords()[0] == 0, "first section face offset should be zero");
         require(snapshot.sectionRecords()[1] == 1, "first section face count should be one");
         require(snapshot.faceRecords()[0] == 12345, "block state id should be stored verbatim");
-        require(snapshot.faceRecords()[1] == (7 | (3 << 8)), "fluid and direction should share the metadata word");
+        require(snapshot.faceRecords()[1] == (7 | (3 << 8) | (12 << 16)
+                | (top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE << 24)),
+                "fluid, direction, light, and flags should share the metadata word");
+        require(snapshot.faceRecords()[2] == 0x3366CC, "map color should be stored as packed RGB");
+        require(snapshot.faceRecords()[3] == (42 | 0x8000_0000), "texture id and tint flag should share the texture word");
+        require(snapshot.faceRecords()[4] == top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(0.0F, 0.0F),
+                "first vertex UV should be stored in the second material uvec4");
+        require(snapshot.faceRecords()[5] == top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(1.0F, 0.0F),
+                "second vertex UV should be stored in the second material uvec4");
+        require(snapshot.faceRecords()[6] == top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(1.0F, 1.0F),
+                "third vertex UV should be stored in the second material uvec4");
+        require(snapshot.faceRecords()[7] == top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(0.0F, 1.0F),
+                "fourth vertex UV should be stored in the second material uvec4");
+        require(snapshot.textureSnapshot().textureCount() >= 1, "material snapshot should carry a texture catalog snapshot");
         require(
                 snapshot.equals(RtSceneMaterialTable.Snapshot.fromSectionMaterials(List.of(material))),
                 "equivalent material snapshots should compare by packed contents"
@@ -411,22 +698,435 @@ public final class RtCoreSelfTest {
         require(buffer.getLong(80) == 123L, "frame sequence should be stored after frameInfo");
     }
 
+    private static void packsFrameUniformsFromCapturedCameraBasis() {
+        RendererFrameState frameState = frameStateWithBasis(
+                124L,
+                0.0F, -0.5F, -0.8660254F,
+                1.0F, 0.0F, 0.0F,
+                0.0F, 0.8660254F, -0.5F
+        );
+
+        byte[] uniforms = RtRayTracingPipeline.packFrameUniforms(frameState, 320, 180, 0);
+        java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(uniforms).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        requireNear(buffer.getFloat(16), 0.0F, "camera forward x should come from captured basis");
+        requireNear(buffer.getFloat(20), -0.5F, "camera forward y should come from captured basis");
+        requireNear(buffer.getFloat(24), -0.8660254F, "camera forward z should come from captured basis");
+        requireNear(buffer.getFloat(32), 1.0F, "camera right x should come from captured basis");
+        requireNear(buffer.getFloat(36), 0.0F, "camera right y should come from captured basis");
+        requireNear(buffer.getFloat(40), 0.0F, "camera right z should come from captured basis");
+        requireNear(buffer.getFloat(48), 0.0F, "camera up x should come from captured basis");
+        requireNear(buffer.getFloat(52), 0.8660254F, "camera up y should come from captured basis");
+        requireNear(buffer.getFloat(56), -0.5F, "camera up z should come from captured basis");
+    }
+
+    private static void derivesCameraRaysFromCapturedProjectionForPlayerMotion() {
+        RendererFrameState lookingNorth = frameStateWithBasisAndProjection(
+                130L,
+                0.0F, 0.0F, -1.0F,
+                1.0F, 0.0F, 0.0F,
+                0.0F, 1.0F, 0.0F,
+                0.97427857F,
+                1.7320508F
+        );
+
+        CameraRayMath.RayScale northScale = CameraRayMath.rayScale(lookingNorth, 1920, 1080);
+        require(northScale.horizontalFromProjection(), "horizontal ray scale should come from projection m00");
+        require(northScale.verticalFromProjection(), "vertical ray scale should come from projection m11");
+        requireNear(northScale.horizontalTan(), 1.0264F, "horizontal tan should be positive and projection-derived");
+        requireNear(northScale.verticalTan(), 0.57735026F, "vertical tan should be positive and projection-derived");
+        requireDirection(CameraRayMath.screenRay(lookingNorth, 0.0F, 0.0F, northScale),
+                0.0F, 0.0F, -1.0F, "center ray should follow the captured forward vector");
+        require(CameraRayMath.screenRay(lookingNorth, 1.0F, 0.0F, northScale).x() > 0.0F,
+                "right screen ray should lean toward the captured right vector");
+        require(CameraRayMath.screenRay(lookingNorth, -1.0F, 0.0F, northScale).x() < 0.0F,
+                "left screen ray should lean away from the captured right vector");
+        require(CameraRayMath.screenRay(lookingNorth, 0.0F, 1.0F, northScale).y() > 0.0F,
+                "top screen ray should lean toward the captured up vector");
+        require(CameraRayMath.screenRay(lookingNorth, 0.0F, -1.0F, northScale).y() < 0.0F,
+                "bottom screen ray should lean away from the captured up vector");
+
+        RendererFrameState lookingEast = frameStateWithBasisAndProjection(
+                131L,
+                1.0F, 0.0F, 0.0F,
+                0.0F, 0.0F, 1.0F,
+                0.0F, 1.0F, 0.0F,
+                0.97427857F,
+                1.7320508F
+        );
+        CameraRayMath.RayScale eastScale = CameraRayMath.rayScale(lookingEast, 1920, 1080);
+        requireDirection(CameraRayMath.screenRay(lookingEast, 0.0F, 0.0F, eastScale),
+                1.0F, 0.0F, 0.0F, "mouse-right center ray should rotate with captured forward vector");
+        require(CameraRayMath.screenRay(lookingEast, 1.0F, 0.0F, eastScale).z() > 0.0F,
+                "mouse-right screen ray should keep right-side handedness");
+
+        byte[] uniforms = RtRayTracingPipeline.packFrameUniforms(lookingNorth, 1920, 1080, 1);
+        java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(uniforms).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        requireNear(buffer.getFloat(28), northScale.horizontalTan(), "raygen uniform should store horizontal tan in forward.w");
+        requireNear(buffer.getFloat(44), northScale.verticalTan(), "raygen uniform should store vertical tan in right.w");
+        requireNear(buffer.getFloat(60), 1920.0F / 1080.0F, "raygen uniform should store output aspect in up.w");
+    }
+
+    private static void simulatesPlayerCameraMotionWithRtRayLogic() {
+        SimulatedPlayerCamera north = SimulatedPlayerCamera.fromYawRightAndPitch(
+                140L,
+                0.0D,
+                64.0D,
+                0.0D,
+                0.0F,
+                0.0F
+        );
+        RendererFrameState northFrame = north.toFrameState();
+        CameraRayMath.RayScale northScale = CameraRayMath.rayScale(northFrame, 1920, 1080);
+        requireDirection(CameraRayMath.screenRay(northFrame, 0.0F, 0.0F, northScale),
+                0.0F, 0.0F, -1.0F, "simulated center ray should initially look north");
+        require(north.moveForward(1.0D).z() < north.z(), "W should move north when the camera looks north");
+        require(north.moveBackward(1.0D).z() > north.z(), "S should move south when the camera looks north");
+        require(north.strafeRight(1.0D).x() > north.x(), "D should move east when the camera looks north");
+        require(north.strafeLeft(1.0D).x() < north.x(), "A should move west when the camera looks north");
+        require(CameraRayMath.screenRay(northFrame, 1.0F, 0.0F, northScale).x() > 0.0F,
+                "screen-right ray should point east when the camera looks north");
+        require(CameraRayMath.screenRay(northFrame, -1.0F, 0.0F, northScale).x() < 0.0F,
+                "screen-left ray should point west when the camera looks north");
+
+        SimulatedPlayerCamera east = north.turnRight(90.0F);
+        RendererFrameState eastFrame = east.toFrameState();
+        CameraRayMath.RayScale eastScale = CameraRayMath.rayScale(eastFrame, 1920, 1080);
+        requireDirection(CameraRayMath.screenRay(eastFrame, 0.0F, 0.0F, eastScale),
+                1.0F, 0.0F, 0.0F, "mouse-right should rotate the center ray east");
+        require(east.moveForward(1.0D).x() > east.x(), "W should move east after mouse-right yaw");
+        require(east.strafeRight(1.0D).z() > east.z(), "D should move south after mouse-right yaw");
+        require(CameraRayMath.screenRay(eastFrame, 1.0F, 0.0F, eastScale).z() > 0.0F,
+                "screen-right ray should keep right-handed screen motion after mouse-right yaw");
+
+        SimulatedPlayerCamera west = north.turnLeft(90.0F);
+        RendererFrameState westFrame = west.toFrameState();
+        CameraRayMath.RayScale westScale = CameraRayMath.rayScale(westFrame, 1920, 1080);
+        requireDirection(CameraRayMath.screenRay(westFrame, 0.0F, 0.0F, westScale),
+                -1.0F, 0.0F, 0.0F, "mouse-left should rotate the center ray west");
+        require(west.strafeRight(1.0D).z() < west.z(), "D should move north after mouse-left yaw");
+
+        SimulatedPlayerCamera steepUp = north.withPitch(89.0F);
+        assertSteepPitchRayIsFiniteAndBounded(steepUp, "steep upward pitch");
+        SimulatedPlayerCamera steepDown = north.withPitch(-89.0F);
+        assertSteepPitchRayIsFiniteAndBounded(steepDown, "steep downward pitch");
+
+        byte[] uniforms = RtRayTracingPipeline.packFrameUniforms(eastFrame, 1920, 1080, 1);
+        java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(uniforms).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        requireNear(buffer.getFloat(16), east.forwardX(), "packed simulated forward x");
+        requireNear(buffer.getFloat(32), east.rightX(), "packed simulated right x");
+        requireNear(buffer.getFloat(40), east.rightZ(), "packed simulated right z");
+        requireNear(buffer.getFloat(28), eastScale.horizontalTan(), "packed simulated horizontal tan");
+        requireNear(buffer.getFloat(44), eastScale.verticalTan(), "packed simulated vertical tan");
+    }
+
+    private static void fallsBackWhenModelViewTermsReachRayScaleMath() {
+        RendererFrameState frameState = frameStateWithBasisAndProjection(
+                132L,
+                0.0F, 0.0F, -1.0F,
+                1.0F, 0.0F, 0.0F,
+                0.0F, 1.0F, 0.0F,
+                -0.97179437F,
+                0.04709075F
+        );
+
+        CameraRayMath.RayScale rayScale = CameraRayMath.rayScale(frameState, 1920, 1080);
+        require(!rayScale.horizontalFromProjection(), "implausible model-view terms should not drive horizontal ray scale");
+        require(!rayScale.verticalFromProjection(), "implausible model-view terms should not drive vertical ray scale");
+        requireNear(rayScale.verticalTan(), 0.70020753F, "fallback vertical tan should be Minecraft-default sized");
+        requireNear(rayScale.horizontalTan(), 1.2448134F, "fallback horizontal tan should preserve output aspect");
+        require(CameraRayMath.screenRay(frameState, 1.0F, 0.0F, rayScale).x() > 0.0F,
+                "fallback screen-right ray must still lean toward captured right vector");
+        require(CameraRayMath.screenRay(frameState, -1.0F, 0.0F, rayScale).x() < 0.0F,
+                "fallback screen-left ray must still lean away from captured right vector");
+    }
+
+    private static void toleratesTransientNonFiniteProjectionTerms() {
+        RendererFrameState frameState = frameStateWithBasisAndProjection(
+                133L,
+                0.0F, 0.0F, -1.0F,
+                1.0F, 0.0F, 0.0F,
+                0.0F, 1.0F, 0.0F,
+                Float.NaN,
+                Float.POSITIVE_INFINITY
+        );
+
+        CameraRayMath.RayScale rayScale = CameraRayMath.rayScale(frameState, 1920, 1080);
+        require(!rayScale.horizontalFromProjection(), "non-finite projection m00 should fall back instead of crashing");
+        require(!rayScale.verticalFromProjection(), "non-finite projection m11 should fall back instead of crashing");
+        requireNear(rayScale.verticalTan(), 0.70020753F, "non-finite projection fallback vertical tan");
+        requireNear(rayScale.horizontalTan(), 1.2448134F, "non-finite projection fallback horizontal tan");
+
+        RuntimeException badCamera = expectFailure(() -> new RendererFrameState(
+                134L,
+                true,
+                1920,
+                1080,
+                Double.NaN,
+                2.0D,
+                3.0D,
+                0.0F,
+                0.0F,
+                0.0F,
+                0.0F,
+                -1.0F,
+                1.0F,
+                0.0F,
+                0.0F,
+                0.0F,
+                1.0F,
+                0.0F,
+                1.0F,
+                1.0F,
+                1.0F,
+                0.0F,
+                -1.0F,
+                0.0F,
+                false,
+                true
+        ));
+        require(badCamera instanceof IllegalArgumentException, "non-finite camera coordinates must still be rejected");
+    }
+
     private static void enablesReadbackWhenPresentationNeedsCpuFrames() {
         require(
-                !RtRayTracingPipeline.shouldEnableFrameReadback(false, false, false),
+                !RtRayTracingPipeline.shouldEnableFrameReadback(false, false, false, false),
                 "background RT dispatch should not force CPU readback when no presentation path needs it"
         );
         require(
-                RtRayTracingPipeline.shouldEnableFrameReadback(true, false, false),
+                RtRayTracingPipeline.shouldEnableFrameReadback(true, false, false, false),
                 "explicit readback property should enable frame snapshots"
         );
         require(
-                RtRayTracingPipeline.shouldEnableFrameReadback(false, true, false),
-                "presentation bridge requires CPU snapshots until shared-image presentation exists"
+                RtRayTracingPipeline.shouldEnableFrameReadback(false, true, false, false),
+                "CPU presentation bridge requires frame snapshots"
         );
         require(
-                RtRayTracingPipeline.shouldEnableFrameReadback(false, false, true),
-                "render replacement requires CPU snapshots until shared-image presentation exists"
+                !RtRayTracingPipeline.shouldEnableFrameReadback(false, true, true, false),
+                "GPU shared presentation must not force CPU frame snapshots"
+        );
+        require(
+                RtRayTracingPipeline.shouldEnableFrameReadback(false, false, false, true),
+                "CPU render replacement requires frame snapshots when shared presentation is disabled"
+        );
+        require(
+                !RtRayTracingPipeline.shouldEnableFrameReadback(false, false, true, true),
+                "GPU shared render replacement must not force CPU frame snapshots"
+        );
+    }
+
+    private static void followsRenderTargetForVisibleRtOutput() {
+        require(
+                !RtRayTracingPipeline.shouldFollowRenderTargetForOutput(false, false, false, false, false),
+                "background RT output should keep its fixed diagnostic extent"
+        );
+        require(
+                RtRayTracingPipeline.shouldFollowRenderTargetForOutput(true, false, false, false, false),
+                "explicit CPU readback should preserve target aspect instead of stretching diagnostics"
+        );
+        require(
+                RtRayTracingPipeline.shouldFollowRenderTargetForOutput(false, true, true, false, false),
+                "GPU shared presentation must not be stuck at the diagnostic 320x180 extent"
+        );
+        require(
+                RtRayTracingPipeline.shouldFollowRenderTargetForOutput(false, false, true, true, false),
+                "GPU shared render replacement must render at the visible target-derived extent"
+        );
+        require(
+                RtRayTracingPipeline.shouldFollowRenderTargetForOutput(false, false, false, false, true),
+                "visual output experiments should use target-derived output dimensions"
+        );
+    }
+
+    private static void throttlesDiagnosticFrameDispatchAndReadback() {
+        String previousDispatchInterval = System.getProperty(RtRayTracingPipeline.FRAME_DISPATCH_INTERVAL_PROPERTY);
+        String previousReadbackInterval = System.getProperty(RtRayTracingPipeline.FRAME_READBACK_INTERVAL_PROPERTY);
+        try {
+            System.clearProperty(RtRayTracingPipeline.FRAME_DISPATCH_INTERVAL_PROPERTY);
+            System.clearProperty(RtRayTracingPipeline.FRAME_READBACK_INTERVAL_PROPERTY);
+            require(
+                    RtRayTracingPipeline.frameDispatchIntervalByProperties(false, false, false, false)
+                            == RtRayTracingPipeline.DEFAULT_FRAME_DISPATCH_INTERVAL,
+                    "background RT dispatch should use the conservative default cadence"
+            );
+            require(
+                    RtRayTracingPipeline.frameDispatchIntervalByProperties(true, false, false, false)
+                            == RtRayTracingPipeline.DEFAULT_FRAME_DISPATCH_INTERVAL,
+                    "temporary presentation readback diagnostics must not silently force every-frame dispatch"
+            );
+            require(
+                    RtRayTracingPipeline.frameDispatchIntervalByProperties(true, false, true, false)
+                            == RtRayTracingPipeline.DEFAULT_VISUAL_EXPERIMENT_FRAME_DISPATCH_INTERVAL,
+                    "explicit visual experiments should default to every-frame RT dispatch"
+            );
+            require(
+                    RtRayTracingPipeline.frameDispatchIntervalByProperties(true, true, false, false)
+                            == RtRayTracingPipeline.DEFAULT_VISUAL_EXPERIMENT_FRAME_DISPATCH_INTERVAL,
+                    "render replacement should default to every-frame RT dispatch"
+            );
+            require(
+                    RtRayTracingPipeline.frameDispatchIntervalByProperties(false, false, false, true)
+                            == RtRayTracingPipeline.DEFAULT_GPU_SHARED_PRESENTATION_FRAME_DISPATCH_INTERVAL,
+                    "GPU shared presentation should reuse completed shared frames instead of forcing every-frame cross-API semaphore churn"
+            );
+            require(
+                    RtRayTracingPipeline.frameDispatchIntervalByProperties(false, true, false, true)
+                            == RtRayTracingPipeline.DEFAULT_VISUAL_EXPERIMENT_FRAME_DISPATCH_INTERVAL,
+                    "GPU shared render replacement should dispatch every frame so visible RT output is not artificially throttled"
+            );
+            require(
+                    RtRayTracingPipeline.frameDispatchIntervalByProperties(false, false, true, true)
+                            == RtRayTracingPipeline.DEFAULT_VISUAL_EXPERIMENT_FRAME_DISPATCH_INTERVAL,
+                    "GPU shared visual experiments should dispatch every frame for live diagnostics"
+            );
+            require(
+                    RtRayTracingPipeline.frameReadbackIntervalByProperties(true, true, true, true, true)
+                            == RtRayTracingPipeline.DEFAULT_EXPLICIT_FRAME_READBACK_INTERVAL,
+                    "explicit diagnostic readback should keep the highest default sampling cadence"
+            );
+            require(
+                    RtRayTracingPipeline.frameReadbackIntervalByProperties(false, true, false, false, false)
+                            == RtRayTracingPipeline.DEFAULT_PRESENTATION_DIAGNOSTIC_READBACK_INTERVAL,
+                    "presentation gate diagnostics should default to low-frequency CPU readback"
+            );
+            require(
+                    RtRayTracingPipeline.frameReadbackIntervalByProperties(false, true, false, false, true)
+                            == RtRayTracingPipeline.DEFAULT_VISUAL_EXPERIMENT_READBACK_INTERVAL,
+                    "explicit visual experiments may sample every throttled RT dispatch"
+            );
+            require(
+                    RtRayTracingPipeline.frameReadbackIntervalByProperties(false, false, false, true, false)
+                            == RtRayTracingPipeline.DEFAULT_VISUAL_EXPERIMENT_READBACK_INTERVAL,
+                    "render replacement needs fresh CPU snapshots until shared-image presentation exists"
+            );
+
+            System.setProperty(RtRayTracingPipeline.FRAME_DISPATCH_INTERVAL_PROPERTY, "1");
+            System.setProperty(RtRayTracingPipeline.FRAME_READBACK_INTERVAL_PROPERTY, "2");
+            require(
+                    RtRayTracingPipeline.frameDispatchIntervalByProperties(true, false, true, false) == 1,
+                    "explicit dispatch interval should allow bounded deep-diagnostic runs"
+            );
+            require(
+                    RtRayTracingPipeline.frameReadbackIntervalByProperties(false, true, false, false, false) == 2,
+                    "explicit readback interval should allow bounded deep-diagnostic runs"
+            );
+
+            System.setProperty(RtRayTracingPipeline.FRAME_DISPATCH_INTERVAL_PROPERTY, "0");
+            System.setProperty(RtRayTracingPipeline.FRAME_READBACK_INTERVAL_PROPERTY, "bad");
+            require(
+                    RtRayTracingPipeline.frameDispatchIntervalByProperties(true, false, true, false)
+                            == RtRayTracingPipeline.DEFAULT_VISUAL_EXPERIMENT_FRAME_DISPATCH_INTERVAL,
+                    "invalid dispatch interval should fall back to the visual experiment default"
+            );
+            require(
+                    RtRayTracingPipeline.frameDispatchIntervalByProperties(true, false, false, false)
+                            == RtRayTracingPipeline.DEFAULT_FRAME_DISPATCH_INTERVAL,
+                    "invalid diagnostic dispatch interval should fall back to the conservative default"
+            );
+            require(
+                    RtRayTracingPipeline.frameReadbackIntervalByProperties(false, true, false, false, false)
+                            == RtRayTracingPipeline.DEFAULT_PRESENTATION_DIAGNOSTIC_READBACK_INTERVAL,
+                    "invalid readback interval should fall back to the safe default"
+            );
+
+            require(
+                    !RtRayTracingPipeline.shouldCaptureFrameReadback(false, 0L, 8),
+                    "disabled readback must not capture even on the first dispatch"
+            );
+            require(
+                    RtRayTracingPipeline.shouldCaptureFrameReadback(true, 1L, 1),
+                    "default readback cadence should capture every throttled diagnostic dispatch"
+            );
+            require(
+                    RtRayTracingPipeline.shouldCaptureFrameReadback(true, 0L, 8),
+                    "first enabled dispatch should capture a diagnostic snapshot immediately"
+            );
+            require(
+                    !RtRayTracingPipeline.shouldCaptureFrameReadback(true, 1L, 8),
+                    "readback should be skipped between sampled dispatches"
+            );
+            require(
+                    RtRayTracingPipeline.shouldCaptureFrameReadback(true, 7L, 8),
+                    "eighth enabled dispatch should refresh the diagnostic snapshot"
+            );
+            require(
+                    !RtRayTracingPipeline.shouldCaptureFrameReadback(true, 8L, 8),
+                    "readback cadence should restart after a sampled dispatch"
+            );
+            require(
+                    RtRayTracingPipeline.shouldCaptureFrameReadback(true, 15L, 8),
+                    "readback cadence should remain stable over multiple periods"
+            );
+            require(
+                    expectFailure(() -> RtRayTracingPipeline.shouldCaptureFrameReadback(true, -1L, 8))
+                            instanceof IllegalArgumentException,
+                    "negative completed dispatch count should be rejected"
+            );
+            require(
+                    expectFailure(() -> RtRayTracingPipeline.shouldCaptureFrameReadback(true, 0L, 0))
+                            instanceof IllegalArgumentException,
+                    "non-positive readback interval should be rejected"
+            );
+        } finally {
+            restoreProperty(RtRayTracingPipeline.FRAME_DISPATCH_INTERVAL_PROPERTY, previousDispatchInterval);
+            restoreProperty(RtRayTracingPipeline.FRAME_READBACK_INTERVAL_PROPERTY, previousReadbackInterval);
+        }
+    }
+
+    private static void gatesPresentationReadbackWithoutDisablingDiagnostics() {
+        require(
+                !RtRayTracingPipeline.shouldRequirePresentationEligibleForFrameDispatch(false, false, false, false),
+                "background RT dispatch should keep its normal diagnostic cadence"
+        );
+        require(
+                !RtRayTracingPipeline.shouldRequirePresentationEligibleForFrameDispatch(true, true, true, true),
+                "explicit readback is a diagnostic override and must not be hidden behind presentation readiness"
+        );
+        require(
+                RtRayTracingPipeline.shouldRequirePresentationEligibleForFrameDispatch(false, true, false, false),
+                "presentation readback should wait for scene readiness instead of stalling every frame"
+        );
+        require(
+                RtRayTracingPipeline.shouldRequirePresentationEligibleForFrameDispatch(false, false, true, false),
+                "GPU shared presentation should wait for scene readiness without requiring CPU readback"
+        );
+        require(
+                !RtRayTracingPipeline.shouldRequirePresentationEligibleForFrameDispatch(false, false, false, true),
+                "render replacement must keep dispatching so RT output can recover instead of clearing to a blocked frame"
+        );
+        require(
+                RtRayTracingPipeline.shouldDispatchPresentationGateProbe(1L, 60),
+                "the first gated frame should still probe so diagnostics can discover scene output"
+        );
+        require(
+                !RtRayTracingPipeline.shouldDispatchPresentationGateProbe(59L, 60),
+                "gated presentation probes should be throttled between intervals"
+        );
+        require(
+                RtRayTracingPipeline.shouldDispatchPresentationGateProbe(60L, 60),
+                "gated presentation probes should periodically refresh readiness diagnostics"
+        );
+    }
+
+    private static void keepsSharedFrameAvailableDuringBackBufferDispatch() {
+        require(
+                RtRayTracingPipeline.sharedFrameAvailable(false, false, 42L, true),
+                "completed shared front buffer must remain presentable while a different back buffer dispatch is pending"
+        );
+        require(
+                !RtRayTracingPipeline.sharedFrameAvailable(false, true, 42L, true),
+                "shared frame must not present when the pending dispatch writes the same image"
+        );
+        require(
+                !RtRayTracingPipeline.sharedFrameAvailable(false, false, -1L, true),
+                "shared frame must not present before the first completed RT frame"
+        );
+        require(
+                !RtRayTracingPipeline.sharedFrameAvailable(false, false, 42L, false),
+                "shared frame must not present from non-exportable image memory"
+        );
+        require(
+                !RtRayTracingPipeline.sharedFrameAvailable(true, false, 42L, true),
+                "closed pipeline must not expose shared frame handles"
         );
     }
 
@@ -439,14 +1139,25 @@ public final class RtCoreSelfTest {
         );
 
         RtRayTracingPipeline.FrameOutputConfig presentationConfig =
-                RtRayTracingPipeline.frameOutputConfig(0, 0, 1280 * 720, true);
+                RtRayTracingPipeline.frameOutputConfig(0, 0, 854 * 480, true);
         require(
-                presentationConfig.resolve(frameState(125L, 1920, 1080)).equals(new RtRayTracingPipeline.FrameOutputExtent(1280, 720)),
-                "presentation output should follow the render target within the pixel budget"
+                presentationConfig.initialExtent().equals(new RtRayTracingPipeline.FrameOutputExtent(1280, 720)),
+                "visible RT output should not start from the tiny diagnostic extent"
+        );
+        require(
+                presentationConfig.resolve(frameState(125L, 1920, 1080)).equals(new RtRayTracingPipeline.FrameOutputExtent(853, 480)),
+                "presentation output should downscale large render targets while CPU readback presentation is temporary"
         );
         require(
                 presentationConfig.resolve(frameState(126L, 854, 480)).equals(new RtRayTracingPipeline.FrameOutputExtent(854, 480)),
                 "presentation output should not upscale or distort a target already within budget"
+        );
+        RtRayTracingPipeline.FrameOutputConfig highResolutionConfig =
+                RtRayTracingPipeline.frameOutputConfig(0, 0, 3840 * 2160, true);
+        require(
+                highResolutionConfig.resolve(frameState(126L, 2560, 1494))
+                        .equals(new RtRayTracingPipeline.FrameOutputExtent(2560, 1494)),
+                "visible RT output should preserve native render-target resolution inside the default 4K-class budget"
         );
 
         RtRayTracingPipeline.FrameOutputConfig fixedFromWidth =
@@ -462,7 +1173,7 @@ public final class RtCoreSelfTest {
     }
 
     private static void summarizesRtFrameForegroundCoverage() {
-        int background = rgba8(8, 14, 28, 255);
+        int background = RtSceneMaterialTable.missRgba8();
         byte[] bytes = new byte[3 * Integer.BYTES];
         putPixel(bytes, 0, background);
         putPixel(bytes, 1, background);
@@ -492,21 +1203,371 @@ public final class RtCoreSelfTest {
                         true,
                         input.instances().size(),
                         input.pendingSectionBuilds(),
-                        64
+                        64,
+                        false
                 ),
                 "initial world TLAS should wait for enough sections while backlog exists"
         );
         require(
-                !RtWorldTlasCache.shouldDeferInitialBuild(false, 1, 4, 64),
+                !RtWorldTlasCache.shouldDeferInitialBuild(false, 1, 4, 64, false),
                 "existing world TLAS should stay visible while later rebuilds are deferred"
         );
         require(
-                !RtWorldTlasCache.shouldDeferInitialBuild(true, 1, 0, 64),
+                !RtWorldTlasCache.shouldDeferInitialBuild(true, 1, 0, 64, false),
                 "initial world TLAS should build sparse data when no backlog remains"
         );
         require(
-                !RtWorldTlasCache.shouldDeferInitialBuild(true, 64, 4, 64),
-                "initial world TLAS should build once the minimum useful section count is reached"
+                RtWorldTlasCache.shouldDeferInitialBuild(true, 64, 4, 64, false),
+                "default initial world TLAS must not build throwaway revisions while RT BLAS backlog remains"
+        );
+        require(
+                !RtWorldTlasCache.shouldDeferInitialBuild(true, 64, 4, 64, true),
+                "diagnostic mode may build an initial streaming TLAS once the minimum useful section count is reached"
+        );
+    }
+
+    private static void defersBackloggedStreamingWorldTlasWhenStreamingBuildsAreDisabled() {
+        require(
+                RtWorldTlasCache.shouldDeferStreamingRebuild(
+                        100L,
+                        512,
+                        120L,
+                        520,
+                        80,
+                        1_000L,
+                        2_000L,
+                        96L,
+                        64,
+                        false
+                ),
+                "explicitly disabled streaming TLAS should wait while section BLAS backlog is still changing"
+        );
+        require(
+                RtWorldTlasCache.shouldDeferStreamingRebuild(
+                        100L,
+                        512,
+                        220L,
+                        520,
+                        80,
+                        1_000L,
+                        2_000L,
+                        96L,
+                        64,
+                        false
+                ),
+                "disabled streaming TLAS should ignore large revision deltas while backlog remains"
+        );
+        require(
+                RtWorldTlasCache.shouldDeferStreamingRebuild(
+                        100L,
+                        512,
+                        120L,
+                        600,
+                        80,
+                        1_000L,
+                        2_000L,
+                        96L,
+                        64,
+                        false
+                ),
+                "disabled streaming TLAS should ignore large instance deltas while backlog remains"
+        );
+        require(
+                RtWorldTlasCache.shouldDeferStreamingRebuild(
+                        100L,
+                        512,
+                        120L,
+                        520,
+                        80,
+                        2_000L,
+                        2_000L,
+                        96L,
+                        64,
+                        false
+                ),
+                "disabled streaming TLAS should ignore elapsed streaming intervals while backlog remains"
+        );
+        require(
+                !RtWorldTlasCache.shouldDeferStreamingRebuild(
+                        100L,
+                        512,
+                        100L,
+                        512,
+                        0,
+                        1_000L,
+                        2_000L,
+                        96L,
+                        64,
+                        false
+                ),
+                "drained backlog should always allow the final current TLAS rebuild"
+        );
+    }
+
+    private static void coalescesBackloggedStreamingWorldTlasByDefault() {
+        require(
+                RtWorldTlasCache.shouldDeferStreamingRebuild(
+                        100L,
+                        512,
+                        120L,
+                        520,
+                        80,
+                        1_000L,
+                        2_000L,
+                        96L,
+                        64,
+                        true
+                ),
+                "small streaming deltas should still coalesce while the interval has not elapsed"
+        );
+        require(
+                !RtWorldTlasCache.shouldDeferStreamingRebuild(
+                        100L,
+                        512,
+                        220L,
+                        520,
+                        80,
+                        1_000L,
+                        2_000L,
+                        96L,
+                        64,
+                        true
+                ),
+                "streaming TLAS may rebuild on large revision deltas before backlog drains"
+        );
+        require(
+                !RtWorldTlasCache.shouldDeferStreamingRebuild(
+                        100L,
+                        512,
+                        120L,
+                        600,
+                        80,
+                        1_000L,
+                        2_000L,
+                        96L,
+                        64,
+                        true
+                ),
+                "streaming TLAS may rebuild on large instance deltas before backlog drains"
+        );
+        require(
+                !RtWorldTlasCache.shouldDeferStreamingRebuild(
+                        100L,
+                        512,
+                        120L,
+                        520,
+                        80,
+                        2_000L,
+                        2_000L,
+                        96L,
+                        64,
+                        true
+                ),
+                "streaming TLAS may rebuild after the streaming interval elapses"
+        );
+    }
+
+    private static void predictsWorldTlasPresentationBlockBeforeSubmission() {
+        RtSectionBlasCache.TlasBuildInput readyInput = new RtSectionBlasCache.TlasBuildInput(
+                10L,
+                List.of(RtAccelerationStructure.TlasInstance.identity(1L)),
+                RtSceneMaterialTable.bootstrapSnapshot(),
+                0,
+                0L,
+                64L
+        );
+        require(
+                RtSceneReadiness.READY_REASON.equals(RtWorldTlasCache.predictedFrameDispatchBlockReason(
+                        readyInput,
+                        RendererUpdateLoop.BacklogSnapshot.empty()
+                )),
+                "caught-up TLAS input should be predicted bindable"
+        );
+
+        RtSectionBlasCache.TlasBuildInput pendingRtInput = new RtSectionBlasCache.TlasBuildInput(
+                11L,
+                List.of(RtAccelerationStructure.TlasInstance.identity(1L)),
+                RtSceneMaterialTable.bootstrapSnapshot(),
+                3,
+                512L,
+                64L
+        );
+        require(
+                RtSceneReadiness.RT_SECTION_BUILDS_PENDING_REASON.equals(
+                        RtWorldTlasCache.predictedFrameDispatchBlockReason(
+                                pendingRtInput,
+                                RendererUpdateLoop.BacklogSnapshot.empty()
+                        )
+                ),
+                "pending RT BLAS work should be visible in TLAS bind prediction"
+        );
+
+        String rendererBacklogReason = RtWorldTlasCache.predictedFrameDispatchBlockReason(
+                readyInput,
+                new RendererUpdateLoop.BacklogSnapshot(1, 0, 0, 0, 4, 4, 4, 4, 4)
+        );
+        require(
+                RtSceneReadiness.RENDERER_BACKLOG_PENDING_REASON.equals(rendererBacklogReason),
+                "renderer-side section backlog should be visible before submitting a world TLAS rebuild"
+        );
+        require(
+                !RtWorldTlasCache.shouldDeferPresentationBlockedRebuild(rendererBacklogReason),
+                "background RT dispatch should still bind TLAS updates that are not yet safe for visual replacement"
+        );
+
+        String coverageGapReason = RtWorldTlasCache.predictedFrameDispatchBlockReason(
+                readyInput,
+                new RendererUpdateLoop.BacklogSnapshot(0, 0, 0, 0, 4, 4, 4, 4, 4, 8, 8, 0L)
+        );
+        require(
+                RtSceneReadiness.RT_SCENE_COVERAGE_GAP_REASON.equals(coverageGapReason),
+                "coverage gaps should be visible before submitting a world TLAS rebuild"
+        );
+        require(
+                !RtWorldTlasCache.shouldDeferPresentationBlockedRebuild(coverageGapReason),
+                "coverage gaps should gate presentation, not background RT descriptor updates"
+        );
+        require(
+                !RtWorldTlasCache.shouldDeferPresentationBlockedRebuild(RtSceneReadiness.RT_SECTION_BUILDS_PENDING_REASON),
+                "RT BLAS backlog is handled by the dedicated initial/streaming backlog policies"
+        );
+    }
+
+    private static void bindsCompletedStreamingWorldTlasSnapshotsForDispatch() {
+        require(
+                RtWorldTlasCache.completedWorldTlasIsBehindLatestRevision(10L, 11L),
+                "completed async world TLAS should be marked stale when newer BLAS revisions already exist"
+        );
+        require(
+                !RtWorldTlasCache.completedWorldTlasIsBehindLatestRevision(11L, 11L),
+                "current async world TLAS completion should remain bindable"
+        );
+        require(
+                !RtWorldTlasCache.completedWorldTlasIsBehindLatestRevision(12L, 11L),
+                "a completion newer than the last observed revision should not be marked stale"
+        );
+        require(
+                expectFailure(() -> RtWorldTlasCache.completedWorldTlasIsBehindLatestRevision(-1L, 11L))
+                        instanceof IllegalArgumentException,
+                "invalid completed TLAS revision should be rejected"
+        );
+    }
+
+    private static void defersWorldTlasDescriptorMutationWhileFrameIsPending() {
+        require(
+                RtWorldTlasCache.shouldPollCompletedWorldTlasBuild(true),
+                "completed world TLAS builds may be promoted when descriptors are not used by an in-flight frame"
+        );
+        require(
+                !RtWorldTlasCache.shouldPollCompletedWorldTlasBuild(false),
+                "completed world TLAS builds must not be promoted while a frame may still read old descriptors"
+        );
+        require(
+                RtWorldTlasCache.shouldDeferWorldTlasCompletionForDescriptor(false, true),
+                "pending world TLAS completion should be retained until descriptor updates are safe"
+        );
+        require(
+                !RtWorldTlasCache.shouldDeferWorldTlasCompletionForDescriptor(false, false),
+                "no pending world TLAS means there is no completion to retain"
+        );
+        require(
+                !RtWorldTlasCache.shouldDeferWorldTlasCompletionForDescriptor(true, true),
+                "safe descriptors should let completed world TLAS updates bind immediately"
+        );
+        require(
+                RtWorldTlasCache.shouldDeferEmptyWorldTransitionForDescriptor(false, true),
+                "live world TLAS must not be closed while an in-flight frame may still reference it"
+        );
+        require(
+                !RtWorldTlasCache.shouldDeferEmptyWorldTransitionForDescriptor(false, false),
+                "an already-empty world has no live TLAS descriptor hazard"
+        );
+        require(
+                !RtWorldTlasCache.shouldDeferEmptyWorldTransitionForDescriptor(true, true),
+                "empty-world transition may close live TLAS once descriptors are idle"
+        );
+    }
+
+    private static void preservesLiveWorldTlasAcrossTransientEmptyInput() {
+        RendererUpdateLoop.BacklogSnapshot idleBacklog = RendererUpdateLoop.BacklogSnapshot.empty();
+        RendererUpdateLoop.BacklogSnapshot activeBacklog = new RendererUpdateLoop.BacklogSnapshot(
+                1,
+                0,
+                0,
+                0,
+                4,
+                4,
+                4,
+                4,
+                4
+        );
+
+        require(
+                RtWorldTlasCache.shouldDeferEmptyWorldTransition(true, false, idleBacklog, 1, 120),
+                "live world TLAS should survive a transient empty BLAS snapshot"
+        );
+        require(
+                RtWorldTlasCache.shouldDeferEmptyWorldTransition(true, true, idleBacklog, 120, 120),
+                "pending async world TLAS build should keep the live TLAS bound"
+        );
+        require(
+                RtWorldTlasCache.shouldDeferEmptyWorldTransition(true, false, activeBacklog, 120, 120),
+                "renderer backlog should keep the live TLAS bound while scene extraction is catching up"
+        );
+        require(
+                !RtWorldTlasCache.shouldDeferEmptyWorldTransition(true, false, idleBacklog, 120, 120),
+                "stable empty input may transition to an empty world once all rebuild work is idle"
+        );
+        require(
+                !RtWorldTlasCache.shouldDeferEmptyWorldTransition(false, true, activeBacklog, 1, 120),
+                "without a live TLAS there is nothing to preserve from an empty input"
+        );
+    }
+
+    private static void protectsOnlyLiveWorldTlasSectionRevisions() {
+        require(
+                RtWorldTlasCache.protectedSectionRevision(false, -1L, -1L) == Long.MAX_VALUE,
+                "no live world TLAS should let retired section BLAS close immediately"
+        );
+        require(
+                RtWorldTlasCache.protectedSectionRevision(false, -1L, 42L) == 42L,
+                "pending async world TLAS must protect the section BLAS revision it was built from"
+        );
+        require(
+                RtWorldTlasCache.protectedSectionRevision(true, 40L, -1L) == 40L,
+                "current world TLAS must protect its built section BLAS revision"
+        );
+        require(
+                RtWorldTlasCache.protectedSectionRevision(true, 40L, 57L) == 40L,
+                "overlapping current and pending world TLAS must protect the oldest live revision"
+        );
+        require(
+                expectFailure(() -> RtWorldTlasCache.protectedSectionRevision(true, -1L, -1L))
+                        instanceof IllegalArgumentException,
+                "a live world TLAS without a built revision is invalid"
+        );
+    }
+
+    private static void selectsExternalMemoryTypeFromCompatibleDeviceLocalHeap() {
+        int deviceLocal = 0x1;
+        int hostVisible = 0x2;
+        int[] memoryTypeFlags = {
+                hostVisible,
+                deviceLocal,
+                deviceLocal | hostVisible
+        };
+
+        require(
+                VulkanWin32ExternalMemoryProbe.selectMemoryTypeIndex(0b110, memoryTypeFlags, deviceLocal) == 1,
+                "external memory probe should prefer the first compatible device-local heap"
+        );
+        require(
+                VulkanWin32ExternalMemoryProbe.selectMemoryTypeIndex(0b001, memoryTypeFlags, deviceLocal) == -1,
+                "external memory probe should reject incompatible required flags"
+        );
+        require(
+                VulkanWin32ExternalMemoryProbe.selectMemoryTypeIndex(0b1000, memoryTypeFlags, 0) == -1,
+                "external memory probe should reject bits outside the reported memory type array"
         );
     }
 
@@ -731,6 +1792,15 @@ public final class RtCoreSelfTest {
                 3.0D,
                 10.0F,
                 20.0F,
+                0.0F,
+                0.0F,
+                -1.0F,
+                1.0F,
+                0.0F,
+                0.0F,
+                0.0F,
+                1.0F,
+                0.0F,
                 1.0F,
                 1.0F,
                 1.0F,
@@ -740,6 +1810,295 @@ public final class RtCoreSelfTest {
                 false,
                 true
         );
+    }
+
+    private static RendererFrameState frameStateWithBasis(
+            long sequence,
+            float forwardX,
+            float forwardY,
+            float forwardZ,
+            float rightX,
+            float rightY,
+            float rightZ,
+            float upX,
+            float upY,
+            float upZ
+    ) {
+        return new RendererFrameState(
+                sequence,
+                true,
+                640,
+                360,
+                1.0D,
+                2.0D,
+                3.0D,
+                10.0F,
+                20.0F,
+                forwardX,
+                forwardY,
+                forwardZ,
+                rightX,
+                rightY,
+                rightZ,
+                upX,
+                upY,
+                upZ,
+                1.0F,
+                1.0F,
+                1.0F,
+                0.0F,
+                -1.0F,
+                0.0F,
+                false,
+                true
+        );
+    }
+
+    private static RendererFrameState frameStateWithBasisAndProjection(
+            long sequence,
+            float forwardX,
+            float forwardY,
+            float forwardZ,
+            float rightX,
+            float rightY,
+            float rightZ,
+            float upX,
+            float upY,
+            float upZ,
+            float projection00,
+            float projection11
+    ) {
+        return new RendererFrameState(
+                sequence,
+                true,
+                1920,
+                1080,
+                1.0D,
+                2.0D,
+                3.0D,
+                0.0F,
+                0.0F,
+                forwardX,
+                forwardY,
+                forwardZ,
+                rightX,
+                rightY,
+                rightZ,
+                upX,
+                upY,
+                upZ,
+                projection00,
+                projection11,
+                1.0F,
+                0.0F,
+                -1.0F,
+                0.0F,
+                false,
+                true
+        );
+    }
+
+    private static void assertSteepPitchRayIsFiniteAndBounded(SimulatedPlayerCamera camera, String message) {
+        RendererFrameState frameState = camera.toFrameState();
+        CameraRayMath.RayScale rayScale = CameraRayMath.rayScale(frameState, 1920, 1080);
+        require(rayScale.horizontalFromProjection(), message + " should keep horizontal projection scale");
+        require(rayScale.verticalFromProjection(), message + " should keep vertical projection scale");
+        require(rayScale.horizontalTan() < 1.1F, message + " horizontal tan should stay bounded");
+        require(rayScale.verticalTan() < 0.6F, message + " vertical tan should stay bounded");
+
+        CameraRayMath.RayDirection center = CameraRayMath.screenRay(frameState, 0.0F, 0.0F, rayScale);
+        CameraRayMath.RayDirection top = CameraRayMath.screenRay(frameState, 0.0F, 1.0F, rayScale);
+        CameraRayMath.RayDirection bottom = CameraRayMath.screenRay(frameState, 0.0F, -1.0F, rayScale);
+        float expectedSign = Math.signum(camera.pitchUpDegrees());
+        require(expectedSign != 0.0F, message + " requires non-zero pitch");
+        require(center.y() * expectedSign > 0.99F, message + " center ray should follow steep pitch");
+        require(top.y() * expectedSign > 0.75F, message + " top ray should remain finite near steep pitch");
+        require(bottom.y() * expectedSign > 0.75F, message + " bottom ray should remain finite near steep pitch");
+    }
+
+    private record SimulatedPlayerCamera(
+            long sequence,
+            double x,
+            double y,
+            double z,
+            float yawRightDegrees,
+            float pitchUpDegrees
+    ) {
+        private static final float PROJECTION_60_DEGREE_VERTICAL_M00 = 0.97427857F;
+        private static final float PROJECTION_60_DEGREE_VERTICAL_M11 = 1.7320508F;
+
+        private SimulatedPlayerCamera {
+            require(sequence >= 0L, "simulated camera sequence must not be negative");
+            require(Double.isFinite(x), "simulated camera x must be finite");
+            require(Double.isFinite(y), "simulated camera y must be finite");
+            require(Double.isFinite(z), "simulated camera z must be finite");
+            require(Float.isFinite(yawRightDegrees), "simulated camera yaw must be finite");
+            require(Float.isFinite(pitchUpDegrees), "simulated camera pitch must be finite");
+            require(Math.abs(pitchUpDegrees) < 90.0F, "simulated camera pitch must stay inside the finite view cone");
+        }
+
+        private static SimulatedPlayerCamera fromYawRightAndPitch(
+                long sequence,
+                double x,
+                double y,
+                double z,
+                float yawRightDegrees,
+                float pitchUpDegrees
+        ) {
+            return new SimulatedPlayerCamera(sequence, x, y, z, yawRightDegrees, pitchUpDegrees);
+        }
+
+        private RendererFrameState toFrameState() {
+            CameraBasis basis = basis();
+            return new RendererFrameState(
+                    sequence,
+                    true,
+                    1920,
+                    1080,
+                    x,
+                    y,
+                    z,
+                    pitchUpDegrees,
+                    yawRightDegrees,
+                    basis.forwardX(),
+                    basis.forwardY(),
+                    basis.forwardZ(),
+                    basis.rightX(),
+                    basis.rightY(),
+                    basis.rightZ(),
+                    basis.upX(),
+                    basis.upY(),
+                    basis.upZ(),
+                    PROJECTION_60_DEGREE_VERTICAL_M00,
+                    PROJECTION_60_DEGREE_VERTICAL_M11,
+                    1.0F,
+                    0.0F,
+                    -1.0F,
+                    0.0F,
+                    false,
+                    true
+            );
+        }
+
+        private SimulatedPosition moveForward(double distance) {
+            CameraBasis basis = basis();
+            return moveHorizontal(basis.forwardX(), basis.forwardZ(), distance);
+        }
+
+        private SimulatedPosition moveBackward(double distance) {
+            CameraBasis basis = basis();
+            return moveHorizontal(-basis.forwardX(), -basis.forwardZ(), distance);
+        }
+
+        private SimulatedPosition strafeRight(double distance) {
+            CameraBasis basis = basis();
+            return moveHorizontal(basis.rightX(), basis.rightZ(), distance);
+        }
+
+        private SimulatedPosition strafeLeft(double distance) {
+            CameraBasis basis = basis();
+            return moveHorizontal(-basis.rightX(), -basis.rightZ(), distance);
+        }
+
+        private SimulatedPlayerCamera turnRight(float degrees) {
+            return new SimulatedPlayerCamera(sequence + 1L, x, y, z, yawRightDegrees + degrees, pitchUpDegrees);
+        }
+
+        private SimulatedPlayerCamera turnLeft(float degrees) {
+            return turnRight(-degrees);
+        }
+
+        private SimulatedPlayerCamera withPitch(float pitchUpDegrees) {
+            return new SimulatedPlayerCamera(sequence + 1L, x, y, z, yawRightDegrees, pitchUpDegrees);
+        }
+
+        private float forwardX() {
+            return basis().forwardX();
+        }
+
+        private float rightX() {
+            return basis().rightX();
+        }
+
+        private float rightZ() {
+            return basis().rightZ();
+        }
+
+        private CameraBasis basis() {
+            double yaw = Math.toRadians(yawRightDegrees);
+            double pitch = Math.toRadians(pitchUpDegrees);
+            float sinYaw = (float) Math.sin(yaw);
+            float cosYaw = (float) Math.cos(yaw);
+            float sinPitch = (float) Math.sin(pitch);
+            float cosPitch = (float) Math.cos(pitch);
+
+            float forwardX = sinYaw * cosPitch;
+            float forwardY = sinPitch;
+            float forwardZ = -cosYaw * cosPitch;
+            float rightX = cosYaw;
+            float rightY = 0.0F;
+            float rightZ = sinYaw;
+            float upX = rightY * forwardZ - rightZ * forwardY;
+            float upY = rightZ * forwardX - rightX * forwardZ;
+            float upZ = rightX * forwardY - rightY * forwardX;
+            return CameraBasis.normalized(forwardX, forwardY, forwardZ, rightX, rightY, rightZ, upX, upY, upZ);
+        }
+
+        private SimulatedPosition moveHorizontal(float directionX, float directionZ, double distance) {
+            require(Double.isFinite(distance), "simulated movement distance must be finite");
+            double length = Math.sqrt(directionX * directionX + directionZ * directionZ);
+            require(length > 1.0e-6D, "simulated horizontal movement direction must be non-zero");
+            double scale = distance / length;
+            return new SimulatedPosition(x + directionX * scale, y, z + directionZ * scale);
+        }
+    }
+
+    private record CameraBasis(
+            float forwardX,
+            float forwardY,
+            float forwardZ,
+            float rightX,
+            float rightY,
+            float rightZ,
+            float upX,
+            float upY,
+            float upZ
+    ) {
+        private static CameraBasis normalized(
+                float forwardX,
+                float forwardY,
+                float forwardZ,
+                float rightX,
+                float rightY,
+                float rightZ,
+                float upX,
+                float upY,
+                float upZ
+        ) {
+            float forwardLength = vectorLength(forwardX, forwardY, forwardZ, "simulated camera forward");
+            float rightLength = vectorLength(rightX, rightY, rightZ, "simulated camera right");
+            float upLength = vectorLength(upX, upY, upZ, "simulated camera up");
+            return new CameraBasis(
+                    forwardX / forwardLength,
+                    forwardY / forwardLength,
+                    forwardZ / forwardLength,
+                    rightX / rightLength,
+                    rightY / rightLength,
+                    rightZ / rightLength,
+                    upX / upLength,
+                    upY / upLength,
+                    upZ / upLength
+            );
+        }
+
+        private static float vectorLength(float x, float y, float z, String name) {
+            float lengthSquared = x * x + y * y + z * z;
+            require(Float.isFinite(lengthSquared) && lengthSquared > 1.0e-12F, name + " must be finite and non-zero");
+            return (float) Math.sqrt(lengthSquared);
+        }
+    }
+
+    private record SimulatedPosition(double x, double y, double z) {
     }
 
     private static int rgba8(int red, int green, int blue, int alpha) {
@@ -760,6 +2119,24 @@ public final class RtCoreSelfTest {
         }
     }
 
+    private static void requireNear(float actual, float expected, String message) {
+        if (Math.abs(actual - expected) > 1.0e-5F) {
+            throw new AssertionError(message + ": expected=" + expected + ", actual=" + actual);
+        }
+    }
+
+    private static void requireDirection(
+            CameraRayMath.RayDirection actual,
+            float expectedX,
+            float expectedY,
+            float expectedZ,
+            String message
+    ) {
+        requireNear(actual.x(), expectedX, message + " x");
+        requireNear(actual.y(), expectedY, message + " y");
+        requireNear(actual.z(), expectedZ, message + " z");
+    }
+
     private static RuntimeException expectFailure(Runnable runnable) {
         try {
             runnable.run();
@@ -767,5 +2144,13 @@ public final class RtCoreSelfTest {
             return ex;
         }
         throw new AssertionError("expected failure");
+    }
+
+    private static void restoreProperty(String name, String value) {
+        if (value == null) {
+            System.clearProperty(name);
+        } else {
+            System.setProperty(name, value);
+        }
     }
 }

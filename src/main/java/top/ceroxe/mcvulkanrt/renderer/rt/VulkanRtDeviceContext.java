@@ -5,6 +5,10 @@ import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.KHRAccelerationStructure;
 import org.lwjgl.vulkan.KHRBufferDeviceAddress;
 import org.lwjgl.vulkan.KHRDeferredHostOperations;
+import org.lwjgl.vulkan.KHRExternalMemory;
+import org.lwjgl.vulkan.KHRExternalMemoryWin32;
+import org.lwjgl.vulkan.KHRExternalSemaphore;
+import org.lwjgl.vulkan.KHRExternalSemaphoreWin32;
 import org.lwjgl.vulkan.KHRPipelineLibrary;
 import org.lwjgl.vulkan.KHRRayTracingPipeline;
 import org.lwjgl.vulkan.KHRShaderFloatControls;
@@ -18,14 +22,19 @@ import org.lwjgl.vulkan.VkDevice;
 import org.lwjgl.vulkan.VkDeviceCreateInfo;
 import org.lwjgl.vulkan.VkDeviceQueueCreateInfo;
 import org.lwjgl.vulkan.VkExtensionProperties;
+import org.lwjgl.vulkan.VkExternalImageFormatProperties;
+import org.lwjgl.vulkan.VkExternalMemoryProperties;
 import org.lwjgl.vulkan.VkFormatProperties;
+import org.lwjgl.vulkan.VkImageFormatProperties2;
 import org.lwjgl.vulkan.VkInstance;
 import org.lwjgl.vulkan.VkInstanceCreateInfo;
 import org.lwjgl.vulkan.VkPhysicalDevice;
 import org.lwjgl.vulkan.VkPhysicalDeviceAccelerationStructurePropertiesKHR;
 import org.lwjgl.vulkan.VkPhysicalDeviceAccelerationStructureFeaturesKHR;
 import org.lwjgl.vulkan.VkPhysicalDeviceBufferDeviceAddressFeatures;
+import org.lwjgl.vulkan.VkPhysicalDeviceExternalImageFormatInfo;
 import org.lwjgl.vulkan.VkPhysicalDeviceFeatures2;
+import org.lwjgl.vulkan.VkPhysicalDeviceImageFormatInfo2;
 import org.lwjgl.vulkan.VkPhysicalDeviceProperties;
 import org.lwjgl.vulkan.VkPhysicalDeviceProperties2;
 import org.lwjgl.vulkan.VkPhysicalDeviceRayTracingPipelineFeaturesKHR;
@@ -34,6 +43,7 @@ import org.lwjgl.vulkan.VkQueueFamilyProperties;
 import org.lwjgl.util.vma.Vma;
 import org.lwjgl.util.vma.VmaAllocatorCreateInfo;
 import org.lwjgl.util.vma.VmaVulkanFunctions;
+import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
 
@@ -49,15 +59,20 @@ import java.util.Set;
  *
  * <p>这个 context 建立独立的 Vulkan instance、logical device、queue、VMA allocator
  * 和第一批 RT native resource，用来证明 capability gate 之后可以可靠进入真实
- * Vulkan RT 调用路径。它仍不创建 surface、swapchain、descriptor pool、SBT
- * 或 shader pipeline。</p>
+ * Vulkan RT 调用路径。它会创建 RT pipeline、descriptor、storage image 和 SBT，
+ * 但仍不拥有 Minecraft window surface、swapchain 或 final present。</p>
  */
 final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     private static final String APPLICATION_NAME = "MCVulkanRT";
     private static final String ENGINE_NAME = "MCVulkanRT-RTCore";
     private static final long BOOTSTRAP_BUFFER_BYTES = 4096L;
+    private static final long INITIAL_WORLD_TLAS_BIND_LOGS = 4L;
+    private static final long WORLD_TLAS_BIND_LOG_INTERVAL = 128L;
+    private static final long INITIAL_WORLD_TLAS_DISPATCH_LOGS = 4L;
+    private static final long WORLD_TLAS_DISPATCH_LOG_INTERVAL = 128L;
 
     private final VkDevice device;
+    private final VkPhysicalDevice physicalDevice;
     private final VkQueue queue;
     private final long allocator;
     private final RtCommandContext commandContext;
@@ -73,9 +88,21 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     private final int queueFamilyIndex;
     private final int accelerationStructureScratchAlignment;
     private final List<String> enabledExtensions;
+    private final ExternalInteropSupport externalInteropSupport;
+    private final VulkanWin32ExternalMemoryProbe.Result externalMemoryProbe;
+    private final VulkanWin32ExternalSemaphoreProbe.Result externalSemaphoreProbe;
+    private PendingWorldSceneBind pendingWorldSceneBind;
+    private long asyncSceneBindSubmissions;
+    private long asyncSceneBindCompletions;
+    private long asyncSceneBindPollsNotReady;
+    private long asyncSceneBindDescriptorDeferrals;
+    private long asyncSceneBindReplacements;
+    private long loggedWorldTlasBinds;
+    private long lastLoggedWorldTlasDispatches;
 
     private VulkanRtDeviceContext(
             VkDevice device,
+            VkPhysicalDevice physicalDevice,
             VkQueue queue,
             long allocator,
             RtCommandContext commandContext,
@@ -90,9 +117,13 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             String deviceName,
             int queueFamilyIndex,
             int accelerationStructureScratchAlignment,
-            List<String> enabledExtensions
+            List<String> enabledExtensions,
+            ExternalInteropSupport externalInteropSupport,
+            VulkanWin32ExternalMemoryProbe.Result externalMemoryProbe,
+            VulkanWin32ExternalSemaphoreProbe.Result externalSemaphoreProbe
     ) {
         this.device = Objects.requireNonNull(device, "device");
+        this.physicalDevice = Objects.requireNonNull(physicalDevice, "physicalDevice");
         this.queue = Objects.requireNonNull(queue, "queue");
         this.allocator = allocator;
         this.commandContext = Objects.requireNonNull(commandContext, "commandContext");
@@ -108,6 +139,9 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         this.queueFamilyIndex = queueFamilyIndex;
         this.accelerationStructureScratchAlignment = accelerationStructureScratchAlignment;
         this.enabledExtensions = List.copyOf(enabledExtensions);
+        this.externalInteropSupport = Objects.requireNonNull(externalInteropSupport, "externalInteropSupport");
+        this.externalMemoryProbe = Objects.requireNonNull(externalMemoryProbe, "externalMemoryProbe");
+        this.externalSemaphoreProbe = Objects.requireNonNull(externalSemaphoreProbe, "externalSemaphoreProbe");
     }
 
     static VulkanRtDeviceContext open(VulkanRtCapabilityProbe.Result capability, RtResourceScope parentScope) {
@@ -145,6 +179,22 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             RtRayTracingPipelineProperties rayTracingPipelineProperties =
                     RtRayTracingPipelineProperties.query(stack, physicalDevice.device());
             requireBootstrapStorageImageFormat(stack, physicalDevice.device());
+            ExternalInteropSupport externalInteropSupport = queryExternalInteropSupport(
+                    stack,
+                    physicalDevice.device(),
+                    physicalDevice.properties().apiVersion(),
+                    enabledExtensions
+            );
+            VulkanWin32ExternalMemoryProbe.Result externalMemoryProbe = runExternalMemoryProbe(
+                    physicalDevice.device(),
+                    device,
+                    externalInteropSupport
+            );
+            VulkanWin32ExternalSemaphoreProbe.Result externalSemaphoreProbe = runExternalSemaphoreProbe(
+                    physicalDevice.device(),
+                    device,
+                    externalInteropSupport
+            );
 
             long allocator = createAllocator(
                     stack,
@@ -200,7 +250,9 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             contextScope.retain("rt world tlas cache", worldTlasCache);
             RtRayTracingPipeline rayTracingPipeline = RtRayTracingPipeline.create(
                     device,
+                    physicalDevice.device(),
                     allocator,
+                    externalInteropSupport.dedicatedOnly(),
                     commandContext,
                     bootstrapTlas,
                     sceneMaterialTable,
@@ -211,9 +263,9 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                     checkVk(VK10.vkQueueWaitIdle(queue), "vkQueueWaitIdle.closeBarrier")
             );
 
-            parentScope.retain("vulkan RT device context", contextScope);
-            return new VulkanRtDeviceContext(
+            VulkanRtDeviceContext context = new VulkanRtDeviceContext(
                     device,
+                    physicalDevice.device(),
                     queue,
                     allocator,
                     commandContext,
@@ -228,8 +280,14 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                     physicalDevice.properties().deviceNameString(),
                     queueFamilyIndex,
                     scratchAlignment,
-                    enabledExtensions
+                    enabledExtensions,
+                    externalInteropSupport,
+                    externalMemoryProbe,
+                    externalSemaphoreProbe
             );
+            contextScope.retain("pending world scene bind", context::closePendingWorldSceneBind);
+            parentScope.retain("vulkan RT device context", contextScope);
+            return context;
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             contextScope.close();
             throw ex;
@@ -247,18 +305,302 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             );
         }
         sectionBlasCache.processFrameBudget();
-        RtWorldTlasCache.WorldTlasUpdate updatedWorldTlas = worldTlasCache.processFrameBudget(sectionBlasCache);
+        boolean worldSceneDescriptorsCanBeUpdated = rayTracingPipeline.canUpdateWorldSceneDescriptors();
+        completePendingWorldSceneBindIfReady(update, worldSceneDescriptorsCanBeUpdated);
+        worldSceneDescriptorsCanBeUpdated = worldSceneDescriptorsCanBeUpdated && pendingWorldSceneBind == null;
+        RtWorldTlasCache.WorldTlasUpdate updatedWorldTlas =
+                worldTlasCache.processFrameBudget(
+                        sectionBlasCache,
+                        update.backlogSnapshot(),
+                        worldSceneDescriptorsCanBeUpdated
+                );
         if (updatedWorldTlas != null) {
-            boolean materialBuffersChanged = sceneMaterialTable.upload(commandContext, updatedWorldTlas.materialSnapshot());
-            rayTracingPipeline.bindWorldScene(updatedWorldTlas.topLevelAccelerationStructure(), sceneMaterialTable, materialBuffersChanged);
+            bindWorldTlasForRtDispatch(updatedWorldTlas, update);
         }
-        sectionBlasCache.releaseRetiredBlasesThrough(worldTlasCache.protectedSectionRevision());
-        rayTracingPipeline.dispatchFrameIfDue(commandContext, update.frameState());
+        sectionBlasCache.releaseRetiredBlasesThrough(protectedSectionRevision());
+        RtSceneReadiness readiness = sceneReadiness();
+        boolean frameDispatchUseful = readiness.isWorldTlasDispatchUseful();
+        long previousDispatches = rayTracingPipeline.runtimeActivity().frameDispatches();
+        rayTracingPipeline.dispatchFrameIfDue(commandContext, update.frameState(), frameDispatchUseful);
+        maybeLogWorldTlasDispatch(previousDispatches, frameDispatchUseful, readiness);
+    }
+
+    private void bindWorldTlasForRtDispatch(
+            RtWorldTlasCache.WorldTlasUpdate updatedWorldTlas,
+            RendererFrameUpdate update
+    ) {
+        RtSceneReadiness readiness = worldTlasCache.readiness();
+        String bindReason = readiness.frameDispatchBlockReason(update.backlogSnapshot());
+        try {
+            RtSceneMaterialTable.PendingUpload materialUpload =
+                    sceneMaterialTable.submitUploadAsync(commandContext, updatedWorldTlas.materialSnapshot());
+            if (materialUpload == null) {
+                bindWorldSceneDescriptors(updatedWorldTlas, false, bindReason);
+                return;
+            }
+            replacePendingWorldSceneBind(
+                    new PendingWorldSceneBind(updatedWorldTlas, materialUpload, bindReason),
+                    "replacedByNewWorldScene"
+            );
+            asyncSceneBindSubmissions++;
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            worldTlasCache.rollbackUnboundWorldTlas(updatedWorldTlas, ex);
+            throw ex;
+        }
+    }
+
+    private void completePendingWorldSceneBindIfReady(
+            RendererFrameUpdate update,
+            boolean worldSceneDescriptorsCanBeUpdated
+    ) {
+        PendingWorldSceneBind pending = pendingWorldSceneBind;
+        if (pending == null) {
+            return;
+        }
+        if (!worldSceneDescriptorsCanBeUpdated) {
+            asyncSceneBindDescriptorDeferrals++;
+            return;
+        }
+
+        RtSceneMaterialTable.ActivatedUpload activatedUpload =
+                sceneMaterialTable.activateUploadIfReady(pending.materialUpload());
+        if (activatedUpload == null) {
+            asyncSceneBindPollsNotReady++;
+            return;
+        }
+
+        try {
+            rayTracingPipeline.bindWorldScene(
+                    pending.worldTlasUpdate().topLevelAccelerationStructure(),
+                    sceneMaterialTable,
+                    activatedUpload.materialBuffersChanged()
+            );
+            activatedUpload.commit();
+            pendingWorldSceneBind = null;
+            asyncSceneBindCompletions++;
+            worldTlasCache.commitBoundWorldTlas(
+                    pending.worldTlasUpdate(),
+                    pending.bindReason(update)
+            );
+            maybeLogWorldTlasBound(
+                    pending.worldTlasUpdate().revision(),
+                    pending.worldTlasUpdate().instanceCount(),
+                    pending.bindReason(update)
+            );
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            pendingWorldSceneBind = null;
+            try {
+                activatedUpload.rollback();
+            } catch (RuntimeException rollbackFailure) {
+                ex.addSuppressed(rollbackFailure);
+            }
+            worldTlasCache.rollbackUnboundWorldTlas(pending.worldTlasUpdate(), ex);
+            throw ex;
+        }
+    }
+
+    private void bindWorldSceneDescriptors(
+            RtWorldTlasCache.WorldTlasUpdate updatedWorldTlas,
+            boolean materialBuffersChanged,
+            String bindReason
+    ) {
+        rayTracingPipeline.bindWorldScene(
+                updatedWorldTlas.topLevelAccelerationStructure(),
+                sceneMaterialTable,
+                materialBuffersChanged
+        );
+        worldTlasCache.commitBoundWorldTlas(updatedWorldTlas, bindReason);
+        maybeLogWorldTlasBound(updatedWorldTlas.revision(), updatedWorldTlas.instanceCount(), bindReason);
+    }
+
+    private void maybeLogWorldTlasBound(long revision, int instances, String bindReason) {
+        loggedWorldTlasBinds++;
+        if (loggedWorldTlasBinds > INITIAL_WORLD_TLAS_BIND_LOGS
+                && loggedWorldTlasBinds % WORLD_TLAS_BIND_LOG_INTERVAL != 0L) {
+            return;
+        }
+        MCVulkanRT.LOGGER.info(
+                "rt world TLAS bound for dispatch: revision={}, instances={}, bindReason={}, {}",
+                revision,
+                instances,
+                bindReason,
+                worldTlasCache.readiness().asLogFragment()
+        );
+    }
+
+    private void replacePendingWorldSceneBind(PendingWorldSceneBind replacement, String reason) {
+        PendingWorldSceneBind previous = pendingWorldSceneBind;
+        pendingWorldSceneBind = Objects.requireNonNull(replacement, "replacement");
+        if (previous == null) {
+            return;
+        }
+        asyncSceneBindReplacements++;
+        try {
+            previous.close();
+        } catch (RuntimeException ex) {
+            worldTlasCache.rollbackUnboundWorldTlas(previous.worldTlasUpdate(), ex);
+            throw ex;
+        }
+        worldTlasCache.discardUnboundWorldTlas(previous.worldTlasUpdate(), reason);
+    }
+
+    private long protectedSectionRevision() {
+        long protectedRevision = worldTlasCache.protectedSectionRevision();
+        PendingWorldSceneBind pending = pendingWorldSceneBind;
+        if (pending == null) {
+            return protectedRevision;
+        }
+        return Math.min(protectedRevision, pending.worldTlasUpdate().previousRevision());
+    }
+
+    private void closePendingWorldSceneBind() {
+        PendingWorldSceneBind pending = pendingWorldSceneBind;
+        if (pending == null) {
+            return;
+        }
+        pendingWorldSceneBind = null;
+        pending.close();
+    }
+
+    private void maybeLogWorldTlasDispatch(
+            long previousDispatches,
+            boolean frameDispatchUseful,
+            RtSceneReadiness readiness
+    ) {
+        RtCore.RuntimeActivity activity = rayTracingPipeline.runtimeActivity();
+        if (activity.frameDispatches() <= previousDispatches
+                || activity.frameDispatches() == lastLoggedWorldTlasDispatches
+                || !readiness.worldTlasReady()
+                || !frameDispatchUseful) {
+            return;
+        }
+        lastLoggedWorldTlasDispatches = activity.frameDispatches();
+        if (activity.frameDispatches() > INITIAL_WORLD_TLAS_DISPATCH_LOGS
+                && activity.frameDispatches() % WORLD_TLAS_DISPATCH_LOG_INTERVAL != 0L) {
+            return;
+        }
+        MCVulkanRT.LOGGER.info(
+                "rt world TLAS dispatch active: {}, frameDispatchUseful={}, {}",
+                activity.asLogFragment(),
+                frameDispatchUseful,
+                readiness.asLogFragment()
+        );
     }
 
     @Override
     public RtFrameSnapshot latestFrameSnapshot() {
         return rayTracingPipeline.latestFrameSnapshot();
+    }
+
+    @Override
+    public long latestSharedFrameSequence() {
+        if (!externalInteropSupport.gpuInteropCandidate() || !externalMemoryProbe.successful()) {
+            return -1L;
+        }
+        return rayTracingPipeline.latestSharedFrameSequence();
+    }
+
+    @Override
+    public RtCore.SharedFrameImage exportLatestSharedFrameImage() {
+        if (!externalInteropSupport.gpuInteropCandidate() || !externalMemoryProbe.successful()) {
+            return null;
+        }
+        return rayTracingPipeline.exportLatestSharedFrameImage();
+    }
+
+    @Override
+    public RtCore.RuntimeActivity runtimeActivity() {
+        return rayTracingPipeline.runtimeActivity();
+    }
+
+    @Override
+    public RtSceneReadiness sceneReadiness() {
+        RtSceneReadiness readiness = worldTlasCache.readiness();
+        PendingWorldSceneBind pending = pendingWorldSceneBind;
+        if (pending == null) {
+            return readiness;
+        }
+        return new RtSceneReadiness(
+                pending.worldTlasUpdate().previousTopLevelAccelerationStructure() != null,
+                readiness.observedInstances(),
+                readiness.pendingRtSectionBuilds(),
+                readiness.pendingRtTriangles(),
+                readiness.cachedRtTriangles(),
+                pending.worldTlasUpdate().previousRevision(),
+                readiness.latestRevision(),
+                true
+        );
+    }
+
+    @Override
+    public RtCore.OpenGlExternalMemoryInteropProbe probeOpenGlExternalMemoryInterop() {
+        if (!externalInteropSupport.gpuInteropCandidate()) {
+            return RtCore.OpenGlExternalMemoryInteropProbe.skipped(externalInteropSupport.reason());
+        }
+        if (!externalMemoryProbe.successful()) {
+            return RtCore.OpenGlExternalMemoryInteropProbe.skipped("vulkanExternalMemoryProbeNotReady:"
+                    + externalMemoryProbe.reason());
+        }
+        VulkanWin32ExternalMemoryProbe.ExportedImage exportedImage = null;
+        try {
+            exportedImage = VulkanWin32ExternalMemoryProbe.exportImage(
+                    physicalDevice,
+                    device,
+                    RtRayTracingPipeline.bootstrapOutputFormat(),
+                    externalInteropSupport.dedicatedOnly()
+            );
+            return OpenGlVulkanExternalMemoryProbe.importExternalImage(exportedImage);
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            return RtCore.OpenGlExternalMemoryInteropProbe.failed(
+                    ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""),
+                    VulkanWin32ExternalMemoryProbe.PROBE_WIDTH,
+                    VulkanWin32ExternalMemoryProbe.PROBE_HEIGHT,
+                    RtRayTracingPipeline.bootstrapOutputFormat(),
+                    VulkanWin32ExternalMemoryProbe.GL_RGBA8_INTERNAL_FORMAT,
+                    exportedImage == null ? 0L : exportedImage.allocationSize(),
+                    exportedImage == null ? -1 : exportedImage.memoryTypeIndex(),
+                    externalInteropSupport.dedicatedOnly(),
+                    false,
+                    false,
+                    exportedImage != null && exportedImage.handleClosed(),
+                    false,
+                    false,
+                    0
+            );
+        } finally {
+            if (exportedImage != null) {
+                exportedImage.close();
+            }
+        }
+    }
+
+    @Override
+    public RtCore.OpenGlExternalSemaphoreInteropProbe probeOpenGlExternalSemaphoreInterop() {
+        if (!externalInteropSupport.gpuInteropCandidate()) {
+            return RtCore.OpenGlExternalSemaphoreInteropProbe.skipped(externalInteropSupport.reason());
+        }
+        if (!externalSemaphoreProbe.successful()) {
+            return RtCore.OpenGlExternalSemaphoreInteropProbe.skipped("vulkanExternalSemaphoreProbeNotReady:"
+                    + externalSemaphoreProbe.reason());
+        }
+        VulkanWin32ExternalSemaphoreProbe.ExportedSemaphore exportedSemaphore = null;
+        try {
+            exportedSemaphore = VulkanWin32ExternalSemaphoreProbe.exportSemaphore(device);
+            return OpenGlVulkanExternalSemaphoreProbe.importExternalSemaphore(exportedSemaphore);
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            return RtCore.OpenGlExternalSemaphoreInteropProbe.failed(
+                    ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""),
+                    0,
+                    false,
+                    false,
+                    exportedSemaphore != null && exportedSemaphore.handleClosed(),
+                    0
+            );
+        } finally {
+            if (exportedSemaphore != null) {
+                exportedSemaphore.close();
+            }
+        }
     }
 
     @Override
@@ -268,6 +610,15 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                 + ", queueFamily=" + queueFamilyIndex
                 + ", queueHandle=0x" + Long.toHexString(queue.address())
                 + ", allocator=0x" + Long.toHexString(allocator)
+                + ", pendingWorldSceneBind=" + (pendingWorldSceneBind != null)
+                + ", pendingWorldSceneBindRevision=" + (pendingWorldSceneBind == null
+                ? -1L
+                : pendingWorldSceneBind.worldTlasUpdate().revision())
+                + ", asyncSceneBindSubmissions=" + asyncSceneBindSubmissions
+                + ", asyncSceneBindCompletions=" + asyncSceneBindCompletions
+                + ", asyncSceneBindPollsNotReady=" + asyncSceneBindPollsNotReady
+                + ", asyncSceneBindDescriptorDeferrals=" + asyncSceneBindDescriptorDeferrals
+                + ", asyncSceneBindReplacements=" + asyncSceneBindReplacements
                 + ", " + commandContext.summary("commandContext")
                 + ", " + bootstrapBuffer.summary("bootstrapBuffer")
                 + ", asScratchAlign=" + accelerationStructureScratchAlignment
@@ -278,6 +629,9 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                 + ", " + worldTlasCache.summary("worldTlasCache")
                 + ", " + rayTracingPipelineProperties.summary("rayTracingPipelineProperties")
                 + ", " + rayTracingPipeline.summary("rayTracingPipeline")
+                + ", " + externalInteropSupport.summary("externalInterop")
+                + ", " + externalMemoryProbe.summary("externalMemoryProbe")
+                + ", " + externalSemaphoreProbe.summary("externalSemaphoreProbe")
                 + ", enabledExtensions=" + enabledExtensions;
     }
 
@@ -497,6 +851,119 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         }
     }
 
+    private static ExternalInteropSupport queryExternalInteropSupport(
+            MemoryStack stack,
+            VkPhysicalDevice physicalDevice,
+            int apiVersion,
+            List<String> enabledExtensions
+    ) {
+        boolean externalMemoryCore = apiVersion >= VK11.VK_API_VERSION_1_1
+                || enabledExtensions.contains(KHRExternalMemory.VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME);
+        boolean externalSemaphoreCore = apiVersion >= VK11.VK_API_VERSION_1_1
+                || enabledExtensions.contains(KHRExternalSemaphore.VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME);
+        boolean win32MemoryEnabled = enabledExtensions.contains(
+                KHRExternalMemoryWin32.VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME
+        );
+        boolean win32SemaphoreEnabled = enabledExtensions.contains(
+                KHRExternalSemaphoreWin32.VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME
+        );
+        if (!externalMemoryCore || !win32MemoryEnabled) {
+            return ExternalInteropSupport.unavailable(
+                    externalMemoryCore,
+                    externalSemaphoreCore,
+                    win32MemoryEnabled,
+                    win32SemaphoreEnabled,
+                    "externalMemoryWin32ExtensionUnavailable"
+            );
+        }
+
+        int handleType = VK11.VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+        VkPhysicalDeviceExternalImageFormatInfo externalInfo =
+                VkPhysicalDeviceExternalImageFormatInfo.calloc(stack)
+                        .sType$Default()
+                        .handleType(handleType);
+        VkPhysicalDeviceImageFormatInfo2 imageFormatInfo =
+                VkPhysicalDeviceImageFormatInfo2.calloc(stack)
+                        .sType$Default()
+                        .pNext(externalInfo)
+                        .format(RtRayTracingPipeline.bootstrapOutputFormat())
+                        .type(VK10.VK_IMAGE_TYPE_2D)
+                        .tiling(VK10.VK_IMAGE_TILING_OPTIMAL)
+                        .usage(VK10.VK_IMAGE_USAGE_STORAGE_BIT | VK10.VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
+                        .flags(0);
+        VkExternalImageFormatProperties externalProperties =
+                VkExternalImageFormatProperties.calloc(stack).sType$Default();
+        VkImageFormatProperties2 imageFormatProperties =
+                VkImageFormatProperties2.calloc(stack)
+                        .sType$Default()
+                        .pNext(externalProperties);
+        int result = VK11.vkGetPhysicalDeviceImageFormatProperties2(
+                physicalDevice,
+                imageFormatInfo,
+                imageFormatProperties
+        );
+        if (result != VK10.VK_SUCCESS) {
+            return ExternalInteropSupport.unavailable(
+                    externalMemoryCore,
+                    externalSemaphoreCore,
+                    win32MemoryEnabled,
+                    win32SemaphoreEnabled,
+                    "externalImageFormatQueryFailed:" + vkResultName(result)
+            );
+        }
+
+        VkExternalMemoryProperties memoryProperties = externalProperties.externalMemoryProperties();
+        int memoryFeatures = memoryProperties.externalMemoryFeatures();
+        int compatibleHandleTypes = memoryProperties.compatibleHandleTypes();
+        boolean compatibleOpaqueWin32 = (compatibleHandleTypes & handleType) != 0;
+        boolean exportable = (memoryFeatures & VK11.VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT) != 0;
+        boolean importable = (memoryFeatures & VK11.VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) != 0;
+        boolean dedicatedOnly = (memoryFeatures & VK11.VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT) != 0;
+        boolean memoryExportReady = compatibleOpaqueWin32 && exportable;
+        return new ExternalInteropSupport(
+                externalMemoryCore,
+                externalSemaphoreCore,
+                win32MemoryEnabled,
+                win32SemaphoreEnabled,
+                true,
+                compatibleOpaqueWin32,
+                exportable,
+                importable,
+                dedicatedOnly,
+                memoryFeatures,
+                compatibleHandleTypes,
+                memoryExportReady && externalSemaphoreCore && win32SemaphoreEnabled,
+                memoryExportReady ? "ready" : "opaqueWin32StorageImageNotExportable"
+        );
+    }
+
+    private static VulkanWin32ExternalMemoryProbe.Result runExternalMemoryProbe(
+            VkPhysicalDevice physicalDevice,
+            VkDevice device,
+            ExternalInteropSupport externalInteropSupport
+    ) {
+        if (!externalInteropSupport.gpuInteropCandidate()) {
+            return VulkanWin32ExternalMemoryProbe.Result.skipped(externalInteropSupport.reason());
+        }
+        return VulkanWin32ExternalMemoryProbe.run(
+                physicalDevice,
+                device,
+                RtRayTracingPipeline.bootstrapOutputFormat(),
+                externalInteropSupport.dedicatedOnly()
+        );
+    }
+
+    private static VulkanWin32ExternalSemaphoreProbe.Result runExternalSemaphoreProbe(
+            VkPhysicalDevice physicalDevice,
+            VkDevice device,
+            ExternalInteropSupport externalInteropSupport
+    ) {
+        if (!externalInteropSupport.gpuInteropCandidate()) {
+            return VulkanWin32ExternalSemaphoreProbe.Result.skipped(externalInteropSupport.reason());
+        }
+        return VulkanWin32ExternalSemaphoreProbe.run(physicalDevice, device);
+    }
+
     private static int bootstrapBufferUsageFlags() {
         return VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT
                 | VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
@@ -521,6 +988,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             requireExtension(enabled, extensions, KHRSpirv14.VK_KHR_SPIRV_1_4_EXTENSION_NAME);
             requireExtension(enabled, extensions, KHRShaderFloatControls.VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME);
         }
+        addOptionalExternalInteropExtensions(enabled, extensions, apiVersion);
         return enabled;
     }
 
@@ -529,6 +997,33 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             throw new IllegalStateException("missing required extension: " + extension);
         }
         enabled.add(extension);
+    }
+
+    private static void addOptionalExternalInteropExtensions(
+            List<String> enabled,
+            Set<String> extensions,
+            int apiVersion
+    ) {
+        boolean externalMemoryCore = apiVersion >= VK11.VK_API_VERSION_1_1
+                || extensions.contains(KHRExternalMemory.VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME);
+        boolean externalSemaphoreCore = apiVersion >= VK11.VK_API_VERSION_1_1
+                || extensions.contains(KHRExternalSemaphore.VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME);
+        if (apiVersion < VK11.VK_API_VERSION_1_1) {
+            addOptionalExtension(enabled, extensions, KHRExternalMemory.VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME);
+            addOptionalExtension(enabled, extensions, KHRExternalSemaphore.VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME);
+        }
+        if (externalMemoryCore) {
+            addOptionalExtension(enabled, extensions, KHRExternalMemoryWin32.VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME);
+        }
+        if (externalSemaphoreCore) {
+            addOptionalExtension(enabled, extensions, KHRExternalSemaphoreWin32.VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME);
+        }
+    }
+
+    private static void addOptionalExtension(List<String> enabled, Set<String> extensions, String extension) {
+        if (extensions.contains(extension) && !enabled.contains(extension)) {
+            enabled.add(extension);
+        }
     }
 
     private static boolean hardwareRtReady(int apiVersion, Set<String> extensions, FeatureFlags features) {
@@ -661,5 +1156,89 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             boolean bufferDeviceAddress
     ) {
         private static final FeatureFlags UNAVAILABLE = new FeatureFlags(false, false, false);
+    }
+
+    private record ExternalInteropSupport(
+            boolean externalMemoryCore,
+            boolean externalSemaphoreCore,
+            boolean win32MemoryEnabled,
+            boolean win32SemaphoreEnabled,
+            boolean outputImageFormatQueried,
+            boolean compatibleOpaqueWin32,
+            boolean exportable,
+            boolean importable,
+            boolean dedicatedOnly,
+            int externalMemoryFeatures,
+            int compatibleHandleTypes,
+            boolean gpuInteropCandidate,
+            String reason
+    ) {
+        private ExternalInteropSupport {
+            reason = reason == null ? "" : reason;
+        }
+
+        static ExternalInteropSupport unavailable(
+                boolean externalMemoryCore,
+                boolean externalSemaphoreCore,
+                boolean win32MemoryEnabled,
+                boolean win32SemaphoreEnabled,
+                String reason
+        ) {
+            return new ExternalInteropSupport(
+                    externalMemoryCore,
+                    externalSemaphoreCore,
+                    win32MemoryEnabled,
+                    win32SemaphoreEnabled,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    0,
+                    0,
+                    false,
+                    reason
+            );
+        }
+
+        String summary(String name) {
+            return name
+                    + "{externalMemoryCore=" + externalMemoryCore
+                    + ", externalSemaphoreCore=" + externalSemaphoreCore
+                    + ", win32MemoryEnabled=" + win32MemoryEnabled
+                    + ", win32SemaphoreEnabled=" + win32SemaphoreEnabled
+                    + ", outputImageFormatQueried=" + outputImageFormatQueried
+                    + ", compatibleOpaqueWin32=" + compatibleOpaqueWin32
+                    + ", exportable=" + exportable
+                    + ", importable=" + importable
+                    + ", dedicatedOnly=" + dedicatedOnly
+                    + ", externalMemoryFeatures=0x" + Integer.toHexString(externalMemoryFeatures)
+                    + ", compatibleHandleTypes=0x" + Integer.toHexString(compatibleHandleTypes)
+                    + ", gpuInteropCandidate=" + gpuInteropCandidate
+                    + ", reason=" + reason
+                    + "}";
+        }
+    }
+
+    private record PendingWorldSceneBind(
+            RtWorldTlasCache.WorldTlasUpdate worldTlasUpdate,
+            RtSceneMaterialTable.PendingUpload materialUpload,
+            String bindReason
+    ) implements AutoCloseable {
+        private PendingWorldSceneBind {
+            worldTlasUpdate = Objects.requireNonNull(worldTlasUpdate, "worldTlasUpdate");
+            materialUpload = Objects.requireNonNull(materialUpload, "materialUpload");
+            bindReason = Objects.requireNonNull(bindReason, "bindReason");
+        }
+
+        private String bindReason(RendererFrameUpdate update) {
+            Objects.requireNonNull(update, "update");
+            return bindReason;
+        }
+
+        @Override
+        public void close() {
+            materialUpload.close();
+        }
     }
 }

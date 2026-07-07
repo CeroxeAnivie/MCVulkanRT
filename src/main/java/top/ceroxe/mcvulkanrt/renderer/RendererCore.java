@@ -2,16 +2,24 @@ package top.ceroxe.mcvulkanrt.renderer;
 
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.bridge.MinecraftBridge;
+import top.ceroxe.mcvulkanrt.diagnostics.MinecraftGpuInteropProbe;
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionGeometryCache;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMaterialCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshCache;
 import top.ceroxe.mcvulkanrt.renderer.rt.GuardedRtCore;
 import top.ceroxe.mcvulkanrt.renderer.rt.RtCore;
+import top.ceroxe.mcvulkanrt.renderer.rt.RtFrameSnapshot;
+import top.ceroxe.mcvulkanrt.renderer.rt.RtSceneReadiness;
 import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.systems.RenderSystem;
+import org.joml.Vector4f;
 
+import java.util.HashSet;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -25,15 +33,30 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public final class RendererCore implements AutoCloseable {
     public static final String RENDER_REPLACEMENT_ENABLED_PROPERTY = "mcvulkanrt.renderReplacement.enabled";
+    static final String RENDER_REPLACEMENT_FAIL_CLOSED_PROPERTY =
+            "mcvulkanrt.renderReplacement.failClosed.enabled";
 
     private static final long VULKAN_CAPABILITY_PROBE_DELAY_FRAMES = 120L;
     private static final long INITIAL_RTCORE_UPDATE_LOGS = 8L;
     private static final long RTCORE_UPDATE_LOG_INTERVAL = 256L;
     private static final long INITIAL_RT_FRAME_SNAPSHOT_LOGS = 4L;
     private static final long RT_FRAME_SNAPSHOT_LOG_INTERVAL = 128L;
+    private static final long INITIAL_RT_RUNTIME_ACTIVITY_LOGS = 4L;
+    private static final long RT_RUNTIME_ACTIVITY_LOG_INTERVAL = 128L;
     private static final long INITIAL_PRESENTATION_LOGS = 4L;
     private static final long PRESENTATION_LOG_INTERVAL = 128L;
+    private static final long FRAME_END_TIMING_SLOW_NANOS = 5_000_000L;
+    private static final long GPU_INTEROP_PROBE_FALLBACK_FRAME_ENDS = 180L;
     private static final String DISABLE_VULKAN_CAPABILITY_PROBE_PROPERTY = "mcvulkanrt.disableVulkanRtCapabilityProbe";
+    private static final String VISUAL_OUTPUT_MIN_STABLE_FRAMES_PROPERTY =
+            "mcvulkanrt.visualOutput.minStableFrames";
+    private static final String VISUAL_OUTPUT_MAX_TRANSIENT_UNREADY_FRAMES_PROPERTY =
+            "mcvulkanrt.visualOutput.maxTransientUnreadyFrames";
+    private static final int DEFAULT_VISUAL_OUTPUT_MIN_STABLE_FRAMES = 3;
+    private static final int DEFAULT_VISUAL_OUTPUT_MAX_TRANSIENT_UNREADY_FRAMES = 2;
+    private static final int RT_MESH_BACKFILL_MAX_SECTIONS_PER_FRAME = 96;
+    private static final long RT_MESH_BACKFILL_MAX_BYTES_PER_FRAME = 192L * 1024L * 1024L;
+    private static final Vector4f RT_STANDBY_CLEAR_COLOR = new Vector4f(92.0F / 255.0F, 148.0F / 255.0F, 224.0F / 255.0F, 1.0F);
 
     private final AtomicReference<RendererState> state = new AtomicReference<>(RendererState.NEW);
     private final SceneDatabase sceneDatabase = new SceneDatabase();
@@ -43,6 +66,17 @@ public final class RendererCore implements AutoCloseable {
     private final SectionMeshCache sectionMeshCache = new SectionMeshCache();
     private final RtCore rtCore = GuardedRtCore.production();
     private final RtPresentationBridge presentationBridge = new RtPresentationBridge();
+    private final FrameEndTiming frameEndTiming = new FrameEndTiming();
+    private final VisualStabilityTracker presentationStability =
+            new VisualStabilityTracker(
+                    visualOutputMinStableFramesByProperty(),
+                    visualOutputMaxTransientUnreadyFramesByProperty()
+            );
+    private final VisualStabilityTracker renderReplacementStability =
+            new VisualStabilityTracker(
+                    visualOutputMinStableFramesByProperty(),
+                    visualOutputMaxTransientUnreadyFramesByProperty()
+            );
     private final RendererUpdateLoop updateLoop = new RendererUpdateLoop(
             sceneDatabase,
             sectionMaterialCache,
@@ -53,16 +87,34 @@ public final class RendererCore implements AutoCloseable {
     private final AtomicLong loggedRtCoreFrameUpdates = new AtomicLong();
     private final AtomicLong loggedRtFrameSnapshots = new AtomicLong();
     private final AtomicLong lastLoggedRtFrameSnapshotSequence = new AtomicLong(-1L);
+    private final AtomicLong loggedRtRuntimeActivity = new AtomicLong();
+    private final AtomicLong lastLoggedRtRuntimeDispatches = new AtomicLong();
     private final AtomicLong loggedPresentationFrames = new AtomicLong();
     private final AtomicLong lastLoggedPresentationBlits = new AtomicLong();
     private final AtomicLong lastLoggedPresentationFailures = new AtomicLong();
     private final AtomicLong renderReplacementAttempts = new AtomicLong();
     private final AtomicLong renderReplacementFrames = new AtomicLong();
+    private final AtomicLong failClosedRenderReplacementFrames = new AtomicLong();
+    private final AtomicLong clearedFailClosedRenderReplacementFrames = new AtomicLong();
+    private final AtomicLong failedFailClosedRenderReplacementClears = new AtomicLong();
+    private final AtomicLong failedSuccessfulRenderReplacementCallbacks = new AtomicLong();
     private final AtomicLong skippedRenderReplacementDisabled = new AtomicLong();
     private final AtomicLong skippedRenderReplacementMissingSnapshot = new AtomicLong();
+    private final AtomicLong skippedRenderReplacementSceneNotReady = new AtomicLong();
     private final AtomicLong skippedRenderReplacementPresentation = new AtomicLong();
+    private final AtomicLong skippedPresentationSceneNotReady = new AtomicLong();
+    private final AtomicLong skippedPostVanillaPresentation = new AtomicLong();
+    private final AtomicLong loggedSceneGateSkips = new AtomicLong();
     private final AtomicBoolean vulkanCapabilityProbeScheduled = new AtomicBoolean();
+    private final AtomicBoolean minecraftGpuInteropProbeLogged = new AtomicBoolean();
+    private final AtomicBoolean minecraftGpuInteropFallbackProbeLogged = new AtomicBoolean();
+    private final AtomicBoolean openGlExternalMemoryInteropCandidate = new AtomicBoolean();
+    private final AtomicBoolean openGlExternalMemoryInteropProbeStarted = new AtomicBoolean();
+    private final AtomicBoolean openGlExternalMemoryInteropProbeLogged = new AtomicBoolean();
+    private final AtomicBoolean openGlExternalSemaphoreInteropProbeStarted = new AtomicBoolean();
+    private final AtomicBoolean openGlExternalSemaphoreInteropProbeLogged = new AtomicBoolean();
     private final AtomicReference<VulkanRtCapabilityProbe.Result> vulkanRtCapability = new AtomicReference<>();
+    private final Set<SectionKey> rtMeshBackfillSubmitted = new HashSet<>();
     private volatile MinecraftBridge bridge;
     private volatile Thread vulkanCapabilityProbeThread;
 
@@ -118,6 +170,22 @@ public final class RendererCore implements AutoCloseable {
         return presentationBridge;
     }
 
+    public FrameEndTimingSnapshot frameEndTimingSnapshot() {
+        return frameEndTiming.snapshot();
+    }
+
+    public long renderReplacementFrames() {
+        return renderReplacementFrames.get();
+    }
+
+    public long failClosedRenderReplacementFrames() {
+        return failClosedRenderReplacementFrames.get();
+    }
+
+    public long renderReplacementSceneSkips() {
+        return skippedRenderReplacementSceneNotReady.get();
+    }
+
     public void onObservedFrameStart(boolean tick) {
         telemetry.onFrameStart(tick);
     }
@@ -127,42 +195,312 @@ public final class RendererCore implements AutoCloseable {
     }
 
     public void onObservedLevelRendererEnd(RenderTarget mainRenderTarget) {
-        presentationBridge.present(mainRenderTarget, rtCore.latestFrameSnapshot());
+        maybeLogMinecraftGpuInteropProbe(mainRenderTarget);
+        if (RtPresentationBridge.enabled()) {
+            observePostVanillaPresentationGate();
+        }
         maybeLogPresentation();
     }
 
+    private void observePostVanillaPresentationGate() {
+        RtVisualOutputGate.Decision visualDecision = postVanillaVisualOutputDecision();
+        if (visualDecision == null) {
+            return;
+        }
+        skippedPostVanillaPresentation.incrementAndGet();
+        maybeLogPresentationGateSkip("presentation", postVanillaPresentationDecision(visualDecision));
+    }
+
+    private RtVisualOutputGate.Decision postVanillaVisualOutputDecision() {
+        if (RtPresentationBridge.gpuSharedEnabled()) {
+            long sharedSequence = rtCore.latestSharedFrameSequence();
+            if (sharedSequence >= 0L) {
+                return visualOutputDecision("presentation", sharedSequence, presentationStability);
+            }
+        }
+
+        RtFrameSnapshot snapshot = rtCore.latestFrameSnapshot();
+        if (snapshot == null) {
+            return null;
+        }
+        return visualOutputDecision("presentation", snapshot, presentationStability);
+    }
+
     public boolean tryReplaceLevelRender(RenderTarget mainRenderTarget) {
+        return tryReplaceLevelRender(mainRenderTarget, null);
+    }
+
+    public boolean tryReplaceLevelRender(RenderTarget mainRenderTarget, Runnable onPresented) {
         renderReplacementAttempts.incrementAndGet();
         if (!renderReplacementEnabled()) {
             skippedRenderReplacementDisabled.incrementAndGet();
             return false;
         }
-        top.ceroxe.mcvulkanrt.renderer.rt.RtFrameSnapshot snapshot = rtCore.latestFrameSnapshot();
-        if (snapshot == null) {
+        long sharedFrameSequence = RtPresentationBridge.gpuSharedEnabled()
+                ? rtCore.latestSharedFrameSequence()
+                : -1L;
+        RtFrameSnapshot snapshot = sharedFrameSequence >= 0L ? null : rtCore.latestFrameSnapshot();
+        if (sharedFrameSequence < 0L && snapshot == null) {
             skippedRenderReplacementMissingSnapshot.incrementAndGet();
-            return false;
+            return rejectRenderReplacementFrame(
+                    mainRenderTarget,
+                    RtPresentationBridge.gpuSharedEnabled() ? "missingSharedFrame" : "missingSnapshot"
+            );
         }
-        if (!presentationBridge.present(mainRenderTarget, snapshot)) {
+        RtVisualOutputGate.Decision visualDecision = sharedFrameSequence >= 0L
+                ? visualOutputDecision("renderReplacement", sharedFrameSequence, renderReplacementStability)
+                : visualOutputDecision("renderReplacement", snapshot, renderReplacementStability);
+        if (!renderReplacementDecisionAllowsPresentation(visualDecision)) {
+            skippedRenderReplacementSceneNotReady.incrementAndGet();
+            maybeLogPresentationGateSkip("renderReplacement", visualDecision);
+            return rejectRenderReplacementFrame(mainRenderTarget, visualDecision.reason());
+        }
+        if (!presentationBridge.present(mainRenderTarget, sharedFrameSequence >= 0L ? null : snapshot, rtCore)) {
             skippedRenderReplacementPresentation.incrementAndGet();
             maybeLogPresentation();
-            return false;
+            return rejectRenderReplacementFrame(mainRenderTarget, "presentationFailed");
         }
         renderReplacementFrames.incrementAndGet();
+        runSuccessfulRenderReplacementCallback(onPresented);
         maybeLogPresentation();
         maybeLogRenderReplacementFrame();
         return true;
     }
 
+    private boolean rejectRenderReplacementFrame(RenderTarget mainRenderTarget, String reason) {
+        return failClosedRenderReplacementFrame(mainRenderTarget, reason);
+    }
+
+    private boolean failClosedRenderReplacementFrame(RenderTarget mainRenderTarget, String reason) {
+        failClosedRenderReplacementFrames.incrementAndGet();
+        clearFailClosedRenderReplacementTarget(mainRenderTarget);
+        maybeLogRenderReplacementFailClosed(reason);
+        return true;
+    }
+
+    private void clearFailClosedRenderReplacementTarget(RenderTarget mainRenderTarget) {
+        if (mainRenderTarget == null || mainRenderTarget.getColorTexture() == null) {
+            return;
+        }
+        if (!RenderSystem.isOnRenderThread()) {
+            failedFailClosedRenderReplacementClears.incrementAndGet();
+            return;
+        }
+        try {
+            // RT-only replacement must not leave stale vanilla pixels behind while
+            // waiting for the first CPU-visible RT snapshot.
+            if (mainRenderTarget.useDepth && mainRenderTarget.getDepthTexture() != null) {
+                RenderSystem.getDevice().createCommandEncoder().clearColorAndDepthTextures(
+                        mainRenderTarget.getColorTexture(),
+                        RT_STANDBY_CLEAR_COLOR,
+                        mainRenderTarget.getDepthTexture(),
+                        RenderSystem.DEFAULT_DEPTH_CLEAR_VALUE
+                );
+            } else {
+                RenderSystem.getDevice().createCommandEncoder().clearColorTexture(
+                        mainRenderTarget.getColorTexture(),
+                        RT_STANDBY_CLEAR_COLOR
+                );
+            }
+            clearedFailClosedRenderReplacementFrames.incrementAndGet();
+        } catch (RuntimeException | LinkageError ex) {
+            long failures = failedFailClosedRenderReplacementClears.incrementAndGet();
+            if (failures <= INITIAL_PRESENTATION_LOGS || failures % PRESENTATION_LOG_INTERVAL == 0L) {
+                MCVulkanRT.LOGGER.warn(
+                        "rt render replacement fail-closed clear failed: failures={}, target={}x{}",
+                        failures,
+                        mainRenderTarget.width,
+                        mainRenderTarget.height,
+                        ex
+                );
+            }
+        }
+    }
+
+    private void runSuccessfulRenderReplacementCallback(Runnable onPresented) {
+        if (onPresented == null) {
+            return;
+        }
+        try {
+            onPresented.run();
+        } catch (RuntimeException | LinkageError ex) {
+            long failures = failedSuccessfulRenderReplacementCallbacks.incrementAndGet();
+            if (failures <= INITIAL_PRESENTATION_LOGS || failures % PRESENTATION_LOG_INTERVAL == 0L) {
+                MCVulkanRT.LOGGER.warn("rt render replacement post-present callback failed: failures={}", failures, ex);
+            }
+        }
+    }
+
     public void onObservedFrameEnd() {
+        long totalStart = System.nanoTime();
+        long stageStart = totalStart;
         telemetry.onFrameEnd();
+        frameEndTiming.telemetry.record(System.nanoTime() - stageStart);
+
+        stageStart = System.nanoTime();
         RendererFrameUpdate update = updateLoop.drainFrameUpdates();
+        frameEndTiming.drain.record(System.nanoTime() - stageStart);
+
+        stageStart = System.nanoTime();
+        boolean rtReadyForUpdate = rtCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES;
         rtCore.acceptFrameUpdate(update);
-        if (shouldLogRtCoreFrameUpdate(update)) {
+        frameEndTiming.acceptCore.record(System.nanoTime() - stageStart);
+
+        stageStart = System.nanoTime();
+        if (rtReadyForUpdate) {
+            rememberRtSubmittedFrameUpdate(update);
+        }
+        frameEndTiming.remember.record(System.nanoTime() - stageStart);
+
+        stageStart = System.nanoTime();
+        boolean logRtCoreUpdate = shouldLogRtCoreFrameUpdate(update);
+        frameEndTiming.logGate.record(System.nanoTime() - stageStart);
+
+        stageStart = System.nanoTime();
+        RendererFrameUpdate backfillUpdate = maybeSubmitRtMeshBackfill(update);
+        if (backfillUpdate != null) {
+            logRtCoreUpdate |= shouldLogRtCoreFrameUpdate(backfillUpdate);
+        }
+        frameEndTiming.backfill.record(System.nanoTime() - stageStart);
+
+        stageStart = System.nanoTime();
+        if (logRtCoreUpdate) {
             MCVulkanRT.LOGGER.info("rtcore frame update accepted: {}", rtCore.summary().asLogFragment());
         }
+        maybeLogRtRuntimeActivity();
         maybeLogRtFrameSnapshot();
+        maybeRunOpenGlExternalMemoryInteropProbe();
         long frameEnds = observedFrameEnds.incrementAndGet();
+        maybeLogMinecraftGpuInteropFallbackProbe(frameEnds);
         maybeStartDeferredVulkanCapabilityProbe(frameEnds);
+        frameEndTiming.diagnostics.record(System.nanoTime() - stageStart);
+
+        long totalNanos = System.nanoTime() - totalStart;
+        frameEndTiming.total.record(totalNanos);
+        maybeLogFrameEndTiming(frameEnds, totalNanos);
+    }
+
+    private void maybeLogFrameEndTiming(long frameEnds, long totalNanos) {
+        if (totalNanos < FRAME_END_TIMING_SLOW_NANOS
+                && frameEnds > INITIAL_PRESENTATION_LOGS
+                && frameEnds % PRESENTATION_LOG_INTERVAL != 0L) {
+            return;
+        }
+        MCVulkanRT.LOGGER.info("rt frame-end timing: {}", frameEndTiming.snapshot().asLogFragment());
+    }
+
+    private RendererFrameUpdate maybeSubmitRtMeshBackfill(RendererFrameUpdate baseUpdate) {
+        if (rtCore.state() != RtCore.State.READY_FOR_SCENE_UPDATES) {
+            rtMeshBackfillSubmitted.clear();
+            return null;
+        }
+
+        RendererUpdateLoop.BacklogSnapshot backlog = baseUpdate.backlogSnapshot();
+        RtSceneReadiness readiness = rtCore.sceneReadiness();
+        boolean coverageGap = backlog.hasRtCoverageGap(readiness.observedInstances());
+        if (!coverageGap && rtMeshBackfillSubmitted.size() >= backlog.rtCoverageReferenceSections()) {
+            return null;
+        }
+
+        SectionMeshCache.BackfillBatch backfill = sectionMeshCache.snapshotRenderableBackfill(
+                rtMeshBackfillSubmitted,
+                RT_MESH_BACKFILL_MAX_SECTIONS_PER_FRAME,
+                RT_MESH_BACKFILL_MAX_BYTES_PER_FRAME
+        );
+        if (backfill.isEmpty() && coverageGap && !readiness.hasPendingRtBuilds() && !rtMeshBackfillSubmitted.isEmpty()) {
+            rtMeshBackfillSubmitted.clear();
+            backfill = sectionMeshCache.snapshotRenderableBackfill(
+                    rtMeshBackfillSubmitted,
+                    RT_MESH_BACKFILL_MAX_SECTIONS_PER_FRAME,
+                    RT_MESH_BACKFILL_MAX_BYTES_PER_FRAME
+            );
+        }
+        if (backfill.isEmpty()) {
+            return null;
+        }
+
+        RendererFrameUpdate backfillUpdate = RendererFrameUpdate.rtMeshBackfill(
+                backfill,
+                baseUpdate.frameState(),
+                backlog
+        );
+        rtCore.acceptFrameUpdate(backfillUpdate);
+        if (rtCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES) {
+            rememberRtSubmittedFrameUpdate(backfillUpdate);
+        }
+        return backfillUpdate;
+    }
+
+    private void rememberRtSubmittedFrameUpdate(RendererFrameUpdate update) {
+        if (!update.hasChanges()) {
+            return;
+        }
+        if (update.batch().fullResyncRequested()) {
+            rtMeshBackfillSubmitted.clear();
+        }
+        rtMeshBackfillSubmitted.removeAll(update.batch().removedSections());
+        for (var mesh : update.meshResult().builtMeshes().values()) {
+            if (mesh.triangleCount() > 0) {
+                rtMeshBackfillSubmitted.add(mesh.key());
+            } else {
+                rtMeshBackfillSubmitted.remove(mesh.key());
+            }
+        }
+    }
+
+    private void maybeLogMinecraftGpuInteropProbe(RenderTarget mainRenderTarget) {
+        if (mainRenderTarget == null) {
+            return;
+        }
+        if (!minecraftGpuInteropProbeLogged.compareAndSet(false, true)) {
+            return;
+        }
+        MinecraftGpuInteropProbe.Result result = MinecraftGpuInteropProbe.capture(mainRenderTarget);
+        MCVulkanRT.LOGGER.info("minecraft gpu interop probe: {}", result.summary());
+        maybeRunOpenGlExternalMemoryInteropProbe(result);
+    }
+
+    private void maybeLogMinecraftGpuInteropFallbackProbe(long frameEnds) {
+        if (frameEnds < GPU_INTEROP_PROBE_FALLBACK_FRAME_ENDS || minecraftGpuInteropProbeLogged.get()) {
+            return;
+        }
+        if (!minecraftGpuInteropFallbackProbeLogged.compareAndSet(false, true)) {
+            return;
+        }
+        if (minecraftGpuInteropProbeLogged.compareAndSet(false, true)) {
+            MinecraftGpuInteropProbe.Result result = MinecraftGpuInteropProbe.capture();
+            MCVulkanRT.LOGGER.info("minecraft gpu interop probe: {}", result.summary());
+            maybeRunOpenGlExternalMemoryInteropProbe(result);
+        }
+    }
+
+    private void maybeRunOpenGlExternalMemoryInteropProbe(MinecraftGpuInteropProbe.Result gpuInterop) {
+        if (gpuInterop == null || !gpuInterop.presentationPath().openGlExternalMemoryCandidate()) {
+            return;
+        }
+        openGlExternalMemoryInteropCandidate.set(true);
+        maybeRunOpenGlExternalMemoryInteropProbe();
+    }
+
+    private void maybeRunOpenGlExternalMemoryInteropProbe() {
+        if (!openGlExternalMemoryInteropCandidate.get()) {
+            return;
+        }
+        if (rtCore.state() != RtCore.State.READY_FOR_SCENE_UPDATES) {
+            return;
+        }
+        if (openGlExternalMemoryInteropProbeStarted.compareAndSet(false, true)) {
+            RtCore.OpenGlExternalMemoryInteropProbe result = rtCore.probeOpenGlExternalMemoryInterop();
+            if (openGlExternalMemoryInteropProbeLogged.compareAndSet(false, true)) {
+                MCVulkanRT.LOGGER.info("opengl external memory interop probe: {}", result.asLogFragment());
+            }
+        }
+        if (openGlExternalSemaphoreInteropProbeStarted.compareAndSet(false, true)) {
+            RtCore.OpenGlExternalSemaphoreInteropProbe result = rtCore.probeOpenGlExternalSemaphoreInterop();
+            if (openGlExternalSemaphoreInteropProbeLogged.compareAndSet(false, true)) {
+                MCVulkanRT.LOGGER.info("opengl external semaphore interop probe: {}", result.asLogFragment());
+            }
+        }
     }
 
     public MinecraftBridge bridge() {
@@ -225,9 +563,11 @@ public final class RendererCore implements AutoCloseable {
         }
         if (!update.hasChanges()) {
             long nextFrameEnd = observedFrameEnds.get() + 1L;
+            if (nextFrameEnd % RTCORE_UPDATE_LOG_INTERVAL != 0L) {
+                return false;
+            }
             String backendSummary = rtCore.summary().backendSummary();
-            return nextFrameEnd % RTCORE_UPDATE_LOG_INTERVAL == 0L
-                    && backendSummary.contains("pendingSections=")
+            return backendSummary.contains("pendingSections=")
                     && !backendSummary.contains("pendingSections=0");
         }
 
@@ -242,7 +582,7 @@ public final class RendererCore implements AutoCloseable {
     }
 
     private void maybeLogRtFrameSnapshot() {
-        top.ceroxe.mcvulkanrt.renderer.rt.RtFrameSnapshot snapshot = rtCore.latestFrameSnapshot();
+        RtFrameSnapshot snapshot = rtCore.latestFrameSnapshot();
         if (snapshot == null) {
             return;
         }
@@ -254,6 +594,23 @@ public final class RendererCore implements AutoCloseable {
         long logged = loggedRtFrameSnapshots.incrementAndGet();
         if (logged <= INITIAL_RT_FRAME_SNAPSHOT_LOGS || logged % RT_FRAME_SNAPSHOT_LOG_INTERVAL == 0L) {
             MCVulkanRT.LOGGER.info("rt frame snapshot ready: {}", snapshot.asLogFragment());
+        }
+    }
+
+    private void maybeLogRtRuntimeActivity() {
+        RtCore.RuntimeActivity activity = rtCore.runtimeActivity();
+        if (!activity.hasFrameDispatch()) {
+            return;
+        }
+        long dispatches = activity.frameDispatches();
+        long previousDispatches = lastLoggedRtRuntimeDispatches.get();
+        if (dispatches == previousDispatches
+                || !lastLoggedRtRuntimeDispatches.compareAndSet(previousDispatches, dispatches)) {
+            return;
+        }
+        long logged = loggedRtRuntimeActivity.incrementAndGet();
+        if (logged <= INITIAL_RT_RUNTIME_ACTIVITY_LOGS || logged % RT_RUNTIME_ACTIVITY_LOG_INTERVAL == 0L) {
+            MCVulkanRT.LOGGER.info("rt runtime dispatch active: {}", activity.asLogFragment());
         }
     }
 
@@ -288,18 +645,529 @@ public final class RendererCore implements AutoCloseable {
         long frames = renderReplacementFrames.get();
         if (frames <= INITIAL_PRESENTATION_LOGS || frames % PRESENTATION_LOG_INTERVAL == 0L) {
             MCVulkanRT.LOGGER.info(
-                    "rt render replacement frame accepted: attempts={}, frames={}, skippedDisabled={}, skippedMissingSnapshot={}, skippedPresentation={}",
+                    "rt render replacement frame accepted: attempts={}, frames={}, failClosed={}, clearedFailClosed={}, clearFailures={}, skippedDisabled={}, skippedMissingSnapshot={}, skippedSceneNotReady={}, skippedPresentation={}",
                     renderReplacementAttempts.get(),
                     frames,
+                    failClosedRenderReplacementFrames.get(),
+                    clearedFailClosedRenderReplacementFrames.get(),
+                    failedFailClosedRenderReplacementClears.get(),
                     skippedRenderReplacementDisabled.get(),
                     skippedRenderReplacementMissingSnapshot.get(),
+                    skippedRenderReplacementSceneNotReady.get(),
                     skippedRenderReplacementPresentation.get()
             );
         }
     }
 
+    private void maybeLogRenderReplacementFailClosed(String reason) {
+        long frames = failClosedRenderReplacementFrames.get();
+        if (frames <= INITIAL_PRESENTATION_LOGS || frames % PRESENTATION_LOG_INTERVAL == 0L) {
+            MCVulkanRT.LOGGER.info(
+                    "rt render replacement fail-closed: reason={}, attempts={}, failClosed={}, clearedFailClosed={}, clearFailures={}, acceptedFrames={}, skippedMissingSnapshot={}, skippedSceneNotReady={}, skippedPresentation={}",
+                    reason,
+                    renderReplacementAttempts.get(),
+                    frames,
+                    clearedFailClosedRenderReplacementFrames.get(),
+                    failedFailClosedRenderReplacementClears.get(),
+                    renderReplacementFrames.get(),
+                    skippedRenderReplacementMissingSnapshot.get(),
+                    skippedRenderReplacementSceneNotReady.get(),
+                    skippedRenderReplacementPresentation.get()
+            );
+        }
+    }
+
+    private RtScenePresentationGate.Decision presentationGateDecision(RtFrameSnapshot snapshot) {
+        return RtScenePresentationGate.evaluate(snapshot, rtCore.sceneReadiness(), rendererBacklogSnapshot());
+    }
+
+    private RtVisualOutputGate.Decision visualOutputDecision(
+            String path,
+            RtFrameSnapshot snapshot,
+            VisualStabilityTracker stabilityTracker
+    ) {
+        SceneReadinessSnapshot readinessSnapshot = sceneReadinessSnapshot();
+        RtScenePresentationGate.Decision sceneDecision = RtScenePresentationGate.evaluate(
+                snapshot,
+                readinessSnapshot.readiness(),
+                readinessSnapshot.backlog()
+        );
+        RtScenePresentationGate.Decision candidateDecision =
+                RtScenePresentationGate.evaluateVisualOutputCandidate(
+                        snapshot,
+                        readinessSnapshot.readiness(),
+                        readinessSnapshot.backlog()
+                );
+        boolean visualOutputExperimentEnabled = RtVisualOutputGate.experimentalVisualOutputEnabled();
+        RtVisualOutputGate.Decision visualDecision = RtVisualOutputGate.evaluate(
+                path,
+                visualOutputExperimentEnabled ? candidateDecision : sceneDecision
+        );
+        VisualStabilityTracker.Decision stabilityDecision = stabilityTracker.evaluate(
+                snapshot,
+                candidateDecision,
+                readinessSnapshot.readiness(),
+                readinessSnapshot.backlog(),
+                visualOutputExperimentEnabled
+        );
+        return visualDecisionWithStability(visualDecision, sceneDecision, stabilityDecision);
+    }
+
+    private RtVisualOutputGate.Decision visualOutputDecision(
+            String path,
+            long frameStateSequence,
+            VisualStabilityTracker stabilityTracker
+    ) {
+        SceneReadinessSnapshot readinessSnapshot = sceneReadinessSnapshot();
+        RtScenePresentationGate.Decision sceneDecision = sharedFrameSceneDecision(
+                readinessSnapshot.readiness(),
+                readinessSnapshot.backlog()
+        );
+        RtScenePresentationGate.Decision candidateDecision = sharedFrameVisualCandidateDecision(
+                readinessSnapshot.readiness(),
+                readinessSnapshot.backlog()
+        );
+        boolean visualOutputExperimentEnabled = RtVisualOutputGate.experimentalVisualOutputEnabled();
+        RtVisualOutputGate.Decision visualDecision = RtVisualOutputGate.evaluate(
+                path,
+                visualOutputExperimentEnabled ? candidateDecision : sceneDecision
+        );
+        VisualStabilityTracker.Decision stabilityDecision = stabilityTracker.evaluate(
+                frameStateSequence,
+                candidateDecision,
+                readinessSnapshot.readiness(),
+                readinessSnapshot.backlog(),
+                visualOutputExperimentEnabled
+        );
+        return visualDecisionWithStability(visualDecision, sceneDecision, stabilityDecision);
+    }
+
+    static RtVisualOutputGate.Decision visualDecisionWithStability(
+            RtVisualOutputGate.Decision visualDecision,
+            RtScenePresentationGate.Decision strictSceneDecision,
+            VisualStabilityTracker.Decision stabilityDecision
+    ) {
+        Objects.requireNonNull(visualDecision, "visualDecision");
+        Objects.requireNonNull(strictSceneDecision, "strictSceneDecision");
+        Objects.requireNonNull(stabilityDecision, "stabilityDecision");
+        if (!visualDecision.accepted()) {
+            if (stabilityDecision.accepted()) {
+                return RtVisualOutputGate.Decision
+                        .accepted(stabilityDecision.reason(), visualDecision.sceneDecision())
+                        .withStabilityDecision(stabilityDecision);
+            }
+            return visualDecision.withStabilityDecision(stabilityDecision);
+        }
+        if (!stabilityDecision.accepted()) {
+            return RtVisualOutputGate.Decision.rejected(stabilityDecision.reason(), strictSceneDecision)
+                    .withStabilityDecision(stabilityDecision);
+        }
+        return visualDecision.withStabilityDecision(stabilityDecision);
+    }
+
+    private static RtScenePresentationGate.Decision sharedFrameSceneDecision(
+            RtSceneReadiness sceneReadiness,
+            RendererUpdateLoop.BacklogSnapshot rendererBacklog
+    ) {
+        String reason = sceneReadiness.frameDispatchBlockReason(rendererBacklog);
+        return RtSceneReadiness.READY_REASON.equals(reason)
+                ? RtScenePresentationGate.Decision.accepted(reason, 1.0F)
+                : RtScenePresentationGate.Decision.rejected(reason, 0.0F);
+    }
+
+    private static RtScenePresentationGate.Decision sharedFrameVisualCandidateDecision(
+            RtSceneReadiness sceneReadiness,
+            RendererUpdateLoop.BacklogSnapshot rendererBacklog
+    ) {
+        String reason = sceneReadiness.frameDispatchBlockReason(rendererBacklog);
+        if (sceneReadiness.isStreamingFrameDispatchUseful(rendererBacklog)) {
+            return RtScenePresentationGate.Decision.accepted(
+                    RtSceneReadiness.READY_REASON.equals(reason) ? reason : "streamingReady",
+                    1.0F
+            );
+        }
+        return RtSceneReadiness.READY_REASON.equals(reason)
+                ? RtScenePresentationGate.Decision.accepted(reason, 1.0F)
+                : RtScenePresentationGate.Decision.rejected(reason, 0.0F);
+    }
+
+    private SceneReadinessSnapshot sceneReadinessSnapshot() {
+        return new SceneReadinessSnapshot(rtCore.sceneReadiness(), rendererBacklogSnapshot());
+    }
+
+    private void maybeLogPresentationGateSkip(String path, RtVisualOutputGate.Decision decision) {
+        long skipped = loggedSceneGateSkips.incrementAndGet();
+        if (skipped <= INITIAL_PRESENTATION_LOGS || skipped % PRESENTATION_LOG_INTERVAL == 0L) {
+            MCVulkanRT.LOGGER.info(
+                    "rt presentation gated path={}, {}, {}, rendererBacklog={}, skippedPostVanillaPresentation={}, skippedPresentationSceneNotReady={}, skippedRenderReplacementSceneNotReady={}",
+                    path,
+                    decision.asLogFragment(),
+                    rtCore.sceneReadiness().asLogFragment(),
+                    rendererBacklogSnapshot().asLogFragment(),
+                    skippedPostVanillaPresentation.get(),
+                    skippedPresentationSceneNotReady.get(),
+                    skippedRenderReplacementSceneNotReady.get()
+            );
+        }
+    }
+
+    static RtVisualOutputGate.Decision postVanillaPresentationDecision(RtVisualOutputGate.Decision visualDecision) {
+        Objects.requireNonNull(visualDecision, "visualDecision");
+        return RtVisualOutputGate.Decision
+                .rejected("postVanillaPresentationDisabled", visualDecision.sceneDecision())
+                .withStabilityDecision(visualDecision.stabilityDecision());
+    }
+
+    static boolean renderReplacementDecisionAllowsPresentation(RtVisualOutputGate.Decision visualDecision) {
+        Objects.requireNonNull(visualDecision, "visualDecision");
+        return visualDecision.accepted();
+    }
+
+    public record FrameEndTimingSnapshot(
+            RtPresentationBridge.TimingSnapshot total,
+            RtPresentationBridge.TimingSnapshot telemetry,
+            RtPresentationBridge.TimingSnapshot drain,
+            RtPresentationBridge.TimingSnapshot acceptCore,
+            RtPresentationBridge.TimingSnapshot remember,
+            RtPresentationBridge.TimingSnapshot logGate,
+            RtPresentationBridge.TimingSnapshot backfill,
+            RtPresentationBridge.TimingSnapshot diagnostics
+    ) {
+        public FrameEndTimingSnapshot {
+            total = Objects.requireNonNull(total, "total");
+            telemetry = Objects.requireNonNull(telemetry, "telemetry");
+            drain = Objects.requireNonNull(drain, "drain");
+            acceptCore = Objects.requireNonNull(acceptCore, "acceptCore");
+            remember = Objects.requireNonNull(remember, "remember");
+            logGate = Objects.requireNonNull(logGate, "logGate");
+            backfill = Objects.requireNonNull(backfill, "backfill");
+            diagnostics = Objects.requireNonNull(diagnostics, "diagnostics");
+        }
+
+        public String overlayFragment() {
+            return "frameEnd " + total.lastMicros() + " us"
+                    + " | drain " + drain.lastMicros() + " us"
+                    + " | rtAccept " + acceptCore.lastMicros() + " us"
+                    + " | remember " + remember.lastMicros() + " us"
+                    + " | logGate " + logGate.lastMicros() + " us"
+                    + " | backfill " + backfill.lastMicros() + " us"
+                    + " | diag " + diagnostics.lastMicros() + " us";
+        }
+
+        String asLogFragment() {
+            return "frameEndTiming{"
+                    + total.asLogFragment()
+                    + ", " + telemetry.asLogFragment()
+                    + ", " + drain.asLogFragment()
+                    + ", " + acceptCore.asLogFragment()
+                    + ", " + remember.asLogFragment()
+                    + ", " + logGate.asLogFragment()
+                    + ", " + backfill.asLogFragment()
+                    + ", " + diagnostics.asLogFragment()
+                    + "}";
+        }
+    }
+
+    private static final class FrameEndTiming {
+        private final StageTiming total = new StageTiming("total");
+        private final StageTiming telemetry = new StageTiming("telemetry");
+        private final StageTiming drain = new StageTiming("drain");
+        private final StageTiming acceptCore = new StageTiming("rtAccept");
+        private final StageTiming remember = new StageTiming("remember");
+        private final StageTiming logGate = new StageTiming("logGate");
+        private final StageTiming backfill = new StageTiming("backfill");
+        private final StageTiming diagnostics = new StageTiming("diagnostics");
+
+        private FrameEndTimingSnapshot snapshot() {
+            return new FrameEndTimingSnapshot(
+                    total.snapshot(),
+                    telemetry.snapshot(),
+                    drain.snapshot(),
+                    acceptCore.snapshot(),
+                    remember.snapshot(),
+                    logGate.snapshot(),
+                    backfill.snapshot(),
+                    diagnostics.snapshot()
+            );
+        }
+    }
+
+    private static final class StageTiming {
+        private final String name;
+        private long samples;
+        private long lastMicros;
+        private long maxMicros;
+        private long totalMicros;
+
+        private StageTiming(String name) {
+            this.name = Objects.requireNonNull(name, "name");
+        }
+
+        private void record(long elapsedNanos) {
+            long micros = nanosToMicros(elapsedNanos);
+            samples++;
+            lastMicros = micros;
+            maxMicros = Math.max(maxMicros, micros);
+            totalMicros += micros;
+        }
+
+        private RtPresentationBridge.TimingSnapshot snapshot() {
+            return new RtPresentationBridge.TimingSnapshot(
+                    name,
+                    samples,
+                    lastMicros,
+                    maxMicros,
+                    samples == 0L ? 0L : totalMicros / samples
+            );
+        }
+    }
+
+    private static long nanosToMicros(long nanos) {
+        if (nanos <= 0L) {
+            return 0L;
+        }
+        return Math.max(1L, (nanos + 999L) / 1_000L);
+    }
+
     private static boolean renderReplacementEnabled() {
         return Boolean.getBoolean(RENDER_REPLACEMENT_ENABLED_PROPERTY);
+    }
+
+    static boolean renderReplacementFailClosedEnabled() {
+        return true;
+    }
+
+    private static int visualOutputMinStableFramesByProperty() {
+        String value = System.getProperty(VISUAL_OUTPUT_MIN_STABLE_FRAMES_PROPERTY);
+        if (value == null || value.isBlank()) {
+            return DEFAULT_VISUAL_OUTPUT_MIN_STABLE_FRAMES;
+        }
+        try {
+            int parsed = Integer.parseInt(value);
+            return parsed > 0 ? parsed : DEFAULT_VISUAL_OUTPUT_MIN_STABLE_FRAMES;
+        } catch (NumberFormatException ignored) {
+            return DEFAULT_VISUAL_OUTPUT_MIN_STABLE_FRAMES;
+        }
+    }
+
+    private static int visualOutputMaxTransientUnreadyFramesByProperty() {
+        String value = System.getProperty(VISUAL_OUTPUT_MAX_TRANSIENT_UNREADY_FRAMES_PROPERTY);
+        if (value == null || value.isBlank()) {
+            return DEFAULT_VISUAL_OUTPUT_MAX_TRANSIENT_UNREADY_FRAMES;
+        }
+        try {
+            int parsed = Integer.parseInt(value);
+            return parsed >= 0 ? parsed : DEFAULT_VISUAL_OUTPUT_MAX_TRANSIENT_UNREADY_FRAMES;
+        } catch (NumberFormatException ignored) {
+            return DEFAULT_VISUAL_OUTPUT_MAX_TRANSIENT_UNREADY_FRAMES;
+        }
+    }
+
+    static final class VisualStabilityTracker {
+        private static final String WAITING_FOR_STABLE_READY_FRAMES_REASON =
+                "visualOutputWaitingForStableReadyFrames";
+        private static final String WAITING_FOR_FRESH_FRAME_REASON =
+                "visualOutputWaitingForFreshStableFrame";
+        private static final String TRANSIENT_UNREADY_EXHAUSTED_REASON =
+                "visualOutputTransientUnreadyExhausted";
+        private static final String TRANSIENT_UNREADY_GRACE_REASON =
+                "visualOutputTransientUnreadyGrace";
+        private static final String SEQUENCE_REGRESSED_REASON =
+                "visualOutputFrameSequenceRegressed";
+
+        private final int requiredStableFrames;
+        private final int maxTransientUnreadyFrames;
+        private long lastAcceptedSequence = -1L;
+        private long lastAcceptedBuiltRevision = -1L;
+        private int stableFrames;
+        private int transientUnreadyFrames;
+
+        VisualStabilityTracker(int requiredStableFrames) {
+            this(requiredStableFrames, DEFAULT_VISUAL_OUTPUT_MAX_TRANSIENT_UNREADY_FRAMES);
+        }
+
+        VisualStabilityTracker(int requiredStableFrames, int maxTransientUnreadyFrames) {
+            if (requiredStableFrames <= 0) {
+                throw new IllegalArgumentException("requiredStableFrames must be positive");
+            }
+            if (maxTransientUnreadyFrames < 0) {
+                throw new IllegalArgumentException("maxTransientUnreadyFrames must not be negative");
+            }
+            this.requiredStableFrames = requiredStableFrames;
+            this.maxTransientUnreadyFrames = maxTransientUnreadyFrames;
+        }
+
+        synchronized Decision evaluate(
+                RtFrameSnapshot snapshot,
+                RtScenePresentationGate.Decision sceneDecision,
+                RtSceneReadiness sceneReadiness,
+                RendererUpdateLoop.BacklogSnapshot rendererBacklog,
+                boolean visualOutputCandidate
+        ) {
+            Objects.requireNonNull(snapshot, "snapshot");
+            return evaluate(
+                    snapshot.frameStateSequence(),
+                    sceneDecision,
+                    sceneReadiness,
+                    rendererBacklog,
+                    visualOutputCandidate
+            );
+        }
+
+        synchronized Decision evaluate(
+                long frameStateSequence,
+                RtScenePresentationGate.Decision sceneDecision,
+                RtSceneReadiness sceneReadiness,
+                RendererUpdateLoop.BacklogSnapshot rendererBacklog,
+                boolean visualOutputCandidate
+        ) {
+            if (frameStateSequence < 0L) {
+                throw new IllegalArgumentException("frameStateSequence must not be negative");
+            }
+            Objects.requireNonNull(sceneDecision, "sceneDecision");
+            Objects.requireNonNull(sceneReadiness, "sceneReadiness");
+            Objects.requireNonNull(rendererBacklog, "rendererBacklog");
+            if (!visualOutputCandidate) {
+                resetHard();
+                return Decision.rejected(sceneDecision.reason(), stableFrames, requiredStableFrames);
+            }
+            if (!sceneDecision.accepted()) {
+                return handleUnreadyScene(frameStateSequence, sceneDecision, sceneReadiness, rendererBacklog);
+            }
+
+            transientUnreadyFrames = 0;
+            long sequence = frameStateSequence;
+            if (sequence < lastAcceptedSequence) {
+                resetHard();
+                return Decision.rejected(SEQUENCE_REGRESSED_REASON, stableFrames, requiredStableFrames);
+            }
+            if (sequence == lastAcceptedSequence) {
+                return stableFrames >= requiredStableFrames
+                        ? Decision.accepted(stableFrames, requiredStableFrames)
+                        : Decision.rejected(WAITING_FOR_FRESH_FRAME_REASON, stableFrames, requiredStableFrames);
+            }
+            if (lastAcceptedBuiltRevision >= 0L && sceneReadiness.builtRevision() < lastAcceptedBuiltRevision) {
+                resetHard();
+            }
+
+            lastAcceptedSequence = sequence;
+            lastAcceptedBuiltRevision = sceneReadiness.builtRevision();
+            stableFrames++;
+            return stableFrames >= requiredStableFrames
+                    ? Decision.accepted(stableFrames, requiredStableFrames)
+                    : Decision.rejected(WAITING_FOR_STABLE_READY_FRAMES_REASON, stableFrames, requiredStableFrames);
+        }
+
+        private Decision handleUnreadyScene(
+                long frameStateSequence,
+                RtScenePresentationGate.Decision sceneDecision,
+                RtSceneReadiness sceneReadiness,
+                RendererUpdateLoop.BacklogSnapshot rendererBacklog
+        ) {
+            if (frameStateSequence < lastAcceptedSequence) {
+                resetHard();
+                return Decision.rejected(SEQUENCE_REGRESSED_REASON, stableFrames, requiredStableFrames);
+            }
+            if (lastAcceptedBuiltRevision >= 0L
+                    && sceneReadiness.builtRevision() >= 0L
+                    && sceneReadiness.builtRevision() < lastAcceptedBuiltRevision) {
+                resetHard();
+                return Decision.rejected(sceneDecision.reason(), stableFrames, requiredStableFrames);
+            }
+            if (isTransientUnready(sceneDecision, sceneReadiness, rendererBacklog)) {
+                return handleTransientUnready(sceneDecision.reason());
+            }
+            resetHard();
+            return Decision.rejected(sceneDecision.reason(), stableFrames, requiredStableFrames);
+        }
+
+        private Decision handleTransientUnready(String reason) {
+            if (stableFrames >= requiredStableFrames) {
+                transientUnreadyFrames++;
+                return Decision.accepted(
+                        TRANSIENT_UNREADY_GRACE_REASON + ":" + reason,
+                        stableFrames,
+                        requiredStableFrames
+                );
+            }
+            if (stableFrames <= 0 || transientUnreadyFrames >= maxTransientUnreadyFrames) {
+                resetHard();
+                return Decision.rejected(TRANSIENT_UNREADY_EXHAUSTED_REASON, stableFrames, requiredStableFrames);
+            }
+            transientUnreadyFrames++;
+            return Decision.rejected(
+                    TRANSIENT_UNREADY_GRACE_REASON + ":" + reason,
+                    stableFrames,
+                    requiredStableFrames
+            );
+        }
+
+        private static boolean isTransientUnready(
+                RtScenePresentationGate.Decision sceneDecision,
+                RtSceneReadiness sceneReadiness,
+                RendererUpdateLoop.BacklogSnapshot rendererBacklog
+        ) {
+            return sceneReadiness.worldTlasReady()
+                    && sceneReadiness.hasWorldInstances()
+                    && !rendererBacklog.hasUnaccountedRtCoverageGap(
+                            sceneReadiness.observedInstances(),
+                            sceneReadiness.pendingRtSectionBuilds()
+                    )
+                    && !RtSceneReadiness.WORLD_TLAS_NOT_READY_REASON.equals(sceneDecision.reason())
+                    && !RtSceneReadiness.WORLD_TLAS_HAS_NO_WORLD_GEOMETRY_REASON.equals(sceneDecision.reason())
+                    && !"rtFrameTooSparse".equals(sceneDecision.reason());
+        }
+
+        private void resetHard() {
+            lastAcceptedSequence = -1L;
+            lastAcceptedBuiltRevision = -1L;
+            stableFrames = 0;
+            transientUnreadyFrames = 0;
+        }
+
+        record Decision(boolean accepted, String reason, int stableFrames, int requiredStableFrames) {
+            Decision {
+                reason = Objects.requireNonNull(reason, "reason");
+                if (stableFrames < 0) {
+                    throw new IllegalArgumentException("stableFrames must not be negative");
+                }
+                if (requiredStableFrames <= 0) {
+                    throw new IllegalArgumentException("requiredStableFrames must be positive");
+                }
+            }
+
+            static Decision accepted(int stableFrames, int requiredStableFrames) {
+                return new Decision(true, RtSceneReadiness.READY_REASON, stableFrames, requiredStableFrames);
+            }
+
+            static Decision accepted(String reason, int stableFrames, int requiredStableFrames) {
+                return new Decision(true, reason, stableFrames, requiredStableFrames);
+            }
+
+            static Decision rejected(String reason, int stableFrames, int requiredStableFrames) {
+                return new Decision(false, reason, stableFrames, requiredStableFrames);
+            }
+
+            String asLogFragment() {
+                return "visualStability{accepted=" + accepted
+                        + ", reason=" + reason
+                        + ", stableFrames=" + stableFrames
+                        + ", requiredStableFrames=" + requiredStableFrames
+                        + "}";
+            }
+        }
+    }
+
+    // Kept as a local value object so render replacement and presentation make
+    // their gate decision from the same scene/backlog instant.
+    private record SceneReadinessSnapshot(
+            RtSceneReadiness readiness,
+            RendererUpdateLoop.BacklogSnapshot backlog
+    ) {
+        private SceneReadinessSnapshot {
+            readiness = Objects.requireNonNull(readiness, "readiness");
+            backlog = Objects.requireNonNull(backlog, "backlog");
+        }
     }
 
     @Override

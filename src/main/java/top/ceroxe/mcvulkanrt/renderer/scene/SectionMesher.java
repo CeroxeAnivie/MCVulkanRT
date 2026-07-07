@@ -1,18 +1,26 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
+import net.minecraft.core.Direction;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
- * 从 material encoding 生成第一版 section-local face proxy。
+ * 从 material facts 生成 section face proxy。
  *
- * <p>当前只做 section 内部邻接剔除，section 边界统一视为可见。这会在边界产生保守
- * 多余面，但不会漏面；等真实世界运行验证通过后，再把邻接 section cache 接进来做
- * 跨 section occlusion。</p>
+ * <p>边界剔除必须和 section 内部剔除走同一条 material 判定路径。否则每个 16x16x16
+ * section 都会把与相邻 section 接触的面误当成外表面，直接放大 face/material/BLAS/TLAS
+ * 工作量，并把本该不可见的贴图面暴露到 RT 画面里。</p>
  */
 public final class SectionMesher {
     private static final FaceDirection[] FACE_DIRECTIONS = FaceDirection.values();
+    private static final int BLOCKS_PER_SECTION = SectionVoxelSnapshot.BLOCKS_PER_SECTION;
+    private static final int SECTION_SIZE = SectionVoxelSnapshot.SECTION_SIZE;
 
     private final VoxelMaterialClassifier classifier;
 
@@ -26,30 +34,25 @@ public final class SectionMesher {
 
     public SectionGeometrySnapshot build(SectionEncodedSnapshot section) {
         Objects.requireNonNull(section, "section");
-        List<SectionFace> faces = new ArrayList<>();
+        return build(section, Map.of());
+    }
 
-        for (int y = 0; y < SectionVoxelSnapshot.SECTION_SIZE; y++) {
-            for (int z = 0; z < SectionVoxelSnapshot.SECTION_SIZE; z++) {
-                for (int x = 0; x < SectionVoxelSnapshot.SECTION_SIZE; x++) {
-                    int blockStateId = section.blockStateIdAt(x, y, z);
-                    int fluidAmount = section.fluidAmountAt(x, y, z);
-                    if (!classifier.isRenderable(blockStateId, fluidAmount)) {
-                        continue;
-                    }
-
-                    for (FaceDirection direction : FACE_DIRECTIONS) {
-                        int neighborX = x + direction.stepX();
-                        int neighborY = y + direction.stepY();
-                        int neighborZ = z + direction.stepZ();
-                        if (!isRenderableInsideSection(section, neighborX, neighborY, neighborZ)) {
-                            faces.add(new SectionFace(x, y, z, direction, blockStateId, fluidAmount));
-                        }
-                    }
-                }
-            }
-        }
-
-        return new SectionGeometrySnapshot(section.key(), faces, section.paletteSize(), section.runCount());
+    public SectionGeometrySnapshot build(
+            SectionEncodedSnapshot section,
+            Map<FaceDirection, SectionVoxelSnapshot> neighborSections
+    ) {
+        Objects.requireNonNull(section, "section");
+        return buildFromAccessors(
+                section.key(),
+                section.paletteSize(),
+                section.runCount(),
+                section::blockStateIdAt,
+                section::fluidAmountAt,
+                section::mapColorAt,
+                section::lightEmissionAt,
+                section::materialFlagsAt,
+                normalizeNeighbors(section.key(), neighborSections)
+        );
     }
 
     public SectionGeometrySnapshot build(
@@ -57,50 +60,261 @@ public final class SectionMesher {
             int sourcePaletteSize,
             int sourceRunCount
     ) {
-        Objects.requireNonNull(section, "section");
-        List<SectionFace> faces = new ArrayList<>();
+        return build(section, sourcePaletteSize, sourceRunCount, Map.of());
+    }
 
-        for (int y = 0; y < SectionVoxelSnapshot.SECTION_SIZE; y++) {
-            for (int z = 0; z < SectionVoxelSnapshot.SECTION_SIZE; z++) {
-                for (int x = 0; x < SectionVoxelSnapshot.SECTION_SIZE; x++) {
-                    int blockStateId = section.blockStateIdAt(x, y, z);
-                    int fluidAmount = section.fluidAmountAt(x, y, z);
-                    if (!classifier.isRenderable(blockStateId, fluidAmount)) {
+    public SectionGeometrySnapshot build(
+            SectionVoxelSnapshot section,
+            int sourcePaletteSize,
+            int sourceRunCount,
+            Map<FaceDirection, SectionVoxelSnapshot> neighborSections
+    ) {
+        Objects.requireNonNull(section, "section");
+        return buildFromAccessors(
+                section.key(),
+                sourcePaletteSize,
+                sourceRunCount,
+                section::blockStateIdAt,
+                section::fluidAmountAt,
+                section::mapColorAt,
+                section::lightEmissionAt,
+                section::materialFlagsAt,
+                normalizeNeighbors(section.key(), neighborSections)
+        );
+    }
+
+    private SectionGeometrySnapshot buildFromAccessors(
+            SectionKey key,
+            int sourcePaletteSize,
+            int sourceRunCount,
+            VoxelIntAccessor blockStates,
+            VoxelIntAccessor fluidAmounts,
+            VoxelIntAccessor mapColors,
+            VoxelIntAccessor lightEmissions,
+            VoxelIntAccessor materialFlags,
+            Map<FaceDirection, SectionVoxelSnapshot> neighborSections
+    ) {
+        boolean[] renderable = new boolean[BLOCKS_PER_SECTION];
+        int[] blockStateValues = new int[BLOCKS_PER_SECTION];
+        int[] fluidValues = new int[BLOCKS_PER_SECTION];
+        int[] mapColorValues = new int[BLOCKS_PER_SECTION];
+        int[] lightEmissionValues = new int[BLOCKS_PER_SECTION];
+        int[] materialFlagValues = new int[BLOCKS_PER_SECTION];
+        int renderableBlocks = 0;
+
+        /*
+         * Classification is the hot section-build path. Cache the per-block material
+         * decision once so the six neighbor probes do not repeatedly chase palette/RLE
+         * runs or re-run conservative material rules for the same voxel.
+         */
+        for (int y = 0; y < SECTION_SIZE; y++) {
+            for (int z = 0; z < SECTION_SIZE; z++) {
+                for (int x = 0; x < SECTION_SIZE; x++) {
+                    int index = linearIndex(x, y, z);
+                    int blockStateId = blockStates.at(x, y, z);
+                    int fluidAmount = fluidAmounts.at(x, y, z);
+                    int flags = materialFlags.at(x, y, z);
+                    blockStateValues[index] = blockStateId;
+                    fluidValues[index] = fluidAmount;
+                    mapColorValues[index] = mapColors.at(x, y, z);
+                    lightEmissionValues[index] = lightEmissions.at(x, y, z);
+                    materialFlagValues[index] = flags;
+                    boolean voxelRenderable = classifier.isRenderable(blockStateId, fluidAmount, flags);
+                    renderable[index] = voxelRenderable;
+                    if (voxelRenderable) {
+                        renderableBlocks++;
+                    }
+                }
+            }
+        }
+
+        List<SectionFace> faces = new ArrayList<>(Math.min(renderableBlocks * FACE_DIRECTIONS.length, 4096));
+        for (int y = 0; y < SECTION_SIZE; y++) {
+            for (int z = 0; z < SECTION_SIZE; z++) {
+                for (int x = 0; x < SECTION_SIZE; x++) {
+                    int index = linearIndex(x, y, z);
+                    if (!renderable[index]) {
                         continue;
                     }
 
+                    int blockStateId = blockStateValues[index];
+                    int fluidAmount = fluidValues[index];
+                    int flags = materialFlagValues[index];
                     for (FaceDirection direction : FACE_DIRECTIONS) {
-                        int neighborX = x + direction.stepX();
-                        int neighborY = y + direction.stepY();
-                        int neighborZ = z + direction.stepZ();
-                        if (!isRenderableInsideSection(section, neighborX, neighborY, neighborZ)) {
-                            faces.add(new SectionFace(x, y, z, direction, blockStateId, fluidAmount));
+                        if (shouldRenderFace(
+                                blockStateId,
+                                blockStateValues,
+                                materialFlagValues,
+                                neighborSections,
+                                direction,
+                                x,
+                                y,
+                                z
+                        )) {
+                            faces.add(new SectionFace(
+                                    x,
+                                    y,
+                                    z,
+                                    direction,
+                                    blockStateId,
+                                    fluidAmount,
+                                    mapColorValues[index],
+                                    lightEmissionValues[index],
+                                    flags
+                            ));
                         }
                     }
                 }
             }
         }
 
-        return new SectionGeometrySnapshot(section.key(), faces, sourcePaletteSize, sourceRunCount);
+        return new SectionGeometrySnapshot(key, faces, sourcePaletteSize, sourceRunCount);
     }
 
-    private boolean isRenderableInsideSection(SectionEncodedSnapshot section, int x, int y, int z) {
-        if (x < 0 || y < 0 || z < 0
-                || x >= SectionVoxelSnapshot.SECTION_SIZE
-                || y >= SectionVoxelSnapshot.SECTION_SIZE
-                || z >= SectionVoxelSnapshot.SECTION_SIZE) {
-            return false;
+    private boolean shouldRenderFace(
+            int currentBlockStateId,
+            int[] blockStateValues,
+            int[] materialFlagValues,
+            Map<FaceDirection, SectionVoxelSnapshot> neighborSections,
+            FaceDirection direction,
+            int x,
+            int y,
+            int z
+    ) {
+        int neighborX = x + direction.stepX();
+        int neighborY = y + direction.stepY();
+        int neighborZ = z + direction.stepZ();
+        if (insideSection(neighborX, neighborY, neighborZ)) {
+            int neighborIndex = linearIndex(neighborX, neighborY, neighborZ);
+            return shouldRenderFaceAgainstNeighbor(
+                    currentBlockStateId,
+                    blockStateValues[neighborIndex],
+                    materialFlagValues[neighborIndex],
+                    direction
+            );
         }
-        return classifier.isRenderable(section.blockStateIdAt(x, y, z), section.fluidAmountAt(x, y, z));
+
+        SectionVoxelSnapshot neighborSection = neighborSections.get(direction);
+        if (neighborSection == null) {
+            return true;
+        }
+        int wrappedX = wrapToSection(neighborX);
+        int wrappedY = wrapToSection(neighborY);
+        int wrappedZ = wrapToSection(neighborZ);
+        return shouldRenderFaceAgainstNeighbor(
+                currentBlockStateId,
+                neighborSection.blockStateIdAt(wrappedX, wrappedY, wrappedZ),
+                neighborSection.materialFlagsAt(wrappedX, wrappedY, wrappedZ),
+                direction
+        );
     }
 
-    private boolean isRenderableInsideSection(SectionVoxelSnapshot section, int x, int y, int z) {
-        if (x < 0 || y < 0 || z < 0
-                || x >= SectionVoxelSnapshot.SECTION_SIZE
-                || y >= SectionVoxelSnapshot.SECTION_SIZE
-                || z >= SectionVoxelSnapshot.SECTION_SIZE) {
-            return false;
+    private static boolean shouldRenderFaceAgainstNeighbor(
+            int currentBlockStateId,
+            int neighborBlockStateId,
+            int neighborMaterialFlags,
+            FaceDirection direction
+    ) {
+        if ((neighborMaterialFlags & SectionVoxelSnapshot.FLAG_AIR) != 0) {
+            return true;
         }
-        return classifier.isRenderable(section.blockStateIdAt(x, y, z), section.fluidAmountAt(x, y, z));
+        if ((neighborMaterialFlags & SectionVoxelSnapshot.FLAG_OCCLUDES_NEIGHBORS) == 0) {
+            return true;
+        }
+
+        if ((neighborMaterialFlags & SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN) != 0) {
+            Boolean vanillaDecision = vanillaShouldRenderFace(currentBlockStateId, neighborBlockStateId, direction);
+            return vanillaDecision != null ? vanillaDecision : false;
+        }
+        return false;
+    }
+
+    private static Boolean vanillaShouldRenderFace(
+            int currentBlockStateId,
+            int neighborBlockStateId,
+            FaceDirection direction
+    ) {
+        try {
+            BlockState current = Block.stateById(currentBlockStateId);
+            BlockState neighbor = Block.stateById(neighborBlockStateId);
+            if (current == null || neighbor == null) {
+                return null;
+            }
+            return Block.shouldRenderFace(current, neighbor, toMinecraftDirection(direction));
+        } catch (RuntimeException | LinkageError ex) {
+            return null;
+        }
+    }
+
+    private static Direction toMinecraftDirection(FaceDirection direction) {
+        return switch (direction) {
+            case NEGATIVE_X -> Direction.WEST;
+            case POSITIVE_X -> Direction.EAST;
+            case NEGATIVE_Y -> Direction.DOWN;
+            case POSITIVE_Y -> Direction.UP;
+            case NEGATIVE_Z -> Direction.NORTH;
+            case POSITIVE_Z -> Direction.SOUTH;
+        };
+    }
+
+    private static Map<FaceDirection, SectionVoxelSnapshot> normalizeNeighbors(
+            SectionKey key,
+            Map<FaceDirection, SectionVoxelSnapshot> neighborSections
+    ) {
+        Objects.requireNonNull(key, "key");
+        Objects.requireNonNull(neighborSections, "neighborSections");
+        if (neighborSections.isEmpty()) {
+            return Map.of();
+        }
+
+        EnumMap<FaceDirection, SectionVoxelSnapshot> normalized = new EnumMap<>(FaceDirection.class);
+        for (Map.Entry<FaceDirection, SectionVoxelSnapshot> entry : neighborSections.entrySet()) {
+            FaceDirection direction = Objects.requireNonNull(entry.getKey(), "neighbor direction");
+            SectionVoxelSnapshot snapshot = Objects.requireNonNull(entry.getValue(), "neighbor snapshot");
+            SectionKey expectedKey = neighborKey(key, direction);
+            if (!snapshot.key().equals(expectedKey)) {
+                throw new IllegalArgumentException(
+                        "neighbor snapshot key mismatch for "
+                                + direction
+                                + ": expected "
+                                + expectedKey
+                                + ", got "
+                                + snapshot.key()
+                );
+            }
+            normalized.put(direction, snapshot);
+        }
+        return Map.copyOf(normalized);
+    }
+
+    private static boolean insideSection(int x, int y, int z) {
+        return x >= 0 && y >= 0 && z >= 0 && x < SECTION_SIZE && y < SECTION_SIZE && z < SECTION_SIZE;
+    }
+
+    private static int wrapToSection(int coordinate) {
+        if (coordinate < 0) {
+            return SECTION_SIZE - 1;
+        }
+        if (coordinate >= SECTION_SIZE) {
+            return 0;
+        }
+        return coordinate;
+    }
+
+    private static SectionKey neighborKey(SectionKey key, FaceDirection direction) {
+        return new SectionKey(
+                key.x() + direction.stepX(),
+                key.y() + direction.stepY(),
+                key.z() + direction.stepZ()
+        );
+    }
+
+    private static int linearIndex(int x, int y, int z) {
+        return (y * SECTION_SIZE + z) * SECTION_SIZE + x;
+    }
+
+    @FunctionalInterface
+    private interface VoxelIntAccessor {
+        int at(int x, int y, int z);
     }
 }

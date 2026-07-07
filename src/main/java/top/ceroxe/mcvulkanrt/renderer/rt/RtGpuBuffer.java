@@ -12,6 +12,7 @@ import org.lwjgl.vulkan.VkBufferDeviceAddressInfo;
 import org.lwjgl.vulkan.VkDevice;
 
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.LongBuffer;
 import java.util.Objects;
 
@@ -90,24 +91,85 @@ final class RtGpuBuffer implements AutoCloseable {
         );
     }
 
-    synchronized byte[] readBytes() {
+    static RtGpuBuffer createHostVisibleUploadBuffer(
+            VkDevice device,
+            long allocator,
+            long sizeBytes,
+            int usageFlags
+    ) {
+        return createBuffer(
+                device,
+                allocator,
+                sizeBytes,
+                usageFlags,
+                Vma.VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                Vma.VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT,
+                false,
+                true
+        );
+    }
+
+    synchronized void writeInts(int[] values) {
+        Objects.requireNonNull(values, "values");
         if (!hostVisible) {
             throw new IllegalStateException("buffer was not created as host-visible");
         }
         if (closed) {
             throw new IllegalStateException("buffer is already closed");
         }
-        if (sizeBytes > Integer.MAX_VALUE) {
-            throw new IllegalStateException("buffer is too large to read into a Java byte array: " + sizeBytes);
+        long requestedBytes = checkedMultiply(values.length, Integer.BYTES);
+        if (requestedBytes <= 0L) {
+            throw new IllegalArgumentException("values must not be empty");
+        }
+        if (requestedBytes > sizeBytes) {
+            throw new IllegalArgumentException("write exceeds buffer size: requested=" + requestedBytes + ", size=" + sizeBytes);
+        }
+        if (requestedBytes > Integer.MAX_VALUE) {
+            throw new IllegalStateException("buffer write is too large for a Java NIO view: " + requestedBytes);
+        }
+
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            PointerBuffer mapped = stack.mallocPointer(1);
+            checkVk(Vma.vmaMapMemory(allocator, allocation, mapped), "vmaMapMemory.writeInts");
+            try {
+                ByteBuffer view = MemoryUtil.memByteBuffer(mapped.get(0), (int) requestedBytes)
+                        .order(ByteOrder.nativeOrder());
+                view.asIntBuffer().put(values);
+                Vma.vmaFlushAllocation(allocator, allocation, 0L, requestedBytes);
+            } finally {
+                Vma.vmaUnmapMemory(allocator, allocation);
+            }
+        }
+    }
+
+    synchronized byte[] readBytes() {
+        return readBytes(sizeBytes);
+    }
+
+    synchronized byte[] readBytes(long requestedBytes) {
+        if (!hostVisible) {
+            throw new IllegalStateException("buffer was not created as host-visible");
+        }
+        if (closed) {
+            throw new IllegalStateException("buffer is already closed");
+        }
+        if (requestedBytes <= 0L) {
+            throw new IllegalArgumentException("requestedBytes must be positive");
+        }
+        if (requestedBytes > sizeBytes) {
+            throw new IllegalArgumentException("requestedBytes exceeds buffer size: requested=" + requestedBytes + ", size=" + sizeBytes);
+        }
+        if (requestedBytes > Integer.MAX_VALUE) {
+            throw new IllegalStateException("buffer is too large to read into a Java byte array: " + requestedBytes);
         }
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
             PointerBuffer mapped = stack.mallocPointer(1);
             checkVk(Vma.vmaMapMemory(allocator, allocation, mapped), "vmaMapMemory");
             try {
-                Vma.vmaInvalidateAllocation(allocator, allocation, 0L, sizeBytes);
-                ByteBuffer view = MemoryUtil.memByteBuffer(mapped.get(0), (int) sizeBytes);
-                byte[] copy = new byte[(int) sizeBytes];
+                Vma.vmaInvalidateAllocation(allocator, allocation, 0L, requestedBytes);
+                ByteBuffer view = MemoryUtil.memByteBuffer(mapped.get(0), (int) requestedBytes);
+                byte[] copy = new byte[(int) requestedBytes];
                 view.get(0, copy);
                 return copy;
             } finally {
@@ -212,6 +274,14 @@ final class RtGpuBuffer implements AutoCloseable {
                 .sType$Default()
                 .buffer(buffer);
         return VK12.vkGetBufferDeviceAddress(device, addressInfo);
+    }
+
+    private static long checkedMultiply(long left, long right) {
+        long result = left * right;
+        if (left != 0L && result / left != right) {
+            throw new IllegalArgumentException("size overflow");
+        }
+        return result;
     }
 
     private static void checkVk(int result, String stage) {

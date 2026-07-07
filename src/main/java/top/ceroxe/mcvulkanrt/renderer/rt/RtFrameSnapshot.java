@@ -1,7 +1,9 @@
 package top.ceroxe.mcvulkanrt.renderer.rt;
 
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.Objects;
 
 /**
  * Immutable CPU-visible output of the native RT backend.
@@ -85,6 +87,45 @@ public record RtFrameSnapshot(
 
     public byte[] copyRgba8() {
         return rgba8.clone();
+    }
+
+    @Override
+    public byte[] rgba8() {
+        return copyRgba8();
+    }
+
+    public void copyRgba8To(ByteBuffer destination) {
+        Objects.requireNonNull(destination, "destination");
+        if (destination.remaining() < rgba8.length) {
+            throw new IllegalArgumentException(
+                    "destination buffer has too few remaining bytes: required="
+                            + rgba8.length
+                            + ", remaining="
+                            + destination.remaining()
+            );
+        }
+        destination.put(rgba8);
+    }
+
+    public void copyRgba8RowsTo(ByteBuffer destination, boolean flipVertically) {
+        Objects.requireNonNull(destination, "destination");
+        if (!flipVertically) {
+            copyRgba8To(destination);
+            return;
+        }
+        if (destination.remaining() < rgba8.length) {
+            throw new IllegalArgumentException(
+                    "destination buffer has too few remaining bytes: required="
+                            + rgba8.length
+                            + ", remaining="
+                            + destination.remaining()
+            );
+        }
+
+        int rowBytes = width * Integer.BYTES;
+        for (int sourceY = height - 1; sourceY >= 0; sourceY--) {
+            destination.put(rgba8, sourceY * rowBytes, rowBytes);
+        }
     }
 
     public String asLogFragment() {

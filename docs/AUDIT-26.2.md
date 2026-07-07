@@ -76,7 +76,7 @@ D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkan
 - probe 枚举到 2 个 Vulkan physical device，首选硬件 RT 设备为 `NVIDIA GeForce RTX 5080 Laptop GPU`。
 - 首选设备报告：`api=1.4.341`，`VK_KHR_acceleration_structure` extension/feature 均为 true，`VK_KHR_ray_tracing_pipeline` extension/feature 均为 true，buffer device address extension/feature 均为 true。
 - RTCore production path 已在 capability gate 后创建独立 Vulkan logical device、queue、VMA allocator、command pool、device-address buffer、bootstrap BLAS 和 section BLAS cache，日志显示 `nativeBackend=vulkanDevice`、`commandContext{...}`、`bootstrapBuffer{...}`、`bootstrapBlas{...}`、`sectionBlasCache{...}`。
-- 当前仍未创建 surface、swapchain、descriptor pool、TLAS、SBT 或 shader pipeline。
+- 早期 smoke 当时仍未创建 surface、swapchain、descriptor pool、TLAS、SBT 或 shader pipeline；当前生产路径已经推进到 world TLAS、descriptor、SBT、storage image 和诊断 trace dispatch，但仍不拥有 Minecraft window surface、swapchain 或 final present。
 - 启动使用临时离线凭据，因此 Mojang 用户属性请求返回 401；这是认证烟测环境问题，不是本 Mod 崩溃。
 - 烟测停留在标题/资源加载路径，已验证 frame lifecycle hook 和 capability probe；实际世界中的 chunk dirty / packet / unload 计数仍需后续可视化进入世界验证。
 

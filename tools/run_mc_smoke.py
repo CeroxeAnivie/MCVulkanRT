@@ -9,7 +9,10 @@ rules. Reusing that metadata avoids a second, subtly different launcher path.
 from __future__ import annotations
 
 import argparse
+import ctypes
+import ctypes.wintypes
 import contextlib
+import hashlib
 import json
 import os
 import platform
@@ -19,6 +22,7 @@ import sys
 import tempfile
 import time
 import uuid
+import zlib
 from pathlib import Path
 from typing import Iterable
 
@@ -38,10 +42,24 @@ RAY_TRACING_PIPELINE_PROPERTIES_MARKER = "rayTracingPipelineProperties{"
 RAY_TRACING_PIPELINE_MARKER = "rayTracingPipeline{"
 RAY_TRACING_BOOTSTRAP_DISPATCH_MARKER = "bootstrapDispatches=1"
 RAY_TRACING_BOOTSTRAP_READBACK_MARKER = "bootstrapReadback{"
+RAY_TRACING_RUNTIME_DISPATCH_MARKER = "rt runtime dispatch active:"
+RAY_TRACING_WORLD_TLAS_BOUND_MARKER = "rt world TLAS bound for dispatch:"
+RAY_TRACING_WORLD_TLAS_DISPATCH_MARKER = "rt world TLAS dispatch active:"
 RAY_TRACING_RUNTIME_FRAME_MARKER = "rt frame snapshot ready:"
 RT_PRESENTATION_MARKER = "rt presentation frame ready:"
+RT_PRESENTATION_SHARED_BLIT_MARKER = "rt gpu shared presentation frame ready:"
 RT_RENDER_REPLACEMENT_MARKER = "rt render replacement frame accepted:"
+RT_RENDER_REPLACEMENT_FAIL_CLOSED_MARKER = "rt render replacement fail-closed:"
+RT_PRESENTATION_GATED_MARKER = "rt presentation gated"
+SMOKE_SCREENSHOT_MARKER = "mcvulkanrt smoke screenshot saved:"
+SMOKE_AUTO_WORLD_MARKER = "mcvulkanrt smoke auto world creating:"
+OPENGL_EXTERNAL_MEMORY_INTEROP_MARKER = "opengl external memory interop probe:"
+OPENGL_EXTERNAL_SEMAPHORE_INTEROP_MARKER = "opengl external semaphore interop probe:"
+RT_VISUAL_OUTPUT_DISABLED_MARKER = "rtVisualOutputGate{accepted=false, reason=visualOutputExperimentalDisabled"
 NVIDIA_DEVICE_MARKER = "device=NVIDIA"
+SMOKE_WORLD_ID_PREFIX = "mcvulkanrt-smoke-"
+DEFAULT_REUSABLE_SMOKE_WORLD_ID = SMOKE_WORLD_ID_PREFIX + "reuse"
+DEFAULT_SMOKE_WORLD_NAME = "MCVulkanRT Smoke World"
 EARLY_FAILURE_MARKERS = (
     "nativeBackendFailure=",
     "rtCoreState=DISABLED_BACKEND_FAILURE",
@@ -66,6 +84,252 @@ DEFAULT_EXPECTED_MARKERS = (
 )
 WINDOWS_GPU_PREFERENCE_KEY = r"Software\Microsoft\DirectX\UserGpuPreferences"
 WINDOWS_HIGH_PERFORMANCE_GPU_PREFERENCE = "GpuPreference=2;"
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+PROCESS_VM_READ = 0x0010
+LIST_MODULES_ALL = 0x03
+MAX_PATH_CHARS = 32768
+HMODULE = getattr(ctypes.wintypes, "HMODULE", ctypes.c_void_p)
+WINDOWS_API_CONFIGURED = False
+
+
+class PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
+    _fields_ = [
+        ("cb", ctypes.wintypes.DWORD),
+        ("PageFaultCount", ctypes.wintypes.DWORD),
+        ("PeakWorkingSetSize", ctypes.c_size_t),
+        ("WorkingSetSize", ctypes.c_size_t),
+        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+        ("PagefileUsage", ctypes.c_size_t),
+        ("PeakPagefileUsage", ctypes.c_size_t),
+        ("PrivateUsage", ctypes.c_size_t),
+    ]
+
+
+class RuntimeAudit:
+    """Read-only smoke-run process audit for catching launch/deploy mismatches."""
+
+    def __init__(
+        self,
+        *,
+        pid: int,
+        command: list[str],
+        java_exe: Path,
+        game_dir: Path,
+        interval_seconds: float,
+        enabled: bool,
+    ) -> None:
+        self.pid = pid
+        self.command = command
+        self.java_exe = java_exe
+        self.game_dir = game_dir
+        self.interval_seconds = max(1.0, interval_seconds)
+        self.enabled = enabled
+        self.next_sample_at = 0.0
+        self.samples: list[str] = []
+        self.static_lines: list[str] = []
+        if enabled:
+            self.static_lines = self._static_lines()
+
+    def sample_if_due(self) -> None:
+        if not self.enabled:
+            return
+        now = time.time()
+        if now < self.next_sample_at:
+            return
+        self.sample(force=False)
+        self.next_sample_at = now + self.interval_seconds
+
+    def sample(self, *, force: bool) -> None:
+        if not self.enabled:
+            return
+        sample = self._sample_process()
+        if sample:
+            if force or not self.samples or self.samples[-1] != sample:
+                self.samples.append(sample)
+                self.samples = self.samples[-8:]
+
+    def summary_lines(self) -> list[str]:
+        if not self.enabled:
+            return []
+        return [*self.static_lines, *self.samples]
+
+    def _static_lines(self) -> list[str]:
+        return [
+            f"launch_pid={self.pid}",
+            f"launch_java={self.java_exe}",
+            f"launch_command_sha256={sha256_text(' '.join(self.command))}",
+            self._mod_jar_fingerprint(),
+        ]
+
+    def _mod_jar_fingerprint(self) -> str:
+        mods_dir = self.game_dir / "mods"
+        jars = sorted(mods_dir.glob("*.jar")) if mods_dir.is_dir() else []
+        fragments: list[str] = []
+        for jar in jars:
+            fragments.append(
+                f"{jar.name}:size={jar.stat().st_size}:sha256={sha256_file(jar)[:16]}"
+            )
+        if not fragments:
+            return "mod_jars=none"
+        return "mod_jars=" + ";".join(fragments)
+
+    def _sample_process(self) -> str:
+        if sys.platform != "win32":
+            return "process_sample=unavailable reason=non_windows"
+        handle = open_process(self.pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ)
+        if not handle:
+            return "process_sample=unavailable reason=open_process_failed"
+        try:
+            return "process_sample{" + ", ".join(
+                [
+                    f"pid={self.pid}",
+                    f"image={query_process_image_name(handle)}",
+                    memory_fragment(handle),
+                    modules_fragment(handle),
+                ]
+            ) + "}"
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+
+
+def open_process(pid: int, access: int) -> int:
+    configure_windows_api()
+    return ctypes.windll.kernel32.OpenProcess(access, False, pid)
+
+
+def query_process_image_name(handle: int) -> str:
+    configure_windows_api()
+    size = ctypes.wintypes.DWORD(MAX_PATH_CHARS)
+    buffer = ctypes.create_unicode_buffer(size.value)
+    ok = ctypes.windll.kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size))
+    if not ok:
+        return "unavailable"
+    return buffer.value
+
+
+def memory_fragment(handle: int) -> str:
+    configure_windows_api()
+    counters = PROCESS_MEMORY_COUNTERS_EX()
+    counters.cb = ctypes.sizeof(counters)
+    psapi = ctypes.windll.psapi
+    ok = psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb)
+    if not ok:
+        return "memory=unavailable"
+    return "memory{workingSetMiB=" + str(mib(counters.WorkingSetSize)) \
+            + ", privateMiB=" + str(mib(counters.PrivateUsage)) \
+            + ", peakWorkingSetMiB=" + str(mib(counters.PeakWorkingSetSize)) + "}"
+
+
+def modules_fragment(handle: int) -> str:
+    configure_windows_api()
+    module_handles = (HMODULE * 2048)()
+    needed = ctypes.wintypes.DWORD(0)
+    psapi = ctypes.windll.psapi
+    ok = psapi.EnumProcessModulesEx(
+        handle,
+        module_handles,
+        ctypes.sizeof(module_handles),
+        ctypes.byref(needed),
+        LIST_MODULES_ALL,
+    )
+    if not ok:
+        return "modules=unavailable"
+
+    module_count = min(needed.value // ctypes.sizeof(ctypes.c_void_p), len(module_handles))
+    names: list[str] = []
+    for index in range(module_count):
+        module = module_handles[index]
+        if not module:
+            continue
+        path_buffer = ctypes.create_unicode_buffer(MAX_PATH_CHARS)
+        length = psapi.GetModuleFileNameExW(handle, module, path_buffer, MAX_PATH_CHARS)
+        if length <= 0:
+            continue
+        name = Path(path_buffer.value).name.lower()
+        if interesting_module_name(name):
+            names.append(name)
+
+    unique_names = sorted(set(names))
+    if len(unique_names) > 24:
+        unique_names = unique_names[:24] + [f"...+{len(unique_names) - 24}"]
+    return "modules{" + ",".join(unique_names) + "}"
+
+
+def configure_windows_api() -> None:
+    global WINDOWS_API_CONFIGURED
+    if WINDOWS_API_CONFIGURED or sys.platform != "win32":
+        return
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.OpenProcess.argtypes = [
+        ctypes.wintypes.DWORD,
+        ctypes.wintypes.BOOL,
+        ctypes.wintypes.DWORD,
+    ]
+    kernel32.OpenProcess.restype = ctypes.wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [ctypes.wintypes.HANDLE]
+    kernel32.CloseHandle.restype = ctypes.wintypes.BOOL
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        ctypes.wintypes.HANDLE,
+        ctypes.wintypes.DWORD,
+        ctypes.wintypes.LPWSTR,
+        ctypes.POINTER(ctypes.wintypes.DWORD),
+    ]
+    kernel32.QueryFullProcessImageNameW.restype = ctypes.wintypes.BOOL
+
+    psapi = ctypes.windll.psapi
+    psapi.GetProcessMemoryInfo.argtypes = [
+        ctypes.wintypes.HANDLE,
+        ctypes.POINTER(PROCESS_MEMORY_COUNTERS_EX),
+        ctypes.wintypes.DWORD,
+    ]
+    psapi.GetProcessMemoryInfo.restype = ctypes.wintypes.BOOL
+    psapi.EnumProcessModulesEx.argtypes = [
+        ctypes.wintypes.HANDLE,
+        ctypes.POINTER(HMODULE),
+        ctypes.wintypes.DWORD,
+        ctypes.POINTER(ctypes.wintypes.DWORD),
+        ctypes.wintypes.DWORD,
+    ]
+    psapi.EnumProcessModulesEx.restype = ctypes.wintypes.BOOL
+    psapi.GetModuleFileNameExW.argtypes = [
+        ctypes.wintypes.HANDLE,
+        HMODULE,
+        ctypes.wintypes.LPWSTR,
+        ctypes.wintypes.DWORD,
+    ]
+    psapi.GetModuleFileNameExW.restype = ctypes.wintypes.DWORD
+    WINDOWS_API_CONFIGURED = True
+
+
+def interesting_module_name(name: str) -> bool:
+    return (
+        name.startswith("java")
+        or name.startswith("jvm")
+        or name.startswith("lwjgl")
+        or name.startswith("vulkan")
+        or name.startswith("nv")
+        or name in {"opengl32.dll", "glfw.dll"}
+    )
+
+
+def mib(bytes_count: int) -> int:
+    return int(bytes_count // (1024 * 1024))
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def sha256_text(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8", errors="replace")).hexdigest()[:16]
 
 
 def main() -> int:
@@ -82,7 +346,31 @@ def main() -> int:
     minecraft_root = version_dir.parent.parent
     libraries_dir = minecraft_root / "libraries"
     assets_dir = minecraft_root / "assets"
-    quick_play_singleplayer = validate_quick_play_singleplayer(version_dir, args.quick_play_singleplayer)
+    managed_smoke_world = should_auto_create_smoke_world(args)
+    if managed_smoke_world and args.quick_play_singleplayer.strip():
+        fail("--auto-create-smoke-world and --quick-play-singleplayer are mutually exclusive")
+    smoke_world_name = smoke_world_display_name(args.smoke_world_name)
+    smoke_world_seed = validate_java_long(args.smoke_world_seed, "--smoke-world-seed")
+    smoke_world_id = ""
+    smoke_world_dir: Path | None = None
+    auto_create_smoke_world = False
+    cleanup_smoke_world = False
+    smoke_world_mode = "external"
+    if managed_smoke_world:
+        smoke_world_mode = "fresh" if args.fresh_smoke_world else "reuse"
+        smoke_world_id = new_smoke_world_id() if args.fresh_smoke_world else managed_smoke_world_id(args.smoke_world_id)
+        smoke_world_dir = version_dir / "saves" / smoke_world_id
+        validate_auto_smoke_world_slot(
+            version_dir,
+            smoke_world_dir,
+            create_parent=not args.dry_run,
+            allow_existing=not args.fresh_smoke_world,
+        )
+        auto_create_smoke_world = not smoke_world_dir.is_dir()
+        cleanup_smoke_world = args.fresh_smoke_world and not args.keep_smoke_world
+        quick_play_singleplayer = "" if auto_create_smoke_world else smoke_world_id
+    else:
+        quick_play_singleplayer = validate_quick_play_singleplayer(version_dir, args.quick_play_singleplayer)
     java_exe = resolve_java(args.java)
     natives_dir = Path(tempfile.gettempdir()) / "mcvulkanrt-smoke-natives" / version_dir.name
     prepare_native_dirs(natives_dir)
@@ -115,23 +403,78 @@ def main() -> int:
 
     jvm_args = expand_argument_list(metadata.get("arguments", {}).get("jvm", []), variables, features)
     game_args = expand_argument_list(metadata.get("arguments", {}).get("game", []), variables, features)
+    smoke_screenshot_name = screenshot_filename(args.smoke_screenshot_name)
+    smoke_screenshot_path = (
+        version_dir / "screenshots" / smoke_screenshot_name
+        if args.require_smoke_screenshot
+        else None
+    )
+    presentation_requested = (
+        args.enable_presentation
+        or args.require_presentation
+        or args.require_gated_presentation
+        or args.enable_render_replacement
+        or args.require_render_replacement
+        or args.enable_gpu_shared_presentation
+        or args.require_gpu_shared_presentation
+    )
+    visual_output_experiment_requested = (
+        args.enable_visual_output_experiment
+        or args.require_presentation
+        or args.require_render_replacement
+    )
     command = [
         str(java_exe),
         "-Dfile.encoding=UTF-8",
         "-Dmcvulkanrt.disableVulkanRtCapabilityProbe=false",
         *(
             ["-Dmcvulkanrt.presentation.enabled=true"]
-            if args.enable_presentation or args.require_presentation or args.require_render_replacement
+            if presentation_requested
+            else []
+        ),
+        *(
+            ["-Dmcvulkanrt.presentation.gpuShared.enabled=true"]
+            if args.enable_gpu_shared_presentation or args.require_gpu_shared_presentation
+            else []
+        ),
+        *(
+            ["-Dmcvulkanrt.visualOutput.experimental.enabled=true"]
+            if visual_output_experiment_requested
             else []
         ),
         *(
             ["-Dmcvulkanrt.rt.output.readback.enabled=true"]
-            if args.require_runtime_frame or args.require_presentation or args.require_render_replacement
+            if args.require_runtime_frame
             else []
         ),
         *(
             ["-Dmcvulkanrt.renderReplacement.enabled=true"]
             if args.enable_render_replacement or args.require_render_replacement
+            else []
+        ),
+        *(
+            ["-Dmcvulkanrt.renderReplacement.failClosed.enabled=true"]
+            if args.enable_render_replacement_fail_closed
+            else []
+        ),
+        *(
+            [
+                "-Dmcvulkanrt.smokeScreenshot.enabled=true",
+                f"-Dmcvulkanrt.smokeScreenshot.filename={smoke_screenshot_name}",
+                f"-Dmcvulkanrt.smokeScreenshot.minWorldFrames={args.smoke_screenshot_min_world_frames}",
+                f"-Dmcvulkanrt.smokeScreenshot.maxWaitWorldFrames={args.smoke_screenshot_max_wait_world_frames}",
+            ]
+            if args.require_smoke_screenshot
+            else []
+        ),
+        *(
+            [
+                "-Dmcvulkanrt.smokeAutoWorld.enabled=true",
+                f"-Dmcvulkanrt.smokeAutoWorld.worldId={smoke_world_id}",
+                f"-Dmcvulkanrt.smokeAutoWorld.worldName={smoke_world_name}",
+                f"-Dmcvulkanrt.smokeAutoWorld.seed={smoke_world_seed}",
+            ]
+            if auto_create_smoke_world
             else []
         ),
         f"-Xmx{args.max_heap}",
@@ -148,12 +491,37 @@ def main() -> int:
     expected_markers = DEFAULT_EXPECTED_MARKERS
     if args.require_nvidia_device:
         expected_markers = (*expected_markers, NVIDIA_DEVICE_MARKER)
-    if args.require_runtime_frame or args.require_presentation:
+    if args.require_runtime_dispatch or args.require_world_tlas_dispatch:
+        expected_markers = (*expected_markers, RAY_TRACING_RUNTIME_DISPATCH_MARKER)
+    if args.require_world_tlas_dispatch:
+        expected_markers = (
+            *expected_markers,
+            RAY_TRACING_WORLD_TLAS_BOUND_MARKER,
+            RAY_TRACING_WORLD_TLAS_DISPATCH_MARKER,
+        )
+    if args.require_runtime_frame or args.require_presentation or args.require_gated_presentation:
         expected_markers = (*expected_markers, RAY_TRACING_RUNTIME_FRAME_MARKER)
+    if args.require_opengl_external_interop:
+        expected_markers = (
+            *expected_markers,
+            OPENGL_EXTERNAL_MEMORY_INTEROP_MARKER,
+            OPENGL_EXTERNAL_SEMAPHORE_INTEROP_MARKER,
+        )
     if args.require_presentation:
         expected_markers = (*expected_markers, RT_PRESENTATION_MARKER)
+    if args.require_gpu_shared_presentation:
+        expected_markers = (*expected_markers, RT_PRESENTATION_MARKER, RT_PRESENTATION_SHARED_BLIT_MARKER)
+    if args.require_gated_presentation:
+        expected_markers = (*expected_markers, RT_PRESENTATION_GATED_MARKER)
+        if not visual_output_experiment_requested:
+            expected_markers = (*expected_markers, RT_VISUAL_OUTPUT_DISABLED_MARKER)
+    if args.require_smoke_screenshot:
+        expected_markers = (*expected_markers, SMOKE_SCREENSHOT_MARKER)
+    if auto_create_smoke_world:
+        expected_markers = (*expected_markers, SMOKE_AUTO_WORLD_MARKER)
     if args.require_render_replacement:
         expected_markers = (*expected_markers, RT_PRESENTATION_MARKER, RT_RENDER_REPLACEMENT_MARKER)
+    expected_markers = unique_markers(expected_markers)
 
     return run_and_watch(
         command=command,
@@ -166,6 +534,13 @@ def main() -> int:
         prefer_high_performance_gpu=args.prefer_high_performance_gpu,
         detach_after_markers=args.detach_after_markers,
         hold_after_markers=args.hold_after_markers,
+        runtime_audit_enabled=args.runtime_audit_enabled,
+        runtime_audit_interval=args.runtime_audit_interval,
+        smoke_screenshot_path=smoke_screenshot_path,
+        smoke_world_dir=smoke_world_dir,
+        smoke_world_mode=smoke_world_mode,
+        cleanup_smoke_world=cleanup_smoke_world,
+        auto_create_smoke_world=auto_create_smoke_world,
     )
 
 
@@ -190,6 +565,52 @@ def parse_args() -> argparse.Namespace:
         default="",
         help="Singleplayer save folder to enter through Minecraft Quick Play.",
     )
+    auto_world_group = parser.add_mutually_exclusive_group()
+    auto_world_group.add_argument(
+        "--auto-create-smoke-world",
+        dest="auto_create_smoke_world",
+        action="store_true",
+        default=None,
+        help=(
+            "Create or enter a managed Minecraft smoke world before world-dependent smoke assertions. "
+            "By default this reuses a dedicated save after the first run."
+        ),
+    )
+    auto_world_group.add_argument(
+        "--no-auto-create-smoke-world",
+        dest="auto_create_smoke_world",
+        action="store_false",
+        help="Disable inferred managed-world entry; use this when another launcher path enters a world.",
+    )
+    parser.add_argument(
+        "--smoke-world-id",
+        default=DEFAULT_REUSABLE_SMOKE_WORLD_ID,
+        help=(
+            "Reusable managed smoke save folder under the version's saves directory. "
+            "Unsafe characters are normalized and the mcvulkanrt-smoke- prefix is enforced."
+        ),
+    )
+    parser.add_argument(
+        "--smoke-world-name",
+        default=DEFAULT_SMOKE_WORLD_NAME,
+        help="Display name for a managed smoke world when it has to be created.",
+    )
+    parser.add_argument(
+        "--smoke-world-seed",
+        type=int,
+        default=1,
+        help="Seed for a managed smoke world when it has to be created.",
+    )
+    parser.add_argument(
+        "--fresh-smoke-world",
+        action="store_true",
+        help="Create a new disposable smoke world for this run instead of reusing the managed smoke save.",
+    )
+    parser.add_argument(
+        "--keep-smoke-world",
+        action="store_true",
+        help="Keep a --fresh-smoke-world save after the launched client exits; reusable smoke worlds are always kept.",
+    )
     parser.add_argument(
         "--quick-play-path",
         default="",
@@ -205,7 +626,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--enable-presentation",
         action="store_true",
-        help="Enable the guarded runtime RT presentation bridge for this smoke launch.",
+        help=(
+            "Enable RT readback and visual-output gate evaluation. Main-screen blit stays blocked "
+            "unless --enable-visual-output-experiment is also set."
+        ),
     )
     parser.add_argument(
         "--require-runtime-frame",
@@ -213,19 +637,97 @@ def parse_args() -> argparse.Namespace:
         help="Require a real RT frame snapshot after the renderer starts submitting frame state.",
     )
     parser.add_argument(
+        "--require-runtime-dispatch",
+        action="store_true",
+        help=(
+            "Require a runtime vkCmdTraceRays dispatch marker without forcing the expensive CPU frame readback path."
+        ),
+    )
+    parser.add_argument(
+        "--require-world-tlas-dispatch",
+        action="store_true",
+        help=(
+            "Require a real world TLAS descriptor bind plus a runtime dispatch marker. "
+            "This distinguishes world-scene RT work from bootstrap RT initialization."
+        ),
+    )
+    parser.add_argument(
         "--require-presentation",
         action="store_true",
         help="Require both a real RT frame snapshot and the guarded presentation bridge marker.",
     )
     parser.add_argument(
+        "--enable-gpu-shared-presentation",
+        action="store_true",
+        help="Enable the guarded Vulkan/OpenGL shared-image presentation path with CPU upload fallback.",
+    )
+    parser.add_argument(
+        "--require-gpu-shared-presentation",
+        action="store_true",
+        help="Require guarded presentation logs that include the shared-image presentation counters.",
+    )
+    parser.add_argument(
+        "--require-gated-presentation",
+        action="store_true",
+        help="Require an RT frame plus a scene-readiness gate skip instead of a presented RT overlay.",
+    )
+    parser.add_argument(
+        "--require-opengl-external-interop",
+        action="store_true",
+        help="Require both OpenGL external memory and external semaphore interop probe markers.",
+    )
+    parser.add_argument(
+        "--require-smoke-screenshot",
+        action="store_true",
+        help="Require a Minecraft-internal PNG screenshot after the quick-play world has rendered.",
+    )
+    parser.add_argument(
+        "--smoke-screenshot-name",
+        default="",
+        help="PNG filename under the Minecraft screenshots directory for --require-smoke-screenshot.",
+    )
+    parser.add_argument(
+        "--smoke-screenshot-min-world-frames",
+        type=int,
+        default=90,
+        help="Minimum rendered world frames before the smoke screenshot may be captured.",
+    )
+    parser.add_argument(
+        "--smoke-screenshot-max-wait-world-frames",
+        type=int,
+        default=600,
+        help="Maximum rendered world frames to wait for all sections before capturing anyway.",
+    )
+    parser.add_argument(
         "--enable-render-replacement",
         action="store_true",
-        help="Enable the guarded LevelRenderer replacement gate without requiring it to produce a frame.",
+        help=(
+            "Exercise the guarded LevelRenderer replacement path. Rejected RT frames fail closed instead of "
+            "falling back to vanilla world rendering."
+        ),
+    )
+    parser.add_argument(
+        "--enable-render-replacement-fail-closed",
+        action="store_true",
+        help=(
+            "When render replacement is enabled, cancel vanilla and clear the world target on rejected RT frames. "
+            "Use only for bounded diagnostics that must not show vanilla fallback."
+        ),
     )
     parser.add_argument(
         "--require-render-replacement",
         action="store_true",
-        help="Require guarded LevelRenderer replacement to present a frame and cancel vanilla world rendering.",
+        help=(
+            "Require the experimental visual LevelRenderer replacement to present a frame and cancel "
+            "vanilla world rendering."
+        ),
+    )
+    parser.add_argument(
+        "--enable-visual-output-experiment",
+        action="store_true",
+        help=(
+            "Allow experimental RT frames to touch the main render target. Use only for bounded visual tests."
+        ),
     )
     parser.add_argument(
         "--no-high-performance-gpu-preference",
@@ -248,6 +750,18 @@ def parse_args() -> argparse.Namespace:
         "--hold-after-markers",
         action="store_true",
         help="Keep Minecraft running after all expected markers until --timeout, then terminate it.",
+    )
+    parser.add_argument(
+        "--disable-runtime-audit",
+        dest="runtime_audit_enabled",
+        action="store_false",
+        help="Disable the read-only process/JVM audit printed by the smoke harness.",
+    )
+    parser.add_argument(
+        "--runtime-audit-interval",
+        type=float,
+        default=5.0,
+        help="Seconds between read-only runtime audit samples while the smoke client is alive.",
     )
     parser.set_defaults(prefer_high_performance_gpu=True, require_nvidia_device=True)
     return parser.parse_args()
@@ -386,6 +900,82 @@ def validate_quick_play_singleplayer(version_dir: Path, value: str) -> str:
     return world_name
 
 
+def should_auto_create_smoke_world(args: argparse.Namespace) -> bool:
+    if args.auto_create_smoke_world is not None:
+        return args.auto_create_smoke_world
+    if args.quick_play_singleplayer.strip():
+        return False
+    return (
+        args.require_world_tlas_dispatch
+        or args.require_presentation
+        or args.require_gated_presentation
+        or args.enable_gpu_shared_presentation
+        or args.require_gpu_shared_presentation
+        or args.require_smoke_screenshot
+        or args.enable_render_replacement
+        or args.require_render_replacement
+    )
+
+
+def new_smoke_world_id() -> str:
+    return f"{SMOKE_WORLD_ID_PREFIX}{int(time.time())}-{uuid.uuid4().hex[:8]}"
+
+
+def managed_smoke_world_id(value: str) -> str:
+    trimmed = (value or DEFAULT_REUSABLE_SMOKE_WORLD_ID).strip()
+    if not trimmed:
+        trimmed = DEFAULT_REUSABLE_SMOKE_WORLD_ID
+    sanitized = "".join(character if is_safe_world_id_character(character) else "_" for character in trimmed)
+    while sanitized.startswith(".") or sanitized.startswith("_"):
+        sanitized = sanitized[1:]
+    if not sanitized:
+        sanitized = DEFAULT_REUSABLE_SMOKE_WORLD_ID
+    if not sanitized.lower().startswith(SMOKE_WORLD_ID_PREFIX):
+        sanitized = SMOKE_WORLD_ID_PREFIX + sanitized
+    return sanitized
+
+
+def is_safe_world_id_character(character: str) -> bool:
+    return (
+        ("a" <= character <= "z")
+        or ("A" <= character <= "Z")
+        or ("0" <= character <= "9")
+        or character in {"-", "_", "."}
+    )
+
+
+def smoke_world_display_name(value: str) -> str:
+    normalized = " ".join((value or DEFAULT_SMOKE_WORLD_NAME).split())
+    return normalized[:64] if normalized else DEFAULT_SMOKE_WORLD_NAME
+
+
+def validate_java_long(value: int, option_name: str) -> int:
+    if value < -9223372036854775808 or value > 9223372036854775807:
+        fail(f"{option_name} must fit in a signed Java long")
+    return value
+
+
+def validate_auto_smoke_world_slot(
+    version_dir: Path,
+    smoke_world_dir: Path,
+    *,
+    create_parent: bool,
+    allow_existing: bool,
+) -> None:
+    saves_dir = (version_dir / "saves").resolve()
+    target = smoke_world_dir.resolve()
+    if target.parent != saves_dir:
+        fail(f"auto smoke world must stay under the version saves directory: {target}")
+    if not target.name.startswith(SMOKE_WORLD_ID_PREFIX):
+        fail(f"auto smoke world id must start with {SMOKE_WORLD_ID_PREFIX}: {target.name}")
+    if target.exists() and not target.is_dir():
+        fail(f"auto smoke world target exists but is not a directory: {target}")
+    if target.exists() and not allow_existing:
+        fail(f"auto smoke world already exists; refusing to reuse or overwrite it: {target}")
+    if create_parent:
+        saves_dir.mkdir(parents=True, exist_ok=True)
+
+
 def resolve_quick_play_path(version_dir: Path, explicit: str, quick_play_singleplayer: str) -> str:
     path = explicit.strip()
     if path:
@@ -481,10 +1071,30 @@ def run_and_watch(
     prefer_high_performance_gpu: bool,
     detach_after_markers: bool,
     hold_after_markers: bool,
+    runtime_audit_enabled: bool,
+    runtime_audit_interval: float,
+    smoke_screenshot_path: Path | None,
+    smoke_world_dir: Path | None,
+    smoke_world_mode: str,
+    cleanup_smoke_world: bool,
+    auto_create_smoke_world: bool,
 ) -> int:
     log_path = game_dir / "logs" / "latest.log"
     start_time = time.time()
     output_path = Path(tempfile.gettempdir()) / f"mcvulkanrt-smoke-{int(start_time)}.log"
+    if smoke_world_dir is not None:
+        print(
+            "managed_smoke_world{"
+            + ", ".join(
+                [
+                    f"path={smoke_world_dir}",
+                    f"mode={smoke_world_mode}",
+                    f"create={str(auto_create_smoke_world).lower()}",
+                    f"cleanup={str(cleanup_smoke_world).lower()}",
+                ]
+            )
+            + "}"
+        )
     with temporary_windows_gpu_preference(java_exe, prefer_high_performance_gpu):
         with output_path.open("w", encoding="utf-8", errors="replace") as output_handle:
             process = subprocess.Popen(
@@ -498,6 +1108,8 @@ def run_and_watch(
         print(f"launched pid={process.pid}")
         return watch_process(
             process=process,
+            command=command,
+            java_exe=java_exe,
             log_path=log_path,
             start_time=start_time,
             timeout_seconds=timeout_seconds,
@@ -507,12 +1119,19 @@ def run_and_watch(
             natives_dir=natives_dir,
             detach_after_markers=detach_after_markers,
             hold_after_markers=hold_after_markers,
+            runtime_audit_enabled=runtime_audit_enabled,
+            runtime_audit_interval=runtime_audit_interval,
+            smoke_screenshot_path=smoke_screenshot_path,
+            smoke_world_dir=smoke_world_dir,
+            cleanup_smoke_world=cleanup_smoke_world,
         )
 
 
 def watch_process(
     *,
     process: subprocess.Popen[str],
+    command: list[str],
+    java_exe: Path,
     log_path: Path,
     start_time: float,
     timeout_seconds: float,
@@ -522,15 +1141,30 @@ def watch_process(
     natives_dir: Path,
     detach_after_markers: bool,
     hold_after_markers: bool,
+    runtime_audit_enabled: bool,
+    runtime_audit_interval: float,
+    smoke_screenshot_path: Path | None,
+    smoke_world_dir: Path | None,
+    cleanup_smoke_world: bool,
 ) -> int:
     found: set[str] = set()
     markers_reported = False
     deadline = start_time + timeout_seconds
+    runtime_audit = RuntimeAudit(
+        pid=process.pid,
+        command=command,
+        java_exe=java_exe,
+        game_dir=log_path.parent.parent,
+        interval_seconds=runtime_audit_interval,
+        enabled=runtime_audit_enabled,
+    )
     try:
         while time.time() < deadline:
+            runtime_audit.sample_if_due()
             log_text = read_fresh_log(log_path, start_time)
             found.update(markers_in_log(log_text, expected_markers))
             if len(found) == len(expected_markers):
+                runtime_audit.sample(force=True)
                 if detach_after_markers:
                     print("all expected markers observed; leaving process running")
                     print_result(
@@ -539,6 +1173,8 @@ def watch_process(
                         process.poll(),
                         log_text,
                         read_output_tail(output_path),
+                        runtime_audit.summary_lines(),
+                        screenshot_summary(smoke_screenshot_path, start_time),
                         detached_by_harness=True,
                     )
                     return 0
@@ -548,22 +1184,36 @@ def watch_process(
                         markers_reported = True
                     return_code = process.poll()
                     if return_code is not None:
-                        print_result(found, expected_markers, return_code, log_text, read_output_tail(output_path))
+                        runtime_audit.sample(force=True)
+                        print_result(
+                            found,
+                            expected_markers,
+                            return_code,
+                            log_text,
+                            read_output_tail(output_path),
+                            runtime_audit.summary_lines(),
+                            screenshot_summary(smoke_screenshot_path, start_time),
+                        )
                         return 0 if return_code == 0 else 1
                     time.sleep(0.5)
                     continue
                 print("all expected markers observed")
                 return_code = terminate_process(process)
+                runtime_audit.sample(force=True)
                 print_result(
                     found,
                     expected_markers,
                     return_code,
                     log_text,
                     read_output_tail(output_path),
+                    runtime_audit.summary_lines(),
+                    screenshot_summary(smoke_screenshot_path, start_time),
                     terminated_by_harness=True,
+                    harness_success=True,
                 )
                 return 0
             if any(marker in log_text for marker in EARLY_FAILURE_MARKERS):
+                runtime_audit.sample(force=True)
                 return_code = terminate_process(process)
                 print_result(
                     found,
@@ -571,29 +1221,45 @@ def watch_process(
                     return_code,
                     log_text,
                     read_output_tail(output_path),
+                    runtime_audit.summary_lines(),
+                    screenshot_summary(smoke_screenshot_path, start_time),
                     terminated_by_harness=True,
                 )
                 return 1
 
             return_code = process.poll()
             if return_code is not None:
-                print_result(found, expected_markers, return_code, log_text, read_output_tail(output_path))
+                runtime_audit.sample(force=True)
+                print_result(
+                    found,
+                    expected_markers,
+                    return_code,
+                    log_text,
+                    read_output_tail(output_path),
+                    runtime_audit.summary_lines(),
+                    screenshot_summary(smoke_screenshot_path, start_time),
+                )
                 return 0 if len(found) == len(expected_markers) and return_code == 0 else 1
 
             time.sleep(0.5)
 
         log_text = read_fresh_log(log_path, start_time)
         found.update(markers_in_log(log_text, expected_markers))
-        terminate_process(process)
+        runtime_audit.sample(force=True)
+        return_code = terminate_process(process)
+        harness_success = len(found) == len(expected_markers)
         print_result(
             found,
             expected_markers,
-            process.returncode,
+            return_code,
             log_text,
             read_output_tail(output_path),
+            runtime_audit.summary_lines(),
+            screenshot_summary(smoke_screenshot_path, start_time),
             terminated_by_harness=True,
+            harness_success=harness_success,
         )
-        return 1
+        return 0 if harness_success else 1
     finally:
         if detach_after_markers:
             print(f"launcher_output_path={output_path}")
@@ -601,6 +1267,8 @@ def watch_process(
             output_path.unlink(missing_ok=True)
         if not keep_natives and not detach_after_markers:
             shutil.rmtree(natives_dir, ignore_errors=True)
+        if not detach_after_markers and cleanup_smoke_world:
+            cleanup_auto_smoke_world(log_path.parent.parent, smoke_world_dir)
 
 
 @contextlib.contextmanager
@@ -663,6 +1331,303 @@ def markers_in_log(log_text: str, expected_markers: tuple[str, ...]) -> set[str]
     return {marker for marker in expected_markers if marker in log_text}
 
 
+def unique_markers(markers: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(markers))
+
+
+def screenshot_filename(explicit: str) -> str:
+    value = explicit.strip() or f"mcvulkanrt-smoke-{int(time.time())}-{uuid.uuid4().hex[:8]}.png"
+    sanitized = value.replace("/", "_").replace("\\", "_")
+    return sanitized if sanitized.lower().endswith(".png") else sanitized + ".png"
+
+
+def screenshot_summary(path: Path | None, start_time: float) -> list[str]:
+    if path is None:
+        return []
+    if not path.is_file():
+        return [f"smoke_screenshot{{path={path}, exists=false}}"]
+    stat = path.stat()
+    inspection = inspect_png(path)
+    fields = [
+        f"path={path}",
+        "exists=true",
+        f"fresh={str(stat.st_mtime + 1.0 >= start_time).lower()}",
+        f"bytes={stat.st_size}",
+        f"width={inspection['width']}",
+        f"height={inspection['height']}",
+        f"pngStatus={inspection['status']}",
+    ]
+    if inspection["status"] == "ok":
+        fields.extend(
+            [
+                f"avgLuma={inspection['avg_luma']}",
+                f"darkRatio={inspection['dark_ratio']}",
+                f"brightRatio={inspection['bright_ratio']}",
+                f"opaqueRatio={inspection['opaque_ratio']}",
+                f"uniqueSampledColors={inspection['unique_sampled_colors']}",
+                f"dominantSampledColor={inspection['dominant_sampled_color']}",
+                f"centerRgba={inspection['center_rgba']}",
+            ]
+        )
+    elif inspection.get("error"):
+        fields.append(f"error={inspection['error']}")
+    return [
+        "smoke_screenshot{"
+        + ", ".join(fields)
+        + "}"
+    ]
+
+
+def inspect_png(path: Path) -> dict[str, object]:
+    try:
+        data = path.read_bytes()
+    except OSError as ex:
+        return png_error("unreadable", str(ex))
+
+    try:
+        return inspect_png_bytes(data)
+    except (IndexError, ValueError, zlib.error) as ex:
+        return png_error("decode_failed", str(ex))
+
+
+def inspect_png_bytes(data: bytes) -> dict[str, object]:
+    if len(data) < 8 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        return png_error("invalid", "bad_signature")
+
+    position = 8
+    width = 0
+    height = 0
+    bit_depth = 0
+    color_type = 0
+    compression_method = 0
+    filter_method = 0
+    interlace_method = 0
+    idat_chunks: list[bytes] = []
+    while position + 8 <= len(data):
+        length = int.from_bytes(data[position:position + 4], "big")
+        chunk_type = data[position + 4:position + 8]
+        chunk_start = position + 8
+        chunk_end = chunk_start + length
+        if chunk_end + 4 > len(data):
+            return png_error("invalid", "truncated_chunk")
+        chunk_data = data[chunk_start:chunk_end]
+        position = chunk_end + 4
+        if chunk_type == b"IHDR":
+            if length != 13:
+                return png_error("invalid", "bad_ihdr")
+            width = int.from_bytes(chunk_data[0:4], "big")
+            height = int.from_bytes(chunk_data[4:8], "big")
+            bit_depth = chunk_data[8]
+            color_type = chunk_data[9]
+            compression_method = chunk_data[10]
+            filter_method = chunk_data[11]
+            interlace_method = chunk_data[12]
+        elif chunk_type == b"IDAT":
+            idat_chunks.append(chunk_data)
+        elif chunk_type == b"IEND":
+            break
+
+    base = {
+        "width": width,
+        "height": height,
+    }
+    if width <= 0 or height <= 0:
+        return {**png_error("invalid", "missing_dimensions"), **base}
+    if bit_depth != 8 or compression_method != 0 or filter_method != 0 or interlace_method != 0:
+        return {
+            **base,
+            **png_error(
+                "unsupported",
+                f"bitDepth={bit_depth};compression={compression_method};filter={filter_method};interlace={interlace_method}",
+            ),
+        }
+    bytes_per_pixel = png_bytes_per_pixel(color_type)
+    if bytes_per_pixel <= 0:
+        return {**png_error("unsupported", f"colorType={color_type}"), **base}
+    if not idat_chunks:
+        return {**png_error("invalid", "missing_idat"), **base}
+
+    raw = zlib.decompress(b"".join(idat_chunks))
+    row_size = width * bytes_per_pixel
+    expected_size = (row_size + 1) * height
+    if len(raw) < expected_size:
+        return {**png_error("invalid", "truncated_image_data"), **base}
+
+    return {
+        **base,
+        **png_pixel_stats(raw, width, height, color_type, bytes_per_pixel),
+    }
+
+
+def png_bytes_per_pixel(color_type: int) -> int:
+    if color_type == 0:
+        return 1
+    if color_type == 2:
+        return 3
+    if color_type == 4:
+        return 2
+    if color_type == 6:
+        return 4
+    return 0
+
+
+def png_pixel_stats(
+    raw: bytes,
+    width: int,
+    height: int,
+    color_type: int,
+    bytes_per_pixel: int,
+) -> dict[str, object]:
+    row_size = width * bytes_per_pixel
+    previous = bytearray(row_size)
+    offset = 0
+    total_pixels = width * height
+    sample_step = max(1, total_pixels // 4096)
+    sampled_colors: set[tuple[int, int, int, int]] = set()
+    sampled_bins: dict[tuple[int, int, int, int], int] = {}
+    center_rgba = (0, 0, 0, 0)
+    center_x = width // 2
+    center_y = height // 2
+    luma_sum = 0.0
+    dark_pixels = 0
+    bright_pixels = 0
+    opaque_pixels = 0
+    pixel_index = 0
+
+    for y in range(height):
+        filter_type = raw[offset]
+        offset += 1
+        row = bytearray(raw[offset:offset + row_size])
+        offset += row_size
+        unfilter_png_row(row, previous, bytes_per_pixel, filter_type)
+
+        for x in range(width):
+            rgba = png_pixel_rgba(row, x * bytes_per_pixel, color_type)
+            red, green, blue, alpha = rgba
+            if x == center_x and y == center_y:
+                center_rgba = rgba
+            luma = red * 0.2126 + green * 0.7152 + blue * 0.0722
+            luma_sum += luma
+            if luma < 32:
+                dark_pixels += 1
+            if luma > 224:
+                bright_pixels += 1
+            if alpha >= 250:
+                opaque_pixels += 1
+            if pixel_index % sample_step == 0:
+                sampled_colors.add(rgba)
+                quantized = (
+                    (red // 32) * 32,
+                    (green // 32) * 32,
+                    (blue // 32) * 32,
+                    (alpha // 32) * 32,
+                )
+                sampled_bins[quantized] = sampled_bins.get(quantized, 0) + 1
+            pixel_index += 1
+
+        previous = row
+
+    dominant = max(sampled_bins.items(), key=lambda item: item[1])[0] if sampled_bins else (0, 0, 0, 0)
+    return {
+        "status": "ok",
+        "avg_luma": round(luma_sum / total_pixels, 1),
+        "dark_ratio": png_ratio(dark_pixels, total_pixels),
+        "bright_ratio": png_ratio(bright_pixels, total_pixels),
+        "opaque_ratio": png_ratio(opaque_pixels, total_pixels),
+        "unique_sampled_colors": len(sampled_colors),
+        "dominant_sampled_color": rgba_hex(dominant),
+        "center_rgba": rgba_hex(center_rgba),
+    }
+
+
+def unfilter_png_row(row: bytearray, previous: bytearray, bytes_per_pixel: int, filter_type: int) -> None:
+    if filter_type == 0:
+        return
+    if filter_type == 1:
+        for index in range(len(row)):
+            left = row[index - bytes_per_pixel] if index >= bytes_per_pixel else 0
+            row[index] = (row[index] + left) & 0xFF
+        return
+    if filter_type == 2:
+        for index in range(len(row)):
+            row[index] = (row[index] + previous[index]) & 0xFF
+        return
+    if filter_type == 3:
+        for index in range(len(row)):
+            left = row[index - bytes_per_pixel] if index >= bytes_per_pixel else 0
+            up = previous[index]
+            row[index] = (row[index] + ((left + up) >> 1)) & 0xFF
+        return
+    if filter_type == 4:
+        for index in range(len(row)):
+            left = row[index - bytes_per_pixel] if index >= bytes_per_pixel else 0
+            up = previous[index]
+            upper_left = previous[index - bytes_per_pixel] if index >= bytes_per_pixel else 0
+            row[index] = (row[index] + paeth_predictor(left, up, upper_left)) & 0xFF
+        return
+    raise ValueError(f"unsupported_filter={filter_type}")
+
+
+def png_pixel_rgba(row: bytearray, offset: int, color_type: int) -> tuple[int, int, int, int]:
+    if color_type == 0:
+        value = row[offset]
+        return value, value, value, 255
+    if color_type == 2:
+        return row[offset], row[offset + 1], row[offset + 2], 255
+    if color_type == 4:
+        value = row[offset]
+        return value, value, value, row[offset + 1]
+    return row[offset], row[offset + 1], row[offset + 2], row[offset + 3]
+
+
+def paeth_predictor(left: int, up: int, upper_left: int) -> int:
+    estimate = left + up - upper_left
+    distance_left = abs(estimate - left)
+    distance_up = abs(estimate - up)
+    distance_upper_left = abs(estimate - upper_left)
+    if distance_left <= distance_up and distance_left <= distance_upper_left:
+        return left
+    if distance_up <= distance_upper_left:
+        return up
+    return upper_left
+
+
+def png_ratio(count: int, total: int) -> str:
+    return f"{count / total:.3f}" if total else "0.000"
+
+
+def rgba_hex(rgba: tuple[int, int, int, int]) -> str:
+    red, green, blue, alpha = rgba
+    return f"#{red:02x}{green:02x}{blue:02x}{alpha:02x}"
+
+
+def png_error(status: str, error: str) -> dict[str, object]:
+    return {
+        "width": 0,
+        "height": 0,
+        "status": status,
+        "error": error.replace(",", ";"),
+    }
+
+
+def cleanup_auto_smoke_world(game_dir: Path, smoke_world_dir: Path | None) -> None:
+    if smoke_world_dir is None:
+        return
+    saves_dir = (game_dir / "saves").resolve()
+    target = smoke_world_dir.resolve()
+    if target.parent != saves_dir or not target.name.startswith(SMOKE_WORLD_ID_PREFIX):
+        print(f"auto_smoke_world_cleanup=skipped reason=unsafe_target path={target}")
+        return
+    if not target.exists():
+        print(f"auto_smoke_world_cleanup=skipped reason=not_created path={target}")
+        return
+    try:
+        shutil.rmtree(target)
+        print(f"auto_smoke_world_cleanup=deleted path={target}")
+    except OSError as ex:
+        print(f"auto_smoke_world_cleanup=failed path={target} reason={ex}", file=sys.stderr)
+
+
 def terminate_process(process: subprocess.Popen[str]) -> int | None:
     if process.poll() is not None:
         return process.returncode
@@ -687,11 +1652,16 @@ def print_result(
     return_code: int | None,
     log_text: str,
     launcher_output: list[str],
+    runtime_audit_output: list[str],
+    screenshot_output: list[str],
     terminated_by_harness: bool = False,
     detached_by_harness: bool = False,
+    harness_success: bool = False,
 ) -> None:
     suffix = ""
-    if terminated_by_harness and return_code is not None:
+    if harness_success and terminated_by_harness:
+        suffix = " (terminated by smoke harness after success)"
+    elif terminated_by_harness and return_code is not None:
         suffix = " (terminated by smoke harness)"
     elif detached_by_harness:
         suffix = " (left running by smoke harness)"
@@ -700,6 +1670,14 @@ def print_result(
         print(f"marker[{marker}]={'yes' if marker in found else 'no'}")
     for interesting in interesting_log_lines(log_text):
         print(interesting)
+    if runtime_audit_output:
+        print("runtime_audit:")
+        for line in runtime_audit_output:
+            print(line)
+    if screenshot_output:
+        print("smoke_screenshot:")
+        for line in screenshot_output:
+            print(line)
     if launcher_output:
         print("launcher_output_tail:")
         for line in launcher_output:
@@ -719,9 +1697,17 @@ def interesting_log_lines(log_text: str) -> list[str]:
         "worldTlas",
         "rayTracingPipelineProperties",
         "rayTracingPipeline",
+        "rt runtime dispatch active",
+        "rt world TLAS bound for dispatch",
+        "rt world TLAS dispatch active",
         "rt frame snapshot ready",
         "rt presentation frame ready",
+        "rt render replacement frame accepted",
+        "rt render replacement fail-closed",
+        "rt presentation gated",
         "rtPresentation",
+        "mcvulkanrt smoke auto world",
+        "mcvulkanrt smoke screenshot",
         "observation hook failed",
         "Mixin apply failed",
         "Crash report",

@@ -1,33 +1,66 @@
 # MCVulkanRT
 
-MCVulkanRT 是面向 Minecraft Java 26.2 的实验性 Fabric Mod，目标是构建 renderer-owned scene database 和硬件级 Vulkan Ray Tracing backend。项目不追求 Sodium / Iris 兼容，也不复用旧 OpenGL shader pipeline；核心方向是独立掌控 world extraction、BLAS/TLAS、ray tracing pipeline、temporal accumulation、denoising 和 final composite。
+MCVulkanRT is an experimental Fabric mod for Minecraft Java 26.2. Its goal is
+to replace the legacy OpenGL world rendering path with a renderer-owned scene
+database and a hardware Vulkan Ray Tracing backend.
 
-## 当前能力
+The long-term target is not a small visual tweak. The project aims for:
 
-- Fabric Loader-only entrypoint，启动阶段不接管 Minecraft 原渲染路径。
-- 运行时审计 26.2 关键 hook 签名，Mixin 目前只做观测、计数和 scene database 脏标记。
-- Renderer-owned scene database 不持有 Minecraft 对象，只保存稳定 chunk / section key 和不可变 update batch。
-- Section voxel snapshot 已经过 palette/RLE material encoding、section-local face proxy 和 triangle CPU staging mesh。
-- Section CPU build pipeline 会在后台 worker 中完成 material encoding、geometry proxy 和 triangle mesh 构建，渲染帧只合并仍然有效的 generation 结果。
-- 延迟 Vulkan RT capability gate 会检查 Vulkan loader、physical device extension 和 feature bit。
-- capability gate 通过后，RTCore 会创建独立 Vulkan logical device / queue / VMA allocator / command pool / device-address buffer，调用 `VK_KHR_acceleration_structure` 构建最小 bootstrap BLAS / TLAS，将 section mesh 分帧构建为 section BLAS cache，在 BLAS 集合稳定后生成 world TLAS，并创建最小 `VK_KHR_ray_tracing_pipeline` / SBT bootstrap。
+- Sodium-class chunk extraction, visibility, rebuild scheduling, upload pacing,
+  frame pacing, and compatibility behavior.
+- Iris-class shader-pack lifecycle, rendering phases, material semantics,
+  uniforms, composite/final-pass behavior, and mod compatibility.
+- A GLSL/Iris shader-pack compatibility and translation layer that can map
+  existing shader-pack semantics onto an RTX-oriented renderer.
+- Hardware RT execution on correctly configured NVIDIA RTX 30-series or newer
+  Windows systems, with RTX 5080/5090-class hardware used as the high-end
+  optimization target while preserving diagnostics for lower RTX tiers.
 
-当前仍未实现完整可视化 renderer：descriptor 绑定、output image、trace dispatch、surface/swapchain 接管、denoising 和 final present 仍在开发中。
+## Current Capabilities
 
-## 兼容性目标
+- Fabric Loader-only entrypoint for Minecraft Java 26.2.
+- Runtime audit of critical 26.2 hook signatures.
+- Renderer-owned scene database that does not keep Minecraft object references.
+- Chunk/section dirty, packet replacement, and unload observation.
+- Immutable section voxel snapshots with palette/RLE material encoding.
+- Section-local face proxy generation and triangle CPU staging meshes.
+- Background section build pipeline with generation validation on merge.
+- Cache budget diagnostics for section payloads.
+- Delayed Vulkan RT capability gate.
+- Production RTCore path that creates an independent Vulkan instance, logical
+  device, queue, VMA allocator, command pool, device-address buffers,
+  bootstrap BLAS/TLAS, section BLAS cache, world TLAS cache, minimal ray tracing
+  pipeline, shader binding table, output image, and runtime frame snapshots.
+- Diagnostic overlay and smoke-test hooks for FPS, RT state, presentation gate
+  state, memory/process observation, and bounded unattended Minecraft runs.
 
-目标平台：
+The project now treats RT frame generation and visible world replacement as two
+separate contracts. RTCore may run hardware Vulkan RT and produce diagnostics,
+but the main Minecraft world view is not replaced by default until the visual
+scene is complete enough to satisfy the presentation gate. Experimental visual
+replacement is guarded by:
+
+```text
+-Dmcvulkanrt.visualOutput.experimental.enabled=true
+```
+
+## Compatibility Target
+
+Primary target:
 
 - Windows
 - Java 25
 - Minecraft Java 26.2
 - Fabric Loader 0.19.x
-- 正确安装 NVIDIA 显卡驱动
-- NVIDIA RTX 30 系及以上 GPU
+- Correctly installed NVIDIA driver
+- NVIDIA RTX 30-series or newer GPU
 
-在满足上述硬件与驱动条件时，模组目标行为是通过 hardware RT capability gate，并成功创建 Vulkan RT device、queue、VMA allocator、device-address buffer、BLAS 和 TLAS。失败时必须给出明确诊断，而不是静默降级。
+When the required driver and hardware capability are present, MCVulkanRT should
+pass the hardware RT capability gate and initialize the Vulkan RT backend. When
+the environment is not suitable, it must report a precise diagnostic instead of
+silently pretending that RT is active.
 
-## 架构概览
+## Architecture
 
 ```text
 Minecraft 26.2 world hooks
@@ -39,56 +72,61 @@ Minecraft 26.2 world hooks
   -> SectionGeometryCache
   -> SectionMeshCache
   -> RendererFrameUpdate
-  -> RtCore / GuardedRtCore
+  -> GuardedRtCore / RtCore
   -> VulkanRtDeviceContext
-  -> RtCommandContext / RtGpuBuffer / RtAccelerationStructure / RtSectionBlasCache / RtWorldTlasCache
-```
-
-长期 renderer target：
-
-```text
-Minecraft world bridge
-  -> renderer-owned scene database
-  -> Vulkan device / queue / frame resources
-  -> chunk section BLAS
-  -> world TLAS
-  -> VK_KHR_ray_tracing_pipeline
-  -> shader binding table
-  -> temporal accumulation
-  -> denoising
+  -> Section BLAS cache
+  -> World TLAS cache
+  -> Ray tracing pipeline / SBT
+  -> RT frame snapshot
+  -> Visual output gate
   -> final composite / present
 ```
 
-长期兼容目标：
+Long-term compatibility route:
 
 ```text
-Sodium / Iris source audit
-  -> feature parity model
-  -> Iris shader-pack compatibility model
-  -> GLSL translation / compatibility layer
-  -> RTX backend material and lighting bridge
-  -> 3A-style frame pacing, caching, streaming, denoising, and profiling discipline
+Sodium + Iris source audit
+  -> feature parity matrix
+  -> section visibility / rebuild / upload model
+  -> Iris shader-pack phase and material model
+  -> GLSL compatibility and translation layer
+  -> RTX material, lighting, temporal, and denoise pipeline
+  -> final composite / present
 ```
 
-## 构建与验证
+## Build
 
-优先使用仓库内 Gradle Wrapper：
+Use the repository Gradle Wrapper with Java 25:
 
 ```bat
-gradlew.bat compileJava --no-daemon --offline --console=plain
-gradlew.bat sceneDatabaseSelfTest rendererUpdateLoopSelfTest rtCoreSelfTest remapJar --no-daemon --offline --console=plain
+cmd.exe /d /s /c "chcp 65001 >nul && set ""JAVA_HOME=C:\Program Files\Java\graalvm-jdk-25.0.3+9.1"" && set ""PATH=%JAVA_HOME%\bin;%PATH%"" && gradlew.bat check remapJar --no-daemon --console=plain"
 ```
 
-真实客户端 smoke harness：
+Deploy the remapped jar to the local HMCL test version:
 
 ```bat
-tools\run_mc_smoke.cmd --version-dir "<HMCL 26.2 version dir>" --java "<Java 25 java.exe>" --timeout 70
+cmd.exe /d /s /c "chcp 65001 >nul && copy /Y ""<local-root>\code\MCVulkanRT\build\libs\MCVulkanRT-0.1.0.jar"" ""D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkanRT-0.1.0.jar"""
 ```
 
-Smoke harness 会从 HMCL/Fabric version json 解析 classpath 和启动参数，并只终止它自己启动的 Java PID。
+Bounded unattended smoke test:
 
-## 文档
+```bat
+cmd.exe /d /s /c "chcp 65001 >nul && set ""JAVA_HOME=C:\Program Files\Java\graalvm-jdk-25.0.3+9.1"" && set ""PATH=%JAVA_HOME%\bin;%PATH%"" && python tools\run_mc_smoke.py --version-dir ""D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST"" --java ""C:\Program Files\Java\graalvm-jdk-25.0.3+9.1\bin\java.exe"" --timeout 120 --max-heap 2G --enable-presentation --require-gated-presentation"
+```
 
-- `docs/ARCHITECTURE.md`：架构边界、所有权规则和事件流。
-- `docs/AUDIT-26.2.md`：Minecraft 26.2 只读审计记录。
-- `docs/TORNADOVM.md`：TornadoVM 可行性评估。
+For world-dependent smoke assertions, the harness reuses the managed save
+`mcvulkanrt-smoke-reuse` after the first run. Use `--fresh-smoke-world` when a
+new disposable world is required.
+
+The smoke harness must only terminate the Java process it starts.
+
+## Documentation
+
+- `docs/ARCHITECTURE.md`: ownership rules, renderer boundaries, event flow.
+- `docs/REFERENCE_PROJECTS.md`: how VulkanMod, Sodium, and Iris are used as
+  reference material.
+- `docs/DEVELOPMENT_GUIDE.md`: development rules, debugging tips, unattended
+  testing requirements, and presentation safety gates.
+- `docs/DEVELOPMENT_LOG.md`: local facts, smoke-test records, current stage.
+- `docs/AUDIT-26.2.md`: read-only Minecraft 26.2 audit notes.
+- `docs/TORNADOVM.md`: TornadoVM feasibility evaluation.

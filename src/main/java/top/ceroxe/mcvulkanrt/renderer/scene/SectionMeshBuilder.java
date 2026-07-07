@@ -1,7 +1,12 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 public final class SectionMeshBuilder {
     private static final int COMPONENTS_PER_VERTEX = 3;
@@ -12,17 +17,30 @@ public final class SectionMeshBuilder {
         Objects.requireNonNull(geometry, "geometry");
 
         List<SectionFace> faces = geometry.faces();
-        short[] positions = new short[faces.size() * VERTICES_PER_FACE * COMPONENTS_PER_VERTEX];
-        int[] indices = new int[faces.size() * INDICES_PER_FACE];
-        int[] faceBlockStateIds = new int[faces.size()];
-        byte[] faceFluidAmounts = new byte[faces.size()];
-        byte[] faceDirections = new byte[faces.size()];
+        List<QuadEmission> emissions = collectQuadEmissions(faces);
+        int faceCount = emissions.size();
+        short[] positions = new short[faceCount * VERTICES_PER_FACE * COMPONENTS_PER_VERTEX];
+        int[] indices = new int[faceCount * INDICES_PER_FACE];
+        int[] faceBlockStateIds = new int[faceCount];
+        byte[] faceFluidAmounts = new byte[faceCount];
+        byte[] faceDirections = new byte[faceCount];
+        int[] faceMapColors = new int[faceCount];
+        byte[] faceLightEmissions = new byte[faceCount];
+        byte[] faceMaterialFlags = new byte[faceCount];
+        int[] faceTextureIds = new int[faceCount];
+        int[] faceUv0 = new int[faceCount];
+        int[] faceUv1 = new int[faceCount];
+        int[] faceUv2 = new int[faceCount];
+        int[] faceUv3 = new int[faceCount];
+        byte[] faceTintFlags = new byte[faceCount];
 
-        for (int faceIndex = 0; faceIndex < faces.size(); faceIndex++) {
-            SectionFace face = faces.get(faceIndex);
+        for (int faceIndex = 0; faceIndex < emissions.size(); faceIndex++) {
+            QuadEmission emission = emissions.get(faceIndex);
+            SectionFace face = emission.sourceFace();
+            RtTextureCatalog.FaceTexture texture = emission.texture();
             int vertexBase = faceIndex * VERTICES_PER_FACE;
             int positionBase = vertexBase * COMPONENTS_PER_VERTEX;
-            writeFaceVertices(face, positions, positionBase);
+            writeEmissionVertices(emission, positions, positionBase);
 
             int indexBase = faceIndex * INDICES_PER_FACE;
             indices[indexBase] = vertexBase;
@@ -34,10 +52,90 @@ public final class SectionMeshBuilder {
 
             faceBlockStateIds[faceIndex] = face.blockStateId();
             faceFluidAmounts[faceIndex] = (byte) face.fluidAmount();
-            faceDirections[faceIndex] = (byte) face.direction().ordinal();
+            faceDirections[faceIndex] = (byte) emission.direction().ordinal();
+            faceMapColors[faceIndex] = face.mapColor();
+            faceLightEmissions[faceIndex] = (byte) face.lightEmission();
+            faceMaterialFlags[faceIndex] = (byte) face.materialFlags();
+            faceTextureIds[faceIndex] = texture.textureId();
+            faceUv0[faceIndex] = texture.uv0();
+            faceUv1[faceIndex] = texture.uv1();
+            faceUv2[faceIndex] = texture.uv2();
+            faceUv3[faceIndex] = texture.uv3();
+            faceTintFlags[faceIndex] = (byte) (texture.tinted() ? 1 : 0);
         }
 
-        return new SectionTriangleMesh(geometry.key(), positions, indices, faceBlockStateIds, faceFluidAmounts, faceDirections);
+        return new SectionTriangleMesh(
+                geometry.key(),
+                positions,
+                indices,
+                faceBlockStateIds,
+                faceFluidAmounts,
+                faceDirections,
+                faceMapColors,
+                faceLightEmissions,
+                faceMaterialFlags,
+                faceTextureIds,
+                faceUv0,
+                faceUv1,
+                faceUv2,
+                faceUv3,
+                faceTintFlags
+        );
+    }
+
+    private static List<QuadEmission> collectQuadEmissions(List<SectionFace> faces) {
+        List<QuadEmission> emissions = new ArrayList<>(faces.size());
+        Map<Long, RtTextureCatalog.FaceTexture> textureCache = new HashMap<>();
+        Map<Integer, RtTextureCatalog.ModelQuads> modelCache = new HashMap<>();
+        Set<Integer> emittedModelBlocks = new HashSet<>();
+
+        for (SectionFace face : faces) {
+            RtTextureCatalog.ModelQuads model = modelCache.computeIfAbsent(
+                    face.blockStateId(),
+                    RtTextureCatalog::resolveModelQuads
+            );
+            if (model.usesBakedGeometry()) {
+                int blockIndex = SectionVoxelSnapshot.localBlockIndex(face.x(), face.y(), face.z());
+                if (emittedModelBlocks.add(blockIndex)) {
+                    for (RtTextureCatalog.ModelQuad quad : model.quads()) {
+                        emissions.add(QuadEmission.model(face, quad));
+                    }
+                }
+                continue;
+            }
+
+            RtTextureCatalog.FaceTexture texture = textureCache.computeIfAbsent(
+                    textureCacheKey(face.blockStateId(), face.direction()),
+                    ignored -> RtTextureCatalog.resolveFaceTexture(face.blockStateId(), face.direction())
+            );
+            emissions.add(QuadEmission.generated(face, texture));
+        }
+        return emissions;
+    }
+
+    private static long textureCacheKey(int blockStateId, FaceDirection direction) {
+        return ((long) blockStateId << 32) ^ direction.ordinal();
+    }
+
+    private static void writeEmissionVertices(QuadEmission emission, short[] positions, int offset) {
+        RtTextureCatalog.ModelQuad modelQuad = emission.modelQuad();
+        if (modelQuad == null) {
+            writeFaceVertices(emission.sourceFace(), positions, offset);
+            return;
+        }
+
+        float[] localPositions = modelQuad.positions();
+        SectionFace face = emission.sourceFace();
+        for (int vertex = 0; vertex < VERTICES_PER_FACE; vertex++) {
+            int localOffset = vertex * COMPONENTS_PER_VERTEX;
+            writeVertex(
+                    positions,
+                    offset + localOffset,
+                    face.x() + localPositions[localOffset],
+                    face.y() + localPositions[localOffset + 1],
+                    face.z() + localPositions[localOffset + 2]
+            );
+        }
     }
 
     private static void writeFaceVertices(SectionFace face, short[] positions, int offset) {
@@ -89,8 +187,45 @@ public final class SectionMeshBuilder {
     }
 
     private static void writeVertex(short[] positions, int offset, int x, int y, int z) {
-        positions[offset] = (short) x;
-        positions[offset + 1] = (short) y;
-        positions[offset + 2] = (short) z;
+        writeVertex(positions, offset, (float) x, (float) y, (float) z);
+    }
+
+    private static void writeVertex(short[] positions, int offset, float x, float y, float z) {
+        positions[offset] = packPosition(x);
+        positions[offset + 1] = packPosition(y);
+        positions[offset + 2] = packPosition(z);
+    }
+
+    private static short packPosition(float value) {
+        if (!Float.isFinite(value)) {
+            throw new IllegalArgumentException("mesh vertex position must be finite");
+        }
+        int fixed = Math.round(value * SectionTriangleMesh.POSITION_SCALE);
+        if (fixed < Short.MIN_VALUE || fixed > Short.MAX_VALUE) {
+            throw new IllegalArgumentException("mesh vertex position exceeds fixed-point range: " + value);
+        }
+        return (short) fixed;
+    }
+
+    private record QuadEmission(
+            SectionFace sourceFace,
+            FaceDirection direction,
+            RtTextureCatalog.FaceTexture texture,
+            RtTextureCatalog.ModelQuad modelQuad
+    ) {
+        private QuadEmission {
+            sourceFace = Objects.requireNonNull(sourceFace, "sourceFace");
+            direction = Objects.requireNonNull(direction, "direction");
+            texture = Objects.requireNonNull(texture, "texture");
+        }
+
+        private static QuadEmission generated(SectionFace face, RtTextureCatalog.FaceTexture texture) {
+            return new QuadEmission(face, face.direction(), texture, null);
+        }
+
+        private static QuadEmission model(SectionFace face, RtTextureCatalog.ModelQuad quad) {
+            Objects.requireNonNull(quad, "quad");
+            return new QuadEmission(face, quad.direction(), quad.texture(), quad);
+        }
     }
 }
