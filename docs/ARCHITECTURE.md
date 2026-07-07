@@ -54,7 +54,8 @@ Fabric Loader entrypoint
 - RTCore 是 renderer backend 的窄调用边界。当前生产路径在 capability gate 通过后创建独立 Vulkan logical device / queue / VMA allocator / command pool / device-address buffer / bootstrap BLAS / bootstrap TLAS / section BLAS cache / world TLAS cache，并创建 ray tracing pipeline、descriptor set、storage image、SBT 和诊断 trace dispatch，再接收不可变 `RendererFrameUpdate`；它仍不拥有 Minecraft window surface、swapchain、main render target 或 final present。
 - `RtResourceScope` 固定 native resource 生命周期纪律：按 retain 的逆序释放，单个 resource 关闭失败时继续释放剩余 resource，并把异常聚合抛出。当前它不创建任何 Vulkan handle。
 - Vulkan backend 负责 native handle、command queue、frame resource、BLAS/TLAS 的创建与释放。`RtSectionBlasCache` 只拥有 section BLAS；`RtWorldTlasCache` 只消费 section BLAS 的不可变实例快照和 revision，并在已有 TLAS 且 BLAS backlog 未清空时延后重建，避免 chunk streaming 时每帧同步重建大型 TLAS。
-- `RtRayTracingPipeline` 只拥有 ray tracing pipeline、pipeline layout、descriptor set、storage image、SBT 和 readback staging 路径。它可以生成诊断 `RtFrameSnapshot`，但不拥有 Minecraft main render target 或 final present。
+- `RtRayTracingPipeline` 只拥有 ray tracing pipeline、pipeline layout、descriptor set、双缓冲 storage image、SBT、可选 readback staging 路径和 Vulkan 侧 shared image/semaphore export。它可以生成诊断 `RtFrameSnapshot`，也可以暴露已完成的 GPU shared frame，但不拥有 Minecraft main render target 或 final present。
+- `RtPresentationBridge` 是 Minecraft render thread 上的 present 边界。CPU readback upload 只作为诊断/回退路径；GPU-to-GPU 路径必须同时满足 Vulkan external memory probe、Vulkan external semaphore probe、OpenGL external memory import、OpenGL external semaphore wait 和 visual gate。桥接端缓存两张 GL imported shared image，以匹配 RT output double buffer，并可在同一 shared frame 被重复显示时直接 cached blit，避免重复导出/导入 handle。
 - `RtVisualOutputGate` 是 RT 诊断帧与主世界视觉接管之间的硬边界。默认配置下，RTCore 可以初始化、dispatch、readback 和记录 snapshot，但不能覆盖 vanilla world view；只有显式打开实验开关并且 `RtScenePresentationGate` 判定 scene 足够完整时，才允许可见替换。
 - 反编译 Minecraft 只能作为只读审计材料，不能进入项目源码。
 
@@ -92,7 +93,7 @@ Mixin hook
   -> GuardedRtCore
   -> RtSectionBlasCache queued BLAS build
   -> RtWorldTlasCache world TLAS rebuild when section BLAS revision stabilizes
-  -> RtRayTracingPipeline diagnostic dispatch / RtFrameSnapshot readback
+  -> RtRayTracingPipeline dispatch / RtFrameSnapshot readback or shared GPU image
   -> RtScenePresentationGate / RtVisualOutputGate
 ```
 
@@ -156,6 +157,9 @@ sectionBlasCache{cachedSections=0, ...}
 worldTlasCache{hasTlas=false, ...}
 rayTracingPipelineProperties{shaderGroupHandleSize=..., shaderGroupHandleAlignment=..., shaderGroupBaseAlignment=..., maxRayRecursionDepth=...}
 rayTracingPipeline{pipeline=0x..., layout=0x..., groups=3, sbtBytes=..., sbtBuffer{...}}
+externalInterop{..., gpuInteropCandidate=true, ...}
+externalMemoryProbe{..., successful=true, ...}
+externalSemaphoreProbe{..., successful=true, ...}
 ```
 
 曾发现的 probe 缺陷：`VkExtensionProperties[]` 原先分配在 LWJGL `MemoryStack`，在本机驱动 extension 数量下触发 stack exhaustion。当前实现已改为显式 native buffer 并在 `finally` 中释放，避免 capability thread 异常退出后 renderer 卡在 `VULKAN_CAPABILITY_PROBE`。
@@ -176,6 +180,9 @@ World TLAS cache
 Ray tracing pipeline bootstrap
 Descriptor set / storage image / SBT
 Diagnostic trace dispatch and readback snapshot
+Optional Win32 external-memory image export
+Optional Win32 external-semaphore frame-complete export
+OpenGL import / wait / framebuffer blit on the Minecraft render thread
 ```
 
 这些 native handle 只由 `RtResourceScope` 管理，关闭时先等待 queue idle，再按 retain 逆序销毁 ray tracing pipeline、world TLAS cache、section BLAS cache、bootstrap TLAS、bootstrap BLAS、GPU buffer、command pool、VMA allocator、logical device 和 instance。
@@ -198,6 +205,7 @@ RTCore 已经可以运行硬件 Vulkan RT
 - sky、terrain layer、transparent/fluid、entity、hand、weather、GUI 前后关系明确。
 - Iris shader-pack phase、resource reload、composite/final pass 有清晰兼容策略。
 - final composite / present 不依赖每帧 CPU readback 作为长期路径。
+- GPU-to-GPU present 已经具备 guarded implementation，但只有 external memory 和 external semaphore 两半都通过、并且 visual gate 接受时，才允许替换主世界画面。
 
 默认生产路径只允许诊断，不允许主画面替换：
 

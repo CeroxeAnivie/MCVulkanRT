@@ -30,7 +30,8 @@ The long-term target is not a small visual tweak. The project aims for:
 - Production RTCore path that creates an independent Vulkan instance, logical
   device, queue, VMA allocator, command pool, device-address buffers,
   bootstrap BLAS/TLAS, section BLAS cache, world TLAS cache, minimal ray tracing
-  pipeline, shader binding table, output image, and runtime frame snapshots.
+  pipeline, shader binding table, double-buffered output images, runtime frame
+  snapshots, and an opt-in OpenGL/Vulkan GPU-to-GPU presentation path.
 - Diagnostic overlay and smoke-test hooks for FPS, RT state, presentation gate
   state, memory/process observation, and bounded unattended Minecraft runs.
 
@@ -77,7 +78,7 @@ Minecraft 26.2 world hooks
   -> Section BLAS cache
   -> World TLAS cache
   -> Ray tracing pipeline / SBT
-  -> RT frame snapshot
+  -> RT frame snapshot or shared GPU image
   -> Visual output gate
   -> final composite / present
 ```
@@ -119,6 +120,17 @@ For world-dependent smoke assertions, the harness reuses the managed save
 new disposable world is required.
 
 The smoke harness must only terminate the Java process it starts.
+
+GPU-to-GPU presentation experiments are opt-in and should be run only after the
+scene gate is understood:
+
+```text
+-Dmcvulkanrt.presentation.gpuShared.enabled=true
+```
+
+This path requires both Vulkan external memory and external semaphore probes to
+pass. CPU readback remains available for diagnostics and fallback, but it is not
+the intended long-term present path.
 
 ## Documentation
 

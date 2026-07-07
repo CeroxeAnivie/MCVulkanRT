@@ -68,6 +68,8 @@ public final class RtCoreSelfTest {
         throttlesDiagnosticFrameDispatchAndReadback();
         gatesPresentationReadbackWithoutDisablingDiagnostics();
         keepsSharedFrameAvailableDuringBackBufferDispatch();
+        requiresExternalMemoryAndSemaphoreForSharedPresentation();
+        tracksSharedFrameSyncHandleType();
         resolvesFrameOutputExtentForPresentation();
         summarizesRtFrameForegroundCoverage();
         defersSparseInitialWorldTlas();
@@ -1127,6 +1129,41 @@ public final class RtCoreSelfTest {
         require(
                 !RtRayTracingPipeline.sharedFrameAvailable(true, false, 42L, true),
                 "closed pipeline must not expose shared frame handles"
+        );
+    }
+
+    private static void requiresExternalMemoryAndSemaphoreForSharedPresentation() {
+        require(
+                VulkanRtDeviceContext.sharedPresentationReady(true, true, true),
+                "GPU shared presentation should be ready only when interop, memory, and semaphore probes all pass"
+        );
+        require(
+                !VulkanRtDeviceContext.sharedPresentationReady(false, true, true),
+                "GPU shared presentation must stay disabled when external interop is not a candidate"
+        );
+        require(
+                !VulkanRtDeviceContext.sharedPresentationReady(true, false, true),
+                "GPU shared presentation must stay disabled when Vulkan external memory is unavailable"
+        );
+        require(
+                !VulkanRtDeviceContext.sharedPresentationReady(true, true, false),
+                "GPU shared presentation must stay disabled when Vulkan external semaphore sync is unavailable"
+        );
+    }
+
+    private static void tracksSharedFrameSyncHandleType() {
+        require(
+                RtRayTracingPipeline.sharedFrameSyncHandleType(0L, 0x10) == 0,
+                "missing sync handle should clear the exported sync handle type"
+        );
+        require(
+                RtRayTracingPipeline.sharedFrameSyncHandleType(1234L, 0x10) == 0x10,
+                "present sync handle should preserve the exported semaphore handle type"
+        );
+        require(
+                expectFailure(() -> RtRayTracingPipeline.sharedFrameSyncHandleType(1234L, 0))
+                        instanceof IllegalArgumentException,
+                "present sync handle without a handle type should be rejected"
         );
     }
 

@@ -73,17 +73,19 @@ D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkan
 - Ray tracing pipeline、pipeline layout、descriptor set、storage image、SBT 和 `vkCmdTraceRaysKHR` 诊断 dispatch 已接入。
 - `RtFrameSnapshot` readback、`RtPresentationBridge` 和 `RtScenePresentationGate` 已接入，用于区分“RTCore 正在运行”和“主世界可见替换是否安全”。
 - `RtVisualOutputGate` 已接入：默认禁止不完整 RT debug frame 覆盖 vanilla 主世界；只有显式视觉实验开关才允许尝试可见替换。
+- GPU-to-GPU present 已有 guarded implementation：RT output 使用双 exportable Vulkan storage image，Vulkan frame-complete semaphore 可导出为 Win32 handle，OpenGL 侧可导入 shared image/semaphore 并 blit 到 Minecraft main target。桥接端缓存两张 GL import，并对同一 shared frame 提供 cached blit 快路径。
+- GPU shared ready 条件已收紧为 external memory probe 和 external semaphore probe 都成功；半残 interop 不会暴露 shared frame sequence。
 
 仍未完成：
 
 - Frame resource model。
-- Surface / swapchain / final composite 策略。
+- Surface / swapchain / final composite 策略；当前 GPU-to-GPU 仍是 guarded present bridge，不是正式 swapchain owner。
 - Temporal accumulation 和 denoising。
 - 正式 world renderer contract：sky、terrain layer、transparent/fluid、entity、hand、weather、GUI 前后关系、Iris shader phases。
 - Sodium-class section visibility、render list、occlusion、rebuild/upload pacing 和 chunk streaming 稳定性。
 - Iris-class shader-pack GLSL compatibility / translation layer。
 - 可视化进入世界后的真实 block shape、透明材质、fluid、跨 section 邻接剔除校准。
-- 高性能 final present 路径；当前 readback snapshot 只能作为诊断，不应成为长期画面输出方案。
+- GPU shared present 的真实客户端 FPS 验证和优化；当前 readback snapshot 只能作为诊断/回退，不应成为长期画面输出方案。
 
 ## 最新真实客户端 smoke 事实
 
@@ -100,6 +102,9 @@ bootstrapBuffer{buffer=0x..., allocation=0x..., size=4096, usage=0xa0022, device
 asScratchAlign=128
 bootstrapBlas{handle=0x..., type=bottomLevel, storageBytes=640, buildScratchBytes=1280, scratchAlign=128, deviceAddress=0x...}
 sectionBlasCache{cachedSections=0, ...}
+externalInterop{..., gpuInteropCandidate=...}
+externalMemoryProbe{..., successful=...}
+externalSemaphoreProbe{..., successful=...}
 ```
 
 这证明当前生产路径已经完成：
@@ -114,6 +119,7 @@ sectionBlasCache{cachedSections=0, ...}
 - Acceleration structure 创建。
 - `vkCmdBuildAccelerationStructuresKHR` 录制和提交。
 - BLAS device address 查询。
+- GPU-to-GPU present 路径已在代码中具备：双 output image、shared frame sequence、external memory handle export、external semaphore signal/export、OpenGL import/wait/blit、cached same-frame blit telemetry。
 
 启动使用离线 smoke 凭据，因此 Mojang 用户属性 / Realms 请求出现 401 属于 smoke 环境认证噪声，不是 Mod 崩溃。
 
@@ -137,6 +143,14 @@ cmd.exe /d /s /c "chcp 65001 >nul && copy /Y ""<local-root>\code\MCVulkanRT\buil
 cmd.exe /d /s /c "chcp 65001 >nul && cd /d <local-root>\code\MCVulkanRT && tools\run_mc_smoke.cmd --version-dir ""D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST"" --java ""C:\Program Files\Java\graalvm-jdk-25.0.3+9.1\bin\java.exe"" --timeout 70"
 ```
 
+GPU-to-GPU / FPS 验证建议先用显式 shared present，再看 telemetry：
+
+```bat
+cmd.exe /d /s /c "chcp 65001 >nul && cd /d <local-root>\code\MCVulkanRT && set JAVA_HOME=C:\Program Files\Java\graalvm-jdk-25.0.3+9.1&& set PATH=C:\Program Files\Java\graalvm-jdk-25.0.3+9.1\bin;%PATH%&& python tools\run_mc_smoke.py --version-dir ""D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST"" --java ""C:\Program Files\Java\graalvm-jdk-25.0.3+9.1\bin\java.exe"" --timeout 120 --max-heap 2G --enable-gpu-shared-presentation --require-gpu-shared-presentation --require-opengl-external-interop --require-runtime-dispatch"
+```
+
+关注日志中的 `gpuSharedReady`、`sharedBlits`、`sharedCachedBlits`、`sharedImports`、`uploads`、`frameReadbacks`、`frameDispatches`、`lastAsyncLatencyMillis` 和 overlay FPS。若 shared path 生效但 FPS 仍低，先查同步/dispatch/readback，再查 shader trace workload。
+
 GraalVM Java 25 自动 smoke 默认禁用 JVMCI compiler：曾在 Mixin 初始化早期遇到 `jvmcicompiler.dll EXCEPTION_ILLEGAL_INSTRUCTION`，发生在进入本 Mod hook 前。`tools\run_mc_smoke.cmd` 默认添加 `-XX:-UseJVMCICompiler` 只影响 smoke 进程，不写入 HMCL 或项目持久配置。
 
 ## 构建与测试规则
@@ -148,8 +162,9 @@ GraalVM Java 25 自动 smoke 默认禁用 JVMCI compiler：曾在 Mixin 初始�
 
 ## 下一步
 
-1. 保持 `RtVisualOutputGate` 默认关闭可见替换，先让 RTCore 诊断路径稳定、可解释、可复现。
-2. 对照 Sodium 推进 section visibility、render list、occlusion、rebuild/upload pacing，修复隐形区块和 chunk-load stutter 的根因。
-3. 对照 Iris 建立 terrain layer、transparent/fluid、sky、entity、hand、weather、shader-pack phase 与 final composite 的兼容矩阵。
-4. 降低诊断 readback / logging / upload 同步成本，区分 CPU 瓶颈和 GPU trace 瓶颈，避免把低 GPU 占用误判为显卡问题。
-5. 进入可视化 MC 后验证真实世界 chunk dirty、packet replacement、unload、transparent/fluid/block shape、RT snapshot gate 和 FPS overlay 行为。
+1. 保持 `RtVisualOutputGate` 默认关闭可见替换，先让 RTCore/GPU-to-GPU 诊断路径稳定、可解释、可复现。
+2. 进入真实客户端做 GPU shared FPS smoke：确认 `uploads`/CPU readback 不在热路径增长，`sharedBlits` 与 `sharedCachedBlits` 命中，再决定下一轮 FPS 优化。
+3. 对照 Sodium 推进 section visibility、render list、occlusion、rebuild/upload pacing，修复隐形区块和 chunk-load stutter 的根因。
+4. 对照 Iris 建立 terrain layer、transparent/fluid、sky、entity、hand、weather、shader-pack phase 与 final composite 的兼容矩阵。
+5. 降低诊断 readback / logging / upload 同步成本，区分 CPU 瓶颈、GPU trace 瓶颈和 cross-API sync 瓶颈，避免把低 GPU 占用误判为显卡问题。
+6. 进入可视化 MC 后验证真实世界 chunk dirty、packet replacement、unload、transparent/fluid/block shape、RT snapshot gate 和 FPS overlay 行为。

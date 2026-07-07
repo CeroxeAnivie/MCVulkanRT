@@ -20,6 +20,7 @@ public final class RtPresentationBridgeSelfTest {
         disabledPresentationDoesNotRequireMinecraftRenderState();
         summarizesInitialPresentationTelemetry();
         sharedPresentationDefaultsToRtSnapshotPresentation();
+        detectsReusableCachedSharedFrames();
         renderReplacementKeepsGpuSharedPresentationOptIn();
         presentationGateRejectsIncompleteWorldScene();
         sceneReadinessControlsFrameDispatchEligibility();
@@ -168,10 +169,31 @@ public final class RtPresentationBridgeSelfTest {
                     "presentation summary should expose shared path enablement");
             require(summary.asLogFragment().contains("sharedBlits=0"),
                     "presentation summary should expose shared blit count");
+            require(summary.asLogFragment().contains("sharedCachedBlits=0"),
+                    "presentation summary should expose cached shared blit count");
         } finally {
             restoreProperty(RtPresentationBridge.GPU_SHARED_ENABLED_PROPERTY, previous);
             restoreProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY, previousRenderReplacement);
         }
+    }
+
+    private static void detectsReusableCachedSharedFrames() {
+        require(
+                RtPresentationBridge.cachedSharedBlitAvailable(44L, 44L, true),
+                "same shared frame sequence with a cached GL import should be reusable without re-export"
+        );
+        require(
+                !RtPresentationBridge.cachedSharedBlitAvailable(45L, 44L, true),
+                "new shared frame sequence must not reuse the previous semaphore wait"
+        );
+        require(
+                !RtPresentationBridge.cachedSharedBlitAvailable(44L, 44L, false),
+                "cached shared blit requires an existing GL import"
+        );
+        require(
+                !RtPresentationBridge.cachedSharedBlitAvailable(-1L, 44L, true),
+                "unavailable shared frame sequence must not hit the cached blit path"
+        );
     }
 
     private static void renderReplacementKeepsGpuSharedPresentationOptIn() {

@@ -934,10 +934,12 @@ public final class RendererUpdateLoop implements AutoCloseable {
     private static Comparator<Map.Entry<SectionKey, PendingSnapshot>> cameraPriorityComparator(
             RendererFrameState frameState
     ) {
-        CameraSection cameraSection = CameraSection.from(frameState);
+        CameraPriorityContext context = CameraPriorityContext.from(frameState);
         return Comparator
                 .comparingLong((Map.Entry<SectionKey, PendingSnapshot> entry) ->
-                        sectionManhattanDistance(entry.getKey(), cameraSection))
+                        forwardVisibilityBand(entry.getKey(), context))
+                .thenComparingLong(entry -> sectionManhattanDistance(entry.getKey(), context.cameraSection()))
+                .thenComparingDouble(entry -> -sectionForwardProjection(entry.getKey(), context))
                 .thenComparingLong(entry -> entry.getValue().sequence())
                 .thenComparingInt(entry -> entry.getKey().x())
                 .thenComparingInt(entry -> entry.getKey().y())
@@ -963,5 +965,47 @@ public final class RendererUpdateLoop implements AutoCloseable {
             return Integer.MAX_VALUE;
         }
         return (int) sectionCoord;
+    }
+
+    private static long forwardVisibilityBand(SectionKey key, CameraPriorityContext context) {
+        CameraSection cameraSection = context.cameraSection();
+        if (key.x() == cameraSection.x() && key.y() == cameraSection.y() && key.z() == cameraSection.z()) {
+            return 0L;
+        }
+        return sectionForwardProjection(key, context) >= 0.0D ? 0L : 1L;
+    }
+
+    private static double sectionForwardProjection(SectionKey key, CameraPriorityContext context) {
+        double dx = sectionCenterBlockCoord(key.x()) - context.cameraX();
+        double dy = sectionCenterBlockCoord(key.y()) - context.cameraY();
+        double dz = sectionCenterBlockCoord(key.z()) - context.cameraZ();
+        return dx * context.forwardX() + dy * context.forwardY() + dz * context.forwardZ();
+    }
+
+    private static double sectionCenterBlockCoord(int sectionCoord) {
+        return sectionCoord * (double) SectionVoxelSnapshot.SECTION_SIZE
+                + SectionVoxelSnapshot.SECTION_SIZE * 0.5D;
+    }
+
+    private record CameraPriorityContext(
+            CameraSection cameraSection,
+            double cameraX,
+            double cameraY,
+            double cameraZ,
+            float forwardX,
+            float forwardY,
+            float forwardZ
+    ) {
+        static CameraPriorityContext from(RendererFrameState frameState) {
+            return new CameraPriorityContext(
+                    CameraSection.from(frameState),
+                    frameState.cameraX(),
+                    frameState.cameraY(),
+                    frameState.cameraZ(),
+                    frameState.cameraForwardX(),
+                    frameState.cameraForwardY(),
+                    frameState.cameraForwardZ()
+            );
+        }
     }
 }
