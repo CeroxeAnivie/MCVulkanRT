@@ -166,12 +166,21 @@ tasks.register('rtNativeMaskedMaterialStressSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeMaskedMaterialStressSelfTest'
 }
 
+tasks.register('rtNativeFluidSceneSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs hardware-backed Vulkan RT stress checks for MC-style fluid surfaces, boundaries, and dynamic drains.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeFluidSceneSelfTest'
+}
+
 tasks.register('rtNativeExternalGate') {
     group = 'verification'
     description = 'Runs the hardware-backed MC-outside Vulkan RT gate required before Minecraft visual smoke.'
     dependsOn tasks.named('rtNativeMicroSceneSelfTest')
     dependsOn tasks.named('rtNativeStressSceneSelfTest')
     dependsOn tasks.named('rtNativeMaskedMaterialStressSelfTest')
+    dependsOn tasks.named('rtNativeFluidSceneSelfTest')
 }
 
 tasks.register('rtPresentationBridgeSelfTest', JavaExec) {

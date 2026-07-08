@@ -134,10 +134,18 @@ externalSemaphoreProbe{..., successful=...}
 
 ## 2026-07-08 Shared Frame 与 MC 语义补强
 
-- 参考本机 UE5 RHI/VulkanRHI 的工程约束，本轮没有复制 UE5 源码，而是把“completed frame 必须进入可导出的 shared GPU frame”“frame resource 不能输出病态整帧”落成 MC 外测试 gate。新增 `RtNativeStressGuards`，由 `rtNativeStressSceneSelfTest` 和 `rtNativeMaskedMaterialStressSelfTest` 共用，拒绝 all-miss/sky、近乎全白、近乎全黑，以及 completed RT frame 未能导出 shared GPU frame 的情况。
-- 新增 Gradle 聚合任务 `rtNativeExternalGate`。它串联 `rtNativeMicroSceneSelfTest`、`rtNativeStressSceneSelfTest`、`rtNativeMaskedMaterialStressSelfTest`，作为后续 Minecraft 可视 smoke 前的硬件外部 gate。
+- 参考本机 UE5 RHI/VulkanRHI 的工程约束，本轮没有复制 UE5 源码，而是把“completed frame 必须进入可导出的 shared GPU frame”“frame resource 不能输出病态整帧”落成 MC 外测试 gate。新增 `RtNativeStressGuards`，由 `rtNativeStressSceneSelfTest`、`rtNativeMaskedMaterialStressSelfTest` 和 `rtNativeFluidSceneSelfTest` 共用，拒绝 all-miss/sky、近乎全白、近乎全黑，以及 completed RT frame 未能导出 shared GPU frame 的情况。
+- 新增 Gradle 聚合任务 `rtNativeExternalGate`。它串联 `rtNativeMicroSceneSelfTest`、`rtNativeStressSceneSelfTest`、`rtNativeMaskedMaterialStressSelfTest` 和 `rtNativeFluidSceneSelfTest`，作为后续 Minecraft 可视 smoke 前的硬件外部 gate。
 - 本轮继续只读审计 `26.2-RT-TEST.jar`：`BakedQuad` = 4 positions + 4 packed UV + direction + `MaterialInfo`；`MaterialInfo` = sprite/layer/itemRenderType/tintIndex/shade/lightEmission；`ModelBlockRenderer` 区分 directional quads 与 `getQuads(null)` non-directional quads，并通过 tint source 乘色；`SectionRenderDispatcher.RenderSection` 的 mesh replacement 会触发 `onSectionMeshUpdate`；`FluidRenderer` 是独立流体路径，包含 fluid height、overlay、neighbor occlusion、light coords 和部分反向顶点输出。这些事实已同步到 `docs/AUDIT-26.2.md`。
 - 新 gate 验证结果：`rtNativeStressSceneSelfTest` 通过，768 sections / 420 sustained frames / 35 dynamic bursts / averageCompletedFps≈52.61；`rtNativeMaskedMaterialStressSelfTest` 通过，861 sections / 240 sustained frames / 30 dynamic bursts / averageCompletedFps≈57.80。两个结果均未启动 Minecraft。
+
+## 2026-07-08 External Fluid Gate
+
+- 新增 `rtNativeFluidSceneSelfTest`，作为 fluid 可见失败类的硬件 MC 外 gate。它默认构建 703 个 section 风格 prepared mesh，并配套 `SectionVoxelSnapshot` fluid facts，覆盖 fluid/solid/cutout 混合几何、动态水面材质替换、最终 drain-to-backplate 替换、completed RT frame 的 shared GPU frame 导出，以及水面变成 miss/sky blue 的像素断言。
+- `rtNativeFluidSceneSelfTest` 的 sustained 阶段允许合法异步 RT 输出显示当前或上一版水面材质，但整段运行必须观察到两种水面材质，最终排空帧必须在 probe 中心露出 backplate。这样避免把一帧内异步延迟误判为材质回归，同时继续拒绝蓝屏、白屏、黑屏、透明洞穿透错误和 frozen shared frame。
+- `rtNativeMaskedMaterialStressSelfTest` 同步修正 sustained 断言：持续帧必须保持 A/B 任一合法 cutout 变体、透明洞必须露 backplate、UV 方向必须有效；最终替换仍按精确目标断言。
+- 最新 `rtNativeExternalGate` 已包含 fluid gate 并通过，未启动 Minecraft：fluid 703 sections / 180 sustained frames / 30 dynamic bursts / averageCompletedFps≈58.45；masked 861 sections / 240 sustained frames / 30 dynamic bursts / averageCompletedFps≈59.57；stress 768 sections / 420 sustained frames / 35 dynamic bursts / averageCompletedFps≈67.12。
+- `check` 已通过；`rtCoreSelfTest` 中两个 ERROR 日志来自刻意注入的 backend/update failure 测试，任务本身通过。
 
 ## 常用验证命令
 
@@ -152,6 +160,7 @@ $env:GRADLE_OPTS = '-Dfile.encoding=UTF-8'
 .\gradlew.bat rtCoreSelfTest --no-daemon --offline --console=plain
 .\gradlew.bat rtNativeMicroSceneSelfTest --no-daemon --offline --console=plain
 .\gradlew.bat rtNativeMaskedMaterialStressSelfTest --no-daemon --offline --console=plain
+.\gradlew.bat rtNativeFluidSceneSelfTest --no-daemon --offline --console=plain
 .\gradlew.bat rtNativeStressSceneSelfTest --no-daemon --offline --console=plain
 .\gradlew.bat rtNativeExternalGate --no-daemon --offline --console=plain
 .\gradlew.bat check --no-daemon --offline --console=plain
