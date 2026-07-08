@@ -205,6 +205,8 @@ public interface RtCore extends AutoCloseable {
             long acceptedFrameUpdates,
             long observedMeshSections,
             long observedRemovedSections,
+            long observedDynamicFrames,
+            long observedDynamicElements,
             long lastMeshBatchBytes,
             long totalMeshBatchBytes,
             String backendSummary
@@ -219,6 +221,8 @@ public interface RtCore extends AutoCloseable {
                     + ", rtFrameUpdates=" + acceptedFrameUpdates
                     + ", rtMeshSections=" + observedMeshSections
                     + ", rtRemovedSections=" + observedRemovedSections
+                    + ", rtDynamicFrames=" + observedDynamicFrames
+                    + ", rtDynamicElements=" + observedDynamicElements
                     + ", rtLastMeshBatchBytes=" + lastMeshBatchBytes
                     + ", rtTotalMeshBatchBytes=" + totalMeshBatchBytes
                     + (backendSummary.isBlank() ? "" : ", " + backendSummary);

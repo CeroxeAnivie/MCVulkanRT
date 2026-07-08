@@ -15,6 +15,7 @@ import org.joml.Vector3f;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.diagnostics.SmokeCameraRaycastProbe;
 import top.ceroxe.mcvulkanrt.renderer.CameraRayMath;
+import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.FastInverseSqrt;
 import top.ceroxe.mcvulkanrt.renderer.RendererTelemetry;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
@@ -157,6 +158,13 @@ public final class RenderObservationHooks {
     public static void levelRendererEnd(RenderTarget mainRenderTarget) {
         invoke("levelRendererEnd", RendererTelemetry::onLevelRendererEnd);
         invokeCore("levelRendererPresentation", renderer -> renderer.onObservedLevelRendererEnd(mainRenderTarget));
+    }
+
+    public static void dynamicScene(DynamicRenderScene dynamicScene) {
+        if (dynamicScene == null) {
+            return;
+        }
+        invokeCore("dynamicScene", renderer -> renderer.onObservedDynamicScene(dynamicScene));
     }
 
     public static boolean tryReplaceLevelRender(RenderTarget mainRenderTarget) {

@@ -77,6 +77,11 @@ public final class RendererUpdateLoop implements AutoCloseable {
     private final AtomicReference<RendererFrameUpdate> lastChangedUpdate = new AtomicReference<>();
     private final AtomicReference<RendererFrameState> latestFrameState =
             new AtomicReference<>(RendererFrameState.unavailable());
+    private final AtomicReference<DynamicRenderScene> pendingDynamicScene =
+            new AtomicReference<>(DynamicRenderScene.empty());
+    private final AtomicLong submittedDynamicScenes = new AtomicLong();
+    private final AtomicLong drainedDynamicScenes = new AtomicLong();
+    private final AtomicLong drainedDynamicElements = new AtomicLong();
 
     public RendererUpdateLoop(
             SceneDatabase sceneDatabase,
@@ -199,6 +204,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
     public RendererFrameUpdate drainFrameUpdates() {
         drainedFrames.incrementAndGet();
         RendererFrameState frameState = latestFrameState.get();
+        DynamicRenderScene dynamicScene = pendingDynamicScene.getAndSet(DynamicRenderScene.empty());
         pendingSceneWork.ingest(sceneDatabase.drainPendingUpdates());
         int completedDrainBudgetThisFrame = completedBuildDrainBudgetThisFrame();
         int sectionBudgetThisFrame = sectionSubmissionBudgetThisFrame(completedDrainBudgetThisFrame);
@@ -211,6 +217,27 @@ public final class RendererUpdateLoop implements AutoCloseable {
         if (!batch.hasChanges()) {
             if (stillPending) {
                 budgetLimitedBatches.incrementAndGet();
+            }
+            if (dynamicScene.hasRenderContent()) {
+                RendererFrameUpdate update =
+                        RendererFrameUpdate.dynamicOnly(batch, frameState, backlogSnapshot(), dynamicScene);
+                lastChangedUpdate.set(update);
+                long changed = changedBatches.incrementAndGet();
+                drainedDynamicScenes.incrementAndGet();
+                drainedDynamicElements.addAndGet(dynamicScene.totalElements());
+                if (logUpdates && shouldLog(changed, UPDATE_LOG_INTERVAL)) {
+                    MCVulkanRT.LOGGER.info(
+                            "renderer dynamic-only update drained count={}, {}, pendingSceneSections={}, pendingSceneRemovals={}, pendingCpuBuilds={}, completedCpuBuildsWaiting={}, budgetLimited={}",
+                            changed,
+                            dynamicScene.asLogFragment(),
+                            pendingSceneWork.pendingSectionSnapshots(),
+                            pendingSceneWork.pendingRemovedSections(),
+                            sectionBuildPipeline.pendingSectionBuilds(),
+                            sectionBuildPipeline.completedSectionBuildsWaiting(),
+                            stillPending
+                    );
+                }
+                return update;
             }
             return RendererFrameUpdate.empty(batch, frameState, backlogSnapshot());
         }
@@ -239,10 +266,15 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 geometryResult,
                 meshResult,
                 frameState,
-                backlogSnapshot()
+                backlogSnapshot(),
+                dynamicScene
         );
         lastChangedUpdate.set(update);
         long changed = changedBatches.incrementAndGet();
+        if (dynamicScene.hasRenderContent()) {
+            drainedDynamicScenes.incrementAndGet();
+            drainedDynamicElements.addAndGet(dynamicScene.totalElements());
+        }
         if (batch.fullResyncRequested()) {
             fullResyncBatches.incrementAndGet();
         }
@@ -251,9 +283,10 @@ public final class RendererUpdateLoop implements AutoCloseable {
         }
         if (logUpdates && shouldLog(changed, UPDATE_LOG_INTERVAL)) {
             MCVulkanRT.LOGGER.info(
-                    "renderer update batch drained count={}, {}, encodedSections={}, removedMaterialSections={}, cachedSections={}, {}, builtGeometrySections={}, removedGeometrySections={}, facesInBatch={}, builtMeshSections={}, removedMeshSections={}, trianglesInBatch={}, updateMillis={}, submittedSectionBuilds={}, completedSectionBuilds={}, staleCompletedSectionBuilds={}, pendingSceneSections={}, pendingSceneRemovals={}, pendingCpuBuilds={}, completedCpuBuildsWaiting={}, sectionBudgetThisFrame={}, nextSectionBudget={}, maxSectionSnapshotsPerFrame={}, maxCompletedSectionBuildsPerFrame={}, budgetLimited={}",
+                    "renderer update batch drained count={}, {}, {}, encodedSections={}, removedMaterialSections={}, cachedSections={}, {}, builtGeometrySections={}, removedGeometrySections={}, facesInBatch={}, builtMeshSections={}, removedMeshSections={}, trianglesInBatch={}, updateMillis={}, submittedSectionBuilds={}, completedSectionBuilds={}, staleCompletedSectionBuilds={}, pendingSceneSections={}, pendingSceneRemovals={}, pendingCpuBuilds={}, completedCpuBuildsWaiting={}, sectionBudgetThisFrame={}, nextSectionBudget={}, maxSectionSnapshotsPerFrame={}, maxCompletedSectionBuildsPerFrame={}, budgetLimited={}",
                     changed,
                     batch.summary(),
+                    dynamicScene.asLogFragment(),
                     cacheResult.encodedInBatch(),
                     cacheResult.removedInBatch(),
                     cacheResult.cachedSections(),
@@ -301,6 +334,14 @@ public final class RendererUpdateLoop implements AutoCloseable {
         return latestFrameState.get();
     }
 
+    public void submitDynamicScene(DynamicRenderScene dynamicScene) {
+        DynamicRenderScene scene = Objects.requireNonNull(dynamicScene, "dynamicScene");
+        pendingDynamicScene.set(scene);
+        if (scene.hasRenderContent()) {
+            submittedDynamicScenes.incrementAndGet();
+        }
+    }
+
     public void updateFrameState(RendererFrameState frameState) {
         latestFrameState.set(Objects.requireNonNull(frameState, "frameState"));
     }
@@ -313,6 +354,10 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 + ", submittedSectionBuilds=" + submittedSectionBuilds.get()
                 + ", completedSectionBuilds=" + completedSectionBuilds.get()
                 + ", staleCompletedSectionBuilds=" + staleCompletedSectionBuilds.get()
+                + ", submittedDynamicScenes=" + submittedDynamicScenes.get()
+                + ", drainedDynamicScenes=" + drainedDynamicScenes.get()
+                + ", drainedDynamicElements=" + drainedDynamicElements.get()
+                + ", pendingDynamicElements=" + pendingDynamicScene.get().totalElements()
                 + ", pendingSceneSections=" + pendingSceneWork.pendingSectionSnapshots()
                 + ", pendingSceneRemovals=" + pendingSceneWork.pendingRemovedSections()
                 + ", " + latestFrameState.get().asLogFragment()

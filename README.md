@@ -59,6 +59,10 @@ readback-shaped presentation.
 - Section-local face proxy generation and triangle CPU staging meshes.
 - Background section build pipeline with generation validation on merge.
 - Cache budget diagnostics for section payloads.
+- Renderer-owned dynamic scene handoff for non-terrain streams. Entities,
+  dropped items, particles, beams, celestial quads, and scene lights now have a
+  separate immutable RTCore input contract instead of being hidden inside chunk
+  section meshes.
 - Delayed Vulkan RT capability gate.
 - Production RTCore path that creates an independent Vulkan instance, logical
   device, queue, VMA allocator, command pool, device-address buffers,

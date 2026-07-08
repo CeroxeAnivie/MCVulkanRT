@@ -98,6 +98,17 @@ Mixin hook
   -> RtScenePresentationGate / RtVisualOutputGate
 ```
 
+Non-terrain dynamic stream:
+
+```text
+Minecraft sky / entity / block-entity / particle / item / beam extraction
+  -> renderer-owned DynamicRenderScene snapshot
+  -> RendererUpdateLoop submitDynamicScene / frame-end drain
+  -> RendererFrameUpdate.dynamicScene
+  -> GuardedRtCore dynamic telemetry
+  -> future dynamic BLAS/TLAS, billboard, light, and sky passes
+```
+
 异常边界：
 
 - Hook bridge 会捕获并限流记录自身异常，避免观测代码破坏 Minecraft 原始路径。
@@ -111,6 +122,7 @@ Mixin hook
 - Cache budget 统计在 section replacement 时先扣旧值再加新值；section removal 和 full resync 会同步清零对应 cached bytes，避免重复更新造成虚高诊断。
 - Async section build result 必须匹配 renderer thread 当前 generation；chunk unload、full resync 或后到的新 snapshot 都会让旧 worker 结果失效，防止过时 mesh 复活。
 - RTCore 不读取 scene database 或任何 pending set；它只能消费帧末 `RendererFrameUpdate`，从数据合同上阻断 backend 反向持有 Minecraft 对象。
+- `DynamicRenderScene` 是非地形流的同级合同，不允许 Minecraft `Entity`、`Particle`、`BlockEntity`、`PoseStack`、`BufferSource` 或 native handle 穿过边界。动态-only update 会让 `RendererFrameUpdate.hasChanges()` 为 true，但 `hasTerrainChanges()` 为 false，terrain BLAS/TLAS 路径不能读取 `meshResult()`。
 - RTCore 小型状态与摘要类型内聚在 `RtCore` 接口内；只把具备独立生命周期责任的实现和 resource scope 作为顶层类型，避免无意义类型扩散。
 - 当前默认材料分类器是保守策略：`blockStateId != 0 || fluidAmount > 0` 视为可渲染；真实透明/非整方块规则需要进入可视化 MC 后校准。
 
@@ -189,6 +201,8 @@ OpenGL import / wait / framebuffer blit on the Minecraft render thread
 SBT contract: the current material path is descriptor-table backed, not per-segment local-root backed. Section BLASes may contain two Vulkan geometry segments (opaque faces first, alpha-cutout faces second), but raygen uses one default hit record with `hitSbtRecordStride = 0`. Any-hit and closest-hit still read `gl_GeometryIndexEXT` plus the section material table's second-geometry face offset to address the correct face records. The active Unreal reference is `D:\UnrealEngine-ue5-main`: UE5 RHI/VulkanRHI makes geometry-segment addressing explicit through `FRayTracingGeometrySegment`, `FRayTracingShaderBindingTableInitializer.NumGeometrySegments`, `NumShaderSlotsPerGeometrySegment`, and hit-group indexing mode. Use indexed hit records only when per-segment local shader binding is actually required.
 
 Dynamic scene update contract: Minecraft section recompiles and block mutations must advance renderer-owned section meshes, section BLAS revision, world TLAS revision, and material descriptor revision as one observable chain. `RtWorldTlasCache` may coalesce normal streaming rebuilds, but explicit block mutations/removals force the current revision through transient-empty protection and streaming coalescing so a broken block cannot remain visible while gameplay collision has already changed. `rtNativeMicroSceneSelfTest` guards this outside Minecraft with both cross-section deletion and same-section block-deletion reveal assertions.
+
+Non-terrain dynamic contract: local UE5 audit points at separate primitive/light/particle streams rather than baking everything into static terrain: `FPrimitiveSceneProxy::GetDynamicMeshElements`, `FMeshElementCollector`, parallel `GatherDynamicMeshElementsForPrimitive`, `VisibleDynamicPrimitivesWithSimpleLights`, `FRayTracingLightGrid`, and `FGPUSortManager` are the relevant reference systems. Local Minecraft 26.2 `javap` audit confirms matching separate renderer boundaries: `LevelRenderer.addSkyPass/addMainPass/addWeatherPass/submitEntities/submitBlockEntities`, `SkyRenderer.renderSunMoonAndStars/renderSun/renderMoon/renderStars`, `ParticleEngine.extract`, `EntityRenderDispatcher.extractEntity/submit`, `ItemEntityRenderer.submitMultipleFromCount`, `BeaconRenderer.submitBeaconBeam`, and `EnderDragonRenderer.submitCrystalBeams`. The first implemented step is the immutable `DynamicRenderScene` + update-loop/RTCore telemetry contract; actual visual parity still requires extraction hooks, GPU-side dynamic buffers, RT shaders/material mapping, and MC-outside heavy gates.
 
 Fluid / waterlogged contract: MC block models and `FluidRenderer` are separate renderer inputs. RT extraction therefore records `fluidBlockStateId` beside `blockStateId`, and `SectionMesher` emits block faces and fluid faces independently. Pure fluid blocks do not also emit duplicate block faces; waterlogged block faces keep their own block material with `fluidAmount=0`, while the fluid surface uses the fluid legacy block material and `FLAG_LIQUID`. `rtNativeFluidSceneSelfTest` includes a 1024-section waterlogged preflight to reject regressions where plants/leaves turn into blue liquid sheets or fluid top faces disappear.
 
