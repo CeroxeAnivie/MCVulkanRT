@@ -99,20 +99,26 @@ Sodium + Iris source audit
 
 Use the repository Gradle Wrapper with Java 25:
 
-```bat
-cmd.exe /d /s /c "chcp 65001 >nul && set ""JAVA_HOME=C:\Program Files\Java\graalvm-jdk-25.0.3+9.1"" && set ""PATH=%JAVA_HOME%\bin;%PATH%"" && gradlew.bat check remapJar --no-daemon --console=plain"
+```powershell
+$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+$env:JAVA_HOME = 'C:\Program Files\Java\graalvm-jdk-25.0.3+9.1'
+$env:Path = "$env:JAVA_HOME\bin;$env:Path"
+.\gradlew.bat check remapJar --no-daemon --console=plain
 ```
 
 Deploy the remapped jar to the local HMCL test version:
 
-```bat
-cmd.exe /d /s /c "chcp 65001 >nul && copy /Y ""<local-root>\code\MCVulkanRT\build\libs\MCVulkanRT-0.1.0.jar"" ""D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkanRT-0.1.0.jar"""
+```powershell
+Copy-Item -LiteralPath '<local-root>\code\MCVulkanRT\build\libs\MCVulkanRT-0.1.0.jar' -Destination 'D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkanRT-0.1.0.jar' -Force
 ```
 
 Bounded unattended smoke test:
 
-```bat
-cmd.exe /d /s /c "chcp 65001 >nul && set ""JAVA_HOME=C:\Program Files\Java\graalvm-jdk-25.0.3+9.1"" && set ""PATH=%JAVA_HOME%\bin;%PATH%"" && python tools\run_mc_smoke.py --version-dir ""D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST"" --java ""C:\Program Files\Java\graalvm-jdk-25.0.3+9.1\bin\java.exe"" --timeout 120 --max-heap 2G --enable-presentation --require-gated-presentation"
+```powershell
+$env:JAVA_HOME = 'C:\Program Files\Java\graalvm-jdk-25.0.3+9.1'
+$env:Path = "$env:JAVA_HOME\bin;$env:Path"
+python .\tools\run_mc_smoke.py --version-dir 'D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST' --java 'C:\Program Files\Java\graalvm-jdk-25.0.3+9.1\bin\java.exe' --timeout 120 --max-heap 2G --enable-presentation --require-gated-presentation
 ```
 
 For world-dependent smoke assertions, the harness reuses the managed save

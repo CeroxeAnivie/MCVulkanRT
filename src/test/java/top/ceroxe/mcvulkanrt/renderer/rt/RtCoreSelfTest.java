@@ -1701,24 +1701,28 @@ public final class RtCoreSelfTest {
         );
 
         require(
-                RtWorldTlasCache.shouldDeferEmptyWorldTransition(true, false, idleBacklog, 1, 120),
+                RtWorldTlasCache.shouldDeferEmptyWorldTransition(true, false, idleBacklog, 1, 120, false),
                 "live world TLAS should survive a transient empty BLAS snapshot"
         );
         require(
-                RtWorldTlasCache.shouldDeferEmptyWorldTransition(true, true, idleBacklog, 120, 120),
+                RtWorldTlasCache.shouldDeferEmptyWorldTransition(true, true, idleBacklog, 120, 120, false),
                 "pending async world TLAS build should keep the live TLAS bound"
         );
         require(
-                RtWorldTlasCache.shouldDeferEmptyWorldTransition(true, false, activeBacklog, 120, 120),
+                RtWorldTlasCache.shouldDeferEmptyWorldTransition(true, false, activeBacklog, 120, 120, false),
                 "renderer backlog should keep the live TLAS bound while scene extraction is catching up"
         );
         require(
-                !RtWorldTlasCache.shouldDeferEmptyWorldTransition(true, false, idleBacklog, 120, 120),
+                !RtWorldTlasCache.shouldDeferEmptyWorldTransition(true, false, idleBacklog, 120, 120, false),
                 "stable empty input may transition to an empty world once all rebuild work is idle"
         );
         require(
-                !RtWorldTlasCache.shouldDeferEmptyWorldTransition(false, true, activeBacklog, 1, 120),
+                !RtWorldTlasCache.shouldDeferEmptyWorldTransition(false, true, activeBacklog, 1, 120, false),
                 "without a live TLAS there is nothing to preserve from an empty input"
+        );
+        require(
+                !RtWorldTlasCache.shouldDeferEmptyWorldTransition(true, true, activeBacklog, 1, 120, true),
+                "explicit block mutation/removal must not be hidden behind transient-empty protection"
         );
     }
 

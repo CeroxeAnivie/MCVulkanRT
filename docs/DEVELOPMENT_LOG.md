@@ -75,7 +75,7 @@ D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkan
 - `RtVisualOutputGate` 已接入：默认禁止不完整 RT debug frame 覆盖 vanilla 主世界；只有显式视觉实验开关才允许尝试可见替换。
 - GPU-to-GPU present 已有 guarded implementation：RT output 使用双 exportable Vulkan storage image，Vulkan frame-complete semaphore 可导出为 Win32 handle，OpenGL 侧可导入 shared image/semaphore 并 blit 到 Minecraft main target。桥接端缓存两张 GL import，并对同一 shared frame 提供 cached blit 快路径。
 - GPU shared ready 条件已收紧为 external memory probe 和 external semaphore probe 都成功；半残 interop 不会暴露 shared frame sequence。
-- 2026-07-08 MC-outside masked-material gate 已复现并修复纯蓝 cutout 根因：section BLAS 的 opaque/alpha-cutout split 产生第二个 geometry segment，而旧 raygen 以 hit SBT stride 1 索引只有一个 hit record 的表。当前实现参考 UE4 default-hit-group 结构，保留单 hit record 并使用 `hitSbtRecordStride = 0`，shader 仍通过 `gl_GeometryIndexEXT` 映射 face table。`rtNativeMaskedMaterialStressSelfTest` 已在 861 sections、240 sustained frames、30 dynamic bursts 下通过，平均完成 FPS 约 22.49；正确性 gate 通过但性能仍未达最终目标。
+- 2026-07-08 MC-outside masked-material gate 已复现并修复纯蓝 cutout 根因：section BLAS 的 opaque/alpha-cutout split 产生第二个 geometry segment，而旧 raygen 以 hit SBT stride 1 索引只有一个 hit record 的表。当前实现参考本机 UE5 RHI/VulkanRHI 的 geometry-segment / hit-record 契约，保留单 hit record 并使用 `hitSbtRecordStride = 0`，shader 仍通过 `gl_GeometryIndexEXT` 映射 face table。`rtNativeMaskedMaterialStressSelfTest` 已在 861 sections、240 sustained frames、30 dynamic bursts 下通过，最新平均完成 FPS 约 25.37；正确性 gate 通过但性能仍未达最终目标。
 
 仍未完成：
 
@@ -124,30 +124,57 @@ externalSemaphoreProbe{..., successful=...}
 
 启动使用离线 smoke 凭据，因此 Mojang 用户属性 / Realms 请求出现 401 属于 smoke 环境认证噪声，不是 Mod 崩溃。
 
+## 2026-07-08 外部闭环与动态删除修复记录
+
+- Unreal 参考源只使用本机官方源码树 `D:\UnrealEngine-ue5-main`，不再使用临时 UE4 clone 或非官方镜像。当前已审计的关键契约包括 `FRayTracingGeometrySegment`、`FRayTracingShaderBindingTableInitializer.NumGeometrySegments`、`NumShaderSlotsPerGeometrySegment`、VulkanRHI hit-group indexing，以及 `RHICommitShaderBindingTable` 相关提交边界。
+- Minecraft 26.2 只读反编译审计确认：`SectionRenderDispatcher.RenderSection` 会在 section mesh 编译后替换 compiled section 并通知 mesh update consumer；`BakedQuad.MaterialInfo` 携带 sprite/layer/tint/shade/lightEmission；`ModelBlockRenderer` 同时处理方向剔除 quad、非方向 quad、tint、shade 与 face visibility。因此 MC 外测试必须按 baked quad / render layer / cutout 语义构造，而不能退化成通用 RT demo。
+- `rtNativeMicroSceneSelfTest` 已加入两个 MC 外动态删除 gate：跨 section 删除时，前景 section 移除后必须露出后景纹理；同 section 方块删除时，一个 section 从“前景面+后景面”替换成“仅后景面”，中心像素必须变成后景纹理。断言使用 MC 风格面朝向 shade 后的精确颜色，而不是只看 checksum。
+- `RtWorldTlasCache` 已加入显式 block mutation/removal 的 force-current-revision 路径。普通 streaming 仍可被 transient-empty protection 与 rebuild coalescing 保护，但挖方块/移除 section 这种 gameplay-visible mutation 不能被空世界保护或积压合并隐藏，否则会出现“碰撞已消失但 RT 画面仍显示旧方块”的错误。
+- 本轮验证未启动 Minecraft：`rtCoreSelfTest`、`rtNativeMicroSceneSelfTest`、`rtNativeMaskedMaterialStressSelfTest`、`rtNativeStressSceneSelfTest` 与 `check` 均已在 GraalVM Java 25 / offline Gradle 下通过。关键外部指标：micro dynamic deletion 的中心像素分别从 `0xff2222b5` 变为 `0xff51a11b`、从 `0xff2228bc` 变为 `0xffbc9428`；masked stress 为 861 sections / 240 sustained frames / 30 dynamic bursts / averageCompletedFps≈25.37；stress scene 为 768 sections / 420 sustained frames / 35 dynamic bursts / averageCompletedFps≈33.41。
+
 ## 常用验证命令
 
 离线验证：
 
-```bat
-cmd.exe /d /s /c "chcp 65001 >nul && cd /d <local-root>\code\MCVulkanRT && set JAVA_HOME=C:\Program Files\Java\graalvm-jdk-25.0.3+9.1&& set PATH=C:\Program Files\Java\graalvm-jdk-25.0.3+9.1\bin;%PATH%&& set GRADLE_OPTS=-Dfile.encoding=UTF-8&& gradlew.bat sceneDatabaseSelfTest rtCoreSelfTest remapJar --no-daemon --offline --console=plain"
+```powershell
+$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+$env:JAVA_HOME = 'C:\Program Files\Java\graalvm-jdk-25.0.3+9.1'
+$env:Path = "$env:JAVA_HOME\bin;$env:Path"
+$env:GRADLE_OPTS = '-Dfile.encoding=UTF-8'
+.\gradlew.bat rtCoreSelfTest --no-daemon --offline --console=plain
+.\gradlew.bat rtNativeMicroSceneSelfTest --no-daemon --offline --console=plain
+.\gradlew.bat rtNativeMaskedMaterialStressSelfTest --no-daemon --offline --console=plain
+.\gradlew.bat rtNativeStressSceneSelfTest --no-daemon --offline --console=plain
+.\gradlew.bat check --no-daemon --offline --console=plain
 ```
 
 部署到本机测试版本：
 
-```bat
-cmd.exe /d /s /c "chcp 65001 >nul && copy /Y ""<local-root>\code\MCVulkanRT\build\libs\MCVulkanRT-0.1.0.jar"" ""D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkanRT-0.1.0.jar"""
+```powershell
+$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+Copy-Item -LiteralPath '<local-root>\code\MCVulkanRT\build\libs\MCVulkanRT-0.1.0.jar' -Destination 'D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkanRT-0.1.0.jar' -Force
 ```
 
-真实客户端 smoke：
+真实客户端 smoke 只能在外部 gate 通过且用户明确允许后运行：
 
-```bat
-cmd.exe /d /s /c "chcp 65001 >nul && cd /d <local-root>\code\MCVulkanRT && tools\run_mc_smoke.cmd --version-dir ""D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST"" --java ""C:\Program Files\Java\graalvm-jdk-25.0.3+9.1\bin\java.exe"" --timeout 70"
+```powershell
+$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+$env:JAVA_HOME = 'C:\Program Files\Java\graalvm-jdk-25.0.3+9.1'
+$env:Path = "$env:JAVA_HOME\bin;$env:Path"
+python .\tools\run_mc_smoke.py --version-dir 'D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST' --java 'C:\Program Files\Java\graalvm-jdk-25.0.3+9.1\bin\java.exe' --timeout 70
 ```
 
-GPU-to-GPU / FPS 验证建议先用显式 shared present，再看 telemetry：
+GPU-to-GPU / FPS 验证同样只能在外部 gate 通过且用户明确允许后运行；建议先用显式 shared present，再看 telemetry：
 
-```bat
-cmd.exe /d /s /c "chcp 65001 >nul && cd /d <local-root>\code\MCVulkanRT && set JAVA_HOME=C:\Program Files\Java\graalvm-jdk-25.0.3+9.1&& set PATH=C:\Program Files\Java\graalvm-jdk-25.0.3+9.1\bin;%PATH%&& python tools\run_mc_smoke.py --version-dir ""D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST"" --java ""C:\Program Files\Java\graalvm-jdk-25.0.3+9.1\bin\java.exe"" --timeout 120 --max-heap 2G --enable-gpu-shared-presentation --require-gpu-shared-presentation --require-opengl-external-interop --require-runtime-dispatch"
+```powershell
+$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+$env:JAVA_HOME = 'C:\Program Files\Java\graalvm-jdk-25.0.3+9.1'
+$env:Path = "$env:JAVA_HOME\bin;$env:Path"
+python .\tools\run_mc_smoke.py --version-dir 'D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST' --java 'C:\Program Files\Java\graalvm-jdk-25.0.3+9.1\bin\java.exe' --timeout 120 --max-heap 2G --enable-gpu-shared-presentation --require-gpu-shared-presentation --require-opengl-external-interop --require-runtime-dispatch
 ```
 
 关注日志中的 `rt pipeline status`、`gpuSharedReady`、`sharedBlits`、`sharedCachedBlits`、`sharedImports`、`uploads`、`frameReadbacks`、`frameDispatches`、`lastAsyncLatencyMillis` 和 overlay FPS。若 shared path 生效但 FPS 仍低，先查同步/dispatch/readback，再查 shader trace workload。
@@ -165,9 +192,8 @@ GraalVM Java 25 自动 smoke 默认禁用 JVMCI compiler：曾在 Mixin 初始�
 
 ## 下一步
 
-1. 保持 `RtVisualOutputGate` 默认关闭可见替换，先让 RTCore/GPU-to-GPU 诊断路径稳定、可解释、可复现。
-2. 进入真实客户端做 GPU shared FPS smoke：确认 `uploads`/CPU readback 不在热路径增长，`sharedBlits` 与 `sharedCachedBlits` 命中，再决定下一轮 FPS 优化。
-3. 对照 Sodium 推进 section visibility、render list、occlusion、rebuild/upload pacing，修复隐形区块和 chunk-load stutter 的根因。
-4. 对照 Iris 建立 terrain layer、transparent/fluid、sky、entity、hand、weather、shader-pack phase 与 final composite 的兼容矩阵。
-5. 降低诊断 readback / logging / upload 同步成本，区分 CPU 瓶颈、GPU trace 瓶颈和 cross-API sync 瓶颈，避免把低 GPU 占用误判为显卡问题。
-6. 进入可视化 MC 后验证真实世界 chunk dirty、packet replacement、unload、transparent/fluid/block shape、RT snapshot gate 和 FPS overlay 行为。
+1. 继续扩展 MC 外高压力 harness，优先覆盖长时间 shared-frame 不冻结、不白屏、不蓝屏、descriptor/TLAS/material rotation 不漂移，以及 flat/cross-plane 模型 UV 方向。
+2. 对照本机 UE5 RHI/VulkanRHI 推进 frame resource model、descriptor rotation、SBT/geometry segment 契约、resource lifetime 和 pass/queue 同步闭环。
+3. 继续只读反编译 Minecraft，补齐 section dirty propagation、baked quad UV orientation、render layer、fluid、entity/drop、hand/tool 和 resource reload 的外部复现样本。
+4. 降低诊断 readback / logging / upload 同步成本，区分 CPU 瓶颈、GPU trace 瓶颈和 cross-API sync 瓶颈，避免把低 GPU 占用误判为显卡问题。
+5. 在用户重新允许前不启动 Minecraft smoke；外部 gate 足够覆盖当前失败模式后，再进入真实客户端验证 GPU shared FPS、chunk dirty、packet replacement、unload、transparent/fluid/block shape、RT snapshot gate 和 FPS overlay 行为。

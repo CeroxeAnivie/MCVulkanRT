@@ -204,7 +204,8 @@ final class RtWorldTlasCache implements AutoCloseable {
                     pendingWorldTlasBuild != null,
                     rendererBacklog,
                     consecutiveEmptyInputs,
-                    MIN_EMPTY_TRANSITION_STABLE_FRAMES
+                    MIN_EMPTY_TRANSITION_STABLE_FRAMES,
+                    forceCurrentRevision
             )) {
                 deferredPasses++;
                 emptyInputTransitionDeferrals++;
@@ -692,7 +693,8 @@ final class RtWorldTlasCache implements AutoCloseable {
             boolean pendingWorldTlasBuildPresent,
             RendererUpdateLoop.BacklogSnapshot rendererBacklog,
             int consecutiveEmptyInputs,
-            int minStableEmptyFrames
+            int minStableEmptyFrames,
+            boolean forceCurrentRevision
     ) {
         Objects.requireNonNull(rendererBacklog, "rendererBacklog");
         if (consecutiveEmptyInputs < 0) {
@@ -700,6 +702,9 @@ final class RtWorldTlasCache implements AutoCloseable {
         }
         if (minStableEmptyFrames <= 0) {
             throw new IllegalArgumentException("minStableEmptyFrames must be positive");
+        }
+        if (forceCurrentRevision) {
+            return false;
         }
         return currentTlasLive
                 && (pendingWorldTlasBuildPresent

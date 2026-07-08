@@ -13,6 +13,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionMaterialCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
+import top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -69,6 +70,8 @@ public final class RtNativeMicroSceneSelfTest {
                             + ", png=" + CAMERA_PROBE_SNAPSHOT_PATH
             );
             RtFrameSnapshot dynamicReplacementSnapshot = runDynamicReplacementScene(capability);
+            DynamicDeletionResult dynamicDeletion = runDynamicSectionDeletionScene(capability);
+            DynamicDeletionResult dynamicBlockDeletion = runDynamicBlockDeletionWithinSectionScene(capability);
             RtFrameSnapshot alphaHighResolutionSnapshot = runAlphaMixedHighResolutionScene(capability);
             System.out.println("RtNativeMicroSceneSelfTest passed: "
                     + snapshot.asLogFragment()
@@ -76,6 +79,8 @@ public final class RtNativeMicroSceneSelfTest {
                     + ", cameraProbe=" + cameraProbeSnapshot.asLogFragment()
                     + ", cameraProbePng=" + CAMERA_PROBE_SNAPSHOT_PATH
                     + ", dynamicReplacement=" + dynamicReplacementSnapshot.asLogFragment()
+                    + ", dynamicDeletion=" + dynamicDeletion.asLogFragment()
+                    + ", dynamicBlockDeletion=" + dynamicBlockDeletion.asLogFragment()
                     + ", alphaHighResolution=" + alphaHighResolutionSnapshot.asLogFragment());
         } finally {
             restoreProperties(previousProperties);
@@ -122,6 +127,155 @@ public final class RtNativeMicroSceneSelfTest {
                             + ", summary=" + rtCore.summary().asLogFragment()
             );
             return second;
+        }
+    }
+
+    private static DynamicDeletionResult runDynamicSectionDeletionScene(
+            VulkanRtCapabilityProbe.Result capability
+    ) throws InterruptedException {
+        try (RtTextureCatalog.TestTextureScope textures = RtTextureCatalog.installTestTexturesForSelfTest(List.of(
+                new RtTextureCatalog.TestTexture(
+                        "selftest:dynamic_deletion_front",
+                        2,
+                        2,
+                        solidTexture(216, 40, 40, 255, 2, 2)
+                ),
+                new RtTextureCatalog.TestTexture(
+                        "selftest:dynamic_deletion_back",
+                        2,
+                        2,
+                        solidTexture(32, 192, 96, 255, 2, 2)
+                )
+        ));
+             GuardedRtCore rtCore = GuardedRtCore.production()) {
+            rtCore.acceptCapability(capability);
+            require(
+                    rtCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES,
+                    "RT core did not open native backend for dynamic deletion: state=" + rtCore.state()
+                            + ", summary=" + rtCore.summary().asLogFragment()
+            );
+
+            MicroSceneState scene = new MicroSceneState();
+            SectionKey backKey = new SectionKey(0, 0, 0);
+            SectionKey frontKey = new SectionKey(0, 0, 1);
+            int frontTextureId = textures.textureId("selftest:dynamic_deletion_front");
+            int backTextureId = textures.textureId("selftest:dynamic_deletion_back");
+            rtCore.acceptFrameUpdate(scene.replacePreparedMeshes(
+                    Map.of(
+                            backKey, texturedPositiveZQuad(backKey, backTextureId),
+                            frontKey, texturedPositiveZQuad(frontKey, frontTextureId)
+                    ),
+                    frameState(1L)
+            ));
+            RtFrameSnapshot front = pumpUntilFreshSnapshot(rtCore, frameState(2L), 2L, "dynamic deletion front");
+            require(
+                    colorNear(front.center(), shadedRgba8(216, 40, 40, FaceDirection.POSITIVE_Z), 3),
+                    "dynamic deletion setup did not hit the front red section with MC face shading: "
+                            + front.asLogFragment()
+                            + ", center=" + RtFrameSnapshot.hex(front.center())
+                            + ", foregroundSample=" + foregroundSample(front, 32)
+                            + ", summary=" + rtCore.summary().asLogFragment()
+            );
+
+            rtCore.acceptFrameUpdate(scene.removePreparedMesh(frontKey, frameState(100L)));
+            RtFrameSnapshot revealed = pumpUntilFreshSnapshot(
+                    rtCore,
+                    frameState(101L),
+                    101L,
+                    "dynamic deletion reveal"
+            );
+            require(
+                    front.center() != revealed.center() || front.checksum() != revealed.checksum(),
+                    "section deletion did not change RT output: front=" + front.asLogFragment()
+                            + ", revealed=" + revealed.asLogFragment()
+                            + ", readiness=" + rtCore.sceneReadiness().asLogFragment()
+                            + ", activity=" + rtCore.runtimeActivity().asLogFragment()
+                            + ", summary=" + rtCore.summary().asLogFragment()
+            );
+            require(
+                    colorNear(revealed.center(), shadedRgba8(32, 192, 96, FaceDirection.POSITIVE_Z), 3),
+                    "section deletion removed the front section but did not reveal the back green section with MC face shading: "
+                            + revealed.asLogFragment()
+                            + ", center=" + RtFrameSnapshot.hex(revealed.center())
+                            + ", foregroundSample=" + foregroundSample(revealed, 32)
+                            + ", readiness=" + rtCore.sceneReadiness().asLogFragment()
+                            + ", summary=" + rtCore.summary().asLogFragment()
+            );
+            return new DynamicDeletionResult(front, revealed);
+        }
+    }
+
+    private static DynamicDeletionResult runDynamicBlockDeletionWithinSectionScene(
+            VulkanRtCapabilityProbe.Result capability
+    ) throws InterruptedException {
+        try (RtTextureCatalog.TestTextureScope textures = RtTextureCatalog.installTestTexturesForSelfTest(List.of(
+                new RtTextureCatalog.TestTexture(
+                        "selftest:dynamic_block_deletion_front",
+                        2,
+                        2,
+                        solidTexture(224, 48, 40, 255, 2, 2)
+                ),
+                new RtTextureCatalog.TestTexture(
+                        "selftest:dynamic_block_deletion_back",
+                        2,
+                        2,
+                        solidTexture(48, 176, 224, 255, 2, 2)
+                )
+        ));
+             GuardedRtCore rtCore = GuardedRtCore.production()) {
+            rtCore.acceptCapability(capability);
+            require(
+                    rtCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES,
+                    "RT core did not open native backend for dynamic block deletion: state=" + rtCore.state()
+                            + ", summary=" + rtCore.summary().asLogFragment()
+            );
+
+            MicroSceneState scene = new MicroSceneState();
+            SectionKey key = new SectionKey(0, 0, 0);
+            int frontTextureId = textures.textureId("selftest:dynamic_block_deletion_front");
+            int backTextureId = textures.textureId("selftest:dynamic_block_deletion_back");
+            rtCore.acceptFrameUpdate(scene.replacePreparedMesh(
+                    stackedTexturedPositiveZQuads(key, frontTextureId, backTextureId),
+                    frameState(1L)
+            ));
+            RtFrameSnapshot front = pumpUntilFreshSnapshot(rtCore, frameState(2L), 2L, "dynamic block deletion front");
+            require(
+                    colorNear(front.center(), shadedRgba8(224, 48, 40, FaceDirection.POSITIVE_Z), 3),
+                    "dynamic block deletion setup did not hit the nearer red face inside the same section: "
+                            + front.asLogFragment()
+                            + ", center=" + RtFrameSnapshot.hex(front.center())
+                            + ", foregroundSample=" + foregroundSample(front, 32)
+                            + ", summary=" + rtCore.summary().asLogFragment()
+            );
+
+            rtCore.acceptFrameUpdate(scene.replacePreparedMesh(
+                    texturedPositiveZQuadAtLocalZ(key, backTextureId, 8),
+                    frameState(100L)
+            ));
+            RtFrameSnapshot revealed = pumpUntilFreshSnapshot(
+                    rtCore,
+                    frameState(101L),
+                    101L,
+                    "dynamic block deletion reveal"
+            );
+            require(
+                    front.center() != revealed.center() || front.checksum() != revealed.checksum(),
+                    "same-section block deletion did not change RT output: front=" + front.asLogFragment()
+                            + ", revealed=" + revealed.asLogFragment()
+                            + ", readiness=" + rtCore.sceneReadiness().asLogFragment()
+                            + ", activity=" + rtCore.runtimeActivity().asLogFragment()
+                            + ", summary=" + rtCore.summary().asLogFragment()
+            );
+            require(
+                    colorNear(revealed.center(), shadedRgba8(48, 176, 224, FaceDirection.POSITIVE_Z), 3),
+                    "same-section block deletion did not replace the stale front BLAS with the back cyan face: "
+                            + revealed.asLogFragment()
+                            + ", center=" + RtFrameSnapshot.hex(revealed.center())
+                            + ", foregroundSample=" + foregroundSample(revealed, 32)
+                            + ", readiness=" + rtCore.sceneReadiness().asLogFragment()
+                            + ", summary=" + rtCore.summary().asLogFragment()
+            );
+            return new DynamicDeletionResult(front, revealed);
         }
     }
 
@@ -407,6 +561,88 @@ public final class RtNativeMicroSceneSelfTest {
         );
     }
 
+    private static SectionTriangleMesh texturedPositiveZQuad(SectionKey key, int textureId) {
+        return texturedPositiveZQuadAtLocalZ(key, textureId, 16);
+    }
+
+    private static SectionTriangleMesh texturedPositiveZQuadAtLocalZ(SectionKey key, int textureId, int localZ) {
+        return new SectionTriangleMesh(
+                key,
+                new short[]{
+                        fixed(0), fixed(0), fixed(localZ),
+                        fixed(16), fixed(0), fixed(localZ),
+                        fixed(16), fixed(16), fixed(localZ),
+                        fixed(0), fixed(16), fixed(localZ),
+                },
+                new int[]{0, 1, 2, 0, 2, 3},
+                new int[]{BLOCK_STATE_ID},
+                new byte[]{0},
+                new byte[]{(byte) FaceDirection.POSITIVE_Z.ordinal()},
+                new int[]{0xFFFFFF},
+                new byte[]{0},
+                new byte[]{SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE},
+                new int[]{textureId},
+                new int[]{RtTextureCatalog.packUv16(0.0F, 0.0F)},
+                new int[]{RtTextureCatalog.packUv16(1.0F, 0.0F)},
+                new int[]{RtTextureCatalog.packUv16(1.0F, 1.0F)},
+                new int[]{RtTextureCatalog.packUv16(0.0F, 1.0F)},
+                new byte[]{0},
+                new byte[]{0}
+        );
+    }
+
+    private static SectionTriangleMesh stackedTexturedPositiveZQuads(
+            SectionKey key,
+            int frontTextureId,
+            int backTextureId
+    ) {
+        return new SectionTriangleMesh(
+                key,
+                new short[]{
+                        fixed(0), fixed(0), fixed(16),
+                        fixed(16), fixed(0), fixed(16),
+                        fixed(16), fixed(16), fixed(16),
+                        fixed(0), fixed(16), fixed(16),
+                        fixed(0), fixed(0), fixed(8),
+                        fixed(16), fixed(0), fixed(8),
+                        fixed(16), fixed(16), fixed(8),
+                        fixed(0), fixed(16), fixed(8),
+                },
+                new int[]{0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7},
+                new int[]{BLOCK_STATE_ID, BLOCK_STATE_ID},
+                new byte[]{0, 0},
+                new byte[]{
+                        (byte) FaceDirection.POSITIVE_Z.ordinal(),
+                        (byte) FaceDirection.POSITIVE_Z.ordinal()
+                },
+                new int[]{0xFFFFFF, 0xFFFFFF},
+                new byte[]{0, 0},
+                new byte[]{
+                        SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE,
+                        SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                },
+                new int[]{frontTextureId, backTextureId},
+                new int[]{
+                        RtTextureCatalog.packUv16(0.0F, 0.0F),
+                        RtTextureCatalog.packUv16(0.0F, 0.0F)
+                },
+                new int[]{
+                        RtTextureCatalog.packUv16(1.0F, 0.0F),
+                        RtTextureCatalog.packUv16(1.0F, 0.0F)
+                },
+                new int[]{
+                        RtTextureCatalog.packUv16(1.0F, 1.0F),
+                        RtTextureCatalog.packUv16(1.0F, 1.0F)
+                },
+                new int[]{
+                        RtTextureCatalog.packUv16(0.0F, 1.0F),
+                        RtTextureCatalog.packUv16(0.0F, 1.0F)
+                },
+                new byte[]{0, 0},
+                new byte[]{0, 0}
+        );
+    }
+
     private static SectionTriangleMesh alphaMixedPositiveZQuads(SectionKey key) {
         return new SectionTriangleMesh(
                 key,
@@ -662,6 +898,42 @@ public final class RtNativeMicroSceneSelfTest {
         return sample.append("]").toString();
     }
 
+    private static int[] solidTexture(int red, int green, int blue, int alpha, int width, int height) {
+        int[] pixels = new int[width * height];
+        Arrays.fill(pixels, rgba8(red, green, blue, alpha));
+        return pixels;
+    }
+
+    private static int rgba8(int red, int green, int blue, int alpha) {
+        return (red & 0xFF)
+                | ((green & 0xFF) << 8)
+                | ((blue & 0xFF) << 16)
+                | ((alpha & 0xFF) << 24);
+    }
+
+    private static int shadedRgba8(int red, int green, int blue, FaceDirection direction) {
+        double shade = switch (direction) {
+            case NEGATIVE_Y, POSITIVE_Y -> 0.74D;
+            case NEGATIVE_Z -> 0.52D;
+            case POSITIVE_Z -> 0.84D;
+            case NEGATIVE_X -> 0.64D;
+            case POSITIVE_X -> 1.00D;
+        };
+        return rgba8(
+                (int) Math.round(red * shade),
+                (int) Math.round(green * shade),
+                (int) Math.round(blue * shade),
+                255
+        );
+    }
+
+    private static boolean colorNear(int actual, int expected, int tolerance) {
+        return Math.abs((actual & 0xFF) - (expected & 0xFF)) <= tolerance
+                && Math.abs(((actual >>> 8) & 0xFF) - ((expected >>> 8) & 0xFF)) <= tolerance
+                && Math.abs(((actual >>> 16) & 0xFF) - ((expected >>> 16) & 0xFF)) <= tolerance
+                && Math.abs(((actual >>> 24) & 0xFF) - ((expected >>> 24) & 0xFF)) <= tolerance;
+    }
+
     private static final class MicroSceneState {
         private final SceneDatabase database = new SceneDatabase();
         private final SectionMaterialCache materialCache = new SectionMaterialCache();
@@ -672,7 +944,17 @@ public final class RtNativeMicroSceneSelfTest {
                 SectionTriangleMesh mesh,
                 RendererFrameState frameState
         ) {
-            database.replaceBlockMutationSectionSnapshot(filledSection(mesh.key(), BLOCK_STATE_ID));
+            return replacePreparedMeshes(Map.of(mesh.key(), mesh), frameState);
+        }
+
+        private RendererFrameUpdate replacePreparedMeshes(
+                Map<SectionKey, SectionTriangleMesh> meshes,
+                RendererFrameState frameState
+        ) {
+            require(!meshes.isEmpty(), "dynamic micro-scene replacement must not be empty");
+            for (SectionTriangleMesh mesh : meshes.values()) {
+                database.replaceBlockMutationSectionSnapshot(filledSection(mesh.key(), BLOCK_STATE_ID));
+            }
             SceneUpdateBatch batch = database.drainPendingUpdates();
             SectionMaterialCache.ApplyResult material = materialCache.apply(batch);
             SectionGeometryCache.ApplyResult geometry = geometryCache.apply(
@@ -681,12 +963,43 @@ public final class RtNativeMicroSceneSelfTest {
                     batch.fullResyncRequested()
             );
             SectionMeshCache.ApplyResult meshResult = meshCache.applyPrepared(
-                    Map.of(mesh.key(), mesh),
+                    meshes,
                     batch.removedSections(),
                     batch.fullResyncRequested()
             );
             require(meshResult.trianglesInBatch() > 0, "dynamic micro-scene must submit visible section triangles");
             return new RendererFrameUpdate(batch, material, geometry, meshResult, frameState);
+        }
+
+        private RendererFrameUpdate removePreparedMesh(
+                SectionKey key,
+                RendererFrameState frameState
+        ) {
+            database.removeBlockMutationSectionSnapshot(key);
+            SceneUpdateBatch batch = database.drainPendingUpdates();
+            SectionMaterialCache.ApplyResult material = materialCache.apply(batch);
+            SectionGeometryCache.ApplyResult geometry = geometryCache.apply(
+                    material.encodedSections(),
+                    batch.removedSections(),
+                    batch.fullResyncRequested()
+            );
+            SectionMeshCache.ApplyResult meshResult = meshCache.applyPrepared(
+                    Map.of(),
+                    batch.removedSections(),
+                    batch.fullResyncRequested()
+            );
+            require(meshResult.removedInBatch() > 0, "dynamic micro-scene removal must remove a prepared section");
+            return new RendererFrameUpdate(batch, material, geometry, meshResult, frameState);
+        }
+    }
+
+    private record DynamicDeletionResult(RtFrameSnapshot front, RtFrameSnapshot revealed) {
+        private String asLogFragment() {
+            return "dynamicDeletion{front=" + front.asLogFragment()
+                    + ", revealed=" + revealed.asLogFragment()
+                    + ", frontCenter=" + RtFrameSnapshot.hex(front.center())
+                    + ", revealedCenter=" + RtFrameSnapshot.hex(revealed.center())
+                    + "}";
         }
     }
 
