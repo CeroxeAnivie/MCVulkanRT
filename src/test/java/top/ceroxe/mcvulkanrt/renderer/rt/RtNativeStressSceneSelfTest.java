@@ -121,6 +121,7 @@ public final class RtNativeStressSceneSelfTest {
                             + ", activity=" + rtCore.runtimeActivity().asLogFragment()
                             + ", summary=" + rtCore.summary().asLogFragment()
             );
+            RtNativeStressGuards.assertFrameNotPathological(readySnapshot, "initial native stress frame");
 
             long phaseStartNanos = System.nanoTime();
             long firstCompleted = Math.max(0L, rtCore.runtimeActivity().latestCompletedFrameStateSequence());
@@ -192,6 +193,12 @@ public final class RtNativeStressSceneSelfTest {
                                     + ", activity=" + activity.asLogFragment()
                                     + ", summary=" + rtCore.summary().asLogFragment()
                     );
+                    if (snapshot != null && snapshotLag <= MAX_READY_SNAPSHOT_LAG) {
+                        RtNativeStressGuards.assertFrameNotPathological(
+                                snapshot,
+                                "native stress ready frame " + frame
+                        );
+                    }
                 }
                 require(
                         rtCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES,
@@ -202,8 +209,12 @@ public final class RtNativeStressSceneSelfTest {
                 );
                 if (EXPORT_SHARED_FRAME_ENABLED
                         && activity.latestCompletedFrameStateSequence() > lastExportedSharedFrameSequence) {
-                    exportAndCloseSharedFrame(rtCore);
-                    lastExportedSharedFrameSequence = activity.latestCompletedFrameStateSequence();
+                    lastExportedSharedFrameSequence = RtNativeStressGuards.exportCompletedSharedFrame(
+                            rtCore,
+                            activity.latestCompletedFrameStateSequence(),
+                            lastExportedSharedFrameSequence,
+                            "native stress frame " + frame
+                    );
                 }
                 Thread.sleep(PUMP_SLEEP_MILLIS);
             }
@@ -217,11 +228,13 @@ public final class RtNativeStressSceneSelfTest {
                     lastExportedSharedFrameSequence
             );
             lastSnapshot = drain.snapshot();
+            lastExportedSharedFrameSequence = drain.lastExportedSharedFrameSequence();
             checksums.add(lastSnapshot.checksum());
             completedFrameCount += drain.completedFrames();
             maxPendingAge = Math.max(maxPendingAge, drain.maxPendingFrameAgeMillis());
             maxCompletionStallMillis = Math.max(maxCompletionStallMillis, drain.maxCompletionStallMillis());
             maxSnapshotLag = Math.max(maxSnapshotLag, drain.maxSnapshotLag());
+            RtNativeStressGuards.assertFrameNotPathological(lastSnapshot, "final native stress frame");
 
             long elapsedNanos = Math.max(1L, System.nanoTime() - phaseStartNanos);
             RtCore.RuntimeActivity finalActivity = rtCore.runtimeActivity();
@@ -245,6 +258,12 @@ public final class RtNativeStressSceneSelfTest {
                             + ", readiness=" + rtCore.sceneReadiness().asLogFragment()
                             + ", activity=" + finalActivity.asLogFragment()
                             + ", summary=" + rtCore.summary().asLogFragment()
+            );
+            RtNativeStressGuards.assertSharedFrameReachedCompletedFrame(
+                    EXPORT_SHARED_FRAME_ENABLED,
+                    finalActivity.latestCompletedFrameStateSequence(),
+                    lastExportedSharedFrameSequence,
+                    "native stress scene"
             );
             require(lastSnapshot != null, "stress scene did not produce any snapshot");
             return new StressResult(
@@ -291,8 +310,12 @@ public final class RtNativeStressSceneSelfTest {
             }
             if (EXPORT_SHARED_FRAME_ENABLED
                     && activity.latestCompletedFrameStateSequence() > lastExportedSharedFrameSequence) {
-                exportAndCloseSharedFrame(rtCore);
-                lastExportedSharedFrameSequence = activity.latestCompletedFrameStateSequence();
+                lastExportedSharedFrameSequence = RtNativeStressGuards.exportCompletedSharedFrame(
+                        rtCore,
+                        activity.latestCompletedFrameStateSequence(),
+                        lastExportedSharedFrameSequence,
+                        "native stress drain frame " + frame
+                );
             }
             RtFrameSnapshot snapshot = rtCore.latestFrameSnapshot();
             if (snapshot != null) {
@@ -331,12 +354,17 @@ public final class RtNativeStressSceneSelfTest {
                     && readiness.builtRevisionIsCurrent()
                     && !readiness.hasPendingRtBuilds()
                     && lastSnapshot.frameStateSequence() >= sequence - MAX_READY_SNAPSHOT_LAG) {
+                RtNativeStressGuards.assertFrameNotPathological(
+                        lastSnapshot,
+                        "native stress drained frame"
+                );
                 return new DrainResult(
                         lastSnapshot,
                         completedFrames,
                         maxPendingAge,
                         maxCompletionStallMillis,
-                        maxSnapshotLag
+                        maxSnapshotLag,
+                        lastExportedSharedFrameSequence
                 );
             }
             require(
@@ -520,13 +548,6 @@ public final class RtNativeStressSceneSelfTest {
         );
     }
 
-    private static void exportAndCloseSharedFrame(RtCore rtCore) {
-        RtCore.SharedFrameImage sharedFrame = rtCore.exportLatestSharedFrameImage();
-        if (sharedFrame != null) {
-            sharedFrame.close();
-        }
-    }
-
     private static Map<String, String> installStressProperties() {
         Map<String, String> previous = new LinkedHashMap<>();
         int sectionCapacity = Math.max(4096, TOTAL_SECTIONS * 2);
@@ -676,7 +697,8 @@ public final class RtNativeStressSceneSelfTest {
             long completedFrames,
             long maxPendingFrameAgeMillis,
             long maxCompletionStallMillis,
-            long maxSnapshotLag
+            long maxSnapshotLag,
+            long lastExportedSharedFrameSequence
     ) {
     }
 

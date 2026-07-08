@@ -1,0 +1,134 @@
+package top.ceroxe.mcvulkanrt.renderer.rt;
+
+final class RtNativeStressGuards {
+    private static final double PATHOLOGICAL_FRAME_FRACTION = 0.98D;
+
+    private RtNativeStressGuards() {
+    }
+
+    static void assertFrameNotPathological(RtFrameSnapshot snapshot, String label) {
+        require(snapshot != null, label + " did not produce an RT frame snapshot");
+        int totalPixels = snapshot.width() * snapshot.height();
+        require(
+                snapshot.foregroundPixels() > 0,
+                label + " collapsed into a pure miss/sky frame: " + snapshot.asLogFragment()
+        );
+        require(
+                snapshot.backgroundPixels() < pathologicalPixelCount(totalPixels),
+                label + " is almost entirely miss/sky output: " + snapshot.asLogFragment()
+        );
+
+        byte[] pixels = snapshot.copyRgba8();
+        int whitePixels = 0;
+        int blackPixels = 0;
+        for (int y = 0; y < snapshot.height(); y++) {
+            for (int x = 0; x < snapshot.width(); x++) {
+                int pixel = RtFrameSnapshot.pixel(pixels, snapshot.width(), x, y);
+                int red = pixel & 0xFF;
+                int green = (pixel >>> 8) & 0xFF;
+                int blue = (pixel >>> 16) & 0xFF;
+                if (red >= 245 && green >= 245 && blue >= 245) {
+                    whitePixels++;
+                }
+                if (red <= 8 && green <= 8 && blue <= 8) {
+                    blackPixels++;
+                }
+            }
+        }
+        int pathologicalPixels = pathologicalPixelCount(totalPixels);
+        require(
+                whitePixels < pathologicalPixels,
+                label + " collapsed into an almost pure white frame: whitePixels="
+                        + whitePixels + "/" + totalPixels
+                        + ", snapshot=" + snapshot.asLogFragment()
+        );
+        require(
+                blackPixels < pathologicalPixels,
+                label + " collapsed into an almost pure black frame: blackPixels="
+                        + blackPixels + "/" + totalPixels
+                        + ", snapshot=" + snapshot.asLogFragment()
+        );
+    }
+
+    static long exportCompletedSharedFrame(
+            RtCore rtCore,
+            long completedFrameStateSequence,
+            long lastExportedSharedFrameSequence,
+            String label
+    ) {
+        require(
+                completedFrameStateSequence >= 0L,
+                label + " cannot export a shared frame before any RT frame has completed"
+        );
+        if (completedFrameStateSequence <= lastExportedSharedFrameSequence) {
+            return lastExportedSharedFrameSequence;
+        }
+
+        long advertisedSharedSequence = rtCore.latestSharedFrameSequence();
+        require(
+                advertisedSharedSequence >= completedFrameStateSequence,
+                label + " completed RT frame is not available as a shared GPU frame"
+                        + ", completedSeq=" + completedFrameStateSequence
+                        + ", advertisedSharedSeq=" + advertisedSharedSequence
+                        + ", lastExportedSharedSeq=" + lastExportedSharedFrameSequence
+                        + ", activity=" + rtCore.runtimeActivity().asLogFragment()
+                        + ", readiness=" + rtCore.sceneReadiness().asLogFragment()
+                        + ", summary=" + rtCore.summary().asLogFragment()
+        );
+
+        RtCore.SharedFrameImage sharedFrame = rtCore.exportLatestSharedFrameImage();
+        require(
+                sharedFrame != null,
+                label + " advertised a shared GPU frame but export returned null"
+                        + ", advertisedSharedSeq=" + advertisedSharedSequence
+                        + ", activity=" + rtCore.runtimeActivity().asLogFragment()
+                        + ", readiness=" + rtCore.sceneReadiness().asLogFragment()
+                        + ", summary=" + rtCore.summary().asLogFragment()
+        );
+        try {
+            require(
+                    sharedFrame.frameStateSequence() >= completedFrameStateSequence,
+                    label + " exported a stale shared GPU frame"
+                            + ", completedSeq=" + completedFrameStateSequence
+                            + ", exported=" + sharedFrame.asLogFragment()
+                            + ", activity=" + rtCore.runtimeActivity().asLogFragment()
+                            + ", readiness=" + rtCore.sceneReadiness().asLogFragment()
+                            + ", summary=" + rtCore.summary().asLogFragment()
+            );
+            require(
+                    sharedFrame.width() > 1 && sharedFrame.height() > 1,
+                    label + " exported a degenerate shared GPU frame: " + sharedFrame.asLogFragment()
+            );
+            return sharedFrame.frameStateSequence();
+        } finally {
+            sharedFrame.close();
+        }
+    }
+
+    static void assertSharedFrameReachedCompletedFrame(
+            boolean enabled,
+            long latestCompletedFrameStateSequence,
+            long lastExportedSharedFrameSequence,
+            String label
+    ) {
+        if (!enabled || latestCompletedFrameStateSequence < 0L) {
+            return;
+        }
+        require(
+                lastExportedSharedFrameSequence >= latestCompletedFrameStateSequence,
+                label + " ended with a completed RT frame that never reached the shared GPU output path"
+                        + ", latestCompletedSeq=" + latestCompletedFrameStateSequence
+                        + ", lastExportedSharedSeq=" + lastExportedSharedFrameSequence
+        );
+    }
+
+    private static int pathologicalPixelCount(int totalPixels) {
+        return (int) Math.floor(totalPixels * PATHOLOGICAL_FRAME_FRACTION);
+    }
+
+    private static void require(boolean condition, String message) {
+        if (!condition) {
+            throw new AssertionError(message);
+        }
+    }
+}

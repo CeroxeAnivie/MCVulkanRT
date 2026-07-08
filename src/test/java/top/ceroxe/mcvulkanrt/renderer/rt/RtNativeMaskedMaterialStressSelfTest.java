@@ -131,6 +131,10 @@ public final class RtNativeMaskedMaterialStressSelfTest {
                     "initial masked-material scene"
             );
             ProbeSamples initialProbe = assertProbePixels(initialSnapshot, 0, "initial");
+            RtNativeStressGuards.assertFrameNotPathological(
+                    initialSnapshot,
+                    "initial masked-material stress frame"
+            );
 
             long phaseStartNanos = System.nanoTime();
             long lastCompletedSequence = Math.max(0L, rtCore.runtimeActivity().latestCompletedFrameStateSequence());
@@ -205,6 +209,10 @@ public final class RtNativeMaskedMaterialStressSelfTest {
                     );
                     if (snapshot != null && snapshotLag <= MAX_READY_SNAPSHOT_LAG) {
                         assertProbePixels(snapshot, expectedProbeVariant, "sustained frame " + frame);
+                        RtNativeStressGuards.assertFrameNotPathological(
+                                snapshot,
+                                "masked-material ready frame " + frame
+                        );
                     }
                 }
                 require(
@@ -216,8 +224,12 @@ public final class RtNativeMaskedMaterialStressSelfTest {
                 );
                 if (EXPORT_SHARED_FRAME_ENABLED
                         && activity.latestCompletedFrameStateSequence() > lastExportedSharedFrameSequence) {
-                    exportAndCloseSharedFrame(rtCore);
-                    lastExportedSharedFrameSequence = activity.latestCompletedFrameStateSequence();
+                    lastExportedSharedFrameSequence = RtNativeStressGuards.exportCompletedSharedFrame(
+                            rtCore,
+                            activity.latestCompletedFrameStateSequence(),
+                            lastExportedSharedFrameSequence,
+                            "masked-material stress frame " + frame
+                    );
                 }
                 Thread.sleep(PUMP_SLEEP_MILLIS);
             }
@@ -237,12 +249,17 @@ public final class RtNativeMaskedMaterialStressSelfTest {
                     lastExportedSharedFrameSequence
             );
             lastSnapshot = drain.snapshot();
+            lastExportedSharedFrameSequence = drain.lastExportedSharedFrameSequence();
             checksums.add(lastSnapshot.checksum());
             completedFrameCount += drain.completedFrames();
             maxPendingAge = Math.max(maxPendingAge, drain.maxPendingFrameAgeMillis());
             maxCompletionStallMillis = Math.max(maxCompletionStallMillis, drain.maxCompletionStallMillis());
             maxSnapshotLag = Math.max(maxSnapshotLag, drain.maxSnapshotLag());
             ProbeSamples finalProbe = assertProbePixels(lastSnapshot, finalProbeVariant, "final");
+            RtNativeStressGuards.assertFrameNotPathological(
+                    lastSnapshot,
+                    "final masked-material stress frame"
+            );
 
             long elapsedNanos = Math.max(1L, System.nanoTime() - phaseStartNanos);
             RtCore.RuntimeActivity finalActivity = rtCore.runtimeActivity();
@@ -257,6 +274,12 @@ public final class RtNativeMaskedMaterialStressSelfTest {
                             + ", readiness=" + rtCore.sceneReadiness().asLogFragment()
                             + ", activity=" + finalActivity.asLogFragment()
                             + ", summary=" + rtCore.summary().asLogFragment()
+            );
+            RtNativeStressGuards.assertSharedFrameReachedCompletedFrame(
+                    EXPORT_SHARED_FRAME_ENABLED,
+                    finalActivity.latestCompletedFrameStateSequence(),
+                    lastExportedSharedFrameSequence,
+                    "masked-material stress scene"
             );
             require(
                     checksums.size() >= 4,
@@ -366,8 +389,12 @@ public final class RtNativeMaskedMaterialStressSelfTest {
             }
             if (EXPORT_SHARED_FRAME_ENABLED
                     && activity.latestCompletedFrameStateSequence() > lastExportedSharedFrameSequence) {
-                exportAndCloseSharedFrame(rtCore);
-                lastExportedSharedFrameSequence = activity.latestCompletedFrameStateSequence();
+                lastExportedSharedFrameSequence = RtNativeStressGuards.exportCompletedSharedFrame(
+                        rtCore,
+                        activity.latestCompletedFrameStateSequence(),
+                        lastExportedSharedFrameSequence,
+                        "masked-material drain frame " + frame
+                );
             }
             RtFrameSnapshot snapshot = rtCore.latestFrameSnapshot();
             if (snapshot != null) {
@@ -413,12 +440,17 @@ public final class RtNativeMaskedMaterialStressSelfTest {
                     && lastSnapshot.frameStateSequence() >= firstReadySequence
                     && lastSnapshot.frameStateSequence() >= sequence - MAX_READY_SNAPSHOT_LAG) {
                 assertProbePixels(lastSnapshot, expectedProbeVariant, "final drain");
+                RtNativeStressGuards.assertFrameNotPathological(
+                        lastSnapshot,
+                        "masked-material drained frame"
+                );
                 return new DrainResult(
                         lastSnapshot,
                         completedFrames,
                         maxPendingAge,
                         maxCompletionStallMillis,
-                        maxSnapshotLag
+                        maxSnapshotLag,
+                        lastExportedSharedFrameSequence
                 );
             }
             require(
@@ -907,13 +939,6 @@ public final class RtNativeMaskedMaterialStressSelfTest {
         return (short) Math.round(blockUnits * SectionTriangleMesh.POSITION_SCALE);
     }
 
-    private static void exportAndCloseSharedFrame(RtCore rtCore) {
-        RtCore.SharedFrameImage sharedFrame = rtCore.exportLatestSharedFrameImage();
-        if (sharedFrame != null) {
-            sharedFrame.close();
-        }
-    }
-
     private static Map<String, String> installStressProperties() {
         Map<String, String> previous = new LinkedHashMap<>();
         int sectionCapacity = Math.max(4096, TOTAL_SECTIONS * 2);
@@ -1048,7 +1073,8 @@ public final class RtNativeMaskedMaterialStressSelfTest {
             long completedFrames,
             long maxPendingFrameAgeMillis,
             long maxCompletionStallMillis,
-            long maxSnapshotLag
+            long maxSnapshotLag,
+            long lastExportedSharedFrameSequence
     ) {
     }
 
