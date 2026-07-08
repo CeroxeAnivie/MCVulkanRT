@@ -54,12 +54,24 @@ final class RtWorldTlasCache implements AutoCloseable {
     private final List<RtAccelerationStructure> retiredWorldTlases = new ArrayList<>();
     private long builtRevision = UNBUILT_REVISION;
     private long boundRevision = UNBUILT_REVISION;
+    private long builtSectionRevision = UNBUILT_REVISION;
+    private long boundSectionRevision = UNBUILT_REVISION;
+    private long builtDynamicRevision = UNBUILT_REVISION;
+    private long boundDynamicRevision = UNBUILT_REVISION;
     private int builtInstances;
     private long latestObservedRevision = UNBUILT_REVISION;
     private int latestObservedInstances;
     private int latestObservedPendingSectionBuilds;
     private long latestObservedPendingTriangles;
     private long latestObservedCachedTriangles;
+    private long latestObservedSectionRevision = UNBUILT_REVISION;
+    private long latestObservedDynamicRevision = UNBUILT_REVISION;
+    private long latestObservedDynamicSceneRevision;
+    private int latestObservedDynamicInstances;
+    private boolean latestObservedPendingDynamicBuild;
+    private long latestObservedDynamicPrimitives;
+    private long latestObservedDynamicFaces;
+    private long latestObservedDynamicTriangles;
     private long rebuildPasses;
     private long streamingRebuildPasses;
     private long deferredPasses;
@@ -177,22 +189,35 @@ final class RtWorldTlasCache implements AutoCloseable {
 
     synchronized WorldTlasUpdate processFrameBudget(
             RtSectionBlasCache sectionBlasCache,
+            RtDynamicBlasCache dynamicBlasCache,
             RendererUpdateLoop.BacklogSnapshot rendererBacklog,
             boolean worldSceneDescriptorsCanBeUpdated,
             boolean forceCurrentRevision
     ) {
         Objects.requireNonNull(sectionBlasCache, "sectionBlasCache");
+        Objects.requireNonNull(dynamicBlasCache, "dynamicBlasCache");
         Objects.requireNonNull(rendererBacklog, "rendererBacklog");
         if (closed) {
             throw new IllegalStateException("RT world TLAS cache is already closed");
         }
 
-        RtSectionBlasCache.TlasBuildStats stats = sectionBlasCache.snapshotTlasBuildStats();
+        SceneTlasBuildStats stats = SceneTlasBuildStats.from(
+                sectionBlasCache.snapshotTlasBuildStats(),
+                dynamicBlasCache.snapshotTlasBuildStats()
+        );
         latestObservedRevision = stats.revision();
         latestObservedInstances = stats.instances();
         latestObservedPendingSectionBuilds = stats.pendingSectionBuilds();
         latestObservedPendingTriangles = stats.pendingTriangles();
         latestObservedCachedTriangles = stats.cachedTriangles();
+        latestObservedSectionRevision = stats.sectionRevision();
+        latestObservedDynamicRevision = stats.dynamicRevision();
+        latestObservedDynamicSceneRevision = stats.dynamicSceneRevision();
+        latestObservedDynamicInstances = stats.dynamicInstances();
+        latestObservedPendingDynamicBuild = stats.pendingDynamicBuild();
+        latestObservedDynamicPrimitives = stats.dynamicPrimitives();
+        latestObservedDynamicFaces = stats.dynamicFaces();
+        latestObservedDynamicTriangles = stats.dynamicTriangles();
         if (forceCurrentRevision) {
             urgentRebuildRequests++;
         }
@@ -253,12 +278,15 @@ final class RtWorldTlasCache implements AutoCloseable {
             return null;
         }
 
-        if (!forceCurrentRevision && shouldCoalesceStableUpdate()) {
+        if (!forceCurrentRevision && shouldCoalesceStableUpdate(stats)) {
             coalescedPasses++;
             return null;
         }
 
-        RtSectionBlasCache.TlasBuildInput input = sectionBlasCache.snapshotTlasBuildInput();
+        SceneTlasBuildInput input = SceneTlasBuildInput.from(
+                sectionBlasCache.snapshotTlasBuildInput(),
+                dynamicBlasCache.snapshotTlasBuildInput(stats.sectionInstances())
+        );
         if (input.instances().isEmpty()) {
             return null;
         }
@@ -272,12 +300,25 @@ final class RtWorldTlasCache implements AutoCloseable {
                 + ", builtRevision=" + builtRevision
                 + ", boundRevision=" + boundRevision
                 + ", protectedSectionRevision=" + protectedSectionRevision()
+                + ", protectedDynamicRevision=" + protectedDynamicRevision()
+                + ", builtSectionRevision=" + builtSectionRevision
+                + ", boundSectionRevision=" + boundSectionRevision
+                + ", builtDynamicRevision=" + builtDynamicRevision
+                + ", boundDynamicRevision=" + boundDynamicRevision
                 + ", latestRevision=" + latestObservedRevision
+                + ", latestSectionRevision=" + latestObservedSectionRevision
+                + ", latestDynamicRevision=" + latestObservedDynamicRevision
+                + ", latestDynamicSceneRevision=" + latestObservedDynamicSceneRevision
                 + ", builtInstances=" + builtInstances
                 + ", observedInstances=" + latestObservedInstances
+                + ", observedDynamicInstances=" + latestObservedDynamicInstances
                 + ", pendingSectionBuilds=" + latestObservedPendingSectionBuilds
+                + ", pendingDynamicBuild=" + latestObservedPendingDynamicBuild
                 + ", pendingTriangles=" + latestObservedPendingTriangles
                 + ", cachedTriangles=" + latestObservedCachedTriangles
+                + ", dynamicPrimitives=" + latestObservedDynamicPrimitives
+                + ", dynamicFaces=" + latestObservedDynamicFaces
+                + ", dynamicTriangles=" + latestObservedDynamicTriangles
                 + ", rebuildPasses=" + rebuildPasses
                 + ", streamingRebuildPasses=" + streamingRebuildPasses
                 + ", deferredPasses=" + deferredPasses
@@ -326,7 +367,7 @@ final class RtWorldTlasCache implements AutoCloseable {
         return new RtSceneReadiness(
                 currentTlas != null,
                 latestObservedInstances,
-                latestObservedPendingSectionBuilds,
+                latestObservedPendingSectionBuilds + (latestObservedPendingDynamicBuild ? 1 : 0),
                 latestObservedPendingTriangles,
                 latestObservedCachedTriangles,
                 builtRevision,
@@ -335,12 +376,30 @@ final class RtWorldTlasCache implements AutoCloseable {
         );
     }
 
+    synchronized boolean boundDynamicRevisionIsCurrent(long dynamicRevision) {
+        if (dynamicRevision < 0L) {
+            throw new IllegalArgumentException("dynamicRevision must not be negative");
+        }
+        return currentTlas != null
+                && boundDynamicRevision >= 0L
+                && boundDynamicRevision == dynamicRevision;
+    }
+
     synchronized long protectedSectionRevision() {
         return protectedSectionRevision(
                 currentTlas != null,
-                builtRevision,
-                boundRevision,
-                pendingWorldTlasBuild == null ? UNBUILT_REVISION : pendingWorldTlasBuild.revision()
+                builtSectionRevision,
+                boundSectionRevision,
+                pendingWorldTlasBuild == null ? UNBUILT_REVISION : pendingWorldTlasBuild.sectionRevision()
+        );
+    }
+
+    synchronized long protectedDynamicRevision() {
+        return protectedSectionRevision(
+                currentTlas != null,
+                builtDynamicRevision,
+                boundDynamicRevision,
+                pendingWorldTlasBuild == null ? UNBUILT_REVISION : pendingWorldTlasBuild.dynamicRevision()
         );
     }
 
@@ -354,6 +413,8 @@ final class RtWorldTlasCache implements AutoCloseable {
             throw new IllegalStateException("cannot commit stale world TLAS update");
         }
         boundRevision = update.revision();
+        boundSectionRevision = update.sectionRevision();
+        boundDynamicRevision = update.dynamicRevision();
         if (!RtSceneReadiness.READY_REASON.equals(bindReason)) {
             streamingBoundWorldTlasUpdates++;
         }
@@ -375,6 +436,8 @@ final class RtWorldTlasCache implements AutoCloseable {
         }
         currentTlas = update.previousTopLevelAccelerationStructure();
         builtRevision = update.previousRevision();
+        builtSectionRevision = update.previousSectionRevision();
+        builtDynamicRevision = update.previousDynamicRevision();
         builtInstances = update.previousInstanceCount();
         deferredByPendingBacklog = update.previousDeferredByPendingBacklog();
         closeSuppressing(failure, update.topLevelAccelerationStructure());
@@ -391,6 +454,8 @@ final class RtWorldTlasCache implements AutoCloseable {
         }
         currentTlas = update.previousTopLevelAccelerationStructure();
         builtRevision = update.previousRevision();
+        builtSectionRevision = update.previousSectionRevision();
+        builtDynamicRevision = update.previousDynamicRevision();
         builtInstances = update.previousInstanceCount();
         deferredByPendingBacklog = update.previousDeferredByPendingBacklog();
         discardedUnboundWorldTlasUpdates++;
@@ -431,6 +496,10 @@ final class RtWorldTlasCache implements AutoCloseable {
         }
         builtRevision = revision;
         boundRevision = UNBUILT_REVISION;
+        builtSectionRevision = latestObservedSectionRevision;
+        boundSectionRevision = UNBUILT_REVISION;
+        builtDynamicRevision = latestObservedDynamicRevision;
+        boundDynamicRevision = UNBUILT_REVISION;
         builtInstances = 0;
         deferredByPendingBacklog = false;
         consecutiveEmptyInputs = 0;
@@ -439,7 +508,7 @@ final class RtWorldTlasCache implements AutoCloseable {
         emptyTransitions++;
     }
 
-    private boolean shouldDeferStreamingRebuild(RtSectionBlasCache.TlasBuildStats stats) {
+    private boolean shouldDeferStreamingRebuild(SceneTlasBuildStats stats) {
         return shouldDeferStreamingRebuild(
                 builtRevision,
                 builtInstances,
@@ -454,8 +523,11 @@ final class RtWorldTlasCache implements AutoCloseable {
         );
     }
 
-    private boolean shouldCoalesceStableUpdate() {
+    private boolean shouldCoalesceStableUpdate(SceneTlasBuildStats stats) {
         if (currentTlas == null || deferredByPendingBacklog || minRebuildIntervalNanos == 0L) {
+            return false;
+        }
+        if (stats.dynamicRevision() != builtDynamicRevision) {
             return false;
         }
 
@@ -463,7 +535,7 @@ final class RtWorldTlasCache implements AutoCloseable {
         return now < nextCoalescedRebuildNanos;
     }
 
-    private void submitRebuild(RtSectionBlasCache.TlasBuildInput input, boolean urgent) {
+    private void submitRebuild(SceneTlasBuildInput input, boolean urgent) {
         long rebuildStart = System.nanoTime();
         RtAccelerationStructure.WorldTlasBuildSubmission submission =
                 RtAccelerationStructure.submitWorldTlasAsync(
@@ -477,6 +549,8 @@ final class RtWorldTlasCache implements AutoCloseable {
         pendingWorldTlasBuild = new PendingWorldTlasBuild(
                 submission,
                 input.revision(),
+                input.sectionRevision(),
+                input.dynamicRevision(),
                 input.instances().size(),
                 input.materialSnapshot(),
                 input.hasPendingSectionBuilds()
@@ -519,27 +593,37 @@ final class RtWorldTlasCache implements AutoCloseable {
 
         RtAccelerationStructure previous = currentTlas;
         long previousRevision = builtRevision;
+        long previousSectionRevision = builtSectionRevision;
+        long previousDynamicRevision = builtDynamicRevision;
         int previousInstanceCount = builtInstances;
         boolean previousDeferredByPendingBacklog = deferredByPendingBacklog;
         try {
             currentTlas = completed.accelerationStructure();
             builtRevision = pending.revision();
+            builtSectionRevision = pending.sectionRevision();
+            builtDynamicRevision = pending.dynamicRevision();
             builtInstances = pending.instanceCount();
             totalInstancesBuilt += pending.instanceCount();
             deferredByPendingBacklog = pending.submittedWithPendingBacklog();
             return new WorldTlasUpdate(
                     currentTlas,
                     builtRevision,
+                    builtSectionRevision,
+                    builtDynamicRevision,
                     builtInstances,
                     pending.materialSnapshot(),
                     previous,
                     previousRevision,
+                    previousSectionRevision,
+                    previousDynamicRevision,
                     previousInstanceCount,
                     previousDeferredByPendingBacklog
             );
         } catch (RuntimeException ex) {
             currentTlas = previous;
             builtRevision = previousRevision;
+            builtSectionRevision = previousSectionRevision;
+            builtDynamicRevision = previousDynamicRevision;
             builtInstances = previousInstanceCount;
             deferredByPendingBacklog = previousDeferredByPendingBacklog;
             completed.accelerationStructure().close();
@@ -760,10 +844,14 @@ final class RtWorldTlasCache implements AutoCloseable {
     record WorldTlasUpdate(
             RtAccelerationStructure topLevelAccelerationStructure,
             long revision,
+            long sectionRevision,
+            long dynamicRevision,
             int instanceCount,
             RtSceneMaterialTable.Snapshot materialSnapshot,
             RtAccelerationStructure previousTopLevelAccelerationStructure,
             long previousRevision,
+            long previousSectionRevision,
+            long previousDynamicRevision,
             int previousInstanceCount,
             boolean previousDeferredByPendingBacklog
     ) {
@@ -776,6 +864,9 @@ final class RtWorldTlasCache implements AutoCloseable {
             if (revision < 0L) {
                 throw new IllegalArgumentException("revision must not be negative");
             }
+            if (sectionRevision < 0L || dynamicRevision < 0L) {
+                throw new IllegalArgumentException("world TLAS stream revisions must not be negative");
+            }
             if (instanceCount <= 0) {
                 throw new IllegalArgumentException("world TLAS update instance count must be positive");
             }
@@ -787,6 +878,9 @@ final class RtWorldTlasCache implements AutoCloseable {
             }
             if (previousRevision < UNBUILT_REVISION) {
                 throw new IllegalArgumentException("previousRevision must be -1 or greater");
+            }
+            if (previousSectionRevision < UNBUILT_REVISION || previousDynamicRevision < UNBUILT_REVISION) {
+                throw new IllegalArgumentException("previous stream revisions must be -1 or greater");
             }
             if (previousInstanceCount < 0) {
                 throw new IllegalArgumentException("previousInstanceCount must not be negative");
@@ -917,6 +1011,8 @@ final class RtWorldTlasCache implements AutoCloseable {
     private record PendingWorldTlasBuild(
             RtAccelerationStructure.WorldTlasBuildSubmission submission,
             long revision,
+            long sectionRevision,
+            long dynamicRevision,
             int instanceCount,
             RtSceneMaterialTable.Snapshot materialSnapshot,
             boolean submittedWithPendingBacklog
@@ -926,6 +1022,9 @@ final class RtWorldTlasCache implements AutoCloseable {
             materialSnapshot = Objects.requireNonNull(materialSnapshot, "materialSnapshot");
             if (revision < 0L) {
                 throw new IllegalArgumentException("pending TLAS revision must not be negative");
+            }
+            if (sectionRevision < 0L || dynamicRevision < 0L) {
+                throw new IllegalArgumentException("pending TLAS stream revisions must not be negative");
             }
             if (instanceCount <= 0) {
                 throw new IllegalArgumentException("pending TLAS instance count must be positive");
@@ -939,5 +1038,154 @@ final class RtWorldTlasCache implements AutoCloseable {
         public void close() {
             submission.close();
         }
+    }
+
+    private record SceneTlasBuildStats(
+            long revision,
+            long sectionRevision,
+            long dynamicRevision,
+            long dynamicSceneRevision,
+            int instances,
+            int sectionInstances,
+            int dynamicInstances,
+            int pendingSectionBuilds,
+            boolean pendingDynamicBuild,
+            long pendingTriangles,
+            long cachedTriangles,
+            long dynamicPrimitives,
+            long dynamicFaces,
+            long dynamicTriangles
+    ) {
+        private SceneTlasBuildStats {
+            if (revision < 0L || sectionRevision < 0L || dynamicRevision < 0L || dynamicSceneRevision < 0L) {
+                throw new IllegalArgumentException("scene TLAS stats revisions must not be negative");
+            }
+            if (instances < 0 || sectionInstances < 0 || dynamicInstances < 0 || pendingSectionBuilds < 0) {
+                throw new IllegalArgumentException("scene TLAS stats counts must not be negative");
+            }
+            if (pendingTriangles < 0L || cachedTriangles < 0L
+                    || dynamicPrimitives < 0L || dynamicFaces < 0L || dynamicTriangles < 0L) {
+                throw new IllegalArgumentException("scene TLAS stats triangle counts must not be negative");
+            }
+        }
+
+        static SceneTlasBuildStats from(
+                RtSectionBlasCache.TlasBuildStats sectionStats,
+                RtDynamicBlasCache.TlasBuildStats dynamicStats
+        ) {
+            Objects.requireNonNull(sectionStats, "sectionStats");
+            Objects.requireNonNull(dynamicStats, "dynamicStats");
+            long revision = combinedRevision(sectionStats.revision(), dynamicStats.revision());
+            return new SceneTlasBuildStats(
+                    revision,
+                    sectionStats.revision(),
+                    dynamicStats.revision(),
+                    dynamicStats.latestSceneRevision(),
+                    sectionStats.instances() + dynamicStats.instances(),
+                    sectionStats.instances(),
+                    dynamicStats.instances(),
+                    sectionStats.pendingSectionBuilds(),
+                    dynamicStats.pendingBuild(),
+                    sectionStats.pendingTriangles(),
+                    sectionStats.cachedTriangles() + dynamicStats.triangleCount(),
+                    dynamicStats.primitiveCount(),
+                    dynamicStats.faceCount(),
+                    dynamicStats.triangleCount()
+            );
+        }
+
+        boolean hasPendingSectionBuilds() {
+            return pendingSectionBuilds > 0;
+        }
+    }
+
+    private record SceneTlasBuildInput(
+            long revision,
+            long sectionRevision,
+            long dynamicRevision,
+            List<RtAccelerationStructure.TlasInstance> instances,
+            RtSceneMaterialTable.Snapshot materialSnapshot,
+            int pendingSectionBuilds,
+            boolean pendingDynamicBuild,
+            long pendingTriangles,
+            long cachedTriangles
+    ) {
+        private SceneTlasBuildInput {
+            instances = List.copyOf(instances);
+            materialSnapshot = Objects.requireNonNull(materialSnapshot, "materialSnapshot");
+            if (revision < 0L || sectionRevision < 0L || dynamicRevision < 0L) {
+                throw new IllegalArgumentException("scene TLAS input revisions must not be negative");
+            }
+            if (instances.isEmpty() != (materialSnapshot.sectionCount() == 0)) {
+                throw new IllegalArgumentException("scene TLAS input instances and materials must agree on emptiness");
+            }
+            if (!instances.isEmpty() && instances.size() != materialSnapshot.sectionCount()) {
+                throw new IllegalArgumentException("scene TLAS input instances and materials must have matching counts");
+            }
+            if (pendingSectionBuilds < 0 || pendingTriangles < 0L || cachedTriangles < 0L) {
+                throw new IllegalArgumentException("scene TLAS input pending counts must not be negative");
+            }
+        }
+
+        static SceneTlasBuildInput from(
+                RtSectionBlasCache.TlasBuildInput sectionInput,
+                RtDynamicBlasCache.TlasBuildInput dynamicInput
+        ) {
+            Objects.requireNonNull(sectionInput, "sectionInput");
+            Objects.requireNonNull(dynamicInput, "dynamicInput");
+            List<RtAccelerationStructure.TlasInstance> instances =
+                    new ArrayList<>(sectionInput.instances().size() + dynamicInput.instances().size());
+            instances.addAll(sectionInput.instances());
+            instances.addAll(dynamicInput.instances());
+
+            List<RtSceneMaterialTable.SectionMaterial> materials =
+                    new ArrayList<>(sectionInput.materialSnapshot().sectionCount() + dynamicInput.materials().size());
+            int[] sectionRecords = sectionInput.materialSnapshot().sectionRecords();
+            int[] faceRecords = sectionInput.materialSnapshot().faceRecords();
+            for (int index = 0; index < sectionInput.materialSnapshot().sectionCount(); index++) {
+                materials.add(new RtSceneMaterialTable.SectionMaterial(
+                        sliceSectionFaceRecords(sectionRecords, faceRecords, index),
+                        sectionRecords[index * 4 + 2]
+                ));
+            }
+            materials.addAll(dynamicInput.materials());
+
+            return new SceneTlasBuildInput(
+                    combinedRevision(sectionInput.revision(), dynamicInput.revision()),
+                    sectionInput.revision(),
+                    dynamicInput.revision(),
+                    instances,
+                    RtSceneMaterialTable.Snapshot.fromSectionMaterials(
+                            materials,
+                            combinedRevision(sectionInput.revision(), dynamicInput.revision())
+                    ),
+                    sectionInput.pendingSectionBuilds(),
+                    dynamicInput.pendingBuild(),
+                    sectionInput.pendingTriangles(),
+                    sectionInput.cachedTriangles() + dynamicInput.triangleCount()
+            );
+        }
+
+        boolean hasPendingSectionBuilds() {
+            return pendingSectionBuilds > 0;
+        }
+    }
+
+    private static long combinedRevision(long sectionRevision, long dynamicRevision) {
+        if (sectionRevision < 0L || dynamicRevision < 0L) {
+            throw new IllegalArgumentException("combined revision inputs must not be negative");
+        }
+        return sectionRevision + dynamicRevision;
+    }
+
+    private static int[] sliceSectionFaceRecords(int[] sectionRecords, int[] faceRecords, int sectionIndex) {
+        int recordOffset = sectionIndex * 4;
+        int firstFace = sectionRecords[recordOffset];
+        int faceCount = sectionRecords[recordOffset + 1];
+        int firstInt = firstFace * 8;
+        int intCount = faceCount * 8;
+        int[] slice = new int[intCount];
+        System.arraycopy(faceRecords, firstInt, slice, 0, intCount);
+        return slice;
     }
 }

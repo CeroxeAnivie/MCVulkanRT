@@ -141,6 +141,40 @@ final class RtAccelerationStructure implements AutoCloseable {
         );
     }
 
+    static DynamicBlasBuildSubmission submitDynamicBlasAsync(
+            VkDevice device,
+            long allocator,
+            RtCommandContext commandContext,
+            int scratchAlignmentBytes,
+            RtDynamicTriangleMesh mesh
+    ) {
+        Objects.requireNonNull(commandContext, "commandContext");
+        Objects.requireNonNull(mesh, "mesh");
+        if (mesh.triangleCount() <= 0) {
+            throw new IllegalArgumentException("dynamic mesh must contain at least one triangle");
+        }
+
+        PreparedTriangleBlasBuild preparedBuild = null;
+        try {
+            preparedBuild = prepareTriangleBlas(
+                    device,
+                    allocator,
+                    scratchAlignmentBytes,
+                    mesh.vertexPositions(),
+                    mesh.indices(),
+                    "dynamic BLAS revision " + mesh.revision(),
+                    null
+            );
+            PreparedTriangleBlasBuild submittedBuild = preparedBuild;
+            RtCommandContext.AsyncSubmission submission = commandContext.submitOneTimeAsync(submittedBuild::record);
+            preparedBuild = null;
+            return new DynamicBlasBuildSubmission(submission, submittedBuild, mesh, System.nanoTime());
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            closeSuppressing(ex, preparedBuild);
+            throw ex;
+        }
+    }
+
     static List<SectionBlasBuildResult> buildSectionBlasBatch(
             VkDevice device,
             long allocator,
@@ -1520,6 +1554,74 @@ final class RtAccelerationStructure implements AutoCloseable {
         }
     }
 
+    static final class DynamicBlasBuildSubmission implements AutoCloseable {
+        private final RtCommandContext.AsyncSubmission submission;
+        private final PreparedTriangleBlasBuild preparedBuild;
+        private final RtDynamicTriangleMesh mesh;
+        private final long submittedNanos;
+        private boolean closed;
+        private boolean resultReleased;
+
+        private DynamicBlasBuildSubmission(
+                RtCommandContext.AsyncSubmission submission,
+                PreparedTriangleBlasBuild preparedBuild,
+                RtDynamicTriangleMesh mesh,
+                long submittedNanos
+        ) {
+            this.submission = Objects.requireNonNull(submission, "submission");
+            this.preparedBuild = Objects.requireNonNull(preparedBuild, "preparedBuild");
+            this.mesh = Objects.requireNonNull(mesh, "mesh");
+            this.submittedNanos = submittedNanos;
+        }
+
+        RtDynamicTriangleMesh mesh() {
+            return mesh;
+        }
+
+        CompletedDynamicBlasBuild completeIfReady() {
+            if (closed) {
+                throw new IllegalStateException("dynamic BLAS build submission is already closed");
+            }
+            if (!submission.pollComplete()) {
+                return null;
+            }
+
+            RtAccelerationStructure blas = null;
+            try {
+                blas = preparedBuild.releaseAccelerationStructure();
+                resultReleased = true;
+                preparedBuild.close();
+                closed = true;
+                return new CompletedDynamicBlasBuild(blas, mesh, System.nanoTime() - submittedNanos);
+            } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+                closeSuppressing(ex, blas);
+                closeSuppressing(ex, preparedBuild);
+                closed = true;
+                throw ex;
+            }
+        }
+
+        @Override
+        public void close() {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            RuntimeException failure = null;
+            try {
+                submission.close();
+            } catch (RuntimeException ex) {
+                failure = ex;
+            }
+            if (!resultReleased) {
+                failure = closeCollecting(failure, preparedBuild);
+            }
+            if (failure != null) {
+                throw failure;
+            }
+        }
+    }
+
     static final class WorldTlasBuildSubmission implements AutoCloseable {
         private final RtCommandContext.AsyncSubmission submission;
         private final PreparedTlasBuild preparedBuild;
@@ -1617,6 +1719,20 @@ final class RtAccelerationStructure implements AutoCloseable {
             }
             if (elapsedNanos < 0L) {
                 throw new IllegalArgumentException("completed BLAS elapsed time must not be negative");
+            }
+        }
+    }
+
+    record CompletedDynamicBlasBuild(
+            RtAccelerationStructure accelerationStructure,
+            RtDynamicTriangleMesh mesh,
+            long elapsedNanos
+    ) {
+        CompletedDynamicBlasBuild {
+            accelerationStructure = Objects.requireNonNull(accelerationStructure, "accelerationStructure");
+            mesh = Objects.requireNonNull(mesh, "mesh");
+            if (elapsedNanos < 0L) {
+                throw new IllegalArgumentException("completed dynamic BLAS elapsed time must not be negative");
             }
         }
     }

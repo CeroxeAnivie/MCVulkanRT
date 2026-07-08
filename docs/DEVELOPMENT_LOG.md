@@ -202,6 +202,15 @@ externalSemaphoreProbe{..., successful=...}
 - 测试修正：初版 clear 断言把 terrain 默认 missing-texture 的紫黑格误判成 stale magenta beam。修正后 beam probe 改为琥珀色，并且 clear 阶段必须等待 completed snapshot sequence 推进到 clear 提交之后，避免把旧 readback 当新帧判断。
 - 验证：未启动 Minecraft。`check` 通过；`rtNativeDynamicObjectSceneSelfTest` 通过，260 sustained frames / 88 dynamic updates / 259 completed frames / averageCompletedFps≈105.90 / 88 distinct checksums；最新 `rtNativeExternalGate` 通过：dynamic object averageCompletedFps≈104.35，dynamic sky≈105.57，fluid 703 sections≈68.82，masked 861 sections≈65.92，stress 768 sections≈78.71，micro dynamic deletion/block deletion/high-res alpha 均通过。
 
+## 2026-07-08 Dynamic Primitive BLAS/TLAS and Stale Dispatch Gate
+
+- UE5/MC 审计结论：本地 `D:\UnrealEngine-ue5-main` 的 `FDynamicRayTracingInstancesContext` / `FRayTracingInstanceCollector` / `AddInstancesToScene` 路径说明动态 primitive 应该作为帧生命周期实例进入 RT scene，而不是长期停留在 raygen analytic SSBO。当前 26.2 本地审计仍指向独立的 sky/entity/particle/beacon 等 renderer 边界，因此 MC 侧后续 hook 仍应提交 renderer-owned facts，不把 Minecraft 对象或 native handle 泄漏进 RTCore。
+- 根因：dynamic BLAS clear/update 后，旧 world TLAS 仍可能作为“有用的 streaming TLAS”继续 dispatch，同一帧或随后几帧就会把已经清掉的动态实体继续画出来。这会把“模型不更新、挖掉/删除后仍显示、声音/逻辑在动但画面旧”的问题误导成材质问题。
+- 实现：新增 `RtDynamicTriangleMesh` 和 `RtDynamicBlasCache`。动态 primitive facts 先转换成临时 cube triangle mesh，再异步构建 dynamic BLAS，并由 `RtWorldTlasCache` 合并 section BLAS instance 和 dynamic BLAS instance 生成统一 world TLAS/material snapshot。`RtRayTracingPipeline.packDynamicScene` 现在把 primitive SSBO count 固定为 0，避免 primitive 同时走 analytic path 和 TLAS path；particles/beams/sky 仍在 SSBO path，等待下一步真实几何/光照闭环。
+- 修复：`VulkanRtDeviceContext` 在 dispatch 前新增 dynamic TLAS freshness gate：只要 `RtDynamicBlasCache.hasPendingBuild()` 为 true，或 `RtWorldTlasCache` 已绑定 dynamic revision 落后于 `RtDynamicBlasCache.revision()`，就拒绝 dispatch 新帧。summary 增加 `dynamicWorldTlasDispatchBlocks` 和 `lastDynamicWorldTlasDispatchBlockReason`，用于定位 FPS/卡顿是等待 dynamic BLAS、等待 TLAS bind，还是别的 frame slot/descriptor 原因。
+- 新 gate：新增 `RtNativeDynamicBlasTlasStressSelfTest` 和 Gradle 任务 `rtNativeDynamicBlasTlasStressSelfTest`，并串入 `rtNativeExternalGate`。它默认使用 160 个动态 primitive、32 次 warm/cool replacement cycle、clear-to-terrain-only 验证、stale-color rejection、15 FPS floor、command/fence reuse 断言，以及 freshness gate telemetry 断言。测试过程中修正了两个 probe 设计问题：cool-blue 受面向光照影响需要更宽 G 通道；warm sentinel 避开 missing-texture 洋红，改用橙色。
+- 验证：未启动 Minecraft。`compileJava` 通过；`compileTestJava` 通过；`rtNativeDynamicObjectSceneSelfTest` 通过，260 sustained frames / 88 dynamic updates / averageCompletedFps≈43.47；`rtNativeDynamicBlasTlasStressSelfTest` 通过，160 primitives / 32 replacement cycles / 33 dynamic updates / averageCompletedFps≈38.81；`rtNativeExternalGate` 通过，dynamic BLAS/TLAS≈36.06，dynamic object≈40.45，dynamic sky≈108.28，fluid 703 sections≈73.56，masked 861 sections≈66.09，stress 768 sections≈77.17，micro dynamic deletion/block deletion/high-res alpha 均通过。`check` 通过；`rtCoreSelfTest` 中 ERROR 日志仍是故意的 backend failure 负向测试。
+
 ## 常用验证命令
 
 离线验证：
@@ -216,6 +225,7 @@ $env:GRADLE_OPTS = '-Dfile.encoding=UTF-8'
 .\gradlew.bat rtNativeMicroSceneSelfTest --no-daemon --offline --console=plain
 .\gradlew.bat rtNativeDynamicSkySceneSelfTest --no-daemon --offline --console=plain
 .\gradlew.bat rtNativeDynamicObjectSceneSelfTest --no-daemon --offline --console=plain
+.\gradlew.bat rtNativeDynamicBlasTlasStressSelfTest --no-daemon --offline --console=plain
 .\gradlew.bat rtNativeMaskedMaterialStressSelfTest --no-daemon --offline --console=plain
 .\gradlew.bat rtNativeFluidSceneSelfTest --no-daemon --offline --console=plain
 .\gradlew.bat rtNativeStressSceneSelfTest --no-daemon --offline --console=plain

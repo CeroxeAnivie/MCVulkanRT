@@ -85,6 +85,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     private final RtAccelerationStructure bootstrapTlas;
     private final RtSceneMaterialTable sceneMaterialTable;
     private final RtSectionBlasCache sectionBlasCache;
+    private final RtDynamicBlasCache dynamicBlasCache;
     private final RtWorldTlasCache worldTlasCache;
     private final RtRayTracingPipelineProperties rayTracingPipelineProperties;
     private final RtRayTracingPipeline rayTracingPipeline;
@@ -111,8 +112,11 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     private long framePendingBuildBudgetDeferrals;
     private long loggedWorldTlasBinds;
     private long lastLoggedWorldTlasDispatches;
+    private long dynamicWorldTlasDispatchBlocks;
     private long lastObservedBlockMutationMarks;
     private long lastObservedSectionSnapshotRemovals;
+    private long lastObservedDynamicSceneRevision;
+    private String lastDynamicWorldTlasDispatchBlockReason = "none";
 
     private VulkanRtDeviceContext(
             VkDevice device,
@@ -127,6 +131,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             RtAccelerationStructure bootstrapTlas,
             RtSceneMaterialTable sceneMaterialTable,
             RtSectionBlasCache sectionBlasCache,
+            RtDynamicBlasCache dynamicBlasCache,
             RtWorldTlasCache worldTlasCache,
             RtRayTracingPipelineProperties rayTracingPipelineProperties,
             RtRayTracingPipeline rayTracingPipeline,
@@ -151,6 +156,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         this.bootstrapTlas = Objects.requireNonNull(bootstrapTlas, "bootstrapTlas");
         this.sceneMaterialTable = Objects.requireNonNull(sceneMaterialTable, "sceneMaterialTable");
         this.sectionBlasCache = Objects.requireNonNull(sectionBlasCache, "sectionBlasCache");
+        this.dynamicBlasCache = Objects.requireNonNull(dynamicBlasCache, "dynamicBlasCache");
         this.worldTlasCache = Objects.requireNonNull(worldTlasCache, "worldTlasCache");
         this.rayTracingPipelineProperties = Objects.requireNonNull(rayTracingPipelineProperties, "rayTracingPipelineProperties");
         this.rayTracingPipeline = Objects.requireNonNull(rayTracingPipeline, "rayTracingPipeline");
@@ -269,6 +275,13 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                     scratchAlignment
             );
             contextScope.retain("rt section blas cache", sectionBlasCache);
+            RtDynamicBlasCache dynamicBlasCache = new RtDynamicBlasCache(
+                    device,
+                    allocator,
+                    buildCommandContext,
+                    scratchAlignment
+            );
+            contextScope.retain("rt dynamic blas cache", dynamicBlasCache);
             RtWorldTlasCache worldTlasCache = new RtWorldTlasCache(
                     device,
                     allocator,
@@ -307,6 +320,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                     bootstrapTlas,
                     sceneMaterialTable,
                     sectionBlasCache,
+                    dynamicBlasCache,
                     worldTlasCache,
                     rayTracingPipelineProperties,
                     rayTracingPipeline,
@@ -333,6 +347,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         Objects.requireNonNull(update, "update");
         if (update.hasDynamicSceneUpdate()) {
             rayTracingPipeline.acceptDynamicSceneUpdate(update.dynamicScene());
+            dynamicBlasCache.acceptDynamicScene(update.dynamicScene());
         }
         if (update.hasTerrainChanges()) {
             sectionBlasCache.enqueue(
@@ -357,18 +372,19 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                 dispatchedBeforeBuildBudget = true;
             } else if (!worldSceneDescriptorsCanBeUpdated) {
                 frameFirstBuildBudgetDeferrals++;
-                sectionBlasCache.releaseRetiredBlasesThrough(protectedSectionRevision());
+                releaseRetiredBlasesThroughProtectedRevisions();
                 return;
             }
         }
 
         if (shouldDeferBuildWorkForPendingFrame()) {
             framePendingBuildBudgetDeferrals++;
-            sectionBlasCache.releaseRetiredBlasesThrough(protectedSectionRevision());
+            releaseRetiredBlasesThroughProtectedRevisions();
             return;
         }
 
         sectionBlasCache.processFrameBudget();
+        dynamicBlasCache.processFrameBudget();
         worldSceneDescriptorsCanBeUpdated = rayTracingPipeline.canUpdateWorldSceneDescriptors();
         releaseRetiredFrameBoundResourcesIfFrameIdle();
         completePendingWorldSceneBindIfReady(update, worldSceneDescriptorsCanBeUpdated);
@@ -378,6 +394,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         RtWorldTlasCache.WorldTlasUpdate updatedWorldTlas =
                 worldTlasCache.processFrameBudget(
                         sectionBlasCache,
+                        dynamicBlasCache,
                         update.backlogSnapshot(),
                         worldSceneDescriptorsCanBeUpdated,
                         forceCurrentWorldTlas
@@ -386,7 +403,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             bindWorldTlasForRtDispatch(updatedWorldTlas, update);
             releaseRetiredFrameBoundResourcesIfFrameIdle();
         }
-        sectionBlasCache.releaseRetiredBlasesThrough(protectedSectionRevision());
+        releaseRetiredBlasesThroughProtectedRevisions();
 
         if (!dispatchedBeforeBuildBudget) {
             dispatchCurrentFrameIfReady(update, rayTracingPipeline.canUpdateWorldSceneDescriptors());
@@ -402,7 +419,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
 
     private boolean consumeWorldTlasUrgency(RendererFrameUpdate update) {
         if (!update.hasTerrainChanges()) {
-            return false;
+            return consumeDynamicWorldTlasUrgency(update);
         }
         long blockMutationMarks = update.batch().totalBlockMutationMarks();
         long sectionSnapshotRemovals = update.batch().totalSectionSnapshotRemovals();
@@ -410,7 +427,20 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         boolean removalAdvanced = sectionSnapshotRemovals > lastObservedSectionSnapshotRemovals;
         lastObservedBlockMutationMarks = Math.max(lastObservedBlockMutationMarks, blockMutationMarks);
         lastObservedSectionSnapshotRemovals = Math.max(lastObservedSectionSnapshotRemovals, sectionSnapshotRemovals);
-        return blockMutationAdvanced || removalAdvanced || !update.batch().removedSections().isEmpty();
+        return blockMutationAdvanced
+                || removalAdvanced
+                || !update.batch().removedSections().isEmpty()
+                || consumeDynamicWorldTlasUrgency(update);
+    }
+
+    private boolean consumeDynamicWorldTlasUrgency(RendererFrameUpdate update) {
+        if (!update.hasDynamicSceneUpdate()) {
+            return false;
+        }
+        long revision = update.dynamicScene().revision();
+        boolean advanced = revision > lastObservedDynamicSceneRevision;
+        lastObservedDynamicSceneRevision = Math.max(lastObservedDynamicSceneRevision, revision);
+        return advanced;
     }
 
     private boolean shouldDeferBuildWorkForPendingFrame() {
@@ -428,6 +458,12 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         if (!frameDispatchUseful || !frameSubmissionSlotAvailable) {
             return false;
         }
+        String dynamicBlockReason = dynamicWorldTlasDispatchBlockReason();
+        if (!RtSceneReadiness.READY_REASON.equals(dynamicBlockReason)) {
+            dynamicWorldTlasDispatchBlocks++;
+            lastDynamicWorldTlasDispatchBlockReason = dynamicBlockReason;
+            return false;
+        }
         long previousDispatches = rayTracingPipeline.runtimeActivity().frameDispatches();
         rayTracingPipeline.dispatchFrameIfDue(
                 frameCommandContext,
@@ -437,6 +473,15 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         );
         maybeLogWorldTlasDispatch(previousDispatches, frameDispatchUseful, readiness);
         return rayTracingPipeline.runtimeActivity().frameDispatches() > previousDispatches;
+    }
+
+    private String dynamicWorldTlasDispatchBlockReason() {
+        if (dynamicBlasCache.hasPendingBuild()) {
+            return "dynamicBlasBuildPending";
+        }
+        return worldTlasCache.boundDynamicRevisionIsCurrent(dynamicBlasCache.revision())
+                ? RtSceneReadiness.READY_REASON
+                : "worldTlasDynamicRevisionNotBound";
     }
 
     private void bindWorldTlasForRtDispatch(
@@ -564,7 +609,21 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         if (pending == null) {
             return protectedRevision;
         }
-        return Math.min(protectedRevision, pending.worldTlasUpdate().previousRevision());
+        return Math.min(protectedRevision, pending.worldTlasUpdate().previousSectionRevision());
+    }
+
+    private long protectedDynamicRevision() {
+        long protectedRevision = worldTlasCache.protectedDynamicRevision();
+        PendingWorldSceneBind pending = pendingWorldSceneBind;
+        if (pending == null) {
+            return protectedRevision;
+        }
+        return Math.min(protectedRevision, pending.worldTlasUpdate().previousDynamicRevision());
+    }
+
+    private void releaseRetiredBlasesThroughProtectedRevisions() {
+        sectionBlasCache.releaseRetiredBlasesThrough(protectedSectionRevision());
+        dynamicBlasCache.releaseRetiredBlasesThrough(protectedDynamicRevision());
     }
 
     private void closePendingWorldSceneBind() {
@@ -740,6 +799,8 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                 + ", asyncSceneBindReplacements=" + asyncSceneBindReplacements
                 + ", frameFirstBuildBudgetDeferrals=" + frameFirstBuildBudgetDeferrals
                 + ", framePendingBuildBudgetDeferrals=" + framePendingBuildBudgetDeferrals
+                + ", dynamicWorldTlasDispatchBlocks=" + dynamicWorldTlasDispatchBlocks
+                + ", lastDynamicWorldTlasDispatchBlockReason=" + lastDynamicWorldTlasDispatchBlockReason
                 + ", maxPendingFrameAgeBeforeBuildMillis=" + maxPendingFrameAgeBeforeBuildMillis
                 + ", " + frameCommandContext.summary("commandContext")
                 + ", " + buildCommandContext.summary("buildCommandContext")
@@ -749,6 +810,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                 + ", " + bootstrapTlas.summary("bootstrapTlas")
                 + ", " + sceneMaterialTable.summary("sceneMaterialTable")
                 + ", " + sectionBlasCache.summary("sectionBlasCache")
+                + ", " + dynamicBlasCache.summary("dynamicBlasCache")
                 + ", " + worldTlasCache.summary("worldTlasCache")
                 + ", " + rayTracingPipelineProperties.summary("rayTracingPipelineProperties")
                 + ", " + rayTracingPipeline.summary("rayTracingPipeline")

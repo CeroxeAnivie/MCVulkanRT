@@ -107,10 +107,11 @@ Minecraft sky / entity / block-entity / particle / item / beam extraction
   -> RendererFrameUpdate.dynamicScene
   -> GuardedRtCore dynamic telemetry
   -> VulkanRtDeviceContext ingestion-time dynamic revision retention
-  -> RtRayTracingPipeline per-frame-slot dynamic scene SSBO
-  -> miss shader sky / celestial sampling
-  -> raygen bounded primitive impostor / billboard particle / beam fast path
-  -> future dynamic BLAS/TLAS, real entity/drop geometry, material, and full light passes
+  -> RtDynamicBlasCache temporary primitive triangle BLAS
+  -> RtWorldTlasCache combined section + dynamic world TLAS
+  -> RtRayTracingPipeline per-frame-slot dynamic scene SSBO for sky / particles / beams
+  -> miss shader sky / celestial sampling and raygen particle / beam fast path
+  -> future real entity/drop geometry, atlas material mapping, and full light passes
 ```
 
 Dynamic scene lifetime rule: `DynamicRenderScene.empty()` means "no dynamic
@@ -119,7 +120,11 @@ means "clear the previously retained dynamic scene". The RT backend must remembe
 positive dynamic revisions when the `RendererFrameUpdate` is ingested, even if
 the world TLAS is not dispatch-ready yet. Dispatch then uploads the latest
 retained dynamic scene into the selected frame slot's own SSBO, so pending frames
-cannot race later sky/entity updates.
+cannot race later sky/particle/beam updates. For primitive geometry, dispatch is
+also blocked while a dynamic BLAS is pending or while the bound world TLAS dynamic
+revision lags behind `RtDynamicBlasCache.revision()`. Old dynamic BLASes may stay
+alive for protected TLAS/frame lifetimes, but stale dynamic TLAS revisions must
+not be presented as new completed frames.
 
 Dynamic extraction rule: future Minecraft mixins must not pass `Entity`,
 `Particle`, `BlockEntity`, `PoseStack`, `SubmitNodeCollector`, or any native
@@ -131,16 +136,16 @@ Complete `DynamicRenderScene` submissions remain supported for external gates
 and intentionally discard older pending facts so stale entities or beams cannot
 reappear one frame later.
 
-Dynamic object fast-path rule: the current shader-visible SSBO path is a bounded
-first closure, not the final entity renderer. `bootstrap.rgen` traces terrain
-first, keeps the closest terrain hit distance in the ray payload alpha, then
-tests SSBO primitive impostors, billboard particles, and beams along the same
-camera ray. A dynamic object only shades the pixel when its analytic hit is
-closer than the terrain hit. This keeps the path RT-native and depth-ordered
-without claiming full Minecraft entity/drop model parity. High-quality entities,
-dropped-item clusters, block entities, hand/tool meshes, and complex beams still
-need extraction hooks, model geometry buffers, dynamic BLAS/TLAS participation,
-atlas/material lookup, and vanilla lighting parity.
+Dynamic object rule: renderer-owned primitive facts now enter the same ray
+tracing scene as terrain through `RtDynamicTriangleMesh`, `RtDynamicBlasCache`,
+and the combined `RtWorldTlasCache` input. The generated cube impostor is still
+a temporary MC-free geometry source; the important closure is ownership,
+revisioning, material-table participation, TLAS binding, and stale-dispatch
+blocking. `bootstrap.rgen` still handles billboard particles and beams through
+the bounded SSBO path after tracing terrain and comparing against the terrain hit
+distance. High-quality entities, dropped-item clusters, block entities,
+hand/tool meshes, and complex beams still need extraction hooks, real model
+geometry buffers, atlas/material lookup, and vanilla lighting parity.
 
 异常边界：
 
@@ -235,7 +240,7 @@ SBT contract: the current material path is descriptor-table backed, not per-segm
 
 Dynamic scene update contract: Minecraft section recompiles and block mutations must advance renderer-owned section meshes, section BLAS revision, world TLAS revision, and material descriptor revision as one observable chain. `RtWorldTlasCache` may coalesce normal streaming rebuilds, but explicit block mutations/removals force the current revision through transient-empty protection and streaming coalescing so a broken block cannot remain visible while gameplay collision has already changed. `rtNativeMicroSceneSelfTest` guards this outside Minecraft with both cross-section deletion and same-section block-deletion reveal assertions.
 
-Non-terrain dynamic contract: local UE5 audit points at separate primitive/light/particle streams rather than baking everything into static terrain: `FDynamicRayTracingInstancesContext`, `FRayTracingInstanceCollector`, frame-lifetime mesh batch arrays, `FRayTracingLightGrid`, and `FGPUSortManager` are the relevant reference systems. Local Minecraft 26.2 `javap` audit confirms matching separate renderer boundaries: `LevelRenderer.submitEntities/submitBlockEntities`, `SkyRenderer.extractRenderState/renderSunMoonAndStars`, `ParticleEngine.extract`, `EntityRenderDispatcher.extractEntity/submit`, `ItemEntityRenderer.extractRenderState/submit`, `BeaconRenderer.extract/submit`, and `EnderDragonRenderer.extractRenderState/submitCrystalBeams`. The implemented baseline is now the immutable `DynamicRenderScene`, `DynamicRenderSceneCollector`, update-loop/RTCore telemetry contract, and GPU-visible per-frame-slot dynamic scene SSBO used by the miss shader for sky/celestial sampling and by raygen for bounded primitive impostor, billboard particle, and beam visibility. Actual visual parity still requires MC extraction hook implementations, real entity/drop/block-entity geometry buffers, dynamic BLAS/TLAS integration, vanilla light/material mapping, and additional Minecraft smoke after external gates pass.
+Non-terrain dynamic contract: local UE5 audit points at separate primitive/light/particle streams rather than baking everything into static terrain: `FDynamicRayTracingInstancesContext`, `FRayTracingInstanceCollector`, frame-lifetime mesh batch arrays, `FRayTracingLightGrid`, and `FGPUSortManager` are the relevant reference systems. Local Minecraft 26.2 `javap` audit confirms matching separate renderer boundaries: `LevelRenderer.submitEntities/submitBlockEntities`, `SkyRenderer.extractRenderState/renderSunMoonAndStars`, `ParticleEngine.extract`, `EntityRenderDispatcher.extractEntity/submit`, `ItemEntityRenderer.extractRenderState/submit`, `BeaconRenderer.extract/submit`, and `EnderDragonRenderer.extractRenderState/submitCrystalBeams`. The implemented baseline is now the immutable `DynamicRenderScene`, `DynamicRenderSceneCollector`, update-loop/RTCore telemetry contract, dynamic primitive BLAS/TLAS participation, and GPU-visible per-frame-slot dynamic scene SSBO used by the miss shader for sky/celestial sampling and by raygen for billboard particle and beam visibility. Actual visual parity still requires MC extraction hook implementations, real entity/drop/block-entity geometry buffers, atlas material parity, vanilla light/material mapping, and additional Minecraft smoke after external gates pass.
 
 Fluid / waterlogged contract: MC block models and `FluidRenderer` are separate renderer inputs. RT extraction therefore records `fluidBlockStateId` beside `blockStateId`, and `SectionMesher` emits block faces and fluid faces independently. Pure fluid blocks do not also emit duplicate block faces; waterlogged block faces keep their own block material with `fluidAmount=0`, while the fluid surface uses the fluid legacy block material and `FLAG_LIQUID`. `rtNativeFluidSceneSelfTest` includes a 1024-section waterlogged preflight to reject regressions where plants/leaves turn into blue liquid sheets or fluid top faces disappear.
 

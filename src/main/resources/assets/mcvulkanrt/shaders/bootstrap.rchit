@@ -164,10 +164,15 @@ void main()
     uint textureInfo = face.w;
     uint textureId = textureInfo & 0x7fffffffu;
     bool tinted = (textureInfo & 0x80000000u) != 0u;
-    vec4 texel = sampleTextureNearest(textureId, primitiveUv(gl_PrimitiveID, faceUv));
-    vec3 baseColor = texel.rgb;
-    if (tinted && face.z != 0u) {
-        baseColor *= unpackMapColor(face.z);
+    vec3 baseColor;
+    if (textureId == 0u && face.z != 0u) {
+        baseColor = unpackMapColor(face.z);
+    } else {
+        vec4 texel = sampleTextureNearest(textureId, primitiveUv(gl_PrimitiveID, faceUv));
+        baseColor = texel.rgb;
+        if (tinted && face.z != 0u) {
+            baseColor *= unpackMapColor(face.z);
+        }
     }
     if (fluidAmount > 0u) {
         float fluid = clamp(float(fluidAmount) / 8.0, 0.0, 1.0);

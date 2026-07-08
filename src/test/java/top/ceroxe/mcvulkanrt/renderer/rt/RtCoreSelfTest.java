@@ -986,7 +986,7 @@ public final class RtCoreSelfTest {
         require(buffer.getInt(4) == 0, "dynamic scene revision high word mismatch");
         require(buffer.getInt(8) == 1, "dynamic scene celestial count mismatch");
         require(buffer.getInt(12) == 1, "dynamic scene active flag mismatch");
-        require(buffer.getInt(16) == 1, "dynamic scene primitive count mismatch");
+        require(buffer.getInt(16) == 0, "dynamic scene primitives must be owned by BLAS/TLAS, not SSBO");
         require(buffer.getInt(20) == 1, "dynamic scene particle count mismatch");
         require(buffer.getInt(24) == 1, "dynamic scene beam count mismatch");
 
@@ -1001,14 +1001,13 @@ public final class RtCoreSelfTest {
         int beamEndBytes = beamStartBytes + 32 * 16;
         int beamColorBytes = beamEndBytes + 32 * 16;
 
-        DynamicRenderScene.DynamicPrimitive primitive = scene.primitives().get(0);
-        requireNear(buffer.getFloat(primitivePositionBytes), (float) primitive.x(), "primitive x mismatch");
-        requireNear(buffer.getFloat(primitivePositionBytes + 4), (float) primitive.y(), "primitive y mismatch");
-        requireNear(buffer.getFloat(primitivePositionBytes + 8), (float) primitive.z(), "primitive z mismatch");
-        requireNear(buffer.getFloat(primitivePositionBytes + 12), primitive.radius(), "primitive radius mismatch");
-        require(buffer.getInt(primitiveColorBytes + 4) == primitive.geometryKind().ordinal(),
-                "primitive geometry kind mismatch");
-        require(buffer.getInt(primitiveColorBytes + 8) == primitive.kind().ordinal(), "primitive kind mismatch");
+        requireNear(buffer.getFloat(primitivePositionBytes), 0.0F, "primitive SSBO position slot should be unused");
+        requireNear(buffer.getFloat(primitivePositionBytes + 4), 0.0F, "primitive SSBO position slot should be unused");
+        requireNear(buffer.getFloat(primitivePositionBytes + 8), 0.0F, "primitive SSBO position slot should be unused");
+        requireNear(buffer.getFloat(primitivePositionBytes + 12), 0.0F, "primitive SSBO radius slot should be unused");
+        require(buffer.getInt(primitiveColorBytes) == 0, "primitive SSBO color slot should be unused");
+        require(buffer.getInt(primitiveColorBytes + 4) == 0, "primitive SSBO geometry slot should be unused");
+        require(buffer.getInt(primitiveColorBytes + 8) == 0, "primitive SSBO kind slot should be unused");
 
         DynamicRenderScene.BillboardParticle particle = scene.particles().get(0);
         requireNear(buffer.getFloat(particlePositionBytes), (float) particle.x(), "particle x mismatch");
