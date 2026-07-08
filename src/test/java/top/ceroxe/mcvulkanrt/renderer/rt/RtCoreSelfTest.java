@@ -21,6 +21,10 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -64,9 +68,11 @@ public final class RtCoreSelfTest {
         keepsDefaultStreamingBudgetsAlignedWithRtWorldLoading();
         packsSectionMaterialRecordsForClosestHitLookup();
         keepsSplitAlphaCutoutMaterialRecordsAlignedWithGeometrySegments();
+        keepsShaderFaceLookupLocalToSplitGeometrySegments();
         tracksMaterialSnapshotSignatureWithoutRetainingUploadedPayload();
         rejectsMismatchedTlasMaterialSnapshots();
         packsDynamicSceneWithStableLayout();
+        splitsDynamicModelPrimitivesFromAnalyticFastPath();
         packsFrameUniformsWithStableLayout();
         packsFrameUniformsFromCapturedCameraBasis();
         derivesCameraRaysFromCapturedProjectionForPlayerMotion();
@@ -791,7 +797,7 @@ public final class RtCoreSelfTest {
                 new int[]{12345},
                 new byte[]{7},
                 new byte[]{3},
-                new int[]{0x3366CC},
+                new int[]{top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot.packMapColorAndLight(0x3366CC, 15, 4)},
                 new byte[]{12},
                 new byte[]{top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE},
                 new int[]{42},
@@ -816,7 +822,9 @@ public final class RtCoreSelfTest {
         require(snapshot.faceRecords()[1] == (7 | (3 << 8) | (12 << 16)
                 | (top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE << 24)),
                 "fluid, direction, light, and flags should share the metadata word");
-        require(snapshot.faceRecords()[2] == 0x3366CC, "map color should be stored as packed RGB");
+        require(snapshot.faceRecords()[2]
+                        == top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot.packMapColorAndLight(0x3366CC, 15, 4),
+                "map color word should preserve packed vanilla sky/block light in the high byte");
         require(snapshot.faceRecords()[3] == (42 | 0x8000_0000), "texture id and tint flag should share the texture word");
         require(snapshot.faceRecords()[4] == top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(0.0F, 0.0F),
                 "first vertex UV should be stored in the second material uvec4");
@@ -923,9 +931,146 @@ public final class RtCoreSelfTest {
         require(snapshot.faceRecords()[0] == 101, "first opaque geometry primitive should map to source face 0");
         require(snapshot.faceRecords()[8] == 103, "second opaque geometry primitive should map to source face 2");
         require(snapshot.faceRecords()[16] == 102, "first any-hit geometry primitive should map to source face 1");
-        require((snapshot.faceRecords()[3] & 0x7FFF_FFFF) == 11, "opaque face 0 texture id drifted");
-        require((snapshot.faceRecords()[11] & 0x7FFF_FFFF) == 33, "opaque face 2 texture id drifted");
-        require((snapshot.faceRecords()[19] & 0x7FFF_FFFF) == 22, "alpha face texture id drifted");
+        require((snapshot.faceRecords()[3] & 0x3FFF_FFFF) == 11, "opaque face 0 texture id drifted");
+        require((snapshot.faceRecords()[11] & 0x3FFF_FFFF) == 33, "opaque face 2 texture id drifted");
+        require((snapshot.faceRecords()[19] & 0x3FFF_FFFF) == 22, "alpha face texture id drifted");
+        require((snapshot.faceRecords()[3] & 0x4000_0000) == 0, "opaque face 0 must not carry alpha-cutout bit");
+        require((snapshot.faceRecords()[11] & 0x4000_0000) == 0, "opaque face 2 must not carry alpha-cutout bit");
+        require((snapshot.faceRecords()[19] & 0x4000_0000) != 0, "alpha face must carry alpha-cutout bit for any-hit");
+    }
+
+    private static void keepsShaderFaceLookupLocalToSplitGeometrySegments() {
+        SectionTriangleMesh mesh = denseCutoutMeshWithShortOpaquePrefix();
+        RtSceneMaterialTable.SectionMaterial material = RtSceneMaterialTable.SectionMaterial.fromMesh(mesh);
+        RtSceneMaterialTable.Snapshot snapshot = RtSceneMaterialTable.Snapshot.fromSectionMaterials(List.of(material));
+        int[] sectionRecords = snapshot.sectionRecords();
+        int[] faceRecords = snapshot.faceRecords();
+
+        require(sectionRecords[1] == 6, "dense cutout test should expose six material faces");
+        require(sectionRecords[2] == 1, "dense cutout test should place masked geometry after one opaque face");
+        require(faceRecords[0] == 200, "opaque prefix face must stay first in the material table");
+        for (int localCutoutFace = 0; localCutoutFace < 5; localCutoutFace++) {
+            int tableFace = sectionRecords[2] + localCutoutFace;
+            int expectedBlockStateId = 201 + localCutoutFace;
+            require(
+                    faceRecords[tableFace * 8] == expectedBlockStateId,
+                    "geometry-local masked primitive " + localCutoutFace
+                            + " must map to material face blockStateId=" + expectedBlockStateId
+            );
+        }
+
+        int localPrimitiveFace = 3;
+        int correctFaceIndex = sectionRecords[2] + localPrimitiveFace;
+        int legacyOffsetSubtractedFaceIndex = sectionRecords[2]
+                + (localPrimitiveFace >= sectionRecords[2]
+                ? localPrimitiveFace - sectionRecords[2]
+                : localPrimitiveFace);
+        require(
+                correctFaceIndex != legacyOffsetSubtractedFaceIndex,
+                "test must cover the old shader bug where second-geometry primitive ids were offset-subtracted"
+        );
+        require(faceRecords[correctFaceIndex * 8] == 204, "correct geometry-local lookup should select the fourth cutout face");
+        require(faceRecords[legacyOffsetSubtractedFaceIndex * 8] == 203,
+                "legacy lookup would select the wrong cutout face and scramble leaf textures");
+
+        assertShaderUsesGeometryLocalFaceLookup("src/main/resources/assets/mcvulkanrt/shaders/bootstrap.rchit");
+        assertShaderUsesGeometryLocalFaceLookup("src/main/resources/assets/mcvulkanrt/shaders/bootstrap.rahit");
+    }
+
+    private static SectionTriangleMesh denseCutoutMeshWithShortOpaquePrefix() {
+        int faceCount = 6;
+        short[] positions = new short[faceCount * 4 * 3];
+        int[] indices = new int[faceCount * 6];
+        for (int face = 0; face < faceCount; face++) {
+            int vertexBase = face * 4;
+            int positionBase = vertexBase * 3;
+            short x0 = (short) (face * 2);
+            short x1 = (short) (x0 + 1);
+            positions[positionBase] = x0;
+            positions[positionBase + 1] = 0;
+            positions[positionBase + 2] = 0;
+            positions[positionBase + 3] = x1;
+            positions[positionBase + 4] = 0;
+            positions[positionBase + 5] = 0;
+            positions[positionBase + 6] = x1;
+            positions[positionBase + 7] = 1;
+            positions[positionBase + 8] = 0;
+            positions[positionBase + 9] = x0;
+            positions[positionBase + 10] = 1;
+            positions[positionBase + 11] = 0;
+
+            int indexBase = face * 6;
+            indices[indexBase] = vertexBase;
+            indices[indexBase + 1] = vertexBase + 1;
+            indices[indexBase + 2] = vertexBase + 2;
+            indices[indexBase + 3] = vertexBase;
+            indices[indexBase + 4] = vertexBase + 2;
+            indices[indexBase + 5] = vertexBase + 3;
+        }
+
+        int[] blockStateIds = new int[faceCount];
+        int[] mapColors = new int[faceCount];
+        int[] textureIds = new int[faceCount];
+        byte[] zeroBytes = new byte[faceCount];
+        byte[] directions = new byte[faceCount];
+        byte[] materialFlags = new byte[faceCount];
+        byte[] alphaCutoutFlags = new byte[faceCount];
+        Arrays.fill(directions, (byte) top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection.POSITIVE_Z.ordinal());
+        Arrays.fill(
+                materialFlags,
+                (byte) top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+        );
+        for (int face = 0; face < faceCount; face++) {
+            blockStateIds[face] = 200 + face;
+            mapColors[face] = 0x203040 + face;
+            textureIds[face] = 100 + face;
+            alphaCutoutFlags[face] = (byte) (face == 0 ? 0 : 1);
+        }
+
+        int[] uv0 = filledUvs(faceCount, 0.0F, 0.0F);
+        int[] uv1 = filledUvs(faceCount, 1.0F, 0.0F);
+        int[] uv2 = filledUvs(faceCount, 1.0F, 1.0F);
+        int[] uv3 = filledUvs(faceCount, 0.0F, 1.0F);
+        return new SectionTriangleMesh(
+                new SectionKey(54, 4, 55),
+                positions,
+                indices,
+                blockStateIds,
+                zeroBytes,
+                directions,
+                mapColors,
+                zeroBytes,
+                materialFlags,
+                textureIds,
+                uv0,
+                uv1,
+                uv2,
+                uv3,
+                zeroBytes,
+                alphaCutoutFlags
+        );
+    }
+
+    private static int[] filledUvs(int count, float u, float v) {
+        int[] uvs = new int[count];
+        Arrays.fill(uvs, top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(u, v));
+        return uvs;
+    }
+
+    private static void assertShaderUsesGeometryLocalFaceLookup(String shaderPath) {
+        try {
+            String source = Files.readString(Path.of(shaderPath));
+            require(
+                    source.contains("return secondGeometryFaceOffset + min(rawFaceIndex, secondGeometryFaceCount - 1u);"),
+                    shaderPath + " must add the second geometry offset to the geometry-local primitive face index"
+            );
+            require(
+                    !source.contains("rawFaceIndex >= secondGeometryFaceOffset"),
+                    shaderPath + " must not subtract material-table offsets from geometry-local primitive ids"
+            );
+        } catch (IOException ex) {
+            throw new AssertionError("failed to read shader source for geometry-local face lookup guard: " + shaderPath, ex);
+        }
     }
 
     private static void tracksMaterialSnapshotSignatureWithoutRetainingUploadedPayload() {
@@ -986,9 +1131,10 @@ public final class RtCoreSelfTest {
         require(buffer.getInt(4) == 0, "dynamic scene revision high word mismatch");
         require(buffer.getInt(8) == 1, "dynamic scene celestial count mismatch");
         require(buffer.getInt(12) == 1, "dynamic scene active flag mismatch");
-        require(buffer.getInt(16) == 0, "dynamic scene primitives must be owned by BLAS/TLAS, not SSBO");
+        require(buffer.getInt(16) == 0, "MODEL dynamic primitives must be owned by BLAS/TLAS, not SSBO");
         require(buffer.getInt(20) == 1, "dynamic scene particle count mismatch");
         require(buffer.getInt(24) == 1, "dynamic scene beam count mismatch");
+        require(buffer.getInt(28) == 1, "dynamic scene local light count mismatch");
 
         int headerBytes = 6 * 16;
         int celestialDirectionBytes = headerBytes;
@@ -1000,6 +1146,8 @@ public final class RtCoreSelfTest {
         int beamStartBytes = particleColorBytes + 256 * 16;
         int beamEndBytes = beamStartBytes + 32 * 16;
         int beamColorBytes = beamEndBytes + 32 * 16;
+        int localLightPositionBytes = beamColorBytes + 32 * 16;
+        int localLightColorBytes = localLightPositionBytes + 64 * 16;
 
         requireNear(buffer.getFloat(primitivePositionBytes), 0.0F, "primitive SSBO position slot should be unused");
         requireNear(buffer.getFloat(primitivePositionBytes + 4), 0.0F, "primitive SSBO position slot should be unused");
@@ -1027,8 +1175,91 @@ public final class RtCoreSelfTest {
         requireNear(buffer.getFloat(beamEndBytes + 8), (float) beam.endZ(), "beam end z mismatch");
         require(buffer.getInt(beamColorBytes) == beam.rgba8(), "beam rgba mismatch");
         require(buffer.getInt(beamColorBytes + 4) == beam.kind().ordinal(), "beam kind mismatch");
-        require(beamColorBytes + 32 * 16 == packed.length,
+
+        DynamicRenderScene.SceneLight light = scene.lights().get(0);
+        requireNear(buffer.getFloat(localLightPositionBytes), (float) light.x(), "local light x mismatch");
+        requireNear(buffer.getFloat(localLightPositionBytes + 4), (float) light.y(), "local light y mismatch");
+        requireNear(buffer.getFloat(localLightPositionBytes + 8), (float) light.z(), "local light z mismatch");
+        requireNear(buffer.getFloat(localLightPositionBytes + 12), light.radius(), "local light radius mismatch");
+        require(buffer.getInt(localLightColorBytes) == 0x0066AAFF, "local light packed rgb mismatch");
+        require(buffer.getInt(localLightColorBytes + 4) == light.kind().ordinal(), "local light kind mismatch");
+        requireNear(Float.intBitsToFloat(buffer.getInt(localLightColorBytes + 8)),
+                light.intensity(), "local light intensity mismatch");
+        require(localLightColorBytes + 64 * 16 == packed.length,
                 "dynamic scene packed byte size drifted without updating test offsets");
+    }
+
+    private static void splitsDynamicModelPrimitivesFromAnalyticFastPath() {
+        DynamicRenderScene scene = new DynamicRenderScene(
+                92L,
+                List.of(
+                        new DynamicRenderScene.DynamicPrimitive(
+                                2001L,
+                                DynamicRenderScene.PrimitiveKind.ENTITY,
+                                DynamicRenderScene.PrimitiveGeometryKind.MODEL,
+                                1.0D,
+                                2.0D,
+                                3.0D,
+                                0.0F,
+                                0.0F,
+                                0.0F,
+                                0.5F,
+                                0x00000021,
+                                11,
+                                0x00F000F0,
+                                true,
+                                "model-entity"
+                        ),
+                        new DynamicRenderScene.DynamicPrimitive(
+                                2002L,
+                                DynamicRenderScene.PrimitiveKind.DROPPED_ITEM,
+                                DynamicRenderScene.PrimitiveGeometryKind.IMPOSTOR,
+                                4.0D,
+                                5.0D,
+                                6.0D,
+                                0.0F,
+                                0.0F,
+                                0.0F,
+                                0.75F,
+                                0xFF3366CC,
+                                12,
+                                0x00F000F0,
+                                true,
+                                "analytic-item"
+                        )
+                ),
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of()
+        );
+
+        RtDynamicTriangleMesh mesh = RtDynamicTriangleMesh.fromScene(scene);
+        require(mesh != null, "MODEL dynamic primitive must still produce TLAS geometry");
+        require(mesh.primitiveCount() == 1, "only MODEL primitives should enter dynamic BLAS");
+
+        byte[] packed = RtRayTracingPipeline.packDynamicScene(scene);
+        ByteBuffer buffer = ByteBuffer.wrap(packed).order(ByteOrder.LITTLE_ENDIAN);
+        int headerBytes = 6 * 16;
+        int celestialDirectionBytes = headerBytes;
+        int celestialColorBytes = celestialDirectionBytes + 8 * 16;
+        int primitivePositionBytes = celestialColorBytes + 8 * 16;
+        int primitiveColorBytes = primitivePositionBytes + 64 * 16;
+
+        require(buffer.getInt(16) == 1, "only analytic primitives should enter the dynamic SSBO");
+        requireNear(buffer.getFloat(primitivePositionBytes), 4.0F, "analytic primitive x mismatch");
+        requireNear(buffer.getFloat(primitivePositionBytes + 4), 5.0F, "analytic primitive y mismatch");
+        requireNear(buffer.getFloat(primitivePositionBytes + 8), 6.0F, "analytic primitive z mismatch");
+        requireNear(buffer.getFloat(primitivePositionBytes + 12), 0.75F, "analytic primitive radius mismatch");
+        require(buffer.getInt(primitiveColorBytes) == 0xFF3366CC, "analytic primitive color mismatch");
+        require(
+                buffer.getInt(primitiveColorBytes + 4) == DynamicRenderScene.PrimitiveGeometryKind.IMPOSTOR.ordinal(),
+                "analytic primitive geometry kind mismatch"
+        );
+        require(
+                buffer.getInt(primitiveColorBytes + 8) == DynamicRenderScene.PrimitiveKind.DROPPED_ITEM.ordinal(),
+                "analytic primitive kind mismatch"
+        );
     }
 
     private static void packsFrameUniformsWithStableLayout() {
@@ -1430,6 +1661,22 @@ public final class RtCoreSelfTest {
             require(
                     RtRayTracingPipeline.shouldCaptureFrameReadback(true, 15L, 8),
                     "readback cadence should remain stable over multiple periods"
+            );
+            require(
+                    RtRayTracingPipeline.shouldCaptureFrameReadback(true, 2L, 8, 10_000L, 22L),
+                    "large frame-state sequence jumps should force a fresh diagnostic readback"
+            );
+            require(
+                    !RtRayTracingPipeline.shouldCaptureFrameReadback(true, 2L, 8, 29L, 22L),
+                    "sequence-age guard should not collapse bounded diagnostic sampling into per-frame readback"
+            );
+            require(
+                    RtRayTracingPipeline.shouldCaptureFrameReadback(true, 2L, 8, 30L, 22L),
+                    "sequence-age guard should refresh when the diagnostic snapshot reaches the configured lag"
+            );
+            require(
+                    !RtRayTracingPipeline.shouldCaptureFrameReadback(false, 2L, 8, 10_000L, 22L),
+                    "disabled readback must ignore sequence-age forcing"
             );
             require(
                     expectFailure(() -> RtRayTracingPipeline.shouldCaptureFrameReadback(true, -1L, 8))

@@ -172,8 +172,11 @@ public final class RtNativeStressSceneSelfTest {
                     long pendingAge = activity.pendingFrameAgeMillis();
                     long snapshotLag = snapshot == null ? Long.MAX_VALUE : Math.max(0L, sequence - snapshot.frameStateSequence());
                     long completionStallMillis = Math.max(0L, nowNanos - lastCompletionNanos) / 1_000_000L;
+                    boolean currentOutputInFlight = currentFrameStillInFlight(activity, sequence);
                     maxPendingAge = Math.max(maxPendingAge, pendingAge);
-                    maxSnapshotLag = Math.max(maxSnapshotLag, snapshotLag);
+                    if (!currentOutputInFlight) {
+                        maxSnapshotLag = Math.max(maxSnapshotLag, snapshotLag);
+                    }
                     maxCompletionStallMillis = Math.max(maxCompletionStallMillis, completionStallMillis);
                     require(
                             pendingAge <= MAX_READY_PENDING_FRAME_AGE_MILLIS,
@@ -185,18 +188,45 @@ public final class RtNativeStressSceneSelfTest {
                                     + ", activity=" + activity.asLogFragment()
                                     + ", summary=" + rtCore.summary().asLogFragment()
                     );
-                    require(
-                            completionStallMillis <= MAX_READY_COMPLETION_STALL_MILLIS,
-                            "stress scene completed-frame stream stalled after scene became current"
-                                    + ", sequence=" + sequence
-                                    + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
-                                    + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
-                                    + ", completionStallMillis=" + completionStallMillis
-                                    + ", maxAllowedMillis=" + MAX_READY_COMPLETION_STALL_MILLIS
-                                    + ", readiness=" + readiness.asLogFragment()
-                                    + ", activity=" + activity.asLogFragment()
-                                    + ", summary=" + rtCore.summary().asLogFragment()
-                    );
+                    if (!currentOutputInFlight) {
+                        require(
+                                completionStallMillis <= MAX_READY_COMPLETION_STALL_MILLIS,
+                                "stress scene completed-frame stream stalled after scene became current"
+                                        + ", sequence=" + sequence
+                                        + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
+                                        + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
+                                        + ", completionStallMillis=" + completionStallMillis
+                                        + ", maxAllowedMillis=" + MAX_READY_COMPLETION_STALL_MILLIS
+                                        + ", readiness=" + readiness.asLogFragment()
+                                        + ", activity=" + activity.asLogFragment()
+                                        + ", summary=" + rtCore.summary().asLogFragment()
+                        );
+                        long completedLag = completedSequenceLag(sequence, activity.latestCompletedFrameStateSequence());
+                        require(
+                                completedLag <= MAX_READY_SNAPSHOT_LAG,
+                                "stress scene completed RT output is too far behind a ready scene"
+                                        + ", sequence=" + sequence
+                                        + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
+                                        + ", completedLag=" + completedLag
+                                        + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
+                                        + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
+                                        + ", readiness=" + readiness.asLogFragment()
+                                        + ", activity=" + activity.asLogFragment()
+                                        + ", summary=" + rtCore.summary().asLogFragment()
+                        );
+                        require(
+                                snapshot != null && snapshotLag <= MAX_READY_SNAPSHOT_LAG,
+                                "stress scene diagnostic snapshot is too far behind a ready scene"
+                                        + ", sequence=" + sequence
+                                        + ", snapshotLag=" + snapshotLag
+                                        + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
+                                        + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
+                                        + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
+                                        + ", readiness=" + readiness.asLogFragment()
+                                        + ", activity=" + activity.asLogFragment()
+                                        + ", summary=" + rtCore.summary().asLogFragment()
+                        );
+                    }
                     if (snapshot != null && snapshotLag <= MAX_READY_SNAPSHOT_LAG) {
                         RtNativeStressGuards.assertFrameNotPathological(
                                 snapshot,
@@ -345,8 +375,11 @@ public final class RtNativeStressSceneSelfTest {
             long pendingAge = activity.pendingFrameAgeMillis();
             long snapshotLag = snapshot == null ? Long.MAX_VALUE : Math.max(0L, sequence - snapshot.frameStateSequence());
             long completionStallMillis = Math.max(0L, nowNanos - lastCompletionNanos) / 1_000_000L;
+            boolean currentOutputInFlight = currentFrameStillInFlight(activity, sequence);
             maxPendingAge = Math.max(maxPendingAge, pendingAge);
-            maxSnapshotLag = Math.max(maxSnapshotLag, snapshotLag);
+            if (!currentOutputInFlight) {
+                maxSnapshotLag = Math.max(maxSnapshotLag, snapshotLag);
+            }
             maxCompletionStallMillis = Math.max(maxCompletionStallMillis, completionStallMillis);
             require(
                     pendingAge <= MAX_READY_PENDING_FRAME_AGE_MILLIS,
@@ -358,17 +391,46 @@ public final class RtNativeStressSceneSelfTest {
                             + ", activity=" + activity.asLogFragment()
                             + ", summary=" + rtCore.summary().asLogFragment()
             );
-            require(
-                    completionStallMillis <= MAX_READY_COMPLETION_STALL_MILLIS,
-                    "post-mutation drain completed-frame stream stalled"
-                            + ", sequence=" + sequence
-                            + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
-                            + ", completionStallMillis=" + completionStallMillis
-                            + ", maxAllowedMillis=" + MAX_READY_COMPLETION_STALL_MILLIS
-                            + ", readiness=" + readiness.asLogFragment()
-                            + ", activity=" + activity.asLogFragment()
-                            + ", summary=" + rtCore.summary().asLogFragment()
-            );
+            if (!currentOutputInFlight) {
+                require(
+                        completionStallMillis <= MAX_READY_COMPLETION_STALL_MILLIS,
+                        "post-mutation drain completed-frame stream stalled"
+                                + ", sequence=" + sequence
+                                + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
+                                + ", completionStallMillis=" + completionStallMillis
+                                + ", maxAllowedMillis=" + MAX_READY_COMPLETION_STALL_MILLIS
+                                + ", readiness=" + readiness.asLogFragment()
+                                + ", activity=" + activity.asLogFragment()
+                                + ", summary=" + rtCore.summary().asLogFragment()
+                );
+            }
+            if (readiness.builtRevisionIsCurrent() && !readiness.hasPendingRtBuilds() && !currentOutputInFlight) {
+                long completedLag = completedSequenceLag(sequence, activity.latestCompletedFrameStateSequence());
+                require(
+                        completedLag <= MAX_READY_SNAPSHOT_LAG,
+                        "post-mutation drain completed RT output is too far behind a ready scene"
+                                + ", sequence=" + sequence
+                                + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
+                                + ", completedLag=" + completedLag
+                                + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
+                                + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
+                                + ", readiness=" + readiness.asLogFragment()
+                                + ", activity=" + activity.asLogFragment()
+                                + ", summary=" + rtCore.summary().asLogFragment()
+                );
+                require(
+                        snapshot != null && snapshotLag <= MAX_READY_SNAPSHOT_LAG,
+                        "post-mutation drain diagnostic snapshot is too far behind a ready scene"
+                                + ", sequence=" + sequence
+                                + ", snapshotLag=" + snapshotLag
+                                + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
+                                + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
+                                + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
+                                + ", readiness=" + readiness.asLogFragment()
+                                + ", activity=" + activity.asLogFragment()
+                                + ", summary=" + rtCore.summary().asLogFragment()
+                );
+            }
 
             if (lastSnapshot != null
                     && readiness.builtRevisionIsCurrent()
@@ -690,6 +752,19 @@ public final class RtNativeStressSceneSelfTest {
 
     private static short fixed(float blockUnits) {
         return (short) Math.round(blockUnits * SectionTriangleMesh.POSITION_SCALE);
+    }
+
+    private static long completedSequenceLag(long sequence, long latestCompletedSequence) {
+        if (latestCompletedSequence < 0L) {
+            return Long.MAX_VALUE;
+        }
+        return Math.max(0L, sequence - latestCompletedSequence);
+    }
+
+    private static boolean currentFrameStillInFlight(RtCore.RuntimeActivity activity, long sequence) {
+        return activity.pendingFrame()
+                && activity.pendingFrameSequence() >= sequence
+                && activity.pendingFrameAgeMillis() <= MAX_READY_PENDING_FRAME_AGE_MILLIS;
     }
 
     private static void require(boolean condition, String message) {

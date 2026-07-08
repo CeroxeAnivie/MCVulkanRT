@@ -7,6 +7,9 @@ public final class SmokeScreenshotCaptureSelfTest {
     public static void main(String[] args) {
         sanitizesSmokeScreenshotFilename();
         appendsPngExtensionForHarnessArtifacts();
+        waitsForFreshRtSharedFrameWhenReplacementIsEnabled();
+        ignoresRtFreshnessWhenReplacementIsDisabled();
+        rejectsImpossibleFutureSharedFrame();
         System.out.println("SmokeScreenshotCaptureSelfTest passed");
     }
 
@@ -34,6 +37,71 @@ public final class SmokeScreenshotCaptureSelfTest {
         } finally {
             restoreProperty(SmokeScreenshotCapture.FILENAME_PROPERTY, previous);
         }
+    }
+
+    private static void waitsForFreshRtSharedFrameWhenReplacementIsEnabled() {
+        SmokeScreenshotCapture.RtSharedFreshness notPresented = SmokeScreenshotCapture.rtSharedFreshness(
+                true,
+                true,
+                0L,
+                120L,
+                124L,
+                12L
+        );
+        require(!notPresented.ready(), "RT replacement smoke capture must wait until a frame was actually presented");
+        require(
+                "rtReplacementNotPresented".equals(notPresented.reason()),
+                "missing replacement presentation reason mismatch"
+        );
+
+        SmokeScreenshotCapture.RtSharedFreshness stale = SmokeScreenshotCapture.rtSharedFreshness(
+                true,
+                true,
+                1L,
+                124L,
+                180L,
+                12L
+        );
+        require(!stale.ready(), "RT replacement smoke capture must reject badly lagged shared frames");
+        require("rtSharedLagTooHigh".equals(stale.reason()), "stale shared frame reason mismatch");
+        require(stale.lag() == 56L, "stale shared frame lag should be measured");
+
+        SmokeScreenshotCapture.RtSharedFreshness fresh = SmokeScreenshotCapture.rtSharedFreshness(
+                true,
+                true,
+                1L,
+                168L,
+                180L,
+                12L
+        );
+        require(fresh.ready(), "RT replacement smoke capture should accept shared frames at the lag boundary");
+        require("rtSharedFresh".equals(fresh.reason()), "fresh shared frame reason mismatch");
+    }
+
+    private static void ignoresRtFreshnessWhenReplacementIsDisabled() {
+        SmokeScreenshotCapture.RtSharedFreshness freshness = SmokeScreenshotCapture.rtSharedFreshness(
+                false,
+                true,
+                0L,
+                -1L,
+                -1L,
+                12L
+        );
+        require(freshness.ready(), "vanilla baseline smoke screenshots must not require RT shared frames");
+        require("rtReplacementDisabled".equals(freshness.reason()), "baseline freshness reason mismatch");
+    }
+
+    private static void rejectsImpossibleFutureSharedFrame() {
+        SmokeScreenshotCapture.RtSharedFreshness freshness = SmokeScreenshotCapture.rtSharedFreshness(
+                true,
+                true,
+                1L,
+                181L,
+                180L,
+                12L
+        );
+        require(!freshness.ready(), "future shared frame sequencing must be rejected");
+        require("futureSharedFrame".equals(freshness.reason()), "future shared frame reason mismatch");
     }
 
     private static void restoreProperty(String name, String value) {

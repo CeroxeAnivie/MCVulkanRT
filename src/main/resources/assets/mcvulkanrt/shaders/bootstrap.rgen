@@ -34,6 +34,8 @@ layout(set = 0, binding = 7, std430) readonly buffer DynamicSceneBuffer
     vec4 beamStartRadius[32];
     vec4 beamEndFlags[32];
     uvec4 beamColorKind[32];
+    vec4 localLightPositionRadius[64];
+    uvec4 localLightColorKindIntensity[64];
 } dynamicScene;
 
 const uint WORLD_MODE = 0u;
@@ -41,6 +43,7 @@ const uint BOOTSTRAP_MODE = 1u;
 const uint MAX_DYNAMIC_PRIMITIVES = 64u;
 const uint MAX_DYNAMIC_PARTICLES = 256u;
 const uint MAX_DYNAMIC_BEAMS = 32u;
+const uint MAX_DYNAMIC_LIGHTS = 64u;
 const float DYNAMIC_ALPHA_CUTOFF = 1.0 / 255.0;
 
 vec3 unpackRgba8(uint packedRgba)
@@ -60,6 +63,28 @@ float unpackAlpha8(uint packedRgba)
 vec3 shadeDynamicColor(uint packedRgba, float shade)
 {
     return clamp(unpackRgba8(packedRgba) * shade, vec3(0.0), vec3(1.0));
+}
+
+float localLightScalar(vec3 point)
+{
+    uint localLightCount = min(dynamicScene.counts.w, MAX_DYNAMIC_LIGHTS);
+    float light = 0.0;
+    for (uint index = 0u; index < MAX_DYNAMIC_LIGHTS; index++) {
+        if (index >= localLightCount) {
+            continue;
+        }
+        vec4 positionRadius = dynamicScene.localLightPositionRadius[index];
+        if (positionRadius.w <= 0.0) {
+            continue;
+        }
+        vec3 delta = positionRadius.xyz - point;
+        float distance2 = dot(delta, delta);
+        float radius2 = max(positionRadius.w * positionRadius.w, 0.0001);
+        float attenuation = clamp(1.0 - distance2 / radius2, 0.0, 1.0);
+        float intensity = max(uintBitsToFloat(dynamicScene.localLightColorKindIntensity[index].z), 0.0);
+        light += attenuation * attenuation * intensity;
+    }
+    return light;
 }
 
 bool intersectSphere(vec3 origin, vec3 direction, vec3 center, float radius, out float hitT)
@@ -154,6 +179,7 @@ vec4 shadeDynamicScene(vec3 rayOrigin, vec3 rayDirection, float maxHitT)
         if (intersectSphere(rayOrigin, rayDirection, positionRadius.xyz, positionRadius.w, hitT) && hitT < bestT) {
             vec3 normal = normalize((rayOrigin + rayDirection * hitT) - positionRadius.xyz);
             float shade = 0.45 + 0.55 * clamp(dot(normal, normalize(vec3(-0.35, 0.8, 0.45))), 0.0, 1.0);
+            shade += 0.18 * localLightScalar(rayOrigin + rayDirection * hitT);
             bestT = hitT;
             bestColor = shadeDynamicColor(colorKind.x, shade);
             bestAlpha = alpha;

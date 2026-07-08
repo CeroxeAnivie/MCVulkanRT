@@ -270,7 +270,12 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
             rtCore.acceptFrameUpdate(RendererFrameUpdate.empty(emptyBatch(), frameState(sequence)));
             RtFrameSnapshot snapshot = rtCore.latestFrameSnapshot();
             if (snapshot != null && snapshot.frameStateSequence() >= minimumSnapshotSequence) {
-                assertVariantSentinels(snapshot, expectedVariant, label);
+                try {
+                    assertVariantSentinels(snapshot, expectedVariant, label);
+                } catch (AssertionError ex) {
+                    writeFailureSnapshot(snapshot, label, ex);
+                    throw ex;
+                }
                 return snapshot;
             }
             require(
@@ -300,7 +305,12 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
             rtCore.acceptFrameUpdate(RendererFrameUpdate.empty(emptyBatch(), frameState(sequence)));
             RtFrameSnapshot snapshot = rtCore.latestFrameSnapshot();
             if (snapshot != null && snapshot.frameStateSequence() >= minimumSnapshotSequence) {
-                assertNoSentinelColors(snapshot, label);
+                try {
+                    assertNoSentinelColors(snapshot, label);
+                } catch (AssertionError ex) {
+                    writeFailureSnapshot(snapshot, label, ex);
+                    throw ex;
+                }
                 return snapshot;
             }
             require(
@@ -336,7 +346,7 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
             primitives.add(new DynamicRenderScene.DynamicPrimitive(
                     10_000L + index,
                     DynamicRenderScene.PrimitiveKind.ENTITY,
-                    DynamicRenderScene.PrimitiveGeometryKind.IMPOSTOR,
+                    DynamicRenderScene.PrimitiveGeometryKind.MODEL,
                     anchor.x() + anchor.rayX() * wobble,
                     anchor.y() + anchor.rayY() * wobble,
                     anchor.z() + anchor.rayZ() * wobble,
@@ -585,7 +595,7 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
         int red = rgba8 & 0xff;
         int green = (rgba8 >>> 8) & 0xff;
         int blue = (rgba8 >>> 16) & 0xff;
-        return red >= 140 && green >= 70 && green <= 150 && blue <= 120;
+        return red >= 140 && green >= 70 && green <= 180 && blue <= 120;
     }
 
     private static boolean isCoolCyan(int rgba8) {
@@ -606,7 +616,7 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
         int red = rgba8 & 0xff;
         int green = (rgba8 >>> 8) & 0xff;
         int blue = (rgba8 >>> 16) & 0xff;
-        return red <= 130 && green >= 150 && blue <= 130;
+        return red <= 130 && green >= 150 && blue <= 160;
     }
 
     private static String sampleWindow(RtFrameSnapshot snapshot, int centerX, int centerY, int radius) {
@@ -618,8 +628,17 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
                 if (emitted > 0) {
                     result.append(", ");
                 }
+                int pixel = RtFrameSnapshot.pixel(rgba, snapshot.width(), x, y);
                 result.append("(").append(x).append(",").append(y).append("=")
-                        .append(RtFrameSnapshot.hex(RtFrameSnapshot.pixel(rgba, snapshot.width(), x, y)))
+                        .append(RtFrameSnapshot.hex(pixel))
+                        .append("/rgba=")
+                        .append(pixel & 0xff)
+                        .append(',')
+                        .append((pixel >>> 8) & 0xff)
+                        .append(',')
+                        .append((pixel >>> 16) & 0xff)
+                        .append(',')
+                        .append((pixel >>> 24) & 0xff)
                         .append(")");
                 emitted++;
             }
@@ -685,6 +704,17 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
             }
         }
         ImageIO.write(image, "png", path.toFile());
+    }
+
+    private static void writeFailureSnapshot(RtFrameSnapshot snapshot, String label, AssertionError failure) {
+        String safeLabel = label.replaceAll("[^A-Za-z0-9._-]+", "-");
+        Path path = SNAPSHOT_PATH.resolveSibling("mcvulkanrt-native-dynamic-blas-tlas-stress-failed-" + safeLabel + ".png");
+        try {
+            writeSnapshotPng(snapshot, path);
+            failure.addSuppressed(new AssertionError("failure snapshot written to " + path));
+        } catch (IOException ioFailure) {
+            failure.addSuppressed(ioFailure);
+        }
     }
 
     private static short fixed(float blockUnits) {

@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
+
 public final class RtTextureCatalogSelfTest {
     private RtTextureCatalogSelfTest() {
     }
@@ -7,6 +9,7 @@ public final class RtTextureCatalogSelfTest {
     public static void main(String[] args) {
         reordersQuadUvsToGeneratedFaceVertexOrder();
         acceptsSixteenUnitModelCoordinates();
+        keepsTranslucentLayersOutOfAlphaCutoutAnyHit();
         rejectsMalformedUvReorderInputs();
         System.out.println("RtTextureCatalogSelfTest passed");
     }
@@ -73,6 +76,25 @@ public final class RtTextureCatalogSelfTest {
                         new int[3]
                 )) instanceof IllegalArgumentException,
                 "malformed quad UVs should be rejected"
+        );
+    }
+
+    private static void keepsTranslucentLayersOutOfAlphaCutoutAnyHit() {
+        require(
+                RtTextureCatalog.materialAlphaCutout(ChunkSectionLayer.CUTOUT, true),
+                "CUTOUT layer with transparent texels must use alpha-cutout any-hit"
+        );
+        require(
+                !RtTextureCatalog.materialAlphaCutout(ChunkSectionLayer.CUTOUT, false),
+                "CUTOUT layer without transparent texels should stay in opaque geometry"
+        );
+        require(
+                !RtTextureCatalog.materialAlphaCutout(ChunkSectionLayer.SOLID, true),
+                "SOLID layer must not infer alpha-cutout from texture transparency alone"
+        );
+        require(
+                !RtTextureCatalog.materialAlphaCutout(ChunkSectionLayer.TRANSLUCENT, true),
+                "TRANSLUCENT water/glass layer must not be routed through masked any-hit"
         );
     }
 

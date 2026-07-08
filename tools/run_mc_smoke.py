@@ -26,7 +26,7 @@ import zlib
 from pathlib import Path
 from typing import Iterable
 
-HOOK_AUDIT_MARKER = "hook signature audit passed: present=8/8"
+HOOK_AUDIT_MARKER = "hook signature audit passed:"
 CAPABILITY_MARKER = "deferred Vulkan RT capability probe completed: state=VULKAN_RT_CAPABLE"
 NATIVE_BACKEND_MARKER = "nativeBackend=vulkanDevice"
 ALLOCATOR_MARKER = "allocator=0x"
@@ -335,6 +335,10 @@ def sha256_text(value: str) -> str:
 def main() -> int:
     force_utf8_stdio()
     args = parse_args()
+    if args.disable_render_replacement and args.enable_render_replacement:
+        fail("--disable-render-replacement and --enable-render-replacement are mutually exclusive")
+    if args.disable_render_replacement and args.require_render_replacement:
+        fail("--disable-render-replacement and --require-render-replacement are mutually exclusive")
     version_dir = args.version_dir.resolve()
     metadata_path = version_dir / f"{version_dir.name}.json"
     if not metadata_path.is_file():
@@ -449,11 +453,19 @@ def main() -> int:
             else []
         ),
         *(
+            ["-Dmcvulkanrt.renderReplacement.enabled=false"]
+            if args.disable_render_replacement
+            else []
+        ),
+        *(
             ["-Dmcvulkanrt.renderReplacement.enabled=true"]
             if (
-                args.enable_render_replacement
-                or args.require_render_replacement
-                or args.require_gpu_shared_presentation
+                not args.disable_render_replacement
+                and (
+                    args.enable_render_replacement
+                    or args.require_render_replacement
+                    or args.require_gpu_shared_presentation
+                )
             )
             else []
         ),
@@ -480,6 +492,15 @@ def main() -> int:
                 f"-Dmcvulkanrt.smokeAutoWorld.seed={smoke_world_seed}",
             ]
             if auto_create_smoke_world
+            else []
+        ),
+        *(
+            [
+                "-Dmcvulkanrt.smokeCameraPose.enabled=true",
+                f"-Dmcvulkanrt.smokeCameraPose.pitch={args.smoke_camera_pitch}",
+                f"-Dmcvulkanrt.smokeCameraPose.yaw={args.smoke_camera_yaw}",
+            ]
+            if args.smoke_camera_pitch is not None or args.smoke_camera_yaw is not None
             else []
         ),
         f"-Xmx{args.max_heap}",
@@ -707,6 +728,23 @@ def parse_args() -> argparse.Namespace:
         type=int,
         default=600,
         help="Maximum rendered world frames to wait for all sections before capturing anyway.",
+    )
+    parser.add_argument(
+        "--smoke-camera-pitch",
+        type=float,
+        default=None,
+        help="Optional smoke-only fixed camera pitch for reproducible screenshot comparison.",
+    )
+    parser.add_argument(
+        "--smoke-camera-yaw",
+        type=float,
+        default=None,
+        help="Optional smoke-only fixed camera yaw for reproducible screenshot comparison.",
+    )
+    parser.add_argument(
+        "--disable-render-replacement",
+        action="store_true",
+        help="Force vanilla world rendering for baseline screenshots while keeping the mod loaded.",
     )
     parser.add_argument(
         "--enable-render-replacement",

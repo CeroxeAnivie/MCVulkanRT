@@ -36,7 +36,7 @@ public final class RtPresentationBridge implements AutoCloseable {
     public static final String ENABLED_PROPERTY = "mcvulkanrt.presentation.enabled";
     public static final String GPU_SHARED_ENABLED_PROPERTY = "mcvulkanrt.presentation.gpuShared.enabled";
     public static final String VERTICAL_FLIP_PROPERTY = "mcvulkanrt.presentation.verticalFlip";
-    static final long MAX_SHARED_FRAME_SEQUENCE_LAG = 12L;
+    public static final long MAX_SHARED_FRAME_SEQUENCE_LAG = 12L;
 
     private TextureTarget presentationTarget;
     private SharedImport sharedImport;
@@ -62,6 +62,7 @@ public final class RtPresentationBridge implements AutoCloseable {
     private long sharedSkippedDisabled;
     private long sharedSkippedUnavailable;
     private long sharedFailures;
+    private long sharedLaggedFramesPresented;
     private long sharedRejectedStaleFrames;
     private long sharedRejectedMissingSemaphores;
     private long lastExpectedFrameStateSequence = -1L;
@@ -86,6 +87,7 @@ public final class RtPresentationBridge implements AutoCloseable {
     private int lastSharedTargetHeight;
     private String lastFailure = "";
     private String lastSharedFailure = "";
+    private String lastSharedLag = "";
     private String lastSharedSemaphoreWaitFailure = "";
     private final StageTiming presentTiming = new StageTiming("present");
     private final StageTiming cpuUploadTiming = new StageTiming("cpuUpload");
@@ -176,6 +178,7 @@ public final class RtPresentationBridge implements AutoCloseable {
                 sharedSkippedDisabled,
                 sharedSkippedUnavailable,
                 sharedFailures,
+                sharedLaggedFramesPresented,
                 sharedRejectedStaleFrames,
                 sharedRejectedMissingSemaphores,
                 lastSharedSequence,
@@ -203,6 +206,7 @@ public final class RtPresentationBridge implements AutoCloseable {
                 fpsString(presentationFpsTenths()),
                 lastFailure,
                 lastSharedFailure,
+                lastSharedLag,
                 lastSharedSemaphoreWaitFailure,
                 presentTiming.snapshot(),
                 cpuUploadTiming.snapshot(),
@@ -344,14 +348,15 @@ public final class RtPresentationBridge implements AutoCloseable {
                 sharedSkippedUnavailable++;
                 return false;
             }
-            if (!sharedFrameFreshEnough(sharedImage.frameStateSequence(), expectedFrameStateSequence)) {
+            if (!sharedFramePresentable(sharedImage.frameStateSequence(), expectedFrameStateSequence)) {
                 try (sharedImage) {
                     sharedRejectedStaleFrames++;
                     lastSharedFailure =
-                            staleSharedFrameReason(sharedImage.frameStateSequence(), expectedFrameStateSequence);
+                            nonPresentableSharedFrameReason(sharedImage.frameStateSequence(), expectedFrameStateSequence);
                     return false;
                 }
             }
+            recordSharedLagIfNeeded(sharedImage.frameStateSequence(), expectedFrameStateSequence);
             if (snapshot != null && sharedImage.frameStateSequence() != snapshot.frameStateSequence()) {
                 try (sharedImage) {
                     sharedSkippedUnavailable++;
@@ -466,6 +471,7 @@ public final class RtPresentationBridge implements AutoCloseable {
         }
 
         try {
+            recordSharedLagIfNeeded(latestSharedSequence, expectedFrameStateSequence);
             MainTargetInterop targetInfo = cachedMainTargetInterop(mainTarget);
             long mainColorTexture = targetInfo.colorTextureHandle();
             if (!targetInfo.openGlExternalMemoryCandidate() || mainColorTexture == 0L) {
@@ -906,6 +912,7 @@ public final class RtPresentationBridge implements AutoCloseable {
             long sharedSkippedDisabled,
             long sharedSkippedUnavailable,
             long sharedFailures,
+            long sharedLaggedFramesPresented,
             long sharedRejectedStaleFrames,
             long sharedRejectedMissingSemaphores,
             long lastSharedSequence,
@@ -933,6 +940,7 @@ public final class RtPresentationBridge implements AutoCloseable {
             String fps,
             String lastFailure,
             String lastSharedFailure,
+            String lastSharedLag,
             String lastSharedSemaphoreWaitFailure,
             TimingSnapshot presentTiming,
             TimingSnapshot cpuUploadTiming,
@@ -947,6 +955,7 @@ public final class RtPresentationBridge implements AutoCloseable {
         public PresentationSummary {
             lastFailure = lastFailure == null ? "" : lastFailure;
             lastSharedFailure = lastSharedFailure == null ? "" : lastSharedFailure;
+            lastSharedLag = lastSharedLag == null ? "" : lastSharedLag;
             lastSharedSemaphoreWaitFailure =
                     lastSharedSemaphoreWaitFailure == null ? "" : lastSharedSemaphoreWaitFailure;
             presentTiming = Objects.requireNonNull(presentTiming, "presentTiming");
@@ -986,6 +995,7 @@ public final class RtPresentationBridge implements AutoCloseable {
                     + ", sharedSkippedDisabled=" + sharedSkippedDisabled
                     + ", sharedSkippedUnavailable=" + sharedSkippedUnavailable
                     + ", sharedFailures=" + sharedFailures
+                    + ", sharedLaggedFramesPresented=" + sharedLaggedFramesPresented
                     + ", sharedRejectedStaleFrames=" + sharedRejectedStaleFrames
                     + ", sharedRejectedMissingSemaphores=" + sharedRejectedMissingSemaphores
                     + ", lastSharedSequence=" + lastSharedSequence
@@ -1011,6 +1021,7 @@ public final class RtPresentationBridge implements AutoCloseable {
                     + ", timing=" + timingLogFragment()
                     + (lastFailure.isBlank() ? "" : ", lastFailure=" + lastFailure)
                     + (lastSharedFailure.isBlank() ? "" : ", lastSharedFailure=" + lastSharedFailure)
+                    + (lastSharedLag.isBlank() ? "" : ", lastSharedLag=" + lastSharedLag)
                     + (lastSharedSemaphoreWaitFailure.isBlank()
                     ? ""
                     : ", lastSharedSemaphoreWaitFailure=" + lastSharedSemaphoreWaitFailure)
@@ -1126,7 +1137,7 @@ public final class RtPresentationBridge implements AutoCloseable {
         return hasCachedSharedImport
                 && latestSharedSequence >= 0L
                 && latestSharedSequence == lastPresentedSharedSequence
-                && sharedFrameFreshEnough(latestSharedSequence, expectedFrameStateSequence);
+                && sharedFramePresentable(latestSharedSequence, expectedFrameStateSequence);
     }
 
     static boolean sharedFrameFreshEnough(long sharedFrameSequence, long expectedFrameStateSequence) {
@@ -1142,10 +1153,41 @@ public final class RtPresentationBridge implements AutoCloseable {
         return expectedFrameStateSequence - sharedFrameSequence <= MAX_SHARED_FRAME_SEQUENCE_LAG;
     }
 
+    static boolean sharedFramePresentable(long sharedFrameSequence, long expectedFrameStateSequence) {
+        if (sharedFrameSequence < 0L) {
+            return false;
+        }
+        if (expectedFrameStateSequence < 0L) {
+            return true;
+        }
+        /*
+         * A completed GPU image is a front buffer, not a promise that RT dispatch
+         * has exactly matched Minecraft's CPU frame counter. UE/RDG-style present
+         * ownership keeps the last completed output visible while the next frame
+         * is still rendering. Reject only impossible/future sequencing here; the
+         * lag itself is telemetry so it can drive performance work without
+         * turning transient RT latency into blue fail-closed flashes.
+         */
+        return sharedFrameSequence <= expectedFrameStateSequence;
+    }
+
     static String staleSharedFrameReason(long sharedFrameSequence, long expectedFrameStateSequence) {
         return "staleSharedFrame:sharedSeq=" + sharedFrameSequence
                 + ", expectedSeq=" + expectedFrameStateSequence
                 + ", maxLag=" + MAX_SHARED_FRAME_SEQUENCE_LAG;
+    }
+
+    static String nonPresentableSharedFrameReason(long sharedFrameSequence, long expectedFrameStateSequence) {
+        return "nonPresentableSharedFrame:sharedSeq=" + sharedFrameSequence
+                + ", expectedSeq=" + expectedFrameStateSequence;
+    }
+
+    private void recordSharedLagIfNeeded(long sharedFrameSequence, long expectedFrameStateSequence) {
+        if (sharedFrameFreshEnough(sharedFrameSequence, expectedFrameStateSequence)) {
+            return;
+        }
+        sharedLaggedFramesPresented++;
+        lastSharedLag = staleSharedFrameReason(sharedFrameSequence, expectedFrameStateSequence);
     }
 
     private record MainTargetInterop(

@@ -25,7 +25,9 @@ layout(set = 0, binding = 6, std430) readonly buffer TexturePixels
 } texturePixels;
 
 const uint BOOTSTRAP_SENTINEL_DIRECTION = 255u;
-const uint TEXTURE_FLAG_ALPHA_CUTOUT = 1u;
+const uint TEXTURE_FLAG_HAS_TRANSPARENT_TEXELS = 1u;
+const uint TEXTURE_INFO_TEXTURE_ID_MASK = 0x3fffffffu;
+const uint TEXTURE_INFO_ALPHA_CUTOUT_BIT = 0x40000000u;
 
 vec2 unpackUv16(uint packedUv)
 {
@@ -57,10 +59,29 @@ vec2 primitiveUv(uint primitiveId, uvec4 faceUv)
     return uv0 * barycentric.x + uv2 * barycentric.y + uv3 * barycentric.z;
 }
 
+uint sectionFaceIndex(uint geometryIndex, uint primitiveId, uint secondGeometryFaceOffset, uint totalFaceCount)
+{
+    uint rawFaceIndex = primitiveId / 2u;
+    if (geometryIndex == 0u || secondGeometryFaceOffset == 0u) {
+        uint firstGeometryFaceCount = secondGeometryFaceOffset == 0u
+            ? totalFaceCount
+            : secondGeometryFaceOffset;
+        return min(rawFaceIndex, max(firstGeometryFaceCount, 1u) - 1u);
+    }
+
+    /*
+     * Any-hit sees the same geometry-local primitive ids as closest-hit. Dense
+     * masked geometry, such as leaf canopies, must therefore use the local face
+     * directly after adding the material-table offset.
+     */
+    uint secondGeometryFaceCount = max(totalFaceCount - secondGeometryFaceOffset, 1u);
+    return secondGeometryFaceOffset + min(rawFaceIndex, secondGeometryFaceCount - 1u);
+}
+
 float sampleTextureAlphaNearest(uint textureId, vec2 uv)
 {
     uvec4 textureRecord = textureRecords.textures[textureId];
-    if ((textureRecord.w & TEXTURE_FLAG_ALPHA_CUTOUT) == 0u) {
+    if ((textureRecord.w & TEXTURE_FLAG_HAS_TRANSPARENT_TEXELS) == 0u) {
         return 1.0;
     }
     uint pixelOffset = textureRecord.x;
@@ -78,20 +99,7 @@ void main()
     uvec4 section = sectionRecords.sections[gl_InstanceCustomIndexEXT];
     uint totalFaceCount = max(section.y, 1u);
     uint secondGeometryFaceOffset = min(section.z, totalFaceCount);
-    uint rawFaceIndex = gl_PrimitiveID / 2u;
-    uint faceIndex;
-    if (gl_GeometryIndexEXT == 0u || secondGeometryFaceOffset == 0u) {
-        uint firstGeometryFaceCount = secondGeometryFaceOffset == 0u
-            ? totalFaceCount
-            : secondGeometryFaceOffset;
-        faceIndex = min(rawFaceIndex, max(firstGeometryFaceCount, 1u) - 1u);
-    } else {
-        uint secondGeometryFaceCount = max(totalFaceCount - secondGeometryFaceOffset, 1u);
-        uint localSecondFaceIndex = rawFaceIndex >= secondGeometryFaceOffset
-            ? rawFaceIndex - secondGeometryFaceOffset
-            : rawFaceIndex;
-        faceIndex = secondGeometryFaceOffset + min(localSecondFaceIndex, secondGeometryFaceCount - 1u);
-    }
+    uint faceIndex = sectionFaceIndex(gl_GeometryIndexEXT, gl_PrimitiveID, secondGeometryFaceOffset, totalFaceCount);
     uint faceRecordIndex = (section.x + faceIndex) * 2u;
     uvec4 face = faceRecords.faces[faceRecordIndex];
     uvec4 faceUv = faceRecords.faces[faceRecordIndex + 1u];
@@ -100,7 +108,10 @@ void main()
         return;
     }
     uint textureInfo = face.w;
-    uint textureId = textureInfo & 0x7fffffffu;
+    if ((textureInfo & TEXTURE_INFO_ALPHA_CUTOUT_BIT) == 0u) {
+        return;
+    }
+    uint textureId = textureInfo & TEXTURE_INFO_TEXTURE_ID_MASK;
 
     if (sampleTextureAlphaNearest(textureId, primitiveUv(gl_PrimitiveID, faceUv)) < 0.5) {
         ignoreIntersectionEXT;

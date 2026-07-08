@@ -24,6 +24,7 @@ public record DynamicRenderScene(
     public static final int MAX_GPU_PRIMITIVES = 64;
     public static final int MAX_GPU_PARTICLES = 256;
     public static final int MAX_GPU_BEAMS = 32;
+    public static final int MAX_GPU_LIGHTS = 64;
 
     private static final DynamicRenderScene EMPTY = new DynamicRenderScene(
             0L,
@@ -162,6 +163,22 @@ public record DynamicRenderScene(
             kind = kind == null ? PrimitiveKind.ENTITY : kind;
             geometryKind = geometryKind == null ? PrimitiveGeometryKind.MODEL : geometryKind;
             debugName = sanitizeDebugName(debugName);
+        }
+
+        /**
+         * Full model geometry participates in the world TLAS because it needs
+         * hardware triangle traversal, material-table indexing, and frame-lifetime
+         * protection. Lightweight impostor/cross-plane/billboard primitives stay
+         * in the per-frame analytic stream; sending particle-like motion through
+         * BLAS/TLAS would force scene graph rebuilds and stall presentation behind
+         * stale-TLAS gates.
+         */
+        public boolean usesTlasGeometry() {
+            return geometryKind == PrimitiveGeometryKind.MODEL;
+        }
+
+        public boolean usesAnalyticFastPath() {
+            return !usesTlasGeometry();
         }
     }
 
