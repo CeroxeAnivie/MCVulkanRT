@@ -21,6 +21,34 @@ The long-term target is not a small visual tweak. The project aims for:
   and high-pressure external gates. Do not preserve weak local structure just
   because a correct fix crosses module boundaries.
 
+## Current Development Gate
+
+The active 0.1.0 route is renderer closure before more Minecraft smoke.
+When a visible RT failure is found, the required order is:
+
+1. Audit the relevant UE5 renderer/RHI/RDG/ray tracing implementation from the
+   local source tree `D:\UnrealEngine-ue5-main`.
+2. Cross-check the matching Minecraft 26.2 behavior from local decompiled
+   sources and vanilla assets, especially baked quad order, sprite UVs,
+   render layers, cutout/transparent materials, fluids, entities, drops,
+   hand/tool composition, resource reload, and section dirty propagation.
+3. Build or extend an MC-outside hardware Vulkan RT stress test that reproduces
+   the Minecraft-visible failure under sustained high pressure. Lightweight toy
+   scenes are not enough for acceptance in this phase.
+4. Fix the RT-native path, rerun the heavy external gate, and only then consider
+   a Minecraft smoke run after user approval.
+
+Do not use vanilla/OpenGL fallback as a success path for the replacement
+renderer. CPU readback is diagnostic only; the primary direction is
+GPU-to-GPU presentation with persistent frame resources and explicit lifetime
+ownership.
+
+Current architecture baseline: RT frame output uses a bounded frame-slot ring
+with per-slot descriptor/output/readback ownership, and the Vulkan command path
+uses reusable command buffer / fence pools. Further FPS work should build on
+this baseline instead of returning to per-frame native allocation or CPU
+readback-shaped presentation.
+
 ## Current Capabilities
 
 - Fabric Loader-only entrypoint for Minecraft Java 26.2.

@@ -60,6 +60,8 @@ public final class RtNativeFluidSceneSelfTest {
             intProperty("mcvulkanrt.rt.fluidStress.mutationsPerBurst", 64);
     private static final int MAX_READY_SNAPSHOT_LAG =
             intProperty("mcvulkanrt.rt.fluidStress.maxReadySnapshotLag", 180);
+    private static final int READBACK_SAMPLE_INTERVAL =
+            intProperty("mcvulkanrt.rt.fluidStress.readbackSampleInterval", 8);
     private static final long MAX_READY_PENDING_FRAME_AGE_MILLIS =
             longProperty("mcvulkanrt.rt.fluidStress.maxReadyPendingFrameAgeMillis", 1500L);
     private static final long MAX_READY_COMPLETION_STALL_MILLIS =
@@ -310,6 +312,7 @@ public final class RtNativeFluidSceneSelfTest {
                     lastExportedSharedFrameSequence,
                     "fluid scene"
             );
+            RtNativeStressGuards.assertCommandAndFencePoolReused(rtCore, "fluid scene");
             require(
                     checksums.size() >= 3,
                     "fluid scene did not visibly change across fill/drain replacements"
@@ -1047,7 +1050,7 @@ public final class RtNativeFluidSceneSelfTest {
         int sectionCapacity = Math.max(4096, TOTAL_SECTIONS * 2);
         long byteCapacity = Math.max(1_610_612_736L, TOTAL_SECTIONS * 512L * 1024L);
         set(previous, "mcvulkanrt.rt.output.readback.enabled", "true");
-        set(previous, "mcvulkanrt.rt.output.readback.interval", "1");
+        set(previous, "mcvulkanrt.rt.output.readback.interval", Integer.toString(READBACK_SAMPLE_INTERVAL));
         set(previous, "mcvulkanrt.rt.output.dispatchInterval", "1");
         set(previous, "mcvulkanrt.rt.output.externalSemaphore.enabled", "false");
         set(previous, "mcvulkanrt.rt.output.width", Integer.toString(OUTPUT_WIDTH));

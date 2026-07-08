@@ -13,23 +13,40 @@ import org.lwjgl.vulkan.VkQueue;
 import org.lwjgl.vulkan.VkSubmitInfo;
 
 import java.nio.LongBuffer;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.List;
 import java.util.Objects;
 
 /**
- * RT backend 专用 command pool。
+ * RT backend 专用 command / fence pool。
  *
- * <p>当前只开放同步的一次性提交，是为了先把 BLAS/TLAS bootstrap 所需的命令录制、
- * 提交和释放纪律固定住。后续帧级 upload/build 可以在这个边界内扩展为 per-frame
- * command buffer，而不把 queue submit 细节散落到每个资源 wrapper。</p>
+ * <p>RT frame dispatch、material upload 和 BLAS/TLAS build 都会频繁提交短命令。
+ * UE5 VulkanRHI 的核心纪律不是每次提交都分配/销毁 command buffer 和 fence，
+ * 而是让已完成的 GPU work 回到可 reset 的池里复用。这里把这条纪律收敛到一个边界：
+ * 调用方只表达“录制一次提交”，资源生命周期由本类统一管理。</p>
  */
 final class RtCommandContext implements AutoCloseable {
     private final VkDevice device;
     private final VkQueue queue;
     private final long commandPool;
+    private final Deque<PooledCommandBuffer> freeCommandBuffers = new ArrayDeque<>();
+    private final Deque<PooledFence> freeFences = new ArrayDeque<>();
+    private final List<PooledCommandBuffer> commandBuffers = new ArrayList<>();
+    private final List<PooledFence> fences = new ArrayList<>();
     private long syncSubmissions;
     private long asyncSubmissions;
     private long asyncCompletions;
     private long asyncPollsNotReady;
+    private long commandBufferAllocations;
+    private long commandBufferReuses;
+    private long commandBufferReturns;
+    private long commandBufferResets;
+    private long fenceAllocations;
+    private long fenceReuses;
+    private long fenceReturns;
+    private long fenceResets;
     private long lastSyncSubmissionNanos;
     private long maxSyncSubmissionNanos;
     private long totalSyncSubmissionNanos;
@@ -57,7 +74,7 @@ final class RtCommandContext implements AutoCloseable {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkCommandPoolCreateInfo createInfo = VkCommandPoolCreateInfo.calloc(stack)
                     .sType$Default()
-                    .flags(VK10.VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK10.VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT)
+                    .flags(VK10.VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT)
                     .queueFamilyIndex(queueFamilyIndex);
 
             LongBuffer poolHandle = stack.longs(0L);
@@ -73,7 +90,8 @@ final class RtCommandContext implements AutoCloseable {
         }
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            VkCommandBuffer commandBuffer = allocatePrimaryCommandBuffer(stack);
+            PooledCommandBuffer pooledCommandBuffer = acquireCommandBuffer(stack);
+            VkCommandBuffer commandBuffer = pooledCommandBuffer.commandBuffer();
             boolean submitted = false;
             try {
                 VkCommandBufferBeginInfo beginInfo = VkCommandBufferBeginInfo.calloc(stack)
@@ -98,7 +116,7 @@ final class RtCommandContext implements AutoCloseable {
                 if (!submitted) {
                     VK10.vkQueueWaitIdle(queue);
                 }
-                VK10.vkFreeCommandBuffers(device, commandPool, stack.pointers(commandBuffer.address()));
+                releaseCommandBuffer(pooledCommandBuffer);
             }
         }
     }
@@ -117,8 +135,9 @@ final class RtCommandContext implements AutoCloseable {
         }
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            VkCommandBuffer commandBuffer = allocatePrimaryCommandBuffer(stack);
-            long fence = 0L;
+            PooledCommandBuffer pooledCommandBuffer = acquireCommandBuffer(stack);
+            VkCommandBuffer commandBuffer = pooledCommandBuffer.commandBuffer();
+            PooledFence pooledFence = null;
             boolean submitted = false;
             try {
                 VkCommandBufferBeginInfo beginInfo = VkCommandBufferBeginInfo.calloc(stack)
@@ -130,10 +149,7 @@ final class RtCommandContext implements AutoCloseable {
 
                 checkVk(VK10.vkEndCommandBuffer(commandBuffer), "vkEndCommandBuffer.async");
 
-                VkFenceCreateInfo fenceInfo = VkFenceCreateInfo.calloc(stack).sType$Default();
-                LongBuffer fenceHandle = stack.longs(0L);
-                checkVk(VK10.vkCreateFence(device, fenceInfo, null, fenceHandle), "vkCreateFence.async");
-                fence = fenceHandle.get(0);
+                pooledFence = acquireFence(stack);
 
                 VkSubmitInfo.Buffer submitInfo = VkSubmitInfo.calloc(1, stack)
                         .sType$Default()
@@ -142,16 +158,16 @@ final class RtCommandContext implements AutoCloseable {
                     submitInfo.pSignalSemaphores(stack.longs(signalSemaphore.semaphore()));
                 }
                 long submitStart = System.nanoTime();
-                checkVk(VK10.vkQueueSubmit(queue, submitInfo, fence), "vkQueueSubmit.async");
+                checkVk(VK10.vkQueueSubmit(queue, submitInfo, pooledFence.fence()), "vkQueueSubmit.async");
                 submitted = true;
                 recordAsyncSubmit(System.nanoTime() - submitStart);
-                return new AsyncSubmission(commandBuffer, fence, submitStart);
+                return new AsyncSubmission(pooledCommandBuffer, pooledFence, submitStart);
             } finally {
                 if (!submitted) {
-                    if (fence != 0L) {
-                        VK10.vkDestroyFence(device, fence, null);
+                    if (pooledFence != null) {
+                        releaseFence(pooledFence);
                     }
-                    VK10.vkFreeCommandBuffers(device, commandPool, stack.pointers(commandBuffer.address()));
+                    releaseCommandBuffer(pooledCommandBuffer);
                 }
             }
         }
@@ -165,6 +181,18 @@ final class RtCommandContext implements AutoCloseable {
                 + ", asyncSubmissions=" + asyncSubmissions
                 + ", asyncCompletions=" + asyncCompletions
                 + ", asyncPollsNotReady=" + asyncPollsNotReady
+                + ", commandBufferPoolSize=" + commandBuffers.size()
+                + ", freeCommandBuffers=" + freeCommandBuffers.size()
+                + ", commandBufferAllocations=" + commandBufferAllocations
+                + ", commandBufferReuses=" + commandBufferReuses
+                + ", commandBufferReturns=" + commandBufferReturns
+                + ", commandBufferResets=" + commandBufferResets
+                + ", fencePoolSize=" + fences.size()
+                + ", freeFences=" + freeFences.size()
+                + ", fenceAllocations=" + fenceAllocations
+                + ", fenceReuses=" + fenceReuses
+                + ", fenceReturns=" + fenceReturns
+                + ", fenceResets=" + fenceResets
                 + ", lastSubmissionMillis=" + nanosToMillis(lastSyncSubmissionNanos)
                 + ", maxSubmissionMillis=" + nanosToMillis(maxSyncSubmissionNanos)
                 + ", totalSubmissionMillis=" + nanosToMillis(totalSyncSubmissionNanos)
@@ -187,10 +215,24 @@ final class RtCommandContext implements AutoCloseable {
         }
         closed = true;
         VK10.vkQueueWaitIdle(queue);
+        for (PooledFence fence : fences) {
+            fence.destroy(device);
+        }
+        freeFences.clear();
+        fences.clear();
+        freeCommandBuffers.clear();
+        commandBuffers.clear();
         VK10.vkDestroyCommandPool(device, commandPool, null);
     }
 
-    private VkCommandBuffer allocatePrimaryCommandBuffer(MemoryStack stack) {
+    private PooledCommandBuffer acquireCommandBuffer(MemoryStack stack) {
+        PooledCommandBuffer commandBuffer = freeCommandBuffers.pollFirst();
+        if (commandBuffer != null) {
+            commandBuffer.acquire();
+            commandBufferReuses++;
+            return commandBuffer;
+        }
+
         VkCommandBufferAllocateInfo allocateInfo = VkCommandBufferAllocateInfo.calloc(stack)
                 .sType$Default()
                 .commandPool(commandPool)
@@ -199,7 +241,55 @@ final class RtCommandContext implements AutoCloseable {
 
         PointerBuffer commandBufferHandle = stack.mallocPointer(1);
         checkVk(VK10.vkAllocateCommandBuffers(device, allocateInfo, commandBufferHandle), "vkAllocateCommandBuffers");
-        return new VkCommandBuffer(commandBufferHandle.get(0), device);
+        PooledCommandBuffer allocated = new PooledCommandBuffer(new VkCommandBuffer(commandBufferHandle.get(0), device));
+        allocated.acquire();
+        commandBuffers.add(allocated);
+        commandBufferAllocations++;
+        return allocated;
+    }
+
+    private PooledFence acquireFence(MemoryStack stack) {
+        PooledFence fence = freeFences.pollFirst();
+        if (fence != null) {
+            fence.acquire();
+            fenceReuses++;
+            return fence;
+        }
+
+        VkFenceCreateInfo fenceInfo = VkFenceCreateInfo.calloc(stack).sType$Default();
+        LongBuffer fenceHandle = stack.longs(0L);
+        checkVk(VK10.vkCreateFence(device, fenceInfo, null, fenceHandle), "vkCreateFence.async");
+        PooledFence allocated = new PooledFence(fenceHandle.get(0));
+        allocated.acquire();
+        fences.add(allocated);
+        fenceAllocations++;
+        return allocated;
+    }
+
+    private void releaseCommandBuffer(PooledCommandBuffer commandBuffer) {
+        Objects.requireNonNull(commandBuffer, "commandBuffer");
+        if (closed || commandBuffer.released()) {
+            return;
+        }
+        checkVk(VK10.vkResetCommandBuffer(commandBuffer.commandBuffer(), 0), "vkResetCommandBuffer.reuse");
+        commandBuffer.release();
+        freeCommandBuffers.addLast(commandBuffer);
+        commandBufferReturns++;
+        commandBufferResets++;
+    }
+
+    private void releaseFence(PooledFence fence) {
+        Objects.requireNonNull(fence, "fence");
+        if (closed || fence.released()) {
+            return;
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            checkVk(VK10.vkResetFences(device, stack.longs(fence.fence())), "vkResetFences.reuse");
+        }
+        fence.release();
+        freeFences.addLast(fence);
+        fenceReturns++;
+        fenceResets++;
     }
 
     private void recordSyncSubmission(long elapsedNanos) {
@@ -220,6 +310,21 @@ final class RtCommandContext implements AutoCloseable {
         lastAsyncLatencyNanos = elapsedNanos;
         totalAsyncLatencyNanos += elapsedNanos;
         maxAsyncLatencyNanos = Math.max(maxAsyncLatencyNanos, elapsedNanos);
+    }
+
+    private void releaseCompletedAsyncSubmission(
+            PooledCommandBuffer commandBuffer,
+            PooledFence fence,
+            long completionNanos,
+            long submitStartNanos
+    ) {
+        if (closed) {
+            return;
+        }
+        recordAsyncCompletionLatency(completionNanos - submitStartNanos);
+        asyncCompletions++;
+        releaseCommandBuffer(commandBuffer);
+        releaseFence(fence);
     }
 
     private static long nanosToMillis(long nanos) {
@@ -248,18 +353,89 @@ final class RtCommandContext implements AutoCloseable {
         void record(VkCommandBuffer commandBuffer, MemoryStack stack);
     }
 
-    final class AsyncSubmission implements AutoCloseable {
+    private static final class PooledCommandBuffer {
         private final VkCommandBuffer commandBuffer;
-        private final long fence;
-        private final long submitStartNanos;
-        private boolean released;
+        private boolean released = true;
 
-        private AsyncSubmission(VkCommandBuffer commandBuffer, long fence, long submitStartNanos) {
+        private PooledCommandBuffer(VkCommandBuffer commandBuffer) {
             this.commandBuffer = Objects.requireNonNull(commandBuffer, "commandBuffer");
+        }
+
+        private VkCommandBuffer commandBuffer() {
+            return commandBuffer;
+        }
+
+        private void acquire() {
+            if (!released) {
+                throw new IllegalStateException("RT command buffer is already leased");
+            }
+            released = false;
+        }
+
+        private void release() {
+            if (released) {
+                throw new IllegalStateException("RT command buffer was already returned");
+            }
+            released = true;
+        }
+
+        private boolean released() {
+            return released;
+        }
+    }
+
+    private static final class PooledFence {
+        private long fence;
+        private boolean released = true;
+
+        private PooledFence(long fence) {
             if (fence == 0L) {
                 throw new IllegalArgumentException("fence must not be null");
             }
             this.fence = fence;
+        }
+
+        private long fence() {
+            return fence;
+        }
+
+        private void acquire() {
+            if (!released) {
+                throw new IllegalStateException("RT fence is already leased");
+            }
+            released = false;
+        }
+
+        private void release() {
+            if (released) {
+                throw new IllegalStateException("RT fence was already returned");
+            }
+            released = true;
+        }
+
+        private boolean released() {
+            return released;
+        }
+
+        private void destroy(VkDevice device) {
+            if (fence == 0L) {
+                return;
+            }
+            VK10.vkDestroyFence(device, fence, null);
+            fence = 0L;
+            released = true;
+        }
+    }
+
+    final class AsyncSubmission implements AutoCloseable {
+        private final PooledCommandBuffer commandBuffer;
+        private final PooledFence fence;
+        private final long submitStartNanos;
+        private boolean released;
+
+        private AsyncSubmission(PooledCommandBuffer commandBuffer, PooledFence fence, long submitStartNanos) {
+            this.commandBuffer = Objects.requireNonNull(commandBuffer, "commandBuffer");
+            this.fence = Objects.requireNonNull(fence, "fence");
             this.submitStartNanos = submitStartNanos;
         }
 
@@ -267,14 +443,20 @@ final class RtCommandContext implements AutoCloseable {
             if (released) {
                 return true;
             }
-            int status = VK10.vkGetFenceStatus(device, fence);
-            if (status == VK10.VK_NOT_READY) {
-                asyncPollsNotReady++;
-                return false;
+            synchronized (RtCommandContext.this) {
+                if (closed) {
+                    released = true;
+                    return true;
+                }
+                int status = VK10.vkGetFenceStatus(device, fence.fence());
+                if (status == VK10.VK_NOT_READY) {
+                    asyncPollsNotReady++;
+                    return false;
+                }
+                checkVk(status, "vkGetFenceStatus.async");
+                releaseCompleted(System.nanoTime());
+                return true;
             }
-            checkVk(status, "vkGetFenceStatus.async");
-            releaseCompleted(System.nanoTime());
-            return true;
         }
 
         @Override
@@ -282,8 +464,14 @@ final class RtCommandContext implements AutoCloseable {
             if (released) {
                 return;
             }
-            checkVk(VK10.vkWaitForFences(device, fence, true, -1L), "vkWaitForFences.asyncClose");
-            releaseCompleted(System.nanoTime());
+            synchronized (RtCommandContext.this) {
+                if (closed) {
+                    released = true;
+                    return;
+                }
+                checkVk(VK10.vkWaitForFences(device, fence.fence(), true, -1L), "vkWaitForFences.asyncClose");
+                releaseCompleted(System.nanoTime());
+            }
         }
 
         private void releaseCompleted(long completionNanos) {
@@ -291,13 +479,7 @@ final class RtCommandContext implements AutoCloseable {
                 return;
             }
             released = true;
-            recordAsyncCompletionLatency(completionNanos - submitStartNanos);
-            asyncCompletions++;
-            try (MemoryStack stack = MemoryStack.stackPush()) {
-                VK10.vkFreeCommandBuffers(device, commandPool, stack.pointers(commandBuffer.address()));
-            } finally {
-                VK10.vkDestroyFence(device, fence, null);
-            }
+            releaseCompletedAsyncSubmission(commandBuffer, fence, completionNanos, submitStartNanos);
         }
     }
 }

@@ -70,6 +70,7 @@ public final class RtCoreSelfTest {
         enablesReadbackWhenPresentationNeedsCpuFrames();
         followsRenderTargetForVisibleRtOutput();
         throttlesDiagnosticFrameDispatchAndReadback();
+        boundsFrameResourceRingSizeForGpuToGpuOutput();
         gatesPresentationReadbackWithoutDisablingDiagnostics();
         keepsSharedFrameAvailableDuringBackBufferDispatch();
         requiresExternalMemoryAndSemaphoreForSharedPresentation();
@@ -1214,6 +1215,43 @@ public final class RtCoreSelfTest {
         } finally {
             restoreProperty(RtRayTracingPipeline.FRAME_DISPATCH_INTERVAL_PROPERTY, previousDispatchInterval);
             restoreProperty(RtRayTracingPipeline.FRAME_READBACK_INTERVAL_PROPERTY, previousReadbackInterval);
+        }
+    }
+
+    private static void boundsFrameResourceRingSizeForGpuToGpuOutput() {
+        String previousRingSize = System.getProperty(RtRayTracingPipeline.FRAME_RESOURCE_RING_SIZE_PROPERTY);
+        try {
+            System.clearProperty(RtRayTracingPipeline.FRAME_RESOURCE_RING_SIZE_PROPERTY);
+            require(
+                    RtRayTracingPipeline.frameResourceRingSizeByProperties() == 3,
+                    "default RT frame resource ring should keep a writable slot separate from the latest shared frame"
+            );
+
+            System.setProperty(RtRayTracingPipeline.FRAME_RESOURCE_RING_SIZE_PROPERTY, "1");
+            require(
+                    RtRayTracingPipeline.frameResourceRingSizeByProperties() == 2,
+                    "frame resource ring must never shrink below double buffering"
+            );
+
+            System.setProperty(RtRayTracingPipeline.FRAME_RESOURCE_RING_SIZE_PROPERTY, "4");
+            require(
+                    RtRayTracingPipeline.frameResourceRingSizeByProperties() == 4,
+                    "valid frame resource ring override should be accepted for heavy external gates"
+            );
+
+            System.setProperty(RtRayTracingPipeline.FRAME_RESOURCE_RING_SIZE_PROPERTY, "64");
+            require(
+                    RtRayTracingPipeline.frameResourceRingSizeByProperties() == 6,
+                    "frame resource ring override should be capped to avoid runaway exportable image allocation"
+            );
+
+            System.setProperty(RtRayTracingPipeline.FRAME_RESOURCE_RING_SIZE_PROPERTY, "bad");
+            require(
+                    RtRayTracingPipeline.frameResourceRingSizeByProperties() == 3,
+                    "invalid frame resource ring override should fall back to the default"
+            );
+        } finally {
+            restoreProperty(RtRayTracingPipeline.FRAME_RESOURCE_RING_SIZE_PROPERTY, previousRingSize);
         }
     }
 

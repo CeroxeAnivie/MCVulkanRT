@@ -158,8 +158,56 @@ final class RtNativeStressGuards {
         );
     }
 
+    static void assertCommandAndFencePoolReused(RtCore rtCore, String label) {
+        String summary = rtCore.summary().asLogFragment();
+        long commandBufferAllocations = sumSummaryLong(summary, "commandBufferAllocations");
+        long commandBufferReuses = sumSummaryLong(summary, "commandBufferReuses");
+        long fenceAllocations = sumSummaryLong(summary, "fenceAllocations");
+        long fenceReuses = sumSummaryLong(summary, "fenceReuses");
+        require(
+                commandBufferAllocations > 0L,
+                label + " did not allocate any RT command buffers; summary=" + summary
+        );
+        require(
+                fenceAllocations > 0L,
+                label + " did not allocate any RT fences; summary=" + summary
+        );
+        require(
+                commandBufferReuses > 0L,
+                label + " never reused RT command buffers under sustained load; summary=" + summary
+        );
+        require(
+                fenceReuses > 0L,
+                label + " never reused RT fences under sustained load; summary=" + summary
+        );
+    }
+
     private static int pathologicalPixelCount(int totalPixels) {
         return (int) Math.floor(totalPixels * PATHOLOGICAL_FRAME_FRACTION);
+    }
+
+    private static long sumSummaryLong(String summary, String key) {
+        long sum = 0L;
+        boolean present = false;
+        String prefix = key + "=";
+        int searchFrom = 0;
+        while (searchFrom < summary.length()) {
+            int start = summary.indexOf(prefix, searchFrom);
+            if (start < 0) {
+                break;
+            }
+            present = true;
+            int valueStart = start + prefix.length();
+            int valueEnd = valueStart;
+            while (valueEnd < summary.length() && Character.isDigit(summary.charAt(valueEnd))) {
+                valueEnd++;
+            }
+            require(valueEnd > valueStart, "summary key has no numeric value: " + key + "; summary=" + summary);
+            sum += Long.parseLong(summary.substring(valueStart, valueEnd));
+            searchFrom = valueEnd;
+        }
+        require(present, "summary key was not present: " + key + "; summary=" + summary);
+        return sum;
     }
 
     private static void require(boolean condition, String message) {
