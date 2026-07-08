@@ -132,6 +132,13 @@ externalSemaphoreProbe{..., successful=...}
 - `RtWorldTlasCache` 已加入显式 block mutation/removal 的 force-current-revision 路径。普通 streaming 仍可被 transient-empty protection 与 rebuild coalescing 保护，但挖方块/移除 section 这种 gameplay-visible mutation 不能被空世界保护或积压合并隐藏，否则会出现“碰撞已消失但 RT 画面仍显示旧方块”的错误。
 - 本轮验证未启动 Minecraft：`rtCoreSelfTest`、`rtNativeMicroSceneSelfTest`、`rtNativeMaskedMaterialStressSelfTest`、`rtNativeStressSceneSelfTest` 与 `check` 均已在 GraalVM Java 25 / offline Gradle 下通过。关键外部指标：micro dynamic deletion 的中心像素分别从 `0xff2222b5` 变为 `0xff51a11b`、从 `0xff2228bc` 变为 `0xffbc9428`；masked stress 为 861 sections / 240 sustained frames / 30 dynamic bursts / averageCompletedFps≈25.37；stress scene 为 768 sections / 420 sustained frames / 35 dynamic bursts / averageCompletedFps≈33.41。
 
+## 2026-07-08 Shared Frame 与 MC 语义补强
+
+- 参考本机 UE5 RHI/VulkanRHI 的工程约束，本轮没有复制 UE5 源码，而是把“completed frame 必须进入可导出的 shared GPU frame”“frame resource 不能输出病态整帧”落成 MC 外测试 gate。新增 `RtNativeStressGuards`，由 `rtNativeStressSceneSelfTest` 和 `rtNativeMaskedMaterialStressSelfTest` 共用，拒绝 all-miss/sky、近乎全白、近乎全黑，以及 completed RT frame 未能导出 shared GPU frame 的情况。
+- 新增 Gradle 聚合任务 `rtNativeExternalGate`。它串联 `rtNativeMicroSceneSelfTest`、`rtNativeStressSceneSelfTest`、`rtNativeMaskedMaterialStressSelfTest`，作为后续 Minecraft 可视 smoke 前的硬件外部 gate。
+- 本轮继续只读审计 `26.2-RT-TEST.jar`：`BakedQuad` = 4 positions + 4 packed UV + direction + `MaterialInfo`；`MaterialInfo` = sprite/layer/itemRenderType/tintIndex/shade/lightEmission；`ModelBlockRenderer` 区分 directional quads 与 `getQuads(null)` non-directional quads，并通过 tint source 乘色；`SectionRenderDispatcher.RenderSection` 的 mesh replacement 会触发 `onSectionMeshUpdate`；`FluidRenderer` 是独立流体路径，包含 fluid height、overlay、neighbor occlusion、light coords 和部分反向顶点输出。这些事实已同步到 `docs/AUDIT-26.2.md`。
+- 新 gate 验证结果：`rtNativeStressSceneSelfTest` 通过，768 sections / 420 sustained frames / 35 dynamic bursts / averageCompletedFps≈52.61；`rtNativeMaskedMaterialStressSelfTest` 通过，861 sections / 240 sustained frames / 30 dynamic bursts / averageCompletedFps≈57.80。两个结果均未启动 Minecraft。
+
 ## 常用验证命令
 
 离线验证：
@@ -146,6 +153,7 @@ $env:GRADLE_OPTS = '-Dfile.encoding=UTF-8'
 .\gradlew.bat rtNativeMicroSceneSelfTest --no-daemon --offline --console=plain
 .\gradlew.bat rtNativeMaskedMaterialStressSelfTest --no-daemon --offline --console=plain
 .\gradlew.bat rtNativeStressSceneSelfTest --no-daemon --offline --console=plain
+.\gradlew.bat rtNativeExternalGate --no-daemon --offline --console=plain
 .\gradlew.bat check --no-daemon --offline --console=plain
 ```
 

@@ -34,6 +34,17 @@ RenderSystem
 
 快速扫描没有发现明显的 ray tracing 或 acceleration structure 类，因此不能把它等同于硬件 RTX backend。
 
+## 2026-07-08 渲染语义字节码审计
+
+使用 GraalVM Java 25 对 `26.2-RT-TEST.jar` 做只读 `javap -p -c` 审计，未反编译或复制源码进仓库。与 RT 替换管线直接相关的事实：
+
+- `BakedQuad` 是 record，包含 4 个 position、4 个 packed UV、`Direction direction` 和 `BakedQuad.MaterialInfo`。外部测试必须按 MC baked quad 顶点/UV 顺序验证，不能只测“任意两个三角形能显示”。
+- `BakedQuad.MaterialInfo` 包含 `TextureAtlasSprite sprite`、`ChunkSectionLayer layer`、`RenderType itemRenderType`、`tintIndex`、`shade`、`lightEmission`；`flags()` 会把 translucent layer 和 animated sprite 编成 material flags。RT material table 必须保留 layer/cutout/translucent/tint/shade/lightEmission 语义。
+- `ModelBlockRenderer.tesselateBlock` 会按 block offset 修正位置，并在 AO/flat 两条路径中分别处理 directional quads 与 non-directional quads。Directional quads 先走 `shouldRenderFace`，non-directional quads 通过 `getQuads(null)` 输出；草、十字面、可可豆这类平面/非完整方块不能被当作普通方块面推断。
+- `ModelBlockRenderer.putQuadWithTint` 会在 `tintIndex != -1` 时通过 `BlockColors` / `BlockTintSource` 计算并乘到 quad instance；草叶颜色错误不能只归因于贴图，需要保留 tint source 输入。
+- `SectionRenderDispatcher.RenderSection` 使用 `AtomicReference<SectionMesh>` 持有当前 mesh，`setSectionMesh` 后会触发 `onSectionMeshUpdate` consumer；RT scene 的 section mesh / BLAS / TLAS / descriptor revision 必须跟这个 replacement 语义对齐。
+- `FluidRenderer` 是独立路径，不是 terrain baked quad 的子集。它计算 fluid height、overlay material、neighbor face occlusion、light coords，并在部分场景追加反向顶点；水/岩浆和液体内视野需要单独 RT-native geometry/material gate。
+
 ## 初步 Hook 面
 
 ```text

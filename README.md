@@ -107,6 +107,17 @@ $env:Path = "$env:JAVA_HOME\bin;$env:Path"
 .\gradlew.bat check remapJar --no-daemon --console=plain
 ```
 
+Run the hardware-backed MC-outside gate before any visual Minecraft smoke:
+
+```powershell
+$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+$env:JAVA_HOME = 'C:\Program Files\Java\graalvm-jdk-25.0.3+9.1'
+$env:Path = "$env:JAVA_HOME\bin;$env:Path"
+$env:GRADLE_OPTS = '-Dfile.encoding=UTF-8'
+.\gradlew.bat rtNativeExternalGate --no-daemon --offline --console=plain
+```
+
 Deploy the remapped jar to the local HMCL test version:
 
 ```powershell
