@@ -118,6 +118,10 @@ $env:GRADLE_OPTS = '-Dfile.encoding=UTF-8'
 .\gradlew.bat rtNativeExternalGate --no-daemon --offline --console=plain
 ```
 
+`rtNativeExternalGate` currently runs the micro dynamic scene, general stress
+scene, masked/cutout material stress scene, and fluid surface/drain stress
+scene without launching Minecraft.
+
 Deploy the remapped jar to the local HMCL test version:
 
 ```powershell

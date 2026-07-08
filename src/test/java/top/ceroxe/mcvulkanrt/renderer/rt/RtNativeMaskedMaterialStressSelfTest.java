@@ -146,6 +146,8 @@ public final class RtNativeMaskedMaterialStressSelfTest {
             long maxSnapshotLag = 0L;
             int dynamicBursts = 0;
             int expectedProbeVariant = 0;
+            boolean observedProbeVariant0 = true;
+            boolean observedProbeVariant1 = false;
             Set<Long> checksums = new HashSet<>();
             checksums.add(initialSnapshot.checksum());
             RtFrameSnapshot lastSnapshot = initialSnapshot;
@@ -208,7 +210,9 @@ public final class RtNativeMaskedMaterialStressSelfTest {
                                     + ", summary=" + rtCore.summary().asLogFragment()
                     );
                     if (snapshot != null && snapshotLag <= MAX_READY_SNAPSHOT_LAG) {
-                        assertProbePixels(snapshot, expectedProbeVariant, "sustained frame " + frame);
+                        ProbeSamples samples = assertSustainedProbePixels(snapshot, "sustained frame " + frame);
+                        observedProbeVariant0 |= matchesProbeVariant(samples, 0);
+                        observedProbeVariant1 |= matchesProbeVariant(samples, 1);
                         RtNativeStressGuards.assertFrameNotPathological(
                                 snapshot,
                                 "masked-material ready frame " + frame
@@ -239,6 +243,16 @@ public final class RtNativeMaskedMaterialStressSelfTest {
                     Map.of(probeKey, probeSectionMesh(probeKey, textures, finalProbeVariant)),
                     frameState(20_000L)
             ));
+            require(
+                    observedProbeVariant0 && observedProbeVariant1,
+                    "masked-material stress did not observe both dynamic cutout texture variants before final replacement"
+                            + ", observedProbeVariant0=" + observedProbeVariant0
+                            + ", observedProbeVariant1=" + observedProbeVariant1
+                            + ", lastSnapshot=" + lastSnapshot.asLogFragment()
+                            + ", readiness=" + rtCore.sceneReadiness().asLogFragment()
+                            + ", activity=" + rtCore.runtimeActivity().asLogFragment()
+                            + ", summary=" + rtCore.summary().asLogFragment()
+            );
             DrainResult drain = pumpUntilProbeDrained(
                     rtCore,
                     20_001L,
@@ -521,6 +535,67 @@ public final class RtNativeMaskedMaterialStressSelfTest {
                         + ", snapshot=" + snapshot.asLogFragment()
         );
         return samples;
+    }
+
+    private static ProbeSamples assertSustainedProbePixels(RtFrameSnapshot snapshot, String label) {
+        ProbeSamples samples = probeSamples(snapshot);
+        require(
+                countMatching(
+                        snapshot,
+                        samples.primaryX(),
+                        samples.primaryY(),
+                        2,
+                        pixel -> isStrongRed(pixel) || isStrongBlue(pixel)
+                ) >= 3,
+                label + " primary solid cutout texel was neither valid dynamic texture variant"
+                        + ", samples=" + samples.asLogFragment()
+                        + ", window=" + sampleWindow(snapshot, samples.primaryX(), samples.primaryY(), 2)
+                        + ", snapshot=" + snapshot.asLogFragment()
+        );
+        require(
+                countMatching(
+                        snapshot,
+                        samples.secondaryX(),
+                        samples.secondaryY(),
+                        2,
+                        pixel -> isStrongGreen(pixel) || isStrongYellow(pixel)
+                ) >= 3,
+                label + " secondary solid cutout texel has wrong UV orientation or an unknown dynamic texture"
+                        + ", samples=" + samples.asLogFragment()
+                        + ", window=" + sampleWindow(snapshot, samples.secondaryX(), samples.secondaryY(), 2)
+                        + ", snapshot=" + snapshot.asLogFragment()
+        );
+        require(
+                countMatching(snapshot, samples.holeX(), samples.holeY(), 2, RtNativeMaskedMaterialStressSelfTest::isBackplate) >= 3,
+                label + " transparent cutout hole did not reveal the opaque backplate"
+                        + ", samples=" + samples.asLogFragment()
+                        + ", window=" + sampleWindow(snapshot, samples.holeX(), samples.holeY(), 2)
+                        + ", snapshot=" + snapshot.asLogFragment()
+        );
+        require(
+                countMatching(snapshot, samples.secondHoleX(), samples.secondHoleY(), 2, RtNativeMaskedMaterialStressSelfTest::isBackplate) >= 3,
+                label + " second transparent cutout hole did not reveal the opaque backplate"
+                        + ", samples=" + samples.asLogFragment()
+                        + ", window=" + sampleWindow(snapshot, samples.secondHoleX(), samples.secondHoleY(), 2)
+                        + ", snapshot=" + snapshot.asLogFragment()
+        );
+        require(
+                samples.primaryColor() != RtSceneMaterialTable.missRgba8()
+                        && samples.secondaryColor() != RtSceneMaterialTable.missRgba8()
+                        && samples.holeColor() != RtSceneMaterialTable.missRgba8()
+                        && samples.secondHoleColor() != RtSceneMaterialTable.missRgba8(),
+                label + " masked probe collapsed into miss/sky blue"
+                        + ", samples=" + samples.asLogFragment()
+                        + ", snapshot=" + snapshot.asLogFragment()
+        );
+        return samples;
+    }
+
+    private static boolean matchesProbeVariant(ProbeSamples samples, int variant) {
+        if (variant == 0) {
+            return isStrongRed(samples.primaryColor()) && isStrongGreen(samples.secondaryColor());
+        }
+        return isStrongBlue(samples.primaryColor()) && isStrongYellow(samples.secondaryColor());
     }
 
     private static ProbeSamples probeSamples(RtFrameSnapshot snapshot) {

@@ -45,6 +45,12 @@ RenderSystem
 - `SectionRenderDispatcher.RenderSection` 使用 `AtomicReference<SectionMesh>` 持有当前 mesh，`setSectionMesh` 后会触发 `onSectionMeshUpdate` consumer；RT scene 的 section mesh / BLAS / TLAS / descriptor revision 必须跟这个 replacement 语义对齐。
 - `FluidRenderer` 是独立路径，不是 terrain baked quad 的子集。它计算 fluid height、overlay material、neighbor face occlusion、light coords，并在部分场景追加反向顶点；水/岩浆和液体内视野需要单独 RT-native geometry/material gate。
 
+## 2026-07-08 MC-outside fluid gate mapping
+
+- `rtNativeFluidSceneSelfTest` now maps this audit finding into a hardware-backed external gate. It does not claim complete `FluidRenderer` parity yet; it specifically guards the visible terrain fluid surface/drain failure class before the next Minecraft smoke.
+- The gate pairs prepared fluid/solid/cutout section meshes with `SectionVoxelSnapshot` fluid facts, then verifies sustained water material replacement, final drain-to-backplate replacement, non-pathological RT output, and completed-frame shared GPU export.
+- Remaining Minecraft-specific fluid work: real fluid height/overlay sampling, same-fluid neighbor occlusion parity, lava material behavior, inside-fluid camera view, and composition with entities/drops/hand/weather.
+
 ## 初步 Hook 面
 
 ```text
