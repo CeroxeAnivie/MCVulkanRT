@@ -6,6 +6,7 @@ layout(location = 0) rayPayloadInEXT vec4 payload;
 layout(set = 0, binding = 7, std430) readonly buffer DynamicSceneBuffer
 {
     uvec4 info;
+    uvec4 counts;
     vec4 skyZenith;
     vec4 skyHorizon;
     vec4 primaryLightDirectionIntensity;
@@ -61,5 +62,5 @@ vec3 dynamicSkyColor(vec3 rayDirection)
 
 void main()
 {
-    payload = vec4(dynamicSkyColor(normalize(gl_WorldRayDirectionEXT)), 1.0);
+    payload = vec4(dynamicSkyColor(normalize(gl_WorldRayDirectionEXT)), -1.0);
 }

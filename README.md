@@ -66,6 +66,12 @@ readback-shaped presentation.
 - GPU-visible dynamic scene SSBO in the RT pipeline. Each frame slot owns its
   own dynamic scene buffer, so sky/celestial/light updates can be uploaded
   without racing pending RT frames or terrain material descriptor refreshes.
+- Bounded GPU dynamic-object fast path for the first non-terrain visual closure:
+  raygen reads the per-slot dynamic scene SSBO and analytically intersects
+  primitive impostors, billboard particles, and beams against the camera ray,
+  using the terrain RT hit distance for occlusion. This is not the final
+  high-polygon entity BLAS/TLAS path, but it is RT-native and guarded outside
+  Minecraft.
 - Delayed Vulkan RT capability gate.
 - Production RTCore path that creates an independent Vulkan instance, logical
   device, queue, VMA allocator, command pool, device-address buffers,
@@ -159,8 +165,9 @@ $env:GRADLE_OPTS = '-Dfile.encoding=UTF-8'
 ```
 
 `rtNativeExternalGate` currently runs the micro dynamic scene, dynamic sky /
-celestial scene, general stress scene, masked/cutout material stress scene, and
-fluid surface/drain stress scene without launching Minecraft.
+celestial scene, dynamic primitive/particle/beam scene, general stress scene,
+masked/cutout material stress scene, and fluid surface/drain stress scene
+without launching Minecraft.
 
 Deploy the remapped jar to the local HMCL test version:
 

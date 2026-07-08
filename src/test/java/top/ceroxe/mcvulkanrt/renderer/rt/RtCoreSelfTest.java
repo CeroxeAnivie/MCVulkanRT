@@ -19,6 +19,8 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -64,6 +66,7 @@ public final class RtCoreSelfTest {
         keepsSplitAlphaCutoutMaterialRecordsAlignedWithGeometrySegments();
         tracksMaterialSnapshotSignatureWithoutRetainingUploadedPayload();
         rejectsMismatchedTlasMaterialSnapshots();
+        packsDynamicSceneWithStableLayout();
         packsFrameUniformsWithStableLayout();
         packsFrameUniformsFromCapturedCameraBasis();
         derivesCameraRaysFromCapturedProjectionForPlayerMotion();
@@ -972,6 +975,61 @@ public final class RtCoreSelfTest {
                 0L
         ));
         require(failure instanceof IllegalArgumentException, "TLAS input must reject mismatched material snapshots");
+    }
+
+    private static void packsDynamicSceneWithStableLayout() {
+        DynamicRenderScene scene = representativeDynamicScene(91L);
+        byte[] packed = RtRayTracingPipeline.packDynamicScene(scene);
+        ByteBuffer buffer = ByteBuffer.wrap(packed).order(ByteOrder.LITTLE_ENDIAN);
+
+        require(buffer.getInt(0) == 91, "dynamic scene revision low word mismatch");
+        require(buffer.getInt(4) == 0, "dynamic scene revision high word mismatch");
+        require(buffer.getInt(8) == 1, "dynamic scene celestial count mismatch");
+        require(buffer.getInt(12) == 1, "dynamic scene active flag mismatch");
+        require(buffer.getInt(16) == 1, "dynamic scene primitive count mismatch");
+        require(buffer.getInt(20) == 1, "dynamic scene particle count mismatch");
+        require(buffer.getInt(24) == 1, "dynamic scene beam count mismatch");
+
+        int headerBytes = 6 * 16;
+        int celestialDirectionBytes = headerBytes;
+        int celestialColorBytes = celestialDirectionBytes + 8 * 16;
+        int primitivePositionBytes = celestialColorBytes + 8 * 16;
+        int primitiveColorBytes = primitivePositionBytes + 64 * 16;
+        int particlePositionBytes = primitiveColorBytes + 64 * 16;
+        int particleColorBytes = particlePositionBytes + 256 * 16;
+        int beamStartBytes = particleColorBytes + 256 * 16;
+        int beamEndBytes = beamStartBytes + 32 * 16;
+        int beamColorBytes = beamEndBytes + 32 * 16;
+
+        DynamicRenderScene.DynamicPrimitive primitive = scene.primitives().get(0);
+        requireNear(buffer.getFloat(primitivePositionBytes), (float) primitive.x(), "primitive x mismatch");
+        requireNear(buffer.getFloat(primitivePositionBytes + 4), (float) primitive.y(), "primitive y mismatch");
+        requireNear(buffer.getFloat(primitivePositionBytes + 8), (float) primitive.z(), "primitive z mismatch");
+        requireNear(buffer.getFloat(primitivePositionBytes + 12), primitive.radius(), "primitive radius mismatch");
+        require(buffer.getInt(primitiveColorBytes + 4) == primitive.geometryKind().ordinal(),
+                "primitive geometry kind mismatch");
+        require(buffer.getInt(primitiveColorBytes + 8) == primitive.kind().ordinal(), "primitive kind mismatch");
+
+        DynamicRenderScene.BillboardParticle particle = scene.particles().get(0);
+        requireNear(buffer.getFloat(particlePositionBytes), (float) particle.x(), "particle x mismatch");
+        requireNear(buffer.getFloat(particlePositionBytes + 4), (float) particle.y(), "particle y mismatch");
+        requireNear(buffer.getFloat(particlePositionBytes + 8), (float) particle.z(), "particle z mismatch");
+        requireNear(buffer.getFloat(particlePositionBytes + 12), particle.size(), "particle size mismatch");
+        require(buffer.getInt(particleColorBytes) == particle.rgba8(), "particle rgba mismatch");
+        require(buffer.getInt(particleColorBytes + 4) == particle.kind().ordinal(), "particle kind mismatch");
+
+        DynamicRenderScene.Beam beam = scene.beams().get(0);
+        requireNear(buffer.getFloat(beamStartBytes), (float) beam.startX(), "beam start x mismatch");
+        requireNear(buffer.getFloat(beamStartBytes + 4), (float) beam.startY(), "beam start y mismatch");
+        requireNear(buffer.getFloat(beamStartBytes + 8), (float) beam.startZ(), "beam start z mismatch");
+        requireNear(buffer.getFloat(beamStartBytes + 12), beam.radius(), "beam radius mismatch");
+        requireNear(buffer.getFloat(beamEndBytes), (float) beam.endX(), "beam end x mismatch");
+        requireNear(buffer.getFloat(beamEndBytes + 4), (float) beam.endY(), "beam end y mismatch");
+        requireNear(buffer.getFloat(beamEndBytes + 8), (float) beam.endZ(), "beam end z mismatch");
+        require(buffer.getInt(beamColorBytes) == beam.rgba8(), "beam rgba mismatch");
+        require(buffer.getInt(beamColorBytes + 4) == beam.kind().ordinal(), "beam kind mismatch");
+        require(beamColorBytes + 32 * 16 == packed.length,
+                "dynamic scene packed byte size drifted without updating test offsets");
     }
 
     private static void packsFrameUniformsWithStableLayout() {
