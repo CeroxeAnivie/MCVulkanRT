@@ -97,7 +97,7 @@ public final class RtDebugOverlay {
             return Boolean.parseBoolean(configured);
         }
         return RtPresentationBridge.enabled()
-                || Boolean.getBoolean(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY);
+                || RendererCore.renderReplacementEnabled();
     }
 
     private static String clientUiFragment(Minecraft minecraft) {

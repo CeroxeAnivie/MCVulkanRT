@@ -37,6 +37,7 @@ import java.util.Optional;
 public final class RtTextureCatalog {
     static final int MISSING_TEXTURE_ID = 0;
     static final int INTS_PER_TEXTURE_RECORD = 4;
+    static final int TEXTURE_FLAG_ALPHA_CUTOUT = 1;
 
     private static final Object LOCK = new Object();
     private static final Map<String, Integer> TEXTURE_IDS = new HashMap<>();
@@ -168,11 +169,38 @@ public final class RtTextureCatalog {
                 textureRecords[recordOffset] = pixelCursor;
                 textureRecords[recordOffset + 1] = texture.width();
                 textureRecords[recordOffset + 2] = texture.height();
-                textureRecords[recordOffset + 3] = 0;
+                textureRecords[recordOffset + 3] = texture.alphaCutout() ? TEXTURE_FLAG_ALPHA_CUTOUT : 0;
                 System.arraycopy(texture.pixels, 0, pixels, pixelCursor, texture.pixels.length);
                 pixelCursor = Math.addExact(pixelCursor, texture.pixels.length);
             }
             return new Snapshot(textureRecords, pixels, revision);
+        }
+    }
+
+    public static TestTextureScope installTestTexturesForSelfTest(List<TestTexture> testTextures) {
+        Objects.requireNonNull(testTextures, "testTextures");
+        synchronized (LOCK) {
+            Map<String, Integer> previousTextureIds = new HashMap<>(TEXTURE_IDS);
+            List<TextureEntry> previousTextures = new ArrayList<>(TEXTURES);
+            Map<ModelFaceKey, FaceTexture> previousFaceTextureCache = new LinkedHashMap<>(FACE_TEXTURE_CACHE);
+            Map<Integer, ModelQuads> previousModelQuadCache = new LinkedHashMap<>(MODEL_QUAD_CACHE);
+            long previousRevision = revision;
+            for (TestTexture texture : testTextures) {
+                TestTexture checked = Objects.requireNonNull(texture, "test texture");
+                if (TEXTURE_IDS.containsKey(checked.name())) {
+                    throw new IllegalArgumentException("test texture name already exists: " + checked.name());
+                }
+                addTextureLocked(checked.name(), checked.width(), checked.height(), checked.rgba8Pixels());
+            }
+            FACE_TEXTURE_CACHE.clear();
+            MODEL_QUAD_CACHE.clear();
+            return new TestTextureScope(
+                    previousTextureIds,
+                    previousTextures,
+                    previousFaceTextureCache,
+                    previousModelQuadCache,
+                    previousRevision
+            );
         }
     }
 
@@ -293,7 +321,8 @@ public final class RtTextureCatalog {
                 orderedUvs[1],
                 orderedUvs[2],
                 orderedUvs[3],
-                vertexOrderTexture.tinted()
+                vertexOrderTexture.tinted(),
+                vertexOrderTexture.alphaCutout()
         );
     }
 
@@ -314,7 +343,8 @@ public final class RtTextureCatalog {
                 packLocalUv(quad.packedUV(1), sprite),
                 packLocalUv(quad.packedUV(2), sprite),
                 packLocalUv(quad.packedUV(3), sprite),
-                quad.materialInfo().isTinted()
+                quad.materialInfo().isTinted(),
+                textureAlphaCutout(textureId)
         );
     }
 
@@ -472,13 +502,15 @@ public final class RtTextureCatalog {
     }
 
     private static FaceTexture faceTextureFromSprite(TextureAtlasSprite sprite, boolean tinted) {
+        int textureId = registerSprite(sprite);
         return new FaceTexture(
-                registerSprite(sprite),
+                textureId,
                 packUv16(0.0F, 0.0F),
                 packUv16(1.0F, 0.0F),
                 packUv16(1.0F, 1.0F),
                 packUv16(0.0F, 1.0F),
-                tinted
+                tinted,
+                textureAlphaCutout(textureId)
         );
     }
 
@@ -542,7 +574,7 @@ public final class RtTextureCatalog {
                     pixels[targetRow + x] = argbToRgba8(sourceArgb[sourceRow + x]);
                 }
             }
-            return new TextureEntry(textureName, frameWidth, frameHeight, pixels);
+            return new TextureEntry(textureName, frameWidth, frameHeight, pixels, alphaCutout(pixels));
         } catch (IOException | RuntimeException | LinkageError ex) {
             MCVulkanRT.LOGGER.warn("failed to load vanilla sprite pixels for RT material: {}", textureResource, ex);
             return missingTextureEntry(textureName);
@@ -557,7 +589,7 @@ public final class RtTextureCatalog {
             throw new IllegalArgumentException("texture pixel count does not match dimensions");
         }
         int textureId = TEXTURES.size();
-        TEXTURES.add(new TextureEntry(name, width, height, pixels));
+        TEXTURES.add(new TextureEntry(name, width, height, pixels, alphaCutout(pixels)));
         TEXTURE_IDS.put(name, textureId);
         revision++;
         return textureId;
@@ -565,7 +597,22 @@ public final class RtTextureCatalog {
 
     private static TextureEntry missingTextureEntry(String requestedName) {
         TextureEntry missing = TEXTURES.get(MISSING_TEXTURE_ID);
-        return new TextureEntry(requestedName, missing.width(), missing.height(), missing.pixels);
+        return new TextureEntry(requestedName, missing.width(), missing.height(), missing.pixels, missing.alphaCutout());
+    }
+
+    private static boolean textureAlphaCutout(int textureId) {
+        synchronized (LOCK) {
+            return textureId >= 0 && textureId < TEXTURES.size() && TEXTURES.get(textureId).alphaCutout();
+        }
+    }
+
+    private static boolean alphaCutout(int[] pixels) {
+        for (int pixel : pixels) {
+            if (((pixel >>> 24) & 0xFF) < 255) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static int packLocalUv(long packedAtlasUv, TextureAtlasSprite sprite) {
@@ -688,7 +735,7 @@ public final class RtTextureCatalog {
         }
     }
 
-    private record TextureEntry(String name, int width, int height, int[] pixels) {
+    private record TextureEntry(String name, int width, int height, int[] pixels, boolean alphaCutout) {
         private TextureEntry {
             name = Objects.requireNonNull(name, "name");
             pixels = Arrays.copyOf(Objects.requireNonNull(pixels, "pixels"), pixels.length);
@@ -700,7 +747,7 @@ public final class RtTextureCatalog {
         }
     }
 
-    record FaceTexture(int textureId, int uv0, int uv1, int uv2, int uv3, boolean tinted) {
+    record FaceTexture(int textureId, int uv0, int uv1, int uv2, int uv3, boolean tinted, boolean alphaCutout) {
         static FaceTexture missing() {
             return new FaceTexture(
                     MISSING_TEXTURE_ID,
@@ -708,6 +755,7 @@ public final class RtTextureCatalog {
                     packUv16(1.0F, 0.0F),
                     packUv16(1.0F, 1.0F),
                     packUv16(0.0F, 1.0F),
+                    false,
                     false
             );
         }
@@ -791,6 +839,80 @@ public final class RtTextureCatalog {
             result = 31 * result + Arrays.hashCode(texturePixels);
             result = 31 * result + Long.hashCode(revision);
             return result;
+        }
+    }
+
+    public record TestTexture(String name, int width, int height, int[] rgba8Pixels) {
+        public TestTexture {
+            name = Objects.requireNonNull(name, "name");
+            if (name.isBlank()) {
+                throw new IllegalArgumentException("test texture name must not be blank");
+            }
+            if (width <= 0 || height <= 0) {
+                throw new IllegalArgumentException("test texture dimensions must be positive");
+            }
+            rgba8Pixels = Arrays.copyOf(Objects.requireNonNull(rgba8Pixels, "rgba8Pixels"), rgba8Pixels.length);
+            if (rgba8Pixels.length != Math.multiplyExact(width, height)) {
+                throw new IllegalArgumentException("test texture pixel count does not match dimensions");
+            }
+        }
+
+        @Override
+        public int[] rgba8Pixels() {
+            return Arrays.copyOf(rgba8Pixels, rgba8Pixels.length);
+        }
+    }
+
+    public static final class TestTextureScope implements AutoCloseable {
+        private final Map<String, Integer> previousTextureIds;
+        private final List<TextureEntry> previousTextures;
+        private final Map<ModelFaceKey, FaceTexture> previousFaceTextureCache;
+        private final Map<Integer, ModelQuads> previousModelQuadCache;
+        private final long previousRevision;
+        private boolean closed;
+
+        private TestTextureScope(
+                Map<String, Integer> previousTextureIds,
+                List<TextureEntry> previousTextures,
+                Map<ModelFaceKey, FaceTexture> previousFaceTextureCache,
+                Map<Integer, ModelQuads> previousModelQuadCache,
+                long previousRevision
+        ) {
+            this.previousTextureIds = Map.copyOf(previousTextureIds);
+            this.previousTextures = List.copyOf(previousTextures);
+            this.previousFaceTextureCache = Map.copyOf(previousFaceTextureCache);
+            this.previousModelQuadCache = Map.copyOf(previousModelQuadCache);
+            this.previousRevision = previousRevision;
+        }
+
+        public int textureId(String name) {
+            Objects.requireNonNull(name, "name");
+            synchronized (LOCK) {
+                Integer textureId = TEXTURE_IDS.get(name);
+                if (textureId == null) {
+                    throw new IllegalArgumentException("unknown scoped test texture: " + name);
+                }
+                return textureId;
+            }
+        }
+
+        @Override
+        public void close() {
+            synchronized (LOCK) {
+                if (closed) {
+                    return;
+                }
+                closed = true;
+                TEXTURE_IDS.clear();
+                TEXTURE_IDS.putAll(previousTextureIds);
+                TEXTURES.clear();
+                TEXTURES.addAll(previousTextures);
+                FACE_TEXTURE_CACHE.clear();
+                FACE_TEXTURE_CACHE.putAll(previousFaceTextureCache);
+                MODEL_QUAD_CACHE.clear();
+                MODEL_QUAD_CACHE.putAll(previousModelQuadCache);
+                revision = previousRevision;
+            }
         }
     }
 }

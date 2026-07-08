@@ -422,6 +422,7 @@ def main() -> int:
         args.enable_visual_output_experiment
         or args.require_presentation
         or args.require_render_replacement
+        or args.require_gpu_shared_presentation
     )
     command = [
         str(java_exe),
@@ -449,7 +450,11 @@ def main() -> int:
         ),
         *(
             ["-Dmcvulkanrt.renderReplacement.enabled=true"]
-            if args.enable_render_replacement or args.require_render_replacement
+            if (
+                args.enable_render_replacement
+                or args.require_render_replacement
+                or args.require_gpu_shared_presentation
+            )
             else []
         ),
         *(
@@ -510,7 +515,12 @@ def main() -> int:
     if args.require_presentation:
         expected_markers = (*expected_markers, RT_PRESENTATION_MARKER)
     if args.require_gpu_shared_presentation:
-        expected_markers = (*expected_markers, RT_PRESENTATION_MARKER, RT_PRESENTATION_SHARED_BLIT_MARKER)
+        expected_markers = (
+            *expected_markers,
+            RT_PRESENTATION_MARKER,
+            RT_PRESENTATION_SHARED_BLIT_MARKER,
+            RT_RENDER_REPLACEMENT_MARKER,
+        )
     if args.require_gated_presentation:
         expected_markers = (*expected_markers, RT_PRESENTATION_GATED_MARKER)
         if not visual_output_experiment_requested:

@@ -150,6 +150,22 @@ tasks.register('rtNativeMicroSceneSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeMicroSceneSelfTest'
 }
 
+tasks.register('rtNativeStressSceneSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs hardware-backed Vulkan RT stress checks with many dynamic mixed-material sections.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeStressSceneSelfTest'
+}
+
+tasks.register('rtNativeMaskedMaterialStressSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs hardware-backed Vulkan RT stress checks for MC-style masked, flat, and cutout material visibility.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeMaskedMaterialStressSelfTest'
+}
+
 tasks.register('rtPresentationBridgeSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs dependency-free self checks for RT presentation upload contracts.'

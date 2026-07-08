@@ -58,9 +58,18 @@ final class RtRayTracingPipeline implements AutoCloseable {
     private static final int ANY_HIT_STAGE = 3;
     private static final int RAYGEN_GROUPS = 1;
     private static final int MISS_GROUPS = 1;
+    /*
+     * The current material system is descriptor-backed, not local-root-backed:
+     * hit shaders recover section/material data through gl_InstanceCustomIndexEXT,
+     * gl_GeometryIndexEXT, and SSBO tables. That matches UE4's "default hit group"
+     * mode more closely than allocating duplicate SBT records per segment. Raygen
+     * therefore traces with hitSbtRecordStride = 0 so every geometry segment uses
+     * this single hit record while gl_GeometryIndexEXT still identifies the segment.
+     */
     private static final int HIT_GROUPS = 1;
     private static final int CALLABLE_GROUPS = 0;
     private static final int GROUP_COUNT = RAYGEN_GROUPS + MISS_GROUPS + HIT_GROUPS + CALLABLE_GROUPS;
+    private static final int DESCRIPTOR_SET_RING_SIZE = 2;
     private static final int MAX_UPDATE_BUFFER_BYTES = 65_536;
     private static final int BOOTSTRAP_OUTPUT_WIDTH = 64;
     private static final int BOOTSTRAP_OUTPUT_HEIGHT = 64;
@@ -83,6 +92,8 @@ final class RtRayTracingPipeline implements AutoCloseable {
     static final String FRAME_DISPATCH_INTERVAL_PROPERTY = "mcvulkanrt.rt.output.dispatchInterval";
     static final String FRAME_READBACK_INTERVAL_PROPERTY = "mcvulkanrt.rt.output.readback.interval";
     private static final String FRAME_READBACK_ENABLED_PROPERTY = "mcvulkanrt.rt.output.readback.enabled";
+    static final String FRAME_EXTERNAL_SEMAPHORE_ENABLED_PROPERTY =
+            "mcvulkanrt.rt.output.externalSemaphore.enabled";
     private static final String VISUAL_OUTPUT_EXPERIMENTAL_ENABLED_PROPERTY =
             "mcvulkanrt.visualOutput.experimental.enabled";
     private static final int FRAME_UNIFORM_BYTES = 96;
@@ -105,7 +116,8 @@ final class RtRayTracingPipeline implements AutoCloseable {
     private final boolean externalOutputDedicatedAllocation;
     private final long descriptorSetLayout;
     private final long descriptorPool;
-    private final long descriptorSet;
+    private final long[] descriptorSets;
+    private int nextDescriptorSetIndex;
     private final long pipelineLayout;
     private final long pipeline;
     private long boundTopLevelAccelerationStructure;
@@ -138,6 +150,11 @@ final class RtRayTracingPipeline implements AutoCloseable {
     private long asyncFrameCompletions;
     private long asyncFramePollsNotReady;
     private long asyncFrameCloseWaits;
+    private long currentPendingFramePolls;
+    private long lastPendingFramePolls;
+    private long maxPendingFramePolls;
+    private long lastPendingFrameAgeMillis;
+    private long maxPendingFrameAgeMillis;
     private long outputResourceReallocations;
     private long outputResourceCleanupFailures;
     private String lastOutputResourceCleanupFailure = "";
@@ -149,6 +166,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
     private RtGpuImage latestSharedFrameImage;
     private VulkanWin32ExternalSemaphoreProbe.ExportedSemaphore latestSharedFrameSignalSemaphore;
     private long sharedFrameSignalSemaphores;
+    private long sharedFrameSignalSemaphoresSkippedFenceSatisfied;
     private long sharedFrameSignalHandlesExported;
     private long sharedFrameSignalHandlesMissing;
     private PendingFrameSubmission pendingFrameSubmission;
@@ -163,7 +181,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
             boolean externalOutputDedicatedAllocation,
             long descriptorSetLayout,
             long descriptorPool,
-            long descriptorSet,
+            long[] descriptorSets,
             long pipelineLayout,
             long pipeline,
             long boundTopLevelAccelerationStructure,
@@ -195,7 +213,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
         this.externalOutputDedicatedAllocation = externalOutputDedicatedAllocation;
         this.descriptorSetLayout = descriptorSetLayout;
         this.descriptorPool = descriptorPool;
-        this.descriptorSet = descriptorSet;
+        this.descriptorSets = validateDescriptorSets(descriptorSets);
         this.pipelineLayout = pipelineLayout;
         this.pipeline = pipeline;
         this.boundTopLevelAccelerationStructure = boundTopLevelAccelerationStructure;
@@ -229,6 +247,35 @@ final class RtRayTracingPipeline implements AutoCloseable {
         this.alternateOutputImageLayout = VK10.VK_IMAGE_LAYOUT_UNDEFINED;
     }
 
+    private static long[] validateDescriptorSets(long[] descriptorSets) {
+        Objects.requireNonNull(descriptorSets, "descriptorSets");
+        if (descriptorSets.length < 2) {
+            throw new IllegalArgumentException("at least two descriptor sets are required for in-flight RT frames");
+        }
+        long[] copy = descriptorSets.clone();
+        for (long descriptorSet : copy) {
+            if (descriptorSet == 0L) {
+                throw new IllegalArgumentException("descriptor set handle must not be null");
+            }
+        }
+        return copy;
+    }
+
+    private int writableDescriptorSetIndex() {
+        int pendingDescriptorSetIndex = pendingFrameSubmission == null
+                ? -1
+                : pendingFrameSubmission.descriptorSetIndex();
+        if (nextDescriptorSetIndex != pendingDescriptorSetIndex) {
+            return nextDescriptorSetIndex;
+        }
+        for (int index = 0; index < descriptorSets.length; index++) {
+            if (index != pendingDescriptorSetIndex) {
+                return index;
+            }
+        }
+        return -1;
+    }
+
     static RtRayTracingPipeline create(
             VkDevice device,
             VkPhysicalDevice physicalDevice,
@@ -256,7 +303,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
             long anyHitModule = 0L;
             long descriptorSetLayout = 0L;
             long descriptorPool = 0L;
-            long descriptorSet = 0L;
+            long[] descriptorSets = null;
             long pipelineLayout = 0L;
             long pipeline = 0L;
             RtGpuBuffer sbtBuffer = null;
@@ -290,7 +337,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 descriptorSetLayout = createDescriptorSetLayout(stack, device);
                 boolean explicitFrameReadbackEnabled = Boolean.getBoolean(FRAME_READBACK_ENABLED_PROPERTY);
                 boolean presentationEnabled = Boolean.getBoolean(RtPresentationBridge.ENABLED_PROPERTY);
-                boolean renderReplacementEnabled = Boolean.getBoolean(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY);
+                boolean renderReplacementEnabled = RendererCore.renderReplacementEnabled();
                 boolean gpuSharedPresentationEnabled = RtPresentationBridge.gpuSharedEnabled(renderReplacementEnabled);
                 boolean visualOutputExperimentEnabled = Boolean.getBoolean(VISUAL_OUTPUT_EXPERIMENTAL_ENABLED_PROPERTY);
                 boolean frameReadbackEnabled = shouldEnableFrameReadback(
@@ -348,17 +395,25 @@ final class RtRayTracingPipeline implements AutoCloseable {
                         initialOutputExtent.width(),
                         initialOutputExtent.height()
                 );
-                descriptorPool = createDescriptorPool(stack, device);
-                descriptorSet = allocateDescriptorSet(stack, device, descriptorPool, descriptorSetLayout);
-                updateDescriptors(
+                descriptorPool = createDescriptorPool(stack, device, DESCRIPTOR_SET_RING_SIZE);
+                descriptorSets = allocateDescriptorSets(
                         stack,
                         device,
-                        descriptorSet,
-                        topLevelAccelerationStructure,
-                        outputImage,
-                        sceneMaterialTable,
-                        frameUniformBuffer
+                        descriptorPool,
+                        descriptorSetLayout,
+                        DESCRIPTOR_SET_RING_SIZE
                 );
+                for (long descriptorSet : descriptorSets) {
+                    updateDescriptors(
+                            stack,
+                            device,
+                            descriptorSet,
+                            topLevelAccelerationStructure,
+                            outputImage,
+                            sceneMaterialTable,
+                            frameUniformBuffer
+                    );
+                }
                 pipelineLayout = createPipelineLayout(stack, device, descriptorSetLayout);
                 pipeline = createPipeline(
                         stack,
@@ -394,7 +449,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
                         commandContext,
                         pipelineLayout,
                         pipeline,
-                        descriptorSet,
+                        descriptorSets[0],
                         sbtBuffer,
                         sbtBaseOffsetBytes,
                         outputImage,
@@ -410,7 +465,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
                         externalOutputDedicatedAllocation,
                         descriptorSetLayout,
                         descriptorPool,
-                        descriptorSet,
+                        descriptorSets,
                         pipelineLayout,
                         pipeline,
                         topLevelAccelerationStructure.handle(),
@@ -440,7 +495,6 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 );
                 descriptorSetLayout = 0L;
                 descriptorPool = 0L;
-                descriptorSet = 0L;
                 pipelineLayout = 0L;
                 pipeline = 0L;
                 sbtBuffer = null;
@@ -505,16 +559,30 @@ final class RtRayTracingPipeline implements AutoCloseable {
         if (boundTopLevelAccelerationStructure == topLevelAccelerationStructure.handle() && !materialBuffersChanged) {
             return;
         }
-        if (!canUpdateWorldSceneDescriptors()) {
+        pollPendingFrameSubmission(false);
+        int writableDescriptorSetIndex = writableDescriptorSetIndex();
+        if (writableDescriptorSetIndex < 0) {
             throw new IllegalStateException("cannot update RT world scene descriptors while a frame dispatch is pending");
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            updateSceneDescriptors(stack, device, descriptorSet, topLevelAccelerationStructure, sceneMaterialTable);
+            updateSceneDescriptors(
+                    stack,
+                    device,
+                    descriptorSets[writableDescriptorSetIndex],
+                    topLevelAccelerationStructure,
+                    sceneMaterialTable
+            );
         }
         boundTopLevelAccelerationStructure = topLevelAccelerationStructure.handle();
+        nextDescriptorSetIndex = writableDescriptorSetIndex;
     }
 
     synchronized boolean canUpdateWorldSceneDescriptors() {
+        pollPendingFrameSubmission(false);
+        return writableDescriptorSetIndex() >= 0;
+    }
+
+    synchronized boolean canReleaseFrameBoundResources() {
         pollPendingFrameSubmission(false);
         return pendingFrameSubmission == null;
     }
@@ -553,6 +621,11 @@ final class RtRayTracingPipeline implements AutoCloseable {
 
         ensureFrameOutputResources(frameState);
         RtGpuImage dispatchOutputImage = prepareDispatchOutputImage();
+        int dispatchDescriptorSetIndex = nextDescriptorSetIndex;
+        long dispatchDescriptorSet = descriptorSets[dispatchDescriptorSetIndex];
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            updateOutputImageDescriptor(stack, device, dispatchDescriptorSet, dispatchOutputImage);
+        }
         int dispatchOutputImageLayout = outputImageLayout;
         boolean captureReadback = shouldCaptureFrameReadback(
                 frameReadbackEnabled,
@@ -594,7 +667,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
                         commandStack,
                         pipelineLayout,
                         pipeline,
-                        descriptorSet,
+                        dispatchDescriptorSet,
                         shaderBindingTableBuffer,
                         shaderBindingTableBaseOffsetBytes,
                         shaderBindingTableLayout,
@@ -616,6 +689,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
         frameDispatches++;
         pendingFrameSubmission = new PendingFrameSubmission(
                 submission,
+                dispatchDescriptorSetIndex,
                 frameState.sequence(),
                 dispatchOutputImage,
                 frameReadbackBuffer,
@@ -624,8 +698,11 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 (long) dispatchOutputImage.width() * dispatchOutputImage.height() * Integer.BYTES,
                 captureReadback,
                 signalSemaphore,
-                outputImageLayout
+                outputImageLayout,
+                dispatchStart,
+                observedFrameStates
         );
+        currentPendingFramePolls = 0L;
         signalSemaphore = null;
         asyncFrameSubmissions++;
         if (!captureReadback && frameReadbackEnabled) {
@@ -664,7 +741,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
         )) {
             return null;
         }
-        long handle = sharedImage.exportWin32MemoryHandle();
+        long handle = sharedImage.sharedWin32MemoryHandle();
         long syncHandle = detachLatestSharedFrameSignalHandle();
         int syncHandleType = sharedFrameSyncHandleType(
                 syncHandle,
@@ -687,7 +764,6 @@ final class RtRayTracingPipeline implements AutoCloseable {
                     syncHandleType
             );
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
-            Win32HandleSupport.close(handle);
             if (syncHandle != 0L) {
                 Win32HandleSupport.close(syncHandle);
             }
@@ -700,7 +776,13 @@ final class RtRayTracingPipeline implements AutoCloseable {
         return new RtCore.RuntimeActivity(
                 frameDispatches,
                 frameReadbacks,
-                lastFrameReadback == null ? -1L : lastFrameReadback.frameStateSequence()
+                lastFrameReadback == null ? -1L : lastFrameReadback.frameStateSequence(),
+                pendingFrameSubmission != null,
+                pendingFrameSubmission == null ? -1L : pendingFrameSubmission.frameStateSequence(),
+                pendingFrameSubmission == null ? 0L : pendingFrameAgeMillis(pendingFrameSubmission, System.nanoTime()),
+                pendingFrameSubmission == null ? 0L : currentPendingFramePolls,
+                pendingFrameSubmission == null ? 0L : observedFrameStates - pendingFrameSubmission.observedFrameStatesAtSubmit(),
+                latestCompletedFrameStateSequence
         );
     }
 
@@ -744,7 +826,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
             );
             nextReadbackBuffer = createReadbackBuffer(device, allocator, desiredExtent.width(), desiredExtent.height());
             try (MemoryStack stack = MemoryStack.stackPush()) {
-                updateOutputImageDescriptor(stack, device, descriptorSet, nextOutputImage);
+                updateOutputImageDescriptors(stack, device, descriptorSets, nextOutputImage);
             }
 
             RtGpuImage previousOutputImage = outputImage;
@@ -793,9 +875,6 @@ final class RtRayTracingPipeline implements AutoCloseable {
          */
         if (outputImage == latestSharedFrameImage) {
             swapOutputImagesForDispatch();
-            try (MemoryStack stack = MemoryStack.stackPush()) {
-                updateOutputImageDescriptor(stack, device, descriptorSet, outputImage);
-            }
         }
         return outputImage;
     }
@@ -831,7 +910,11 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 + ", raygenOffset=" + shaderBindingTableLayout.raygen().offsetBytes()
                 + ", missOffset=" + shaderBindingTableLayout.miss().offsetBytes()
                 + ", hitOffset=" + shaderBindingTableLayout.hit().offsetBytes()
-                + ", descriptorSet=0x" + Long.toHexString(descriptorSet)
+                + ", descriptorSets=" + descriptorSetsSummary()
+                + ", nextDescriptorSetIndex=" + nextDescriptorSetIndex
+                + ", pendingFrameDescriptorSetIndex=" + (pendingFrameSubmission == null
+                ? -1
+                : pendingFrameSubmission.descriptorSetIndex())
                 + ", tlasDescriptor=0x" + Long.toHexString(boundTopLevelAccelerationStructure)
                 + ", bootstrapDispatches=" + bootstrapDispatches
                 + ", bootstrapDispatch=" + bootstrapDispatchWidth + "x" + bootstrapDispatchHeight
@@ -850,6 +933,21 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 + ", asyncFrameCompletions=" + asyncFrameCompletions
                 + ", asyncFramePollsNotReady=" + asyncFramePollsNotReady
                 + ", asyncFrameCloseWaits=" + asyncFrameCloseWaits
+                + ", pendingFrame=" + (pendingFrameSubmission != null)
+                + ", pendingFrameSequence=" + (pendingFrameSubmission == null
+                ? -1L
+                : pendingFrameSubmission.frameStateSequence())
+                + ", pendingFrameAgeMillis=" + (pendingFrameSubmission == null
+                ? 0L
+                : pendingFrameAgeMillis(pendingFrameSubmission, System.nanoTime()))
+                + ", pendingFramePolls=" + (pendingFrameSubmission == null ? 0L : currentPendingFramePolls)
+                + ", pendingFrameObservedLag=" + (pendingFrameSubmission == null
+                ? 0L
+                : observedFrameStates - pendingFrameSubmission.observedFrameStatesAtSubmit())
+                + ", lastPendingFramePolls=" + lastPendingFramePolls
+                + ", maxPendingFramePolls=" + maxPendingFramePolls
+                + ", lastPendingFrameAgeMillis=" + lastPendingFrameAgeMillis
+                + ", maxPendingFrameAgeMillis=" + maxPendingFrameAgeMillis
                 + ", frameDispatchRequiresPresentationEligibility=" + frameDispatchRequiresPresentationEligibility
                 + ", outputResourceReallocations=" + outputResourceReallocations
                 + ", outputResourceCleanupFailures=" + outputResourceCleanupFailures
@@ -861,6 +959,8 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 + ", totalFrameDispatchMillis=" + totalFrameDispatchMillis
                 + ", latestCompletedFrameStateSequence=" + latestCompletedFrameStateSequence
                 + ", sharedFrameSignalSemaphores=" + sharedFrameSignalSemaphores
+                + ", sharedFrameSignalSemaphoresSkippedFenceSatisfied="
+                + sharedFrameSignalSemaphoresSkippedFenceSatisfied
                 + ", sharedFrameSignalHandlesExported=" + sharedFrameSignalHandlesExported
                 + ", sharedFrameSignalHandlesMissing=" + sharedFrameSignalHandlesMissing
                 + ", latestSharedFrameImage=" + (latestSharedFrameImage == null
@@ -874,6 +974,17 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 + ", " + frameReadbackBuffer.summary("rtFrameReadbackBuffer")
                 + ", " + shaderBindingTableBuffer.summary("sbtBuffer")
                 + "}";
+    }
+
+    private String descriptorSetsSummary() {
+        StringBuilder summary = new StringBuilder("[");
+        for (int index = 0; index < descriptorSets.length; index++) {
+            if (index > 0) {
+                summary.append(',');
+            }
+            summary.append(index).append("=0x").append(Long.toHexString(descriptorSets[index]));
+        }
+        return summary.append(']').toString();
     }
 
     @Override
@@ -907,11 +1018,18 @@ final class RtRayTracingPipeline implements AutoCloseable {
             asyncFrameCloseWaits++;
         } else if (!pending.submission().pollComplete()) {
             asyncFramePollsNotReady++;
+            currentPendingFramePolls++;
+            long ageMillis = pendingFrameAgeMillis(pending, System.nanoTime());
+            lastPendingFrameAgeMillis = ageMillis;
+            maxPendingFrameAgeMillis = Math.max(maxPendingFrameAgeMillis, ageMillis);
+            maxPendingFramePolls = Math.max(maxPendingFramePolls, currentPendingFramePolls);
             return;
         }
 
         pendingFrameSubmission = null;
         asyncFrameCompletions++;
+        lastPendingFramePolls = currentPendingFramePolls;
+        currentPendingFramePolls = 0L;
         latestCompletedFrameStateSequence = pending.frameStateSequence();
         latestSharedFrameImage = pending.outputImage();
         replaceLatestSharedFrameSignalSemaphore(pending.signalSemaphore());
@@ -925,6 +1043,10 @@ final class RtRayTracingPipeline implements AutoCloseable {
                     RtSceneMaterialTable.missRgba8()
             );
         }
+    }
+
+    private static long pendingFrameAgeMillis(PendingFrameSubmission pending, long nowNanos) {
+        return Math.max(0L, nowNanos - pending.submittedNanos()) / 1_000_000L;
     }
 
     private boolean pendingWritesImage(RtGpuImage image) {
@@ -957,6 +1079,10 @@ final class RtRayTracingPipeline implements AutoCloseable {
 
     private VulkanWin32ExternalSemaphoreProbe.ExportedSemaphore createSharedFrameSignalSemaphore(RtGpuImage outputImage) {
         if (!outputImage.exportableWin32Memory()) {
+            return null;
+        }
+        if (!externalFrameSemaphoreEnabled()) {
+            sharedFrameSignalSemaphoresSkippedFenceSatisfied++;
             return null;
         }
         VulkanWin32ExternalSemaphoreProbe.ExportedSemaphore signalSemaphore =
@@ -1039,39 +1165,54 @@ final class RtRayTracingPipeline implements AutoCloseable {
         return handle.get(0);
     }
 
-    private static long createDescriptorPool(MemoryStack stack, VkDevice device) {
+    private static long createDescriptorPool(MemoryStack stack, VkDevice device, int descriptorSetCount) {
+        if (descriptorSetCount <= 0) {
+            throw new IllegalArgumentException("descriptorSetCount must be positive");
+        }
         VkDescriptorPoolSize.Buffer poolSizes = VkDescriptorPoolSize.calloc(3, stack);
         poolSizes.get(0)
                 .type(KHRAccelerationStructure.VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR)
-                .descriptorCount(1);
+                .descriptorCount(descriptorSetCount);
         poolSizes.get(1)
                 .type(VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
-                .descriptorCount(1);
+                .descriptorCount(descriptorSetCount);
         poolSizes.get(2)
                 .type(VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
-                .descriptorCount(5);
+                .descriptorCount(5 * descriptorSetCount);
         VkDescriptorPoolCreateInfo createInfo = VkDescriptorPoolCreateInfo.calloc(stack)
                 .sType$Default()
-                .maxSets(1)
+                .maxSets(descriptorSetCount)
                 .pPoolSizes(poolSizes);
         LongBuffer handle = stack.longs(0L);
         checkVk(VK10.vkCreateDescriptorPool(device, createInfo, null, handle), "vkCreateDescriptorPool");
         return handle.get(0);
     }
 
-    private static long allocateDescriptorSet(
+    private static long[] allocateDescriptorSets(
             MemoryStack stack,
             VkDevice device,
             long descriptorPool,
-            long descriptorSetLayout
+            long descriptorSetLayout,
+            int descriptorSetCount
     ) {
+        if (descriptorSetCount <= 0) {
+            throw new IllegalArgumentException("descriptorSetCount must be positive");
+        }
+        LongBuffer setLayouts = stack.mallocLong(descriptorSetCount);
+        for (int index = 0; index < descriptorSetCount; index++) {
+            setLayouts.put(index, descriptorSetLayout);
+        }
         VkDescriptorSetAllocateInfo allocateInfo = VkDescriptorSetAllocateInfo.calloc(stack)
                 .sType$Default()
                 .descriptorPool(descriptorPool)
-                .pSetLayouts(stack.longs(descriptorSetLayout));
-        LongBuffer handle = stack.longs(0L);
-        checkVk(VK10.vkAllocateDescriptorSets(device, allocateInfo, handle), "vkAllocateDescriptorSets");
-        return handle.get(0);
+                .pSetLayouts(setLayouts);
+        LongBuffer handles = stack.mallocLong(descriptorSetCount);
+        checkVk(VK10.vkAllocateDescriptorSets(device, allocateInfo, handles), "vkAllocateDescriptorSets");
+        long[] descriptorSets = new long[descriptorSetCount];
+        for (int index = 0; index < descriptorSetCount; index++) {
+            descriptorSets[index] = handles.get(index);
+        }
+        return descriptorSets;
     }
 
     private static void updateDescriptors(
@@ -1179,6 +1320,17 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 .descriptorCount(1)
                 .pImageInfo(imageInfo);
         VK10.vkUpdateDescriptorSets(device, writes, null);
+    }
+
+    private static void updateOutputImageDescriptors(
+            MemoryStack stack,
+            VkDevice device,
+            long[] descriptorSets,
+            RtGpuImage outputImage
+    ) {
+        for (long descriptorSet : descriptorSets) {
+            updateOutputImageDescriptor(stack, device, descriptorSet, outputImage);
+        }
     }
 
     private static void updateSceneDescriptors(
@@ -2093,6 +2245,10 @@ final class RtRayTracingPipeline implements AutoCloseable {
         return observedFrameStates == 1L || observedFrameStates % probeInterval == 0L;
     }
 
+    static boolean externalFrameSemaphoreEnabled() {
+        return Boolean.getBoolean(FRAME_EXTERNAL_SEMAPHORE_ENABLED_PROPERTY);
+    }
+
     private static void closeSuppressing(Throwable failure, AutoCloseable resource) {
         if (resource == null) {
             return;
@@ -2311,6 +2467,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
 
     private record PendingFrameSubmission(
             RtCommandContext.AsyncSubmission submission,
+            int descriptorSetIndex,
             long frameStateSequence,
             RtGpuImage outputImage,
             RtGpuBuffer readbackBuffer,
@@ -2319,17 +2476,28 @@ final class RtRayTracingPipeline implements AutoCloseable {
             long readbackBytes,
             boolean captureReadback,
             VulkanWin32ExternalSemaphoreProbe.ExportedSemaphore signalSemaphore,
-            int finalImageLayout
+            int finalImageLayout,
+            long submittedNanos,
+            long observedFrameStatesAtSubmit
     ) {
         private PendingFrameSubmission {
             Objects.requireNonNull(submission, "submission");
             Objects.requireNonNull(outputImage, "outputImage");
             Objects.requireNonNull(readbackBuffer, "readbackBuffer");
+            if (descriptorSetIndex < 0) {
+                throw new IllegalArgumentException("pending frame descriptorSetIndex must not be negative");
+            }
             if (width <= 0 || height <= 0) {
                 throw new IllegalArgumentException("pending frame extent must be positive");
             }
             if (readbackBytes <= 0L) {
                 throw new IllegalArgumentException("pending frame readbackBytes must be positive");
+            }
+            if (submittedNanos <= 0L) {
+                throw new IllegalArgumentException("pending frame submittedNanos must be positive");
+            }
+            if (observedFrameStatesAtSubmit <= 0L) {
+                throw new IllegalArgumentException("pending frame observedFrameStatesAtSubmit must be positive");
             }
         }
     }

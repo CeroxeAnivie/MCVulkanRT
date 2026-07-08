@@ -36,6 +36,7 @@ public final class RendererCore implements AutoCloseable {
     static final String RENDER_REPLACEMENT_FAIL_CLOSED_PROPERTY =
             "mcvulkanrt.renderReplacement.failClosed.enabled";
 
+    private static final boolean DEFAULT_RENDER_REPLACEMENT_ENABLED = true;
     private static final long VULKAN_CAPABILITY_PROBE_DELAY_FRAMES = 120L;
     private static final long INITIAL_RTCORE_UPDATE_LOGS = 8L;
     private static final long RTCORE_UPDATE_LOG_INTERVAL = 256L;
@@ -74,6 +75,10 @@ public final class RendererCore implements AutoCloseable {
     private final RtCore rtCore = GuardedRtCore.production();
     private final RtPresentationBridge presentationBridge = new RtPresentationBridge();
     private final FrameEndTiming frameEndTiming = new FrameEndTiming();
+    private final FrameEndTimingLogGate frameEndTimingLogGate = new FrameEndTimingLogGate(
+            PRESENTATION_LOG_INTERVAL,
+            DEFAULT_PIPELINE_STATUS_SLOW_FRAME_LOG_INTERVAL
+    );
     private final PipelineStatusLogGate pipelineStatusLogGate = new PipelineStatusLogGate(
             positiveLongProperty(PIPELINE_STATUS_LOG_INTERVAL_PROPERTY, DEFAULT_PIPELINE_STATUS_LOG_INTERVAL),
             positiveLongProperty(
@@ -103,6 +108,7 @@ public final class RendererCore implements AutoCloseable {
     private final AtomicLong lastLoggedRtFrameSnapshotSequence = new AtomicLong(-1L);
     private final AtomicLong loggedRtRuntimeActivity = new AtomicLong();
     private final AtomicLong lastLoggedRtRuntimeDispatches = new AtomicLong();
+    private final AtomicLong lastLoggedRtRuntimePendingPolls = new AtomicLong();
     private final AtomicLong loggedPresentationFrames = new AtomicLong();
     private final AtomicLong lastLoggedPresentationBlits = new AtomicLong();
     private final AtomicLong lastLoggedPresentationFailures = new AtomicLong();
@@ -250,6 +256,8 @@ public final class RendererCore implements AutoCloseable {
             skippedRenderReplacementDisabled.incrementAndGet();
             return false;
         }
+        RendererFrameState currentFrameState = updateLoop.latestFrameState();
+        long expectedFrameStateSequence = currentFrameState.valid() ? currentFrameState.sequence() : -1L;
         long sharedFrameSequence = RtPresentationBridge.gpuSharedEnabled()
                 ? rtCore.latestSharedFrameSequence()
                 : -1L;
@@ -269,7 +277,12 @@ public final class RendererCore implements AutoCloseable {
             maybeLogPresentationGateSkip("renderReplacement", visualDecision);
             return rejectRenderReplacementFrame(mainRenderTarget, visualDecision.reason());
         }
-        if (!presentationBridge.present(mainRenderTarget, sharedFrameSequence >= 0L ? null : snapshot, rtCore)) {
+        if (!presentationBridge.present(
+                mainRenderTarget,
+                sharedFrameSequence >= 0L ? null : snapshot,
+                rtCore,
+                sharedFrameSequence >= 0L ? expectedFrameStateSequence : -1L
+        )) {
             skippedRenderReplacementPresentation.incrementAndGet();
             maybeLogPresentation();
             return rejectRenderReplacementFrame(mainRenderTarget, "presentationFailed");
@@ -396,12 +409,19 @@ public final class RendererCore implements AutoCloseable {
     }
 
     private void maybeLogFrameEndTiming(long frameEnds, long totalNanos) {
-        if (totalNanos < FRAME_END_TIMING_SLOW_NANOS
-                && frameEnds > INITIAL_PRESENTATION_LOGS
-                && frameEnds % PRESENTATION_LOG_INTERVAL != 0L) {
+        FrameEndTimingLogGate.Decision decision = frameEndTimingLogGate.evaluate(
+                frameEnds,
+                totalNanos >= FRAME_END_TIMING_SLOW_NANOS
+        );
+        if (!decision.shouldLog()) {
             return;
         }
-        MCVulkanRT.LOGGER.info("rt frame-end timing: {}", frameEndTiming.snapshot().asLogFragment());
+        MCVulkanRT.LOGGER.info(
+                "rt frame-end timing: reason={}, slowFrameSamples={}, {}",
+                decision.reason(),
+                decision.slowFrameSamples(),
+                frameEndTiming.snapshot().asLogFragment()
+        );
     }
 
     private RendererFrameUpdate maybeSubmitRtMeshBackfill(RendererFrameUpdate baseUpdate) {
@@ -619,12 +639,24 @@ public final class RendererCore implements AutoCloseable {
         }
         long dispatches = activity.frameDispatches();
         long previousDispatches = lastLoggedRtRuntimeDispatches.get();
-        if (dispatches == previousDispatches
-                || !lastLoggedRtRuntimeDispatches.compareAndSet(previousDispatches, dispatches)) {
+        long pendingPolls = activity.pendingFramePolls();
+        if (!activity.pendingFrame()) {
+            lastLoggedRtRuntimePendingPolls.set(0L);
+        }
+        long previousPendingPolls = lastLoggedRtRuntimePendingPolls.get();
+        boolean dispatchChanged = dispatches != previousDispatches
+                && lastLoggedRtRuntimeDispatches.compareAndSet(previousDispatches, dispatches);
+        boolean pendingFrameMilestone = activity.pendingFrame()
+                && pendingPolls > previousPendingPolls
+                && (pendingPolls == 1L || pendingPolls % RT_RUNTIME_ACTIVITY_LOG_INTERVAL == 0L)
+                && lastLoggedRtRuntimePendingPolls.compareAndSet(previousPendingPolls, pendingPolls);
+        if (!dispatchChanged && !pendingFrameMilestone) {
             return;
         }
         long logged = loggedRtRuntimeActivity.incrementAndGet();
-        if (logged <= INITIAL_RT_RUNTIME_ACTIVITY_LOGS || logged % RT_RUNTIME_ACTIVITY_LOG_INTERVAL == 0L) {
+        if (pendingFrameMilestone
+                || logged <= INITIAL_RT_RUNTIME_ACTIVITY_LOGS
+                || logged % RT_RUNTIME_ACTIVITY_LOG_INTERVAL == 0L) {
             MCVulkanRT.LOGGER.info("rt runtime dispatch active: {}", activity.asLogFragment());
         }
     }
@@ -635,10 +667,15 @@ public final class RendererCore implements AutoCloseable {
             return;
         }
 
-        long failures = summary.failures();
+        long failures = summary.failures()
+                + summary.sharedFailures()
+                + summary.sharedRejectedStaleFrames()
+                + summary.sharedRejectedMissingSemaphores();
         long previousFailures = lastLoggedPresentationFailures.get();
         if (failures > previousFailures && lastLoggedPresentationFailures.compareAndSet(previousFailures, failures)) {
-            MCVulkanRT.LOGGER.warn("rt presentation bridge failure: {}", summary.asLogFragment());
+            if (failures <= INITIAL_PRESENTATION_LOGS || failures % PRESENTATION_LOG_INTERVAL == 0L) {
+                MCVulkanRT.LOGGER.warn("rt presentation bridge failure: {}", summary.asLogFragment());
+            }
             return;
         }
 
@@ -994,6 +1031,88 @@ public final class RendererCore implements AutoCloseable {
         }
     }
 
+    static final class FrameEndTimingLogGate {
+        private final long frameInterval;
+        private final long slowFrameInterval;
+        private long slowFrameSamples;
+        private long lastLoggedFrameEnds;
+        private long lastLoggedSlowFrameSamples;
+
+        FrameEndTimingLogGate(long frameInterval, long slowFrameInterval) {
+            if (frameInterval <= 0L) {
+                throw new IllegalArgumentException("frameInterval must be positive");
+            }
+            if (slowFrameInterval <= 0L) {
+                throw new IllegalArgumentException("slowFrameInterval must be positive");
+            }
+            this.frameInterval = frameInterval;
+            this.slowFrameInterval = slowFrameInterval;
+        }
+
+        synchronized Decision evaluate(long frameEnds, boolean slowFrame) {
+            if (frameEnds <= 0L) {
+                throw new IllegalArgumentException("frameEnds must be positive");
+            }
+
+            if (slowFrame) {
+                slowFrameSamples++;
+            }
+            boolean initial = frameEnds <= INITIAL_PIPELINE_STATUS_LOGS;
+            boolean periodic = frameEnds % frameInterval == 0L;
+            boolean slowFrameMilestone = slowFrame
+                    && slowFrameSamples > lastLoggedSlowFrameSamples
+                    && shouldLogCount(slowFrameSamples, slowFrameInterval);
+            if (frameEnds == lastLoggedFrameEnds && !slowFrameMilestone) {
+                return Decision.skip(slowFrameSamples);
+            }
+            if (!initial && !periodic && !slowFrameMilestone) {
+                return Decision.skip(slowFrameSamples);
+            }
+
+            lastLoggedFrameEnds = frameEnds;
+            if (slowFrameMilestone) {
+                lastLoggedSlowFrameSamples = slowFrameSamples;
+            }
+            return Decision.log(reason(initial, periodic, slowFrameMilestone), slowFrameSamples);
+        }
+
+        private static boolean shouldLogCount(long count, long interval) {
+            return count == 1L || (count > 0L && count % interval == 0L);
+        }
+
+        private static String reason(boolean initial, boolean periodic, boolean slowFrameMilestone) {
+            StringBuilder reason = new StringBuilder();
+            appendReason(reason, initial, "initial");
+            appendReason(reason, periodic, "periodic");
+            appendReason(reason, slowFrameMilestone, "slowFrame");
+            return reason.toString();
+        }
+
+        private static void appendReason(StringBuilder reason, boolean active, String value) {
+            if (!active) {
+                return;
+            }
+            if (!reason.isEmpty()) {
+                reason.append('+');
+            }
+            reason.append(value);
+        }
+
+        record Decision(boolean shouldLog, String reason, long slowFrameSamples) {
+            Decision {
+                reason = reason == null ? "" : reason;
+            }
+
+            static Decision skip(long slowFrameSamples) {
+                return new Decision(false, "skip", slowFrameSamples);
+            }
+
+            static Decision log(String reason, long slowFrameSamples) {
+                return new Decision(true, reason, slowFrameSamples);
+            }
+        }
+    }
+
     static final class PipelineStatusLogGate {
         private final long frameInterval;
         private final long slowFrameInterval;
@@ -1094,8 +1213,12 @@ public final class RendererCore implements AutoCloseable {
         }
     }
 
-    private static boolean renderReplacementEnabled() {
-        return Boolean.getBoolean(RENDER_REPLACEMENT_ENABLED_PROPERTY);
+    public static boolean renderReplacementEnabled() {
+        String configured = System.getProperty(RENDER_REPLACEMENT_ENABLED_PROPERTY);
+        if (configured == null || configured.isBlank()) {
+            return DEFAULT_RENDER_REPLACEMENT_ENABLED;
+        }
+        return !"false".equalsIgnoreCase(configured);
     }
 
     static boolean renderReplacementFailClosedEnabled() {

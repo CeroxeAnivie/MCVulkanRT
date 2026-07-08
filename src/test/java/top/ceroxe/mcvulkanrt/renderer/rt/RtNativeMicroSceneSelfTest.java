@@ -26,6 +26,8 @@ import java.util.Set;
 
 public final class RtNativeMicroSceneSelfTest {
     private static final int OUTPUT_SIZE = 64;
+    private static final int HIGH_RES_OUTPUT_WIDTH = 960;
+    private static final int HIGH_RES_OUTPUT_HEIGHT = 540;
     private static final int BLOCK_STATE_ID = 1;
     private static final int MIN_EXPECTED_FOREGROUND_PIXELS = 512;
     private static final int MAX_PUMP_FRAMES = 600;
@@ -66,11 +68,15 @@ public final class RtNativeMicroSceneSelfTest {
                             + ", foregroundSample=" + foregroundSample(cameraProbeSnapshot, 64)
                             + ", png=" + CAMERA_PROBE_SNAPSHOT_PATH
             );
+            RtFrameSnapshot dynamicReplacementSnapshot = runDynamicReplacementScene(capability);
+            RtFrameSnapshot alphaHighResolutionSnapshot = runAlphaMixedHighResolutionScene(capability);
             System.out.println("RtNativeMicroSceneSelfTest passed: "
                     + snapshot.asLogFragment()
                     + ", png=" + SNAPSHOT_PATH
                     + ", cameraProbe=" + cameraProbeSnapshot.asLogFragment()
-                    + ", cameraProbePng=" + CAMERA_PROBE_SNAPSHOT_PATH);
+                    + ", cameraProbePng=" + CAMERA_PROBE_SNAPSHOT_PATH
+                    + ", dynamicReplacement=" + dynamicReplacementSnapshot.asLogFragment()
+                    + ", alphaHighResolution=" + alphaHighResolutionSnapshot.asLogFragment());
         } finally {
             restoreProperties(previousProperties);
         }
@@ -90,6 +96,92 @@ public final class RtNativeMicroSceneSelfTest {
                 capability,
                 buildFrameUpdate(smokeCameraProbeSection(), smokeCameraFrameState(1L))
         );
+    }
+
+    private static RtFrameSnapshot runDynamicReplacementScene(
+            VulkanRtCapabilityProbe.Result capability
+    ) throws InterruptedException {
+        try (GuardedRtCore rtCore = GuardedRtCore.production()) {
+            rtCore.acceptCapability(capability);
+            require(
+                    rtCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES,
+                    "RT core did not open native backend for dynamic replacement: state=" + rtCore.state()
+                            + ", summary=" + rtCore.summary().asLogFragment()
+            );
+
+            MicroSceneState scene = new MicroSceneState();
+            SectionKey key = new SectionKey(0, 0, 0);
+            rtCore.acceptFrameUpdate(scene.replacePreparedMesh(tintedPositiveZQuad(key, 0xD03030), frameState(1L)));
+            RtFrameSnapshot first = pumpUntilFreshSnapshot(rtCore, frameState(2L), 2L, "dynamic replacement first");
+            rtCore.acceptFrameUpdate(scene.replacePreparedMesh(tintedPositiveZQuad(key, 0x30D060), frameState(100L)));
+            RtFrameSnapshot second = pumpUntilFreshSnapshot(rtCore, frameState(101L), 101L, "dynamic replacement second");
+            require(
+                    first.checksum() != second.checksum() || first.center() != second.center(),
+                    "dynamic replacement did not change RT output: first=" + first.asLogFragment()
+                            + ", second=" + second.asLogFragment()
+                            + ", summary=" + rtCore.summary().asLogFragment()
+            );
+            return second;
+        }
+    }
+
+    private static RtFrameSnapshot runAlphaMixedHighResolutionScene(
+            VulkanRtCapabilityProbe.Result capability
+    ) throws InterruptedException {
+        Map<String, String> previous = new LinkedHashMap<>();
+        set(previous, "mcvulkanrt.rt.output.width", Integer.toString(HIGH_RES_OUTPUT_WIDTH));
+        set(previous, "mcvulkanrt.rt.output.height", Integer.toString(HIGH_RES_OUTPUT_HEIGHT));
+        set(previous, "mcvulkanrt.rt.output.maxPixels", Integer.toString(HIGH_RES_OUTPUT_WIDTH * HIGH_RES_OUTPUT_HEIGHT));
+        try (GuardedRtCore rtCore = GuardedRtCore.production()) {
+            rtCore.acceptCapability(capability);
+            require(
+                    rtCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES,
+                    "RT core did not open native backend for high-resolution alpha scene: state=" + rtCore.state()
+                            + ", summary=" + rtCore.summary().asLogFragment()
+            );
+
+            RendererFrameState initialFrame = frameState(1L, HIGH_RES_OUTPUT_WIDTH, HIGH_RES_OUTPUT_HEIGHT);
+            rtCore.acceptFrameUpdate(buildPreparedMeshFrameUpdate(alphaMixedPositiveZQuads(new SectionKey(0, 0, 0)), initialFrame));
+            RtFrameSnapshot lastSnapshot = null;
+            long firstSnapshotSequence = -1L;
+            for (int frame = 2; frame <= 181; frame++) {
+                RendererFrameState frameState = frameState(frame, HIGH_RES_OUTPUT_WIDTH, HIGH_RES_OUTPUT_HEIGHT);
+                rtCore.acceptFrameUpdate(RendererFrameUpdate.empty(emptyBatch(), frameState));
+                RtFrameSnapshot snapshot = rtCore.latestFrameSnapshot();
+                if (snapshot != null) {
+                    if (firstSnapshotSequence < 0L) {
+                        firstSnapshotSequence = snapshot.frameStateSequence();
+                    }
+                    lastSnapshot = snapshot;
+                    if (frame >= 120 && snapshot.frameStateSequence() >= frame - 8L) {
+                        require(
+                                snapshot.width() == HIGH_RES_OUTPUT_WIDTH && snapshot.height() == HIGH_RES_OUTPUT_HEIGHT,
+                                "high-resolution RT frame extent mismatch: " + snapshot.asLogFragment()
+                        );
+                        require(
+                                snapshot.foregroundPixels() >= HIGH_RES_OUTPUT_WIDTH * HIGH_RES_OUTPUT_HEIGHT / 16,
+                                "high-resolution alpha-mixed scene rendered too little geometry: "
+                                        + snapshot.asLogFragment()
+                                        + ", foregroundSample=" + foregroundSample(snapshot, 64)
+                                        + ", summary=" + rtCore.summary().asLogFragment()
+                        );
+                        return snapshot;
+                    }
+                }
+                require(
+                        rtCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES,
+                        "RT core failed during high-resolution alpha scene: state=" + rtCore.state()
+                                + ", summary=" + rtCore.summary().asLogFragment()
+                );
+                Thread.sleep(PUMP_SLEEP_MILLIS);
+            }
+            throw new AssertionError("high-resolution alpha-mixed RT scene did not keep producing fresh frames"
+                    + ", firstSnapshotSequence=" + firstSnapshotSequence
+                    + ", lastSnapshot=" + (lastSnapshot == null ? "none" : lastSnapshot.asLogFragment())
+                    + ", summary=" + rtCore.summary().asLogFragment());
+        } finally {
+            restoreProperties(previous);
+        }
     }
 
     private static RtFrameSnapshot runSceneUntilFreshSnapshot(
@@ -139,6 +231,46 @@ public final class RtNativeMicroSceneSelfTest {
                     + ", activity=" + rtCore.runtimeActivity().asLogFragment()
                     + ", summary=" + rtCore.summary().asLogFragment());
         }
+    }
+
+    private static RtFrameSnapshot pumpUntilFreshSnapshot(
+            GuardedRtCore rtCore,
+            RendererFrameState firstPumpFrameState,
+            long minimumSequence,
+            String label
+    ) throws InterruptedException {
+        RtFrameSnapshot lastSnapshot = rtCore.latestFrameSnapshot();
+        long firstReadyPumpFrame = -1L;
+        for (int frame = 0; frame < MAX_PUMP_FRAMES; frame++) {
+            RendererFrameState frameState = copyFrameStateSequence(
+                    firstPumpFrameState,
+                    firstPumpFrameState.sequence() + frame
+            );
+            rtCore.acceptFrameUpdate(RendererFrameUpdate.empty(emptyBatch(), frameState));
+            lastSnapshot = rtCore.latestFrameSnapshot();
+            RtSceneReadiness readiness = rtCore.sceneReadiness();
+            if (firstReadyPumpFrame < 0L
+                    && readiness.builtRevisionIsCurrent()
+                    && !readiness.hasPendingRtBuilds()) {
+                firstReadyPumpFrame = frameState.sequence();
+            }
+            if (lastSnapshot != null
+                    && firstReadyPumpFrame >= 0L
+                    && lastSnapshot.frameStateSequence() >= Math.max(minimumSequence, firstReadyPumpFrame)) {
+                return lastSnapshot;
+            }
+            require(
+                    rtCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES,
+                    "RT core failed during " + label + ": state=" + rtCore.state()
+                            + ", summary=" + rtCore.summary().asLogFragment()
+            );
+            Thread.sleep(PUMP_SLEEP_MILLIS);
+        }
+        throw new AssertionError(label + " did not produce a fresh native RT snapshot"
+                + ", minimumSequence=" + minimumSequence
+                + ", firstReadyPumpFrame=" + firstReadyPumpFrame
+                + ", lastSnapshot=" + (lastSnapshot == null ? "none" : lastSnapshot.asLogFragment())
+                + ", summary=" + rtCore.summary().asLogFragment());
     }
 
     private static RendererFrameUpdate buildPreparedMeshFrameUpdate(
@@ -249,16 +381,94 @@ public final class RtNativeMicroSceneSelfTest {
         );
     }
 
+    private static SectionTriangleMesh tintedPositiveZQuad(SectionKey key, int mapColor) {
+        return new SectionTriangleMesh(
+                key,
+                new short[]{
+                        fixed(0), fixed(0), fixed(16),
+                        fixed(16), fixed(0), fixed(16),
+                        fixed(16), fixed(16), fixed(16),
+                        fixed(0), fixed(16), fixed(16),
+                },
+                new int[]{0, 1, 2, 0, 2, 3},
+                new int[]{BLOCK_STATE_ID},
+                new byte[]{0},
+                new byte[]{(byte) FaceDirection.POSITIVE_Z.ordinal()},
+                new int[]{mapColor},
+                new byte[]{0},
+                new byte[]{SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE},
+                new int[]{0},
+                new int[]{top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(0.0F, 0.0F)},
+                new int[]{top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(1.0F, 0.0F)},
+                new int[]{top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(1.0F, 1.0F)},
+                new int[]{top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(0.0F, 1.0F)},
+                new byte[]{1},
+                new byte[]{0}
+        );
+    }
+
+    private static SectionTriangleMesh alphaMixedPositiveZQuads(SectionKey key) {
+        return new SectionTriangleMesh(
+                key,
+                new short[]{
+                        fixed(0), fixed(0), fixed(16),
+                        fixed(8), fixed(0), fixed(16),
+                        fixed(8), fixed(16), fixed(16),
+                        fixed(0), fixed(16), fixed(16),
+                        fixed(8), fixed(0), fixed(16),
+                        fixed(16), fixed(0), fixed(16),
+                        fixed(16), fixed(16), fixed(16),
+                        fixed(8), fixed(16), fixed(16),
+                },
+                new int[]{0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7},
+                new int[]{BLOCK_STATE_ID, BLOCK_STATE_ID},
+                new byte[]{0, 0},
+                new byte[]{
+                        (byte) FaceDirection.POSITIVE_Z.ordinal(),
+                        (byte) FaceDirection.POSITIVE_Z.ordinal()
+                },
+                new int[]{0x78D858, 0xD8D858},
+                new byte[]{0, 0},
+                new byte[]{
+                        SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE,
+                        SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                },
+                new int[]{0, 0},
+                new int[]{
+                        top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(0.0F, 0.0F),
+                        top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(0.0F, 0.0F)
+                },
+                new int[]{
+                        top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(1.0F, 0.0F),
+                        top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(1.0F, 0.0F)
+                },
+                new int[]{
+                        top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(1.0F, 1.0F),
+                        top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(1.0F, 1.0F)
+                },
+                new int[]{
+                        top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(0.0F, 1.0F),
+                        top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(0.0F, 1.0F)
+                },
+                new byte[]{1, 1},
+                new byte[]{0, 1}
+        );
+    }
+
     private static short fixed(int blockUnits) {
         return (short) (blockUnits * SectionTriangleMesh.POSITION_SCALE);
     }
 
     private static RendererFrameState frameState(long sequence) {
+        return frameState(sequence, OUTPUT_SIZE, OUTPUT_SIZE);
+    }
+
+    private static RendererFrameState frameState(long sequence, int width, int height) {
         return new RendererFrameState(
                 sequence,
                 true,
-                OUTPUT_SIZE,
-                OUTPUT_SIZE,
+                width,
+                height,
                 8.0D,
                 8.0D,
                 40.0D,
@@ -450,6 +660,34 @@ public final class RtNativeMicroSceneSelfTest {
             }
         }
         return sample.append("]").toString();
+    }
+
+    private static final class MicroSceneState {
+        private final SceneDatabase database = new SceneDatabase();
+        private final SectionMaterialCache materialCache = new SectionMaterialCache();
+        private final SectionGeometryCache geometryCache = new SectionGeometryCache();
+        private final SectionMeshCache meshCache = new SectionMeshCache();
+
+        private RendererFrameUpdate replacePreparedMesh(
+                SectionTriangleMesh mesh,
+                RendererFrameState frameState
+        ) {
+            database.replaceBlockMutationSectionSnapshot(filledSection(mesh.key(), BLOCK_STATE_ID));
+            SceneUpdateBatch batch = database.drainPendingUpdates();
+            SectionMaterialCache.ApplyResult material = materialCache.apply(batch);
+            SectionGeometryCache.ApplyResult geometry = geometryCache.apply(
+                    material.encodedSections(),
+                    batch.removedSections(),
+                    batch.fullResyncRequested()
+            );
+            SectionMeshCache.ApplyResult meshResult = meshCache.applyPrepared(
+                    Map.of(mesh.key(), mesh),
+                    batch.removedSections(),
+                    batch.fullResyncRequested()
+            );
+            require(meshResult.trianglesInBatch() > 0, "dynamic micro-scene must submit visible section triangles");
+            return new RendererFrameUpdate(batch, material, geometry, meshResult, frameState);
+        }
     }
 
     private static void require(boolean condition, String message) {

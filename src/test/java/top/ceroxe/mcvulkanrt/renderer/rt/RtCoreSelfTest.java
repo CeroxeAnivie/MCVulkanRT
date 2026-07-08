@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.renderer.rt;
 
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.CameraRayMath;
+import top.ceroxe.mcvulkanrt.renderer.FastInverseSqrt;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
@@ -56,6 +57,8 @@ public final class RtCoreSelfTest {
         keepsAsyncSectionBlasLatencyOutOfSubmissionBudget();
         keepsDefaultStreamingBudgetsAlignedWithRtWorldLoading();
         packsSectionMaterialRecordsForClosestHitLookup();
+        keepsSplitAlphaCutoutMaterialRecordsAlignedWithGeometrySegments();
+        tracksMaterialSnapshotSignatureWithoutRetainingUploadedPayload();
         rejectsMismatchedTlasMaterialSnapshots();
         packsFrameUniformsWithStableLayout();
         packsFrameUniformsFromCapturedCameraBasis();
@@ -63,6 +66,7 @@ public final class RtCoreSelfTest {
         simulatesPlayerCameraMotionWithRtRayLogic();
         fallsBackWhenModelViewTermsReachRayScaleMath();
         toleratesTransientNonFiniteProjectionTerms();
+        fastInverseSqrtStaysAccurateForCameraNormalization();
         enablesReadbackWhenPresentationNeedsCpuFrames();
         followsRenderTargetForVisibleRtOutput();
         throttlesDiagnosticFrameDispatchAndReadback();
@@ -70,6 +74,7 @@ public final class RtCoreSelfTest {
         keepsSharedFrameAvailableDuringBackBufferDispatch();
         requiresExternalMemoryAndSemaphoreForSharedPresentation();
         tracksSharedFrameSyncHandleType();
+        disablesPerFrameExternalSemaphoresByDefault();
         resolvesFrameOutputExtentForPresentation();
         summarizesRtFrameForegroundCoverage();
         defersSparseInitialWorldTlas();
@@ -618,7 +623,8 @@ public final class RtCoreSelfTest {
                 new int[]{top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(1.0F, 0.0F)},
                 new int[]{top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(1.0F, 1.0F)},
                 new int[]{top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(0.0F, 1.0F)},
-                new byte[]{1}
+                new byte[]{1},
+                new byte[]{0}
         );
 
         RtSceneMaterialTable.SectionMaterial material = RtSceneMaterialTable.SectionMaterial.fromMesh(mesh);
@@ -667,6 +673,119 @@ public final class RtCoreSelfTest {
                 new byte[]{9}
         )));
         require(failure instanceof IllegalArgumentException, "invalid face direction should be rejected before GPU upload");
+    }
+
+    private static void keepsSplitAlphaCutoutMaterialRecordsAlignedWithGeometrySegments() {
+        SectionTriangleMesh mesh = new SectionTriangleMesh(
+                new SectionKey(53, 4, 54),
+                new short[]{
+                        0, 0, 0,
+                        1, 0, 0,
+                        1, 1, 0,
+                        0, 1, 0,
+                        2, 0, 0,
+                        3, 0, 0,
+                        3, 1, 0,
+                        2, 1, 0,
+                        4, 0, 0,
+                        5, 0, 0,
+                        5, 1, 0,
+                        4, 1, 0,
+                },
+                new int[]{
+                        0, 1, 2, 0, 2, 3,
+                        4, 5, 6, 4, 6, 7,
+                        8, 9, 10, 8, 10, 11
+                },
+                new int[]{101, 102, 103},
+                new byte[]{0, 0, 0},
+                new byte[]{
+                        (byte) top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection.POSITIVE_Z.ordinal(),
+                        (byte) top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection.POSITIVE_Z.ordinal(),
+                        (byte) top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection.POSITIVE_Z.ordinal()
+                },
+                new int[]{0x101010, 0x202020, 0x303030},
+                new byte[]{0, 0, 0},
+                new byte[]{
+                        top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE,
+                        top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE,
+                        top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                },
+                new int[]{11, 22, 33},
+                new int[]{
+                        top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(0.0F, 0.0F),
+                        top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(0.0F, 0.0F),
+                        top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(0.0F, 0.0F)
+                },
+                new int[]{
+                        top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(1.0F, 0.0F),
+                        top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(1.0F, 0.0F),
+                        top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(1.0F, 0.0F)
+                },
+                new int[]{
+                        top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(1.0F, 1.0F),
+                        top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(1.0F, 1.0F),
+                        top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(1.0F, 1.0F)
+                },
+                new int[]{
+                        top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(0.0F, 1.0F),
+                        top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(0.0F, 1.0F),
+                        top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(0.0F, 1.0F)
+                },
+                new byte[]{0, 0, 0},
+                new byte[]{0, 1, 0}
+        );
+
+        List<SectionTriangleMesh> parts = mesh.splitByAlphaCutout();
+        RtSceneMaterialTable.SectionMaterial material = RtSceneMaterialTable.SectionMaterial.fromMesh(mesh);
+        RtSceneMaterialTable.Snapshot snapshot = RtSceneMaterialTable.Snapshot.fromSectionMaterials(List.of(material));
+
+        require(parts.size() == 2, "mixed alpha mesh should become opaque and any-hit geometry segments");
+        require(parts.get(0).faceCount() == 2, "opaque geometry segment should contain both non-alpha faces");
+        require(parts.get(1).faceCount() == 1, "any-hit geometry segment should contain only alpha faces");
+        require(snapshot.sectionRecords()[2] == 2, "section record must store first any-hit face offset");
+        require(snapshot.faceRecords()[0] == 101, "first opaque geometry primitive should map to source face 0");
+        require(snapshot.faceRecords()[8] == 103, "second opaque geometry primitive should map to source face 2");
+        require(snapshot.faceRecords()[16] == 102, "first any-hit geometry primitive should map to source face 1");
+        require((snapshot.faceRecords()[3] & 0x7FFF_FFFF) == 11, "opaque face 0 texture id drifted");
+        require((snapshot.faceRecords()[11] & 0x7FFF_FFFF) == 33, "opaque face 2 texture id drifted");
+        require((snapshot.faceRecords()[19] & 0x7FFF_FFFF) == 22, "alpha face texture id drifted");
+    }
+
+    private static void tracksMaterialSnapshotSignatureWithoutRetainingUploadedPayload() {
+        RtSceneMaterialTable.SectionMaterial material = new RtSceneMaterialTable.SectionMaterial(new int[]{
+                77,
+                8 | (2 << 8) | (4 << 16)
+                        | (top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE << 24),
+                0x224466,
+                0,
+                top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(0.0F, 0.0F),
+                top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(1.0F, 0.0F),
+                top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(1.0F, 1.0F),
+                top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(0.0F, 1.0F)
+        });
+
+        RtSceneMaterialTable.Snapshot first =
+                RtSceneMaterialTable.Snapshot.fromSectionMaterials(List.of(material), 41L);
+        RtSceneMaterialTable.Snapshot second =
+                RtSceneMaterialTable.Snapshot.fromSectionMaterials(List.of(material), 42L);
+        RtSceneMaterialTable.SnapshotSignature firstSignature = first.signature();
+        RtSceneMaterialTable.SnapshotSignature duplicateSignature =
+                RtSceneMaterialTable.Snapshot.fromSectionMaterials(List.of(material), 41L).signature();
+        RtSceneMaterialTable.SnapshotSignature secondSignature = second.signature();
+
+        require(first.revision() == 41L, "material snapshot should carry the source BLAS revision");
+        require(firstSignature.equals(duplicateSignature), "same revision and content should deduplicate material upload");
+        require(!firstSignature.equals(secondSignature), "new BLAS revision must not be skipped as an old upload");
+        require(firstSignature.sectionCount() == 1, "material signature section count mismatch");
+        require(firstSignature.faceCount() == 1, "material signature face count mismatch");
+        require(firstSignature.fallbackColorFaceCount() == 1, "fallback-color face count mismatch");
+        require(firstSignature.fluidFaceCount() == 1, "fluid face count mismatch");
+        require(firstSignature.emissiveFaceCount() == 1, "emissive face count mismatch");
+        require(firstSignature.textureRecords() >= 1, "material signature should include texture catalog records");
+        require(firstSignature.texturePixels() >= 1, "material signature should include texture catalog pixels");
+        require(firstSignature.textureRevision() == first.textureSnapshot().revision(),
+                "material signature should include the texture catalog revision");
     }
 
     private static void rejectsMismatchedTlasMaterialSnapshots() {
@@ -887,6 +1006,30 @@ public final class RtCoreSelfTest {
                 true
         ));
         require(badCamera instanceof IllegalArgumentException, "non-finite camera coordinates must still be rejected");
+    }
+
+    private static void fastInverseSqrtStaysAccurateForCameraNormalization() {
+        float[] samples = {
+                1.0e-8F,
+                0.0001F,
+                0.25F,
+                1.0F,
+                2.0F,
+                16.0F,
+                4096.0F
+        };
+        for (float value : samples) {
+            float expected = (float) (1.0D / Math.sqrt(value));
+            float actual = FastInverseSqrt.inverseSqrt(value);
+            float relativeError = Math.abs(actual - expected) / expected;
+            require(relativeError < 0.00001F,
+                    "fast inverse sqrt relative error too high for " + value + ": " + relativeError);
+        }
+
+        RuntimeException zero = expectFailure(() -> FastInverseSqrt.inverseSqrt(0.0F));
+        require(zero instanceof IllegalArgumentException, "zero inverse sqrt input must be rejected");
+        RuntimeException nan = expectFailure(() -> FastInverseSqrt.inverseSqrt(Float.NaN));
+        require(nan instanceof IllegalArgumentException, "NaN inverse sqrt input must be rejected");
     }
 
     private static void enablesReadbackWhenPresentationNeedsCpuFrames() {
@@ -1165,6 +1308,24 @@ public final class RtCoreSelfTest {
                         instanceof IllegalArgumentException,
                 "present sync handle without a handle type should be rejected"
         );
+    }
+
+    private static void disablesPerFrameExternalSemaphoresByDefault() {
+        String previous = System.getProperty(RtRayTracingPipeline.FRAME_EXTERNAL_SEMAPHORE_ENABLED_PROPERTY);
+        try {
+            System.clearProperty(RtRayTracingPipeline.FRAME_EXTERNAL_SEMAPHORE_ENABLED_PROPERTY);
+            require(
+                    !RtRayTracingPipeline.externalFrameSemaphoreEnabled(),
+                    "per-frame external semaphores should be opt-in while fence-satisfied shared frames are the stable path"
+            );
+            System.setProperty(RtRayTracingPipeline.FRAME_EXTERNAL_SEMAPHORE_ENABLED_PROPERTY, "true");
+            require(
+                    RtRayTracingPipeline.externalFrameSemaphoreEnabled(),
+                    "explicit external semaphore property should enable focused interop validation runs"
+            );
+        } finally {
+            restoreProperty(RtRayTracingPipeline.FRAME_EXTERNAL_SEMAPHORE_ENABLED_PROPERTY, previous);
+        }
     }
 
     private static void resolvesFrameOutputExtentForPresentation() {
@@ -1563,25 +1724,34 @@ public final class RtCoreSelfTest {
 
     private static void protectsOnlyLiveWorldTlasSectionRevisions() {
         require(
-                RtWorldTlasCache.protectedSectionRevision(false, -1L, -1L) == Long.MAX_VALUE,
+                RtWorldTlasCache.protectedSectionRevision(false, -1L, -1L, -1L) == Long.MAX_VALUE,
                 "no live world TLAS should let retired section BLAS close immediately"
         );
         require(
-                RtWorldTlasCache.protectedSectionRevision(false, -1L, 42L) == 42L,
+                RtWorldTlasCache.protectedSectionRevision(false, -1L, -1L, 42L) == 42L,
                 "pending async world TLAS must protect the section BLAS revision it was built from"
         );
         require(
-                RtWorldTlasCache.protectedSectionRevision(true, 40L, -1L) == 40L,
+                RtWorldTlasCache.protectedSectionRevision(true, 40L, 40L, -1L) == 40L,
                 "current world TLAS must protect its built section BLAS revision"
         );
         require(
-                RtWorldTlasCache.protectedSectionRevision(true, 40L, 57L) == 40L,
+                RtWorldTlasCache.protectedSectionRevision(true, 57L, 40L, -1L) == 40L,
+                "bound world TLAS must protect old section BLASes until descriptors switch to the newer built TLAS"
+        );
+        require(
+                RtWorldTlasCache.protectedSectionRevision(true, 40L, 40L, 57L) == 40L,
                 "overlapping current and pending world TLAS must protect the oldest live revision"
         );
         require(
-                expectFailure(() -> RtWorldTlasCache.protectedSectionRevision(true, -1L, -1L))
+                expectFailure(() -> RtWorldTlasCache.protectedSectionRevision(true, -1L, -1L, -1L))
                         instanceof IllegalArgumentException,
                 "a live world TLAS without a built revision is invalid"
+        );
+        require(
+                expectFailure(() -> RtWorldTlasCache.protectedSectionRevision(false, -1L, 40L, -1L))
+                        instanceof IllegalArgumentException,
+                "a bound world TLAS revision without a live TLAS is invalid"
         );
     }
 

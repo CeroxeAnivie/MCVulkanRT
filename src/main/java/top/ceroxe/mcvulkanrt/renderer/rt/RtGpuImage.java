@@ -48,6 +48,8 @@ final class RtGpuImage implements AutoCloseable {
     private final int memoryTypeIndex;
     private final boolean exportableWin32Memory;
     private final boolean dedicatedAllocation;
+    private long sharedWin32MemoryHandle;
+    private long sharedWin32MemoryHandleExports;
     private boolean closed;
 
     private RtGpuImage(
@@ -249,7 +251,16 @@ final class RtGpuImage implements AutoCloseable {
         return dedicatedAllocation;
     }
 
-    long exportWin32MemoryHandle() {
+    synchronized long sharedWin32MemoryHandle() {
+        if (sharedWin32MemoryHandle != 0L) {
+            return sharedWin32MemoryHandle;
+        }
+        sharedWin32MemoryHandle = exportWin32MemoryHandle();
+        sharedWin32MemoryHandleExports++;
+        return sharedWin32MemoryHandle;
+    }
+
+    private long exportWin32MemoryHandle() {
         if (!exportableWin32Memory || memory == 0L) {
             throw new IllegalStateException("image memory is not exportable as an OPAQUE_WIN32 handle");
         }
@@ -288,6 +299,8 @@ final class RtGpuImage implements AutoCloseable {
                 + ", memoryTypeIndex=" + memoryTypeIndex
                 + ", exportableWin32Memory=" + exportableWin32Memory
                 + ", dedicatedAllocation=" + dedicatedAllocation
+                + ", sharedWin32MemoryHandle=0x" + Long.toHexString(sharedWin32MemoryHandle)
+                + ", sharedWin32MemoryHandleExports=" + sharedWin32MemoryHandleExports
                 + "}";
     }
 
@@ -297,6 +310,10 @@ final class RtGpuImage implements AutoCloseable {
             return;
         }
         closed = true;
+        if (sharedWin32MemoryHandle != 0L) {
+            Win32HandleSupport.close(sharedWin32MemoryHandle);
+            sharedWin32MemoryHandle = 0L;
+        }
         VK10.vkDestroyImageView(device, imageView, null);
         if (allocation != 0L) {
             Vma.vmaDestroyImage(allocator, image, allocation);

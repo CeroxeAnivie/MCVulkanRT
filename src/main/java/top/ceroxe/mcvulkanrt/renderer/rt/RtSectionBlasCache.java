@@ -408,7 +408,7 @@ final class RtSectionBlasCache implements AutoCloseable {
         return new TlasBuildInput(
                 revision,
                 instances,
-                RtSceneMaterialTable.Snapshot.fromSectionMaterials(materials),
+                RtSceneMaterialTable.Snapshot.fromSectionMaterials(materials, revision),
                 pendingSectionBuildCount(),
                 pendingSectionBuildTriangles(),
                 cachedTriangles

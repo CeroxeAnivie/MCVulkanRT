@@ -297,6 +297,10 @@ public final class RendererUpdateLoop implements AutoCloseable {
         return lastChangedUpdate.get();
     }
 
+    RendererFrameState latestFrameState() {
+        return latestFrameState.get();
+    }
+
     public void updateFrameState(RendererFrameState frameState) {
         latestFrameState.set(Objects.requireNonNull(frameState, "frameState"));
     }

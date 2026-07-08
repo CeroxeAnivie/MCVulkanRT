@@ -75,6 +75,7 @@ D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkan
 - `RtVisualOutputGate` 已接入：默认禁止不完整 RT debug frame 覆盖 vanilla 主世界；只有显式视觉实验开关才允许尝试可见替换。
 - GPU-to-GPU present 已有 guarded implementation：RT output 使用双 exportable Vulkan storage image，Vulkan frame-complete semaphore 可导出为 Win32 handle，OpenGL 侧可导入 shared image/semaphore 并 blit 到 Minecraft main target。桥接端缓存两张 GL import，并对同一 shared frame 提供 cached blit 快路径。
 - GPU shared ready 条件已收紧为 external memory probe 和 external semaphore probe 都成功；半残 interop 不会暴露 shared frame sequence。
+- 2026-07-08 MC-outside masked-material gate 已复现并修复纯蓝 cutout 根因：section BLAS 的 opaque/alpha-cutout split 产生第二个 geometry segment，而旧 raygen 以 hit SBT stride 1 索引只有一个 hit record 的表。当前实现参考 UE4 default-hit-group 结构，保留单 hit record 并使用 `hitSbtRecordStride = 0`，shader 仍通过 `gl_GeometryIndexEXT` 映射 face table。`rtNativeMaskedMaterialStressSelfTest` 已在 861 sections、240 sustained frames、30 dynamic bursts 下通过，平均完成 FPS 约 22.49；正确性 gate 通过但性能仍未达最终目标。
 
 仍未完成：
 

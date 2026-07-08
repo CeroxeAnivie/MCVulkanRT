@@ -127,7 +127,7 @@ public final class CameraRayMath {
             if (!Float.isFinite(lengthSquared) || lengthSquared < EPSILON * EPSILON) {
                 throw new IllegalArgumentException("ray direction must have non-zero finite length");
             }
-            float inverseLength = (float) (1.0D / Math.sqrt(lengthSquared));
+            float inverseLength = FastInverseSqrt.inverseSqrt(lengthSquared);
             return new RayDirection(x * inverseLength, y * inverseLength, z * inverseLength);
         }
 

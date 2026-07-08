@@ -6,7 +6,7 @@ hitAttributeEXT vec2 hitAttributes;
 
 layout(set = 0, binding = 2, std430) readonly buffer SectionRecords
 {
-    uvec2 sections[];
+    uvec4 sections[];
 } sectionRecords;
 
 layout(set = 0, binding = 3, std430) readonly buffer FaceRecords
@@ -131,9 +131,23 @@ vec4 sampleTextureNearest(uint textureId, vec2 uv)
 
 void main()
 {
-    uvec2 section = sectionRecords.sections[gl_InstanceCustomIndexEXT];
-    uint faceIndex = gl_PrimitiveID / 2u;
-    faceIndex = min(faceIndex, max(section.y, 1u) - 1u);
+    uvec4 section = sectionRecords.sections[gl_InstanceCustomIndexEXT];
+    uint totalFaceCount = max(section.y, 1u);
+    uint secondGeometryFaceOffset = min(section.z, totalFaceCount);
+    uint rawFaceIndex = gl_PrimitiveID / 2u;
+    uint faceIndex;
+    if (gl_GeometryIndexEXT == 0u || secondGeometryFaceOffset == 0u) {
+        uint firstGeometryFaceCount = secondGeometryFaceOffset == 0u
+            ? totalFaceCount
+            : secondGeometryFaceOffset;
+        faceIndex = min(rawFaceIndex, max(firstGeometryFaceCount, 1u) - 1u);
+    } else {
+        uint secondGeometryFaceCount = max(totalFaceCount - secondGeometryFaceOffset, 1u);
+        uint localSecondFaceIndex = rawFaceIndex >= secondGeometryFaceOffset
+            ? rawFaceIndex - secondGeometryFaceOffset
+            : rawFaceIndex;
+        faceIndex = secondGeometryFaceOffset + min(localSecondFaceIndex, secondGeometryFaceCount - 1u);
+    }
     uint faceRecordIndex = (section.x + faceIndex) * 2u;
     uvec4 face = faceRecords.faces[faceRecordIndex];
     uvec4 faceUv = faceRecords.faces[faceRecordIndex + 1u];

@@ -33,6 +33,7 @@ public final class SectionMeshBuilder {
         int[] faceUv2 = new int[faceCount];
         int[] faceUv3 = new int[faceCount];
         byte[] faceTintFlags = new byte[faceCount];
+        byte[] faceAlphaCutoutFlags = new byte[faceCount];
 
         for (int faceIndex = 0; faceIndex < emissions.size(); faceIndex++) {
             QuadEmission emission = emissions.get(faceIndex);
@@ -62,6 +63,7 @@ public final class SectionMeshBuilder {
             faceUv2[faceIndex] = texture.uv2();
             faceUv3[faceIndex] = texture.uv3();
             faceTintFlags[faceIndex] = (byte) (texture.tinted() ? 1 : 0);
+            faceAlphaCutoutFlags[faceIndex] = (byte) (texture.alphaCutout() ? 1 : 0);
         }
 
         return new SectionTriangleMesh(
@@ -79,7 +81,8 @@ public final class SectionMeshBuilder {
                 faceUv1,
                 faceUv2,
                 faceUv3,
-                faceTintFlags
+                faceTintFlags,
+                faceAlphaCutoutFlags
         );
     }
 
