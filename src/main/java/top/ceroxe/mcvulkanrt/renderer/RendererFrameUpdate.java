@@ -26,7 +26,8 @@ public record RendererFrameUpdate(
         SectionGeometryCache.ApplyResult geometryResult,
         SectionMeshCache.ApplyResult meshResult,
         RendererFrameState frameState,
-        RendererUpdateLoop.BacklogSnapshot backlogSnapshot
+        RendererUpdateLoop.BacklogSnapshot backlogSnapshot,
+        DynamicRenderScene dynamicScene
 ) {
     public RendererFrameUpdate(
             SceneUpdateBatch batch,
@@ -40,7 +41,8 @@ public record RendererFrameUpdate(
                 geometryResult,
                 meshResult,
                 RendererFrameState.unavailable(),
-                RendererUpdateLoop.BacklogSnapshot.empty()
+                RendererUpdateLoop.BacklogSnapshot.empty(),
+                DynamicRenderScene.empty()
         );
     }
 
@@ -57,7 +59,27 @@ public record RendererFrameUpdate(
                 geometryResult,
                 meshResult,
                 frameState,
-                RendererUpdateLoop.BacklogSnapshot.empty()
+                RendererUpdateLoop.BacklogSnapshot.empty(),
+                DynamicRenderScene.empty()
+        );
+    }
+
+    public RendererFrameUpdate(
+            SceneUpdateBatch batch,
+            SectionMaterialCache.ApplyResult materialResult,
+            SectionGeometryCache.ApplyResult geometryResult,
+            SectionMeshCache.ApplyResult meshResult,
+            RendererFrameState frameState,
+            RendererUpdateLoop.BacklogSnapshot backlogSnapshot
+    ) {
+        this(
+                batch,
+                materialResult,
+                geometryResult,
+                meshResult,
+                frameState,
+                backlogSnapshot,
+                DynamicRenderScene.empty()
         );
     }
 
@@ -65,6 +87,7 @@ public record RendererFrameUpdate(
         batch = Objects.requireNonNull(batch, "batch");
         frameState = frameState == null ? RendererFrameState.unavailable() : frameState;
         backlogSnapshot = backlogSnapshot == null ? RendererUpdateLoop.BacklogSnapshot.empty() : backlogSnapshot;
+        dynamicScene = dynamicScene == null ? DynamicRenderScene.empty() : dynamicScene;
         if (batch.hasChanges()) {
             materialResult = Objects.requireNonNull(materialResult, "materialResult");
             geometryResult = Objects.requireNonNull(geometryResult, "geometryResult");
@@ -87,7 +110,24 @@ public record RendererFrameUpdate(
             RendererFrameState frameState,
             RendererUpdateLoop.BacklogSnapshot backlogSnapshot
     ) {
-        return new RendererFrameUpdate(batch, null, null, null, frameState, backlogSnapshot);
+        return new RendererFrameUpdate(batch, null, null, null, frameState, backlogSnapshot, DynamicRenderScene.empty());
+    }
+
+    public static RendererFrameUpdate dynamicOnly(
+            SceneUpdateBatch batch,
+            RendererFrameState frameState,
+            RendererUpdateLoop.BacklogSnapshot backlogSnapshot,
+            DynamicRenderScene dynamicScene
+    ) {
+        Objects.requireNonNull(batch, "batch");
+        if (batch.hasChanges()) {
+            throw new IllegalArgumentException("dynamic-only frame update must not carry terrain changes");
+        }
+        DynamicRenderScene scene = Objects.requireNonNull(dynamicScene, "dynamicScene");
+        if (!scene.hasRenderContent()) {
+            throw new IllegalArgumentException("dynamic-only frame update requires dynamic render content");
+        }
+        return new RendererFrameUpdate(batch, null, null, null, frameState, backlogSnapshot, scene);
     }
 
     public static RendererFrameUpdate rtMeshBackfill(
@@ -179,11 +219,20 @@ public record RendererFrameUpdate(
                         meshes
                 ),
                 frameState,
-                backlogSnapshot
+                backlogSnapshot,
+                DynamicRenderScene.empty()
         );
     }
 
     public boolean hasChanges() {
+        return hasTerrainChanges() || hasDynamicContent();
+    }
+
+    public boolean hasTerrainChanges() {
         return batch.hasChanges();
+    }
+
+    public boolean hasDynamicContent() {
+        return dynamicScene.hasRenderContent();
     }
 }

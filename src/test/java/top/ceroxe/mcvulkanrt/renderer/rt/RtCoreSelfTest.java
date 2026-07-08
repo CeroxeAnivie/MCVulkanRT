@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.renderer.rt;
 
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.CameraRayMath;
+import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.FastInverseSqrt;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
@@ -38,6 +39,8 @@ public final class RtCoreSelfTest {
         ignoresUpdatesBeforeCapabilityGate();
         acceptsUpdatesAfterCapabilityGate();
         acceptsRtMeshBackfillUpdatesAfterCapabilityGate();
+        acceptsDynamicOnlyUpdatesAfterCapabilityGate();
+        rejectsInvalidDynamicRenderSceneInputs();
         disablesUnsupportedCapability();
         disablesWhenNativeBackendFails();
         closesRetainedNativeBackendResources();
@@ -149,6 +152,134 @@ public final class RtCoreSelfTest {
         require(summary.acceptedFrameUpdates() == 1L, "RTCore should count mesh backfill as a real frame update");
         require(summary.observedMeshSections() == 1L, "RTCore should observe one backfilled mesh section");
         require(summary.lastMeshBatchBytes() == mesh.estimatedBytes(), "RTCore should record backfilled mesh bytes");
+    }
+
+    private static void acceptsDynamicOnlyUpdatesAfterCapabilityGate() {
+        DynamicRenderScene scene = representativeDynamicScene(41L);
+        RendererFrameState frameState = frameState(410L);
+        RendererUpdateLoop.BacklogSnapshot backlog = RendererUpdateLoop.BacklogSnapshot.empty();
+        RendererFrameUpdate update = RendererFrameUpdate.dynamicOnly(emptyBatch(), frameState, backlog, scene);
+        int[] backendUpdates = {0};
+        GuardedRtCore rtCore = new GuardedRtCore((capability, scope) -> new GuardedRtCore.NativeBackend() {
+            @Override
+            public void acceptFrameUpdate(RendererFrameUpdate forwarded) {
+                require(forwarded.hasChanges(), "dynamic-only update must be visible to the backend");
+                require(!forwarded.hasTerrainChanges(), "dynamic-only update must not claim terrain changes");
+                require(forwarded.hasDynamicContent(), "dynamic-only update should carry dynamic content");
+                require(forwarded.meshResult() == null, "dynamic-only update must not require terrain mesh results");
+                require(forwarded.dynamicScene().equals(scene), "dynamic scene should be forwarded unchanged");
+                backendUpdates[0]++;
+            }
+
+            @Override
+            public String summary() {
+                return "nativeBackend=dynamicProbe";
+            }
+        });
+        rtCore.acceptCapability(capability(true));
+        rtCore.acceptFrameUpdate(update);
+
+        RtCore.Summary summary = rtCore.summary();
+        require(backendUpdates[0] == 1, "ready backend should receive one dynamic-only update");
+        require(summary.acceptedFrameUpdates() == 1L, "dynamic-only update should count as an accepted frame update");
+        require(summary.observedMeshSections() == 0L, "dynamic-only update must not inflate mesh section telemetry");
+        require(summary.observedRemovedSections() == 0L, "dynamic-only update must not inflate removed section telemetry");
+        require(summary.observedDynamicFrames() == 1L, "dynamic frame count mismatch");
+        require(summary.observedDynamicElements() == scene.totalElements(), "dynamic element count mismatch");
+        require(summary.asLogFragment().contains("rtDynamicElements=" + scene.totalElements()),
+                "summary should expose dynamic element telemetry");
+    }
+
+    private static void rejectsInvalidDynamicRenderSceneInputs() {
+        RuntimeException emptyDynamicUpdate = expectFailure(() -> RendererFrameUpdate.dynamicOnly(
+                emptyBatch(),
+                frameState(411L),
+                RendererUpdateLoop.BacklogSnapshot.empty(),
+                DynamicRenderScene.empty()
+        ));
+        require(emptyDynamicUpdate instanceof IllegalArgumentException,
+                "dynamic-only update should reject empty dynamic scenes");
+
+        RuntimeException terrainBatch = expectFailure(() -> RendererFrameUpdate.dynamicOnly(
+                buildFrameUpdate(new SectionKey(21, 22, 23), 404).batch(),
+                frameState(412L),
+                RendererUpdateLoop.BacklogSnapshot.empty(),
+                representativeDynamicScene(42L)
+        ));
+        require(terrainBatch instanceof IllegalArgumentException,
+                "dynamic-only update should reject terrain changes");
+
+        RuntimeException zeroRevision = expectFailure(() -> new DynamicRenderScene(
+                0L,
+                List.of(new DynamicRenderScene.DynamicPrimitive(
+                        1L,
+                        DynamicRenderScene.PrimitiveKind.ENTITY,
+                        DynamicRenderScene.PrimitiveGeometryKind.MODEL,
+                        1.0D,
+                        2.0D,
+                        3.0D,
+                        0.0F,
+                        0.0F,
+                        0.0F,
+                        0.5F,
+                        7,
+                        8,
+                        0x00F000F0,
+                        true,
+                        "zombie"
+                )),
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of()
+        ));
+        require(zeroRevision instanceof IllegalArgumentException,
+                "non-empty dynamic scene should require a positive revision");
+
+        RuntimeException nonFinitePosition = expectFailure(() -> new DynamicRenderScene.BillboardParticle(
+                2L,
+                DynamicRenderScene.ParticleKind.CUTOUT_BILLBOARD,
+                Double.NaN,
+                2.0D,
+                3.0D,
+                0.25F,
+                0xFFFFFFFF,
+                9,
+                0x00F000F0,
+                0.5F
+        ));
+        require(nonFinitePosition instanceof IllegalArgumentException,
+                "dynamic particle position should reject non-finite coordinates");
+
+        RuntimeException zeroBeamRadius = expectFailure(() -> new DynamicRenderScene.Beam(
+                3L,
+                DynamicRenderScene.BeamKind.BEACON,
+                0.0D,
+                0.0D,
+                0.0D,
+                0.0D,
+                32.0D,
+                0.0D,
+                0.0F,
+                0x80FFFFFF,
+                10,
+                true
+        ));
+        require(zeroBeamRadius instanceof IllegalArgumentException,
+                "dynamic beam radius should reject zero values");
+
+        RuntimeException badSunDirection = expectFailure(() -> new DynamicRenderScene.CelestialBody(
+                DynamicRenderScene.CelestialKind.SUN,
+                0.5F,
+                0.5F,
+                0.5F,
+                0.03F,
+                0xFFFFFFFF,
+                11,
+                1.0F
+        ));
+        require(badSunDirection instanceof IllegalArgumentException,
+                "celestial direction should be normalized");
     }
 
     private static void disablesUnsupportedCapability() {
@@ -1905,6 +2036,79 @@ public final class RtCoreSelfTest {
         RuntimeException failure = expectFailure(() -> scope.retain("late", () -> {
         }));
         require(failure instanceof IllegalStateException, "retain after close should fail with IllegalStateException");
+    }
+
+    private static DynamicRenderScene representativeDynamicScene(long revision) {
+        return new DynamicRenderScene(
+                revision,
+                List.of(new DynamicRenderScene.DynamicPrimitive(
+                        1001L,
+                        DynamicRenderScene.PrimitiveKind.ENTITY,
+                        DynamicRenderScene.PrimitiveGeometryKind.MODEL,
+                        12.25D,
+                        65.0D,
+                        -7.5D,
+                        90.0F,
+                        0.0F,
+                        0.0F,
+                        0.9F,
+                        21,
+                        31,
+                        0x00F000F0,
+                        true,
+                        "creeper"
+                )),
+                List.of(new DynamicRenderScene.BillboardParticle(
+                        2001L,
+                        DynamicRenderScene.ParticleKind.CUTOUT_BILLBOARD,
+                        12.5D,
+                        66.0D,
+                        -7.25D,
+                        0.18F,
+                        0xCC88FF40,
+                        41,
+                        0x00E000E0,
+                        0.25F
+                )),
+                List.of(new DynamicRenderScene.Beam(
+                        3001L,
+                        DynamicRenderScene.BeamKind.BEACON,
+                        16.5D,
+                        64.0D,
+                        -8.5D,
+                        16.5D,
+                        256.0D,
+                        -8.5D,
+                        0.35F,
+                        0x80AAFFFF,
+                        51,
+                        true
+                )),
+                List.of(new DynamicRenderScene.CelestialBody(
+                        DynamicRenderScene.CelestialKind.SUN,
+                        0.0F,
+                        -1.0F,
+                        0.0F,
+                        0.035F,
+                        0xFFFFF2CC,
+                        61,
+                        1.0F
+                )),
+                List.of(new DynamicRenderScene.SceneLight(
+                        4001L,
+                        DynamicRenderScene.LightKind.BLOCK_EMISSION,
+                        12.0D,
+                        65.0D,
+                        -6.0D,
+                        0.0F,
+                        0.0F,
+                        0.0F,
+                        8.0F,
+                        4.0F,
+                        0xFFAA66,
+                        false
+                ))
+        );
     }
 
     private static RendererFrameUpdate buildFrameUpdate(SectionKey key, int blockStateId) {

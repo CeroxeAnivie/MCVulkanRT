@@ -214,6 +214,10 @@ public final class RendererCore implements AutoCloseable {
         updateLoop.updateFrameState(frameState);
     }
 
+    public void onObservedDynamicScene(DynamicRenderScene dynamicScene) {
+        updateLoop.submitDynamicScene(dynamicScene);
+    }
+
     public void onObservedLevelRendererEnd(RenderTarget mainRenderTarget) {
         maybeLogMinecraftGpuInteropProbe(mainRenderTarget);
         if (RtPresentationBridge.enabled()) {
@@ -467,7 +471,7 @@ public final class RendererCore implements AutoCloseable {
     }
 
     private void rememberRtSubmittedFrameUpdate(RendererFrameUpdate update) {
-        if (!update.hasChanges()) {
+        if (!update.hasTerrainChanges()) {
             return;
         }
         if (update.batch().fullResyncRequested()) {
@@ -606,10 +610,12 @@ public final class RendererCore implements AutoCloseable {
                     && !backendSummary.contains("pendingSections=0");
         }
 
-        boolean touchesMeshBackend = update.meshResult().builtInBatch() > 0
+        boolean touchesMeshBackend = update.hasTerrainChanges()
+                && (update.meshResult().builtInBatch() > 0
                 || update.meshResult().removedInBatch() > 0
-                || update.batch().fullResyncRequested();
-        if (!touchesMeshBackend) {
+                || update.batch().fullResyncRequested());
+        boolean touchesDynamicBackend = update.hasDynamicContent();
+        if (!touchesMeshBackend && !touchesDynamicBackend) {
             return false;
         }
         long logged = loggedRtCoreFrameUpdates.incrementAndGet();

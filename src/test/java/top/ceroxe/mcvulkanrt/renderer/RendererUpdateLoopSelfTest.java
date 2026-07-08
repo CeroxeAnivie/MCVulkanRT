@@ -24,6 +24,7 @@ public final class RendererUpdateLoopSelfTest {
 
     public static void main(String[] args) {
         carriesLatestFrameStateOnEmptyAndChangedUpdates();
+        drainsDynamicOnlySceneWithoutTerrainResults();
         offloadsLargeChunkSnapshotBatches();
         prioritizesCameraAdjacentSectionsDuringSnapshotDrain();
         periodicallyDrainsOldestSectionToAvoidCameraPriorityStarvation();
@@ -51,6 +52,33 @@ public final class RendererUpdateLoopSelfTest {
             RendererFrameUpdate changed = drainUntil(loop, update -> update.hasChanges()
                     && update.meshResult().builtInBatch() == 1, "changed update should eventually be built");
             require(changed.frameState().equals(frameState), "changed updates should carry the latest frame state");
+        }
+    }
+
+    private static void drainsDynamicOnlySceneWithoutTerrainResults() {
+        SceneDatabase database = new SceneDatabase();
+        try (RendererUpdateLoop loop = updateLoop(database, 1, 1)) {
+            RendererFrameState frameState = frameState(18L, 1280, 720);
+            DynamicRenderScene scene = representativeDynamicScene(3L);
+            loop.updateFrameState(frameState);
+            loop.submitDynamicScene(scene);
+
+            RendererFrameUpdate update = loop.drainFrameUpdates();
+            require(update.hasChanges(), "dynamic-only update should be a changed frame");
+            require(!update.hasTerrainChanges(), "dynamic-only update must not report terrain changes");
+            require(update.hasDynamicContent(), "dynamic-only update should carry dynamic content");
+            require(update.meshResult() == null, "dynamic-only update must not require terrain mesh results");
+            require(update.dynamicScene().equals(scene), "dynamic scene should drain unchanged");
+            require(update.frameState().equals(frameState), "dynamic-only update should carry frame state");
+            require(loop.lastChangedUpdate().equals(update), "last changed update should track dynamic-only frames");
+            require(loop.summary().contains("submittedDynamicScenes=1"), "summary should count submitted dynamic scenes");
+            require(loop.summary().contains("drainedDynamicScenes=1"), "summary should count drained dynamic scenes");
+            require(loop.summary().contains("drainedDynamicElements=" + scene.totalElements()),
+                    "summary should count drained dynamic elements");
+
+            RendererFrameUpdate empty = loop.drainFrameUpdates();
+            require(!empty.hasChanges(), "dynamic scene should be consumed once");
+            require(empty.dynamicScene().equals(DynamicRenderScene.empty()), "empty update should not retain old dynamic content");
         }
     }
 
@@ -469,8 +497,12 @@ public final class RendererUpdateLoopSelfTest {
         if (!update.hasChanges()) {
             return "empty";
         }
+        if (!update.hasTerrainChanges()) {
+            return update.dynamicScene().asLogFragment();
+        }
         return "builtMeshes=" + update.meshResult().builtInBatch()
-                + ", removedMeshes=" + update.meshResult().removedInBatch();
+                + ", removedMeshes=" + update.meshResult().removedInBatch()
+                + ", " + update.dynamicScene().asLogFragment();
     }
 
     private static void sleepBriefly() {
@@ -487,6 +519,44 @@ public final class RendererUpdateLoopSelfTest {
         byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         java.util.Arrays.fill(ids, blockStateId);
         return new SectionVoxelSnapshot(key, ids, fluids, false, false);
+    }
+
+    private static DynamicRenderScene representativeDynamicScene(long revision) {
+        return new DynamicRenderScene(
+                revision,
+                List.of(new DynamicRenderScene.DynamicPrimitive(
+                        1L,
+                        DynamicRenderScene.PrimitiveKind.ENTITY,
+                        DynamicRenderScene.PrimitiveGeometryKind.MODEL,
+                        3.0D,
+                        65.0D,
+                        -2.0D,
+                        45.0F,
+                        0.0F,
+                        0.0F,
+                        0.75F,
+                        17,
+                        23,
+                        0x00F000F0,
+                        true,
+                        "entity"
+                )),
+                List.of(new DynamicRenderScene.BillboardParticle(
+                        2L,
+                        DynamicRenderScene.ParticleKind.TRANSLUCENT_BILLBOARD,
+                        3.25D,
+                        65.5D,
+                        -2.25D,
+                        0.2F,
+                        0x88FFFFFF,
+                        24,
+                        0x00F000F0,
+                        0.5F
+                )),
+                List.of(),
+                List.of(),
+                List.of()
+        );
     }
 
     private static SceneUpdateBatch batch(SectionVoxelSnapshot... snapshots) {

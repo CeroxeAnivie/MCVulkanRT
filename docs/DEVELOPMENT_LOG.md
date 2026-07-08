@@ -167,6 +167,15 @@ externalSemaphoreProbe{..., successful=...}
 - 最新 `rtNativeExternalGate check remapJar` 在 GraalVM Java 25 / offline Gradle 下通过，未启动 Minecraft：fluid 703 sections / 180 sustained frames / 30 dynamic bursts / averageCompletedFps≈70.31；masked 861 sections / 240 sustained frames / 30 dynamic bursts / averageCompletedFps≈65.31；stress 768 sections / 420 sustained frames / 35 dynamic bursts / averageCompletedFps≈79.39。
 - 池化后无 sleep 压测通过：`-Dmcvulkanrt.rt.stress.pumpSleepMillis=0 -Dmcvulkanrt.rt.stress.sustainedFrames=1200` 时，stress 场景 averageCompletedFps≈200.72。收益明确，但距离上千/上万还远，下一轮大头是继续拆掉每帧 fence-completion/readback-shaped completed-frame 语义，并推进真正稳态 GPU-to-GPU present。
 
+## 2026-07-08 Non-terrain Dynamic Scene Contract
+
+- 继续只读参考本机 UE5 源码 `D:\UnrealEngine-ue5-main`：本轮重点落在 `FPrimitiveSceneProxy::GetDynamicMeshElements`、`FMeshElementCollector`、`SceneVisibility.cpp` 的 parallel dynamic mesh gather、`VisibleDynamicPrimitivesWithSimpleLights`、`RayTracingLighting.cpp` 的 `FRayTracingLightGrid`、以及 `GPUSortManager.cpp` 的 particle sort batch/pool 逻辑。工程结论是实体、粒子、灯光、天体/天空和光束不能塞进 terrain section mesh；它们必须是独立场景流。
+- 继续只读反编译本机 Minecraft 26.2 测试 jar：`LevelRenderer` 有 `addSkyPass` / `addMainPass` / `addWeatherPass` / `submitEntities` / `submitBlockEntities`，`SkyRenderer` 有 `renderSunMoonAndStars` / `renderSun` / `renderMoon` / `renderStars`，`ParticleEngine` 有 `extract`，`EntityRenderDispatcher` 有 `extractEntity` / `submit`，`ItemEntityRenderer` 有 dropped-item cluster submit，`BeaconRenderer` 和 `EnderDragonRenderer` 分别有 beam submit。这些入口确认非地形可见对象不经过 section mesh。
+- 新增 `DynamicRenderScene`，作为 renderer-owned immutable handoff：覆盖 dynamic primitives、billboard particles、beams、celestial bodies 和 scene lights，并校验有限坐标、正半径/尺寸、归一化方向、非空 revision。该合同不允许 MC 对象、PoseStack、BufferSource 或 native handle 穿过边界。
+- `RendererFrameUpdate` 现在区分 `hasTerrainChanges()` 与 `hasDynamicContent()`；`RendererUpdateLoop.submitDynamicScene` 可以在 frame-end drain 出 dynamic-only update，`GuardedRtCore` 分离统计 `rtDynamicFrames` / `rtDynamicElements`，`VulkanRtDeviceContext` 只在 terrain changes 时触发 section BLAS/TLAS enqueue。
+- 本轮验证未启动 Minecraft：`check` 与 `rtNativeExternalGate` 均通过。`rtCoreSelfTest` 中 ERROR 日志仍是故意的 backend failure 负向测试；动态-only gate 断言 backend 能收到非地形 update 且 mesh counters 保持 0。硬件门禁结果：fluid 703 sections / averageCompletedFps≈68.08；masked 861 sections / averageCompletedFps≈67.47；micro dynamic deletion/block deletion 通过；stress 768 sections / averageCompletedFps≈76.82。
+- 这不是视觉完成：下一步必须为 particles/entities/drops/beams/sky/lights 添加 MC 外高压力 visual gate，再接入具体 extraction hooks、GPU dynamic buffers、RT shaders/material mapping 和 TLAS/light-grid 更新。
+
 ## 常用验证命令
 
 离线验证：

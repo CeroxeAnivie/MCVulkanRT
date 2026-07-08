@@ -331,7 +331,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     @Override
     public void acceptFrameUpdate(RendererFrameUpdate update) {
         Objects.requireNonNull(update, "update");
-        if (update.hasChanges()) {
+        if (update.hasTerrainChanges()) {
             sectionBlasCache.enqueue(
                     update.meshResult().builtMeshes().values(),
                     update.batch().removedSections(),
@@ -398,6 +398,9 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     }
 
     private boolean consumeWorldTlasUrgency(RendererFrameUpdate update) {
+        if (!update.hasTerrainChanges()) {
+            return false;
+        }
         long blockMutationMarks = update.batch().totalBlockMutationMarks();
         long sectionSnapshotRemovals = update.batch().totalSectionSnapshotRemovals();
         boolean blockMutationAdvanced = blockMutationMarks > lastObservedBlockMutationMarks;
