@@ -191,6 +191,14 @@ tasks.register('rtNativeDynamicSkySceneSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeDynamicSkySceneSelfTest'
 }
 
+tasks.register('rtNativeDynamicObjectSceneSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs hardware-backed Vulkan RT stress checks for dynamic primitive, particle, and beam SSBO visibility.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeDynamicObjectSceneSelfTest'
+}
+
 tasks.register('rtNativeExternalGate') {
     group = 'verification'
     description = 'Runs the hardware-backed MC-outside Vulkan RT gate required before Minecraft visual smoke.'
@@ -199,6 +207,7 @@ tasks.register('rtNativeExternalGate') {
     dependsOn tasks.named('rtNativeMaskedMaterialStressSelfTest')
     dependsOn tasks.named('rtNativeFluidSceneSelfTest')
     dependsOn tasks.named('rtNativeDynamicSkySceneSelfTest')
+    dependsOn tasks.named('rtNativeDynamicObjectSceneSelfTest')
 }
 
 tasks.register('rtPresentationBridgeSelfTest', JavaExec) {

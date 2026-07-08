@@ -17,8 +17,195 @@ layout(set = 0, binding = 4, std430) readonly buffer FrameUniformBuffer
     uvec2 reserved;
 } frame;
 
+layout(set = 0, binding = 7, std430) readonly buffer DynamicSceneBuffer
+{
+    uvec4 info;
+    uvec4 counts;
+    vec4 skyZenith;
+    vec4 skyHorizon;
+    vec4 primaryLightDirectionIntensity;
+    vec4 primaryLightColorFlags;
+    vec4 celestialDirectionRadius[8];
+    uvec4 celestialColorKind[8];
+    vec4 primitivePositionRadius[64];
+    uvec4 primitiveColorKind[64];
+    vec4 particlePositionSize[256];
+    uvec4 particleColorKind[256];
+    vec4 beamStartRadius[32];
+    vec4 beamEndFlags[32];
+    uvec4 beamColorKind[32];
+} dynamicScene;
+
 const uint WORLD_MODE = 0u;
 const uint BOOTSTRAP_MODE = 1u;
+const uint MAX_DYNAMIC_PRIMITIVES = 64u;
+const uint MAX_DYNAMIC_PARTICLES = 256u;
+const uint MAX_DYNAMIC_BEAMS = 32u;
+const float DYNAMIC_ALPHA_CUTOFF = 1.0 / 255.0;
+
+vec3 unpackRgba8(uint packedRgba)
+{
+    return vec3(
+        float(packedRgba & 0xffu) / 255.0,
+        float((packedRgba >> 8u) & 0xffu) / 255.0,
+        float((packedRgba >> 16u) & 0xffu) / 255.0
+    );
+}
+
+float unpackAlpha8(uint packedRgba)
+{
+    return float((packedRgba >> 24u) & 0xffu) / 255.0;
+}
+
+vec3 shadeDynamicColor(uint packedRgba, float shade)
+{
+    return clamp(unpackRgba8(packedRgba) * shade, vec3(0.0), vec3(1.0));
+}
+
+bool intersectSphere(vec3 origin, vec3 direction, vec3 center, float radius, out float hitT)
+{
+    vec3 oc = origin - center;
+    float b = dot(oc, direction);
+    float c = dot(oc, oc) - radius * radius;
+    float discriminant = b * b - c;
+    if (discriminant < 0.0) {
+        return false;
+    }
+    float root = sqrt(discriminant);
+    float nearT = -b - root;
+    float farT = -b + root;
+    hitT = nearT > 0.001 ? nearT : farT;
+    return hitT > 0.001;
+}
+
+bool intersectBillboard(vec3 origin, vec3 direction, vec3 center, float halfSize, out float hitT, out vec2 localUv)
+{
+    vec3 toCenter = center - origin;
+    hitT = dot(toCenter, direction);
+    if (hitT <= 0.001) {
+        return false;
+    }
+    vec3 hitPoint = origin + direction * hitT;
+    vec3 delta = hitPoint - center;
+    vec3 upHint = abs(direction.y) > 0.92 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+    vec3 right = normalize(cross(upHint, direction));
+    vec3 up = normalize(cross(direction, right));
+    float localX = dot(delta, right);
+    float localY = dot(delta, up);
+    if (abs(localX) > halfSize || abs(localY) > halfSize) {
+        return false;
+    }
+    localUv = vec2(localX / halfSize * 0.5 + 0.5, localY / halfSize * 0.5 + 0.5);
+    return true;
+}
+
+bool intersectBeam(vec3 origin, vec3 direction, vec3 startPoint, vec3 endPoint, float radius, out float hitT)
+{
+    vec3 segment = endPoint - startPoint;
+    float segmentLength2 = dot(segment, segment);
+    if (segmentLength2 <= 1.0e-8) {
+        return false;
+    }
+
+    vec3 w0 = origin - startPoint;
+    float a = dot(direction, direction);
+    float b = dot(direction, segment);
+    float c = segmentLength2;
+    float d = dot(direction, w0);
+    float e = dot(segment, w0);
+    float denominator = a * c - b * b;
+    float rayT = denominator > 1.0e-8 ? (b * e - c * d) / denominator : 0.0;
+    float segmentT = denominator > 1.0e-8 ? (a * e - b * d) / denominator : e / c;
+    rayT = max(rayT, 0.001);
+    segmentT = clamp(segmentT, 0.0, 1.0);
+
+    vec3 rayPoint = origin + direction * rayT;
+    vec3 segmentPoint = startPoint + segment * segmentT;
+    vec3 closestDelta = rayPoint - segmentPoint;
+    if (dot(closestDelta, closestDelta) > radius * radius) {
+        return false;
+    }
+    hitT = rayT;
+    return true;
+}
+
+vec4 shadeDynamicScene(vec3 rayOrigin, vec3 rayDirection, float maxHitT)
+{
+    if (dynamicScene.info.w == 0u) {
+        return vec4(0.0);
+    }
+
+    float bestT = maxHitT;
+    vec3 bestColor = vec3(0.0);
+    float bestAlpha = 0.0;
+
+    uint primitiveCount = min(dynamicScene.counts.x, MAX_DYNAMIC_PRIMITIVES);
+    for (uint index = 0u; index < MAX_DYNAMIC_PRIMITIVES; index++) {
+        if (index >= primitiveCount) {
+            continue;
+        }
+        vec4 positionRadius = dynamicScene.primitivePositionRadius[index];
+        uvec4 colorKind = dynamicScene.primitiveColorKind[index];
+        float alpha = unpackAlpha8(colorKind.x);
+        if (positionRadius.w <= 0.0 || alpha <= DYNAMIC_ALPHA_CUTOFF) {
+            continue;
+        }
+        float hitT;
+        if (intersectSphere(rayOrigin, rayDirection, positionRadius.xyz, positionRadius.w, hitT) && hitT < bestT) {
+            vec3 normal = normalize((rayOrigin + rayDirection * hitT) - positionRadius.xyz);
+            float shade = 0.45 + 0.55 * clamp(dot(normal, normalize(vec3(-0.35, 0.8, 0.45))), 0.0, 1.0);
+            bestT = hitT;
+            bestColor = shadeDynamicColor(colorKind.x, shade);
+            bestAlpha = alpha;
+        }
+    }
+
+    uint particleCount = min(dynamicScene.counts.y, MAX_DYNAMIC_PARTICLES);
+    for (uint index = 0u; index < MAX_DYNAMIC_PARTICLES; index++) {
+        if (index >= particleCount) {
+            continue;
+        }
+        vec4 positionSize = dynamicScene.particlePositionSize[index];
+        uvec4 colorKind = dynamicScene.particleColorKind[index];
+        float alpha = unpackAlpha8(colorKind.x);
+        if (positionSize.w <= 0.0 || alpha <= DYNAMIC_ALPHA_CUTOFF) {
+            continue;
+        }
+        float hitT;
+        vec2 localUv;
+        if (intersectBillboard(rayOrigin, rayDirection, positionSize.xyz, positionSize.w * 0.5, hitT, localUv) && hitT < bestT) {
+            vec2 cutout = abs(localUv - vec2(0.5));
+            float crossMask = min(cutout.x, cutout.y);
+            if (crossMask <= 0.18 || length(localUv - vec2(0.5)) <= 0.38) {
+                bestT = hitT;
+                bestColor = shadeDynamicColor(colorKind.x, 1.0);
+                bestAlpha = alpha;
+            }
+        }
+    }
+
+    uint beamCount = min(dynamicScene.counts.z, MAX_DYNAMIC_BEAMS);
+    for (uint index = 0u; index < MAX_DYNAMIC_BEAMS; index++) {
+        if (index >= beamCount) {
+            continue;
+        }
+        vec4 startRadius = dynamicScene.beamStartRadius[index];
+        vec4 endFlags = dynamicScene.beamEndFlags[index];
+        uvec4 colorKind = dynamicScene.beamColorKind[index];
+        float alpha = unpackAlpha8(colorKind.x);
+        if (startRadius.w <= 0.0 || alpha <= DYNAMIC_ALPHA_CUTOFF) {
+            continue;
+        }
+        float hitT;
+        if (intersectBeam(rayOrigin, rayDirection, startRadius.xyz, endFlags.xyz, startRadius.w, hitT) && hitT < bestT) {
+            bestT = hitT;
+            bestColor = shadeDynamicColor(colorKind.x, endFlags.w > 0.5 ? 1.25 : 1.0);
+            bestAlpha = alpha;
+        }
+    }
+
+    return vec4(bestColor, bestAlpha);
+}
 
 void main()
 {
@@ -73,5 +260,14 @@ void main()
         rayTMax,
         0
     );
+    vec4 terrainPayload = payload;
+    if (frame.frameInfo.z == WORLD_MODE) {
+        float terrainHitT = terrainPayload.a > 0.0 ? terrainPayload.a : rayTMax;
+        vec4 dynamicPayload = shadeDynamicScene(rayOrigin, rayDirection, terrainHitT);
+        if (dynamicPayload.a > 0.0) {
+            terrainPayload.rgb = mix(terrainPayload.rgb, dynamicPayload.rgb, clamp(dynamicPayload.a, 0.0, 1.0));
+        }
+    }
+    payload = vec4(terrainPayload.rgb, 1.0);
     imageStore(outputImage, ivec2(x, y), payload);
 }

@@ -157,7 +157,7 @@ void main()
     uint materialFlags = (face.y >> 24u) & 0xffu;
 
     if (direction == BOOTSTRAP_SENTINEL_DIRECTION) {
-        payload = vec4(32.0 / 255.0, 128.0 / 255.0, 1.0, 1.0);
+        payload = vec4(32.0 / 255.0, 128.0 / 255.0, 1.0, gl_HitTEXT);
         return;
     }
 
@@ -175,5 +175,5 @@ void main()
     }
     float emissive = clamp(float(lightEmission) / 15.0, 0.0, 1.0);
     float shade = mix(faceShade(direction), 1.0, emissive);
-    payload = vec4(min(baseColor * shade + baseColor * emissive * 0.35, vec3(1.0)), 1.0);
+    payload = vec4(min(baseColor * shade + baseColor * emissive * 0.35, vec3(1.0)), gl_HitTEXT);
 }

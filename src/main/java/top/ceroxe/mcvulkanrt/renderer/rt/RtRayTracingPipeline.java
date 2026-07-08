@@ -114,13 +114,22 @@ final class RtRayTracingPipeline implements AutoCloseable {
     private static final int TEXTURE_PIXELS_BINDING = 6;
     private static final int DYNAMIC_SCENE_BINDING = 7;
     private static final int MAX_DYNAMIC_CELESTIAL_BODIES = 8;
-    private static final int DYNAMIC_SCENE_VEC4_RECORDS = 5 + MAX_DYNAMIC_CELESTIAL_BODIES * 2;
+    private static final int MAX_DYNAMIC_PRIMITIVES = 64;
+    private static final int MAX_DYNAMIC_PARTICLES = 256;
+    private static final int MAX_DYNAMIC_BEAMS = 32;
+    private static final int DYNAMIC_SCENE_HEADER_VEC4_RECORDS = 6;
+    private static final int DYNAMIC_SCENE_VEC4_RECORDS = DYNAMIC_SCENE_HEADER_VEC4_RECORDS
+            + MAX_DYNAMIC_CELESTIAL_BODIES * 2
+            + MAX_DYNAMIC_PRIMITIVES * 2
+            + MAX_DYNAMIC_PARTICLES * 2
+            + MAX_DYNAMIC_BEAMS * 3;
     private static final int DYNAMIC_SCENE_BUFFER_BYTES = DYNAMIC_SCENE_VEC4_RECORDS * 4 * Float.BYTES;
     private static final int MATERIAL_LOOKUP_STAGE_FLAGS =
             KHRRayTracingPipeline.VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR
                     | KHRRayTracingPipeline.VK_SHADER_STAGE_ANY_HIT_BIT_KHR;
     private static final int DYNAMIC_SCENE_STAGE_FLAGS =
-            KHRRayTracingPipeline.VK_SHADER_STAGE_MISS_BIT_KHR
+            KHRRayTracingPipeline.VK_SHADER_STAGE_RAYGEN_BIT_KHR
+                    | KHRRayTracingPipeline.VK_SHADER_STAGE_MISS_BIT_KHR
                     | KHRRayTracingPipeline.VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR;
 
     private final VkDevice device;
@@ -2238,6 +2247,15 @@ final class RtRayTracingPipeline implements AutoCloseable {
         int celestialCount = active
                 ? Math.min(dynamicScene.celestialBodies().size(), MAX_DYNAMIC_CELESTIAL_BODIES)
                 : 0;
+        int primitiveCount = active
+                ? Math.min(dynamicScene.primitives().size(), MAX_DYNAMIC_PRIMITIVES)
+                : 0;
+        int particleCount = active
+                ? Math.min(dynamicScene.particles().size(), MAX_DYNAMIC_PARTICLES)
+                : 0;
+        int beamCount = active
+                ? Math.min(dynamicScene.beams().size(), MAX_DYNAMIC_BEAMS)
+                : 0;
         putUvec4(
                 buffer,
                 (int) dynamicScene.revision(),
@@ -2245,6 +2263,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 celestialCount,
                 active ? 1 : 0
         );
+        putUvec4(buffer, primitiveCount, particleCount, beamCount, 0);
 
         SkyPalette skyPalette = SkyPalette.from(dynamicScene, active);
         putVec4(buffer, skyPalette.zenithRed(), skyPalette.zenithGreen(), skyPalette.zenithBlue(), active ? 1.0F : 0.0F);
@@ -2289,6 +2308,104 @@ final class RtRayTracingPipeline implements AutoCloseable {
                         body.kind().ordinal(),
                         body.textureKey(),
                         Float.floatToRawIntBits(body.brightness())
+                );
+            } else {
+                putUvec4(buffer, 0, 0, 0, 0);
+            }
+        }
+        for (int index = 0; index < MAX_DYNAMIC_PRIMITIVES; index++) {
+            if (index < primitiveCount) {
+                DynamicRenderScene.DynamicPrimitive primitive = dynamicScene.primitives().get(index);
+                putVec4(
+                        buffer,
+                        (float) primitive.x(),
+                        (float) primitive.y(),
+                        (float) primitive.z(),
+                        primitive.radius()
+                );
+            } else {
+                putVec4(buffer, 0.0F, 0.0F, 0.0F, 0.0F);
+            }
+        }
+        for (int index = 0; index < MAX_DYNAMIC_PRIMITIVES; index++) {
+            if (index < primitiveCount) {
+                DynamicRenderScene.DynamicPrimitive primitive = dynamicScene.primitives().get(index);
+                putUvec4(
+                        buffer,
+                        primitiveRgba8(primitive),
+                        primitive.geometryKind().ordinal(),
+                        primitive.kind().ordinal(),
+                        primitive.castsShadow() ? 1 : 0
+                );
+            } else {
+                putUvec4(buffer, 0, 0, 0, 0);
+            }
+        }
+        for (int index = 0; index < MAX_DYNAMIC_PARTICLES; index++) {
+            if (index < particleCount) {
+                DynamicRenderScene.BillboardParticle particle = dynamicScene.particles().get(index);
+                putVec4(
+                        buffer,
+                        (float) particle.x(),
+                        (float) particle.y(),
+                        (float) particle.z(),
+                        particle.size()
+                );
+            } else {
+                putVec4(buffer, 0.0F, 0.0F, 0.0F, 0.0F);
+            }
+        }
+        for (int index = 0; index < MAX_DYNAMIC_PARTICLES; index++) {
+            if (index < particleCount) {
+                DynamicRenderScene.BillboardParticle particle = dynamicScene.particles().get(index);
+                putUvec4(
+                        buffer,
+                        particle.rgba8(),
+                        particle.kind().ordinal(),
+                        particle.textureKey(),
+                        Float.floatToRawIntBits(particle.ageFraction())
+                );
+            } else {
+                putUvec4(buffer, 0, 0, 0, 0);
+            }
+        }
+        for (int index = 0; index < MAX_DYNAMIC_BEAMS; index++) {
+            if (index < beamCount) {
+                DynamicRenderScene.Beam beam = dynamicScene.beams().get(index);
+                putVec4(
+                        buffer,
+                        (float) beam.startX(),
+                        (float) beam.startY(),
+                        (float) beam.startZ(),
+                        beam.radius()
+                );
+            } else {
+                putVec4(buffer, 0.0F, 0.0F, 0.0F, 0.0F);
+            }
+        }
+        for (int index = 0; index < MAX_DYNAMIC_BEAMS; index++) {
+            if (index < beamCount) {
+                DynamicRenderScene.Beam beam = dynamicScene.beams().get(index);
+                putVec4(
+                        buffer,
+                        (float) beam.endX(),
+                        (float) beam.endY(),
+                        (float) beam.endZ(),
+                        beam.additive() ? 1.0F : 0.0F
+                );
+            } else {
+                putVec4(buffer, 0.0F, 0.0F, 0.0F, 0.0F);
+            }
+        }
+        for (int index = 0; index < MAX_DYNAMIC_BEAMS; index++) {
+            if (index < beamCount) {
+                DynamicRenderScene.Beam beam = dynamicScene.beams().get(index);
+                putUvec4(
+                        buffer,
+                        beam.rgba8(),
+                        beam.kind().ordinal(),
+                        beam.textureKey(),
+                        beam.additive() ? 1 : 0
                 );
             } else {
                 putUvec4(buffer, 0, 0, 0, 0);
@@ -2478,6 +2595,22 @@ final class RtRayTracingPipeline implements AutoCloseable {
 
     private static float rgbaBlue(int rgba8) {
         return ((rgba8 >>> 16) & 0xff) / 255.0F;
+    }
+
+    private static int primitiveRgba8(DynamicRenderScene.DynamicPrimitive primitive) {
+        int materialKey = primitive.materialKey();
+        if ((materialKey & 0xff000000) != 0) {
+            return materialKey;
+        }
+        int hash = primitive.kind().ordinal() * 0x45d9f3b
+                ^ primitive.geometryKind().ordinal() * 0x27d4eb2d
+                ^ primitive.textureKey() * 0x165667b1
+                ^ materialKey * 0x9e3779b9;
+        hash ^= hash >>> 16;
+        int red = 96 + (hash & 0x7f);
+        int green = 96 + ((hash >>> 8) & 0x7f);
+        int blue = 96 + ((hash >>> 16) & 0x7f);
+        return red | (green << 8) | (blue << 16) | 0xff000000;
     }
 
     private static float mix(float left, float right, float alpha) {

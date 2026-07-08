@@ -185,6 +185,15 @@ externalSemaphoreProbe{..., successful=...}
 - 新 gate：新增 `RtNativeDynamicSkySceneSelfTest` 与 Gradle 任务 `rtNativeDynamicSkySceneSelfTest`，并串入 `rtNativeExternalGate`。该硬件 MC 外测试使用 tiny terrain TLAS anchor、持续 dynamic-only sky/celestial 更新、command/fence 复用、sun/moon/gradient 像素断言、checksum drift 断言、clear-scene 断言和 dynamic upload telemetry 断言。
 - 验证：未启动 Minecraft。`check` 通过；`rtNativeDynamicSkySceneSelfTest` 通过，240 sustained frames / 61 dynamic updates / 238 completed frames / averageCompletedFps≈106.42 / 62 distinct checksums；`rtNativeExternalGate` 通过，dynamic sky averageCompletedFps≈106.42，fluid 703 sections / averageCompletedFps≈74.17，masked 861 sections / averageCompletedFps≈65.72，stress 768 sections / averageCompletedFps≈78.89，micro deletion/block deletion/high-res alpha 均通过。
 
+## 2026-07-08 Dynamic Object SSBO Fast Path and Gate
+
+- 根因：`DynamicRenderScene` 已经能把 entities/drops/particles/beams 之类非地形对象送到 RTCore 边界，但 shader 只消费 sky/celestial 数据。结果是 Java telemetry 看起来有动态内容，实际 RT frame 里 primitive、particle、beam 仍然不可见；这和 MC 中“声音/逻辑在动但画面没有实体/掉落物/粒子”的失败形态一致。
+- 实现：dynamic scene SSBO 扩展为固定上限布局：counts + celestial records + primitive impostor records + billboard particle records + beam records。`bootstrap.rgen` 现在先 trace terrain，并把 closest-hit 的 `gl_HitTEXT` 放进 payload alpha；随后在同一条 camera ray 上解析 dynamic SSBO，只有 primitive/particle/beam analytic hit 比 terrain hit 更近时才覆盖像素。`bootstrap.rmiss` 继续负责 sky/celestial，`bootstrap.rchit` 只把 terrain color 和 hit distance 传回 raygen。
+- 边界：这是 RT-native GPU fast path，不是 OpenGL/vanilla fallback；但也不是最终高质量实体系统。真实 MC parity 仍需要 extraction hooks、实体/掉落物/方块实体真实几何、dynamic BLAS/TLAS、atlas/material mapping 和 vanilla lighting。
+- 新 gate：新增 `RtNativeDynamicObjectSceneSelfTest` 与 Gradle 任务 `rtNativeDynamicObjectSceneSelfTest`，并串入 `rtNativeExternalGate`。它在 MC 外硬件场景中验证 primitive impostor、billboard particle、beam 的可见像素、terrain-depth occlusion、持续 dynamic-only 更新、checksum drift、clear-scene 后消失、dynamic upload telemetry 和 command/fence 复用。
+- 测试修正：初版 clear 断言把 terrain 默认 missing-texture 的紫黑格误判成 stale magenta beam。修正后 beam probe 改为琥珀色，并且 clear 阶段必须等待 completed snapshot sequence 推进到 clear 提交之后，避免把旧 readback 当新帧判断。
+- 验证：未启动 Minecraft。`check` 通过；`rtNativeDynamicObjectSceneSelfTest` 通过，260 sustained frames / 88 dynamic updates / 259 completed frames / averageCompletedFps≈105.90 / 88 distinct checksums；最新 `rtNativeExternalGate` 通过：dynamic object averageCompletedFps≈104.35，dynamic sky≈105.57，fluid 703 sections≈68.82，masked 861 sections≈65.92，stress 768 sections≈78.71，micro dynamic deletion/block deletion/high-res alpha 均通过。
+
 ## 常用验证命令
 
 离线验证：
@@ -198,6 +207,7 @@ $env:GRADLE_OPTS = '-Dfile.encoding=UTF-8'
 .\gradlew.bat rtCoreSelfTest --no-daemon --offline --console=plain
 .\gradlew.bat rtNativeMicroSceneSelfTest --no-daemon --offline --console=plain
 .\gradlew.bat rtNativeDynamicSkySceneSelfTest --no-daemon --offline --console=plain
+.\gradlew.bat rtNativeDynamicObjectSceneSelfTest --no-daemon --offline --console=plain
 .\gradlew.bat rtNativeMaskedMaterialStressSelfTest --no-daemon --offline --console=plain
 .\gradlew.bat rtNativeFluidSceneSelfTest --no-daemon --offline --console=plain
 .\gradlew.bat rtNativeStressSceneSelfTest --no-daemon --offline --console=plain
