@@ -155,8 +155,17 @@ externalSemaphoreProbe{..., successful=...}
 - Shared-frame 外部门禁改为采样导出：stress / masked / fluid gate 每 N 个 completed frame 导出一次 shared GPU frame，并强制最终导出。这样保留 GPU-to-GPU 正确性覆盖，同时避免把每帧 Win32 handle export 误当成 renderer 本体 FPS。
 - 最新 `rtNativeExternalGate check remapJar` 在 GraalVM Java 25 / offline Gradle 下通过，未启动 Minecraft：fluid 703 sections / 180 sustained frames / 30 dynamic bursts / averageCompletedFps≈59.63；masked 861 sections / 240 sustained frames / 30 dynamic bursts / averageCompletedFps≈57.81；stress 768 sections / 420 sustained frames / 35 dynamic bursts / averageCompletedFps≈67.08。产物为 `build/libs/MCVulkanRT-0.1.0.jar`。
 - `build.gradle` 现在会把 `mcvulkanrt.*` system properties 窄范围透传给 JavaExec 自测任务，方便调高/调低外部压力参数；不会把 Gradle JVM 的全部系统属性污染进测试进程。
-- 性能测量注意：默认外部 gate 内部含 6-8ms pump sleep，它是稳定性门禁，不是最大吞吐 benchmark。使用 `-Dmcvulkanrt.rt.stress.pumpSleepMillis=0 -Dmcvulkanrt.rt.stress.sustainedFrames=1200` 后，stress 场景约 109.38 completed FPS。这个数字说明睡眠不是唯一瓶颈；当前 frame path 仍受一帧一个临时 command/fence、diagnostic readback completion semantics、descriptor/TLAS/material churn 影响。
+- 性能测量注意：默认外部 gate 内部含 6-8ms pump sleep，它是稳定性门禁，不是最大吞吐 benchmark。池化 command/fence 前，使用 `-Dmcvulkanrt.rt.stress.pumpSleepMillis=0 -Dmcvulkanrt.rt.stress.sustainedFrames=1200` 后，stress 场景约 109.38 completed FPS。这个数字说明睡眠不是唯一瓶颈；当时 frame path 仍受一帧一个临时 command/fence、diagnostic readback completion semantics、descriptor/TLAS/material churn 影响。
 - 方向决策已写入 README 和 TODO：只要服务 0.1.0 明确目标，允许大架构改造。下一条主线是把正常 GPU-to-GPU presentation 的 completed-frame 语义与 sampled CPU diagnostic snapshot 解耦，向 UE5-style persistent frame resources / explicit external access ownership 收敛。
+
+## 2026-07-08 Frame-slot Ring 与 Command/Fence Pool
+
+- 继续只读参考本机 UE5 源码 `D:\UnrealEngine-ue5-main`，本轮重点落在 VulkanRHI 的 `FVulkanCommandBufferPool` 与 `FVulkanFenceManager`：完成的 GPU work reset 后回池复用，关闭时统一等待 queue idle 并释放 native handle。MCVulkanRT 没有复制 UE5 源码，只把生命周期纪律落到 Java/LWJGL Vulkan backend。
+- `RtRayTracingPipeline` 已从单一 descriptor/double-buffered output/readback 语义推进到 bounded frame-slot ring。每个 slot 独占 descriptor set、output storage image、readback buffer、image layout 和 descriptor generation；pending queue 只持有 slot 引用。这样最新 completed shared GPU image 可以稳定对外暴露，同时下一帧写入其它 slot，CPU readback 只作为采样诊断。
+- `RtCommandContext` 已从每次 async submit 都 `vkAllocateCommandBuffers` + `vkCreateFence`、完成后 free/destroy，改为 command buffer / fence pool。完成的 async submission 会 `vkResetCommandBuffer` / `vkResetFences` 后回池；summary 新增 `commandBufferPoolSize`、`commandBufferReuses`、`fencePoolSize`、`fenceReuses` 等字段。
+- 外部硬件 gate 现在额外断言 command/fence 确实在 sustained load 下复用：`RtNativeStressGuards.assertCommandAndFencePoolReused` 被 stress / masked / fluid 三条重型 gate 调用，避免之后无意退回每帧创建销毁。
+- 最新 `rtNativeExternalGate check remapJar` 在 GraalVM Java 25 / offline Gradle 下通过，未启动 Minecraft：fluid 703 sections / 180 sustained frames / 30 dynamic bursts / averageCompletedFps≈70.31；masked 861 sections / 240 sustained frames / 30 dynamic bursts / averageCompletedFps≈65.31；stress 768 sections / 420 sustained frames / 35 dynamic bursts / averageCompletedFps≈79.39。
+- 池化后无 sleep 压测通过：`-Dmcvulkanrt.rt.stress.pumpSleepMillis=0 -Dmcvulkanrt.rt.stress.sustainedFrames=1200` 时，stress 场景 averageCompletedFps≈200.72。收益明确，但距离上千/上万还远，下一轮大头是继续拆掉每帧 fence-completion/readback-shaped completed-frame 语义，并推进真正稳态 GPU-to-GPU present。
 
 ## 常用验证命令
 

@@ -51,6 +51,8 @@ public final class RtNativeStressSceneSelfTest {
             intProperty("mcvulkanrt.rt.stress.minDistinctChecksums", 4);
     private static final int MAX_READY_SNAPSHOT_LAG =
             intProperty("mcvulkanrt.rt.stress.maxReadySnapshotLag", 180);
+    private static final int READBACK_SAMPLE_INTERVAL =
+            intProperty("mcvulkanrt.rt.stress.readbackSampleInterval", 8);
     private static final long MAX_READY_PENDING_FRAME_AGE_MILLIS =
             longProperty("mcvulkanrt.rt.stress.maxReadyPendingFrameAgeMillis", 1500L);
     private static final long MAX_READY_COMPLETION_STALL_MILLIS =
@@ -279,6 +281,7 @@ public final class RtNativeStressSceneSelfTest {
                     lastExportedSharedFrameSequence,
                     "native stress scene"
             );
+            RtNativeStressGuards.assertCommandAndFencePoolReused(rtCore, "native stress scene");
             require(lastSnapshot != null, "stress scene did not produce any snapshot");
             return new StressResult(
                     lastSnapshot,
@@ -570,7 +573,7 @@ public final class RtNativeStressSceneSelfTest {
         int sectionCapacity = Math.max(4096, TOTAL_SECTIONS * 2);
         long byteCapacity = Math.max(1_610_612_736L, TOTAL_SECTIONS * 512L * 1024L);
         set(previous, "mcvulkanrt.rt.output.readback.enabled", "true");
-        set(previous, "mcvulkanrt.rt.output.readback.interval", "1");
+        set(previous, "mcvulkanrt.rt.output.readback.interval", Integer.toString(READBACK_SAMPLE_INTERVAL));
         set(previous, "mcvulkanrt.rt.output.dispatchInterval", "1");
         set(previous, "mcvulkanrt.rt.output.externalSemaphore.enabled", "false");
         set(previous, "mcvulkanrt.rt.output.width", Integer.toString(OUTPUT_WIDTH));

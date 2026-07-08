@@ -52,11 +52,11 @@ Fabric Loader entrypoint
 - Material / geometry / mesh cache 都消费同一个 `SceneUpdateBatch.removedSections()`，确保卸载 chunk 时三层 staging 数据同步失效。
 - Scene cache budget 只做 payload 估算、峰值记录和 over-budget 诊断，不做自动 eviction。当前阶段还没有最终可视化输出，自动驱逐会把 correctness 问题藏成缺面。
 - Vulkan RT capability probe 是延迟的一次性硬闸门：只创建临时 `VkInstance`，枚举 physical device extension 和 feature bit，随后立即销毁 instance。它不创建 logical device，不接管 queue/surface/swapchain，也不代表 RT renderer 已启用。
-- RTCore 是 renderer backend 的窄调用边界。当前生产路径在 capability gate 通过后创建独立 Vulkan logical device / queue / VMA allocator / command pool / device-address buffer / bootstrap BLAS / bootstrap TLAS / section BLAS cache / world TLAS cache，并创建 ray tracing pipeline、descriptor set、storage image、SBT 和诊断 trace dispatch，再接收不可变 `RendererFrameUpdate`；它仍不拥有 Minecraft window surface、swapchain、main render target 或 final present。
+- RTCore 是 renderer backend 的窄调用边界。当前生产路径在 capability gate 通过后创建独立 Vulkan logical device / queue / VMA allocator / command/fence pool / device-address buffer / bootstrap BLAS / bootstrap TLAS / section BLAS cache / world TLAS cache，并创建 ray tracing pipeline、frame-slot descriptor/storage-image ring、SBT 和诊断 trace dispatch，再接收不可变 `RendererFrameUpdate`；它仍不拥有 Minecraft window surface、swapchain、main render target 或 final present。
 - `RtResourceScope` 固定 native resource 生命周期纪律：按 retain 的逆序释放，单个 resource 关闭失败时继续释放剩余 resource，并把异常聚合抛出。当前它不创建任何 Vulkan handle。
 - Vulkan backend 负责 native handle、command queue、frame resource、BLAS/TLAS 的创建与释放。`RtSectionBlasCache` 只拥有 section BLAS；`RtWorldTlasCache` 只消费 section BLAS 的不可变实例快照和 revision，并在已有 TLAS 且 BLAS backlog 未清空时延后重建，避免 chunk streaming 时每帧同步重建大型 TLAS。
-- `RtRayTracingPipeline` 只拥有 ray tracing pipeline、pipeline layout、descriptor set、双缓冲 storage image、SBT、可选 readback staging 路径和 Vulkan 侧 shared image/semaphore export。它可以生成诊断 `RtFrameSnapshot`，也可以暴露已完成的 GPU shared frame，但不拥有 Minecraft main render target 或 final present。
-- `RtPresentationBridge` 是 Minecraft render thread 上的 present 边界。CPU readback upload 只作为诊断/回退路径；GPU-to-GPU 路径必须同时满足 Vulkan external memory probe、Vulkan external semaphore probe、OpenGL external memory import、OpenGL external semaphore wait 和 visual gate。桥接端缓存两张 GL imported shared image，以匹配 RT output double buffer，并可在同一 shared frame 被重复显示时直接 cached blit，避免重复导出/导入 handle。
+- `RtRayTracingPipeline` 只拥有 ray tracing pipeline、pipeline layout、frame-slot ring、SBT、可选 readback staging 路径和 Vulkan 侧 shared image/semaphore export。每个 frame slot 独占 descriptor set、output storage image、readback buffer、image layout 和 descriptor generation；completed GPU frame 与 sampled CPU diagnostic snapshot 已拆成两个生命周期。它可以生成诊断 `RtFrameSnapshot`，也可以暴露已完成的 GPU shared frame，但不拥有 Minecraft main render target 或 final present。
+- `RtPresentationBridge` 是 Minecraft render thread 上的 present 边界。CPU readback upload 只作为诊断/回退路径；GPU-to-GPU 路径必须同时满足 Vulkan external memory probe、Vulkan external semaphore probe、OpenGL external memory import、OpenGL external semaphore wait 和 visual gate。桥接端缓存 GL imported shared image，并可在同一 shared frame 被重复显示时直接 cached blit，避免重复导出/导入 handle。
 - `RtVisualOutputGate` 是 RT 诊断帧与主世界视觉接管之间的硬边界。默认配置下，RTCore 可以初始化、dispatch、readback 和记录 snapshot，但不能覆盖 vanilla world view；只有显式打开实验开关并且 `RtScenePresentationGate` 判定 scene 足够完整时，才允许可见替换。
 - 反编译 Minecraft 只能作为只读审计材料，不能进入项目源码。
 
@@ -94,7 +94,7 @@ Mixin hook
   -> GuardedRtCore
   -> RtSectionBlasCache queued BLAS build
   -> RtWorldTlasCache world TLAS rebuild when section BLAS revision stabilizes
-  -> RtRayTracingPipeline dispatch / RtFrameSnapshot readback or shared GPU image
+  -> RtRayTracingPipeline frame-slot dispatch / sampled RtFrameSnapshot readback or completed shared GPU image
   -> RtScenePresentationGate / RtVisualOutputGate
 ```
 
@@ -172,14 +172,14 @@ VkInstance
 VkDevice
 VkQueue
 VMA allocator
-Command pool
+Command/fence pool
 Device-address bootstrap GPU buffer
 Bootstrap BLAS
 Bootstrap TLAS
 Section BLAS cache
 World TLAS cache
 Ray tracing pipeline bootstrap
-Descriptor set / storage image / SBT
+Frame-slot descriptor/storage-image/readback ring / SBT
 Diagnostic trace dispatch and readback snapshot
 Optional Win32 external-memory image export
 Optional Win32 external-semaphore frame-complete export
@@ -192,7 +192,7 @@ Dynamic scene update contract: Minecraft section recompiles and block mutations 
 
 Fluid / waterlogged contract: MC block models and `FluidRenderer` are separate renderer inputs. RT extraction therefore records `fluidBlockStateId` beside `blockStateId`, and `SectionMesher` emits block faces and fluid faces independently. Pure fluid blocks do not also emit duplicate block faces; waterlogged block faces keep their own block material with `fluidAmount=0`, while the fluid surface uses the fluid legacy block material and `FLAG_LIQUID`. `rtNativeFluidSceneSelfTest` includes a 1024-section waterlogged preflight to reject regressions where plants/leaves turn into blue liquid sheets or fluid top faces disappear.
 
-Performance contract: the current production path still uses per-frame command submission/fence completion and diagnostic readback semantics to define completed RT frames. GPU-to-GPU present exists and is guarded, but the next performance milestone is to move the normal replacement path toward UE5-style persistent frame resources / external access ownership, with CPU readback kept as a sampled diagnostic path rather than the frame-completion bottleneck.
+Performance contract: command buffers and fences are now pooled and reset/reused instead of being allocated/destroyed per frame. `RtRayTracingPipeline` uses a bounded frame-slot ring so the latest completed shared GPU image can remain stable while another slot is being written. The current production path still has one queue submission/fence-completion contract per RT frame, and CPU readback remains a sampled diagnostic path. The next performance milestone is to move normal replacement rendering further toward UE5-style pass/resource ownership: persistent command recording where safe, lower-frequency or GPU-only completion signals for presentation, and readback completely outside the steady-state present loop.
 
 这些 native handle 只由 `RtResourceScope` 管理，关闭时先等待 queue idle，再按 retain 逆序销毁 ray tracing pipeline、world TLAS cache、section BLAS cache、bootstrap TLAS、bootstrap BLAS、GPU buffer、command pool、VMA allocator、logical device 和 instance。
 
