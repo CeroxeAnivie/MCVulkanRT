@@ -25,6 +25,8 @@ public final class RendererUpdateLoopSelfTest {
     public static void main(String[] args) {
         carriesLatestFrameStateOnEmptyAndChangedUpdates();
         drainsDynamicOnlySceneWithoutTerrainResults();
+        drainsCollectedDynamicFactsWithoutTerrainResults();
+        directDynamicSceneDiscardsOlderCollectedFacts();
         offloadsLargeChunkSnapshotBatches();
         prioritizesCameraAdjacentSectionsDuringSnapshotDrain();
         periodicallyDrainsOldestSectionToAvoidCameraPriorityStarvation();
@@ -79,6 +81,75 @@ public final class RendererUpdateLoopSelfTest {
             RendererFrameUpdate empty = loop.drainFrameUpdates();
             require(!empty.hasChanges(), "dynamic scene should be consumed once");
             require(empty.dynamicScene().equals(DynamicRenderScene.empty()), "empty update should not retain old dynamic content");
+        }
+    }
+
+    private static void drainsCollectedDynamicFactsWithoutTerrainResults() {
+        SceneDatabase database = new SceneDatabase();
+        try (RendererUpdateLoop loop = updateLoop(database, 1, 1)) {
+            RendererFrameState frameState = frameState(19L, 1280, 720);
+            loop.updateFrameState(frameState);
+            loop.submitDynamicPrimitive(new DynamicRenderScene.DynamicPrimitive(
+                    33L,
+                    DynamicRenderScene.PrimitiveKind.DROPPED_ITEM,
+                    DynamicRenderScene.PrimitiveGeometryKind.IMPOSTOR,
+                    2.0D,
+                    65.0D,
+                    -4.0D,
+                    0.0F,
+                    0.0F,
+                    0.0F,
+                    0.35F,
+                    0xFFFFAA00,
+                    0,
+                    0x00F000F0,
+                    true,
+                    "dropped-item"
+            ));
+
+            RendererFrameUpdate update = loop.drainFrameUpdates();
+            require(update.hasChanges(), "collected dynamic fact should produce a changed frame");
+            require(!update.hasTerrainChanges(), "collected dynamic fact must not report terrain changes");
+            require(update.dynamicScene().primitives().size() == 1, "collected primitive should drain into scene");
+            require(update.dynamicScene().primitives().get(0).kind() == DynamicRenderScene.PrimitiveKind.DROPPED_ITEM,
+                    "collected primitive kind should survive the update loop");
+            require(loop.summary().contains("submittedDynamicFacts=1"),
+                    "summary should count submitted dynamic facts");
+            require(loop.summary().contains("dynamicCollector{revision=1"),
+                    "summary should include collector drain status");
+        }
+    }
+
+    private static void directDynamicSceneDiscardsOlderCollectedFacts() {
+        SceneDatabase database = new SceneDatabase();
+        try (RendererUpdateLoop loop = updateLoop(database, 1, 1)) {
+            RendererFrameState frameState = frameState(20L, 1280, 720);
+            DynamicRenderScene directScene = representativeDynamicScene(77L);
+            loop.updateFrameState(frameState);
+            loop.submitDynamicPrimitive(new DynamicRenderScene.DynamicPrimitive(
+                    44L,
+                    DynamicRenderScene.PrimitiveKind.ENTITY,
+                    DynamicRenderScene.PrimitiveGeometryKind.IMPOSTOR,
+                    4.0D,
+                    65.0D,
+                    -4.0D,
+                    0.0F,
+                    0.0F,
+                    0.0F,
+                    0.4F,
+                    0xFFFFFFFF,
+                    0,
+                    0x00F000F0,
+                    true,
+                    "older-fact"
+            ));
+            loop.submitDynamicScene(directScene);
+
+            RendererFrameUpdate update = loop.drainFrameUpdates();
+            require(update.dynamicScene().equals(directScene),
+                    "direct dynamic scene should take priority over older collected facts");
+            RendererFrameUpdate empty = loop.drainFrameUpdates();
+            require(!empty.hasChanges(), "older collected fact should not reappear after direct scene drain");
         }
     }
 

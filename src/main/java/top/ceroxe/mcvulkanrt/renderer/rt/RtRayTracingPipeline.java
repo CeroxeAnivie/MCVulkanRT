@@ -113,10 +113,10 @@ final class RtRayTracingPipeline implements AutoCloseable {
     private static final int TEXTURE_RECORDS_BINDING = 5;
     private static final int TEXTURE_PIXELS_BINDING = 6;
     private static final int DYNAMIC_SCENE_BINDING = 7;
-    private static final int MAX_DYNAMIC_CELESTIAL_BODIES = 8;
-    private static final int MAX_DYNAMIC_PRIMITIVES = 64;
-    private static final int MAX_DYNAMIC_PARTICLES = 256;
-    private static final int MAX_DYNAMIC_BEAMS = 32;
+    private static final int MAX_DYNAMIC_CELESTIAL_BODIES = DynamicRenderScene.MAX_GPU_CELESTIAL_BODIES;
+    private static final int MAX_DYNAMIC_PRIMITIVES = DynamicRenderScene.MAX_GPU_PRIMITIVES;
+    private static final int MAX_DYNAMIC_PARTICLES = DynamicRenderScene.MAX_GPU_PARTICLES;
+    private static final int MAX_DYNAMIC_BEAMS = DynamicRenderScene.MAX_GPU_BEAMS;
     private static final int DYNAMIC_SCENE_HEADER_VEC4_RECORDS = 6;
     private static final int DYNAMIC_SCENE_VEC4_RECORDS = DYNAMIC_SCENE_HEADER_VEC4_RECORDS
             + MAX_DYNAMIC_CELESTIAL_BODIES * 2

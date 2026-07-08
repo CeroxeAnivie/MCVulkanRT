@@ -63,6 +63,11 @@ readback-shaped presentation.
   dropped items, particles, beams, celestial quads, and scene lights now have a
   separate immutable RTCore input contract instead of being hidden inside chunk
   section meshes.
+- Renderer-owned dynamic scene collector for future Minecraft extraction hooks.
+  The collector accepts MC-free dynamic facts, coalesces repeated stable ids,
+  owns positive-revision clear semantics, clips to the GPU fast-path SSBO
+  capacity, and keeps complete `DynamicRenderScene` submissions from replaying
+  stale fact-stream content.
 - GPU-visible dynamic scene SSBO in the RT pipeline. Each frame slot owns its
   own dynamic scene buffer, so sky/celestial/light updates can be uploaded
   without racing pending RT frames or terrain material descriptor refreshes.
@@ -164,10 +169,11 @@ $env:GRADLE_OPTS = '-Dfile.encoding=UTF-8'
 .\gradlew.bat rtNativeExternalGate --no-daemon --offline --console=plain
 ```
 
-`rtNativeExternalGate` currently runs the micro dynamic scene, dynamic sky /
-celestial scene, dynamic primitive/particle/beam scene, general stress scene,
-masked/cutout material stress scene, and fluid surface/drain stress scene
-without launching Minecraft.
+`check` also runs the MC-free dynamic scene collector pressure test and the
+read-only hook signature audit. `rtNativeExternalGate` currently runs the micro
+dynamic scene, dynamic sky / celestial scene, dynamic primitive/particle/beam
+scene, general stress scene, masked/cutout material stress scene, and fluid
+surface/drain stress scene without launching Minecraft.
 
 Deploy the remapped jar to the local HMCL test version:
 

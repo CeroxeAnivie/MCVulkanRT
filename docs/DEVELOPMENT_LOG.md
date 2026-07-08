@@ -158,6 +158,14 @@ externalSemaphoreProbe{..., successful=...}
 - 性能测量注意：默认外部 gate 内部含 6-8ms pump sleep，它是稳定性门禁，不是最大吞吐 benchmark。池化 command/fence 前，使用 `-Dmcvulkanrt.rt.stress.pumpSleepMillis=0 -Dmcvulkanrt.rt.stress.sustainedFrames=1200` 后，stress 场景约 109.38 completed FPS。这个数字说明睡眠不是唯一瓶颈；当时 frame path 仍受一帧一个临时 command/fence、diagnostic readback completion semantics、descriptor/TLAS/material churn 影响。
 - 方向决策已写入 README 和 TODO：只要服务 0.1.0 明确目标，允许大架构改造。下一条主线是把正常 GPU-to-GPU presentation 的 completed-frame 语义与 sampled CPU diagnostic snapshot 解耦，向 UE5-style persistent frame resources / explicit external access ownership 收敛。
 
+## 2026-07-08 Dynamic Scene Collector and Hook Audit
+
+- 继续只读参考本机 UE5 源码 `D:\UnrealEngine-ue5-main`：本轮重点落在 `RayTracing.cpp` 的 `FDynamicRayTracingInstancesContext` / `FRayTracingInstanceCollector`。UE5 的关键工程点不是把动态对象塞回静态网格，而是用 frame-lifetime collector 收集可见 primitive、动态几何更新、RDG 资源和 SBT 实例，最后集中 Finish/AddInstancesToScene。
+- 继续只读反编译本机 Minecraft 26.2 测试 jar：当前 jar 实际签名确认 `LevelRenderer.submitEntities` 与 `submitBlockEntities` 都接收 `SubmitNodeCollector`；`ParticleEngine.extract`、`EntityRenderDispatcher.extractEntity/submit`、`ItemEntityRenderer.extractRenderState/submit`、`BeaconRenderer.extract/submit`、`EnderDragonRenderer.extractRenderState/submitCrystalBeams`、`SkyRenderer.extractRenderState/renderSunMoonAndStars` 均存在。新增 `HookSignatureAuditSelfTest` 已在测试 classpath 上验证 `present=21/21`。
+- 新增 `DynamicRenderSceneCollector`：未来 MC hook 只提交不含 MC 对象的 dynamic facts；collector 负责 stable-id 去重、positive-revision clear、按当前摄像机保留最近的 bounded GPU fast-path facts、丢弃过容量统计，以及完整 `DynamicRenderScene` 提交覆盖旧 facts 时防止下一帧 stale entity/beam 复活。
+- 新增 `DynamicRenderSceneCollectorSelfTest`：默认 4096 frames / 384 facts per frame，在 MC 外高压模拟 entities、dropped items、particles、beams、celestial bodies 和 lights 的 churn，断言 revision 单调、GPU SSBO 容量不越界、过容量 clipping 被实际触发、clear 语义正确。`RendererUpdateLoopSelfTest` 也覆盖了逐条 fact -> dynamic-only frame update，以及完整场景覆盖旧 facts。
+- 本轮未启动 Minecraft；已通过 `dynamicRenderSceneCollectorSelfTest`、`rendererUpdateLoopSelfTest`、`hookSignatureAuditSelfTest`。真实 MC extraction hook、实体/掉落物真实模型几何、动态 BLAS/TLAS、粒子排序、vanilla packed light/light-grid 仍未完成。
+
 ## 2026-07-08 Frame-slot Ring 与 Command/Fence Pool
 
 - 继续只读参考本机 UE5 源码 `D:\UnrealEngine-ue5-main`，本轮重点落在 VulkanRHI 的 `FVulkanCommandBufferPool` 与 `FVulkanFenceManager`：完成的 GPU work reset 后回池复用，关闭时统一等待 queue idle 并释放 native handle。MCVulkanRT 没有复制 UE5 源码，只把生命周期纪律落到 Java/LWJGL Vulkan backend。
