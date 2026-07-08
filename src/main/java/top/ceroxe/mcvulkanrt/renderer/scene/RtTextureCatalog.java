@@ -4,6 +4,7 @@ import com.mojang.blaze3d.platform.NativeImage;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.texture.SpriteContents;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
@@ -37,7 +38,7 @@ import java.util.Optional;
 public final class RtTextureCatalog {
     static final int MISSING_TEXTURE_ID = 0;
     static final int INTS_PER_TEXTURE_RECORD = 4;
-    static final int TEXTURE_FLAG_ALPHA_CUTOUT = 1;
+    static final int TEXTURE_FLAG_HAS_TRANSPARENT_TEXELS = 1;
 
     private static final Object LOCK = new Object();
     private static final Map<String, Integer> TEXTURE_IDS = new HashMap<>();
@@ -169,7 +170,7 @@ public final class RtTextureCatalog {
                 textureRecords[recordOffset] = pixelCursor;
                 textureRecords[recordOffset + 1] = texture.width();
                 textureRecords[recordOffset + 2] = texture.height();
-                textureRecords[recordOffset + 3] = texture.alphaCutout() ? TEXTURE_FLAG_ALPHA_CUTOUT : 0;
+                textureRecords[recordOffset + 3] = texture.hasTransparentTexels() ? TEXTURE_FLAG_HAS_TRANSPARENT_TEXELS : 0;
                 System.arraycopy(texture.pixels, 0, pixels, pixelCursor, texture.pixels.length);
                 pixelCursor = Math.addExact(pixelCursor, texture.pixels.length);
             }
@@ -337,6 +338,7 @@ public final class RtTextureCatalog {
     private static FaceTexture faceTextureFromQuadVertexOrder(BakedQuad quad) {
         TextureAtlasSprite sprite = quad.materialInfo().sprite();
         int textureId = registerSprite(sprite);
+        boolean hasTransparentTexels = textureHasTransparentTexels(textureId);
         return new FaceTexture(
                 textureId,
                 packLocalUv(quad.packedUV(0), sprite),
@@ -344,7 +346,7 @@ public final class RtTextureCatalog {
                 packLocalUv(quad.packedUV(2), sprite),
                 packLocalUv(quad.packedUV(3), sprite),
                 quad.materialInfo().isTinted(),
-                textureAlphaCutout(textureId)
+                materialAlphaCutout(quad.materialInfo(), hasTransparentTexels)
         );
     }
 
@@ -510,7 +512,7 @@ public final class RtTextureCatalog {
                 packUv16(1.0F, 1.0F),
                 packUv16(0.0F, 1.0F),
                 tinted,
-                textureAlphaCutout(textureId)
+                false
         );
     }
 
@@ -574,7 +576,7 @@ public final class RtTextureCatalog {
                     pixels[targetRow + x] = argbToRgba8(sourceArgb[sourceRow + x]);
                 }
             }
-            return new TextureEntry(textureName, frameWidth, frameHeight, pixels, alphaCutout(pixels));
+            return new TextureEntry(textureName, frameWidth, frameHeight, pixels, hasTransparentTexels(pixels));
         } catch (IOException | RuntimeException | LinkageError ex) {
             MCVulkanRT.LOGGER.warn("failed to load vanilla sprite pixels for RT material: {}", textureResource, ex);
             return missingTextureEntry(textureName);
@@ -589,7 +591,7 @@ public final class RtTextureCatalog {
             throw new IllegalArgumentException("texture pixel count does not match dimensions");
         }
         int textureId = TEXTURES.size();
-        TEXTURES.add(new TextureEntry(name, width, height, pixels, alphaCutout(pixels)));
+        TEXTURES.add(new TextureEntry(name, width, height, pixels, hasTransparentTexels(pixels)));
         TEXTURE_IDS.put(name, textureId);
         revision++;
         return textureId;
@@ -597,16 +599,24 @@ public final class RtTextureCatalog {
 
     private static TextureEntry missingTextureEntry(String requestedName) {
         TextureEntry missing = TEXTURES.get(MISSING_TEXTURE_ID);
-        return new TextureEntry(requestedName, missing.width(), missing.height(), missing.pixels, missing.alphaCutout());
+        return new TextureEntry(requestedName, missing.width(), missing.height(), missing.pixels, missing.hasTransparentTexels());
     }
 
-    private static boolean textureAlphaCutout(int textureId) {
+    private static boolean textureHasTransparentTexels(int textureId) {
         synchronized (LOCK) {
-            return textureId >= 0 && textureId < TEXTURES.size() && TEXTURES.get(textureId).alphaCutout();
+            return textureId >= 0 && textureId < TEXTURES.size() && TEXTURES.get(textureId).hasTransparentTexels();
         }
     }
 
-    private static boolean alphaCutout(int[] pixels) {
+    private static boolean materialAlphaCutout(BakedQuad.MaterialInfo materialInfo, boolean hasTransparentTexels) {
+        return materialInfo != null && materialAlphaCutout(materialInfo.layer(), hasTransparentTexels);
+    }
+
+    static boolean materialAlphaCutout(ChunkSectionLayer layer, boolean hasTransparentTexels) {
+        return layer == ChunkSectionLayer.CUTOUT && hasTransparentTexels;
+    }
+
+    private static boolean hasTransparentTexels(int[] pixels) {
         for (int pixel : pixels) {
             if (((pixel >>> 24) & 0xFF) < 255) {
                 return true;
@@ -735,7 +745,7 @@ public final class RtTextureCatalog {
         }
     }
 
-    private record TextureEntry(String name, int width, int height, int[] pixels, boolean alphaCutout) {
+    private record TextureEntry(String name, int width, int height, int[] pixels, boolean hasTransparentTexels) {
         private TextureEntry {
             name = Objects.requireNonNull(name, "name");
             pixels = Arrays.copyOf(Objects.requireNonNull(pixels, "pixels"), pixels.length);

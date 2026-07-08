@@ -912,13 +912,14 @@ public final class RtNativeMicroSceneSelfTest {
     }
 
     private static int shadedRgba8(int red, int green, int blue, FaceDirection direction) {
-        double shade = switch (direction) {
-            case NEGATIVE_Y, POSITIVE_Y -> 0.74D;
-            case NEGATIVE_Z -> 0.52D;
+        double vanillaDirectional = switch (direction) {
+            case NEGATIVE_Y -> 0.52D;
+            case POSITIVE_Y -> 1.00D;
+            case NEGATIVE_X, POSITIVE_X -> 0.74D;
+            case NEGATIVE_Z -> 0.64D;
             case POSITIVE_Z -> 0.84D;
-            case NEGATIVE_X -> 0.64D;
-            case POSITIVE_X -> 1.00D;
         };
+        double shade = 0.36D + vanillaDirectional * 0.60D;
         return rgba8(
                 (int) Math.round(red * shade),
                 (int) Math.round(green * shade),

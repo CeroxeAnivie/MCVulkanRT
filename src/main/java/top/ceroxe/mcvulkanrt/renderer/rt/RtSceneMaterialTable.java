@@ -34,6 +34,9 @@ final class RtSceneMaterialTable implements AutoCloseable {
     private static final int BOOTSTRAP_SENTINEL_FLUID_AMOUNT = 0;
     private static final int BOOTSTRAP_SENTINEL_LIGHT_EMISSION = 0;
     private static final int BOOTSTRAP_SENTINEL_FLAGS = 0;
+    private static final int TEXTURE_INFO_TEXTURE_ID_MASK = 0x3FFF_FFFF;
+    private static final int TEXTURE_INFO_ALPHA_CUTOUT_BIT = 0x4000_0000;
+    private static final int TEXTURE_INFO_TINT_BIT = 0x8000_0000;
 
     private final VkDevice device;
     private final long allocator;
@@ -467,7 +470,7 @@ final class RtSceneMaterialTable implements AutoCloseable {
                         BOOTSTRAP_SENTINEL_FLAGS
                 ),
                 0,
-                packTextureInfo(0, false),
+                packTextureInfo(0, false, false),
                 RtTextureCatalog.packUv16(0.0F, 0.0F),
                 RtTextureCatalog.packUv16(1.0F, 0.0F),
                 RtTextureCatalog.packUv16(1.0F, 1.0F),
@@ -841,14 +844,21 @@ final class RtSceneMaterialTable implements AutoCloseable {
         return fluidAmount | (faceDirection << 8) | (lightEmission << 16) | (materialFlags << 24);
     }
 
-    private static int packTextureInfo(int textureId, boolean tinted) {
+    private static int packTextureInfo(int textureId, boolean tinted, boolean alphaCutout) {
         if (textureId < 0) {
             throw new IllegalArgumentException("textureId must not be negative: " + textureId);
         }
-        if ((textureId & 0x8000_0000) != 0) {
-            throw new IllegalArgumentException("textureId is too large to reserve tint bit: " + textureId);
+        if ((textureId & ~TEXTURE_INFO_TEXTURE_ID_MASK) != 0) {
+            throw new IllegalArgumentException("textureId is too large to reserve material bits: " + textureId);
         }
-        return textureId | (tinted ? 0x8000_0000 : 0);
+        int flags = 0;
+        if (alphaCutout) {
+            flags |= TEXTURE_INFO_ALPHA_CUTOUT_BIT;
+        }
+        if (tinted) {
+            flags |= TEXTURE_INFO_TINT_BIT;
+        }
+        return textureId | flags;
     }
 
     private static long checkedMultiply(long left, long right) {
@@ -926,6 +936,7 @@ final class RtSceneMaterialTable implements AutoCloseable {
             int[] uv2 = mesh.faceUv2();
             int[] uv3 = mesh.faceUv3();
             byte[] tintFlags = mesh.faceTintFlags();
+            byte[] alphaCutoutFlags = mesh.faceAlphaCutoutFlags();
             for (int face = 0; face < faceCount; face++) {
                 int direction = Byte.toUnsignedInt(faceDirections[face]);
                 if (direction > 5) {
@@ -939,8 +950,18 @@ final class RtSceneMaterialTable implements AutoCloseable {
                         Byte.toUnsignedInt(lightEmissions[face]),
                         Byte.toUnsignedInt(materialFlags[face])
                 );
-                faceRecords[recordOffset + 2] = mapColors[face] & 0x00FF_FFFF;
-                faceRecords[recordOffset + 3] = packTextureInfo(textureIds[face], Byte.toUnsignedInt(tintFlags[face]) != 0);
+                /*
+                 * Low 24 bits are the vanilla tint/map color; the high byte is a
+                 * compact sky/block light pair from the Minecraft light engine.
+                 * Keeping both in one word avoids descriptor-layout churn while
+                 * still making the lighting contract explicit in the face table.
+                 */
+                faceRecords[recordOffset + 2] = mapColors[face];
+                faceRecords[recordOffset + 3] = packTextureInfo(
+                        textureIds[face],
+                        Byte.toUnsignedInt(tintFlags[face]) != 0,
+                        Byte.toUnsignedInt(alphaCutoutFlags[face]) != 0
+                );
                 faceRecords[recordOffset + 4] = uv0[face];
                 faceRecords[recordOffset + 5] = uv1[face];
                 faceRecords[recordOffset + 6] = uv2[face];
@@ -955,7 +976,7 @@ final class RtSceneMaterialTable implements AutoCloseable {
         int fallbackColorFaceCount() {
             int count = 0;
             for (int offset = 0; offset < faceRecords.length; offset += INTS_PER_FACE_RECORD) {
-                if ((faceRecords[offset + 3] & 0x7FFF_FFFF) == 0) {
+                if ((faceRecords[offset + 3] & TEXTURE_INFO_TEXTURE_ID_MASK) == 0) {
                     count++;
                 }
             }
@@ -1209,7 +1230,7 @@ final class RtSceneMaterialTable implements AutoCloseable {
             int fluidFaces = 0;
             int emissiveFaces = 0;
             for (int offset = 0; offset < faceRecords.length; offset += INTS_PER_FACE_RECORD) {
-                if ((faceRecords[offset + 3] & 0x7FFF_FFFF) == 0) {
+                if ((faceRecords[offset + 3] & TEXTURE_INFO_TEXTURE_ID_MASK) == 0) {
                     fallbackColorFaces++;
                 }
                 if ((faceRecords[offset + 1] & 0xFF) > 0) {

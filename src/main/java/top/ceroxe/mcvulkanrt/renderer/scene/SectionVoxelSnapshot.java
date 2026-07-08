@@ -28,6 +28,10 @@ public record SectionVoxelSnapshot(
     public static final int FLAG_LIQUID = 1 << 2;
     public static final int FLAG_OCCLUDES_NEIGHBORS = 1 << 3;
     public static final int FLAG_VANILLA_OCCLUSION_KNOWN = 1 << 4;
+    public static final int FLAG_VANILLA_LIGHT_KNOWN = 1 << 5;
+    public static final int MAP_COLOR_RGB_MASK = 0x00FF_FFFF;
+    public static final int PACKED_LIGHT_SHIFT = 24;
+    public static final int PACKED_LIGHT_MASK = 0xFF00_0000;
 
     public SectionVoxelSnapshot {
         key = Objects.requireNonNull(key, "key");
@@ -88,6 +92,20 @@ public record SectionVoxelSnapshot(
                     + x + ", " + y + ", " + z + ")");
         }
         return (y * SECTION_SIZE + z) * SECTION_SIZE + x;
+    }
+
+    public static int packMapColorAndLight(int mapColor, int skyLight, int blockLight) {
+        return (mapColor & MAP_COLOR_RGB_MASK)
+                | (clampLightNibble(skyLight) << 28)
+                | (clampLightNibble(blockLight) << PACKED_LIGHT_SHIFT);
+    }
+
+    public static int mapColorRgb(int packedMapColorAndLight) {
+        return packedMapColorAndLight & MAP_COLOR_RGB_MASK;
+    }
+
+    public static int packedLight(int packedMapColorAndLight) {
+        return (packedMapColorAndLight >>> PACKED_LIGHT_SHIFT) & 0xFF;
     }
 
     public int blockStateIdAt(int x, int y, int z) {
@@ -239,6 +257,10 @@ public record SectionVoxelSnapshot(
             }
         }
         return flags;
+    }
+
+    private static int clampLightNibble(int value) {
+        return Math.max(0, Math.min(15, value));
     }
 
     private static void checkLinearIndex(int index) {

@@ -83,6 +83,7 @@ public final class RtNativeFluidSceneSelfTest {
     private static final String WATER_B_TEXTURE = "mcvulkanrt:selftest/fluid_water_b";
     private static final String BACKPLATE_TEXTURE = "mcvulkanrt:selftest/fluid_backplate";
     private static final String FOAM_CUTOUT_TEXTURE = "mcvulkanrt:selftest/fluid_foam_cutout";
+    private static final String SEAGRASS_CUTOUT_TEXTURE = "mcvulkanrt:selftest/fluid_seagrass_cutout";
     private static final Path SNAPSHOT_PATH =
             Path.of(System.getProperty("java.io.tmpdir"), "mcvulkanrt-native-fluid-scene.png");
 
@@ -217,6 +218,31 @@ public final class RtNativeFluidSceneSelfTest {
                                     + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
                                     + ", completionStallMillis=" + completionStallMillis
                                     + ", maxAllowedMillis=" + MAX_READY_COMPLETION_STALL_MILLIS
+                                    + ", readiness=" + readiness.asLogFragment()
+                                    + ", activity=" + activity.asLogFragment()
+                                    + ", summary=" + rtCore.summary().asLogFragment()
+                    );
+                    long completedLag = completedSequenceLag(sequence, activity.latestCompletedFrameStateSequence());
+                    require(
+                            completedLag <= MAX_READY_SNAPSHOT_LAG,
+                            "fluid scene completed RT output is too far behind a ready scene"
+                                    + ", sequence=" + sequence
+                                    + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
+                                    + ", completedLag=" + completedLag
+                                    + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
+                                    + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
+                                    + ", readiness=" + readiness.asLogFragment()
+                                    + ", activity=" + activity.asLogFragment()
+                                    + ", summary=" + rtCore.summary().asLogFragment()
+                    );
+                    require(
+                            snapshot != null && snapshotLag <= MAX_READY_SNAPSHOT_LAG,
+                            "fluid scene diagnostic snapshot is too far behind a ready scene"
+                                    + ", sequence=" + sequence
+                                    + ", snapshotLag=" + snapshotLag
+                                    + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
+                                    + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
+                                    + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
                                     + ", readiness=" + readiness.asLogFragment()
                                     + ", activity=" + activity.asLogFragment()
                                     + ", summary=" + rtCore.summary().asLogFragment()
@@ -448,6 +474,31 @@ public final class RtNativeFluidSceneSelfTest {
                                 + ", activity=" + activity.asLogFragment()
                                 + ", summary=" + rtCore.summary().asLogFragment()
                 );
+                long completedLag = completedSequenceLag(sequence, activity.latestCompletedFrameStateSequence());
+                require(
+                        completedLag <= MAX_READY_SNAPSHOT_LAG,
+                        "fluid final drain completed RT output is too far behind a ready scene"
+                                + ", sequence=" + sequence
+                                + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
+                                + ", completedLag=" + completedLag
+                                + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
+                                + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
+                                + ", readiness=" + readiness.asLogFragment()
+                                + ", activity=" + activity.asLogFragment()
+                                + ", summary=" + rtCore.summary().asLogFragment()
+                );
+                require(
+                        snapshot != null && snapshotLag <= MAX_READY_SNAPSHOT_LAG,
+                        "fluid final drain diagnostic snapshot is too far behind a ready scene"
+                                + ", sequence=" + sequence
+                                + ", snapshotLag=" + snapshotLag
+                                + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
+                                + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
+                                + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
+                                + ", readiness=" + readiness.asLogFragment()
+                                + ", activity=" + activity.asLogFragment()
+                                + ", summary=" + rtCore.summary().asLogFragment()
+                );
             }
             if (EXPORT_SHARED_FRAME_ENABLED && activity.latestCompletedFrameStateSequence() > lastExportedSharedFrameSequence) {
                 lastExportedSharedFrameSequence = RtNativeStressGuards.sampleCompletedSharedFrame(
@@ -500,6 +551,13 @@ public final class RtNativeFluidSceneSelfTest {
                             + ", window=" + sampleWindow(snapshot, samples.centerX(), samples.centerY(), 2)
                             + ", snapshot=" + snapshot.asLogFragment()
             );
+            require(
+                    countMatching(snapshot, samples.plantX(), samples.plantY(), 2, RtNativeFluidSceneSelfTest::isBackplate) >= 3,
+                    label + " drained fluid plant probe did not reveal the backplate after the water-surface cutout was removed"
+                            + ", samples=" + samples.asLogFragment()
+                            + ", window=" + sampleWindow(snapshot, samples.plantX(), samples.plantY(), 2)
+                            + ", snapshot=" + snapshot.asLogFragment()
+            );
         } else {
             IntPredicate predicate = expectedVariant == FluidVariant.FULL_A
                     ? RtNativeFluidSceneSelfTest::isFluidA
@@ -512,6 +570,20 @@ public final class RtNativeFluidSceneSelfTest {
                             + ", window=" + sampleWindow(snapshot, samples.centerX(), samples.centerY(), 2)
                             + ", snapshot=" + snapshot.asLogFragment()
             );
+            require(
+                    countMatching(snapshot, samples.centerX(), samples.centerY(), 2, RtNativeFluidSceneSelfTest::isSeagrassCutout) == 0,
+                    label + " translucent water center was routed as masked cutout and revealed submerged seagrass"
+                            + ", samples=" + samples.asLogFragment()
+                            + ", window=" + sampleWindow(snapshot, samples.centerX(), samples.centerY(), 2)
+                            + ", snapshot=" + snapshot.asLogFragment()
+            );
+            require(
+                    countMatching(snapshot, samples.plantX(), samples.plantY(), 2, RtNativeFluidSceneSelfTest::isSeagrassCutout) >= 3,
+                    label + " water-surface cutout plant did not render as an opaque masked texel"
+                            + ", samples=" + samples.asLogFragment()
+                            + ", window=" + sampleWindow(snapshot, samples.plantX(), samples.plantY(), 2)
+                            + ", snapshot=" + snapshot.asLogFragment()
+            );
         }
         require(
                 countMatching(snapshot, samples.shoreX(), samples.shoreY(), 2, RtNativeFluidSceneSelfTest::isBackplate) >= 3,
@@ -522,7 +594,8 @@ public final class RtNativeFluidSceneSelfTest {
         );
         require(
                 samples.centerColor() != RtSceneMaterialTable.missRgba8()
-                        && samples.shoreColor() != RtSceneMaterialTable.missRgba8(),
+                        && samples.shoreColor() != RtSceneMaterialTable.missRgba8()
+                        && samples.plantColor() != RtSceneMaterialTable.missRgba8(),
                 label + " fluid probe collapsed into miss/sky blue"
                         + ", samples=" + samples.asLogFragment()
                         + ", snapshot=" + snapshot.asLogFragment()
@@ -534,7 +607,14 @@ public final class RtNativeFluidSceneSelfTest {
         ProbeSamples samples = probeSamples(snapshot);
         require(
                 countMatching(snapshot, samples.centerX(), samples.centerY(), 2, pixel -> isFluidA(pixel) || isFluidB(pixel)) >= 3,
-                label + " fluid center was neither valid water material variant"
+                label + " fluid center was neither valid water material variant; a water-surface plant may be occluding the fluid hole"
+                        + ", samples=" + samples.asLogFragment()
+                        + ", window=" + sampleWindow(snapshot, samples.centerX(), samples.centerY(), 2)
+                        + ", snapshot=" + snapshot.asLogFragment()
+        );
+        require(
+                countMatching(snapshot, samples.centerX(), samples.centerY(), 2, RtNativeFluidSceneSelfTest::isSeagrassCutout) == 0,
+                label + " translucent water center was routed as masked cutout and revealed submerged seagrass"
                         + ", samples=" + samples.asLogFragment()
                         + ", window=" + sampleWindow(snapshot, samples.centerX(), samples.centerY(), 2)
                         + ", snapshot=" + snapshot.asLogFragment()
@@ -547,8 +627,16 @@ public final class RtNativeFluidSceneSelfTest {
                         + ", snapshot=" + snapshot.asLogFragment()
         );
         require(
+                countMatching(snapshot, samples.plantX(), samples.plantY(), 2, RtNativeFluidSceneSelfTest::isSeagrassCutout) >= 3,
+                label + " water-surface cutout plant did not stay opaque over fluid"
+                        + ", samples=" + samples.asLogFragment()
+                        + ", window=" + sampleWindow(snapshot, samples.plantX(), samples.plantY(), 2)
+                        + ", snapshot=" + snapshot.asLogFragment()
+        );
+        require(
                 samples.centerColor() != RtSceneMaterialTable.missRgba8()
-                        && samples.shoreColor() != RtSceneMaterialTable.missRgba8(),
+                        && samples.shoreColor() != RtSceneMaterialTable.missRgba8()
+                        && samples.plantColor() != RtSceneMaterialTable.missRgba8(),
                 label + " fluid probe collapsed into miss/sky blue"
                         + ", samples=" + samples.asLogFragment()
                         + ", snapshot=" + snapshot.asLogFragment()
@@ -562,6 +650,8 @@ public final class RtNativeFluidSceneSelfTest {
         int centerY = pixelYForWorld(snapshot.width(), snapshot.height(), key.y() * 16.0F + 8.0F, FRONT_Z);
         int shoreX = pixelXForWorld(snapshot.width(), snapshot.height(), key.x() * 16.0F + 1.25F, FRONT_Z);
         int shoreY = pixelYForWorld(snapshot.width(), snapshot.height(), key.y() * 16.0F + 1.25F, FRONT_Z);
+        int plantX = pixelXForWorld(snapshot.width(), snapshot.height(), key.x() * 16.0F + 3.0F, FRONT_Z);
+        int plantY = pixelYForWorld(snapshot.width(), snapshot.height(), key.y() * 16.0F + 8.0F, FRONT_Z);
         byte[] pixels = snapshot.copyRgba8();
         return new ProbeSamples(
                 centerX,
@@ -569,7 +659,10 @@ public final class RtNativeFluidSceneSelfTest {
                 RtFrameSnapshot.pixel(pixels, snapshot.width(), centerX, centerY),
                 shoreX,
                 shoreY,
-                RtFrameSnapshot.pixel(pixels, snapshot.width(), shoreX, shoreY)
+                RtFrameSnapshot.pixel(pixels, snapshot.width(), shoreX, shoreY),
+                plantX,
+                plantY,
+                RtFrameSnapshot.pixel(pixels, snapshot.width(), plantX, plantY)
         );
     }
 
@@ -594,17 +687,43 @@ public final class RtNativeFluidSceneSelfTest {
     }
 
     private static boolean isFluidA(int pixel) {
-        return red(pixel) <= 55 && green(pixel) >= 95 && blue(pixel) >= 140;
+        return red(pixel) <= 80
+                && green(pixel) >= 95
+                && blue(pixel) >= 100
+                && green(pixel) > red(pixel) + 25
+                && blue(pixel) > red(pixel) + 60;
     }
 
     private static boolean isFluidB(int pixel) {
-        return red(pixel) >= 45 && green(pixel) <= 100 && blue(pixel) >= 140;
+        return red(pixel) >= 20
+                && red(pixel) <= 100
+                && green(pixel) <= 100
+                && blue(pixel) >= 120
+                && blue(pixel) > red(pixel) + 70
+                && blue(pixel) > green(pixel) + 70;
     }
 
     private static boolean isBackplate(int pixel) {
-        return red(pixel) >= 115 && red(pixel) <= 180
-                && green(pixel) >= 55 && green(pixel) <= 110
-                && blue(pixel) <= 75;
+        return red(pixel) >= 65 && red(pixel) <= 190
+                && green(pixel) >= 30 && green(pixel) <= 120
+                && blue(pixel) <= 90
+                && red(pixel) > green(pixel)
+                && green(pixel) > blue(pixel);
+    }
+
+    private static boolean isSeagrassCutout(int pixel) {
+        return green(pixel) >= 120
+                && red(pixel) <= 90
+                && blue(pixel) <= 120
+                && green(pixel) > red(pixel) + 55
+                && green(pixel) > blue(pixel) + 45;
+    }
+
+    private static long completedSequenceLag(long sequence, long latestCompletedSequence) {
+        if (latestCompletedSequence < 0L) {
+            return Long.MAX_VALUE;
+        }
+        return Math.max(0L, sequence - latestCompletedSequence);
     }
 
     private static int countMatching(RtFrameSnapshot snapshot, int centerX, int centerY, int radius, IntPredicate predicate) {
@@ -629,8 +748,17 @@ public final class RtNativeFluidSceneSelfTest {
                 if (emitted > 0) {
                     builder.append(", ");
                 }
+                int pixel = RtFrameSnapshot.pixel(pixels, snapshot.width(), x, y);
                 builder.append("(").append(x).append(",").append(y).append("=")
-                        .append(RtFrameSnapshot.hex(RtFrameSnapshot.pixel(pixels, snapshot.width(), x, y)))
+                        .append(RtFrameSnapshot.hex(pixel))
+                        .append("/rgba=")
+                        .append(red(pixel))
+                        .append(',')
+                        .append(green(pixel))
+                        .append(',')
+                        .append(blue(pixel))
+                        .append(',')
+                        .append((pixel >>> 24) & 0xff)
                         .append(")");
                 emitted++;
             }
@@ -710,6 +838,33 @@ public final class RtNativeFluidSceneSelfTest {
                     FRONT_Z,
                     textures.textureId(variant.textureName()),
                     FULL_FLUID_AMOUNT
+            );
+            builder.addCutoutQuad(
+                    new float[]{
+                            6.0F, 6.0F, 15.84F,
+                            10.0F, 6.0F, 15.84F,
+                            10.0F, 10.0F, 15.84F,
+                            6.0F, 10.0F, 15.84F
+                    },
+                    textures.textureId(SEAGRASS_CUTOUT_TEXTURE),
+                    standardUvs()
+            );
+            /*
+             * MC renders waterlogged plants as separate block-model quads over an
+             * independently emitted FluidRenderer surface. This cutout sits at the
+             * water surface height so the gate fails if alpha-cutout any-hit turns
+             * the plant into a translucent blue sheet or if the plant suppresses the
+             * water top face.
+             */
+            builder.addCutoutQuad(
+                    new float[]{
+                            1.0F, 4.5F, 15.99F,
+                            5.5F, 4.5F, 15.99F,
+                            5.5F, 11.5F, 15.99F,
+                            1.0F, 11.5F, 15.99F
+                    },
+                    textures.textureId(SEAGRASS_CUTOUT_TEXTURE),
+                    standardUvs()
             );
         }
         return new PreparedSection(builder.build(), variant.fluidPresent());
@@ -996,10 +1151,11 @@ public final class RtNativeFluidSceneSelfTest {
 
     private static List<RtTextureCatalog.TestTexture> testTextures() {
         return List.of(
-                new RtTextureCatalog.TestTexture(WATER_A_TEXTURE, 16, 16, solidTexture(0, 255, 96, 255, 16, 16)),
-                new RtTextureCatalog.TestTexture(WATER_B_TEXTURE, 16, 16, solidTexture(255, 0, 255, 255, 16, 16)),
+                new RtTextureCatalog.TestTexture(WATER_A_TEXTURE, 16, 16, solidTexture(0, 255, 96, 96, 16, 16)),
+                new RtTextureCatalog.TestTexture(WATER_B_TEXTURE, 16, 16, solidTexture(255, 0, 255, 96, 16, 16)),
                 new RtTextureCatalog.TestTexture(BACKPLATE_TEXTURE, 8, 8, solidTexture(180, 100, 48, 255, 8, 8)),
-                new RtTextureCatalog.TestTexture(FOAM_CUTOUT_TEXTURE, 8, 8, foamCutoutTexture())
+                new RtTextureCatalog.TestTexture(FOAM_CUTOUT_TEXTURE, 8, 8, foamCutoutTexture()),
+                new RtTextureCatalog.TestTexture(SEAGRASS_CUTOUT_TEXTURE, 8, 8, seagrassCutoutTexture())
         );
     }
 
@@ -1010,6 +1166,19 @@ public final class RtNativeFluidSceneSelfTest {
                 boolean visible = x == y || x + y == 7 || (y == 3 && x >= 2 && x <= 5);
                 pixels[y * 8 + x] = visible
                         ? rgba8(232, 248, 255, 255)
+                        : rgba8(0, 0, 0, 0);
+            }
+        }
+        return pixels;
+    }
+
+    private static int[] seagrassCutoutTexture() {
+        int[] pixels = new int[64];
+        for (int y = 0; y < 8; y++) {
+            for (int x = 0; x < 8; x++) {
+                boolean blade = x >= 2 && x <= 5 || (y >= 4 && (x == 1 || x == 6));
+                pixels[y * 8 + x] = blade
+                        ? rgba8(36, 214, 78, 255)
                         : rgba8(0, 0, 0, 0);
             }
         }
@@ -1221,11 +1390,15 @@ public final class RtNativeFluidSceneSelfTest {
             int centerColor,
             int shoreX,
             int shoreY,
-            int shoreColor
+            int shoreColor,
+            int plantX,
+            int plantY,
+            int plantColor
     ) {
         private String asLogFragment() {
             return "probeSamples{center=(" + centerX + "," + centerY + "=" + RtFrameSnapshot.hex(centerColor)
-                    + "), shore=(" + shoreX + "," + shoreY + "=" + RtFrameSnapshot.hex(shoreColor) + ")}";
+                    + "), shore=(" + shoreX + "," + shoreY + "=" + RtFrameSnapshot.hex(shoreColor)
+                    + "), plant=(" + plantX + "," + plantY + "=" + RtFrameSnapshot.hex(plantColor) + ")}";
         }
     }
 

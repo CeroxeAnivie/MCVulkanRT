@@ -13,6 +13,15 @@ layout(set = 0, binding = 7, std430) readonly buffer DynamicSceneBuffer
     vec4 primaryLightColorFlags;
     vec4 celestialDirectionRadius[8];
     uvec4 celestialColorKind[8];
+    vec4 primitivePositionRadius[64];
+    uvec4 primitiveColorKind[64];
+    vec4 particlePositionSize[256];
+    uvec4 particleColorKind[256];
+    vec4 beamStartRadius[32];
+    vec4 beamEndFlags[32];
+    uvec4 beamColorKind[32];
+    vec4 localLightPositionRadius[64];
+    uvec4 localLightColorKindIntensity[64];
 } dynamicScene;
 
 const uint MAX_CELESTIAL_BODIES = 8u;

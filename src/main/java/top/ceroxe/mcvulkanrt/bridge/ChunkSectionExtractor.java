@@ -1,7 +1,12 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.color.block.BlockColors;
+import net.minecraft.client.color.block.BlockTintSource;
+import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.RenderShape;
@@ -118,7 +123,7 @@ public final class ChunkSectionExtractor {
                         BlockMaterialFacts facts = materialFacts.computeIfAbsent(state, BlockMaterialFacts::from);
                         blockStateIds[index] = facts.blockStateId();
                         blockPos.set((key.x() << 4) + x, (key.y() << 4) + y, (key.z() << 4) + z);
-                        mapColors[index] = extractMapColor(state, level, blockPos);
+                        mapColors[index] = extractTintMapColorAndLight(state, level, blockPos);
                         lightEmissions[index] = facts.lightEmission();
 
                         int fluidAmount = 0;
@@ -180,8 +185,7 @@ public final class ChunkSectionExtractor {
             }
         }
         int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        BlockPos representativePos = new BlockPos(key.x() << 4, key.y() << 4, key.z() << 4);
-        java.util.Arrays.fill(mapColors, extractMapColor(state, level, representativePos));
+        fillSingletonTintMapColorAndLight(state, level, key, mapColors);
         byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         java.util.Arrays.fill(lightEmissions, (byte) clampUnsignedByte(state.getLightEmission()));
         byte[] materialFlags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
@@ -208,8 +212,85 @@ public final class ChunkSectionExtractor {
         return mapColor.col & 0x00FF_FFFF;
     }
 
+    private static int extractTintOrMapColor(BlockState state, Level level, BlockPos pos) {
+        int tint = extractBlockTintColor(state, level, pos);
+        if (tint != SectionVoxelSnapshot.NO_MAP_COLOR) {
+            return tint;
+        }
+        return extractMapColor(state, level, pos);
+    }
+
+    private static int extractTintMapColorAndLight(BlockState state, Level level, BlockPos pos) {
+        return SectionVoxelSnapshot.packMapColorAndLight(
+                extractTintOrMapColor(state, level, pos),
+                extractLight(level, LightLayer.SKY, pos),
+                extractLight(level, LightLayer.BLOCK, pos)
+        );
+    }
+
+    private static void fillSingletonTintMapColorAndLight(
+            BlockState state,
+            Level level,
+            SectionKey key,
+            int[] target
+    ) {
+        if (target.length != SectionVoxelSnapshot.BLOCKS_PER_SECTION) {
+            throw new IllegalArgumentException("singleton map color target length must match section size");
+        }
+        BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
+        for (int y = 0; y < SectionVoxelSnapshot.SECTION_SIZE; y++) {
+            for (int z = 0; z < SectionVoxelSnapshot.SECTION_SIZE; z++) {
+                for (int x = 0; x < SectionVoxelSnapshot.SECTION_SIZE; x++) {
+                    blockPos.set((key.x() << 4) + x, (key.y() << 4) + y, (key.z() << 4) + z);
+                    target[SectionVoxelSnapshot.localBlockIndex(x, y, z)] =
+                            extractTintMapColorAndLight(state, level, blockPos);
+                }
+            }
+        }
+    }
+
+    private static int extractLight(Level level, LightLayer layer, BlockPos pos) {
+        try {
+            return Math.max(0, Math.min(15, level.getBrightness(layer, pos)));
+        } catch (RuntimeException | LinkageError ex) {
+            return 0;
+        }
+    }
+
+    private static int extractBlockTintColor(BlockState state, Level level, BlockPos pos) {
+        try {
+            Minecraft minecraft = Minecraft.getInstance();
+            if (minecraft == null) {
+                return SectionVoxelSnapshot.NO_MAP_COLOR;
+            }
+            BlockColors blockColors = minecraft.getBlockColors();
+            if (blockColors == null) {
+                return SectionVoxelSnapshot.NO_MAP_COLOR;
+            }
+            /*
+             * Minecraft 26.2 stores per-block tint providers as BlockTintSource
+             * lists. The current RT material table still has one tint color per
+             * block-state sample, not a per-quad tint index, so tint index 0 is the
+             * least-wrong bridge until the material table is widened. Crucially this
+             * uses the same BlockTintSource path as vanilla instead of multiplying
+             * foliage/cutout quads by unrelated MapColor values.
+             */
+            BlockTintSource tintSource = blockColors.getTintSource(state, 0);
+            if (tintSource == null) {
+                return SectionVoxelSnapshot.NO_MAP_COLOR;
+            }
+            int color = level instanceof BlockAndTintGetter tintGetter
+                    ? tintSource.colorInWorld(state, tintGetter, pos)
+                    : tintSource.color(state);
+            return color & 0x00FF_FFFF;
+        } catch (RuntimeException | LinkageError ex) {
+            return SectionVoxelSnapshot.NO_MAP_COLOR;
+        }
+    }
+
     private static byte packMaterialFlags(BlockState state) {
-        int flags = SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
+        int flags = SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
         if (state.getRenderShape() != RenderShape.INVISIBLE) {
             flags |= SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE;
         }
@@ -285,6 +366,7 @@ public final class ChunkSectionExtractor {
 
         private byte materialFlags() {
             int flags = SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
+            flags |= SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
             if (renderShapeVisible) {
                 flags |= SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE;
             }

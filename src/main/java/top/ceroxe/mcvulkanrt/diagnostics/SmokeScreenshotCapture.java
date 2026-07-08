@@ -5,11 +5,14 @@ import com.mojang.blaze3d.platform.NativeImage;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
+import top.ceroxe.mcvulkanrt.renderer.RendererCore;
+import top.ceroxe.mcvulkanrt.renderer.RtPresentationBridge;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -24,6 +27,9 @@ public final class SmokeScreenshotCapture {
     public static final String FILENAME_PROPERTY = "mcvulkanrt.smokeScreenshot.filename";
     public static final String MIN_WORLD_FRAMES_PROPERTY = "mcvulkanrt.smokeScreenshot.minWorldFrames";
     public static final String MAX_WAIT_WORLD_FRAMES_PROPERTY = "mcvulkanrt.smokeScreenshot.maxWaitWorldFrames";
+    public static final String REQUIRE_RT_SHARED_FRESHNESS_PROPERTY =
+            "mcvulkanrt.smokeScreenshot.requireRtSharedFreshness";
+    public static final String MAX_RT_SHARED_LAG_PROPERTY = "mcvulkanrt.smokeScreenshot.maxRtSharedLag";
 
     private static final String DEFAULT_FILENAME = "mcvulkanrt-smoke.png";
     private static final int DEFAULT_MIN_WORLD_FRAMES = 90;
@@ -47,7 +53,8 @@ public final class SmokeScreenshotCapture {
 
         long frames = worldFrames.incrementAndGet();
         boolean renderedAllSections = renderedAllSections(minecraft);
-        if (!captureWindowReached(frames, renderedAllSections)) {
+        RtSharedFreshness rtSharedFreshness = rtSharedFreshness();
+        if (!captureWindowReached(frames, renderedAllSections, rtSharedFreshness.ready())) {
             return;
         }
         RenderTarget target = minecraft.gameRenderer.mainRenderTarget();
@@ -60,10 +67,11 @@ public final class SmokeScreenshotCapture {
 
         Path screenshotPath = screenshotPath(minecraft);
         MCVulkanRT.LOGGER.info(
-                "mcvulkanrt smoke screenshot requested: path={}, worldFrames={}, renderedAllSections={}, screen=none, overlay=none, target={}x{}",
+                "mcvulkanrt smoke screenshot requested: path={}, worldFrames={}, renderedAllSections={}, {}, screen=none, overlay=none, target={}x{}",
                 screenshotPath,
                 frames,
                 renderedAllSections,
+                rtSharedFreshness.asLogFragment(),
                 target.width,
                 target.height
         );
@@ -97,13 +105,88 @@ public final class SmokeScreenshotCapture {
                 && minecraft.gui.overlay() == null;
     }
 
-    private static boolean captureWindowReached(long frames, boolean renderedAllSections) {
+    private static boolean captureWindowReached(long frames, boolean renderedAllSections, boolean rtSharedFresh) {
         int minFrames = positiveIntProperty(MIN_WORLD_FRAMES_PROPERTY, DEFAULT_MIN_WORLD_FRAMES);
         if (frames < minFrames) {
             return false;
         }
+        if (!rtSharedFresh) {
+            return false;
+        }
         int maxWaitFrames = positiveIntProperty(MAX_WAIT_WORLD_FRAMES_PROPERTY, DEFAULT_MAX_WAIT_WORLD_FRAMES);
         return renderedAllSections || frames >= Math.max(minFrames, maxWaitFrames);
+    }
+
+    private static RtSharedFreshness rtSharedFreshness() {
+        boolean renderReplacementEnabled = RendererCore.renderReplacementEnabled();
+        boolean requireFreshness = Boolean.parseBoolean(
+                System.getProperty(REQUIRE_RT_SHARED_FRESHNESS_PROPERTY, Boolean.toString(renderReplacementEnabled))
+        );
+        RtPresentationBridge.PresentationSummary presentation = MCVulkanRT.renderer().presentationBridge().summary();
+        return rtSharedFreshness(
+                renderReplacementEnabled,
+                requireFreshness,
+                MCVulkanRT.renderer().renderReplacementFrames(),
+                presentation.lastSharedSequence(),
+                presentation.lastExpectedFrameStateSequence(),
+                positiveLongProperty(MAX_RT_SHARED_LAG_PROPERTY, RtPresentationBridge.MAX_SHARED_FRAME_SEQUENCE_LAG)
+        );
+    }
+
+    static RtSharedFreshness rtSharedFreshness(
+            boolean renderReplacementEnabled,
+            boolean requireFreshness,
+            long renderReplacementFrames,
+            long sharedSequence,
+            long expectedFrameStateSequence,
+            long maxLag
+    ) {
+        if (maxLag < 0L) {
+            throw new IllegalArgumentException("maxLag must not be negative");
+        }
+        if (!renderReplacementEnabled) {
+            return RtSharedFreshness.ready(
+                    "rtReplacementDisabled",
+                    sharedSequence,
+                    expectedFrameStateSequence,
+                    maxLag
+            );
+        }
+        if (!requireFreshness) {
+            return RtSharedFreshness.ready(
+                    "rtSharedFreshnessDisabled",
+                    sharedSequence,
+                    expectedFrameStateSequence,
+                    maxLag
+            );
+        }
+        if (renderReplacementFrames <= 0L) {
+            return RtSharedFreshness.waiting(
+                    "rtReplacementNotPresented",
+                    sharedSequence,
+                    expectedFrameStateSequence,
+                    maxLag
+            );
+        }
+        if (sharedSequence < 0L) {
+            return RtSharedFreshness.waiting("missingSharedFrame", sharedSequence, expectedFrameStateSequence, maxLag);
+        }
+        if (expectedFrameStateSequence < 0L) {
+            return RtSharedFreshness.waiting(
+                    "missingExpectedFrameState",
+                    sharedSequence,
+                    expectedFrameStateSequence,
+                    maxLag
+            );
+        }
+        if (sharedSequence > expectedFrameStateSequence) {
+            return RtSharedFreshness.waiting("futureSharedFrame", sharedSequence, expectedFrameStateSequence, maxLag);
+        }
+        long lag = expectedFrameStateSequence - sharedSequence;
+        if (lag > maxLag) {
+            return RtSharedFreshness.waiting("rtSharedLagTooHigh", sharedSequence, expectedFrameStateSequence, maxLag);
+        }
+        return RtSharedFreshness.ready("rtSharedFresh", sharedSequence, expectedFrameStateSequence, maxLag);
     }
 
     private static boolean renderedAllSections(Minecraft minecraft) {
@@ -145,6 +228,87 @@ public final class SmokeScreenshotCapture {
             return parsed > 0 ? parsed : defaultValue;
         } catch (NumberFormatException ignored) {
             return defaultValue;
+        }
+    }
+
+    private static long positiveLongProperty(String property, long defaultValue) {
+        String value = System.getProperty(property);
+        if (value == null || value.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            long parsed = Long.parseLong(value);
+            return parsed >= 0L ? parsed : defaultValue;
+        } catch (NumberFormatException ignored) {
+            return defaultValue;
+        }
+    }
+
+    record RtSharedFreshness(
+            boolean ready,
+            String reason,
+            long sharedSequence,
+            long expectedFrameStateSequence,
+            long lag,
+            long maxLag
+    ) {
+        RtSharedFreshness {
+            reason = Objects.requireNonNull(reason, "reason");
+            if (lag < -1L) {
+                throw new IllegalArgumentException("lag must be -1 or greater");
+            }
+            if (maxLag < 0L) {
+                throw new IllegalArgumentException("maxLag must not be negative");
+            }
+        }
+
+        static RtSharedFreshness ready(
+                String reason,
+                long sharedSequence,
+                long expectedFrameStateSequence,
+                long maxLag
+        ) {
+            return new RtSharedFreshness(
+                    true,
+                    reason,
+                    sharedSequence,
+                    expectedFrameStateSequence,
+                    lag(sharedSequence, expectedFrameStateSequence),
+                    maxLag
+            );
+        }
+
+        static RtSharedFreshness waiting(
+                String reason,
+                long sharedSequence,
+                long expectedFrameStateSequence,
+                long maxLag
+        ) {
+            return new RtSharedFreshness(
+                    false,
+                    reason,
+                    sharedSequence,
+                    expectedFrameStateSequence,
+                    lag(sharedSequence, expectedFrameStateSequence),
+                    maxLag
+            );
+        }
+
+        String asLogFragment() {
+            return "rtSharedFreshness{ready=" + ready
+                    + ", reason=" + reason
+                    + ", sharedSeq=" + sharedSequence
+                    + ", expectedSeq=" + expectedFrameStateSequence
+                    + ", lag=" + lag
+                    + ", maxLag=" + maxLag
+                    + "}";
+        }
+
+        private static long lag(long sharedSequence, long expectedFrameStateSequence) {
+            if (sharedSequence < 0L || expectedFrameStateSequence < 0L || sharedSequence > expectedFrameStateSequence) {
+                return -1L;
+            }
+            return expectedFrameStateSequence - sharedSequence;
         }
     }
 }

@@ -165,14 +165,14 @@ public final class RtNativeDynamicObjectSceneSelfTest {
 
             String dynamicSummaryBeforeClear = rtCore.summary().asLogFragment();
             require(
-                    sumSummaryLong(dynamicSummaryBeforeClear, "submittedBuilds") > 0L
-                            && sumSummaryLong(dynamicSummaryBeforeClear, "completedBuilds") > 0L,
-                    "dynamic primitive did not build through the dynamic BLAS/TLAS path; summary="
+                    sumSummaryLong(dynamicSummaryBeforeClear, "observedDynamicInstances") == 0L,
+                    "analytic dynamic object scene should not rebuild the world TLAS for impostor/particle/beam streams; summary="
                             + dynamicSummaryBeforeClear
             );
             require(
-                    sumSummaryLong(dynamicSummaryBeforeClear, "observedDynamicInstances") > 0L,
-                    "world TLAS did not observe a dynamic BLAS instance; summary=" + dynamicSummaryBeforeClear
+                    sumSummaryLong(dynamicSummaryBeforeClear, "dynamicSceneUploads") > 0L,
+                    "analytic dynamic object scene did not upload the per-frame dynamic SSBO; summary="
+                            + dynamicSummaryBeforeClear
             );
 
             DynamicRenderScene clearScene = new DynamicRenderScene(

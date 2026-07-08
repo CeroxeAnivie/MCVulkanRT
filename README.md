@@ -38,6 +38,15 @@ When a visible RT failure is found, the required order is:
 4. Fix the RT-native path, rerun the heavy external gate, and only then consider
    a Minecraft smoke run after user approval.
 
+Hard rule for core code changes: every patch that touches renderer-core,
+Vulkan RT, resource lifetime, synchronization, SBT, descriptors, BLAS/TLAS,
+presentation, materials, lighting, dynamic scene extraction, or frame pacing
+must begin with a UE5 comparison checkpoint. Ask whether UE5 solves the same
+class of problem this way, inspect the matching local UE5 source when the
+answer matters, record the MC-compatible tradeoff, and state why any deliberate
+deviation is necessary for Minecraft. Do not copy UE5 source code; use it as
+an engineering contract reference.
+
 Do not use vanilla/OpenGL fallback as a success path for the replacement
 renderer. CPU readback is diagnostic only; the primary direction is
 GPU-to-GPU presentation with persistent frame resources and explicit lifetime
@@ -71,14 +80,16 @@ readback-shaped presentation.
 - GPU-visible dynamic scene SSBO in the RT pipeline. Each frame slot owns its
   own dynamic scene buffer, so sky/celestial/light updates can be uploaded
   without racing pending RT frames or terrain material descriptor refreshes.
-- First dynamic BLAS/TLAS path for non-terrain primitives. Renderer-owned
-  dynamic primitive facts are converted to temporary triangle geometry, built
-  into a dynamic BLAS, merged into the world TLAS, and freshness-gated so stale
-  dynamic TLAS revisions cannot be dispatched after update or clear.
-- Bounded SSBO dynamic fast path for streams that are not yet real geometry:
-  sky/celestial sampling, billboard particles, and beams still use the
-  per-frame-slot dynamic scene buffer while entity/drop/block-entity model
-  extraction and material parity are built out.
+- Split dynamic primitive path modeled after UE5's separate dynamic instance
+  and frame-stream handling. `MODEL` primitives are converted to temporary
+  triangle geometry, built into a dynamic BLAS, merged into the world TLAS, and
+  freshness-gated so stale dynamic TLAS revisions cannot be dispatched after
+  update or clear.
+- Bounded SSBO dynamic fast path for particle-like streams:
+  `IMPOSTOR`, `BILLBOARD`, and `CROSS_PLANE` primitives, billboard particles,
+  beams, sky/celestial sampling, and local lights use the per-frame-slot dynamic
+  scene buffer. This keeps high-frequency object/particle motion from forcing
+  world TLAS rebuilds while real model geometry is built out.
 - Delayed Vulkan RT capability gate.
 - Production RTCore path that creates an independent Vulkan instance, logical
   device, queue, VMA allocator, command pool, device-address buffers,
@@ -173,10 +184,12 @@ $env:GRADLE_OPTS = '-Dfile.encoding=UTF-8'
 
 `check` also runs the MC-free dynamic scene collector pressure test and the
 read-only hook signature audit. `rtNativeExternalGate` currently runs the micro
-dynamic scene, dynamic sky / celestial scene, dynamic primitive/particle/beam
-scene, dynamic BLAS/TLAS replacement-and-clear stress scene, general stress
-scene, masked/cutout material stress scene, and fluid surface/drain stress
-scene without launching Minecraft.
+dynamic scene, dynamic sky / celestial scene, analytic primitive/particle/beam
+scene, dynamic MODEL BLAS/TLAS replacement-and-clear stress scene, GPU-only
+throughput scene, general stress scene, masked/cutout material stress scene,
+vanilla dynamic lighting scene, and fluid surface/drain stress scene without
+launching Minecraft. The GPU-only throughput gate is the normal way to verify
+1000+ RTCore dispatch capacity without CPU diagnostic readback distorting FPS.
 
 Deploy the remapped jar to the local HMCL test version:
 

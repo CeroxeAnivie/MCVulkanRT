@@ -70,6 +70,7 @@ public final class RtNativeMaskedMaterialStressSelfTest {
     private static final int BLOCK_STATE_ID = 1;
     private static final float FRONT_Z = 15.95F;
     private static final float BACK_Z = 15.70F;
+    private static final float CANOPY_Z = 15.99F;
     private static final String CUTOUT_A_TEXTURE = "mcvulkanrt:selftest/cutout_a";
     private static final String CUTOUT_B_TEXTURE = "mcvulkanrt:selftest/cutout_b";
     private static final String BACKPLATE_TEXTURE = "mcvulkanrt:selftest/backplate";
@@ -209,6 +210,31 @@ public final class RtNativeMaskedMaterialStressSelfTest {
                                     + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
                                     + ", completionStallMillis=" + completionStallMillis
                                     + ", maxAllowedMillis=" + MAX_READY_COMPLETION_STALL_MILLIS
+                                    + ", readiness=" + readiness.asLogFragment()
+                                    + ", activity=" + activity.asLogFragment()
+                                    + ", summary=" + rtCore.summary().asLogFragment()
+                    );
+                    long completedLag = completedSequenceLag(sequence, activity.latestCompletedFrameStateSequence());
+                    require(
+                            completedLag <= MAX_READY_SNAPSHOT_LAG,
+                            "masked-material completed RT output is too far behind a ready scene"
+                                    + ", sequence=" + sequence
+                                    + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
+                                    + ", completedLag=" + completedLag
+                                    + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
+                                    + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
+                                    + ", readiness=" + readiness.asLogFragment()
+                                    + ", activity=" + activity.asLogFragment()
+                                    + ", summary=" + rtCore.summary().asLogFragment()
+                    );
+                    require(
+                            snapshot != null && snapshotLag <= MAX_READY_SNAPSHOT_LAG,
+                            "masked-material diagnostic snapshot is too far behind a ready scene"
+                                    + ", sequence=" + sequence
+                                    + ", snapshotLag=" + snapshotLag
+                                    + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
+                                    + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
+                                    + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
                                     + ", readiness=" + readiness.asLogFragment()
                                     + ", activity=" + activity.asLogFragment()
                                     + ", summary=" + rtCore.summary().asLogFragment()
@@ -462,6 +488,33 @@ public final class RtNativeMaskedMaterialStressSelfTest {
                             + ", activity=" + activity.asLogFragment()
                             + ", summary=" + rtCore.summary().asLogFragment()
             );
+            if (readiness.builtRevisionIsCurrent() && !readiness.hasPendingRtBuilds()) {
+                long completedLag = completedSequenceLag(sequence, activity.latestCompletedFrameStateSequence());
+                require(
+                        completedLag <= MAX_READY_SNAPSHOT_LAG,
+                        "masked-material final drain completed RT output is too far behind a ready scene"
+                                + ", sequence=" + sequence
+                                + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
+                                + ", completedLag=" + completedLag
+                                + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
+                                + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
+                                + ", readiness=" + readiness.asLogFragment()
+                                + ", activity=" + activity.asLogFragment()
+                                + ", summary=" + rtCore.summary().asLogFragment()
+                );
+                require(
+                        snapshot != null && snapshotLag <= MAX_READY_SNAPSHOT_LAG,
+                        "masked-material final drain diagnostic snapshot is too far behind a ready scene"
+                                + ", sequence=" + sequence
+                                + ", snapshotLag=" + snapshotLag
+                                + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
+                                + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
+                                + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
+                                + ", readiness=" + readiness.asLogFragment()
+                                + ", activity=" + activity.asLogFragment()
+                                + ", summary=" + rtCore.summary().asLogFragment()
+                );
+            }
 
             if (lastSnapshot != null
                     && readiness.builtRevisionIsCurrent()
@@ -554,6 +607,7 @@ public final class RtNativeMaskedMaterialStressSelfTest {
                         + ", samples=" + samples.asLogFragment()
                         + ", snapshot=" + snapshot.asLogFragment()
         );
+        assertCanopyProbePixel(snapshot, label);
         return samples;
     }
 
@@ -608,7 +662,21 @@ public final class RtNativeMaskedMaterialStressSelfTest {
                         + ", samples=" + samples.asLogFragment()
                         + ", snapshot=" + snapshot.asLogFragment()
         );
+        assertCanopyProbePixel(snapshot, label);
         return samples;
+    }
+
+    private static void assertCanopyProbePixel(RtFrameSnapshot snapshot, String label) {
+        SectionKey key = probeKey();
+        int canopyX = pixelXForWorld(snapshot.width(), snapshot.height(), key.x() * 16.0F + 8.0F, CANOPY_Z);
+        int canopyY = pixelYForWorld(snapshot.width(), snapshot.height(), key.y() * 16.0F + 8.0F, CANOPY_Z);
+        require(
+                countMatching(snapshot, canopyX, canopyY, 2, RtNativeMaskedMaterialStressSelfTest::isCocoaBrown) >= 3,
+                label + " dense canopy/cocoa cutout face used the wrong material record or disappeared"
+                        + ", canopy=(" + canopyX + "," + canopyY + ")"
+                        + ", window=" + sampleWindow(snapshot, canopyX, canopyY, 2)
+                        + ", snapshot=" + snapshot.asLogFragment()
+        );
     }
 
     private static boolean matchesProbeVariant(ProbeSamples samples, int variant) {
@@ -616,6 +684,13 @@ public final class RtNativeMaskedMaterialStressSelfTest {
             return isStrongRed(samples.primaryColor()) && isStrongGreen(samples.secondaryColor());
         }
         return isStrongBlue(samples.primaryColor()) && isStrongYellow(samples.secondaryColor());
+    }
+
+    private static long completedSequenceLag(long sequence, long latestCompletedSequence) {
+        if (latestCompletedSequence < 0L) {
+            return Long.MAX_VALUE;
+        }
+        return Math.max(0L, sequence - latestCompletedSequence);
     }
 
     private static ProbeSamples probeSamples(RtFrameSnapshot snapshot) {
@@ -666,25 +741,50 @@ public final class RtNativeMaskedMaterialStressSelfTest {
     }
 
     private static boolean isStrongRed(int pixel) {
-        return red(pixel) >= 150 && green(pixel) <= 100 && blue(pixel) <= 100;
+        return red(pixel) >= 130
+                && green(pixel) <= 120
+                && blue(pixel) <= 90
+                && red(pixel) > green(pixel) + 70
+                && red(pixel) > blue(pixel) + 70;
     }
 
     private static boolean isStrongGreen(int pixel) {
-        return green(pixel) >= 130 && red(pixel) <= 100 && blue(pixel) <= 120;
+        return green(pixel) >= 130
+                && red(pixel) <= 120
+                && blue(pixel) <= 90
+                && green(pixel) > red(pixel) + 70
+                && green(pixel) > blue(pixel) + 70;
     }
 
     private static boolean isStrongBlue(int pixel) {
-        return blue(pixel) >= 140 && red(pixel) <= 100 && green(pixel) <= 140;
+        return blue(pixel) >= 130
+                && red(pixel) <= 90
+                && green(pixel) <= 120
+                && blue(pixel) > red(pixel) + 70
+                && blue(pixel) > green(pixel) + 70;
     }
 
     private static boolean isStrongYellow(int pixel) {
-        return red(pixel) >= 140 && green(pixel) >= 120 && blue(pixel) <= 120;
+        return red(pixel) >= 140
+                && green(pixel) >= 120
+                && blue(pixel) <= 90
+                && Math.abs(red(pixel) - green(pixel)) <= 50;
     }
 
     private static boolean isBackplate(int pixel) {
-        return red(pixel) >= 35 && red(pixel) <= 95
-                && green(pixel) >= 40 && green(pixel) <= 105
-                && blue(pixel) >= 45 && blue(pixel) <= 120;
+        return red(pixel) >= 20 && red(pixel) <= 65
+                && green(pixel) >= 20 && green(pixel) <= 70
+                && blue(pixel) >= 25 && blue(pixel) <= 80
+                && Math.abs(red(pixel) - green(pixel)) <= 18
+                && Math.abs(green(pixel) - blue(pixel)) <= 24;
+    }
+
+    private static boolean isCocoaBrown(int pixel) {
+        return red(pixel) >= 55 && red(pixel) <= 190
+                && green(pixel) >= 32 && green(pixel) <= 140
+                && blue(pixel) >= 12 && blue(pixel) <= 85
+                && red(pixel) > green(pixel) + 18
+                && green(pixel) > blue(pixel) + 8;
     }
 
     private static int countMatching(RtFrameSnapshot snapshot, int centerX, int centerY, int radius, IntPredicate predicate) {
@@ -709,8 +809,17 @@ public final class RtNativeMaskedMaterialStressSelfTest {
                 if (emitted > 0) {
                     builder.append(", ");
                 }
+                int pixel = RtFrameSnapshot.pixel(pixels, snapshot.width(), x, y);
                 builder.append("(").append(x).append(",").append(y).append("=")
-                        .append(RtFrameSnapshot.hex(RtFrameSnapshot.pixel(pixels, snapshot.width(), x, y)))
+                        .append(RtFrameSnapshot.hex(pixel))
+                        .append("/rgba=")
+                        .append(red(pixel))
+                        .append(',')
+                        .append(green(pixel))
+                        .append(',')
+                        .append(blue(pixel))
+                        .append(',')
+                        .append((pixel >>> 24) & 0xff)
                         .append(")");
                 emitted++;
             }
@@ -791,6 +900,47 @@ public final class RtNativeMaskedMaterialStressSelfTest {
                 16.0F,
                 FRONT_Z,
                 textures.textureId(variant == 0 ? CUTOUT_A_TEXTURE : CUTOUT_B_TEXTURE),
+                0x000000,
+                false,
+                true
+        );
+        /*
+         * MC leaf/cocoa failures happen in dense masked geometry, not in a single
+         * isolated cutout quad. Keep one opaque backplate, then make the masked
+         * geometry segment longer than the opaque prefix. If hit shaders ever
+         * subtract the material-table offset from geometry-local primitive ids
+         * again, the final cocoa target below samples a previous cutout material
+         * and the canopy probe fails outside Minecraft.
+         */
+        builder.addPositiveZQuad(
+                1.0F,
+                1.0F,
+                3.0F,
+                3.0F,
+                CANOPY_Z,
+                textures.textureId(variant == 0 ? CUTOUT_A_TEXTURE : CUTOUT_B_TEXTURE),
+                0x000000,
+                false,
+                true
+        );
+        builder.addPositiveZQuad(
+                13.0F,
+                13.0F,
+                15.0F,
+                15.0F,
+                CANOPY_Z,
+                textures.textureId(variant == 0 ? CUTOUT_B_TEXTURE : CUTOUT_A_TEXTURE),
+                0x000000,
+                false,
+                true
+        );
+        builder.addPositiveZQuad(
+                6.0F,
+                6.0F,
+                10.0F,
+                10.0F,
+                CANOPY_Z,
+                textures.textureId(COCOA_TEXTURE),
                 0x000000,
                 false,
                 true

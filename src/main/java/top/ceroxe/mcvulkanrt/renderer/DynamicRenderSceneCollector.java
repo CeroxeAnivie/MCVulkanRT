@@ -288,7 +288,7 @@ public final class DynamicRenderSceneCollector {
                     DynamicRenderScene.MAX_GPU_PARTICLES,
                     DynamicRenderScene.MAX_GPU_BEAMS,
                     DynamicRenderScene.MAX_GPU_CELESTIAL_BODIES,
-                    64
+                    DynamicRenderScene.MAX_GPU_LIGHTS
             );
         }
 

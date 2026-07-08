@@ -117,12 +117,14 @@ final class RtRayTracingPipeline implements AutoCloseable {
     private static final int MAX_DYNAMIC_PRIMITIVES = DynamicRenderScene.MAX_GPU_PRIMITIVES;
     private static final int MAX_DYNAMIC_PARTICLES = DynamicRenderScene.MAX_GPU_PARTICLES;
     private static final int MAX_DYNAMIC_BEAMS = DynamicRenderScene.MAX_GPU_BEAMS;
+    private static final int MAX_DYNAMIC_LIGHTS = DynamicRenderScene.MAX_GPU_LIGHTS;
     private static final int DYNAMIC_SCENE_HEADER_VEC4_RECORDS = 6;
     private static final int DYNAMIC_SCENE_VEC4_RECORDS = DYNAMIC_SCENE_HEADER_VEC4_RECORDS
             + MAX_DYNAMIC_CELESTIAL_BODIES * 2
             + MAX_DYNAMIC_PRIMITIVES * 2
             + MAX_DYNAMIC_PARTICLES * 2
-            + MAX_DYNAMIC_BEAMS * 3;
+            + MAX_DYNAMIC_BEAMS * 3
+            + MAX_DYNAMIC_LIGHTS * 2;
     private static final int DYNAMIC_SCENE_BUFFER_BYTES = DYNAMIC_SCENE_VEC4_RECORDS * 4 * Float.BYTES;
     private static final int MATERIAL_LOOKUP_STAGE_FLAGS =
             KHRRayTracingPipeline.VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR
@@ -627,7 +629,9 @@ final class RtRayTracingPipeline implements AutoCloseable {
         boolean captureReadback = shouldCaptureFrameReadback(
                 frameReadbackEnabled,
                 frameDispatches,
-                frameReadbackInterval
+                frameReadbackInterval,
+                frameState.sequence(),
+                lastFrameReadback == null ? -1L : lastFrameReadback.frameStateSequence()
         );
 
         VulkanWin32ExternalSemaphoreProbe.ExportedSemaphore signalSemaphore =
@@ -2247,12 +2251,17 @@ final class RtRayTracingPipeline implements AutoCloseable {
         int celestialCount = active
                 ? Math.min(dynamicScene.celestialBodies().size(), MAX_DYNAMIC_CELESTIAL_BODIES)
                 : 0;
-        int primitiveCount = 0;
+        int primitiveCount = active
+                ? Math.min(countAnalyticPrimitives(dynamicScene), MAX_DYNAMIC_PRIMITIVES)
+                : 0;
         int particleCount = active
                 ? Math.min(dynamicScene.particles().size(), MAX_DYNAMIC_PARTICLES)
                 : 0;
         int beamCount = active
                 ? Math.min(dynamicScene.beams().size(), MAX_DYNAMIC_BEAMS)
+                : 0;
+        int localLightCount = active
+                ? Math.min(countLocalLights(dynamicScene), MAX_DYNAMIC_LIGHTS)
                 : 0;
         putUvec4(
                 buffer,
@@ -2261,7 +2270,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 celestialCount,
                 active ? 1 : 0
         );
-        putUvec4(buffer, primitiveCount, particleCount, beamCount, 0);
+        putUvec4(buffer, primitiveCount, particleCount, beamCount, localLightCount);
 
         SkyPalette skyPalette = SkyPalette.from(dynamicScene, active);
         putVec4(buffer, skyPalette.zenithRed(), skyPalette.zenithGreen(), skyPalette.zenithBlue(), active ? 1.0F : 0.0F);
@@ -2313,7 +2322,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
         }
         for (int index = 0; index < MAX_DYNAMIC_PRIMITIVES; index++) {
             if (index < primitiveCount) {
-                DynamicRenderScene.DynamicPrimitive primitive = dynamicScene.primitives().get(index);
+                DynamicRenderScene.DynamicPrimitive primitive = analyticPrimitiveAt(dynamicScene, index);
                 putVec4(
                         buffer,
                         (float) primitive.x(),
@@ -2327,7 +2336,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
         }
         for (int index = 0; index < MAX_DYNAMIC_PRIMITIVES; index++) {
             if (index < primitiveCount) {
-                DynamicRenderScene.DynamicPrimitive primitive = dynamicScene.primitives().get(index);
+                DynamicRenderScene.DynamicPrimitive primitive = analyticPrimitiveAt(dynamicScene, index);
                 putUvec4(
                         buffer,
                         primitiveRgba8(primitive),
@@ -2409,7 +2418,78 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 putUvec4(buffer, 0, 0, 0, 0);
             }
         }
+        int packedLocalLights = 0;
+        for (DynamicRenderScene.SceneLight light : dynamicScene.lights()) {
+            if (packedLocalLights >= localLightCount) {
+                break;
+            }
+            if (!isLocalLight(light)) {
+                continue;
+            }
+            putVec4(
+                    buffer,
+                    (float) light.x(),
+                    (float) light.y(),
+                    (float) light.z(),
+                    clamp(light.radius(), 0.001F, 1024.0F)
+            );
+            packedLocalLights++;
+        }
+        for (int index = packedLocalLights; index < MAX_DYNAMIC_LIGHTS; index++) {
+            putVec4(buffer, 0.0F, 0.0F, 0.0F, 0.0F);
+        }
+        packedLocalLights = 0;
+        for (DynamicRenderScene.SceneLight light : dynamicScene.lights()) {
+            if (packedLocalLights >= localLightCount) {
+                break;
+            }
+            if (!isLocalLight(light)) {
+                continue;
+            }
+            putUvec4(
+                    buffer,
+                    packLightRgb8(light.rgb8()),
+                    light.kind().ordinal(),
+                    Float.floatToRawIntBits(clamp(light.intensity(), 0.0F, 4096.0F)),
+                    light.castsShadow() ? 1 : 0
+            );
+            packedLocalLights++;
+        }
+        for (int index = packedLocalLights; index < MAX_DYNAMIC_LIGHTS; index++) {
+            putUvec4(buffer, 0, 0, 0, 0);
+        }
         return buffer.array();
+    }
+
+    private static int countAnalyticPrimitives(DynamicRenderScene dynamicScene) {
+        int count = 0;
+        for (DynamicRenderScene.DynamicPrimitive primitive : dynamicScene.primitives()) {
+            if (!primitive.usesAnalyticFastPath()) {
+                continue;
+            }
+            count++;
+            if (count >= MAX_DYNAMIC_PRIMITIVES) {
+                return MAX_DYNAMIC_PRIMITIVES;
+            }
+        }
+        return count;
+    }
+
+    private static DynamicRenderScene.DynamicPrimitive analyticPrimitiveAt(
+            DynamicRenderScene dynamicScene,
+            int targetIndex
+    ) {
+        int index = 0;
+        for (DynamicRenderScene.DynamicPrimitive primitive : dynamicScene.primitives()) {
+            if (!primitive.usesAnalyticFastPath()) {
+                continue;
+            }
+            if (index == targetIndex) {
+                return primitive;
+            }
+            index++;
+        }
+        throw new IllegalArgumentException("analytic primitive index outside packed dynamic scene: " + targetIndex);
     }
 
     static byte[] packFrameUniforms(RendererFrameState frameState, int outputWidth, int outputHeight, int renderMode) {
@@ -2609,6 +2689,28 @@ final class RtRayTracingPipeline implements AutoCloseable {
         int green = 96 + ((hash >>> 8) & 0x7f);
         int blue = 96 + ((hash >>> 16) & 0x7f);
         return red | (green << 8) | (blue << 16) | 0xff000000;
+    }
+
+    private static int countLocalLights(DynamicRenderScene dynamicScene) {
+        int count = 0;
+        for (DynamicRenderScene.SceneLight light : dynamicScene.lights()) {
+            if (isLocalLight(light)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static boolean isLocalLight(DynamicRenderScene.SceneLight light) {
+        return light.kind() == DynamicRenderScene.LightKind.BLOCK_EMISSION
+                || light.kind() == DynamicRenderScene.LightKind.ENTITY_EMISSION
+                || light.kind() == DynamicRenderScene.LightKind.BEAM_EMISSION;
+    }
+
+    private static int packLightRgb8(int rgb8) {
+        return (rgb8 & 0xff0000) >> 16
+                | (rgb8 & 0x00ff00)
+                | (rgb8 & 0x0000ff) << 16;
     }
 
     private static float mix(float left, float right, float alpha) {
@@ -2849,6 +2951,45 @@ final class RtRayTracingPipeline implements AutoCloseable {
         return frameReadbackEnabled
                 && (completedFrameDispatches == 0L
                 || completedFrameDispatches % frameReadbackInterval == frameReadbackInterval - 1L);
+    }
+
+    static boolean shouldCaptureFrameReadback(
+            boolean frameReadbackEnabled,
+            long completedFrameDispatches,
+            int frameReadbackInterval,
+            long frameStateSequence,
+            long lastReadbackFrameStateSequence
+    ) {
+        if (completedFrameDispatches < 0L) {
+            throw new IllegalArgumentException("completedFrameDispatches must not be negative");
+        }
+        if (frameReadbackInterval <= 0) {
+            throw new IllegalArgumentException("frameReadbackInterval must be positive");
+        }
+        if (lastReadbackFrameStateSequence < -1L) {
+            throw new IllegalArgumentException("lastReadbackFrameStateSequence must be -1 or greater");
+        }
+        if (!frameReadbackEnabled) {
+            return false;
+        }
+        if (completedFrameDispatches == 0L) {
+            return true;
+        }
+        if (lastReadbackFrameStateSequence < 0L) {
+            return true;
+        }
+        if (frameStateSequence >= 0L
+                && frameStateSequence - lastReadbackFrameStateSequence >= frameReadbackInterval) {
+            /*
+             * Dispatch-count cadence is cheap, but MC frame-state sequences can jump
+             * after long initial readiness pumps or scene mutation bursts. Without
+             * this sequence-age guard, the completed GPU frame can be current while
+             * the diagnostic snapshot remains thousands of gameplay frames behind.
+             */
+            return true;
+        }
+        return frameReadbackEnabled
+                && completedFrameDispatches % frameReadbackInterval == frameReadbackInterval - 1L;
     }
 
     static boolean shouldEnableFrameReadback(

@@ -454,8 +454,13 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             boolean frameSubmissionSlotAvailable
     ) {
         RtSceneReadiness readiness = sceneReadiness();
-        boolean frameDispatchUseful = readiness.isWorldTlasDispatchUseful();
-        if (!frameDispatchUseful || !frameSubmissionSlotAvailable) {
+        if (!frameSubmissionSlotAvailable) {
+            return false;
+        }
+        String readinessBlockReason = readiness.frameDispatchBlockReason(update.backlogSnapshot());
+        if (!RtSceneReadiness.READY_REASON.equals(readinessBlockReason)) {
+            dynamicWorldTlasDispatchBlocks++;
+            lastDynamicWorldTlasDispatchBlockReason = readinessBlockReason;
             return false;
         }
         String dynamicBlockReason = dynamicWorldTlasDispatchBlockReason();
@@ -469,9 +474,9 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                 frameCommandContext,
                 update.frameState(),
                 update.dynamicScene(),
-                frameDispatchUseful
+                true
         );
-        maybeLogWorldTlasDispatch(previousDispatches, frameDispatchUseful, readiness);
+        maybeLogWorldTlasDispatch(previousDispatches, true, readiness);
         return rayTracingPipeline.runtimeActivity().frameDispatches() > previousDispatches;
     }
 

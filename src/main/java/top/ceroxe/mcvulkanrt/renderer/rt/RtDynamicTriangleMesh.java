@@ -69,13 +69,21 @@ final class RtDynamicTriangleMesh {
         if (scene.revision() <= 0L) {
             throw new IllegalArgumentException("dynamic scene geometry requires a positive revision");
         }
-        if (scene.primitives().isEmpty()) {
+        int tlasPrimitiveCount = 0;
+        for (DynamicRenderScene.DynamicPrimitive primitive : scene.primitives()) {
+            if (primitive.usesTlasGeometry()) {
+                tlasPrimitiveCount++;
+            }
+        }
+        if (tlasPrimitiveCount == 0) {
             return null;
         }
 
-        MeshBuilder builder = new MeshBuilder(scene.revision(), scene.primitives().size());
+        MeshBuilder builder = new MeshBuilder(scene.revision(), tlasPrimitiveCount);
         for (DynamicRenderScene.DynamicPrimitive primitive : scene.primitives()) {
-            builder.addPrimitive(primitive);
+            if (primitive.usesTlasGeometry()) {
+                builder.addPrimitive(primitive);
+            }
         }
         return builder.build();
     }

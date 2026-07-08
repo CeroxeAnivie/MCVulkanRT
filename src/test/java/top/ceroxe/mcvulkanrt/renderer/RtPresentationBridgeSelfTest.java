@@ -219,8 +219,8 @@ public final class RtPresentationBridgeSelfTest {
                 "unavailable shared frame sequence must not hit the cached blit path"
         );
         require(
-                !RtPresentationBridge.cachedSharedBlitAvailable(44L, 44L, true, 57L),
-                "cached shared blit must not keep reusing a frame after the observed game frame moved far ahead"
+                RtPresentationBridge.cachedSharedBlitAvailable(44L, 44L, true, 400L),
+                "cached RT front buffer must remain presentable when MC frame sequencing outruns RT dispatch"
         );
         require(
                 RtPresentationBridge.sharedFrameFreshEnough(44L, 56L),
@@ -233,6 +233,14 @@ public final class RtPresentationBridgeSelfTest {
         require(
                 !RtPresentationBridge.sharedFrameFreshEnough(45L, 44L),
                 "future shared frames should not be accepted for an older observed game frame"
+        );
+        require(
+                RtPresentationBridge.sharedFramePresentable(44L, 400L),
+                "lagged completed shared frame should stay presentable as a front buffer"
+        );
+        require(
+                !RtPresentationBridge.sharedFramePresentable(45L, 44L),
+                "front-buffer policy must still reject impossible future shared frames"
         );
     }
 
