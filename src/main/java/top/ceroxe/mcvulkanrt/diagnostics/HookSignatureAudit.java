@@ -40,6 +40,139 @@ public final class HookSignatureAudit {
                     "boolean"
             ),
             TargetMethod.of(
+                    "level renderer entity submit",
+                    "net.minecraft.client.renderer.LevelRenderer",
+                    "submitEntities",
+                    "void",
+                    "com.mojang.blaze3d.vertex.PoseStack",
+                    "net.minecraft.client.renderer.state.level.LevelRenderState",
+                    "net.minecraft.client.renderer.SubmitNodeCollector"
+            ),
+            TargetMethod.of(
+                    "level renderer block entity submit",
+                    "net.minecraft.client.renderer.LevelRenderer",
+                    "submitBlockEntities",
+                    "void",
+                    "com.mojang.blaze3d.vertex.PoseStack",
+                    "net.minecraft.client.renderer.state.level.LevelRenderState",
+                    "net.minecraft.client.renderer.SubmitNodeCollector"
+            ),
+            TargetMethod.of(
+                    "particle engine extract",
+                    "net.minecraft.client.particle.ParticleEngine",
+                    "extract",
+                    "void",
+                    "net.minecraft.client.renderer.state.level.ParticlesRenderState",
+                    "net.minecraft.client.renderer.culling.Frustum",
+                    "net.minecraft.client.Camera",
+                    "float"
+            ),
+            TargetMethod.of(
+                    "entity dispatcher extract",
+                    "net.minecraft.client.renderer.entity.EntityRenderDispatcher",
+                    "extractEntity",
+                    "net.minecraft.client.renderer.entity.state.EntityRenderState",
+                    "net.minecraft.world.entity.Entity",
+                    "float"
+            ),
+            TargetMethod.of(
+                    "entity dispatcher submit",
+                    "net.minecraft.client.renderer.entity.EntityRenderDispatcher",
+                    "submit",
+                    "void",
+                    "net.minecraft.client.renderer.entity.state.EntityRenderState",
+                    "net.minecraft.client.renderer.state.level.CameraRenderState",
+                    "double",
+                    "double",
+                    "double",
+                    "com.mojang.blaze3d.vertex.PoseStack",
+                    "net.minecraft.client.renderer.SubmitNodeCollector"
+            ),
+            TargetMethod.of(
+                    "dropped item extract",
+                    "net.minecraft.client.renderer.entity.ItemEntityRenderer",
+                    "extractRenderState",
+                    "void",
+                    "net.minecraft.world.entity.item.ItemEntity",
+                    "net.minecraft.client.renderer.entity.state.ItemEntityRenderState",
+                    "float"
+            ),
+            TargetMethod.of(
+                    "dropped item submit",
+                    "net.minecraft.client.renderer.entity.ItemEntityRenderer",
+                    "submit",
+                    "void",
+                    "net.minecraft.client.renderer.entity.state.ItemEntityRenderState",
+                    "com.mojang.blaze3d.vertex.PoseStack",
+                    "net.minecraft.client.renderer.SubmitNodeCollector",
+                    "net.minecraft.client.renderer.state.level.CameraRenderState"
+            ),
+            TargetMethod.of(
+                    "beacon beam extract",
+                    "net.minecraft.client.renderer.blockentity.BeaconRenderer",
+                    "extract",
+                    "void",
+                    "net.minecraft.world.level.block.entity.BlockEntity",
+                    "net.minecraft.client.renderer.blockentity.state.BeaconRenderState",
+                    "float",
+                    "net.minecraft.world.phys.Vec3"
+            ),
+            TargetMethod.of(
+                    "beacon submit",
+                    "net.minecraft.client.renderer.blockentity.BeaconRenderer",
+                    "submit",
+                    "void",
+                    "net.minecraft.client.renderer.blockentity.state.BeaconRenderState",
+                    "com.mojang.blaze3d.vertex.PoseStack",
+                    "net.minecraft.client.renderer.SubmitNodeCollector",
+                    "net.minecraft.client.renderer.state.level.CameraRenderState"
+            ),
+            TargetMethod.of(
+                    "dragon extract",
+                    "net.minecraft.client.renderer.entity.EnderDragonRenderer",
+                    "extractRenderState",
+                    "void",
+                    "net.minecraft.world.entity.boss.enderdragon.EnderDragon",
+                    "net.minecraft.client.renderer.entity.state.EnderDragonRenderState",
+                    "float"
+            ),
+            TargetMethod.of(
+                    "dragon crystal beam submit",
+                    "net.minecraft.client.renderer.entity.EnderDragonRenderer",
+                    "submitCrystalBeams",
+                    "void",
+                    "float",
+                    "float",
+                    "float",
+                    "float",
+                    "com.mojang.blaze3d.vertex.PoseStack",
+                    "net.minecraft.client.renderer.SubmitNodeCollector",
+                    "int"
+            ),
+            TargetMethod.of(
+                    "sky extract",
+                    "net.minecraft.client.renderer.SkyRenderer",
+                    "extractRenderState",
+                    "void",
+                    "net.minecraft.client.multiplayer.ClientLevel",
+                    "float",
+                    "net.minecraft.client.Camera",
+                    "net.minecraft.client.renderer.state.level.SkyRenderState"
+            ),
+            TargetMethod.of(
+                    "sky sun moon stars submit",
+                    "net.minecraft.client.renderer.SkyRenderer",
+                    "renderSunMoonAndStars",
+                    "void",
+                    "com.mojang.blaze3d.vertex.PoseStack",
+                    "float",
+                    "float",
+                    "float",
+                    "net.minecraft.world.level.MoonPhase",
+                    "float",
+                    "float"
+            ),
+            TargetMethod.of(
                     "section dirty with neighbors",
                     "net.minecraft.client.multiplayer.ClientLevel",
                     "setSectionDirtyWithNeighbors",

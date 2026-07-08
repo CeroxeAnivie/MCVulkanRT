@@ -79,7 +79,9 @@ public final class RendererUpdateLoop implements AutoCloseable {
             new AtomicReference<>(RendererFrameState.unavailable());
     private final AtomicReference<DynamicRenderScene> pendingDynamicScene =
             new AtomicReference<>(DynamicRenderScene.empty());
+    private final DynamicRenderSceneCollector dynamicSceneCollector = new DynamicRenderSceneCollector();
     private final AtomicLong submittedDynamicScenes = new AtomicLong();
+    private final AtomicLong submittedDynamicFacts = new AtomicLong();
     private final AtomicLong drainedDynamicScenes = new AtomicLong();
     private final AtomicLong drainedDynamicElements = new AtomicLong();
 
@@ -204,7 +206,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
     public RendererFrameUpdate drainFrameUpdates() {
         drainedFrames.incrementAndGet();
         RendererFrameState frameState = latestFrameState.get();
-        DynamicRenderScene dynamicScene = pendingDynamicScene.getAndSet(DynamicRenderScene.empty());
+        DynamicRenderScene dynamicScene = drainDynamicScene(frameState);
         pendingSceneWork.ingest(sceneDatabase.drainPendingUpdates());
         int completedDrainBudgetThisFrame = completedBuildDrainBudgetThisFrame();
         int sectionBudgetThisFrame = sectionSubmissionBudgetThisFrame(completedDrainBudgetThisFrame);
@@ -342,6 +344,45 @@ public final class RendererUpdateLoop implements AutoCloseable {
         }
     }
 
+    public void submitDynamicPrimitive(DynamicRenderScene.DynamicPrimitive primitive) {
+        dynamicSceneCollector.submitPrimitive(primitive);
+        submittedDynamicFacts.incrementAndGet();
+    }
+
+    public void submitDynamicParticle(DynamicRenderScene.BillboardParticle particle) {
+        dynamicSceneCollector.submitParticle(particle);
+        submittedDynamicFacts.incrementAndGet();
+    }
+
+    public void submitDynamicBeam(DynamicRenderScene.Beam beam) {
+        dynamicSceneCollector.submitBeam(beam);
+        submittedDynamicFacts.incrementAndGet();
+    }
+
+    public void submitDynamicCelestialBody(DynamicRenderScene.CelestialBody body) {
+        dynamicSceneCollector.submitCelestialBody(body);
+        submittedDynamicFacts.incrementAndGet();
+    }
+
+    public void submitDynamicLight(DynamicRenderScene.SceneLight light) {
+        dynamicSceneCollector.submitLight(light);
+        submittedDynamicFacts.incrementAndGet();
+    }
+
+    public void clearDynamicScene() {
+        dynamicSceneCollector.requestClear();
+        submittedDynamicScenes.incrementAndGet();
+    }
+
+    private DynamicRenderScene drainDynamicScene(RendererFrameState frameState) {
+        DynamicRenderScene directScene = pendingDynamicScene.getAndSet(DynamicRenderScene.empty());
+        if (directScene.hasSceneUpdate()) {
+            dynamicSceneCollector.discardPending();
+            return directScene;
+        }
+        return dynamicSceneCollector.drain(frameState);
+    }
+
     public void updateFrameState(RendererFrameState frameState) {
         latestFrameState.set(Objects.requireNonNull(frameState, "frameState"));
     }
@@ -355,9 +396,12 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 + ", completedSectionBuilds=" + completedSectionBuilds.get()
                 + ", staleCompletedSectionBuilds=" + staleCompletedSectionBuilds.get()
                 + ", submittedDynamicScenes=" + submittedDynamicScenes.get()
+                + ", submittedDynamicFacts=" + submittedDynamicFacts.get()
                 + ", drainedDynamicScenes=" + drainedDynamicScenes.get()
                 + ", drainedDynamicElements=" + drainedDynamicElements.get()
-                + ", pendingDynamicElements=" + pendingDynamicScene.get().totalElements()
+                + ", pendingDynamicElements=" + (pendingDynamicScene.get().totalElements()
+                + dynamicSceneCollector.pendingElements())
+                + ", " + dynamicSceneCollector.lastDrainSummary().asLogFragment()
                 + ", pendingSceneSections=" + pendingSceneWork.pendingSectionSnapshots()
                 + ", pendingSceneRemovals=" + pendingSceneWork.pendingRemovedSections()
                 + ", " + latestFrameState.get().asLogFragment()

@@ -111,6 +111,14 @@ tasks.register('rendererUpdateLoopSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoopSelfTest'
 }
 
+tasks.register('dynamicRenderSceneCollectorSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs dependency-free high-pressure self checks for non-terrain dynamic scene collection.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.DynamicRenderSceneCollectorSelfTest'
+}
+
 tasks.register('renderObservationHooksSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs dependency-free self checks for render observation hook queues.'
@@ -141,6 +149,14 @@ tasks.register('hardwarePressureMonitorSelfTest', JavaExec) {
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.diagnostics.HardwarePressureMonitorSelfTest'
+}
+
+tasks.register('hookSignatureAuditSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs read-only self checks for Minecraft renderer hook signatures.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.diagnostics.HookSignatureAuditSelfTest'
 }
 
 tasks.register('rtCoreSelfTest', JavaExec) {
@@ -220,6 +236,8 @@ tasks.register('rtPresentationBridgeSelfTest', JavaExec) {
 
 tasks.named('check') {
     dependsOn tasks.named('renderObservationHooksSelfTest')
+    dependsOn tasks.named('dynamicRenderSceneCollectorSelfTest')
+    dependsOn tasks.named('hookSignatureAuditSelfTest')
     dependsOn tasks.named('hardwarePressureMonitorSelfTest')
     dependsOn tasks.named('smokeScreenshotCaptureSelfTest')
     dependsOn tasks.named('smokeAutoWorldLoaderSelfTest')

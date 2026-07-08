@@ -218,6 +218,30 @@ public final class RendererCore implements AutoCloseable {
         updateLoop.submitDynamicScene(dynamicScene);
     }
 
+    public void onObservedDynamicPrimitive(DynamicRenderScene.DynamicPrimitive primitive) {
+        updateLoop.submitDynamicPrimitive(primitive);
+    }
+
+    public void onObservedDynamicParticle(DynamicRenderScene.BillboardParticle particle) {
+        updateLoop.submitDynamicParticle(particle);
+    }
+
+    public void onObservedDynamicBeam(DynamicRenderScene.Beam beam) {
+        updateLoop.submitDynamicBeam(beam);
+    }
+
+    public void onObservedDynamicCelestialBody(DynamicRenderScene.CelestialBody body) {
+        updateLoop.submitDynamicCelestialBody(body);
+    }
+
+    public void onObservedDynamicLight(DynamicRenderScene.SceneLight light) {
+        updateLoop.submitDynamicLight(light);
+    }
+
+    public void onObservedDynamicSceneClear() {
+        updateLoop.clearDynamicScene();
+    }
+
     public void onObservedLevelRendererEnd(RenderTarget mainRenderTarget) {
         maybeLogMinecraftGpuInteropProbe(mainRenderTarget);
         if (RtPresentationBridge.enabled()) {

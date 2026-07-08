@@ -20,6 +20,11 @@ public record DynamicRenderScene(
         List<CelestialBody> celestialBodies,
         List<SceneLight> lights
 ) {
+    public static final int MAX_GPU_CELESTIAL_BODIES = 8;
+    public static final int MAX_GPU_PRIMITIVES = 64;
+    public static final int MAX_GPU_PARTICLES = 256;
+    public static final int MAX_GPU_BEAMS = 32;
+
     private static final DynamicRenderScene EMPTY = new DynamicRenderScene(
             0L,
             List.of(),

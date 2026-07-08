@@ -167,6 +167,45 @@ public final class RenderObservationHooks {
         invokeCore("dynamicScene", renderer -> renderer.onObservedDynamicScene(dynamicScene));
     }
 
+    public static void dynamicPrimitive(DynamicRenderScene.DynamicPrimitive primitive) {
+        if (primitive == null) {
+            return;
+        }
+        invokeCore("dynamicPrimitive", renderer -> renderer.onObservedDynamicPrimitive(primitive));
+    }
+
+    public static void dynamicParticle(DynamicRenderScene.BillboardParticle particle) {
+        if (particle == null) {
+            return;
+        }
+        invokeCore("dynamicParticle", renderer -> renderer.onObservedDynamicParticle(particle));
+    }
+
+    public static void dynamicBeam(DynamicRenderScene.Beam beam) {
+        if (beam == null) {
+            return;
+        }
+        invokeCore("dynamicBeam", renderer -> renderer.onObservedDynamicBeam(beam));
+    }
+
+    public static void dynamicCelestialBody(DynamicRenderScene.CelestialBody body) {
+        if (body == null) {
+            return;
+        }
+        invokeCore("dynamicCelestialBody", renderer -> renderer.onObservedDynamicCelestialBody(body));
+    }
+
+    public static void dynamicLight(DynamicRenderScene.SceneLight light) {
+        if (light == null) {
+            return;
+        }
+        invokeCore("dynamicLight", renderer -> renderer.onObservedDynamicLight(light));
+    }
+
+    public static void clearDynamicScene() {
+        invokeCore("clearDynamicScene", top.ceroxe.mcvulkanrt.renderer.RendererCore::onObservedDynamicSceneClear);
+    }
+
     public static boolean tryReplaceLevelRender(RenderTarget mainRenderTarget) {
         try {
             return MCVulkanRT.renderer().tryReplaceLevelRender(
