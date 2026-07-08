@@ -47,6 +47,7 @@ import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
 
+import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -55,12 +56,10 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * RTCore 的第一版 native Vulkan device context。
- *
- * <p>这个 context 建立独立的 Vulkan instance、logical device、queue、VMA allocator
- * 和第一批 RT native resource，用来证明 capability gate 之后可以可靠进入真实
- * Vulkan RT 调用路径。它会创建 RT pipeline、descriptor、storage image 和 SBT，
- * 但仍不拥有 Minecraft window surface、swapchain 或 final present。</p>
+ * RTCore 鐨勭涓€鐗?native Vulkan device context銆? *
+ * <p>杩欎釜 context 寤虹珛鐙珛鐨?Vulkan instance銆乴ogical device銆乹ueue銆乂MA allocator
+ * 鍜岀涓€鎵?RT native resource锛岀敤鏉ヨ瘉鏄?capability gate 涔嬪悗鍙互鍙潬杩涘叆鐪熷疄
+ * Vulkan RT 璋冪敤璺緞銆傚畠浼氬垱寤?RT pipeline銆乨escriptor銆乻torage image 鍜?SBT锛? * 浣嗕粛涓嶆嫢鏈?Minecraft window surface銆乻wapchain 鎴?final present銆?/p>
  */
 final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     private static final String APPLICATION_NAME = "MCVulkanRT";
@@ -70,12 +69,17 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     private static final long WORLD_TLAS_BIND_LOG_INTERVAL = 128L;
     private static final long INITIAL_WORLD_TLAS_DISPATCH_LOGS = 4L;
     private static final long WORLD_TLAS_DISPATCH_LOG_INTERVAL = 128L;
+    private static final long DEFAULT_MAX_PENDING_FRAME_AGE_BEFORE_BUILD_MILLIS = 32L;
+    private static final String MAX_PENDING_FRAME_AGE_BEFORE_BUILD_MILLIS_PROPERTY =
+            "mcvulkanrt.rt.scheduler.maxPendingFrameAgeBeforeBuildMillis";
 
     private final VkDevice device;
     private final VkPhysicalDevice physicalDevice;
-    private final VkQueue queue;
+    private final VkQueue frameQueue;
+    private final VkQueue buildQueue;
     private final long allocator;
-    private final RtCommandContext commandContext;
+    private final RtCommandContext frameCommandContext;
+    private final RtCommandContext buildCommandContext;
     private final RtGpuBuffer bootstrapBuffer;
     private final RtAccelerationStructure bootstrapBlas;
     private final RtAccelerationStructure bootstrapTlas;
@@ -86,26 +90,38 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     private final RtRayTracingPipeline rayTracingPipeline;
     private final String deviceName;
     private final int queueFamilyIndex;
+    private final int requestedQueueCount;
     private final int accelerationStructureScratchAlignment;
     private final List<String> enabledExtensions;
     private final ExternalInteropSupport externalInteropSupport;
     private final VulkanWin32ExternalMemoryProbe.Result externalMemoryProbe;
     private final VulkanWin32ExternalSemaphoreProbe.Result externalSemaphoreProbe;
+    private final long maxPendingFrameAgeBeforeBuildMillis =
+            positiveLongProperty(
+                    MAX_PENDING_FRAME_AGE_BEFORE_BUILD_MILLIS_PROPERTY,
+                    DEFAULT_MAX_PENDING_FRAME_AGE_BEFORE_BUILD_MILLIS
+            );
     private PendingWorldSceneBind pendingWorldSceneBind;
     private long asyncSceneBindSubmissions;
     private long asyncSceneBindCompletions;
     private long asyncSceneBindPollsNotReady;
     private long asyncSceneBindDescriptorDeferrals;
     private long asyncSceneBindReplacements;
+    private long frameFirstBuildBudgetDeferrals;
+    private long framePendingBuildBudgetDeferrals;
     private long loggedWorldTlasBinds;
     private long lastLoggedWorldTlasDispatches;
+    private long lastObservedBlockMutationMarks;
+    private long lastObservedSectionSnapshotRemovals;
 
     private VulkanRtDeviceContext(
             VkDevice device,
             VkPhysicalDevice physicalDevice,
-            VkQueue queue,
+            VkQueue frameQueue,
+            VkQueue buildQueue,
             long allocator,
-            RtCommandContext commandContext,
+            RtCommandContext frameCommandContext,
+            RtCommandContext buildCommandContext,
             RtGpuBuffer bootstrapBuffer,
             RtAccelerationStructure bootstrapBlas,
             RtAccelerationStructure bootstrapTlas,
@@ -116,6 +132,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             RtRayTracingPipeline rayTracingPipeline,
             String deviceName,
             int queueFamilyIndex,
+            int requestedQueueCount,
             int accelerationStructureScratchAlignment,
             List<String> enabledExtensions,
             ExternalInteropSupport externalInteropSupport,
@@ -124,9 +141,11 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     ) {
         this.device = Objects.requireNonNull(device, "device");
         this.physicalDevice = Objects.requireNonNull(physicalDevice, "physicalDevice");
-        this.queue = Objects.requireNonNull(queue, "queue");
+        this.frameQueue = Objects.requireNonNull(frameQueue, "frameQueue");
+        this.buildQueue = Objects.requireNonNull(buildQueue, "buildQueue");
         this.allocator = allocator;
-        this.commandContext = Objects.requireNonNull(commandContext, "commandContext");
+        this.frameCommandContext = Objects.requireNonNull(frameCommandContext, "frameCommandContext");
+        this.buildCommandContext = Objects.requireNonNull(buildCommandContext, "buildCommandContext");
         this.bootstrapBuffer = Objects.requireNonNull(bootstrapBuffer, "bootstrapBuffer");
         this.bootstrapBlas = Objects.requireNonNull(bootstrapBlas, "bootstrapBlas");
         this.bootstrapTlas = Objects.requireNonNull(bootstrapTlas, "bootstrapTlas");
@@ -137,6 +156,10 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         this.rayTracingPipeline = Objects.requireNonNull(rayTracingPipeline, "rayTracingPipeline");
         this.deviceName = Objects.requireNonNull(deviceName, "deviceName");
         this.queueFamilyIndex = queueFamilyIndex;
+        if (requestedQueueCount <= 0) {
+            throw new IllegalArgumentException("requestedQueueCount must be positive");
+        }
+        this.requestedQueueCount = requestedQueueCount;
         this.accelerationStructureScratchAlignment = accelerationStructureScratchAlignment;
         this.enabledExtensions = List.copyOf(enabledExtensions);
         this.externalInteropSupport = Objects.requireNonNull(externalInteropSupport, "externalInteropSupport");
@@ -158,22 +181,25 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             contextScope.retain("vulkan instance", () -> VK10.vkDestroyInstance(instance, null));
 
             SelectedPhysicalDevice physicalDevice = selectPhysicalDevice(stack, instance, preferred);
-            int queueFamilyIndex = selectQueueFamily(stack, physicalDevice.device());
+            SelectedQueueFamily queueFamily = selectQueueFamily(stack, physicalDevice.device());
             List<String> enabledExtensions = requiredDeviceExtensions(
                     physicalDevice.extensions(),
                     physicalDevice.properties().apiVersion()
             );
+            int requestedQueueCount = requestedQueueCount(queueFamily.availableQueues());
             VkDevice device = createDevice(
                     stack,
                     physicalDevice.device(),
-                    queueFamilyIndex,
+                    queueFamily.index(),
+                    requestedQueueCount,
                     enabledExtensions
             );
             contextScope.retain("vulkan logical device", () -> closeDevice(device));
 
-            PointerBuffer queueHandle = stack.mallocPointer(1);
-            VK10.vkGetDeviceQueue(device, queueFamilyIndex, 0, queueHandle);
-            VkQueue queue = new VkQueue(queueHandle.get(0), device);
+            VkQueue frameQueue = getDeviceQueue(stack, device, queueFamily.index(), 0);
+            VkQueue buildQueue = requestedQueueCount > 1
+                    ? getDeviceQueue(stack, device, queueFamily.index(), 1)
+                    : frameQueue;
 
             int scratchAlignment = queryAccelerationStructureScratchAlignment(stack, physicalDevice.device());
             RtRayTracingPipelineProperties rayTracingPipelineProperties =
@@ -205,8 +231,10 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             );
             contextScope.retain("vma allocator", () -> Vma.vmaDestroyAllocator(allocator));
 
-            RtCommandContext commandContext = RtCommandContext.create(device, queue, queueFamilyIndex);
-            contextScope.retain("rt command context", commandContext);
+            RtCommandContext frameCommandContext = RtCommandContext.create(device, frameQueue, queueFamily.index());
+            contextScope.retain("rt frame command context", frameCommandContext);
+            RtCommandContext buildCommandContext = RtCommandContext.create(device, buildQueue, queueFamily.index());
+            contextScope.retain("rt build command context", buildCommandContext);
 
             RtGpuBuffer bootstrapBuffer = RtGpuBuffer.createDeviceAddressBuffer(
                     device,
@@ -219,32 +247,32 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             RtAccelerationStructure bootstrapBlas = RtAccelerationStructure.buildBootstrapTriangleBlas(
                     device,
                     allocator,
-                    commandContext,
+                    buildCommandContext,
                     scratchAlignment
             );
             contextScope.retain("rt bootstrap blas", bootstrapBlas);
             RtAccelerationStructure bootstrapTlas = RtAccelerationStructure.buildBootstrapTlas(
                     device,
                     allocator,
-                    commandContext,
+                    buildCommandContext,
                     scratchAlignment,
                     bootstrapBlas
             );
             contextScope.retain("rt bootstrap tlas", bootstrapTlas);
             RtSceneMaterialTable sceneMaterialTable = new RtSceneMaterialTable(device, allocator);
-            sceneMaterialTable.upload(commandContext, RtSceneMaterialTable.bootstrapSnapshot());
+            sceneMaterialTable.upload(buildCommandContext, RtSceneMaterialTable.bootstrapSnapshot());
             contextScope.retain("rt scene material table", sceneMaterialTable);
             RtSectionBlasCache sectionBlasCache = new RtSectionBlasCache(
                     device,
                     allocator,
-                    commandContext,
+                    buildCommandContext,
                     scratchAlignment
             );
             contextScope.retain("rt section blas cache", sectionBlasCache);
             RtWorldTlasCache worldTlasCache = new RtWorldTlasCache(
                     device,
                     allocator,
-                    commandContext,
+                    buildCommandContext,
                     scratchAlignment
             );
             contextScope.retain("rt world tlas cache", worldTlasCache);
@@ -253,22 +281,27 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                     physicalDevice.device(),
                     allocator,
                     externalInteropSupport.dedicatedOnly(),
-                    commandContext,
+                    frameCommandContext,
                     bootstrapTlas,
                     sceneMaterialTable,
                     rayTracingPipelineProperties
             );
             contextScope.retain("rt ray tracing pipeline", rayTracingPipeline);
-            contextScope.retain("rt queue idle before native resource destroy", () ->
-                    checkVk(VK10.vkQueueWaitIdle(queue), "vkQueueWaitIdle.closeBarrier")
-            );
+            contextScope.retain("rt queues idle before native resource destroy", () -> {
+                checkVk(VK10.vkQueueWaitIdle(frameQueue), "vkQueueWaitIdle.frameCloseBarrier");
+                if (buildQueue.address() != frameQueue.address()) {
+                    checkVk(VK10.vkQueueWaitIdle(buildQueue), "vkQueueWaitIdle.buildCloseBarrier");
+                }
+            });
 
             VulkanRtDeviceContext context = new VulkanRtDeviceContext(
                     device,
                     physicalDevice.device(),
-                    queue,
+                    frameQueue,
+                    buildQueue,
                     allocator,
-                    commandContext,
+                    frameCommandContext,
+                    buildCommandContext,
                     bootstrapBuffer,
                     bootstrapBlas,
                     bootstrapTlas,
@@ -278,7 +311,8 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                     rayTracingPipelineProperties,
                     rayTracingPipeline,
                     physicalDevice.properties().deviceNameString(),
-                    queueFamilyIndex,
+                    queueFamily.index(),
+                    requestedQueueCount,
                     scratchAlignment,
                     enabledExtensions,
                     externalInteropSupport,
@@ -304,25 +338,94 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                     update.batch().fullResyncRequested()
             );
         }
-        sectionBlasCache.processFrameBudget();
         boolean worldSceneDescriptorsCanBeUpdated = rayTracingPipeline.canUpdateWorldSceneDescriptors();
+        releaseRetiredFrameBoundResourcesIfFrameIdle();
         completePendingWorldSceneBindIfReady(update, worldSceneDescriptorsCanBeUpdated);
+        releaseRetiredFrameBoundResourcesIfFrameIdle();
+        boolean dispatchedBeforeBuildBudget = dispatchCurrentFrameIfReady(
+                update,
+                worldSceneDescriptorsCanBeUpdated
+        );
+
+        if (!worldSceneDescriptorsCanBeUpdated && !dispatchedBeforeBuildBudget) {
+            worldSceneDescriptorsCanBeUpdated = rayTracingPipeline.canUpdateWorldSceneDescriptors();
+            completePendingWorldSceneBindIfReady(update, worldSceneDescriptorsCanBeUpdated);
+            if (dispatchCurrentFrameIfReady(update, worldSceneDescriptorsCanBeUpdated)) {
+                dispatchedBeforeBuildBudget = true;
+            } else if (!worldSceneDescriptorsCanBeUpdated) {
+                frameFirstBuildBudgetDeferrals++;
+                sectionBlasCache.releaseRetiredBlasesThrough(protectedSectionRevision());
+                return;
+            }
+        }
+
+        if (shouldDeferBuildWorkForPendingFrame()) {
+            framePendingBuildBudgetDeferrals++;
+            sectionBlasCache.releaseRetiredBlasesThrough(protectedSectionRevision());
+            return;
+        }
+
+        sectionBlasCache.processFrameBudget();
+        worldSceneDescriptorsCanBeUpdated = rayTracingPipeline.canUpdateWorldSceneDescriptors();
+        releaseRetiredFrameBoundResourcesIfFrameIdle();
+        completePendingWorldSceneBindIfReady(update, worldSceneDescriptorsCanBeUpdated);
+        releaseRetiredFrameBoundResourcesIfFrameIdle();
         worldSceneDescriptorsCanBeUpdated = worldSceneDescriptorsCanBeUpdated && pendingWorldSceneBind == null;
+        boolean forceCurrentWorldTlas = consumeWorldTlasUrgency(update);
         RtWorldTlasCache.WorldTlasUpdate updatedWorldTlas =
                 worldTlasCache.processFrameBudget(
                         sectionBlasCache,
                         update.backlogSnapshot(),
-                        worldSceneDescriptorsCanBeUpdated
+                        worldSceneDescriptorsCanBeUpdated,
+                        forceCurrentWorldTlas
                 );
         if (updatedWorldTlas != null) {
             bindWorldTlasForRtDispatch(updatedWorldTlas, update);
+            releaseRetiredFrameBoundResourcesIfFrameIdle();
         }
         sectionBlasCache.releaseRetiredBlasesThrough(protectedSectionRevision());
+
+        if (!dispatchedBeforeBuildBudget) {
+            dispatchCurrentFrameIfReady(update, rayTracingPipeline.canUpdateWorldSceneDescriptors());
+        }
+    }
+
+    private void releaseRetiredFrameBoundResourcesIfFrameIdle() {
+        if (rayTracingPipeline.canReleaseFrameBoundResources()) {
+            worldTlasCache.releaseRetiredWorldTlases();
+            sceneMaterialTable.releaseRetiredMaterialBuffers();
+        }
+    }
+
+    private boolean consumeWorldTlasUrgency(RendererFrameUpdate update) {
+        long blockMutationMarks = update.batch().totalBlockMutationMarks();
+        long sectionSnapshotRemovals = update.batch().totalSectionSnapshotRemovals();
+        boolean blockMutationAdvanced = blockMutationMarks > lastObservedBlockMutationMarks;
+        boolean removalAdvanced = sectionSnapshotRemovals > lastObservedSectionSnapshotRemovals;
+        lastObservedBlockMutationMarks = Math.max(lastObservedBlockMutationMarks, blockMutationMarks);
+        lastObservedSectionSnapshotRemovals = Math.max(lastObservedSectionSnapshotRemovals, sectionSnapshotRemovals);
+        return blockMutationAdvanced || removalAdvanced || !update.batch().removedSections().isEmpty();
+    }
+
+    private boolean shouldDeferBuildWorkForPendingFrame() {
+        RtCore.RuntimeActivity activity = rayTracingPipeline.runtimeActivity();
+        return activity.pendingFrame()
+                && activity.pendingFrameAgeMillis() >= maxPendingFrameAgeBeforeBuildMillis;
+    }
+
+    private boolean dispatchCurrentFrameIfReady(
+            RendererFrameUpdate update,
+            boolean frameSubmissionSlotAvailable
+    ) {
         RtSceneReadiness readiness = sceneReadiness();
         boolean frameDispatchUseful = readiness.isWorldTlasDispatchUseful();
+        if (!frameDispatchUseful || !frameSubmissionSlotAvailable) {
+            return false;
+        }
         long previousDispatches = rayTracingPipeline.runtimeActivity().frameDispatches();
-        rayTracingPipeline.dispatchFrameIfDue(commandContext, update.frameState(), frameDispatchUseful);
+        rayTracingPipeline.dispatchFrameIfDue(frameCommandContext, update.frameState(), frameDispatchUseful);
         maybeLogWorldTlasDispatch(previousDispatches, frameDispatchUseful, readiness);
+        return rayTracingPipeline.runtimeActivity().frameDispatches() > previousDispatches;
     }
 
     private void bindWorldTlasForRtDispatch(
@@ -333,7 +436,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         String bindReason = readiness.frameDispatchBlockReason(update.backlogSnapshot());
         try {
             RtSceneMaterialTable.PendingUpload materialUpload =
-                    sceneMaterialTable.submitUploadAsync(commandContext, updatedWorldTlas.materialSnapshot());
+                    sceneMaterialTable.submitUploadAsync(buildCommandContext, updatedWorldTlas.materialSnapshot());
             if (materialUpload == null) {
                 bindWorldSceneDescriptors(updatedWorldTlas, false, bindReason);
                 return;
@@ -608,7 +711,11 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         return "nativeBackend=vulkanDevice"
                 + ", device=" + deviceName
                 + ", queueFamily=" + queueFamilyIndex
-                + ", queueHandle=0x" + Long.toHexString(queue.address())
+                + ", requestedQueueCount=" + requestedQueueCount
+                + ", queueHandle=0x" + Long.toHexString(frameQueue.address())
+                + ", frameQueueHandle=0x" + Long.toHexString(frameQueue.address())
+                + ", buildQueueHandle=0x" + Long.toHexString(buildQueue.address())
+                + ", queuesSeparated=" + (frameQueue.address() != buildQueue.address())
                 + ", allocator=0x" + Long.toHexString(allocator)
                 + ", gpuSharedReady=" + sharedPresentationReady()
                 + ", pendingWorldSceneBind=" + (pendingWorldSceneBind != null)
@@ -620,7 +727,11 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                 + ", asyncSceneBindPollsNotReady=" + asyncSceneBindPollsNotReady
                 + ", asyncSceneBindDescriptorDeferrals=" + asyncSceneBindDescriptorDeferrals
                 + ", asyncSceneBindReplacements=" + asyncSceneBindReplacements
-                + ", " + commandContext.summary("commandContext")
+                + ", frameFirstBuildBudgetDeferrals=" + frameFirstBuildBudgetDeferrals
+                + ", framePendingBuildBudgetDeferrals=" + framePendingBuildBudgetDeferrals
+                + ", maxPendingFrameAgeBeforeBuildMillis=" + maxPendingFrameAgeBeforeBuildMillis
+                + ", " + frameCommandContext.summary("commandContext")
+                + ", " + buildCommandContext.summary("buildCommandContext")
                 + ", " + bootstrapBuffer.summary("bootstrapBuffer")
                 + ", asScratchAlign=" + accelerationStructureScratchAlignment
                 + ", " + bootstrapBlas.summary("bootstrapBlas")
@@ -650,6 +761,19 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             boolean externalSemaphoreProbeSuccessful
     ) {
         return gpuInteropCandidate && externalMemoryProbeSuccessful && externalSemaphoreProbeSuccessful;
+    }
+
+    private static long positiveLongProperty(String name, long defaultValue) {
+        String raw = System.getProperty(name);
+        if (raw == null || raw.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            long parsed = Long.parseLong(raw.trim());
+            return parsed > 0L ? parsed : defaultValue;
+        } catch (NumberFormatException ex) {
+            return defaultValue;
+        }
     }
 
     private static VkInstance createInstance(MemoryStack stack) {
@@ -741,7 +865,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                 && properties.deviceType() == preferred.deviceType();
     }
 
-    private static int selectQueueFamily(MemoryStack stack, VkPhysicalDevice device) {
+    private static SelectedQueueFamily selectQueueFamily(MemoryStack stack, VkPhysicalDevice device) {
         IntBuffer count = stack.ints(0);
         VK10.vkGetPhysicalDeviceQueueFamilyProperties(device, count, null);
         if (count.get(0) == 0) {
@@ -752,26 +876,31 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         VK10.vkGetPhysicalDeviceQueueFamilyProperties(device, count, properties);
 
         int firstCompute = -1;
+        int firstComputeQueues = 0;
         int firstGraphics = -1;
+        int firstGraphicsQueues = 0;
         for (int index = 0; index < properties.limit(); index++) {
-            int flags = properties.get(index).queueFlags();
+            VkQueueFamilyProperties property = properties.get(index);
+            int flags = property.queueFlags();
             boolean graphics = (flags & VK10.VK_QUEUE_GRAPHICS_BIT) != 0;
             boolean compute = (flags & VK10.VK_QUEUE_COMPUTE_BIT) != 0;
             if (graphics && compute) {
-                return index;
+                return new SelectedQueueFamily(index, property.queueCount());
             }
             if (compute && firstCompute < 0) {
                 firstCompute = index;
+                firstComputeQueues = property.queueCount();
             }
             if (graphics && firstGraphics < 0) {
                 firstGraphics = index;
+                firstGraphicsQueues = property.queueCount();
             }
         }
         if (firstCompute >= 0) {
-            return firstCompute;
+            return new SelectedQueueFamily(firstCompute, firstComputeQueues);
         }
         if (firstGraphics >= 0) {
-            return firstGraphics;
+            return new SelectedQueueFamily(firstGraphics, firstGraphicsQueues);
         }
         throw new IllegalStateException("selected physical device has no graphics or compute queue family");
     }
@@ -780,8 +909,12 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             MemoryStack stack,
             VkPhysicalDevice physicalDevice,
             int queueFamilyIndex,
+            int requestedQueueCount,
             List<String> enabledExtensions
     ) {
+        if (requestedQueueCount <= 0) {
+            throw new IllegalArgumentException("requestedQueueCount must be positive");
+        }
         VkPhysicalDeviceAccelerationStructureFeaturesKHR accelerationStructure =
                 VkPhysicalDeviceAccelerationStructureFeaturesKHR.calloc(stack)
                         .sType$Default()
@@ -803,7 +936,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         VkDeviceQueueCreateInfo.Buffer queueCreateInfo = VkDeviceQueueCreateInfo.calloc(1, stack)
                 .sType(VK10.VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO)
                 .queueFamilyIndex(queueFamilyIndex)
-                .pQueuePriorities(stack.floats(1.0f));
+                .pQueuePriorities(queuePriorities(stack, requestedQueueCount));
 
         PointerBuffer extensionNames = stack.mallocPointer(enabledExtensions.size());
         for (String extension : enabledExtensions) {
@@ -820,6 +953,32 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         PointerBuffer deviceHandle = stack.mallocPointer(1);
         checkVk(VK10.vkCreateDevice(physicalDevice, createInfo, null, deviceHandle), "vkCreateDevice");
         return new VkDevice(deviceHandle.get(0), physicalDevice, createInfo);
+    }
+
+    private static int requestedQueueCount(int availableQueues) {
+        if (availableQueues <= 0) {
+            throw new IllegalArgumentException("availableQueues must be positive");
+        }
+        return Math.min(2, availableQueues);
+    }
+
+    private static FloatBuffer queuePriorities(MemoryStack stack, int queueCount) {
+        FloatBuffer priorities = stack.mallocFloat(queueCount);
+        for (int index = 0; index < queueCount; index++) {
+            priorities.put(1.0F);
+        }
+        priorities.flip();
+        return priorities;
+    }
+
+    private static VkQueue getDeviceQueue(MemoryStack stack, VkDevice device, int queueFamilyIndex, int queueIndex) {
+        PointerBuffer queueHandle = stack.mallocPointer(1);
+        VK10.vkGetDeviceQueue(device, queueFamilyIndex, queueIndex, queueHandle);
+        long address = queueHandle.get(0);
+        if (address == 0L) {
+            throw new IllegalStateException("vkGetDeviceQueue returned null for queueIndex=" + queueIndex);
+        }
+        return new VkQueue(address, device);
     }
 
     private static long createAllocator(
@@ -1156,6 +1315,17 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             StablePhysicalDeviceProperties properties,
             Set<String> extensions
     ) {
+    }
+
+    private record SelectedQueueFamily(int index, int availableQueues) {
+        private SelectedQueueFamily {
+            if (index < 0) {
+                throw new IllegalArgumentException("queue family index must not be negative");
+            }
+            if (availableQueues <= 0) {
+                throw new IllegalArgumentException("availableQueues must be positive");
+            }
+        }
     }
 
     private record StablePhysicalDeviceProperties(

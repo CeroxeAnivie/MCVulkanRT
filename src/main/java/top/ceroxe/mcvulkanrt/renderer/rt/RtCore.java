@@ -82,7 +82,11 @@ public interface RtCore extends AutoCloseable {
 
         @Override
         public void close() {
-            Win32HandleSupport.close(win32Handle);
+            /*
+             * The shared image memory handle is owned by the Vulkan output image
+             * and reused across frames. Per-frame callers only own the optional
+             * exported synchronization handle.
+             */
             if (syncWin32Handle != 0L) {
                 Win32HandleSupport.close(syncWin32Handle);
             }
@@ -108,10 +112,34 @@ public interface RtCore extends AutoCloseable {
     record RuntimeActivity(
             long frameDispatches,
             long frameReadbacks,
-            long latestFrameReadbackSequence
+            long latestFrameReadbackSequence,
+            boolean pendingFrame,
+            long pendingFrameSequence,
+            long pendingFrameAgeMillis,
+            long pendingFramePolls,
+            long pendingFrameObservedLag,
+            long latestCompletedFrameStateSequence
     ) {
         private static final long UNAVAILABLE_SEQUENCE = -1L;
         private static final RuntimeActivity UNAVAILABLE = new RuntimeActivity(0L, 0L, UNAVAILABLE_SEQUENCE);
+
+        public RuntimeActivity(
+                long frameDispatches,
+                long frameReadbacks,
+                long latestFrameReadbackSequence
+        ) {
+            this(
+                    frameDispatches,
+                    frameReadbacks,
+                    latestFrameReadbackSequence,
+                    false,
+                    UNAVAILABLE_SEQUENCE,
+                    0L,
+                    0L,
+                    0L,
+                    UNAVAILABLE_SEQUENCE
+            );
+        }
 
         public RuntimeActivity {
             if (frameDispatches < 0L) {
@@ -125,6 +153,27 @@ public interface RtCore extends AutoCloseable {
             }
             if (frameReadbacks == 0L && latestFrameReadbackSequence != UNAVAILABLE_SEQUENCE) {
                 throw new IllegalArgumentException("readback sequence requires at least one frame readback");
+            }
+            if (pendingFrameSequence < UNAVAILABLE_SEQUENCE) {
+                throw new IllegalArgumentException("pendingFrameSequence must be -1 or greater");
+            }
+            if (pendingFrameAgeMillis < 0L) {
+                throw new IllegalArgumentException("pendingFrameAgeMillis must not be negative");
+            }
+            if (pendingFramePolls < 0L) {
+                throw new IllegalArgumentException("pendingFramePolls must not be negative");
+            }
+            if (pendingFrameObservedLag < 0L) {
+                throw new IllegalArgumentException("pendingFrameObservedLag must not be negative");
+            }
+            if (latestCompletedFrameStateSequence < UNAVAILABLE_SEQUENCE) {
+                throw new IllegalArgumentException("latestCompletedFrameStateSequence must be -1 or greater");
+            }
+            if (!pendingFrame && pendingFrameSequence != UNAVAILABLE_SEQUENCE) {
+                throw new IllegalArgumentException("pendingFrameSequence requires a pending frame");
+            }
+            if (pendingFrame && pendingFrameSequence == UNAVAILABLE_SEQUENCE) {
+                throw new IllegalArgumentException("pending frame requires a sequence");
             }
         }
 
@@ -140,6 +189,12 @@ public interface RtCore extends AutoCloseable {
             return "rtRuntimeActivity{frameDispatches=" + frameDispatches
                     + ", frameReadbacks=" + frameReadbacks
                     + ", latestFrameReadbackSequence=" + latestFrameReadbackSequence
+                    + ", pendingFrame=" + pendingFrame
+                    + ", pendingFrameSequence=" + pendingFrameSequence
+                    + ", pendingFrameAgeMillis=" + pendingFrameAgeMillis
+                    + ", pendingFramePolls=" + pendingFramePolls
+                    + ", pendingFrameObservedLag=" + pendingFrameObservedLag
+                    + ", latestCompletedFrameStateSequence=" + latestCompletedFrameStateSequence
                     + "}";
         }
     }

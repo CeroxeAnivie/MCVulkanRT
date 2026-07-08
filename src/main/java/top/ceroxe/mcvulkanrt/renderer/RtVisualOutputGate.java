@@ -32,7 +32,7 @@ final class RtVisualOutputGate {
 
     static boolean experimentalVisualOutputEnabled() {
         return Boolean.getBoolean(VISUAL_EXPERIMENTAL_ENABLED_PROPERTY)
-                || Boolean.getBoolean(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY);
+                || RendererCore.renderReplacementEnabled();
     }
 
     record Decision(

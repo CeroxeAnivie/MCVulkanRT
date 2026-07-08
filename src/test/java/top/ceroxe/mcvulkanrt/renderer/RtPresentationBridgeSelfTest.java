@@ -19,7 +19,7 @@ public final class RtPresentationBridgeSelfTest {
         snapshotsDoNotExposeMutableByteArrays();
         disabledPresentationDoesNotRequireMinecraftRenderState();
         summarizesInitialPresentationTelemetry();
-        sharedPresentationDefaultsToRtSnapshotPresentation();
+        rtReplacementDefaultsToGpuSharedPresentation();
         detectsReusableCachedSharedFrames();
         renderReplacementKeepsGpuSharedPresentationOptIn();
         presentationGateRejectsIncompleteWorldScene();
@@ -30,6 +30,7 @@ public final class RtPresentationBridgeSelfTest {
         renderReplacementAllowsStableRtHoldDuringTransientSceneCatchup();
         renderReplacementFailClosedModeIsMandatory();
         pipelineStatusLogGateRatesInitialPeriodicSlowFramesAndFailures();
+        frameEndTimingLogGateRateLimitsSlowFrames();
         postVanillaPresentationNeverCoversMainWorld();
         visualCandidateGateAllowsAccountedStreamingReplacement();
         visualStabilityGateHoldsTransientReadyFramesAfterStableOutput();
@@ -134,16 +135,25 @@ public final class RtPresentationBridgeSelfTest {
     }
 
     private static void disabledPresentationDoesNotRequireMinecraftRenderState() {
-        RtPresentationBridge bridge = new RtPresentationBridge();
-        boolean presented = bridge.present(null, snapshot(3L, 1, 1));
-        RtPresentationBridge.PresentationSummary summary = bridge.summary();
-        require(!presented, "disabled presentation should report no presented frame");
-        require(!summary.enabled(), "presentation should be disabled by default");
-        require(summary.calls() == 1L, "presentation call count mismatch");
-        require(summary.skippedDisabled() == 1L, "disabled presentation should skip before touching render state");
-        require(summary.uploads() == 0L, "disabled presentation must not upload");
-        require(summary.blits() == 0L, "disabled presentation must not blit");
-        require(!summary.hasPresentedFrame(), "disabled presentation must not report a presented frame");
+        String previousRenderReplacement = System.getProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY);
+        String previousPresentation = System.getProperty(RtPresentationBridge.ENABLED_PROPERTY);
+        try {
+            System.setProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY, "false");
+            System.clearProperty(RtPresentationBridge.ENABLED_PROPERTY);
+            RtPresentationBridge bridge = new RtPresentationBridge();
+            boolean presented = bridge.present(null, snapshot(3L, 1, 1));
+            RtPresentationBridge.PresentationSummary summary = bridge.summary();
+            require(!presented, "disabled presentation should report no presented frame");
+            require(!summary.enabled(), "presentation should be disabled only after explicit RT replacement opt-out");
+            require(summary.calls() == 1L, "presentation call count mismatch");
+            require(summary.skippedDisabled() == 1L, "disabled presentation should skip before touching render state");
+            require(summary.uploads() == 0L, "disabled presentation must not upload");
+            require(summary.blits() == 0L, "disabled presentation must not blit");
+            require(!summary.hasPresentedFrame(), "disabled presentation must not report a presented frame");
+        } finally {
+            restoreProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY, previousRenderReplacement);
+            restoreProperty(RtPresentationBridge.ENABLED_PROPERTY, previousPresentation);
+        }
     }
 
     private static void summarizesInitialPresentationTelemetry() {
@@ -154,9 +164,13 @@ public final class RtPresentationBridgeSelfTest {
         require(summary.asLogFragment().contains("fps=0.0"), "presentation summary should expose FPS for smoke logs");
         require(summary.asLogFragment().contains("lastUploadMillis=0"),
                 "presentation summary should expose upload timing for smoke logs");
+        require(summary.sharedSemaphoreWaitSkippedFenceSatisfied() == 0L,
+                "initial fence-satisfied semaphore skip count should be zero");
+        require(summary.asLogFragment().contains("sharedSemaphoreWaitSkippedFenceSatisfied=0"),
+                "presentation summary should expose fence-satisfied shared wait skips for smoke logs");
     }
 
-    private static void sharedPresentationDefaultsToRtSnapshotPresentation() {
+    private static void rtReplacementDefaultsToGpuSharedPresentation() {
         String previous = System.getProperty(RtPresentationBridge.GPU_SHARED_ENABLED_PROPERTY);
         String previousRenderReplacement = System.getProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY);
         try {
@@ -164,14 +178,23 @@ public final class RtPresentationBridgeSelfTest {
             System.clearProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY);
             RtPresentationBridge bridge = new RtPresentationBridge();
             RtPresentationBridge.PresentationSummary summary = bridge.summary();
-            require(!summary.gpuSharedEnabled(), "shared presentation must be disabled by default");
+            require(RendererCore.renderReplacementEnabled(), "RT replacement must be enabled by default");
+            require(summary.enabled(), "presentation bridge must be enabled by default for RT replacement");
+            require(summary.gpuSharedEnabled(), "GPU shared presentation must be the default RT replacement path");
             require(summary.sharedAttempts() == 0L, "initial shared attempt count should be zero");
-            require(summary.asLogFragment().contains("gpuSharedEnabled=false"),
-                    "presentation summary should expose shared path enablement");
+            require(summary.asLogFragment().contains("gpuSharedEnabled=true"),
+                    "presentation summary should expose default shared path enablement");
             require(summary.asLogFragment().contains("sharedBlits=0"),
                     "presentation summary should expose shared blit count");
             require(summary.asLogFragment().contains("sharedCachedBlits=0"),
                     "presentation summary should expose cached shared blit count");
+
+            System.setProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY, "false");
+            RtPresentationBridge diagnosticBridge = new RtPresentationBridge();
+            RtPresentationBridge.PresentationSummary diagnosticSummary = diagnosticBridge.summary();
+            require(!RendererCore.renderReplacementEnabled(), "explicit false must disable RT replacement");
+            require(!diagnosticSummary.gpuSharedEnabled(),
+                    "GPU shared presentation should not turn on by default after RT replacement opt-out");
         } finally {
             restoreProperty(RtPresentationBridge.GPU_SHARED_ENABLED_PROPERTY, previous);
             restoreProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY, previousRenderReplacement);
@@ -180,20 +203,36 @@ public final class RtPresentationBridgeSelfTest {
 
     private static void detectsReusableCachedSharedFrames() {
         require(
-                RtPresentationBridge.cachedSharedBlitAvailable(44L, 44L, true),
+                RtPresentationBridge.cachedSharedBlitAvailable(44L, 44L, true, 46L),
                 "same shared frame sequence with a cached GL import should be reusable without re-export"
         );
         require(
-                !RtPresentationBridge.cachedSharedBlitAvailable(45L, 44L, true),
+                !RtPresentationBridge.cachedSharedBlitAvailable(45L, 44L, true, 46L),
                 "new shared frame sequence must not reuse the previous semaphore wait"
         );
         require(
-                !RtPresentationBridge.cachedSharedBlitAvailable(44L, 44L, false),
+                !RtPresentationBridge.cachedSharedBlitAvailable(44L, 44L, false, 46L),
                 "cached shared blit requires an existing GL import"
         );
         require(
-                !RtPresentationBridge.cachedSharedBlitAvailable(-1L, 44L, true),
+                !RtPresentationBridge.cachedSharedBlitAvailable(-1L, 44L, true, 46L),
                 "unavailable shared frame sequence must not hit the cached blit path"
+        );
+        require(
+                !RtPresentationBridge.cachedSharedBlitAvailable(44L, 44L, true, 57L),
+                "cached shared blit must not keep reusing a frame after the observed game frame moved far ahead"
+        );
+        require(
+                RtPresentationBridge.sharedFrameFreshEnough(44L, 56L),
+                "shared frame at the configured lag boundary should remain presentable"
+        );
+        require(
+                !RtPresentationBridge.sharedFrameFreshEnough(44L, 57L),
+                "shared frame past the configured lag boundary should be rejected"
+        );
+        require(
+                !RtPresentationBridge.sharedFrameFreshEnough(45L, 44L),
+                "future shared frames should not be accepted for an older observed game frame"
         );
     }
 
@@ -202,10 +241,16 @@ public final class RtPresentationBridgeSelfTest {
         String previousRenderReplacement = System.getProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY);
         try {
             System.clearProperty(RtPresentationBridge.GPU_SHARED_ENABLED_PROPERTY);
-            System.setProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY, "true");
+            System.setProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY, "false");
             require(
                     !RtPresentationBridge.gpuSharedEnabled(),
-                    "render replacement should default to RTCore snapshot presentation until GPU shared import is validated"
+                    "GPU shared presentation should stay diagnostic-off when RT replacement is explicitly disabled"
+            );
+
+            System.setProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY, "true");
+            require(
+                    RtPresentationBridge.gpuSharedEnabled(),
+                    "render replacement should default to the GPU shared presentation path"
             );
             System.setProperty(RtPresentationBridge.GPU_SHARED_ENABLED_PROPERTY, "true");
             require(
@@ -464,8 +509,11 @@ public final class RtPresentationBridgeSelfTest {
 
     private static void visualOutputGateKeepsRtDiagnosticsSeparateFromMainWorldReplacement() {
         String previous = System.getProperty(RtVisualOutputGate.VISUAL_EXPERIMENTAL_ENABLED_PROPERTY);
+        String previousRenderReplacement =
+                System.getProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY);
         try {
             System.clearProperty(RtVisualOutputGate.VISUAL_EXPERIMENTAL_ENABLED_PROPERTY);
+            System.clearProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY);
             RtScenePresentationGate.Decision ready = RtScenePresentationGate.evaluate(
                     solidSnapshot(16L, 4, 4, rgba8(90, 160, 80, 255)),
                     readyScene(),
@@ -475,10 +523,15 @@ public final class RtPresentationBridgeSelfTest {
             );
             RtVisualOutputGate.Decision defaultDecision = RtVisualOutputGate.evaluate("renderReplacement", ready);
             require(ready.accepted(), "caught-up RT scene should still be internally ready");
-            require(!defaultDecision.accepted(), "visual output must stay diagnostic-only by default");
+            require(defaultDecision.accepted(), "default RT replacement must allow ready RT output");
+            require("ready".equals(defaultDecision.reason()), "default RT replacement visual gate reason mismatch");
+
+            System.setProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY, "false");
+            RtVisualOutputGate.Decision diagnosticDecision = RtVisualOutputGate.evaluate("renderReplacement", ready);
+            require(!diagnosticDecision.accepted(), "visual output must be diagnostic-only after explicit opt-out");
             require(
-                    "visualOutputExperimentalDisabled".equals(defaultDecision.reason()),
-                    "default visual gate reason mismatch"
+                    "visualOutputExperimentalDisabled".equals(diagnosticDecision.reason()),
+                    "diagnostic visual gate reason mismatch"
             );
 
             System.setProperty(RtVisualOutputGate.VISUAL_EXPERIMENTAL_ENABLED_PROPERTY, "true");
@@ -487,22 +540,15 @@ public final class RtPresentationBridgeSelfTest {
             require(experimentalDecision.accepted(), "explicit visual experiment should allow ready RT output");
             require("ready".equals(experimentalDecision.reason()), "experimental visual gate reason mismatch");
 
-            String previousRenderReplacement =
-                    System.getProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY);
-            try {
-                System.clearProperty(RtVisualOutputGate.VISUAL_EXPERIMENTAL_ENABLED_PROPERTY);
-                System.setProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY, "true");
-                RtVisualOutputGate.Decision replacementDecision =
-                        RtVisualOutputGate.evaluate("renderReplacement", ready);
-                require(
-                        replacementDecision.accepted(),
-                        "explicit render replacement must enable visible RT output without a second visual flag"
-                );
-                require("ready".equals(replacementDecision.reason()), "render replacement visual gate reason mismatch");
-            } finally {
-                restoreProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY, previousRenderReplacement);
-                System.setProperty(RtVisualOutputGate.VISUAL_EXPERIMENTAL_ENABLED_PROPERTY, "true");
-            }
+            System.clearProperty(RtVisualOutputGate.VISUAL_EXPERIMENTAL_ENABLED_PROPERTY);
+            System.setProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY, "true");
+            RtVisualOutputGate.Decision replacementDecision =
+                    RtVisualOutputGate.evaluate("renderReplacement", ready);
+            require(
+                    replacementDecision.accepted(),
+                    "explicit render replacement must enable visible RT output without a second visual flag"
+            );
+            require("ready".equals(replacementDecision.reason()), "render replacement visual gate reason mismatch");
 
             RtScenePresentationGate.Decision incomplete = RtScenePresentationGate.evaluate(
                     sparseSnapshot(17L, 4, 4),
@@ -523,6 +569,7 @@ public final class RtPresentationBridgeSelfTest {
             );
         } finally {
             restoreProperty(RtVisualOutputGate.VISUAL_EXPERIMENTAL_ENABLED_PROPERTY, previous);
+            restoreProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY, previousRenderReplacement);
         }
     }
 
@@ -657,6 +704,45 @@ public final class RtPresentationBridgeSelfTest {
         require(
                 expectFailure(() -> gate.evaluate(0L, 0L, 0L)) instanceof IllegalArgumentException,
                 "invalid pipeline status frame count should be rejected"
+        );
+    }
+
+    private static void frameEndTimingLogGateRateLimitsSlowFrames() {
+        RendererCore.FrameEndTimingLogGate gate = new RendererCore.FrameEndTimingLogGate(10L, 4L);
+
+        for (long frame = 1L; frame <= 8L; frame++) {
+            RendererCore.FrameEndTimingLogGate.Decision decision = gate.evaluate(frame, false);
+            require(decision.shouldLog(), "initial frame-end timing frames should be logged");
+            require(decision.reason().contains("initial"), "initial frame-end timing reason missing");
+        }
+        require(
+                !gate.evaluate(8L, false).shouldLog(),
+                "duplicate frame-end timing evaluation for one frame must not spam logs"
+        );
+        require(!gate.evaluate(9L, false).shouldLog(), "quiet non-periodic frame-end timing should be skipped");
+
+        RendererCore.FrameEndTimingLogGate.Decision periodic = gate.evaluate(10L, false);
+        require(periodic.shouldLog(), "periodic frame-end timing should be logged");
+        require("periodic".equals(periodic.reason()), "periodic frame-end timing reason mismatch");
+
+        RendererCore.FrameEndTimingLogGate.Decision firstSlow = gate.evaluate(11L, true);
+        require(firstSlow.shouldLog(), "first frame-end slow sample should be logged");
+        require(firstSlow.reason().contains("slowFrame"), "frame-end slow reason missing");
+
+        for (long frame = 12L; frame <= 13L; frame++) {
+            require(!gate.evaluate(frame, true).shouldLog(), "frame-end slow logging should be rate-limited");
+        }
+        RendererCore.FrameEndTimingLogGate.Decision fourthSlow = gate.evaluate(14L, true);
+        require(fourthSlow.shouldLog(), "frame-end slow interval milestone should be logged");
+        require(fourthSlow.slowFrameSamples() == 4L, "frame-end slow sample count mismatch");
+
+        require(
+                expectFailure(() -> new RendererCore.FrameEndTimingLogGate(0L, 1L)) instanceof IllegalArgumentException,
+                "invalid frame-end timing frame interval should be rejected"
+        );
+        require(
+                expectFailure(() -> gate.evaluate(0L, false)) instanceof IllegalArgumentException,
+                "invalid frame-end timing frame count should be rejected"
         );
     }
 

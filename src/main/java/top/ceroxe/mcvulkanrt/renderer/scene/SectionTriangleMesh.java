@@ -1,6 +1,8 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
 import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -25,7 +27,8 @@ public record SectionTriangleMesh(
         int[] faceUv1,
         int[] faceUv2,
         int[] faceUv3,
-        byte[] faceTintFlags
+        byte[] faceTintFlags,
+        byte[] faceAlphaCutoutFlags
 ) {
     private static final int COMPONENTS_PER_VERTEX = 3;
     private static final int VERTICES_PER_FACE = 4;
@@ -48,6 +51,7 @@ public record SectionTriangleMesh(
         faceUv2 = copyIntArray(faceUv2, "faceUv2", faceBlockStateIds.length);
         faceUv3 = copyIntArray(faceUv3, "faceUv3", faceBlockStateIds.length);
         faceTintFlags = copyByteArray(faceTintFlags, "faceTintFlags", faceBlockStateIds.length);
+        faceAlphaCutoutFlags = copyByteArray(faceAlphaCutoutFlags, "faceAlphaCutoutFlags", faceBlockStateIds.length);
 
         if (vertexPositions.length % COMPONENTS_PER_VERTEX != 0) {
             throw new IllegalArgumentException("vertexPositions length must be divisible by " + COMPONENTS_PER_VERTEX);
@@ -90,6 +94,7 @@ public record SectionTriangleMesh(
                 defaultUv1(faceBlockStateIds.length),
                 defaultUv2(faceBlockStateIds.length),
                 defaultUv3(faceBlockStateIds.length),
+                new byte[faceBlockStateIds.length],
                 new byte[faceBlockStateIds.length]
         );
     }
@@ -120,6 +125,7 @@ public record SectionTriangleMesh(
                 defaultUv1(faceBlockStateIds.length),
                 defaultUv2(faceBlockStateIds.length),
                 defaultUv3(faceBlockStateIds.length),
+                new byte[faceBlockStateIds.length],
                 new byte[faceBlockStateIds.length]
         );
     }
@@ -154,7 +160,124 @@ public record SectionTriangleMesh(
                 + Integer.BYTES * faceUv1.length
                 + Integer.BYTES * faceUv2.length
                 + Integer.BYTES * faceUv3.length
-                + faceTintFlags.length;
+                + faceTintFlags.length
+                + faceAlphaCutoutFlags.length;
+    }
+
+    public boolean hasAlphaCutoutFaces() {
+        for (byte flag : faceAlphaCutoutFlags) {
+            if (flag != 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public List<SectionTriangleMesh> splitByAlphaCutout() {
+        int alphaFaces = 0;
+        for (byte flag : faceAlphaCutoutFlags) {
+            if (flag != 0) {
+                alphaFaces++;
+            }
+        }
+        if (alphaFaces == 0 || alphaFaces == faceCount()) {
+            return List.of(this);
+        }
+
+        List<SectionTriangleMesh> parts = new ArrayList<>(2);
+        parts.add(copyFaces(false, faceCount() - alphaFaces));
+        parts.add(copyFaces(true, alphaFaces));
+        return List.copyOf(parts);
+    }
+
+    private SectionTriangleMesh copyFaces(boolean alphaCutout, int copiedFaceCount) {
+        if (copiedFaceCount <= 0) {
+            throw new IllegalArgumentException("copiedFaceCount must be positive");
+        }
+
+        short[] copiedVertices = new short[copiedFaceCount * VERTICES_PER_FACE * COMPONENTS_PER_VERTEX];
+        int[] copiedIndices = new int[copiedFaceCount * INDICES_PER_FACE];
+        int[] copiedBlockStateIds = new int[copiedFaceCount];
+        byte[] copiedFluidAmounts = new byte[copiedFaceCount];
+        byte[] copiedDirections = new byte[copiedFaceCount];
+        int[] copiedMapColors = new int[copiedFaceCount];
+        byte[] copiedLightEmissions = new byte[copiedFaceCount];
+        byte[] copiedMaterialFlags = new byte[copiedFaceCount];
+        int[] copiedTextureIds = new int[copiedFaceCount];
+        int[] copiedUv0 = new int[copiedFaceCount];
+        int[] copiedUv1 = new int[copiedFaceCount];
+        int[] copiedUv2 = new int[copiedFaceCount];
+        int[] copiedUv3 = new int[copiedFaceCount];
+        byte[] copiedTintFlags = new byte[copiedFaceCount];
+        byte[] copiedAlphaCutoutFlags = new byte[copiedFaceCount];
+
+        int targetFace = 0;
+        for (int sourceFace = 0; sourceFace < faceCount(); sourceFace++) {
+            boolean sourceAlphaCutout = faceAlphaCutoutFlags[sourceFace] != 0;
+            if (sourceAlphaCutout != alphaCutout) {
+                continue;
+            }
+
+            int sourceVertexOffset = sourceFace * VERTICES_PER_FACE * COMPONENTS_PER_VERTEX;
+            int targetVertexOffset = targetFace * VERTICES_PER_FACE * COMPONENTS_PER_VERTEX;
+            System.arraycopy(
+                    vertexPositions,
+                    sourceVertexOffset,
+                    copiedVertices,
+                    targetVertexOffset,
+                    VERTICES_PER_FACE * COMPONENTS_PER_VERTEX
+            );
+
+            int sourceVertexBase = sourceFace * VERTICES_PER_FACE;
+            int targetVertexBase = targetFace * VERTICES_PER_FACE;
+            int sourceIndexOffset = sourceFace * INDICES_PER_FACE;
+            int targetIndexOffset = targetFace * INDICES_PER_FACE;
+            for (int index = 0; index < INDICES_PER_FACE; index++) {
+                int sourceVertex = indices[sourceIndexOffset + index];
+                int localVertex = sourceVertex - sourceVertexBase;
+                if (localVertex < 0 || localVertex >= VERTICES_PER_FACE) {
+                    throw new IllegalStateException("section face indices must reference their own four vertices");
+                }
+                copiedIndices[targetIndexOffset + index] = targetVertexBase + localVertex;
+            }
+
+            copiedBlockStateIds[targetFace] = faceBlockStateIds[sourceFace];
+            copiedFluidAmounts[targetFace] = faceFluidAmounts[sourceFace];
+            copiedDirections[targetFace] = faceDirections[sourceFace];
+            copiedMapColors[targetFace] = faceMapColors[sourceFace];
+            copiedLightEmissions[targetFace] = faceLightEmissions[sourceFace];
+            copiedMaterialFlags[targetFace] = faceMaterialFlags[sourceFace];
+            copiedTextureIds[targetFace] = faceTextureIds[sourceFace];
+            copiedUv0[targetFace] = faceUv0[sourceFace];
+            copiedUv1[targetFace] = faceUv1[sourceFace];
+            copiedUv2[targetFace] = faceUv2[sourceFace];
+            copiedUv3[targetFace] = faceUv3[sourceFace];
+            copiedTintFlags[targetFace] = faceTintFlags[sourceFace];
+            copiedAlphaCutoutFlags[targetFace] = faceAlphaCutoutFlags[sourceFace];
+            targetFace++;
+        }
+
+        if (targetFace != copiedFaceCount) {
+            throw new IllegalStateException("copied alpha-cutout face count mismatch");
+        }
+        return new SectionTriangleMesh(
+                key,
+                copiedVertices,
+                copiedIndices,
+                copiedBlockStateIds,
+                copiedFluidAmounts,
+                copiedDirections,
+                copiedMapColors,
+                copiedLightEmissions,
+                copiedMaterialFlags,
+                copiedTextureIds,
+                copiedUv0,
+                copiedUv1,
+                copiedUv2,
+                copiedUv3,
+                copiedTintFlags,
+                copiedAlphaCutoutFlags
+        );
     }
 
     public float[] vertexPositionsAsFloats() {
@@ -233,6 +356,11 @@ public record SectionTriangleMesh(
     @Override
     public byte[] faceTintFlags() {
         return Arrays.copyOf(faceTintFlags, faceTintFlags.length);
+    }
+
+    @Override
+    public byte[] faceAlphaCutoutFlags() {
+        return Arrays.copyOf(faceAlphaCutoutFlags, faceAlphaCutoutFlags.length);
     }
 
     private static short[] copyShortArray(short[] source, String name) {

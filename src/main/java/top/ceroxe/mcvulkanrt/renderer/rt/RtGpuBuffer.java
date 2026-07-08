@@ -13,7 +13,9 @@ import org.lwjgl.vulkan.VkDevice;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.IntBuffer;
 import java.nio.LongBuffer;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -111,13 +113,27 @@ final class RtGpuBuffer implements AutoCloseable {
 
     synchronized void writeInts(int[] values) {
         Objects.requireNonNull(values, "values");
+        writeIntChunks(List.of(values));
+    }
+
+    synchronized void writeIntChunks(List<int[]> chunks) {
+        Objects.requireNonNull(chunks, "chunks");
         if (!hostVisible) {
             throw new IllegalStateException("buffer was not created as host-visible");
         }
         if (closed) {
             throw new IllegalStateException("buffer is already closed");
         }
-        long requestedBytes = checkedMultiply(values.length, Integer.BYTES);
+        long totalInts = 0L;
+        for (int[] chunk : chunks) {
+            Objects.requireNonNull(chunk, "chunk");
+            totalInts += chunk.length;
+            if (totalInts > Integer.MAX_VALUE) {
+                throw new IllegalStateException("buffer write is too large for a Java NIO view: "
+                        + checkedMultiply(totalInts, Integer.BYTES));
+            }
+        }
+        long requestedBytes = checkedMultiply(totalInts, Integer.BYTES);
         if (requestedBytes <= 0L) {
             throw new IllegalArgumentException("values must not be empty");
         }
@@ -134,7 +150,10 @@ final class RtGpuBuffer implements AutoCloseable {
             try {
                 ByteBuffer view = MemoryUtil.memByteBuffer(mapped.get(0), (int) requestedBytes)
                         .order(ByteOrder.nativeOrder());
-                view.asIntBuffer().put(values);
+                IntBuffer ints = view.asIntBuffer();
+                for (int[] chunk : chunks) {
+                    ints.put(chunk);
+                }
                 Vma.vmaFlushAllocation(allocator, allocation, 0L, requestedBytes);
             } finally {
                 Vma.vmaUnmapMemory(allocator, allocation);

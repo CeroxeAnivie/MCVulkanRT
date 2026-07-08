@@ -28,6 +28,8 @@ public final class SceneDatabaseSelfTest {
         evictsOldMaterialStagingWhenBudgetIsExceeded();
         buildsConservativeSectionGeometry();
         cullsFacesAcrossSectionBoundaries();
+        cullsInternalSameLiquidFacesDuringMeshing();
+        cullsSameLiquidFacesAcrossSectionBoundaries();
         marksNeighborSectionsDirtyWhenBoundaryDependenciesChange();
         buildsSnapshotGeometryEquivalentToEncodedGeometry();
         preservesRendererMaterialFactsThroughMeshing();
@@ -449,6 +451,68 @@ public final class SceneDatabaseSelfTest {
         require(withNeighbor.faceCount() == 5, "neighbor section should occlude the shared boundary face");
         require(withNeighbor.faces().stream().noneMatch(face -> face.direction() == FaceDirection.POSITIVE_X),
                 "positive-X boundary face should be removed when the adjacent section is solid");
+    }
+
+    private static void cullsInternalSameLiquidFacesDuringMeshing() {
+        SectionKey key = new SectionKey(0, 0, 0);
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] flags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int first = SectionVoxelSnapshot.localBlockIndex(1, 1, 1);
+        int second = SectionVoxelSnapshot.localBlockIndex(2, 1, 1);
+        ids[first] = 91;
+        ids[second] = 91;
+        fluids[first] = 8;
+        fluids[second] = 8;
+        flags[first] = SectionVoxelSnapshot.FLAG_LIQUID | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
+        flags[second] = SectionVoxelSnapshot.FLAG_LIQUID | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
+
+        SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(
+                key,
+                ids,
+                fluids,
+                mapColors,
+                lightEmissions,
+                flags,
+                false,
+                true
+        );
+
+        SectionGeometrySnapshot geometry = new SectionMesher().build(snapshot, 2, 2);
+        require(geometry.faceCount() == 10,
+                "two adjacent same-liquid voxels must not expose their internal shared faces");
+        require(geometry.faces().stream().noneMatch(face -> face.x() == 1 && face.direction() == FaceDirection.POSITIVE_X),
+                "first liquid voxel must not expose its positive-X internal face");
+        require(geometry.faces().stream().noneMatch(face -> face.x() == 2 && face.direction() == FaceDirection.NEGATIVE_X),
+                "second liquid voxel must not expose its negative-X internal face");
+    }
+
+    private static void cullsSameLiquidFacesAcrossSectionBoundaries() {
+        SectionKey leftKey = new SectionKey(0, 0, 0);
+        SectionKey rightKey = new SectionKey(1, 0, 0);
+        SectionVoxelSnapshot left = singleLiquidVoxelSection(leftKey, 15, 4, 4, 91, 8);
+        SectionVoxelSnapshot right = singleLiquidVoxelSection(rightKey, 0, 4, 4, 91, 8);
+        SectionEncodedSnapshot encodedLeft = SectionEncodedSnapshot.encode(left);
+
+        SectionGeometrySnapshot isolated = new SectionMesher().build(
+                left,
+                encodedLeft.paletteSize(),
+                encodedLeft.runCount()
+        );
+        SectionGeometrySnapshot withNeighbor = new SectionMesher().build(
+                left,
+                encodedLeft.paletteSize(),
+                encodedLeft.runCount(),
+                java.util.Map.of(FaceDirection.POSITIVE_X, right)
+        );
+
+        require(isolated.faceCount() == 6, "isolated boundary liquid voxel should expose all six faces");
+        require(withNeighbor.faceCount() == 5,
+                "same-liquid neighbor section should hide the shared liquid boundary face");
+        require(withNeighbor.faces().stream().noneMatch(face -> face.direction() == FaceDirection.POSITIVE_X),
+                "positive-X same-liquid boundary face should be removed");
     }
 
     private static void marksNeighborSectionsDirtyWhenBoundaryDependenciesChange() {
@@ -894,6 +958,26 @@ public final class SceneDatabaseSelfTest {
         byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         ids[SectionVoxelSnapshot.localBlockIndex(x, y, z)] = blockStateId;
         return new SectionVoxelSnapshot(key, ids, fluids, false, false);
+    }
+
+    private static SectionVoxelSnapshot singleLiquidVoxelSection(
+            SectionKey key,
+            int x,
+            int y,
+            int z,
+            int blockStateId,
+            int fluidAmount
+    ) {
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] flags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int index = SectionVoxelSnapshot.localBlockIndex(x, y, z);
+        ids[index] = blockStateId;
+        fluids[index] = (byte) fluidAmount;
+        flags[index] = SectionVoxelSnapshot.FLAG_LIQUID | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
+        return new SectionVoxelSnapshot(key, ids, fluids, mapColors, lightEmissions, flags, false, true);
     }
 
     private static SectionTriangleMesh singleFaceMesh(SectionKey key, int blockStateId) {

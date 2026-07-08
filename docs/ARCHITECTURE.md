@@ -185,6 +185,8 @@ Optional Win32 external-semaphore frame-complete export
 OpenGL import / wait / framebuffer blit on the Minecraft render thread
 ```
 
+SBT contract: the current material path is descriptor-table backed, not per-segment local-root backed. Section BLASes may contain two Vulkan geometry segments (opaque faces first, alpha-cutout faces second), but raygen uses one default hit record with `hitSbtRecordStride = 0`. Any-hit and closest-hit still read `gl_GeometryIndexEXT` plus the section material table's second-geometry face offset to address the correct face records. This follows the same design choice UE4 exposes through its default hit group path: use indexed hit records only when per-segment local shader binding is actually required.
+
 这些 native handle 只由 `RtResourceScope` 管理，关闭时先等待 queue idle，再按 retain 逆序销毁 ray tracing pipeline、world TLAS cache、section BLAS cache、bootstrap TLAS、bootstrap BLAS、GPU buffer、command pool、VMA allocator、logical device 和 instance。
 
 ## Visual Output 接管原则

@@ -143,7 +143,10 @@ public final class SectionMesher {
                     for (FaceDirection direction : FACE_DIRECTIONS) {
                         if (shouldRenderFace(
                                 blockStateId,
+                                fluidAmount,
+                                flags,
                                 blockStateValues,
+                                fluidValues,
                                 materialFlagValues,
                                 neighborSections,
                                 direction,
@@ -173,7 +176,10 @@ public final class SectionMesher {
 
     private boolean shouldRenderFace(
             int currentBlockStateId,
+            int currentFluidAmount,
+            int currentMaterialFlags,
             int[] blockStateValues,
+            int[] fluidValues,
             int[] materialFlagValues,
             Map<FaceDirection, SectionVoxelSnapshot> neighborSections,
             FaceDirection direction,
@@ -188,7 +194,10 @@ public final class SectionMesher {
             int neighborIndex = linearIndex(neighborX, neighborY, neighborZ);
             return shouldRenderFaceAgainstNeighbor(
                     currentBlockStateId,
+                    currentFluidAmount,
+                    currentMaterialFlags,
                     blockStateValues[neighborIndex],
+                    fluidValues[neighborIndex],
                     materialFlagValues[neighborIndex],
                     direction
             );
@@ -203,7 +212,10 @@ public final class SectionMesher {
         int wrappedZ = wrapToSection(neighborZ);
         return shouldRenderFaceAgainstNeighbor(
                 currentBlockStateId,
+                currentFluidAmount,
+                currentMaterialFlags,
                 neighborSection.blockStateIdAt(wrappedX, wrappedY, wrappedZ),
+                neighborSection.fluidAmountAt(wrappedX, wrappedY, wrappedZ),
                 neighborSection.materialFlagsAt(wrappedX, wrappedY, wrappedZ),
                 direction
         );
@@ -211,22 +223,62 @@ public final class SectionMesher {
 
     private static boolean shouldRenderFaceAgainstNeighbor(
             int currentBlockStateId,
+            int currentFluidAmount,
+            int currentMaterialFlags,
             int neighborBlockStateId,
+            int neighborFluidAmount,
             int neighborMaterialFlags,
             FaceDirection direction
     ) {
         if ((neighborMaterialFlags & SectionVoxelSnapshot.FLAG_AIR) != 0) {
             return true;
         }
+
+        /*
+         * Adjacent blocks that expose fluid but do not occlude neighbors are still a
+         * continuous volume, not six independent sheets per voxel. Letting same-fluid
+         * faces through turns oceans and caves into millions of internal RT triangles.
+         */
+        if (isSameLiquidVolume(
+                currentBlockStateId,
+                currentFluidAmount,
+                currentMaterialFlags,
+                neighborBlockStateId,
+                neighborFluidAmount,
+                neighborMaterialFlags
+        )) {
+            return false;
+        }
+
+        if (((currentMaterialFlags | neighborMaterialFlags) & SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN) != 0) {
+            Boolean vanillaDecision = vanillaShouldRenderFace(currentBlockStateId, neighborBlockStateId, direction);
+            if (vanillaDecision != null) {
+                return vanillaDecision;
+            }
+        }
+
         if ((neighborMaterialFlags & SectionVoxelSnapshot.FLAG_OCCLUDES_NEIGHBORS) == 0) {
             return true;
         }
-
-        if ((neighborMaterialFlags & SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN) != 0) {
-            Boolean vanillaDecision = vanillaShouldRenderFace(currentBlockStateId, neighborBlockStateId, direction);
-            return vanillaDecision != null ? vanillaDecision : false;
-        }
         return false;
+    }
+
+    private static boolean isSameLiquidVolume(
+            int currentBlockStateId,
+            int currentFluidAmount,
+            int currentMaterialFlags,
+            int neighborBlockStateId,
+            int neighborFluidAmount,
+            int neighborMaterialFlags
+    ) {
+        boolean currentLiquid = currentFluidAmount > 0
+                || (currentMaterialFlags & SectionVoxelSnapshot.FLAG_LIQUID) != 0;
+        boolean neighborLiquid = neighborFluidAmount > 0
+                || (neighborMaterialFlags & SectionVoxelSnapshot.FLAG_LIQUID) != 0;
+        return currentLiquid
+                && neighborLiquid
+                && currentBlockStateId == neighborBlockStateId
+                && currentFluidAmount == neighborFluidAmount;
     }
 
     private static Boolean vanillaShouldRenderFace(

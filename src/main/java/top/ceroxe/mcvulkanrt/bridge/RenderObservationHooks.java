@@ -15,11 +15,14 @@ import org.joml.Vector3f;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.diagnostics.SmokeCameraRaycastProbe;
 import top.ceroxe.mcvulkanrt.renderer.CameraRayMath;
+import top.ceroxe.mcvulkanrt.renderer.FastInverseSqrt;
 import top.ceroxe.mcvulkanrt.renderer.RendererTelemetry;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -222,7 +225,22 @@ public final class RenderObservationHooks {
         if (chunk == null || pos == null) {
             return;
         }
-        blockStateChanged(pos, changed);
+        if (!changed) {
+            blockStateChanged(pos, false);
+            return;
+        }
+
+        int sectionY = Math.floorDiv(pos.getY(), SectionVoxelSnapshot.SECTION_SIZE);
+        ChunkPos chunkPos = chunk.getPos();
+        SectionKey sectionKey = new SectionKey(chunkPos.x(), sectionY, chunkPos.z());
+        invoke("blockStateChanged.sectionSnapshot", telemetry -> {
+            var snapshot = CHUNK_SECTION_EXTRACTOR.extractSection(chunk, sectionY);
+            if (snapshot.isPresent()) {
+                telemetry.onBlockMutationSectionSnapshot(snapshot.get());
+            } else {
+                telemetry.onBlockMutationSectionRemoved(sectionKey);
+            }
+        });
     }
 
     public static void chunkPacketReplaced(ChunkPos pos) {
@@ -460,7 +478,7 @@ public final class RenderObservationHooks {
             if (!Float.isFinite(lengthSquared) || lengthSquared < 1.0e-12F) {
                 return false;
             }
-            vector.mul((float) (1.0D / Math.sqrt(lengthSquared)));
+            vector.mul(FastInverseSqrt.inverseSqrt(lengthSquared));
             return Float.isFinite(vector.x()) && Float.isFinite(vector.y()) && Float.isFinite(vector.z());
         }
     }

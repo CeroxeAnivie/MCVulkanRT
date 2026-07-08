@@ -282,28 +282,15 @@ final class RtAccelerationStructure implements AutoCloseable {
         if (vertexPositions.length == 0 || vertexPositions.length % POSITION_COMPONENTS != 0) {
             throw new IllegalArgumentException(label + " vertex positions must contain XYZ float triples");
         }
-        int vertexCount = vertexPositions.length / POSITION_COMPONENTS;
-        int primitiveCount = validateAndCountTriangles(indices, vertexCount, label);
+        int rawVertexCount = vertexPositions.length / POSITION_COMPONENTS;
+        validateAndCountTriangles(indices, rawVertexCount, label);
 
-        RtGpuBuffer vertexBuffer = null;
-        RtGpuBuffer indexBuffer = null;
+        List<PreparedTriangleGeometry> geometries = new ArrayList<>();
         RtGpuBuffer scratchBuffer = null;
         RtAccelerationStructure blas = null;
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            vertexBuffer = RtGpuBuffer.createDeviceAddressBuffer(
-                    device,
-                    allocator,
-                    checkedMultiply(vertexPositions.length, Float.BYTES),
-                    VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT
-                            | KHRAccelerationStructure.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR
-            );
-            indexBuffer = createIndexBuffer(device, allocator, indices);
-            VkAccelerationStructureGeometryKHR.Buffer geometry = triangleGeometry(
-                    stack,
-                    vertexBuffer,
-                    indexBuffer,
-                    vertexCount
-            );
+            geometries.addAll(prepareTriangleGeometries(device, allocator, vertexPositions, indices, mesh));
+            VkAccelerationStructureGeometryKHR.Buffer geometry = triangleGeometries(stack, geometries);
             VkAccelerationStructureBuildGeometryInfoKHR.Buffer buildInfoBuffer = VkAccelerationStructureBuildGeometryInfoKHR.calloc(1, stack);
             VkAccelerationStructureBuildGeometryInfoKHR buildInfo = buildInfoBuffer.get(0)
                     .sType$Default()
@@ -313,7 +300,10 @@ final class RtAccelerationStructure implements AutoCloseable {
                     .geometryCount(geometry.remaining())
                     .pGeometries(geometry);
 
-            IntBuffer maxPrimitiveCounts = stack.ints(primitiveCount);
+            IntBuffer maxPrimitiveCounts = stack.mallocInt(geometries.size());
+            for (int geometryIndex = 0; geometryIndex < geometries.size(); geometryIndex++) {
+                maxPrimitiveCounts.put(geometryIndex, geometries.get(geometryIndex).primitiveCount());
+            }
             VkAccelerationStructureBuildSizesInfoKHR buildSizes = VkAccelerationStructureBuildSizesInfoKHR.calloc(stack)
                     .sType$Default();
             KHRAccelerationStructure.vkGetAccelerationStructureBuildSizesKHR(
@@ -341,27 +331,89 @@ final class RtAccelerationStructure implements AutoCloseable {
             );
             long scratchAddress = alignedScratchAddress(scratchBuffer, scratchAlignmentBytes, buildSizes.buildScratchSize());
             PreparedTriangleBlasBuild preparedBuild = new PreparedTriangleBlasBuild(
-                    vertexBuffer,
-                    indexBuffer,
+                    geometries,
                     scratchBuffer,
                     blas,
                     scratchAddress,
-                    vertexPositions,
-                    indices,
-                    vertexCount,
-                    primitiveCount,
                     mesh
             );
-            vertexBuffer = null;
-            indexBuffer = null;
+            geometries = List.of();
             scratchBuffer = null;
             blas = null;
             return preparedBuild;
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             closeSuppressing(ex, scratchBuffer);
+            closeTriangleGeometriesSuppressing(ex, geometries);
+            closeSuppressing(ex, blas);
+            throw ex;
+        }
+    }
+
+    private static List<PreparedTriangleGeometry> prepareTriangleGeometries(
+            VkDevice device,
+            long allocator,
+            float[] vertexPositions,
+            int[] indices,
+            SectionTriangleMesh mesh
+    ) {
+        if (mesh == null) {
+            return List.of(prepareTriangleGeometry(device, allocator, vertexPositions, indices, true));
+        }
+
+        List<SectionTriangleMesh> geometryMeshes = mesh.splitByAlphaCutout();
+        List<PreparedTriangleGeometry> geometries = new ArrayList<>(geometryMeshes.size());
+        try {
+            for (SectionTriangleMesh geometryMesh : geometryMeshes) {
+                geometries.add(prepareTriangleGeometry(
+                        device,
+                        allocator,
+                        geometryMesh.vertexPositionsAsFloats(),
+                        geometryMesh.indices(),
+                        !geometryMesh.hasAlphaCutoutFaces()
+                ));
+            }
+            return List.copyOf(geometries);
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            closeTriangleGeometriesSuppressing(ex, geometries);
+            throw ex;
+        }
+    }
+
+    private static PreparedTriangleGeometry prepareTriangleGeometry(
+            VkDevice device,
+            long allocator,
+            float[] vertexPositions,
+            int[] indices,
+            boolean opaqueGeometry
+    ) {
+        int vertexCount = vertexPositions.length / POSITION_COMPONENTS;
+        int primitiveCount = validateAndCountTriangles(indices, vertexCount, "section geometry");
+        RtGpuBuffer vertexBuffer = null;
+        RtGpuBuffer indexBuffer = null;
+        try {
+            vertexBuffer = RtGpuBuffer.createDeviceAddressBuffer(
+                    device,
+                    allocator,
+                    checkedMultiply(vertexPositions.length, Float.BYTES),
+                    VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT
+                            | KHRAccelerationStructure.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR
+            );
+            indexBuffer = createIndexBuffer(device, allocator, indices);
+            PreparedTriangleGeometry geometry = new PreparedTriangleGeometry(
+                    vertexBuffer,
+                    indexBuffer,
+                    vertexPositions,
+                    indices,
+                    vertexCount,
+                    primitiveCount,
+                    opaqueGeometry
+            );
+            vertexBuffer = null;
+            indexBuffer = null;
+            return geometry;
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             closeSuppressing(ex, indexBuffer);
             closeSuppressing(ex, vertexBuffer);
-            closeSuppressing(ex, blas);
             throw ex;
         }
     }
@@ -453,6 +505,15 @@ final class RtAccelerationStructure implements AutoCloseable {
         }
     }
 
+    private static void closeTriangleGeometriesSuppressing(
+            Throwable failure,
+            List<PreparedTriangleGeometry> geometries
+    ) {
+        for (int index = geometries.size() - 1; index >= 0; index--) {
+            closeSuppressing(failure, geometries.get(index));
+        }
+    }
+
     private static RuntimeException closeCollecting(RuntimeException failure, AutoCloseable resource) {
         if (resource == null) {
             return failure;
@@ -483,44 +544,111 @@ final class RtAccelerationStructure implements AutoCloseable {
         }
     }
 
-    private static final class PreparedTriangleBlasBuild implements AutoCloseable {
+    private static final class PreparedTriangleGeometry implements AutoCloseable {
         private final RtGpuBuffer vertexBuffer;
         private final RtGpuBuffer indexBuffer;
-        private final RtGpuBuffer scratchBuffer;
-        private final RtAccelerationStructure accelerationStructure;
-        private final long scratchAddress;
         private final float[] vertexPositions;
         private final int[] indices;
         private final int vertexCount;
         private final int primitiveCount;
+        private final boolean opaque;
+        private boolean closed;
+
+        private PreparedTriangleGeometry(
+                RtGpuBuffer vertexBuffer,
+                RtGpuBuffer indexBuffer,
+                float[] vertexPositions,
+                int[] indices,
+                int vertexCount,
+                int primitiveCount,
+                boolean opaque
+        ) {
+            this.vertexBuffer = Objects.requireNonNull(vertexBuffer, "vertexBuffer");
+            this.indexBuffer = indexBuffer;
+            this.vertexPositions = Objects.requireNonNull(vertexPositions, "vertexPositions");
+            this.indices = indices;
+            if (vertexCount <= 0) {
+                throw new IllegalArgumentException("vertexCount must be positive");
+            }
+            if (primitiveCount <= 0) {
+                throw new IllegalArgumentException("primitiveCount must be positive");
+            }
+            this.vertexCount = vertexCount;
+            this.primitiveCount = primitiveCount;
+            this.opaque = opaque;
+        }
+
+        private RtGpuBuffer vertexBuffer() {
+            return vertexBuffer;
+        }
+
+        private RtGpuBuffer indexBuffer() {
+            return indexBuffer;
+        }
+
+        private int vertexCount() {
+            return vertexCount;
+        }
+
+        private int primitiveCount() {
+            return primitiveCount;
+        }
+
+        private boolean opaque() {
+            return opaque;
+        }
+
+        private void recordUpload(VkCommandBuffer commandBuffer) {
+            if (closed) {
+                throw new IllegalStateException("prepared BLAS geometry is already closed");
+            }
+            recordFloatBufferUpload(commandBuffer, vertexBuffer.buffer(), vertexPositions);
+            if (indexBuffer != null) {
+                recordIntBufferUpload(commandBuffer, indexBuffer.buffer(), indices);
+            }
+        }
+
+        @Override
+        public void close() {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            RuntimeException failure = null;
+            failure = closeCollecting(failure, indexBuffer);
+            failure = closeCollecting(failure, vertexBuffer);
+            if (failure != null) {
+                throw failure;
+            }
+        }
+    }
+
+    private static final class PreparedTriangleBlasBuild implements AutoCloseable {
+        private final List<PreparedTriangleGeometry> geometries;
+        private final RtGpuBuffer scratchBuffer;
+        private final RtAccelerationStructure accelerationStructure;
+        private final long scratchAddress;
         private final SectionTriangleMesh mesh;
         private boolean accelerationStructureReleased;
         private boolean closed;
 
         private PreparedTriangleBlasBuild(
-                RtGpuBuffer vertexBuffer,
-                RtGpuBuffer indexBuffer,
+                List<PreparedTriangleGeometry> geometries,
                 RtGpuBuffer scratchBuffer,
                 RtAccelerationStructure accelerationStructure,
                 long scratchAddress,
-                float[] vertexPositions,
-                int[] indices,
-                int vertexCount,
-                int primitiveCount,
                 SectionTriangleMesh mesh
         ) {
-            this.vertexBuffer = Objects.requireNonNull(vertexBuffer, "vertexBuffer");
-            this.indexBuffer = indexBuffer;
+            this.geometries = List.copyOf(geometries);
+            if (this.geometries.isEmpty()) {
+                throw new IllegalArgumentException("prepared BLAS build must contain at least one geometry");
+            }
             this.scratchBuffer = Objects.requireNonNull(scratchBuffer, "scratchBuffer");
             this.accelerationStructure = Objects.requireNonNull(accelerationStructure, "accelerationStructure");
             if (scratchAddress == 0L) {
                 throw new IllegalArgumentException("scratchAddress must not be null");
             }
             this.scratchAddress = scratchAddress;
-            this.vertexPositions = Objects.requireNonNull(vertexPositions, "vertexPositions");
-            this.indices = indices;
-            this.vertexCount = vertexCount;
-            this.primitiveCount = primitiveCount;
             this.mesh = mesh;
         }
 
@@ -535,9 +663,8 @@ final class RtAccelerationStructure implements AutoCloseable {
             if (closed) {
                 throw new IllegalStateException("prepared BLAS build is already closed");
             }
-            recordFloatBufferUpload(commandBuffer, vertexBuffer.buffer(), vertexPositions);
-            if (indexBuffer != null) {
-                recordIntBufferUpload(commandBuffer, indexBuffer.buffer(), indices);
+            for (PreparedTriangleGeometry geometry : geometries) {
+                geometry.recordUpload(commandBuffer);
             }
         }
 
@@ -545,12 +672,7 @@ final class RtAccelerationStructure implements AutoCloseable {
             if (closed) {
                 throw new IllegalStateException("prepared BLAS build is already closed");
             }
-            VkAccelerationStructureGeometryKHR.Buffer geometry = triangleGeometry(
-                    stack,
-                    vertexBuffer,
-                    indexBuffer,
-                    vertexCount
-            );
+            VkAccelerationStructureGeometryKHR.Buffer geometry = triangleGeometries(stack, geometries);
             VkAccelerationStructureBuildGeometryInfoKHR.Buffer buildInfoBuffer =
                     VkAccelerationStructureBuildGeometryInfoKHR.calloc(1, stack);
             buildInfoBuffer.get(0)
@@ -564,13 +686,16 @@ final class RtAccelerationStructure implements AutoCloseable {
                     .scratchData(scratch -> scratch.deviceAddress(scratchAddress));
 
             VkAccelerationStructureBuildRangeInfoKHR.Buffer rangeInfo =
-                    VkAccelerationStructureBuildRangeInfoKHR.calloc(1, stack);
-            rangeInfo.get(0)
-                    .primitiveCount(primitiveCount)
-                    .primitiveOffset(0)
-                    .firstVertex(0)
-                    .transformOffset(0);
-            PointerBuffer rangeInfoPointers = stack.pointers(rangeInfo.get(0).address());
+                    VkAccelerationStructureBuildRangeInfoKHR.calloc(geometries.size(), stack);
+            PointerBuffer rangeInfoPointers = stack.mallocPointer(geometries.size());
+            for (int geometryIndex = 0; geometryIndex < geometries.size(); geometryIndex++) {
+                rangeInfo.get(geometryIndex)
+                        .primitiveCount(geometries.get(geometryIndex).primitiveCount())
+                        .primitiveOffset(0)
+                        .firstVertex(0)
+                        .transformOffset(0);
+                rangeInfoPointers.put(geometryIndex, rangeInfo.get(geometryIndex).address());
+            }
             KHRAccelerationStructure.vkCmdBuildAccelerationStructuresKHR(commandBuffer, buildInfoBuffer, rangeInfoPointers);
         }
 
@@ -594,8 +719,9 @@ final class RtAccelerationStructure implements AutoCloseable {
             closed = true;
             RuntimeException failure = null;
             failure = closeCollecting(failure, scratchBuffer);
-            failure = closeCollecting(failure, indexBuffer);
-            failure = closeCollecting(failure, vertexBuffer);
+            for (int index = geometries.size() - 1; index >= 0; index--) {
+                failure = closeCollecting(failure, geometries.get(index));
+            }
             if (!accelerationStructureReleased) {
                 failure = closeCollecting(failure, accelerationStructure);
             }
@@ -840,7 +966,8 @@ final class RtAccelerationStructure implements AutoCloseable {
             MemoryStack stack,
             RtGpuBuffer vertexBuffer,
             RtGpuBuffer indexBuffer,
-            int vertexCount
+            int vertexCount,
+            boolean opaqueGeometry
     ) {
         VkAccelerationStructureGeometryKHR.Buffer geometry = VkAccelerationStructureGeometryKHR.calloc(1, stack);
         geometry.get(0)
@@ -855,8 +982,42 @@ final class RtAccelerationStructure implements AutoCloseable {
                         .indexType(indexBuffer == null ? KHRAccelerationStructure.VK_INDEX_TYPE_NONE_KHR : VK10.VK_INDEX_TYPE_UINT32)
                         .indexData(address -> address.deviceAddress(indexBuffer == null ? 0L : indexBuffer.deviceAddress()))
                         .transformData(address -> address.deviceAddress(0L))))
-                .flags(0);
+                .flags(opaqueGeometry ? KHRAccelerationStructure.VK_GEOMETRY_OPAQUE_BIT_KHR : 0);
         return geometry;
+    }
+
+    private static VkAccelerationStructureGeometryKHR.Buffer triangleGeometries(
+            MemoryStack stack,
+            List<PreparedTriangleGeometry> geometries
+    ) {
+        if (geometries.isEmpty()) {
+            throw new IllegalArgumentException("triangle BLAS must contain at least one geometry");
+        }
+        VkAccelerationStructureGeometryKHR.Buffer geometryBuffer =
+                VkAccelerationStructureGeometryKHR.calloc(geometries.size(), stack);
+        for (int index = 0; index < geometries.size(); index++) {
+            PreparedTriangleGeometry geometry = geometries.get(index);
+            geometryBuffer.get(index)
+                    .sType$Default()
+                    .geometryType(KHRAccelerationStructure.VK_GEOMETRY_TYPE_TRIANGLES_KHR)
+                    .geometry(data -> data.triangles(triangles -> triangles
+                            .sType$Default()
+                            .vertexFormat(VK10.VK_FORMAT_R32G32B32_SFLOAT)
+                            .vertexData(address -> address.deviceAddress(geometry.vertexBuffer().deviceAddress()))
+                            .vertexStride(FLOAT_POSITION_STRIDE_BYTES)
+                            .maxVertex(geometry.vertexCount() - 1)
+                            .indexType(geometry.indexBuffer() == null
+                                    ? KHRAccelerationStructure.VK_INDEX_TYPE_NONE_KHR
+                                    : VK10.VK_INDEX_TYPE_UINT32)
+                            .indexData(address -> address.deviceAddress(geometry.indexBuffer() == null
+                                    ? 0L
+                                    : geometry.indexBuffer().deviceAddress()))
+                            .transformData(address -> address.deviceAddress(0L))))
+                    .flags(geometry.opaque()
+                            ? KHRAccelerationStructure.VK_GEOMETRY_OPAQUE_BIT_KHR
+                            : 0);
+        }
+        return geometryBuffer;
     }
 
     private static RtAccelerationStructure createBottomLevel(

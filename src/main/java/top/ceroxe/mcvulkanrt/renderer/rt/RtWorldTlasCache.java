@@ -3,6 +3,8 @@ package top.ceroxe.mcvulkanrt.renderer.rt;
 import org.lwjgl.vulkan.VkDevice;
 import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -49,6 +51,7 @@ final class RtWorldTlasCache implements AutoCloseable {
 
     private RtAccelerationStructure currentTlas;
     private PendingWorldTlasBuild pendingWorldTlasBuild;
+    private final List<RtAccelerationStructure> retiredWorldTlases = new ArrayList<>();
     private long builtRevision = UNBUILT_REVISION;
     private long boundRevision = UNBUILT_REVISION;
     private int builtInstances;
@@ -73,6 +76,10 @@ final class RtWorldTlasCache implements AutoCloseable {
     private long staleWorldTlasCompletionsBoundForDispatch;
     private long presentationBlockedRebuildDeferrals;
     private long emptyInputTransitionDeferrals;
+    private long urgentRebuildRequests;
+    private long urgentRebuildSubmissions;
+    private long retiredWorldTlasBatches;
+    private long releasedRetiredWorldTlasBatches;
     private long totalInstancesBuilt;
     private long lastRebuildMillis;
     private long maxRebuildMillis;
@@ -171,7 +178,8 @@ final class RtWorldTlasCache implements AutoCloseable {
     synchronized WorldTlasUpdate processFrameBudget(
             RtSectionBlasCache sectionBlasCache,
             RendererUpdateLoop.BacklogSnapshot rendererBacklog,
-            boolean worldSceneDescriptorsCanBeUpdated
+            boolean worldSceneDescriptorsCanBeUpdated,
+            boolean forceCurrentRevision
     ) {
         Objects.requireNonNull(sectionBlasCache, "sectionBlasCache");
         Objects.requireNonNull(rendererBacklog, "rendererBacklog");
@@ -185,6 +193,9 @@ final class RtWorldTlasCache implements AutoCloseable {
         latestObservedPendingSectionBuilds = stats.pendingSectionBuilds();
         latestObservedPendingTriangles = stats.pendingTriangles();
         latestObservedCachedTriangles = stats.cachedTriangles();
+        if (forceCurrentRevision) {
+            urgentRebuildRequests++;
+        }
 
         if (stats.instances() == 0) {
             consecutiveEmptyInputs++;
@@ -232,13 +243,16 @@ final class RtWorldTlasCache implements AutoCloseable {
             return null;
         }
 
-        if (currentTlas != null && stats.hasPendingSectionBuilds() && shouldDeferStreamingRebuild(stats)) {
+        if (!forceCurrentRevision
+                && currentTlas != null
+                && stats.hasPendingSectionBuilds()
+                && shouldDeferStreamingRebuild(stats)) {
             deferredPasses++;
             deferredByPendingBacklog = true;
             return null;
         }
 
-        if (shouldCoalesceStableUpdate()) {
+        if (!forceCurrentRevision && shouldCoalesceStableUpdate()) {
             coalescedPasses++;
             return null;
         }
@@ -247,7 +261,7 @@ final class RtWorldTlasCache implements AutoCloseable {
         if (input.instances().isEmpty()) {
             return null;
         }
-        submitRebuild(input);
+        submitRebuild(input, forceCurrentRevision);
         return null;
     }
 
@@ -282,6 +296,11 @@ final class RtWorldTlasCache implements AutoCloseable {
                 + ", staleWorldTlasCompletionsBoundForDispatch=" + staleWorldTlasCompletionsBoundForDispatch
                 + ", presentationBlockedRebuildDeferrals=" + presentationBlockedRebuildDeferrals
                 + ", emptyInputTransitionDeferrals=" + emptyInputTransitionDeferrals
+                + ", urgentRebuildRequests=" + urgentRebuildRequests
+                + ", urgentRebuildSubmissions=" + urgentRebuildSubmissions
+                + ", retiredWorldTlasBatches=" + retiredWorldTlasBatches
+                + ", releasedRetiredWorldTlasBatches=" + releasedRetiredWorldTlasBatches
+                + ", pendingRetiredWorldTlases=" + retiredWorldTlases.size()
                 + ", consecutiveEmptyInputs=" + consecutiveEmptyInputs
                 + ", lastUnboundWorldTlasDiscardReason=" + lastUnboundWorldTlasDiscardReason
                 + ", lastPresentationBlockedRebuildReason=" + lastPresentationBlockedRebuildReason
@@ -319,6 +338,7 @@ final class RtWorldTlasCache implements AutoCloseable {
         return protectedSectionRevision(
                 currentTlas != null,
                 builtRevision,
+                boundRevision,
                 pendingWorldTlasBuild == null ? UNBUILT_REVISION : pendingWorldTlasBuild.revision()
         );
     }
@@ -336,7 +356,14 @@ final class RtWorldTlasCache implements AutoCloseable {
         if (!RtSceneReadiness.READY_REASON.equals(bindReason)) {
             streamingBoundWorldTlasUpdates++;
         }
-        close(update.previousTopLevelAccelerationStructure());
+        retireWorldTlas(update.previousTopLevelAccelerationStructure());
+    }
+
+    synchronized void releaseRetiredWorldTlases() {
+        RuntimeException failure = closeRetiredWorldTlases(null);
+        if (failure != null) {
+            throw failure;
+        }
     }
 
     synchronized void rollbackUnboundWorldTlas(WorldTlasUpdate update, Throwable failure) {
@@ -389,6 +416,7 @@ final class RtWorldTlasCache implements AutoCloseable {
             }
             currentTlas = null;
         }
+        failure = closeRetiredWorldTlases(failure);
         if (failure != null) {
             throw failure;
         }
@@ -397,7 +425,7 @@ final class RtWorldTlasCache implements AutoCloseable {
     private void transitionToEmpty(long revision) {
         closePendingWorldTlasBuild();
         if (currentTlas != null) {
-            currentTlas.close();
+            retireWorldTlas(currentTlas);
             currentTlas = null;
         }
         builtRevision = revision;
@@ -434,7 +462,7 @@ final class RtWorldTlasCache implements AutoCloseable {
         return now < nextCoalescedRebuildNanos;
     }
 
-    private void submitRebuild(RtSectionBlasCache.TlasBuildInput input) {
+    private void submitRebuild(RtSectionBlasCache.TlasBuildInput input, boolean urgent) {
         long rebuildStart = System.nanoTime();
         RtAccelerationStructure.WorldTlasBuildSubmission submission =
                 RtAccelerationStructure.submitWorldTlasAsync(
@@ -453,6 +481,9 @@ final class RtWorldTlasCache implements AutoCloseable {
                 input.hasPendingSectionBuilds()
         );
         rebuildPasses++;
+        if (urgent) {
+            urgentRebuildSubmissions++;
+        }
         if (input.hasPendingSectionBuilds()) {
             streamingRebuildPasses++;
         }
@@ -689,10 +720,14 @@ final class RtWorldTlasCache implements AutoCloseable {
     static long protectedSectionRevision(
             boolean currentTlasLive,
             long builtRevision,
+            long boundRevision,
             long pendingWorldTlasRevision
     ) {
         if (builtRevision < UNBUILT_REVISION) {
             throw new IllegalArgumentException("builtRevision must be -1 or greater");
+        }
+        if (boundRevision < UNBUILT_REVISION) {
+            throw new IllegalArgumentException("boundRevision must be -1 or greater");
         }
         if (pendingWorldTlasRevision < UNBUILT_REVISION) {
             throw new IllegalArgumentException("pendingWorldTlasRevision must be -1 or greater");
@@ -700,10 +735,16 @@ final class RtWorldTlasCache implements AutoCloseable {
         if (currentTlasLive && builtRevision == UNBUILT_REVISION) {
             throw new IllegalArgumentException("live world TLAS must have a built revision");
         }
+        if (!currentTlasLive && boundRevision != UNBUILT_REVISION) {
+            throw new IllegalArgumentException("bound world TLAS revision requires a live TLAS");
+        }
 
         long protectedRevision = Long.MAX_VALUE;
         if (currentTlasLive) {
             protectedRevision = Math.min(protectedRevision, builtRevision);
+        }
+        if (boundRevision != UNBUILT_REVISION) {
+            protectedRevision = Math.min(protectedRevision, boundRevision);
         }
         if (pendingWorldTlasRevision != UNBUILT_REVISION) {
             protectedRevision = Math.min(protectedRevision, pendingWorldTlasRevision);
@@ -815,9 +856,45 @@ final class RtWorldTlasCache implements AutoCloseable {
         return defaultValue;
     }
 
+    private void retireWorldTlas(RtAccelerationStructure accelerationStructure) {
+        if (accelerationStructure == null) {
+            return;
+        }
+        retiredWorldTlases.add(accelerationStructure);
+        retiredWorldTlasBatches++;
+    }
+
+    private RuntimeException closeRetiredWorldTlases(RuntimeException failure) {
+        for (RtAccelerationStructure accelerationStructure : retiredWorldTlases) {
+            failure = closeCollecting(failure, accelerationStructure);
+            releasedRetiredWorldTlasBatches++;
+        }
+        retiredWorldTlases.clear();
+        return failure;
+    }
+
     private static void close(RtAccelerationStructure accelerationStructure) {
         if (accelerationStructure != null) {
             accelerationStructure.close();
+        }
+    }
+
+    private static RuntimeException closeCollecting(
+            RuntimeException failure,
+            RtAccelerationStructure accelerationStructure
+    ) {
+        if (accelerationStructure == null) {
+            return failure;
+        }
+        try {
+            accelerationStructure.close();
+            return failure;
+        } catch (RuntimeException ex) {
+            if (failure == null) {
+                return ex;
+            }
+            failure.addSuppressed(ex);
+            return failure;
         }
     }
 

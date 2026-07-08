@@ -13,6 +13,7 @@ import org.lwjgl.opengl.EXTSemaphoreWin32;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11C;
 import org.lwjgl.opengl.GL30C;
+import org.lwjgl.opengl.GL42C;
 import org.lwjgl.opengl.GL45C;
 import org.lwjgl.system.MemoryUtil;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
@@ -35,6 +36,7 @@ public final class RtPresentationBridge implements AutoCloseable {
     public static final String ENABLED_PROPERTY = "mcvulkanrt.presentation.enabled";
     public static final String GPU_SHARED_ENABLED_PROPERTY = "mcvulkanrt.presentation.gpuShared.enabled";
     public static final String VERTICAL_FLIP_PROPERTY = "mcvulkanrt.presentation.verticalFlip";
+    static final long MAX_SHARED_FRAME_SEQUENCE_LAG = 12L;
 
     private TextureTarget presentationTarget;
     private SharedImport sharedImport;
@@ -54,11 +56,15 @@ public final class RtPresentationBridge implements AutoCloseable {
     private long sharedCachedBlits;
     private long sharedSemaphoreWaits;
     private long sharedSemaphoreWaitSkippedAlreadySatisfied;
+    private long sharedSemaphoreWaitSkippedFenceSatisfied;
     private long sharedSemaphoreWaitFailures;
     private long sharedScissorClipsAvoided;
     private long sharedSkippedDisabled;
     private long sharedSkippedUnavailable;
     private long sharedFailures;
+    private long sharedRejectedStaleFrames;
+    private long sharedRejectedMissingSemaphores;
+    private long lastExpectedFrameStateSequence = -1L;
     private long lastSharedWaitedSequence = -1L;
     private long skippedDisabled;
     private long skippedWrongThread;
@@ -96,6 +102,15 @@ public final class RtPresentationBridge implements AutoCloseable {
     }
 
     public boolean present(RenderTarget mainTarget, RtFrameSnapshot snapshot, RtCore rtCore) {
+        return present(mainTarget, snapshot, rtCore, snapshot == null ? -1L : snapshot.frameStateSequence());
+    }
+
+    public boolean present(
+            RenderTarget mainTarget,
+            RtFrameSnapshot snapshot,
+            RtCore rtCore,
+            long expectedFrameStateSequence
+    ) {
         long presentStart = System.nanoTime();
         calls++;
         try {
@@ -111,7 +126,7 @@ public final class RtPresentationBridge implements AutoCloseable {
                 skippedMissingTarget++;
                 return false;
             }
-            if (tryPresentShared(mainTarget, snapshot, rtCore)) {
+            if (tryPresentShared(mainTarget, snapshot, rtCore, expectedFrameStateSequence)) {
                 return true;
             }
             if (snapshot == null) {
@@ -154,13 +169,17 @@ public final class RtPresentationBridge implements AutoCloseable {
                 sharedCachedBlits,
                 sharedSemaphoreWaits,
                 sharedSemaphoreWaitSkippedAlreadySatisfied,
+                sharedSemaphoreWaitSkippedFenceSatisfied,
                 sharedSemaphoreWaitFailures,
                 sharedScissorClipsAvoided,
                 lastSharedWaitedSequence,
                 sharedSkippedDisabled,
                 sharedSkippedUnavailable,
                 sharedFailures,
+                sharedRejectedStaleFrames,
+                sharedRejectedMissingSemaphores,
                 lastSharedSequence,
+                lastExpectedFrameStateSequence,
                 lastSharedSourceWidth,
                 lastSharedSourceHeight,
                 lastSharedTargetWidth,
@@ -211,17 +230,17 @@ public final class RtPresentationBridge implements AutoCloseable {
 
     static boolean enabled() {
         return Boolean.getBoolean(ENABLED_PROPERTY)
-                || Boolean.getBoolean(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY);
+                || RendererCore.renderReplacementEnabled();
     }
 
     public static boolean gpuSharedEnabled() {
-        return gpuSharedEnabled(Boolean.getBoolean(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY));
+        return gpuSharedEnabled(RendererCore.renderReplacementEnabled());
     }
 
     public static boolean gpuSharedEnabled(boolean renderReplacementEnabled) {
         String configured = System.getProperty(GPU_SHARED_ENABLED_PROPERTY);
         if (configured == null || configured.isBlank()) {
-            return false;
+            return renderReplacementEnabled;
         }
         return "true".equalsIgnoreCase(configured);
     }
@@ -287,7 +306,12 @@ public final class RtPresentationBridge implements AutoCloseable {
         uploads++;
     }
 
-    private boolean tryPresentShared(RenderTarget mainTarget, RtFrameSnapshot snapshot, RtCore rtCore) {
+    private boolean tryPresentShared(
+            RenderTarget mainTarget,
+            RtFrameSnapshot snapshot,
+            RtCore rtCore,
+            long expectedFrameStateSequence
+    ) {
         if (!gpuSharedEnabled()) {
             sharedSkippedDisabled++;
             return false;
@@ -297,13 +321,14 @@ public final class RtPresentationBridge implements AutoCloseable {
             return false;
         }
         sharedAttempts++;
+        lastExpectedFrameStateSequence = expectedFrameStateSequence;
 
         long sharedStart = System.nanoTime();
         try {
             if (tryPresentCachedSharedFrame(
                     mainTarget,
                     rtCore,
-                    snapshot == null ? -1L : snapshot.frameStateSequence()
+                    snapshot == null ? expectedFrameStateSequence : snapshot.frameStateSequence()
             )) {
                 return true;
             }
@@ -318,6 +343,14 @@ public final class RtPresentationBridge implements AutoCloseable {
             if (sharedImage == null) {
                 sharedSkippedUnavailable++;
                 return false;
+            }
+            if (!sharedFrameFreshEnough(sharedImage.frameStateSequence(), expectedFrameStateSequence)) {
+                try (sharedImage) {
+                    sharedRejectedStaleFrames++;
+                    lastSharedFailure =
+                            staleSharedFrameReason(sharedImage.frameStateSequence(), expectedFrameStateSequence);
+                    return false;
+                }
             }
             if (snapshot != null && sharedImage.frameStateSequence() != snapshot.frameStateSequence()) {
                 try (sharedImage) {
@@ -423,10 +456,12 @@ public final class RtPresentationBridge implements AutoCloseable {
             long expectedFrameStateSequence
     ) {
         long latestSharedSequence = rtCore.latestSharedFrameSequence();
-        if (!cachedSharedBlitAvailable(latestSharedSequence, lastSharedSequence, sharedImport != null)) {
-            return false;
-        }
-        if (expectedFrameStateSequence >= 0L && latestSharedSequence != expectedFrameStateSequence) {
+        if (!cachedSharedBlitAvailable(
+                latestSharedSequence,
+                lastSharedSequence,
+                sharedImport != null,
+                expectedFrameStateSequence
+        )) {
             return false;
         }
 
@@ -580,7 +615,17 @@ public final class RtPresentationBridge implements AutoCloseable {
             return true;
         }
         if (sharedImage.syncWin32Handle() == 0L) {
-            return failSharedSemaphoreWait("missingSharedFrameSemaphore", 0);
+            /*
+             * The RT pipeline only exposes latestSharedFrameImage after the Vulkan
+             * submission fence has completed. That is a CPU-observed GPU completion
+             * point, so a missing external semaphore must not freeze visible
+             * presentation into sky-only frames while the per-frame Win32 semaphore
+             * path is still being hardened.
+             */
+            sharedSemaphoreWaitSkippedFenceSatisfied++;
+            lastSharedWaitedSequence = sharedImage.frameStateSequence();
+            GL42C.glMemoryBarrier(GL42C.GL_TEXTURE_FETCH_BARRIER_BIT | GL42C.GL_FRAMEBUFFER_BARRIER_BIT);
+            return true;
         }
         if (GL.getCapabilities() == null
                 || !GL.getCapabilities().GL_EXT_semaphore
@@ -854,13 +899,17 @@ public final class RtPresentationBridge implements AutoCloseable {
             long sharedCachedBlits,
             long sharedSemaphoreWaits,
             long sharedSemaphoreWaitSkippedAlreadySatisfied,
+            long sharedSemaphoreWaitSkippedFenceSatisfied,
             long sharedSemaphoreWaitFailures,
             long sharedScissorClipsAvoided,
             long lastSharedWaitedSequence,
             long sharedSkippedDisabled,
             long sharedSkippedUnavailable,
             long sharedFailures,
+            long sharedRejectedStaleFrames,
+            long sharedRejectedMissingSemaphores,
             long lastSharedSequence,
+            long lastExpectedFrameStateSequence,
             int lastSharedSourceWidth,
             int lastSharedSourceHeight,
             int lastSharedTargetWidth,
@@ -930,13 +979,17 @@ public final class RtPresentationBridge implements AutoCloseable {
                     + ", sharedCachedBlits=" + sharedCachedBlits
                     + ", sharedSemaphoreWaits=" + sharedSemaphoreWaits
                     + ", sharedSemaphoreWaitSkippedAlreadySatisfied=" + sharedSemaphoreWaitSkippedAlreadySatisfied
+                    + ", sharedSemaphoreWaitSkippedFenceSatisfied=" + sharedSemaphoreWaitSkippedFenceSatisfied
                     + ", sharedSemaphoreWaitFailures=" + sharedSemaphoreWaitFailures
                     + ", sharedScissorClipsAvoided=" + sharedScissorClipsAvoided
                     + ", lastSharedWaitedSequence=" + lastSharedWaitedSequence
                     + ", sharedSkippedDisabled=" + sharedSkippedDisabled
                     + ", sharedSkippedUnavailable=" + sharedSkippedUnavailable
                     + ", sharedFailures=" + sharedFailures
+                    + ", sharedRejectedStaleFrames=" + sharedRejectedStaleFrames
+                    + ", sharedRejectedMissingSemaphores=" + sharedRejectedMissingSemaphores
                     + ", lastSharedSequence=" + lastSharedSequence
+                    + ", lastExpectedFrameStateSequence=" + lastExpectedFrameStateSequence
                     + ", lastSharedSource=" + lastSharedSourceWidth + "x" + lastSharedSourceHeight
                     + ", lastSharedTarget=" + lastSharedTargetWidth + "x" + lastSharedTargetHeight
                     + ", skippedDisabled=" + skippedDisabled
@@ -1061,9 +1114,38 @@ public final class RtPresentationBridge implements AutoCloseable {
             long lastPresentedSharedSequence,
             boolean hasCachedSharedImport
     ) {
+        return cachedSharedBlitAvailable(latestSharedSequence, lastPresentedSharedSequence, hasCachedSharedImport, -1L);
+    }
+
+    static boolean cachedSharedBlitAvailable(
+            long latestSharedSequence,
+            long lastPresentedSharedSequence,
+            boolean hasCachedSharedImport,
+            long expectedFrameStateSequence
+    ) {
         return hasCachedSharedImport
                 && latestSharedSequence >= 0L
-                && latestSharedSequence == lastPresentedSharedSequence;
+                && latestSharedSequence == lastPresentedSharedSequence
+                && sharedFrameFreshEnough(latestSharedSequence, expectedFrameStateSequence);
+    }
+
+    static boolean sharedFrameFreshEnough(long sharedFrameSequence, long expectedFrameStateSequence) {
+        if (sharedFrameSequence < 0L) {
+            return false;
+        }
+        if (expectedFrameStateSequence < 0L) {
+            return true;
+        }
+        if (sharedFrameSequence > expectedFrameStateSequence) {
+            return false;
+        }
+        return expectedFrameStateSequence - sharedFrameSequence <= MAX_SHARED_FRAME_SEQUENCE_LAG;
+    }
+
+    static String staleSharedFrameReason(long sharedFrameSequence, long expectedFrameStateSequence) {
+        return "staleSharedFrame:sharedSeq=" + sharedFrameSequence
+                + ", expectedSeq=" + expectedFrameStateSequence
+                + ", maxLag=" + MAX_SHARED_FRAME_SEQUENCE_LAG;
     }
 
     private record MainTargetInterop(
