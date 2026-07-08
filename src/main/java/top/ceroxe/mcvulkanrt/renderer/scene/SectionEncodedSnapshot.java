@@ -15,6 +15,7 @@ import java.util.Objects;
 public record SectionEncodedSnapshot(
         SectionKey key,
         int[] blockStatePalette,
+        int[] fluidBlockStatePalette,
         byte[] fluidAmountPalette,
         int[] mapColorPalette,
         byte[] lightEmissionPalette,
@@ -27,6 +28,7 @@ public record SectionEncodedSnapshot(
     public SectionEncodedSnapshot {
         key = Objects.requireNonNull(key, "key");
         blockStatePalette = copyIntArray(blockStatePalette, "blockStatePalette");
+        fluidBlockStatePalette = copyIntArray(fluidBlockStatePalette, "fluidBlockStatePalette", blockStatePalette.length);
         fluidAmountPalette = copyByteArray(fluidAmountPalette, "fluidAmountPalette", blockStatePalette.length);
         mapColorPalette = copyIntArray(mapColorPalette, "mapColorPalette", blockStatePalette.length);
         lightEmissionPalette = copyByteArray(lightEmissionPalette, "lightEmissionPalette", blockStatePalette.length);
@@ -51,6 +53,7 @@ public record SectionEncodedSnapshot(
         this(
                 key,
                 blockStatePalette,
+                defaultFluidBlockStatePalette(blockStatePalette, fluidAmountPalette),
                 fluidAmountPalette,
                 new int[blockStatePalette.length],
                 new byte[blockStatePalette.length],
@@ -74,6 +77,7 @@ public record SectionEncodedSnapshot(
         for (int index = 0; index < SectionVoxelSnapshot.BLOCKS_PER_SECTION; index++) {
             MaterialKey material = new MaterialKey(
                     snapshot.blockStateIdAtLinearIndex(index),
+                    snapshot.fluidBlockStateIdAtLinearIndex(index),
                     snapshot.fluidAmountAtLinearIndex(index),
                     snapshot.mapColorAtLinearIndex(index),
                     snapshot.lightEmissionAtLinearIndex(index),
@@ -96,6 +100,7 @@ public record SectionEncodedSnapshot(
         }
 
         int[] blockStatePalette = new int[palette.size()];
+        int[] fluidBlockStatePalette = new int[palette.size()];
         byte[] fluidAmountPalette = new byte[palette.size()];
         int[] mapColorPalette = new int[palette.size()];
         byte[] lightEmissionPalette = new byte[palette.size()];
@@ -103,6 +108,7 @@ public record SectionEncodedSnapshot(
         for (Map.Entry<MaterialKey, Integer> entry : palette.entrySet()) {
             int paletteIndex = entry.getValue();
             blockStatePalette[paletteIndex] = entry.getKey().blockStateId();
+            fluidBlockStatePalette[paletteIndex] = entry.getKey().fluidBlockStateId();
             fluidAmountPalette[paletteIndex] = (byte) entry.getKey().fluidAmount();
             mapColorPalette[paletteIndex] = entry.getKey().mapColor();
             lightEmissionPalette[paletteIndex] = (byte) entry.getKey().lightEmission();
@@ -112,6 +118,7 @@ public record SectionEncodedSnapshot(
         return new SectionEncodedSnapshot(
                 snapshot.key(),
                 blockStatePalette,
+                fluidBlockStatePalette,
                 fluidAmountPalette,
                 mapColorPalette,
                 lightEmissionPalette,
@@ -136,6 +143,11 @@ public record SectionEncodedSnapshot(
         return blockStatePalette[paletteIndex];
     }
 
+    public int fluidBlockStateIdAt(int x, int y, int z) {
+        int paletteIndex = paletteIndexAtLinearIndex(SectionVoxelSnapshot.localBlockIndex(x, y, z));
+        return fluidBlockStatePalette[paletteIndex];
+    }
+
     public int fluidAmountAt(int x, int y, int z) {
         int paletteIndex = paletteIndexAtLinearIndex(SectionVoxelSnapshot.localBlockIndex(x, y, z));
         return Byte.toUnsignedInt(fluidAmountPalette[paletteIndex]);
@@ -158,6 +170,7 @@ public record SectionEncodedSnapshot(
 
     public int estimatedBytes() {
         return Integer.BYTES * blockStatePalette.length
+                + Integer.BYTES * fluidBlockStatePalette.length
                 + fluidAmountPalette.length
                 + Integer.BYTES * mapColorPalette.length
                 + lightEmissionPalette.length
@@ -169,6 +182,11 @@ public record SectionEncodedSnapshot(
     @Override
     public int[] blockStatePalette() {
         return Arrays.copyOf(blockStatePalette, blockStatePalette.length);
+    }
+
+    @Override
+    public int[] fluidBlockStatePalette() {
+        return Arrays.copyOf(fluidBlockStatePalette, fluidBlockStatePalette.length);
     }
 
     @Override
@@ -268,8 +286,24 @@ public record SectionEncodedSnapshot(
         return flags;
     }
 
+    private static int[] defaultFluidBlockStatePalette(int[] blockStatePalette, byte[] fluidAmountPalette) {
+        Objects.requireNonNull(blockStatePalette, "blockStatePalette");
+        Objects.requireNonNull(fluidAmountPalette, "fluidAmountPalette");
+        if (blockStatePalette.length != fluidAmountPalette.length) {
+            throw new IllegalArgumentException("legacy palette arrays must have matching lengths");
+        }
+        int[] fluidBlockStatePalette = new int[blockStatePalette.length];
+        for (int index = 0; index < fluidBlockStatePalette.length; index++) {
+            if (Byte.toUnsignedInt(fluidAmountPalette[index]) > 0) {
+                fluidBlockStatePalette[index] = blockStatePalette[index];
+            }
+        }
+        return fluidBlockStatePalette;
+    }
+
     private record MaterialKey(
             int blockStateId,
+            int fluidBlockStateId,
             int fluidAmount,
             int mapColor,
             int lightEmission,

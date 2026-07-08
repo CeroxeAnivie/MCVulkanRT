@@ -63,6 +63,8 @@ public final class RtNativeMaskedMaterialStressSelfTest {
             doubleProperty("mcvulkanrt.rt.maskedStress.minCompletedFps", 15.0D);
     private static final boolean EXPORT_SHARED_FRAME_ENABLED =
             booleanProperty("mcvulkanrt.rt.maskedStress.exportSharedFrame.enabled", true);
+    private static final int SHARED_FRAME_EXPORT_SAMPLE_DELTA =
+            intProperty("mcvulkanrt.rt.maskedStress.sharedFrameExportSampleDelta", 30);
     private static final int BLOCK_STATE_ID = 1;
     private static final float FRONT_Z = 15.95F;
     private static final float BACK_Z = 15.70F;
@@ -228,10 +230,13 @@ public final class RtNativeMaskedMaterialStressSelfTest {
                 );
                 if (EXPORT_SHARED_FRAME_ENABLED
                         && activity.latestCompletedFrameStateSequence() > lastExportedSharedFrameSequence) {
-                    lastExportedSharedFrameSequence = RtNativeStressGuards.exportCompletedSharedFrame(
+                    lastExportedSharedFrameSequence = RtNativeStressGuards.sampleCompletedSharedFrame(
                             rtCore,
+                            true,
                             activity.latestCompletedFrameStateSequence(),
                             lastExportedSharedFrameSequence,
+                            SHARED_FRAME_EXPORT_SAMPLE_DELTA,
+                            false,
                             "masked-material stress frame " + frame
                     );
                 }
@@ -277,6 +282,15 @@ public final class RtNativeMaskedMaterialStressSelfTest {
 
             long elapsedNanos = Math.max(1L, System.nanoTime() - phaseStartNanos);
             RtCore.RuntimeActivity finalActivity = rtCore.runtimeActivity();
+            lastExportedSharedFrameSequence = RtNativeStressGuards.sampleCompletedSharedFrame(
+                    rtCore,
+                    EXPORT_SHARED_FRAME_ENABLED,
+                    finalActivity.latestCompletedFrameStateSequence(),
+                    lastExportedSharedFrameSequence,
+                    SHARED_FRAME_EXPORT_SAMPLE_DELTA,
+                    true,
+                    "masked-material final frame"
+            );
             double averageCompletedFps = completedFrameCount * 1_000_000_000.0D / elapsedNanos;
             require(
                     averageCompletedFps >= MIN_COMPLETED_FPS,
@@ -403,10 +417,13 @@ public final class RtNativeMaskedMaterialStressSelfTest {
             }
             if (EXPORT_SHARED_FRAME_ENABLED
                     && activity.latestCompletedFrameStateSequence() > lastExportedSharedFrameSequence) {
-                lastExportedSharedFrameSequence = RtNativeStressGuards.exportCompletedSharedFrame(
+                lastExportedSharedFrameSequence = RtNativeStressGuards.sampleCompletedSharedFrame(
                         rtCore,
+                        true,
                         activity.latestCompletedFrameStateSequence(),
                         lastExportedSharedFrameSequence,
+                        SHARED_FRAME_EXPORT_SAMPLE_DELTA,
+                        false,
                         "masked-material drain frame " + frame
                 );
             }

@@ -11,9 +11,12 @@ import top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionGeometryCache;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionGeometrySnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMaterialCache;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshBuilder;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshCache;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionMesher;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 
@@ -44,6 +47,8 @@ public final class RtNativeFluidSceneSelfTest {
     private static final int SECTION_COLUMNS = intProperty("mcvulkanrt.rt.fluidStress.sectionColumns", 37);
     private static final int SECTION_ROWS = intProperty("mcvulkanrt.rt.fluidStress.sectionRows", 19);
     private static final int TOTAL_SECTIONS = SECTION_COLUMNS * SECTION_ROWS;
+    private static final int WATERLOGGED_STRESS_SECTIONS =
+            intProperty("mcvulkanrt.rt.fluidStress.waterloggedSections", 1024);
     private static final int MAX_INITIAL_READY_PUMP_FRAMES =
             intProperty("mcvulkanrt.rt.fluidStress.maxInitialReadyPumpFrames", 3600);
     private static final int SUSTAINED_FRAMES = intProperty("mcvulkanrt.rt.fluidStress.sustainedFrames", 180);
@@ -65,6 +70,8 @@ public final class RtNativeFluidSceneSelfTest {
             doubleProperty("mcvulkanrt.rt.fluidStress.minCompletedFps", 15.0D);
     private static final boolean EXPORT_SHARED_FRAME_ENABLED =
             booleanProperty("mcvulkanrt.rt.fluidStress.exportSharedFrame.enabled", true);
+    private static final int SHARED_FRAME_EXPORT_SAMPLE_DELTA =
+            intProperty("mcvulkanrt.rt.fluidStress.sharedFrameExportSampleDelta", 30);
     private static final int SOLID_BLOCK_STATE_ID = 1;
     private static final int WATER_BLOCK_STATE_ID = 91;
     private static final int FULL_FLUID_AMOUNT = 8;
@@ -83,6 +90,7 @@ public final class RtNativeFluidSceneSelfTest {
     public static void main(String[] args) throws Exception {
         Map<String, String> previousProperties = installStressProperties();
         try (RtTextureCatalog.TestTextureScope textures = RtTextureCatalog.installTestTexturesForSelfTest(testTextures())) {
+            WaterloggedStressStats waterloggedStats = assertWaterloggedMeshingStressContract();
             VulkanRtCapabilityProbe.Result capability = VulkanRtCapabilityProbe.capture();
             require(
                     capability.hardwareRayTracingReady(),
@@ -104,6 +112,7 @@ public final class RtNativeFluidSceneSelfTest {
                     + ", finalProbe=" + result.finalProbe().asLogFragment()
                     + ", lastSnapshot=" + result.lastSnapshot().asLogFragment()
                     + ", png=" + SNAPSHOT_PATH
+                    + ", waterloggedPreflight=" + waterloggedStats.asLogFragment()
                     + ", readiness=" + result.readiness().asLogFragment()
                     + ", activity=" + result.activity().asLogFragment());
         } finally {
@@ -226,10 +235,13 @@ public final class RtNativeFluidSceneSelfTest {
                 );
                 if (EXPORT_SHARED_FRAME_ENABLED
                         && activity.latestCompletedFrameStateSequence() > lastExportedSharedFrameSequence) {
-                    lastExportedSharedFrameSequence = RtNativeStressGuards.exportCompletedSharedFrame(
+                    lastExportedSharedFrameSequence = RtNativeStressGuards.sampleCompletedSharedFrame(
                             rtCore,
+                            true,
                             activity.latestCompletedFrameStateSequence(),
                             lastExportedSharedFrameSequence,
+                            SHARED_FRAME_EXPORT_SAMPLE_DELTA,
+                            false,
                             "fluid scene frame " + frame
                     );
                 }
@@ -271,6 +283,15 @@ public final class RtNativeFluidSceneSelfTest {
 
             long elapsedNanos = Math.max(1L, System.nanoTime() - phaseStartNanos);
             RtCore.RuntimeActivity finalActivity = rtCore.runtimeActivity();
+            lastExportedSharedFrameSequence = RtNativeStressGuards.sampleCompletedSharedFrame(
+                    rtCore,
+                    EXPORT_SHARED_FRAME_ENABLED,
+                    finalActivity.latestCompletedFrameStateSequence(),
+                    lastExportedSharedFrameSequence,
+                    SHARED_FRAME_EXPORT_SAMPLE_DELTA,
+                    true,
+                    "fluid scene final frame"
+            );
             double averageCompletedFps = completedFrameCount * 1_000_000_000.0D / elapsedNanos;
             require(
                     averageCompletedFps >= MIN_COMPLETED_FPS,
@@ -426,10 +447,13 @@ public final class RtNativeFluidSceneSelfTest {
                 );
             }
             if (EXPORT_SHARED_FRAME_ENABLED && activity.latestCompletedFrameStateSequence() > lastExportedSharedFrameSequence) {
-                lastExportedSharedFrameSequence = RtNativeStressGuards.exportCompletedSharedFrame(
+                lastExportedSharedFrameSequence = RtNativeStressGuards.sampleCompletedSharedFrame(
                         rtCore,
+                        true,
                         activity.latestCompletedFrameStateSequence(),
                         lastExportedSharedFrameSequence,
+                        SHARED_FRAME_EXPORT_SAMPLE_DELTA,
+                        false,
                         "fluid final drain frame " + frame
                 );
             }
@@ -820,6 +844,153 @@ public final class RtNativeFluidSceneSelfTest {
         );
     }
 
+    private static WaterloggedStressStats assertWaterloggedMeshingStressContract() {
+        SectionMesher mesher = new SectionMesher();
+        SectionMeshBuilder meshBuilder = new SectionMeshBuilder();
+        long waterloggedVoxels = 0L;
+        long plantFaces = 0L;
+        long fluidTopFaces = 0L;
+        long meshFaces = 0L;
+        int maxSectionFaces = 0;
+        int maxMeshFaces = 0;
+
+        for (int section = 0; section < WATERLOGGED_STRESS_SECTIONS; section++) {
+            SectionKey key = new SectionKey(section % 64, section / 64, 900 + section % 17);
+            SectionVoxelSnapshot snapshot = waterloggedStressSection(key, section);
+            SectionGeometrySnapshot geometry = mesher.build(snapshot, 64, 64);
+            maxSectionFaces = Math.max(maxSectionFaces, geometry.faceCount());
+
+            for (top.ceroxe.mcvulkanrt.renderer.scene.SectionFace face : geometry.faces()) {
+                if (isWaterloggedPlantState(face.blockStateId())) {
+                    plantFaces++;
+                    require(
+                            face.fluidAmount() == 0
+                                    && (face.materialFlags() & SectionVoxelSnapshot.FLAG_LIQUID) == 0,
+                            "waterlogged stress leaked fluid material into plant face"
+                                    + ", section=" + key
+                                    + ", face=" + face
+                    );
+                }
+                if (face.blockStateId() == WATER_BLOCK_STATE_ID
+                        && face.fluidAmount() == FULL_FLUID_AMOUNT
+                        && face.direction() == FaceDirection.POSITIVE_Y
+                        && (face.materialFlags() & SectionVoxelSnapshot.FLAG_LIQUID) != 0) {
+                    fluidTopFaces++;
+                }
+            }
+
+            SectionTriangleMesh mesh = meshBuilder.build(geometry);
+            int[] blockIds = mesh.faceBlockStateIds();
+            byte[] fluids = mesh.faceFluidAmounts();
+            byte[] flags = mesh.faceMaterialFlags();
+            for (int face = 0; face < mesh.faceCount(); face++) {
+                if (isWaterloggedPlantState(blockIds[face])) {
+                    require(Byte.toUnsignedInt(fluids[face]) == 0,
+                            "waterlogged stress mesh leaked fluid amount into plant face");
+                    require((Byte.toUnsignedInt(flags[face]) & SectionVoxelSnapshot.FLAG_LIQUID) == 0,
+                            "waterlogged stress mesh leaked liquid flag into plant face");
+                }
+            }
+            waterloggedVoxels += waterloggedVoxelCount(section);
+            meshFaces += mesh.faceCount();
+            maxMeshFaces = Math.max(maxMeshFaces, mesh.faceCount());
+        }
+
+        require(plantFaces >= waterloggedVoxels,
+                "waterlogged stress did not keep plant block faces alive"
+                        + ", plantFaces=" + plantFaces
+                        + ", waterloggedVoxels=" + waterloggedVoxels);
+        require(fluidTopFaces >= waterloggedVoxels,
+                "waterlogged stress did not emit independent fluid top faces"
+                        + ", fluidTopFaces=" + fluidTopFaces
+                        + ", waterloggedVoxels=" + waterloggedVoxels);
+        require(maxSectionFaces < 16_384,
+                "waterlogged stress generated pathological section face count"
+                        + ", maxSectionFaces=" + maxSectionFaces);
+        return new WaterloggedStressStats(
+                WATERLOGGED_STRESS_SECTIONS,
+                waterloggedVoxels,
+                plantFaces,
+                fluidTopFaces,
+                meshFaces,
+                maxSectionFaces,
+                maxMeshFaces
+        );
+    }
+
+    private static SectionVoxelSnapshot waterloggedStressSection(SectionKey key, int sectionOrdinal) {
+        int[] blockStateIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidBlockStateIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluidAmounts = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] materialFlags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+
+        for (int y = 0; y < SectionVoxelSnapshot.SECTION_SIZE; y++) {
+            for (int z = 0; z < SectionVoxelSnapshot.SECTION_SIZE; z++) {
+                for (int x = 0; x < SectionVoxelSnapshot.SECTION_SIZE; x++) {
+                    int index = SectionVoxelSnapshot.localBlockIndex(x, y, z);
+                    if (y < 8) {
+                        blockStateIds[index] = WATER_BLOCK_STATE_ID;
+                        fluidBlockStateIds[index] = WATER_BLOCK_STATE_ID;
+                        fluidAmounts[index] = FULL_FLUID_AMOUNT;
+                        materialFlags[index] = SectionVoxelSnapshot.FLAG_LIQUID
+                                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
+                    } else if (y == 8 && isWaterloggedStressPlant(x, z, sectionOrdinal)) {
+                        blockStateIds[index] = waterloggedPlantStateId(x, z, sectionOrdinal);
+                        fluidBlockStateIds[index] = WATER_BLOCK_STATE_ID;
+                        fluidAmounts[index] = FULL_FLUID_AMOUNT;
+                        materialFlags[index] = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
+                    } else if (y == 8 && ((x * 31 + z * 17 + sectionOrdinal) & 7) == 0) {
+                        blockStateIds[index] = SOLID_BLOCK_STATE_ID;
+                        materialFlags[index] = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                                | SectionVoxelSnapshot.FLAG_OCCLUDES_NEIGHBORS
+                                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
+                    } else {
+                        materialFlags[index] = SectionVoxelSnapshot.FLAG_AIR;
+                    }
+                }
+            }
+        }
+
+        return new SectionVoxelSnapshot(
+                key,
+                blockStateIds,
+                fluidBlockStateIds,
+                fluidAmounts,
+                mapColors,
+                lightEmissions,
+                materialFlags,
+                false,
+                true
+        );
+    }
+
+    private static long waterloggedVoxelCount(int sectionOrdinal) {
+        long count = 0L;
+        for (int z = 0; z < SectionVoxelSnapshot.SECTION_SIZE; z++) {
+            for (int x = 0; x < SectionVoxelSnapshot.SECTION_SIZE; x++) {
+                if (isWaterloggedStressPlant(x, z, sectionOrdinal)) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    private static boolean isWaterloggedStressPlant(int x, int z, int sectionOrdinal) {
+        return ((x * 13 + z * 7 + sectionOrdinal) & 3) == 0;
+    }
+
+    private static int waterloggedPlantStateId(int x, int z, int sectionOrdinal) {
+        return 2_001 + Math.floorMod(x + z + sectionOrdinal, 3);
+    }
+
+    private static boolean isWaterloggedPlantState(int blockStateId) {
+        return blockStateId >= 2_001 && blockStateId <= 2_003;
+    }
+
     private static List<RtTextureCatalog.TestTexture> testTextures() {
         return List.of(
                 new RtTextureCatalog.TestTexture(WATER_A_TEXTURE, 16, 16, solidTexture(0, 255, 96, 255, 16, 16)),
@@ -1052,6 +1223,27 @@ public final class RtNativeFluidSceneSelfTest {
         private String asLogFragment() {
             return "probeSamples{center=(" + centerX + "," + centerY + "=" + RtFrameSnapshot.hex(centerColor)
                     + "), shore=(" + shoreX + "," + shoreY + "=" + RtFrameSnapshot.hex(shoreColor) + ")}";
+        }
+    }
+
+    private record WaterloggedStressStats(
+            int sections,
+            long waterloggedVoxels,
+            long plantFaces,
+            long fluidTopFaces,
+            long meshFaces,
+            int maxSectionFaces,
+            int maxMeshFaces
+    ) {
+        private String asLogFragment() {
+            return "waterloggedStress{sections=" + sections
+                    + ", waterloggedVoxels=" + waterloggedVoxels
+                    + ", plantFaces=" + plantFaces
+                    + ", fluidTopFaces=" + fluidTopFaces
+                    + ", meshFaces=" + meshFaces
+                    + ", maxSectionFaces=" + maxSectionFaces
+                    + ", maxMeshFaces=" + maxMeshFaces
+                    + "}";
         }
     }
 
