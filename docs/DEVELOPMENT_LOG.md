@@ -176,6 +176,15 @@ externalSemaphoreProbe{..., successful=...}
 - 本轮验证未启动 Minecraft：`check` 与 `rtNativeExternalGate` 均通过。`rtCoreSelfTest` 中 ERROR 日志仍是故意的 backend failure 负向测试；动态-only gate 断言 backend 能收到非地形 update 且 mesh counters 保持 0。硬件门禁结果：fluid 703 sections / averageCompletedFps≈68.08；masked 861 sections / averageCompletedFps≈67.47；micro dynamic deletion/block deletion 通过；stress 768 sections / averageCompletedFps≈76.82。
 - 这不是视觉完成：下一步必须为 particles/entities/drops/beams/sky/lights 添加 MC 外高压力 visual gate，再接入具体 extraction hooks、GPU dynamic buffers、RT shaders/material mapping 和 TLAS/light-grid 更新。
 
+## 2026-07-08 Dynamic Scene GPU SSBO and Sky Gate
+
+- 根因：动态场景更新以前只有在 `dispatchFrameIfDue` 真正执行时才会被 RT pipeline 记住。如果 sky/entity 更新到达时 world TLAS 仍在构建，后续 empty pump frame 可能用旧的空动态状态 dispatch，miss shader 就会退回固定蓝色背景，表现成开始正常、运行一段时间后蓝屏/白屏/静止。
+- 修复：`RendererFrameUpdate.hasChanges()` 现在包含 positive-revision dynamic update/clear；`VulkanRtDeviceContext.acceptFrameUpdate()` 在 ingest 阶段把 `DynamicRenderScene` 交给 `RtRayTracingPipeline.acceptDynamicSceneUpdate()`，不再等到 dispatch 阶段才捕获动态状态。positive-revision empty scene 明确表示清空保留的动态场景，普通 `DynamicRenderScene.empty()` 仍表示本帧无动态变化。
+- GPU 合同：RT descriptor 新增 binding 7 作为 dynamic scene SSBO。每个 frame slot 拥有独立 `dynamicSceneBuffer`，dispatch 前把最新保留的 dynamic scene 上传到当前 slot，避免 pending RT frame 与后续 sky/entity/material 刷新互相踩踏。`bootstrap.rmiss` 已读取 binding 7：空动态状态保持原固定 miss color；有效动态状态输出 sky gradient 和最多 8 个 celestial discs。
+- Telemetry：RT pipeline summary 现在记录 `dynamicSceneUploads`、`dynamicSceneRevisionChanges`、`latestDynamicSceneRevision`、`latestDynamicSceneElements`；`GuardedRtCore` 把动态 clear 也计入 dynamic frame，避免“清空场景”这种关键状态在日志里消失。
+- 新 gate：新增 `RtNativeDynamicSkySceneSelfTest` 与 Gradle 任务 `rtNativeDynamicSkySceneSelfTest`，并串入 `rtNativeExternalGate`。该硬件 MC 外测试使用 tiny terrain TLAS anchor、持续 dynamic-only sky/celestial 更新、command/fence 复用、sun/moon/gradient 像素断言、checksum drift 断言、clear-scene 断言和 dynamic upload telemetry 断言。
+- 验证：未启动 Minecraft。`check` 通过；`rtNativeDynamicSkySceneSelfTest` 通过，240 sustained frames / 61 dynamic updates / 238 completed frames / averageCompletedFps≈106.42 / 62 distinct checksums；`rtNativeExternalGate` 通过，dynamic sky averageCompletedFps≈106.42，fluid 703 sections / averageCompletedFps≈74.17，masked 861 sections / averageCompletedFps≈65.72，stress 768 sections / averageCompletedFps≈78.89，micro deletion/block deletion/high-res alpha 均通过。
+
 ## 常用验证命令
 
 离线验证：
@@ -188,6 +197,7 @@ $env:Path = "$env:JAVA_HOME\bin;$env:Path"
 $env:GRADLE_OPTS = '-Dfile.encoding=UTF-8'
 .\gradlew.bat rtCoreSelfTest --no-daemon --offline --console=plain
 .\gradlew.bat rtNativeMicroSceneSelfTest --no-daemon --offline --console=plain
+.\gradlew.bat rtNativeDynamicSkySceneSelfTest --no-daemon --offline --console=plain
 .\gradlew.bat rtNativeMaskedMaterialStressSelfTest --no-daemon --offline --console=plain
 .\gradlew.bat rtNativeFluidSceneSelfTest --no-daemon --offline --console=plain
 .\gradlew.bat rtNativeStressSceneSelfTest --no-daemon --offline --console=plain

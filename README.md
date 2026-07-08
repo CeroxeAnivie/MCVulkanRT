@@ -63,12 +63,15 @@ readback-shaped presentation.
   dropped items, particles, beams, celestial quads, and scene lights now have a
   separate immutable RTCore input contract instead of being hidden inside chunk
   section meshes.
+- GPU-visible dynamic scene SSBO in the RT pipeline. Each frame slot owns its
+  own dynamic scene buffer, so sky/celestial/light updates can be uploaded
+  without racing pending RT frames or terrain material descriptor refreshes.
 - Delayed Vulkan RT capability gate.
 - Production RTCore path that creates an independent Vulkan instance, logical
   device, queue, VMA allocator, command pool, device-address buffers,
   bootstrap BLAS/TLAS, section BLAS cache, world TLAS cache, minimal ray tracing
-  pipeline, shader binding table, double-buffered output images, runtime frame
-  snapshots, and an opt-in OpenGL/Vulkan GPU-to-GPU presentation path.
+  pipeline, shader binding table, bounded frame-slot output images, runtime
+  frame snapshots, and an opt-in OpenGL/Vulkan GPU-to-GPU presentation path.
 - Diagnostic overlay and smoke-test hooks for FPS, RT state, presentation gate
   state, memory/process observation, and bounded unattended Minecraft runs.
 
@@ -155,9 +158,9 @@ $env:GRADLE_OPTS = '-Dfile.encoding=UTF-8'
 .\gradlew.bat rtNativeExternalGate --no-daemon --offline --console=plain
 ```
 
-`rtNativeExternalGate` currently runs the micro dynamic scene, general stress
-scene, masked/cutout material stress scene, and fluid surface/drain stress
-scene without launching Minecraft.
+`rtNativeExternalGate` currently runs the micro dynamic scene, dynamic sky /
+celestial scene, general stress scene, masked/cutout material stress scene, and
+fluid surface/drain stress scene without launching Minecraft.
 
 Deploy the remapped jar to the local HMCL test version:
 

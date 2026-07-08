@@ -40,6 +40,7 @@ public final class RtCoreSelfTest {
         acceptsUpdatesAfterCapabilityGate();
         acceptsRtMeshBackfillUpdatesAfterCapabilityGate();
         acceptsDynamicOnlyUpdatesAfterCapabilityGate();
+        acceptsDynamicClearUpdatesAfterCapabilityGate();
         rejectsInvalidDynamicRenderSceneInputs();
         disablesUnsupportedCapability();
         disablesWhenNativeBackendFails();
@@ -188,6 +189,46 @@ public final class RtCoreSelfTest {
         require(summary.observedDynamicElements() == scene.totalElements(), "dynamic element count mismatch");
         require(summary.asLogFragment().contains("rtDynamicElements=" + scene.totalElements()),
                 "summary should expose dynamic element telemetry");
+    }
+
+    private static void acceptsDynamicClearUpdatesAfterCapabilityGate() {
+        DynamicRenderScene scene = new DynamicRenderScene(
+                42L,
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of()
+        );
+        RendererFrameUpdate update = RendererFrameUpdate.dynamicOnly(
+                emptyBatch(),
+                frameState(411L),
+                RendererUpdateLoop.BacklogSnapshot.empty(),
+                scene
+        );
+        int[] backendUpdates = {0};
+        GuardedRtCore rtCore = new GuardedRtCore((capability, scope) -> new GuardedRtCore.NativeBackend() {
+            @Override
+            public void acceptFrameUpdate(RendererFrameUpdate forwarded) {
+                require(forwarded.hasChanges(), "dynamic clear must still be a backend-visible update");
+                require(forwarded.hasDynamicSceneUpdate(), "dynamic clear should carry a scene revision");
+                require(!forwarded.hasDynamicContent(), "dynamic clear should not claim renderable dynamic elements");
+                require(forwarded.dynamicScene().equals(scene), "dynamic clear scene should be forwarded unchanged");
+                backendUpdates[0]++;
+            }
+
+            @Override
+            public String summary() {
+                return "nativeBackend=dynamicClearProbe";
+            }
+        });
+        rtCore.acceptCapability(capability(true));
+        rtCore.acceptFrameUpdate(update);
+
+        RtCore.Summary summary = rtCore.summary();
+        require(backendUpdates[0] == 1, "ready backend should receive one dynamic clear update");
+        require(summary.observedDynamicFrames() == 1L, "dynamic clear frame count mismatch");
+        require(summary.observedDynamicElements() == 0L, "dynamic clear should not add element telemetry");
     }
 
     private static void rejectsInvalidDynamicRenderSceneInputs() {

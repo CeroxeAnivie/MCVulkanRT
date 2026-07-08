@@ -331,6 +331,9 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     @Override
     public void acceptFrameUpdate(RendererFrameUpdate update) {
         Objects.requireNonNull(update, "update");
+        if (update.hasDynamicSceneUpdate()) {
+            rayTracingPipeline.acceptDynamicSceneUpdate(update.dynamicScene());
+        }
         if (update.hasTerrainChanges()) {
             sectionBlasCache.enqueue(
                     update.meshResult().builtMeshes().values(),
@@ -426,7 +429,12 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
             return false;
         }
         long previousDispatches = rayTracingPipeline.runtimeActivity().frameDispatches();
-        rayTracingPipeline.dispatchFrameIfDue(frameCommandContext, update.frameState(), frameDispatchUseful);
+        rayTracingPipeline.dispatchFrameIfDue(
+                frameCommandContext,
+                update.frameState(),
+                update.dynamicScene(),
+                frameDispatchUseful
+        );
         maybeLogWorldTlasDispatch(previousDispatches, frameDispatchUseful, readiness);
         return rayTracingPipeline.runtimeActivity().frameDispatches() > previousDispatches;
     }

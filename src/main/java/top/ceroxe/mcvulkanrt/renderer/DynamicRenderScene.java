@@ -51,6 +51,10 @@ public record DynamicRenderScene(
         return totalElements() > 0;
     }
 
+    public boolean hasSceneUpdate() {
+        return revision > 0L || hasRenderContent();
+    }
+
     public int totalElements() {
         return totalElements(primitives, particles, beams, celestialBodies, lights);
     }
