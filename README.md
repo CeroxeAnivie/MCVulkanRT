@@ -71,12 +71,14 @@ readback-shaped presentation.
 - GPU-visible dynamic scene SSBO in the RT pipeline. Each frame slot owns its
   own dynamic scene buffer, so sky/celestial/light updates can be uploaded
   without racing pending RT frames or terrain material descriptor refreshes.
-- Bounded GPU dynamic-object fast path for the first non-terrain visual closure:
-  raygen reads the per-slot dynamic scene SSBO and analytically intersects
-  primitive impostors, billboard particles, and beams against the camera ray,
-  using the terrain RT hit distance for occlusion. This is not the final
-  high-polygon entity BLAS/TLAS path, but it is RT-native and guarded outside
-  Minecraft.
+- First dynamic BLAS/TLAS path for non-terrain primitives. Renderer-owned
+  dynamic primitive facts are converted to temporary triangle geometry, built
+  into a dynamic BLAS, merged into the world TLAS, and freshness-gated so stale
+  dynamic TLAS revisions cannot be dispatched after update or clear.
+- Bounded SSBO dynamic fast path for streams that are not yet real geometry:
+  sky/celestial sampling, billboard particles, and beams still use the
+  per-frame-slot dynamic scene buffer while entity/drop/block-entity model
+  extraction and material parity are built out.
 - Delayed Vulkan RT capability gate.
 - Production RTCore path that creates an independent Vulkan instance, logical
   device, queue, VMA allocator, command pool, device-address buffers,
@@ -172,8 +174,9 @@ $env:GRADLE_OPTS = '-Dfile.encoding=UTF-8'
 `check` also runs the MC-free dynamic scene collector pressure test and the
 read-only hook signature audit. `rtNativeExternalGate` currently runs the micro
 dynamic scene, dynamic sky / celestial scene, dynamic primitive/particle/beam
-scene, general stress scene, masked/cutout material stress scene, and fluid
-surface/drain stress scene without launching Minecraft.
+scene, dynamic BLAS/TLAS replacement-and-clear stress scene, general stress
+scene, masked/cutout material stress scene, and fluid surface/drain stress
+scene without launching Minecraft.
 
 Deploy the remapped jar to the local HMCL test version:
 

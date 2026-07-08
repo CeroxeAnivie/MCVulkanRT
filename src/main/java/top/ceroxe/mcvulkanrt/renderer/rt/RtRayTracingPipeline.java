@@ -2247,9 +2247,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
         int celestialCount = active
                 ? Math.min(dynamicScene.celestialBodies().size(), MAX_DYNAMIC_CELESTIAL_BODIES)
                 : 0;
-        int primitiveCount = active
-                ? Math.min(dynamicScene.primitives().size(), MAX_DYNAMIC_PRIMITIVES)
-                : 0;
+        int primitiveCount = 0;
         int particleCount = active
                 ? Math.min(dynamicScene.particles().size(), MAX_DYNAMIC_PARTICLES)
                 : 0;

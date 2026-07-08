@@ -163,6 +163,18 @@ public final class RtNativeDynamicObjectSceneSelfTest {
                 Thread.sleep(PUMP_SLEEP_MILLIS);
             }
 
+            String dynamicSummaryBeforeClear = rtCore.summary().asLogFragment();
+            require(
+                    sumSummaryLong(dynamicSummaryBeforeClear, "submittedBuilds") > 0L
+                            && sumSummaryLong(dynamicSummaryBeforeClear, "completedBuilds") > 0L,
+                    "dynamic primitive did not build through the dynamic BLAS/TLAS path; summary="
+                            + dynamicSummaryBeforeClear
+            );
+            require(
+                    sumSummaryLong(dynamicSummaryBeforeClear, "observedDynamicInstances") > 0L,
+                    "world TLAS did not observe a dynamic BLAS instance; summary=" + dynamicSummaryBeforeClear
+            );
+
             DynamicRenderScene clearScene = new DynamicRenderScene(
                     10_000L + dynamicUpdates,
                     List.of(),
