@@ -47,6 +47,7 @@ public final class SectionMesher {
                 section.paletteSize(),
                 section.runCount(),
                 section::blockStateIdAt,
+                section::fluidBlockStateIdAt,
                 section::fluidAmountAt,
                 section::mapColorAt,
                 section::lightEmissionAt,
@@ -75,6 +76,7 @@ public final class SectionMesher {
                 sourcePaletteSize,
                 sourceRunCount,
                 section::blockStateIdAt,
+                section::fluidBlockStateIdAt,
                 section::fluidAmountAt,
                 section::mapColorAt,
                 section::lightEmissionAt,
@@ -88,19 +90,22 @@ public final class SectionMesher {
             int sourcePaletteSize,
             int sourceRunCount,
             VoxelIntAccessor blockStates,
+            VoxelIntAccessor fluidBlockStates,
             VoxelIntAccessor fluidAmounts,
             VoxelIntAccessor mapColors,
             VoxelIntAccessor lightEmissions,
             VoxelIntAccessor materialFlags,
             Map<FaceDirection, SectionVoxelSnapshot> neighborSections
     ) {
-        boolean[] renderable = new boolean[BLOCKS_PER_SECTION];
+        boolean[] blockRenderable = new boolean[BLOCKS_PER_SECTION];
+        boolean[] fluidRenderable = new boolean[BLOCKS_PER_SECTION];
         int[] blockStateValues = new int[BLOCKS_PER_SECTION];
+        int[] fluidBlockStateValues = new int[BLOCKS_PER_SECTION];
         int[] fluidValues = new int[BLOCKS_PER_SECTION];
         int[] mapColorValues = new int[BLOCKS_PER_SECTION];
         int[] lightEmissionValues = new int[BLOCKS_PER_SECTION];
         int[] materialFlagValues = new int[BLOCKS_PER_SECTION];
-        int renderableBlocks = 0;
+        int renderableFaceSources = 0;
 
         /*
          * Classification is the hot section-build path. Cache the per-block material
@@ -112,59 +117,99 @@ public final class SectionMesher {
                 for (int x = 0; x < SECTION_SIZE; x++) {
                     int index = linearIndex(x, y, z);
                     int blockStateId = blockStates.at(x, y, z);
+                    int fluidBlockStateId = fluidBlockStates.at(x, y, z);
                     int fluidAmount = fluidAmounts.at(x, y, z);
                     int flags = materialFlags.at(x, y, z);
                     blockStateValues[index] = blockStateId;
+                    fluidBlockStateValues[index] = fluidBlockStateId;
                     fluidValues[index] = fluidAmount;
                     mapColorValues[index] = mapColors.at(x, y, z);
                     lightEmissionValues[index] = lightEmissions.at(x, y, z);
                     materialFlagValues[index] = flags;
-                    boolean voxelRenderable = classifier.isRenderable(blockStateId, fluidAmount, flags);
-                    renderable[index] = voxelRenderable;
-                    if (voxelRenderable) {
-                        renderableBlocks++;
+                    boolean pureFluidBlock = isPureFluidBlock(blockStateId, fluidBlockStateId, fluidAmount, flags);
+                    boolean voxelBlockRenderable = !pureFluidBlock
+                            && classifier.isRenderable(blockStateId, 0, flags)
+                            && (flags & SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE) != 0;
+                    boolean voxelFluidRenderable = fluidAmount > 0 && fluidBlockStateId != 0;
+                    blockRenderable[index] = voxelBlockRenderable;
+                    fluidRenderable[index] = voxelFluidRenderable;
+                    if (voxelBlockRenderable) {
+                        renderableFaceSources++;
+                    }
+                    if (voxelFluidRenderable) {
+                        renderableFaceSources++;
                     }
                 }
             }
         }
 
-        List<SectionFace> faces = new ArrayList<>(Math.min(renderableBlocks * FACE_DIRECTIONS.length, 4096));
+        List<SectionFace> faces = new ArrayList<>(Math.min(renderableFaceSources * FACE_DIRECTIONS.length, 4096));
         for (int y = 0; y < SECTION_SIZE; y++) {
             for (int z = 0; z < SECTION_SIZE; z++) {
                 for (int x = 0; x < SECTION_SIZE; x++) {
                     int index = linearIndex(x, y, z);
-                    if (!renderable[index]) {
-                        continue;
-                    }
-
                     int blockStateId = blockStateValues[index];
                     int fluidAmount = fluidValues[index];
                     int flags = materialFlagValues[index];
-                    for (FaceDirection direction : FACE_DIRECTIONS) {
-                        if (shouldRenderFace(
-                                blockStateId,
-                                fluidAmount,
-                                flags,
-                                blockStateValues,
-                                fluidValues,
-                                materialFlagValues,
-                                neighborSections,
-                                direction,
-                                x,
-                                y,
-                                z
-                        )) {
-                            faces.add(new SectionFace(
+                    if (blockRenderable[index]) {
+                        for (FaceDirection direction : FACE_DIRECTIONS) {
+                            if (shouldRenderBlockFace(
+                                    blockStateId,
+                                    flags,
+                                    blockStateValues,
+                                    materialFlagValues,
+                                    neighborSections,
+                                    direction,
                                     x,
                                     y,
-                                    z,
-                                    direction,
-                                    blockStateId,
+                                    z
+                            )) {
+                                faces.add(new SectionFace(
+                                        x,
+                                        y,
+                                        z,
+                                        direction,
+                                        blockStateId,
+                                        0,
+                                        mapColorValues[index],
+                                        lightEmissionValues[index],
+                                        flags & ~SectionVoxelSnapshot.FLAG_LIQUID
+                                ));
+                            }
+                        }
+                    }
+
+                    if (fluidRenderable[index]) {
+                        int fluidBlockStateId = fluidBlockStateValues[index];
+                        int fluidFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                                | SectionVoxelSnapshot.FLAG_LIQUID
+                                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
+                        for (FaceDirection direction : FACE_DIRECTIONS) {
+                            if (shouldRenderFluidFace(
+                                    fluidBlockStateId,
                                     fluidAmount,
-                                    mapColorValues[index],
-                                    lightEmissionValues[index],
-                                    flags
-                            ));
+                                    blockStateValues,
+                                    fluidBlockStateValues,
+                                    fluidValues,
+                                    materialFlagValues,
+                                    neighborSections,
+                                    direction,
+                                    x,
+                                    y,
+                                    z
+                            )) {
+                                faces.add(new SectionFace(
+                                        x,
+                                        y,
+                                        z,
+                                        direction,
+                                        fluidBlockStateId,
+                                        fluidAmount,
+                                        mapColorValues[index],
+                                        lightEmissionValues[index],
+                                        fluidFlags
+                                ));
+                            }
                         }
                     }
                 }
@@ -174,12 +219,10 @@ public final class SectionMesher {
         return new SectionGeometrySnapshot(key, faces, sourcePaletteSize, sourceRunCount);
     }
 
-    private boolean shouldRenderFace(
+    private boolean shouldRenderBlockFace(
             int currentBlockStateId,
-            int currentFluidAmount,
             int currentMaterialFlags,
             int[] blockStateValues,
-            int[] fluidValues,
             int[] materialFlagValues,
             Map<FaceDirection, SectionVoxelSnapshot> neighborSections,
             FaceDirection direction,
@@ -194,10 +237,8 @@ public final class SectionMesher {
             int neighborIndex = linearIndex(neighborX, neighborY, neighborZ);
             return shouldRenderFaceAgainstNeighbor(
                     currentBlockStateId,
-                    currentFluidAmount,
                     currentMaterialFlags,
                     blockStateValues[neighborIndex],
-                    fluidValues[neighborIndex],
                     materialFlagValues[neighborIndex],
                     direction
             );
@@ -212,10 +253,8 @@ public final class SectionMesher {
         int wrappedZ = wrapToSection(neighborZ);
         return shouldRenderFaceAgainstNeighbor(
                 currentBlockStateId,
-                currentFluidAmount,
                 currentMaterialFlags,
                 neighborSection.blockStateIdAt(wrappedX, wrappedY, wrappedZ),
-                neighborSection.fluidAmountAt(wrappedX, wrappedY, wrappedZ),
                 neighborSection.materialFlagsAt(wrappedX, wrappedY, wrappedZ),
                 direction
         );
@@ -223,31 +262,13 @@ public final class SectionMesher {
 
     private static boolean shouldRenderFaceAgainstNeighbor(
             int currentBlockStateId,
-            int currentFluidAmount,
             int currentMaterialFlags,
             int neighborBlockStateId,
-            int neighborFluidAmount,
             int neighborMaterialFlags,
             FaceDirection direction
     ) {
         if ((neighborMaterialFlags & SectionVoxelSnapshot.FLAG_AIR) != 0) {
             return true;
-        }
-
-        /*
-         * Adjacent blocks that expose fluid but do not occlude neighbors are still a
-         * continuous volume, not six independent sheets per voxel. Letting same-fluid
-         * faces through turns oceans and caves into millions of internal RT triangles.
-         */
-        if (isSameLiquidVolume(
-                currentBlockStateId,
-                currentFluidAmount,
-                currentMaterialFlags,
-                neighborBlockStateId,
-                neighborFluidAmount,
-                neighborMaterialFlags
-        )) {
-            return false;
         }
 
         if (((currentMaterialFlags | neighborMaterialFlags) & SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN) != 0) {
@@ -263,22 +284,93 @@ public final class SectionMesher {
         return false;
     }
 
-    private static boolean isSameLiquidVolume(
-            int currentBlockStateId,
+    private static boolean isPureFluidBlock(
+            int blockStateId,
+            int fluidBlockStateId,
+            int fluidAmount,
+            int materialFlags
+    ) {
+        return fluidAmount > 0
+                && fluidBlockStateId != 0
+                && blockStateId == fluidBlockStateId
+                && (materialFlags & SectionVoxelSnapshot.FLAG_LIQUID) != 0;
+    }
+
+    private boolean shouldRenderFluidFace(
+            int currentFluidBlockStateId,
             int currentFluidAmount,
-            int currentMaterialFlags,
+            int[] blockStateValues,
+            int[] fluidBlockStateValues,
+            int[] fluidValues,
+            int[] materialFlagValues,
+            Map<FaceDirection, SectionVoxelSnapshot> neighborSections,
+            FaceDirection direction,
+            int x,
+            int y,
+            int z
+    ) {
+        int neighborX = x + direction.stepX();
+        int neighborY = y + direction.stepY();
+        int neighborZ = z + direction.stepZ();
+        if (insideSection(neighborX, neighborY, neighborZ)) {
+            int neighborIndex = linearIndex(neighborX, neighborY, neighborZ);
+            return shouldRenderFluidFaceAgainstNeighbor(
+                    currentFluidBlockStateId,
+                    currentFluidAmount,
+                    blockStateValues[neighborIndex],
+                    fluidBlockStateValues[neighborIndex],
+                    fluidValues[neighborIndex],
+                    materialFlagValues[neighborIndex]
+            );
+        }
+
+        SectionVoxelSnapshot neighborSection = neighborSections.get(direction);
+        if (neighborSection == null) {
+            return true;
+        }
+        int wrappedX = wrapToSection(neighborX);
+        int wrappedY = wrapToSection(neighborY);
+        int wrappedZ = wrapToSection(neighborZ);
+        return shouldRenderFluidFaceAgainstNeighbor(
+                currentFluidBlockStateId,
+                currentFluidAmount,
+                neighborSection.blockStateIdAt(wrappedX, wrappedY, wrappedZ),
+                neighborSection.fluidBlockStateIdAt(wrappedX, wrappedY, wrappedZ),
+                neighborSection.fluidAmountAt(wrappedX, wrappedY, wrappedZ),
+                neighborSection.materialFlagsAt(wrappedX, wrappedY, wrappedZ)
+        );
+    }
+
+    private static boolean shouldRenderFluidFaceAgainstNeighbor(
+            int currentFluidBlockStateId,
+            int currentFluidAmount,
             int neighborBlockStateId,
+            int neighborFluidBlockStateId,
             int neighborFluidAmount,
             int neighborMaterialFlags
     ) {
-        boolean currentLiquid = currentFluidAmount > 0
-                || (currentMaterialFlags & SectionVoxelSnapshot.FLAG_LIQUID) != 0;
-        boolean neighborLiquid = neighborFluidAmount > 0
-                || (neighborMaterialFlags & SectionVoxelSnapshot.FLAG_LIQUID) != 0;
-        return currentLiquid
-                && neighborLiquid
-                && currentBlockStateId == neighborBlockStateId
-                && currentFluidAmount == neighborFluidAmount;
+        if (isSameFluidVolume(currentFluidBlockStateId, currentFluidAmount, neighborFluidBlockStateId, neighborFluidAmount)) {
+            return false;
+        }
+        if ((neighborMaterialFlags & SectionVoxelSnapshot.FLAG_AIR) != 0) {
+            return true;
+        }
+        if ((neighborMaterialFlags & SectionVoxelSnapshot.FLAG_OCCLUDES_NEIGHBORS) != 0) {
+            return false;
+        }
+        return neighborBlockStateId == 0 || (neighborMaterialFlags & SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE) == 0;
+    }
+
+    private static boolean isSameFluidVolume(
+            int currentFluidBlockStateId,
+            int currentFluidAmount,
+            int neighborFluidBlockStateId,
+            int neighborFluidAmount
+    ) {
+        return currentFluidAmount > 0
+                && neighborFluidAmount > 0
+                && currentFluidBlockStateId != 0
+                && currentFluidBlockStateId == neighborFluidBlockStateId;
     }
 
     private static Boolean vanillaShouldRenderFace(

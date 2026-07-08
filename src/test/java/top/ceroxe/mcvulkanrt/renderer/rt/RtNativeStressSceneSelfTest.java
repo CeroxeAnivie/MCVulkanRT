@@ -61,6 +61,8 @@ public final class RtNativeStressSceneSelfTest {
             booleanProperty("mcvulkanrt.rt.stress.alphaCutout.enabled", true);
     private static final boolean EXPORT_SHARED_FRAME_ENABLED =
             booleanProperty("mcvulkanrt.rt.stress.exportSharedFrame.enabled", true);
+    private static final int SHARED_FRAME_EXPORT_SAMPLE_DELTA =
+            intProperty("mcvulkanrt.rt.stress.sharedFrameExportSampleDelta", 30);
     private static final int BLOCK_STATE_ID = 1;
     private static final int MIN_FOREGROUND_PIXELS = OUTPUT_WIDTH * OUTPUT_HEIGHT / 32;
     private static final Path SNAPSHOT_PATH =
@@ -209,10 +211,13 @@ public final class RtNativeStressSceneSelfTest {
                 );
                 if (EXPORT_SHARED_FRAME_ENABLED
                         && activity.latestCompletedFrameStateSequence() > lastExportedSharedFrameSequence) {
-                    lastExportedSharedFrameSequence = RtNativeStressGuards.exportCompletedSharedFrame(
+                    lastExportedSharedFrameSequence = RtNativeStressGuards.sampleCompletedSharedFrame(
                             rtCore,
+                            true,
                             activity.latestCompletedFrameStateSequence(),
                             lastExportedSharedFrameSequence,
+                            SHARED_FRAME_EXPORT_SAMPLE_DELTA,
+                            false,
                             "native stress frame " + frame
                     );
                 }
@@ -238,6 +243,15 @@ public final class RtNativeStressSceneSelfTest {
 
             long elapsedNanos = Math.max(1L, System.nanoTime() - phaseStartNanos);
             RtCore.RuntimeActivity finalActivity = rtCore.runtimeActivity();
+            lastExportedSharedFrameSequence = RtNativeStressGuards.sampleCompletedSharedFrame(
+                    rtCore,
+                    EXPORT_SHARED_FRAME_ENABLED,
+                    finalActivity.latestCompletedFrameStateSequence(),
+                    lastExportedSharedFrameSequence,
+                    SHARED_FRAME_EXPORT_SAMPLE_DELTA,
+                    true,
+                    "native stress final frame"
+            );
             double averageCompletedFps = completedFrameCount * 1_000_000_000.0D / elapsedNanos;
             require(
                     averageCompletedFps >= 15.0D,
@@ -310,10 +324,13 @@ public final class RtNativeStressSceneSelfTest {
             }
             if (EXPORT_SHARED_FRAME_ENABLED
                     && activity.latestCompletedFrameStateSequence() > lastExportedSharedFrameSequence) {
-                lastExportedSharedFrameSequence = RtNativeStressGuards.exportCompletedSharedFrame(
+                lastExportedSharedFrameSequence = RtNativeStressGuards.sampleCompletedSharedFrame(
                         rtCore,
+                        true,
                         activity.latestCompletedFrameStateSequence(),
                         lastExportedSharedFrameSequence,
+                        SHARED_FRAME_EXPORT_SAMPLE_DELTA,
+                        false,
                         "native stress drain frame " + frame
                 );
             }

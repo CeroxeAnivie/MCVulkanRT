@@ -30,6 +30,7 @@ public final class SceneDatabaseSelfTest {
         cullsFacesAcrossSectionBoundaries();
         cullsInternalSameLiquidFacesDuringMeshing();
         cullsSameLiquidFacesAcrossSectionBoundaries();
+        separatesWaterloggedBlockFacesFromFluidFaces();
         marksNeighborSectionsDirtyWhenBoundaryDependenciesChange();
         buildsSnapshotGeometryEquivalentToEncodedGeometry();
         preservesRendererMaterialFactsThroughMeshing();
@@ -513,6 +514,75 @@ public final class SceneDatabaseSelfTest {
                 "same-liquid neighbor section should hide the shared liquid boundary face");
         require(withNeighbor.faces().stream().noneMatch(face -> face.direction() == FaceDirection.POSITIVE_X),
                 "positive-X same-liquid boundary face should be removed");
+    }
+
+    private static void separatesWaterloggedBlockFacesFromFluidFaces() {
+        SectionKey key = new SectionKey(4, 0, 7);
+        int plantBlockStateId = 2_001;
+        int waterBlockStateId = 91;
+        int index = SectionVoxelSnapshot.localBlockIndex(8, 7, 8);
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] flags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        ids[index] = plantBlockStateId;
+        fluidIds[index] = waterBlockStateId;
+        fluids[index] = 8;
+        flags[index] = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
+
+        SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(
+                key,
+                ids,
+                fluidIds,
+                fluids,
+                mapColors,
+                lightEmissions,
+                flags,
+                false,
+                true
+        );
+        SectionGeometrySnapshot geometry = new SectionMesher().build(snapshot, 3, 3);
+
+        require(geometry.faces().stream().anyMatch(face -> face.blockStateId() == plantBlockStateId),
+                "waterlogged plant block model faces should still be emitted");
+        require(geometry.faces().stream().noneMatch(face ->
+                        face.blockStateId() == plantBlockStateId
+                                && (face.fluidAmount() > 0
+                                || (face.materialFlags() & SectionVoxelSnapshot.FLAG_LIQUID) != 0)),
+                "waterlogged plant block faces must not inherit fluid material state");
+        require(geometry.faces().stream().anyMatch(face ->
+                        face.blockStateId() == waterBlockStateId
+                                && face.fluidAmount() == 8
+                                && face.direction() == FaceDirection.POSITIVE_Y
+                                && (face.materialFlags() & SectionVoxelSnapshot.FLAG_LIQUID) != 0),
+                "waterlogged plant voxels must still emit an independent fluid top face");
+
+        SectionTriangleMesh mesh = new SectionMeshBuilder().build(geometry);
+        int[] meshBlockIds = mesh.faceBlockStateIds();
+        byte[] meshFluidAmounts = mesh.faceFluidAmounts();
+        byte[] meshMaterialFlags = mesh.faceMaterialFlags();
+        boolean sawPlantMeshFace = false;
+        boolean sawFluidMeshFace = false;
+        for (int face = 0; face < mesh.faceCount(); face++) {
+            int fluidAmount = Byte.toUnsignedInt(meshFluidAmounts[face]);
+            int materialFlags = Byte.toUnsignedInt(meshMaterialFlags[face]);
+            if (meshBlockIds[face] == plantBlockStateId) {
+                sawPlantMeshFace = true;
+                require(fluidAmount == 0, "plant mesh face must not carry fluid amount");
+                require((materialFlags & SectionVoxelSnapshot.FLAG_LIQUID) == 0,
+                        "plant mesh face must not carry liquid flag");
+            }
+            if (meshBlockIds[face] == waterBlockStateId && fluidAmount == 8) {
+                sawFluidMeshFace = true;
+                require((materialFlags & SectionVoxelSnapshot.FLAG_LIQUID) != 0,
+                        "fluid mesh face must carry liquid flag");
+            }
+        }
+        require(sawPlantMeshFace, "waterlogged plant mesh faces should survive mesh build");
+        require(sawFluidMeshFace, "waterlogged fluid mesh faces should survive mesh build");
     }
 
     private static void marksNeighborSectionsDirtyWhenBoundaryDependenciesChange() {

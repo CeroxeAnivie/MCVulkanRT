@@ -15,6 +15,11 @@ The long-term target is not a small visual tweak. The project aims for:
 - Hardware RT execution on correctly configured NVIDIA RTX 30-series or newer
   Windows systems, with RTX 5080/5090-class hardware used as the high-end
   optimization target while preserving diagnostics for lower RTX tiers.
+- Industrial-scale architecture changes are allowed when they serve the clear
+  0.1.0 direction: RTCore-native replacement rendering, GPU-to-GPU output,
+  Minecraft material/fluid/model parity, UE5-style resource lifetime discipline,
+  and high-pressure external gates. Do not preserve weak local structure just
+  because a correct fix crosses module boundaries.
 
 ## Current Capabilities
 

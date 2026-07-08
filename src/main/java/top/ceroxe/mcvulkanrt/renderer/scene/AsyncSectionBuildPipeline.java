@@ -325,6 +325,7 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
             SectionEncodedSnapshot encoded = new SectionEncodedSnapshot(
                     snapshot.key(),
                     new int[]{0},
+                    new int[]{0},
                     new byte[]{0},
                     new int[]{SectionVoxelSnapshot.NO_MAP_COLOR},
                     new byte[]{0},

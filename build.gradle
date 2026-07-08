@@ -72,6 +72,15 @@ tasks.withType(JavaExec).configureEach {
     javaLauncher = javaToolchains.launcherFor {
         languageVersion = JavaLanguageVersion.of(project.java_version as int)
     }
+    /*
+     * Hardware self-tests expose pressure knobs through mcvulkanrt.* system
+     * properties. Gradle does not forward command-line -D properties into
+     * JavaExec children automatically, so keep this explicit and narrowly
+     * scoped instead of copying the whole Gradle JVM property bag.
+     */
+    systemProperties(System.getProperties().findAll { key, ignored ->
+        key.toString().startsWith('mcvulkanrt.')
+    })
 }
 
 tasks.named('test') {

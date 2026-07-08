@@ -93,6 +93,15 @@ public final class SectionMeshBuilder {
         Set<Integer> emittedModelBlocks = new HashSet<>();
 
         for (SectionFace face : faces) {
+            if ((face.materialFlags() & SectionVoxelSnapshot.FLAG_LIQUID) != 0 && face.fluidAmount() > 0) {
+                RtTextureCatalog.FaceTexture texture = textureCache.computeIfAbsent(
+                        textureCacheKey(face.blockStateId(), face.direction()),
+                        ignored -> RtTextureCatalog.resolveFaceTexture(face.blockStateId(), face.direction())
+                );
+                emissions.add(QuadEmission.generated(face, texture));
+                continue;
+            }
+
             RtTextureCatalog.ModelQuads model = modelCache.computeIfAbsent(
                     face.blockStateId(),
                     RtTextureCatalog::resolveModelQuads

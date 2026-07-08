@@ -147,6 +147,17 @@ externalSemaphoreProbe{..., successful=...}
 - 最新 `rtNativeExternalGate` 已包含 fluid gate 并通过，未启动 Minecraft：fluid 703 sections / 180 sustained frames / 30 dynamic bursts / averageCompletedFps≈58.45；masked 861 sections / 240 sustained frames / 30 dynamic bursts / averageCompletedFps≈59.57；stress 768 sections / 420 sustained frames / 35 dynamic bursts / averageCompletedFps≈67.12。
 - `check` 已通过；`rtCoreSelfTest` 中两个 ERROR 日志来自刻意注入的 backend/update failure 测试，任务本身通过。
 
+## 2026-07-08 Waterlogged/Fluid Split 与性能主线
+
+- 本轮继续只读对照本机 UE5 源码 `D:\UnrealEngine-ue5-main`：重点落在 `FRayTracingShaderBindingTableInitializer`、`FRayTracingGeometrySegment`、VulkanRHI hit-group record 分配，以及 RDG `RegisterExternalTexture` / `UseExternalAccessMode` / `FRDGExternalAccessQueue` 的长期资源所有权模型。结论仍是只参考工程契约，不复制 UE5 源码。
+- MC 语义根因：block model path 与 `FluidRenderer` path 是两条输入链。当前代码已把 `SectionVoxelSnapshot` 扩展为同时携带 `blockStateId` 与 `fluidBlockStateId`；`ChunkSectionExtractor` 使用 `FluidState.createLegacyBlock()` 记录 fluid material；`SectionMesher` 分别发出 block face 与 fluid face，waterlogged plant/leaf/cross-plane face 不再继承 liquid flag 或 fluid amount，纯流体也不再重复发 block face。
+- MC 外重型 waterlogged preflight 已并入 `rtNativeFluidSceneSelfTest`：默认 1024 sections、65,536 waterlogged voxels，要求 plant faces 保持非 liquid，独立 fluid top faces 存在，并限制 pathological section face count。最新日志样本：`waterloggedStress{sections=1024, waterloggedVoxels=65536, plantFaces=393216, fluidTopFaces=245760, meshFaces=1785856, maxSectionFaces=1824, maxMeshFaces=1824}`。
+- Shared-frame 外部门禁改为采样导出：stress / masked / fluid gate 每 N 个 completed frame 导出一次 shared GPU frame，并强制最终导出。这样保留 GPU-to-GPU 正确性覆盖，同时避免把每帧 Win32 handle export 误当成 renderer 本体 FPS。
+- 最新 `rtNativeExternalGate check remapJar` 在 GraalVM Java 25 / offline Gradle 下通过，未启动 Minecraft：fluid 703 sections / 180 sustained frames / 30 dynamic bursts / averageCompletedFps≈59.63；masked 861 sections / 240 sustained frames / 30 dynamic bursts / averageCompletedFps≈57.81；stress 768 sections / 420 sustained frames / 35 dynamic bursts / averageCompletedFps≈67.08。产物为 `build/libs/MCVulkanRT-0.1.0.jar`。
+- `build.gradle` 现在会把 `mcvulkanrt.*` system properties 窄范围透传给 JavaExec 自测任务，方便调高/调低外部压力参数；不会把 Gradle JVM 的全部系统属性污染进测试进程。
+- 性能测量注意：默认外部 gate 内部含 6-8ms pump sleep，它是稳定性门禁，不是最大吞吐 benchmark。使用 `-Dmcvulkanrt.rt.stress.pumpSleepMillis=0 -Dmcvulkanrt.rt.stress.sustainedFrames=1200` 后，stress 场景约 109.38 completed FPS。这个数字说明睡眠不是唯一瓶颈；当前 frame path 仍受一帧一个临时 command/fence、diagnostic readback completion semantics、descriptor/TLAS/material churn 影响。
+- 方向决策已写入 README 和 TODO：只要服务 0.1.0 明确目标，允许大架构改造。下一条主线是把正常 GPU-to-GPU presentation 的 completed-frame 语义与 sampled CPU diagnostic snapshot 解耦，向 UE5-style persistent frame resources / explicit external access ownership 收敛。
+
 ## 常用验证命令
 
 离线验证：

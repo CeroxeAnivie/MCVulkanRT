@@ -105,6 +105,42 @@ final class RtNativeStressGuards {
         }
     }
 
+    static long sampleCompletedSharedFrame(
+            RtCore rtCore,
+            boolean enabled,
+            long completedFrameStateSequence,
+            long lastExportedSharedFrameSequence,
+            int minCompletedSequenceDelta,
+            boolean force,
+            String label
+    ) {
+        if (!enabled || completedFrameStateSequence < 0L) {
+            return lastExportedSharedFrameSequence;
+        }
+        if (!force
+                && lastExportedSharedFrameSequence >= 0L
+                && completedFrameStateSequence - lastExportedSharedFrameSequence < Math.max(1, minCompletedSequenceDelta)) {
+            long advertisedSharedSequence = rtCore.latestSharedFrameSequence();
+            require(
+                    advertisedSharedSequence >= lastExportedSharedFrameSequence,
+                    label + " shared GPU frame sequence regressed between sampled exports"
+                            + ", advertisedSharedSeq=" + advertisedSharedSequence
+                            + ", lastExportedSharedSeq=" + lastExportedSharedFrameSequence
+                            + ", completedSeq=" + completedFrameStateSequence
+                            + ", activity=" + rtCore.runtimeActivity().asLogFragment()
+                            + ", readiness=" + rtCore.sceneReadiness().asLogFragment()
+                            + ", summary=" + rtCore.summary().asLogFragment()
+            );
+            return lastExportedSharedFrameSequence;
+        }
+        return exportCompletedSharedFrame(
+                rtCore,
+                completedFrameStateSequence,
+                lastExportedSharedFrameSequence,
+                label
+        );
+    }
+
     static void assertSharedFrameReachedCompletedFrame(
             boolean enabled,
             long latestCompletedFrameStateSequence,
