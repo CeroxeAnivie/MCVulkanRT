@@ -138,7 +138,7 @@ public final class GuardedRtCore implements RtCore {
             lastMeshBatchBytes.set(update.meshResult().estimatedBytesInBatch());
             totalMeshBatchBytes.addAndGet(update.meshResult().estimatedBytesInBatch());
         }
-        if (update.hasDynamicContent()) {
+        if (update.hasDynamicSceneUpdate()) {
             observedDynamicFrames.incrementAndGet();
             observedDynamicElements.addAndGet(update.dynamicScene().totalElements());
         }

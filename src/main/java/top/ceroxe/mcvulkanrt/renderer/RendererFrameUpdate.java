@@ -124,8 +124,8 @@ public record RendererFrameUpdate(
             throw new IllegalArgumentException("dynamic-only frame update must not carry terrain changes");
         }
         DynamicRenderScene scene = Objects.requireNonNull(dynamicScene, "dynamicScene");
-        if (!scene.hasRenderContent()) {
-            throw new IllegalArgumentException("dynamic-only frame update requires dynamic render content");
+        if (!scene.hasSceneUpdate()) {
+            throw new IllegalArgumentException("dynamic-only frame update requires a dynamic scene update");
         }
         return new RendererFrameUpdate(batch, null, null, null, frameState, backlogSnapshot, scene);
     }
@@ -225,11 +225,15 @@ public record RendererFrameUpdate(
     }
 
     public boolean hasChanges() {
-        return hasTerrainChanges() || hasDynamicContent();
+        return hasTerrainChanges() || hasDynamicSceneUpdate();
     }
 
     public boolean hasTerrainChanges() {
         return batch.hasChanges();
+    }
+
+    public boolean hasDynamicSceneUpdate() {
+        return dynamicScene.hasSceneUpdate();
     }
 
     public boolean hasDynamicContent() {

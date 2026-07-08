@@ -39,6 +39,7 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.Objects;
 import top.ceroxe.mcvulkanrt.renderer.CameraRayMath;
+import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.RendererCore;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.RtPresentationBridge;
@@ -111,9 +112,16 @@ final class RtRayTracingPipeline implements AutoCloseable {
     private static final int FRAME_UNIFORMS_BINDING = 4;
     private static final int TEXTURE_RECORDS_BINDING = 5;
     private static final int TEXTURE_PIXELS_BINDING = 6;
+    private static final int DYNAMIC_SCENE_BINDING = 7;
+    private static final int MAX_DYNAMIC_CELESTIAL_BODIES = 8;
+    private static final int DYNAMIC_SCENE_VEC4_RECORDS = 5 + MAX_DYNAMIC_CELESTIAL_BODIES * 2;
+    private static final int DYNAMIC_SCENE_BUFFER_BYTES = DYNAMIC_SCENE_VEC4_RECORDS * 4 * Float.BYTES;
     private static final int MATERIAL_LOOKUP_STAGE_FLAGS =
             KHRRayTracingPipeline.VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR
                     | KHRRayTracingPipeline.VK_SHADER_STAGE_ANY_HIT_BIT_KHR;
+    private static final int DYNAMIC_SCENE_STAGE_FLAGS =
+            KHRRayTracingPipeline.VK_SHADER_STAGE_MISS_BIT_KHR
+                    | KHRRayTracingPipeline.VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR;
 
     private final VkDevice device;
     private final VkPhysicalDevice physicalDevice;
@@ -175,6 +183,11 @@ final class RtRayTracingPipeline implements AutoCloseable {
     private final Deque<PendingFrameSubmission> pendingFrameSubmissions = new ArrayDeque<>();
     private int nextFrameSlotIndex;
     private long activeDescriptorGeneration = 1L;
+    private DynamicRenderScene latestDynamicScene = DynamicRenderScene.empty();
+    private long dynamicSceneUploads;
+    private long dynamicSceneRevisionChanges;
+    private long latestDynamicSceneRevision;
+    private int latestDynamicSceneElements;
     private boolean closed;
 
     private RtRayTracingPipeline(
@@ -546,13 +559,23 @@ final class RtRayTracingPipeline implements AutoCloseable {
         return pendingFrameSubmissions.isEmpty();
     }
 
+    synchronized void acceptDynamicSceneUpdate(DynamicRenderScene dynamicScene) {
+        Objects.requireNonNull(dynamicScene, "dynamicScene");
+        if (closed) {
+            throw new IllegalStateException("ray tracing pipeline is already closed");
+        }
+        rememberDynamicSceneUpdate(dynamicScene);
+    }
+
     synchronized RtFrameSnapshot dispatchFrameIfDue(
             RtCommandContext commandContext,
             RendererFrameState frameState,
+            DynamicRenderScene dynamicScene,
             boolean presentationEligible
     ) {
         Objects.requireNonNull(commandContext, "commandContext");
         Objects.requireNonNull(frameState, "frameState");
+        Objects.requireNonNull(dynamicScene, "dynamicScene");
         if (closed) {
             throw new IllegalStateException("ray tracing pipeline is already closed");
         }
@@ -577,6 +600,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
             skippedPendingAsyncFrames++;
             return lastFrameReadback;
         }
+        DynamicRenderScene dispatchDynamicScene = resolveDynamicSceneForDispatch(dynamicScene);
 
         ensureFrameOutputResources(frameState);
         FrameSlot dispatchFrameSlot = acquireFrameSlotForDispatch();
@@ -610,6 +634,12 @@ final class RtRayTracingPipeline implements AutoCloseable {
                         frameState,
                         dispatchOutputImage,
                         WORLD_MODE
+                );
+                recordDynamicSceneUpload(
+                        commandBuffer,
+                        commandStack,
+                        dispatchFrameSlot.dynamicSceneBuffer(),
+                        dispatchDynamicScene
                 );
                 if (dispatchOutputImageLayout != VK10.VK_IMAGE_LAYOUT_GENERAL) {
                     recordImageLayoutTransition(
@@ -671,8 +701,26 @@ final class RtRayTracingPipeline implements AutoCloseable {
         if (!captureReadback && frameReadbackEnabled) {
             skippedReadbackIntervalFrames++;
         }
+        dynamicSceneUploads++;
         recordFrameDispatchTelemetry(System.nanoTime() - dispatchStart);
         return lastFrameReadback;
+    }
+
+    private DynamicRenderScene resolveDynamicSceneForDispatch(DynamicRenderScene dynamicScene) {
+        rememberDynamicSceneUpdate(dynamicScene);
+        return latestDynamicScene;
+    }
+
+    private void rememberDynamicSceneUpdate(DynamicRenderScene dynamicScene) {
+        if (!dynamicScene.hasSceneUpdate()) {
+            return;
+        }
+        if (dynamicScene.revision() != latestDynamicSceneRevision) {
+            dynamicSceneRevisionChanges++;
+        }
+        latestDynamicScene = dynamicScene;
+        latestDynamicSceneRevision = dynamicScene.revision();
+        latestDynamicSceneElements = dynamicScene.totalElements();
     }
 
     synchronized RtFrameSnapshot latestFrameSnapshot() {
@@ -1005,6 +1053,10 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 + ", frameReadbacks=" + frameReadbacks
                 + ", skippedReadbackIntervalFrames=" + skippedReadbackIntervalFrames
                 + ", skippedNoFrameSlots=" + skippedNoFrameSlots
+                + ", dynamicSceneUploads=" + dynamicSceneUploads
+                + ", dynamicSceneRevisionChanges=" + dynamicSceneRevisionChanges
+                + ", latestDynamicSceneRevision=" + latestDynamicSceneRevision
+                + ", latestDynamicSceneElements=" + latestDynamicSceneElements
                 + ", asyncFrameSubmissions=" + asyncFrameSubmissions
                 + ", asyncFrameCompletions=" + asyncFrameCompletions
                 + ", asyncFramePollsNotReady=" + asyncFramePollsNotReady
@@ -1196,7 +1248,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
     }
 
     private static long createDescriptorSetLayout(MemoryStack stack, VkDevice device) {
-        VkDescriptorSetLayoutBinding.Buffer bindings = VkDescriptorSetLayoutBinding.calloc(7, stack);
+        VkDescriptorSetLayoutBinding.Buffer bindings = VkDescriptorSetLayoutBinding.calloc(8, stack);
         bindings.get(0)
                 .binding(TLAS_BINDING)
                 .descriptorType(KHRAccelerationStructure.VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR)
@@ -1232,6 +1284,11 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 .descriptorType(VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
                 .descriptorCount(1)
                 .stageFlags(MATERIAL_LOOKUP_STAGE_FLAGS);
+        bindings.get(7)
+                .binding(DYNAMIC_SCENE_BINDING)
+                .descriptorType(VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+                .descriptorCount(1)
+                .stageFlags(DYNAMIC_SCENE_STAGE_FLAGS);
 
         VkDescriptorSetLayoutCreateInfo createInfo = VkDescriptorSetLayoutCreateInfo.calloc(stack)
                 .sType$Default()
@@ -1254,7 +1311,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 .descriptorCount(descriptorSetCount);
         poolSizes.get(2)
                 .type(VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
-                .descriptorCount(5 * descriptorSetCount);
+                .descriptorCount(6 * descriptorSetCount);
         VkDescriptorPoolCreateInfo createInfo = VkDescriptorPoolCreateInfo.calloc(stack)
                 .sType$Default()
                 .maxSets(descriptorSetCount)
@@ -1298,8 +1355,10 @@ final class RtRayTracingPipeline implements AutoCloseable {
             long topLevelAccelerationStructure,
             RtGpuImage outputImage,
             RtSceneMaterialTable sceneMaterialTable,
-            RtGpuBuffer frameUniformBuffer
+            RtGpuBuffer frameUniformBuffer,
+            RtGpuBuffer dynamicSceneBuffer
     ) {
+        Objects.requireNonNull(dynamicSceneBuffer, "dynamicSceneBuffer");
         VkWriteDescriptorSetAccelerationStructureKHR accelerationStructureInfo =
                 accelerationStructureDescriptorInfo(stack, topLevelAccelerationStructure);
 
@@ -1309,7 +1368,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 .imageView(outputImage.imageView())
                 .imageLayout(VK10.VK_IMAGE_LAYOUT_GENERAL);
 
-        VkDescriptorBufferInfo.Buffer bufferInfos = VkDescriptorBufferInfo.calloc(5, stack);
+        VkDescriptorBufferInfo.Buffer bufferInfos = VkDescriptorBufferInfo.calloc(6, stack);
         bufferInfos.get(0)
                 .buffer(sceneMaterialTable.sectionRecordBuffer())
                 .offset(0L)
@@ -1330,8 +1389,12 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 .buffer(sceneMaterialTable.texturePixelBuffer())
                 .offset(0L)
                 .range(sceneMaterialTable.texturePixelBufferBytes());
+        bufferInfos.get(5)
+                .buffer(dynamicSceneBuffer.buffer())
+                .offset(0L)
+                .range(DYNAMIC_SCENE_BUFFER_BYTES);
 
-        VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(7, stack);
+        VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(8, stack);
         writeTopLevelAccelerationStructureDescriptor(writes.get(0), descriptorSet, accelerationStructureInfo);
         writes.get(1)
                 .sType$Default()
@@ -1370,6 +1433,12 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 descriptorSet,
                 TEXTURE_PIXELS_BINDING,
                 bufferInfos.get(4)
+        );
+        writeStorageBufferDescriptor(
+                writes.get(7),
+                descriptorSet,
+                DYNAMIC_SCENE_BINDING,
+                bufferInfos.get(5)
         );
         VK10.vkUpdateDescriptorSets(device, writes, null);
     }
@@ -1685,6 +1754,15 @@ final class RtRayTracingPipeline implements AutoCloseable {
         );
     }
 
+    private static RtGpuBuffer createDynamicSceneBuffer(VkDevice device, long allocator) {
+        return RtGpuBuffer.createDeviceAddressBuffer(
+                device,
+                allocator,
+                DYNAMIC_SCENE_BUFFER_BYTES,
+                VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+        );
+    }
+
     private static RtGpuBuffer createReadbackBuffer(VkDevice device, long allocator, int width, int height) {
         return RtGpuBuffer.createHostVisibleBuffer(
                 device,
@@ -1757,31 +1835,52 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 if (descriptorSets[index] == 0L) {
                     throw new IllegalArgumentException("descriptor set handle must not be null");
                 }
-                RtGpuImage outputImage = createOutputImage(
-                        physicalDevice,
-                        device,
-                        extent.width(),
-                        extent.height(),
-                        externalOutputDedicatedAllocation
-                );
-                RtGpuBuffer readbackBuffer = createReadbackBuffer(device, allocator, extent.width(), extent.height());
-                updateDescriptors(
-                        stack,
-                        device,
-                        descriptorSets[index],
-                        topLevelAccelerationStructure,
-                        outputImage,
-                        sceneMaterialTable,
-                        frameUniformBuffer
-                );
-                frameSlots[index] = new FrameSlot(
-                        index,
-                        descriptorSets[index],
-                        outputImage,
-                        readbackBuffer,
-                        VK10.VK_IMAGE_LAYOUT_UNDEFINED,
-                        descriptorGeneration
-                );
+                RtGpuImage outputImage = null;
+                RtGpuBuffer readbackBuffer = null;
+                RtGpuBuffer dynamicSceneBuffer = null;
+                try {
+                    outputImage = createOutputImage(
+                            physicalDevice,
+                            device,
+                            extent.width(),
+                            extent.height(),
+                            externalOutputDedicatedAllocation
+                    );
+                    readbackBuffer = createReadbackBuffer(device, allocator, extent.width(), extent.height());
+                    dynamicSceneBuffer = createDynamicSceneBuffer(device, allocator);
+                    updateDescriptors(
+                            stack,
+                            device,
+                            descriptorSets[index],
+                            topLevelAccelerationStructure,
+                            outputImage,
+                            sceneMaterialTable,
+                            frameUniformBuffer,
+                            dynamicSceneBuffer
+                    );
+                    frameSlots[index] = new FrameSlot(
+                            index,
+                            descriptorSets[index],
+                            outputImage,
+                            readbackBuffer,
+                            dynamicSceneBuffer,
+                            VK10.VK_IMAGE_LAYOUT_UNDEFINED,
+                            descriptorGeneration
+                    );
+                    outputImage = null;
+                    readbackBuffer = null;
+                    dynamicSceneBuffer = null;
+                } finally {
+                    if (dynamicSceneBuffer != null) {
+                        dynamicSceneBuffer.close();
+                    }
+                    if (readbackBuffer != null) {
+                        readbackBuffer.close();
+                    }
+                    if (outputImage != null) {
+                        outputImage.close();
+                    }
+                }
             }
             return frameSlots;
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
@@ -2112,6 +2211,92 @@ final class RtRayTracingPipeline implements AutoCloseable {
         );
     }
 
+    private static void recordDynamicSceneUpload(
+            VkCommandBuffer commandBuffer,
+            MemoryStack stack,
+            RtGpuBuffer dynamicSceneBuffer,
+            DynamicRenderScene dynamicScene
+    ) {
+        Objects.requireNonNull(dynamicSceneBuffer, "dynamicSceneBuffer");
+        Objects.requireNonNull(dynamicScene, "dynamicScene");
+        byte[] packedScene = packDynamicScene(dynamicScene);
+        recordByteArrayUpload(commandBuffer, dynamicSceneBuffer.buffer(), 0L, packedScene);
+        recordMemoryBarrier(
+                commandBuffer,
+                stack,
+                VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK10.VK_ACCESS_SHADER_READ_BIT,
+                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR
+        );
+    }
+
+    static byte[] packDynamicScene(DynamicRenderScene dynamicScene) {
+        Objects.requireNonNull(dynamicScene, "dynamicScene");
+        ByteBuffer buffer = ByteBuffer.allocate(DYNAMIC_SCENE_BUFFER_BYTES).order(ByteOrder.LITTLE_ENDIAN);
+        boolean active = dynamicScene.hasSceneUpdate();
+        int celestialCount = active
+                ? Math.min(dynamicScene.celestialBodies().size(), MAX_DYNAMIC_CELESTIAL_BODIES)
+                : 0;
+        putUvec4(
+                buffer,
+                (int) dynamicScene.revision(),
+                (int) (dynamicScene.revision() >>> Integer.SIZE),
+                celestialCount,
+                active ? 1 : 0
+        );
+
+        SkyPalette skyPalette = SkyPalette.from(dynamicScene, active);
+        putVec4(buffer, skyPalette.zenithRed(), skyPalette.zenithGreen(), skyPalette.zenithBlue(), active ? 1.0F : 0.0F);
+        putVec4(buffer, skyPalette.horizonRed(), skyPalette.horizonGreen(), skyPalette.horizonBlue(), skyPalette.intensity());
+
+        DirectionalLight directionalLight = DirectionalLight.from(dynamicScene, active);
+        putVec4(
+                buffer,
+                directionalLight.directionX(),
+                directionalLight.directionY(),
+                directionalLight.directionZ(),
+                directionalLight.intensity()
+        );
+        putVec4(
+                buffer,
+                directionalLight.red(),
+                directionalLight.green(),
+                directionalLight.blue(),
+                directionalLight.castsShadow() ? 1.0F : 0.0F
+        );
+
+        for (int index = 0; index < MAX_DYNAMIC_CELESTIAL_BODIES; index++) {
+            if (index < celestialCount) {
+                DynamicRenderScene.CelestialBody body = dynamicScene.celestialBodies().get(index);
+                putVec4(
+                        buffer,
+                        body.directionX(),
+                        body.directionY(),
+                        body.directionZ(),
+                        body.angularRadius()
+                );
+            } else {
+                putVec4(buffer, 0.0F, 0.0F, 0.0F, 0.0F);
+            }
+        }
+        for (int index = 0; index < MAX_DYNAMIC_CELESTIAL_BODIES; index++) {
+            if (index < celestialCount) {
+                DynamicRenderScene.CelestialBody body = dynamicScene.celestialBodies().get(index);
+                putUvec4(
+                        buffer,
+                        body.rgba8(),
+                        body.kind().ordinal(),
+                        body.textureKey(),
+                        Float.floatToRawIntBits(body.brightness())
+                );
+            } else {
+                putUvec4(buffer, 0, 0, 0, 0);
+            }
+        }
+        return buffer.array();
+    }
+
     static byte[] packFrameUniforms(RendererFrameState frameState, int outputWidth, int outputHeight, int renderMode) {
         Objects.requireNonNull(frameState, "frameState");
         if (!frameState.valid()) {
@@ -2170,6 +2355,144 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 false,
                 false
         );
+    }
+
+    private record SkyPalette(
+            float zenithRed,
+            float zenithGreen,
+            float zenithBlue,
+            float horizonRed,
+            float horizonGreen,
+            float horizonBlue,
+            float intensity
+    ) {
+        private static SkyPalette from(DynamicRenderScene dynamicScene, boolean active) {
+            if (!active) {
+                float red = 92.0F / 255.0F;
+                float green = 148.0F / 255.0F;
+                float blue = 224.0F / 255.0F;
+                return new SkyPalette(red, green, blue, red, green, blue, 0.0F);
+            }
+            for (DynamicRenderScene.SceneLight light : dynamicScene.lights()) {
+                if (light.kind() == DynamicRenderScene.LightKind.SKY) {
+                    float intensity = clamp(light.intensity(), 0.0F, 4.0F);
+                    float scale = clamp(0.35F + intensity * 0.25F, 0.0F, 1.5F);
+                    float red = clamp(rgbRed(light.rgb8()) * scale, 0.0F, 1.0F);
+                    float green = clamp(rgbGreen(light.rgb8()) * scale, 0.0F, 1.0F);
+                    float blue = clamp(rgbBlue(light.rgb8()) * scale, 0.0F, 1.0F);
+                    return new SkyPalette(
+                            red,
+                            green,
+                            blue,
+                            mix(red, 0.78F, 0.45F),
+                            mix(green, 0.86F, 0.45F),
+                            mix(blue, 1.0F, 0.45F),
+                            intensity
+                    );
+                }
+            }
+            return new SkyPalette(
+                    0.20F,
+                    0.43F,
+                    0.95F,
+                    0.62F,
+                    0.78F,
+                    1.0F,
+                    1.0F
+            );
+        }
+    }
+
+    private record DirectionalLight(
+            float directionX,
+            float directionY,
+            float directionZ,
+            float intensity,
+            float red,
+            float green,
+            float blue,
+            boolean castsShadow
+    ) {
+        private static DirectionalLight from(DynamicRenderScene dynamicScene, boolean active) {
+            if (!active) {
+                return none();
+            }
+            for (DynamicRenderScene.SceneLight light : dynamicScene.lights()) {
+                if (light.kind() == DynamicRenderScene.LightKind.SUN
+                        || light.kind() == DynamicRenderScene.LightKind.MOON
+                        || light.kind() == DynamicRenderScene.LightKind.SKY) {
+                    return new DirectionalLight(
+                            light.directionX(),
+                            light.directionY(),
+                            light.directionZ(),
+                            clamp(light.intensity(), 0.0F, 64.0F),
+                            rgbRed(light.rgb8()),
+                            rgbGreen(light.rgb8()),
+                            rgbBlue(light.rgb8()),
+                            light.castsShadow()
+                    );
+                }
+            }
+            for (DynamicRenderScene.CelestialBody body : dynamicScene.celestialBodies()) {
+                if (body.kind() == DynamicRenderScene.CelestialKind.SUN
+                        || body.kind() == DynamicRenderScene.CelestialKind.MOON) {
+                    return new DirectionalLight(
+                            body.directionX(),
+                            body.directionY(),
+                            body.directionZ(),
+                            clamp(body.brightness(), 0.0F, 64.0F),
+                            rgbaRed(body.rgba8()),
+                            rgbaGreen(body.rgba8()),
+                            rgbaBlue(body.rgba8()),
+                            true
+                    );
+                }
+            }
+            return none();
+        }
+
+        private static DirectionalLight none() {
+            return new DirectionalLight(0.0F, -1.0F, 0.0F, 0.0F, 1.0F, 1.0F, 1.0F, false);
+        }
+    }
+
+    private static float rgbRed(int rgb8) {
+        return ((rgb8 >>> 16) & 0xff) / 255.0F;
+    }
+
+    private static float rgbGreen(int rgb8) {
+        return ((rgb8 >>> 8) & 0xff) / 255.0F;
+    }
+
+    private static float rgbBlue(int rgb8) {
+        return (rgb8 & 0xff) / 255.0F;
+    }
+
+    private static float rgbaRed(int rgba8) {
+        return (rgba8 & 0xff) / 255.0F;
+    }
+
+    private static float rgbaGreen(int rgba8) {
+        return ((rgba8 >>> 8) & 0xff) / 255.0F;
+    }
+
+    private static float rgbaBlue(int rgba8) {
+        return ((rgba8 >>> 16) & 0xff) / 255.0F;
+    }
+
+    private static float mix(float left, float right, float alpha) {
+        return left * (1.0F - alpha) + right * alpha;
+    }
+
+    private static float clamp(float value, float min, float max) {
+        return Math.max(min, Math.min(max, value));
+    }
+
+    private static void putUvec4(ByteBuffer target, int x, int y, int z, int w) {
+        target.putInt(x);
+        target.putInt(y);
+        target.putInt(z);
+        target.putInt(w);
     }
 
     private static void putVec4(ByteBuffer target, float x, float y, float z, float w) {
@@ -2654,6 +2977,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
         private final long descriptorSet;
         private final RtGpuImage outputImage;
         private final RtGpuBuffer readbackBuffer;
+        private final RtGpuBuffer dynamicSceneBuffer;
         private int imageLayout;
         private long descriptorGeneration;
         private boolean closed;
@@ -2663,6 +2987,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 long descriptorSet,
                 RtGpuImage outputImage,
                 RtGpuBuffer readbackBuffer,
+                RtGpuBuffer dynamicSceneBuffer,
                 int imageLayout,
                 long descriptorGeneration
         ) {
@@ -2679,6 +3004,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
             this.descriptorSet = descriptorSet;
             this.outputImage = Objects.requireNonNull(outputImage, "outputImage");
             this.readbackBuffer = Objects.requireNonNull(readbackBuffer, "readbackBuffer");
+            this.dynamicSceneBuffer = Objects.requireNonNull(dynamicSceneBuffer, "dynamicSceneBuffer");
             this.imageLayout = imageLayout;
             this.descriptorGeneration = descriptorGeneration;
         }
@@ -2697,6 +3023,10 @@ final class RtRayTracingPipeline implements AutoCloseable {
 
         private RtGpuBuffer readbackBuffer() {
             return readbackBuffer;
+        }
+
+        private RtGpuBuffer dynamicSceneBuffer() {
+            return dynamicSceneBuffer;
         }
 
         private int imageLayout() {
@@ -2725,6 +3055,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
                     + ", layout=" + imageLayoutName(imageLayout)
                     + ", descriptorGeneration=" + descriptorGeneration
                     + ", extent=" + outputImage.width() + "x" + outputImage.height()
+                    + ", dynamicSceneBuffer=0x" + Long.toHexString(dynamicSceneBuffer.buffer())
                     + ", exportable=" + outputImage.exportableWin32Memory()
                     + "}";
         }
@@ -2737,9 +3068,18 @@ final class RtRayTracingPipeline implements AutoCloseable {
             closed = true;
             RuntimeException firstFailure = null;
             try {
-                readbackBuffer.close();
+                dynamicSceneBuffer.close();
             } catch (RuntimeException ex) {
                 firstFailure = ex;
+            }
+            try {
+                readbackBuffer.close();
+            } catch (RuntimeException ex) {
+                if (firstFailure == null) {
+                    firstFailure = ex;
+                } else {
+                    firstFailure.addSuppressed(ex);
+                }
             }
             try {
                 outputImage.close();

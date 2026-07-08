@@ -218,7 +218,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
             if (stillPending) {
                 budgetLimitedBatches.incrementAndGet();
             }
-            if (dynamicScene.hasRenderContent()) {
+            if (dynamicScene.hasSceneUpdate()) {
                 RendererFrameUpdate update =
                         RendererFrameUpdate.dynamicOnly(batch, frameState, backlogSnapshot(), dynamicScene);
                 lastChangedUpdate.set(update);
@@ -271,7 +271,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
         );
         lastChangedUpdate.set(update);
         long changed = changedBatches.incrementAndGet();
-        if (dynamicScene.hasRenderContent()) {
+        if (dynamicScene.hasSceneUpdate()) {
             drainedDynamicScenes.incrementAndGet();
             drainedDynamicElements.addAndGet(dynamicScene.totalElements());
         }
@@ -337,7 +337,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
     public void submitDynamicScene(DynamicRenderScene dynamicScene) {
         DynamicRenderScene scene = Objects.requireNonNull(dynamicScene, "dynamicScene");
         pendingDynamicScene.set(scene);
-        if (scene.hasRenderContent()) {
+        if (scene.hasSceneUpdate()) {
             submittedDynamicScenes.incrementAndGet();
         }
     }
