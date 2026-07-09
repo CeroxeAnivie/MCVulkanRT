@@ -337,7 +337,7 @@ public final class RtTextureCatalog {
                 Direction minecraftDirection = toMinecraftDirection(direction);
                 for (BlockStateModelPart part : parts) {
                     for (BakedQuad quad : part.getQuads(minecraftDirection)) {
-                        quads.add(modelQuadFromBakedQuad(quad, direction));
+                        quads.add(modelQuadFromBakedQuad(quad, direction, true));
                         directionalQuadCounts[direction.ordinal()]++;
                     }
                 }
@@ -345,7 +345,7 @@ public final class RtTextureCatalog {
 
             for (BlockStateModelPart part : parts) {
                 for (BakedQuad quad : part.getQuads(null)) {
-                    quads.add(modelQuadFromBakedQuad(quad, directionFromQuad(quad)));
+                    quads.add(modelQuadFromBakedQuad(quad, directionFromQuad(quad), false));
                 }
             }
 
@@ -404,11 +404,12 @@ public final class RtTextureCatalog {
         );
     }
 
-    private static ModelQuad modelQuadFromBakedQuad(BakedQuad quad, FaceDirection direction) {
+    private static ModelQuad modelQuadFromBakedQuad(BakedQuad quad, FaceDirection direction, boolean directionalCull) {
         return new ModelQuad(
                 normalizedQuadPositions(quad),
                 direction,
-                faceTextureFromQuadVertexOrder(quad)
+                faceTextureFromQuadVertexOrder(quad),
+                directionalCull
         );
     }
 
@@ -1113,7 +1114,7 @@ public final class RtTextureCatalog {
         }
     }
 
-    record ModelQuad(float[] positions, FaceDirection direction, FaceTexture texture) {
+    record ModelQuad(float[] positions, FaceDirection direction, FaceTexture texture, boolean directionalCull) {
         ModelQuad {
             positions = Arrays.copyOf(Objects.requireNonNull(positions, "positions"), positions.length);
             if (positions.length != QUAD_POSITION_FLOATS) {

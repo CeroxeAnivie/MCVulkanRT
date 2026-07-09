@@ -1362,10 +1362,14 @@ public final class RtPresentationBridge implements AutoCloseable {
     }
 
     static boolean reusableVisualHoldFrame(long frameStateSequence, long expectedFrameStateSequence) {
-        if (frameStateSequence < 0L) {
-            return false;
-        }
-        return expectedFrameStateSequence < 0L || frameStateSequence <= expectedFrameStateSequence;
+        /*
+         * Visual hold used to allow any older frame, which made the bridge look
+         * smooth while silently compositing a stale TLAS/material snapshot over
+         * Minecraft's current camera. UE-style front-buffer reuse is only safe
+         * while the previous output is still inside the same freshness fence as
+         * a normal shared frame; beyond that, vanilla must remain visible.
+         */
+        return sharedFramePresentable(frameStateSequence, expectedFrameStateSequence);
     }
 
     static boolean sharedFrameFreshEnough(long sharedFrameSequence, long expectedFrameStateSequence) {

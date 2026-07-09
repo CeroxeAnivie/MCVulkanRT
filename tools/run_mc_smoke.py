@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -50,6 +51,7 @@ RT_PRESENTATION_MARKER = "rt presentation frame ready:"
 RT_PRESENTATION_SHARED_BLIT_MARKER = "rt gpu shared presentation frame ready:"
 RT_RENDER_REPLACEMENT_MARKER = "rt render replacement frame accepted:"
 RT_RENDER_REPLACEMENT_FAIL_CLOSED_MARKER = "rt render replacement fail-closed:"
+RT_RENDER_REPLACEMENT_VANILLA_FALLBACK_MARKER = "rt render replacement vanilla fallback:"
 RT_PRESENTATION_GATED_MARKER = "rt presentation gated"
 SMOKE_SCREENSHOT_MARKER = "mcvulkanrt smoke screenshot saved:"
 SMOKE_AUTO_WORLD_MARKER = "mcvulkanrt smoke auto world creating:"
@@ -63,6 +65,15 @@ DEFAULT_SMOKE_WORLD_NAME = "MCVulkanRT Smoke World"
 EARLY_FAILURE_MARKERS = (
     "nativeBackendFailure=",
     "rtCoreState=DISABLED_BACKEND_FAILURE",
+)
+FORBIDDEN_RENDER_REPLACEMENT_MARKERS = (
+    RT_RENDER_REPLACEMENT_VANILLA_FALLBACK_MARKER,
+    "lastSharedLag=staleVisualHoldFrame",
+    "staleVisualHoldFrame:",
+)
+FORBIDDEN_RENDER_REPLACEMENT_COUNTERS = (
+    "vanillaFallback",
+    "visualHeldStaleBlits",
 )
 DEFAULT_EXPECTED_MARKERS = (
     HOOK_AUDIT_MARKER,
@@ -413,12 +424,19 @@ def main() -> int:
         if args.require_smoke_screenshot
         else None
     )
+    render_replacement_requested = (
+        not args.disable_render_replacement
+        and (
+            args.enable_render_replacement
+            or args.require_render_replacement
+            or args.require_gpu_shared_presentation
+        )
+    )
     presentation_requested = (
         args.enable_presentation
         or args.require_presentation
         or args.require_gated_presentation
-        or args.enable_render_replacement
-        or args.require_render_replacement
+        or render_replacement_requested
         or args.enable_gpu_shared_presentation
         or args.require_gpu_shared_presentation
     )
@@ -459,19 +477,12 @@ def main() -> int:
         ),
         *(
             ["-Dmcvulkanrt.renderReplacement.enabled=true"]
-            if (
-                not args.disable_render_replacement
-                and (
-                    args.enable_render_replacement
-                    or args.require_render_replacement
-                    or args.require_gpu_shared_presentation
-                )
-            )
+            if render_replacement_requested
             else []
         ),
         *(
             ["-Dmcvulkanrt.renderReplacement.failClosed.enabled=true"]
-            if args.enable_render_replacement_fail_closed
+            if render_replacement_requested or args.enable_render_replacement_fail_closed
             else []
         ),
         *(
@@ -690,7 +701,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--enable-gpu-shared-presentation",
         action="store_true",
-        help="Enable the guarded Vulkan/OpenGL shared-image presentation path with CPU upload fallback.",
+        help="Enable the guarded Vulkan/OpenGL shared-image presentation path; stale or fallback output is a failure.",
     )
     parser.add_argument(
         "--require-gpu-shared-presentation",
@@ -750,16 +761,16 @@ def parse_args() -> argparse.Namespace:
         "--enable-render-replacement",
         action="store_true",
         help=(
-            "Exercise the guarded LevelRenderer replacement path. Rejected RT frames keep vanilla world "
-            "rendering visible unless --enable-render-replacement-fail-closed is also set."
+            "Exercise the guarded LevelRenderer replacement path. Rejected RT frames fail closed; "
+            "vanilla/OpenGL fallback is treated as a smoke failure."
         ),
     )
     parser.add_argument(
         "--enable-render-replacement-fail-closed",
         action="store_true",
         help=(
-            "When render replacement is enabled, cancel vanilla and clear the world target on rejected RT frames. "
-            "Use only for bounded diagnostics that must not show vanilla fallback."
+            "Legacy compatibility flag. Render replacement is fail-closed by default and this option cannot "
+            "re-enable fallback."
         ),
     )
     parser.add_argument(
@@ -1211,6 +1222,22 @@ def watch_process(
             runtime_audit.sample_if_due()
             log_text = read_fresh_log(log_path, start_time)
             found.update(markers_in_log(log_text, expected_markers))
+            forbidden_reason = forbidden_smoke_reason(log_text)
+            if forbidden_reason:
+                runtime_audit.sample(force=True)
+                return_code = terminate_process(process)
+                print(f"forbidden_smoke_log={forbidden_reason}")
+                print_result(
+                    found,
+                    expected_markers,
+                    return_code,
+                    log_text,
+                    read_output_tail(output_path),
+                    runtime_audit.summary_lines(),
+                    screenshot_summary(smoke_screenshot_path, start_time),
+                    terminated_by_harness=True,
+                )
+                return 1
             if len(found) == len(expected_markers):
                 runtime_audit.sample(force=True)
                 if detach_after_markers:
@@ -1296,6 +1323,10 @@ def watch_process(
         runtime_audit.sample(force=True)
         return_code = terminate_process(process)
         harness_success = len(found) == len(expected_markers)
+        forbidden_reason = forbidden_smoke_reason(log_text)
+        if forbidden_reason:
+            print(f"forbidden_smoke_log={forbidden_reason}")
+            harness_success = False
         print_result(
             found,
             expected_markers,
@@ -1377,6 +1408,20 @@ def read_fresh_log(log_path: Path, start_time: float) -> str:
 
 def markers_in_log(log_text: str, expected_markers: tuple[str, ...]) -> set[str]:
     return {marker for marker in expected_markers if marker in log_text}
+
+
+def forbidden_smoke_reason(log_text: str) -> str:
+    for marker in FORBIDDEN_RENDER_REPLACEMENT_MARKERS:
+        if marker in log_text:
+            return marker
+    for counter in FORBIDDEN_RENDER_REPLACEMENT_COUNTERS:
+        if positive_log_counter(log_text, counter):
+            return f"{counter}>0"
+    return ""
+
+
+def positive_log_counter(log_text: str, counter: str) -> bool:
+    return re.search(rf"\b{re.escape(counter)}=([1-9][0-9]*)\b", log_text) is not None
 
 
 def unique_markers(markers: tuple[str, ...]) -> tuple[str, ...]:
@@ -1753,6 +1798,7 @@ def interesting_log_lines(log_text: str) -> list[str]:
         "rt pipeline status",
         "rt render replacement frame accepted",
         "rt render replacement fail-closed",
+        "rt render replacement vanilla fallback",
         "rt presentation gated",
         "rtPresentation",
         "mcvulkanrt smoke auto world",

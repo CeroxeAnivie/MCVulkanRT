@@ -41,6 +41,8 @@ public final class SceneDatabaseSelfTest {
         tracksGeometryCacheBudgetPressure();
         evictsOldGeometryStagingWhenBudgetIsExceeded();
         buildsTriangleMeshFromSectionGeometry();
+        keepsBakedModelLightingDirectionsWhenCubeFacesAreCulled();
+        emitsBakedModelQuadsWithPerDirectionLightingAndVanillaCull();
         emitsOutwardTriangleWindingForEachFaceDirection();
         appliesGeometryBatchesToMeshCache();
         tracksMeshCacheBudgetPressure();
@@ -878,6 +880,151 @@ public final class SceneDatabaseSelfTest {
         short[] positions = mesh.vertexPositions();
         positions[0] = 99;
         require(mesh.vertexPositions()[0] != 99, "mesh vertex accessor must not expose internal array");
+    }
+
+    private static void keepsBakedModelLightingDirectionsWhenCubeFacesAreCulled() {
+        SectionKey key = new SectionKey(0, 0, 0);
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] flags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int center = SectionVoxelSnapshot.localBlockIndex(1, 1, 1);
+        ids[center] = 77;
+        flags[center] = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN
+                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
+
+        for (FaceDirection direction : FaceDirection.values()) {
+            int neighborIndex = SectionVoxelSnapshot.localBlockIndex(
+                    1 + direction.stepX(),
+                    1 + direction.stepY(),
+                    1 + direction.stepZ()
+            );
+            ids[neighborIndex] = 11;
+            flags[neighborIndex] = SectionVoxelSnapshot.FLAG_OCCLUDES_NEIGHBORS;
+        }
+
+        SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(
+                key,
+                ids,
+                fluids,
+                mapColors,
+                lightEmissions,
+                flags,
+                false,
+                false
+        );
+        SectionGeometrySnapshot cubeGeometry = new SectionMesher(
+                VoxelMaterialClassifier.DEFAULT_CONSERVATIVE,
+                blockStateId -> false
+        ).build(snapshot, 2, 7);
+        require(cubeGeometry.faceCount() == 0,
+                "fully occluded generated cube should not emit visible faces");
+
+        SectionGeometrySnapshot bakedGeometry = new SectionMesher(
+                VoxelMaterialClassifier.DEFAULT_CONSERVATIVE,
+                blockStateId -> blockStateId == 77
+        ).build(snapshot, 2, 7);
+        long bakedSourceFaces = bakedGeometry.faces().stream()
+                .filter(face -> face.blockStateId() == 77)
+                .count();
+        long visibleBakedFaces = bakedGeometry.faces().stream()
+                .filter(face -> face.blockStateId() == 77)
+                .filter(SectionFace::faceVisible)
+                .count();
+        require(bakedSourceFaces == FaceDirection.values().length,
+                "baked model blocks must keep all six lighting directions even when cube faces are culled");
+        require(visibleBakedFaces == 0,
+                "culled baked model direction sources must not masquerade as vanilla-visible faces");
+    }
+
+    private static void emitsBakedModelQuadsWithPerDirectionLightingAndVanillaCull() {
+        int blockStateId = 77;
+        RtTextureCatalog.FaceTexture texture = RtTextureCatalog.FaceTexture.missing();
+        RtTextureCatalog.ModelQuads model = new RtTextureCatalog.ModelQuads(
+                false,
+                java.util.List.of(
+                        new RtTextureCatalog.ModelQuad(
+                                testQuadPositions(),
+                                FaceDirection.NEGATIVE_X,
+                                texture,
+                                true
+                        ),
+                        new RtTextureCatalog.ModelQuad(
+                                testQuadPositions(),
+                                FaceDirection.POSITIVE_X,
+                                texture,
+                                true
+                        ),
+                        new RtTextureCatalog.ModelQuad(
+                                testQuadPositions(),
+                                FaceDirection.POSITIVE_Y,
+                                texture,
+                                false
+                        )
+                )
+        );
+
+        int hiddenNegativeXLight = VanillaQuadLighting.packVertex(16, 16, 0.25F);
+        int positiveXLight = VanillaQuadLighting.packVertex(80, 96, 0.75F);
+        int positiveYLight = VanillaQuadLighting.packVertex(144, 160, 1.0F);
+        java.util.List<SectionFace> faces = java.util.List.of(
+                litFace(FaceDirection.NEGATIVE_X, blockStateId, false, hiddenNegativeXLight),
+                litFace(FaceDirection.POSITIVE_X, blockStateId, true, positiveXLight),
+                litFace(FaceDirection.POSITIVE_Y, blockStateId, false, positiveYLight)
+        );
+
+        SectionTriangleMesh mesh = new SectionMeshBuilder(
+                ignored -> model,
+                (ignoredBlockStateId, ignoredDirection) -> texture
+        ).build(new SectionGeometrySnapshot(new SectionKey(0, 0, 0), faces, 1, 1));
+
+        require(mesh.faceCount() == 2,
+                "baked model builder must skip hidden directional quads and keep unculled quads");
+        require(Byte.toUnsignedInt(mesh.faceDirections()[0]) == FaceDirection.POSITIVE_X.ordinal(),
+                "first emitted baked quad should be the visible positive-X directional quad");
+        require(Byte.toUnsignedInt(mesh.faceDirections()[1]) == FaceDirection.POSITIVE_Y.ordinal(),
+                "second emitted baked quad should be the unculled positive-Y quad");
+        require(mesh.faceVertexLighting0()[0] == positiveXLight,
+                "directional baked quad must use its own direction lighting, not the first block face");
+        require(mesh.faceVertexLighting0()[1] == positiveYLight,
+                "unculled baked quad must prefer its geometric direction lighting");
+    }
+
+    private static SectionFace litFace(
+            FaceDirection direction,
+            int blockStateId,
+            boolean faceVisible,
+            int vertexLighting
+    ) {
+        return new SectionFace(
+                1,
+                1,
+                1,
+                direction,
+                blockStateId,
+                0,
+                SectionVoxelSnapshot.packMapColorAndLight(0x2255AA, 0, 0),
+                0,
+                SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                        | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN
+                        | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN,
+                faceVisible,
+                vertexLighting,
+                vertexLighting,
+                vertexLighting,
+                vertexLighting
+        );
+    }
+
+    private static float[] testQuadPositions() {
+        return new float[]{
+                0.0F, 0.0F, 0.0F,
+                1.0F, 0.0F, 0.0F,
+                1.0F, 1.0F, 0.0F,
+                0.0F, 1.0F, 0.0F
+        };
     }
 
     private static void emitsOutwardTriangleWindingForEachFaceDirection() {
