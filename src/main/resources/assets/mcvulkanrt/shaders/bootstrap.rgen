@@ -25,6 +25,13 @@ layout(set = 0, binding = 7, std430) readonly buffer DynamicSceneBuffer
     vec4 skyHorizon;
     vec4 primaryLightDirectionIntensity;
     vec4 primaryLightColorFlags;
+    vec4 lightmapFactors0;
+    vec4 lightmapFactors1;
+    vec4 lightmapBlockTint;
+    vec4 lightmapSkyColor;
+    vec4 lightmapAmbientColor;
+    vec4 lightmapNightVisionColor;
+    uvec4 lightmapPackedRgba[64];
     vec4 celestialDirectionRadius[8];
     uvec4 celestialColorKind[8];
     vec4 primitivePositionRadius[64];
@@ -40,6 +47,7 @@ layout(set = 0, binding = 7, std430) readonly buffer DynamicSceneBuffer
 
 const uint WORLD_MODE = 0u;
 const uint BOOTSTRAP_MODE = 1u;
+const uint CAMERA_MEDIUM_NONE = 0u;
 const uint MAX_DYNAMIC_PRIMITIVES = 64u;
 const uint MAX_DYNAMIC_PARTICLES = 256u;
 const uint MAX_DYNAMIC_BEAMS = 32u;
@@ -58,6 +66,47 @@ vec3 unpackRgba8(uint packedRgba)
 float unpackAlpha8(uint packedRgba)
 {
     return float((packedRgba >> 24u) & 0xffu) / 255.0;
+}
+
+float cameraMediumDensity()
+{
+    if (frame.frameInfo.w == CAMERA_MEDIUM_NONE) {
+        return 0.0;
+    }
+    return max(uintBitsToFloat(frame.reserved.y), 0.0);
+}
+
+vec3 cameraMediumColor()
+{
+    if (frame.frameInfo.w == CAMERA_MEDIUM_NONE) {
+        return vec3(0.0);
+    }
+    return unpackRgba8(frame.reserved.x);
+}
+
+vec3 applyCameraMediumFog(vec3 color, float travelDistance)
+{
+    float density = cameraMediumDensity();
+    if (density <= 0.0) {
+        return color;
+    }
+
+    /*
+     * MC camera fog is a full-frame medium effect, not a property of the first
+     * surface hit.  Apply it after terrain/dynamic composition so every visible
+     * object inside the fluid volume is absorbed consistently.  Lava-like media
+     * use high density and alpha, collapsing distant detail instead of letting
+     * enclosed rooms stay readable through the fluid.
+     */
+    vec3 mediumColor = cameraMediumColor();
+    float alpha = unpackAlpha8(frame.reserved.x);
+    float distance = clamp(travelDistance, 0.0, 1024.0);
+    float extinction = exp(-density * distance);
+    float scatter = 1.0 - extinction;
+    vec3 fogColor = mix(mediumColor * 0.55, mediumColor * 1.15, clamp(alpha, 0.0, 1.0));
+    vec3 absorbed = color * extinction + fogColor * scatter;
+    float opacity = clamp(alpha * scatter, 0.0, 1.0);
+    return mix(color, absorbed, opacity);
 }
 
 vec3 shadeDynamicColor(uint packedRgba, float shade)
@@ -154,8 +203,9 @@ bool intersectBeam(vec3 origin, vec3 direction, vec3 startPoint, vec3 endPoint, 
     return true;
 }
 
-vec4 shadeDynamicScene(vec3 rayOrigin, vec3 rayDirection, float maxHitT)
+vec4 shadeDynamicScene(vec3 rayOrigin, vec3 rayDirection, float maxHitT, out float dynamicHitT)
 {
+    dynamicHitT = maxHitT;
     if (dynamicScene.info.w == 0u) {
         return vec4(0.0);
     }
@@ -230,6 +280,7 @@ vec4 shadeDynamicScene(vec3 rayOrigin, vec3 rayDirection, float maxHitT)
         }
     }
 
+    dynamicHitT = bestT;
     return vec4(bestColor, bestAlpha);
 }
 
@@ -287,12 +338,16 @@ void main()
         0
     );
     vec4 terrainPayload = payload;
+    float mediumTravelDistance = terrainPayload.a > 0.0 ? terrainPayload.a : rayTMax;
     if (frame.frameInfo.z == WORLD_MODE) {
         float terrainHitT = terrainPayload.a > 0.0 ? terrainPayload.a : rayTMax;
-        vec4 dynamicPayload = shadeDynamicScene(rayOrigin, rayDirection, terrainHitT);
+        float dynamicHitT;
+        vec4 dynamicPayload = shadeDynamicScene(rayOrigin, rayDirection, terrainHitT, dynamicHitT);
         if (dynamicPayload.a > 0.0) {
             terrainPayload.rgb = mix(terrainPayload.rgb, dynamicPayload.rgb, clamp(dynamicPayload.a, 0.0, 1.0));
+            mediumTravelDistance = min(mediumTravelDistance, dynamicHitT);
         }
+        terrainPayload.rgb = applyCameraMediumFog(terrainPayload.rgb, mediumTravelDistance);
     }
     payload = vec4(terrainPayload.rgb, 1.0);
     imageStore(outputImage, ivec2(x, y), payload);

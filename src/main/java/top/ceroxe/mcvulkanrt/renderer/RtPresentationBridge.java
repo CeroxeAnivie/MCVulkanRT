@@ -46,6 +46,7 @@ public final class RtPresentationBridge implements AutoCloseable {
     private ByteBuffer uploadBuffer;
     private int uploadBufferBytes;
     private long lastUploadedSequence = -1L;
+    private long lastPresentedUploadSequence = -1L;
     private long lastSharedSequence = -1L;
     private long calls;
     private long uploads;
@@ -54,6 +55,9 @@ public final class RtPresentationBridge implements AutoCloseable {
     private long sharedImports;
     private long sharedBlits;
     private long sharedCachedBlits;
+    private long heldBlits;
+    private long visualHeldBlits;
+    private long visualHeldStaleBlits;
     private long sharedSemaphoreWaits;
     private long sharedSemaphoreWaitSkippedAlreadySatisfied;
     private long sharedSemaphoreWaitSkippedFenceSatisfied;
@@ -135,6 +139,10 @@ public final class RtPresentationBridge implements AutoCloseable {
                 skippedMissingSnapshot++;
                 return false;
             }
+            if (!cpuReadbackSnapshotPresentable(snapshot.frameStateSequence(), expectedFrameStateSequence)) {
+                skippedStaleSnapshot++;
+                return false;
+            }
             ensureTarget(snapshot.width(), snapshot.height());
             if (lastUploadedSequence != snapshot.frameStateSequence()) {
                 uploadSnapshot(snapshot);
@@ -145,11 +153,116 @@ public final class RtPresentationBridge implements AutoCloseable {
             presentationTarget.blitAndBlendToTexture(mainTarget.getColorTextureView(), mainTarget.getDepthTextureView());
             recordBlitTelemetry(System.nanoTime() - blitStart);
             blits++;
+            lastPresentedUploadSequence = snapshot.frameStateSequence();
             recordPresentedFrame();
             return true;
         } catch (RuntimeException | LinkageError ex) {
             failures++;
             lastFailure = ex.getClass().getSimpleName() + ": " + ex.getMessage();
+            destroyRenderThreadResources();
+            return false;
+        } finally {
+            presentTiming.record(System.nanoTime() - presentStart);
+        }
+    }
+
+    public boolean presentLastFrame(RenderTarget mainTarget, RtCore rtCore, long expectedFrameStateSequence) {
+        long presentStart = System.nanoTime();
+        calls++;
+        try {
+            if (!enabled()) {
+                skippedDisabled++;
+                return false;
+            }
+            if (!RenderSystem.isOnRenderThread()) {
+                skippedWrongThread++;
+                return false;
+            }
+            if (mainTarget == null || mainTarget.getColorTextureView() == null) {
+                skippedMissingTarget++;
+                return false;
+            }
+            if (rtCore != null && tryPresentCachedSharedFrame(
+                    mainTarget,
+                    rtCore,
+                    expectedFrameStateSequence,
+                    CachedSharedPresentationMode.HELD_FRESH
+            )) {
+                heldBlits++;
+                return true;
+            }
+            if (presentationTarget == null || lastPresentedUploadSequence < 0L) {
+                skippedMissingSnapshot++;
+                return false;
+            }
+            if (!heldCpuReadbackBlitAvailable(lastPresentedUploadSequence, true, expectedFrameStateSequence)) {
+                skippedStaleSnapshot++;
+                return false;
+            }
+            long blitStart = System.nanoTime();
+            presentationTarget.blitAndBlendToTexture(mainTarget.getColorTextureView(), mainTarget.getDepthTextureView());
+            recordBlitTelemetry(System.nanoTime() - blitStart);
+            blits++;
+            heldBlits++;
+            recordPresentedFrame();
+            return true;
+        } catch (RuntimeException | LinkageError ex) {
+            failures++;
+            lastFailure = "presentLastFrame:" + ex.getClass().getSimpleName() + ": " + ex.getMessage();
+            destroyRenderThreadResources();
+            return false;
+        } finally {
+            presentTiming.record(System.nanoTime() - presentStart);
+        }
+    }
+
+    public boolean presentVisualHoldFrame(RenderTarget mainTarget, RtCore rtCore, long expectedFrameStateSequence) {
+        long presentStart = System.nanoTime();
+        calls++;
+        try {
+            if (!enabled()) {
+                skippedDisabled++;
+                return false;
+            }
+            if (!RenderSystem.isOnRenderThread()) {
+                skippedWrongThread++;
+                return false;
+            }
+            if (mainTarget == null || mainTarget.getColorTextureView() == null) {
+                skippedMissingTarget++;
+                return false;
+            }
+            if (rtCore != null && tryPresentCachedSharedFrame(
+                    mainTarget,
+                    rtCore,
+                    expectedFrameStateSequence,
+                    CachedSharedPresentationMode.HELD_VISUAL_ONLY
+            )) {
+                heldBlits++;
+                visualHeldBlits++;
+                recordVisualHoldStaleness(lastSharedSequence, expectedFrameStateSequence);
+                return true;
+            }
+            if (presentationTarget == null || lastPresentedUploadSequence < 0L) {
+                skippedMissingSnapshot++;
+                return false;
+            }
+            if (!visualHeldCpuReadbackBlitAvailable(lastPresentedUploadSequence, true, expectedFrameStateSequence)) {
+                skippedStaleSnapshot++;
+                return false;
+            }
+            long blitStart = System.nanoTime();
+            presentationTarget.blitAndBlendToTexture(mainTarget.getColorTextureView(), mainTarget.getDepthTextureView());
+            recordBlitTelemetry(System.nanoTime() - blitStart);
+            blits++;
+            heldBlits++;
+            visualHeldBlits++;
+            recordVisualHoldStaleness(lastPresentedUploadSequence, expectedFrameStateSequence);
+            recordPresentedFrame();
+            return true;
+        } catch (RuntimeException | LinkageError ex) {
+            failures++;
+            lastFailure = "presentVisualHoldFrame:" + ex.getClass().getSimpleName() + ": " + ex.getMessage();
             destroyRenderThreadResources();
             return false;
         } finally {
@@ -169,6 +282,9 @@ public final class RtPresentationBridge implements AutoCloseable {
                 sharedImports,
                 sharedBlits,
                 sharedCachedBlits,
+                heldBlits,
+                visualHeldBlits,
+                visualHeldStaleBlits,
                 sharedSemaphoreWaits,
                 sharedSemaphoreWaitSkippedAlreadySatisfied,
                 sharedSemaphoreWaitSkippedFenceSatisfied,
@@ -332,7 +448,8 @@ public final class RtPresentationBridge implements AutoCloseable {
             if (tryPresentCachedSharedFrame(
                     mainTarget,
                     rtCore,
-                    snapshot == null ? expectedFrameStateSequence : snapshot.frameStateSequence()
+                    snapshot == null ? expectedFrameStateSequence : snapshot.frameStateSequence(),
+                    CachedSharedPresentationMode.FRESH_CURRENT
             )) {
                 return true;
             }
@@ -458,20 +575,21 @@ public final class RtPresentationBridge implements AutoCloseable {
     private boolean tryPresentCachedSharedFrame(
             RenderTarget mainTarget,
             RtCore rtCore,
-            long expectedFrameStateSequence
+            long expectedFrameStateSequence,
+            CachedSharedPresentationMode mode
     ) {
         long latestSharedSequence = rtCore.latestSharedFrameSequence();
-        if (!cachedSharedBlitAvailable(
-                latestSharedSequence,
-                lastSharedSequence,
-                sharedImport != null,
-                expectedFrameStateSequence
-        )) {
+        if (!cachedSharedFrameAvailable(mode, latestSharedSequence, expectedFrameStateSequence)) {
             return false;
         }
 
         try {
-            recordSharedLagIfNeeded(latestSharedSequence, expectedFrameStateSequence);
+            long presentedSequence = mode == CachedSharedPresentationMode.FRESH_CURRENT
+                    ? latestSharedSequence
+                    : lastSharedSequence;
+            if (mode != CachedSharedPresentationMode.HELD_VISUAL_ONLY) {
+                recordSharedLagIfNeeded(presentedSequence, expectedFrameStateSequence);
+            }
             MainTargetInterop targetInfo = cachedMainTargetInterop(mainTarget);
             long mainColorTexture = targetInfo.colorTextureHandle();
             if (!targetInfo.openGlExternalMemoryCandidate() || mainColorTexture == 0L) {
@@ -487,7 +605,7 @@ public final class RtPresentationBridge implements AutoCloseable {
             }
 
             sharedSemaphoreWaitSkippedAlreadySatisfied++;
-            lastSharedWaitedSequence = latestSharedSequence;
+            lastSharedWaitedSequence = presentedSequence;
             lastSharedSourceWidth = sharedImport.width;
             lastSharedSourceHeight = sharedImport.height;
             lastSharedTargetWidth = mainTarget.width;
@@ -517,6 +635,34 @@ public final class RtPresentationBridge implements AutoCloseable {
             lastSharedFailure = "cachedSharedBlit:" + ex.getClass().getSimpleName() + ": " + ex.getMessage();
             return false;
         }
+    }
+
+    private boolean cachedSharedFrameAvailable(
+            CachedSharedPresentationMode mode,
+            long latestSharedSequence,
+            long expectedFrameStateSequence
+    ) {
+        long importedFrameSequence = sharedImport == null ? -1L : sharedImport.frameStateSequence();
+        return switch (mode) {
+            case FRESH_CURRENT -> cachedSharedBlitAvailable(
+                    latestSharedSequence,
+                    lastSharedSequence,
+                    sharedImport != null,
+                    expectedFrameStateSequence
+            );
+            case HELD_FRESH -> heldSharedBlitAvailable(
+                    lastSharedSequence,
+                    sharedImport != null,
+                    importedFrameSequence,
+                    expectedFrameStateSequence
+            );
+            case HELD_VISUAL_ONLY -> visualHeldSharedBlitAvailable(
+                    lastSharedSequence,
+                    sharedImport != null,
+                    importedFrameSequence,
+                    expectedFrameStateSequence
+            );
+        };
     }
 
     private MainTargetInterop cachedMainTargetInterop(RenderTarget mainTarget) {
@@ -747,6 +893,7 @@ public final class RtPresentationBridge implements AutoCloseable {
             }
 
             SharedImport imported = new SharedImport(
+                    sharedImage.frameStateSequence(),
                     sharedImage.vulkanImage(),
                     sharedImage.vulkanMemory(),
                     sharedImage.width(),
@@ -823,6 +970,7 @@ public final class RtPresentationBridge implements AutoCloseable {
             presentationTarget.destroyBuffers();
             presentationTarget = null;
             lastUploadedSequence = -1L;
+            lastPresentedUploadSequence = -1L;
         }
     }
 
@@ -873,6 +1021,14 @@ public final class RtPresentationBridge implements AutoCloseable {
         lastPresentedNanos = now;
     }
 
+    private void recordVisualHoldStaleness(long frameStateSequence, long expectedFrameStateSequence) {
+        if (sharedFrameFreshEnough(frameStateSequence, expectedFrameStateSequence)) {
+            return;
+        }
+        visualHeldStaleBlits++;
+        lastSharedLag = staleVisualHoldFrameReason(frameStateSequence, expectedFrameStateSequence);
+    }
+
     private long presentationFpsTenths() {
         if (firstPresentedNanos == 0L || lastPresentedNanos <= firstPresentedNanos || blits <= 1L) {
             return 0L;
@@ -903,6 +1059,9 @@ public final class RtPresentationBridge implements AutoCloseable {
             long sharedImports,
             long sharedBlits,
             long sharedCachedBlits,
+            long heldBlits,
+            long visualHeldBlits,
+            long visualHeldStaleBlits,
             long sharedSemaphoreWaits,
             long sharedSemaphoreWaitSkippedAlreadySatisfied,
             long sharedSemaphoreWaitSkippedFenceSatisfied,
@@ -986,6 +1145,9 @@ public final class RtPresentationBridge implements AutoCloseable {
                     + ", sharedImports=" + sharedImports
                     + ", sharedBlits=" + sharedBlits
                     + ", sharedCachedBlits=" + sharedCachedBlits
+                    + ", heldBlits=" + heldBlits
+                    + ", visualHeldBlits=" + visualHeldBlits
+                    + ", visualHeldStaleBlits=" + visualHeldStaleBlits
                     + ", sharedSemaphoreWaits=" + sharedSemaphoreWaits
                     + ", sharedSemaphoreWaitSkippedAlreadySatisfied=" + sharedSemaphoreWaitSkippedAlreadySatisfied
                     + ", sharedSemaphoreWaitSkippedFenceSatisfied=" + sharedSemaphoreWaitSkippedFenceSatisfied
@@ -1140,6 +1302,72 @@ public final class RtPresentationBridge implements AutoCloseable {
                 && sharedFramePresentable(latestSharedSequence, expectedFrameStateSequence);
     }
 
+    static boolean heldSharedBlitAvailable(
+            long lastPresentedSharedSequence,
+            boolean hasCachedSharedImport,
+            long importedFrameStateSequence
+    ) {
+        return heldSharedBlitAvailable(
+                lastPresentedSharedSequence,
+                hasCachedSharedImport,
+                importedFrameStateSequence,
+                -1L
+        );
+    }
+
+    static boolean heldSharedBlitAvailable(
+            long lastPresentedSharedSequence,
+            boolean hasCachedSharedImport,
+            long importedFrameStateSequence,
+            long expectedFrameStateSequence
+    ) {
+        return hasCachedSharedImport
+                && lastPresentedSharedSequence >= 0L
+                && importedFrameStateSequence == lastPresentedSharedSequence
+                && sharedFramePresentable(lastPresentedSharedSequence, expectedFrameStateSequence);
+    }
+
+    static boolean heldCpuReadbackBlitAvailable(
+            long lastUploadedSequence,
+            boolean hasPresentationTarget,
+            long expectedFrameStateSequence
+    ) {
+        return hasPresentationTarget
+                && lastUploadedSequence >= 0L
+                && sharedFramePresentable(lastUploadedSequence, expectedFrameStateSequence);
+    }
+
+    static boolean visualHeldSharedBlitAvailable(
+            long lastPresentedSharedSequence,
+            boolean hasCachedSharedImport,
+            long importedFrameStateSequence,
+            long expectedFrameStateSequence
+    ) {
+        return hasCachedSharedImport
+                && reusableVisualHoldFrame(lastPresentedSharedSequence, expectedFrameStateSequence)
+                && importedFrameStateSequence == lastPresentedSharedSequence;
+    }
+
+    static boolean visualHeldCpuReadbackBlitAvailable(
+            long lastPresentedUploadSequence,
+            boolean hasPresentationTarget,
+            long expectedFrameStateSequence
+    ) {
+        return hasPresentationTarget
+                && reusableVisualHoldFrame(lastPresentedUploadSequence, expectedFrameStateSequence);
+    }
+
+    static boolean cpuReadbackSnapshotPresentable(long snapshotFrameStateSequence, long expectedFrameStateSequence) {
+        return sharedFramePresentable(snapshotFrameStateSequence, expectedFrameStateSequence);
+    }
+
+    static boolean reusableVisualHoldFrame(long frameStateSequence, long expectedFrameStateSequence) {
+        if (frameStateSequence < 0L) {
+            return false;
+        }
+        return expectedFrameStateSequence < 0L || frameStateSequence <= expectedFrameStateSequence;
+    }
+
     static boolean sharedFrameFreshEnough(long sharedFrameSequence, long expectedFrameStateSequence) {
         if (sharedFrameSequence < 0L) {
             return false;
@@ -1154,25 +1382,26 @@ public final class RtPresentationBridge implements AutoCloseable {
     }
 
     static boolean sharedFramePresentable(long sharedFrameSequence, long expectedFrameStateSequence) {
-        if (sharedFrameSequence < 0L) {
-            return false;
-        }
-        if (expectedFrameStateSequence < 0L) {
-            return true;
-        }
         /*
          * A completed GPU image is a front buffer, not a promise that RT dispatch
          * has exactly matched Minecraft's CPU frame counter. UE/RDG-style present
-         * ownership keeps the last completed output visible while the next frame
-         * is still rendering. Reject only impossible/future sequencing here; the
-         * lag itself is telemetry so it can drive performance work without
-         * turning transient RT latency into blue fail-closed flashes.
+         * ownership can keep the last completed output visible briefly while the
+         * next frame is still rendering, but Minecraft gameplay cannot tolerate
+         * an unbounded old world image after chunk, light, or block mutations.
+         * Keep this synchronized with smoke freshness so logs, tests, and the
+         * render-thread path share one fail-closed freshness contract.
          */
-        return sharedFrameSequence <= expectedFrameStateSequence;
+        return sharedFrameFreshEnough(sharedFrameSequence, expectedFrameStateSequence);
     }
 
     static String staleSharedFrameReason(long sharedFrameSequence, long expectedFrameStateSequence) {
         return "staleSharedFrame:sharedSeq=" + sharedFrameSequence
+                + ", expectedSeq=" + expectedFrameStateSequence
+                + ", maxLag=" + MAX_SHARED_FRAME_SEQUENCE_LAG;
+    }
+
+    static String staleVisualHoldFrameReason(long frameStateSequence, long expectedFrameStateSequence) {
+        return "staleVisualHoldFrame:frameSeq=" + frameStateSequence
                 + ", expectedSeq=" + expectedFrameStateSequence
                 + ", maxLag=" + MAX_SHARED_FRAME_SEQUENCE_LAG;
     }
@@ -1188,6 +1417,12 @@ public final class RtPresentationBridge implements AutoCloseable {
         }
         sharedLaggedFramesPresented++;
         lastSharedLag = staleSharedFrameReason(sharedFrameSequence, expectedFrameStateSequence);
+    }
+
+    private enum CachedSharedPresentationMode {
+        FRESH_CURRENT,
+        HELD_FRESH,
+        HELD_VISUAL_ONLY
     }
 
     private record MainTargetInterop(
@@ -1233,6 +1468,7 @@ public final class RtPresentationBridge implements AutoCloseable {
     }
 
     private record SharedImport(
+            long frameStateSequence,
             long vulkanImage,
             long vulkanMemory,
             int width,
@@ -1244,7 +1480,8 @@ public final class RtPresentationBridge implements AutoCloseable {
             int readFramebuffer
     ) implements AutoCloseable {
         private boolean matches(RtCore.SharedFrameImage image) {
-            return vulkanImage == image.vulkanImage()
+            return frameStateSequence == image.frameStateSequence()
+                    && vulkanImage == image.vulkanImage()
                     && vulkanMemory == image.vulkanMemory()
                     && width == image.width()
                     && height == image.height()

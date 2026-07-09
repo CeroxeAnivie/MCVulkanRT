@@ -77,6 +77,12 @@ readback-shaped presentation.
   owns positive-revision clear semantics, clips to the GPU fast-path SSBO
   capacity, and keeps complete `DynamicRenderScene` submissions from replaying
   stale fact-stream content.
+- Renderer-owned vanilla lightmap and quad-lighting path. Chunk extraction now
+  captures packed sky/block light, block emission, vanilla shade brightness,
+  AO translucency, and collision/full-block facts. Section meshing bakes
+  Minecraft-style four-vertex light/AO values, and the RT material table carries
+  those values through to closest-hit interpolation instead of shading each face
+  as a flat block.
 - GPU-visible dynamic scene SSBO in the RT pipeline. Each frame slot owns its
   own dynamic scene buffer, so sky/celestial/light updates can be uploaded
   without racing pending RT frames or terrain material descriptor refreshes.
@@ -183,13 +189,16 @@ $env:GRADLE_OPTS = '-Dfile.encoding=UTF-8'
 ```
 
 `check` also runs the MC-free dynamic scene collector pressure test and the
-read-only hook signature audit. `rtNativeExternalGate` currently runs the micro
-dynamic scene, dynamic sky / celestial scene, analytic primitive/particle/beam
-scene, dynamic MODEL BLAS/TLAS replacement-and-clear stress scene, GPU-only
-throughput scene, general stress scene, masked/cutout material stress scene,
-vanilla dynamic lighting scene, and fluid surface/drain stress scene without
-launching Minecraft. The GPU-only throughput gate is the normal way to verify
-1000+ RTCore dispatch capacity without CPU diagnostic readback distorting FPS.
+read-only hook signature audit. `rtCoreSelfTest` includes 1000+ FPS gates for
+material-table streaming, vanilla lightmap parity, vanilla quad lighting/AO
+parity, and closest-hit vanilla lighting. `rtNativeExternalGate` currently runs
+the micro dynamic scene, dynamic sky / celestial scene, analytic
+primitive/particle/beam scene, dynamic MODEL BLAS/TLAS replacement-and-clear
+stress scene, GPU-only throughput scene, general stress scene,
+masked/cutout material stress scene, vanilla dynamic lighting / per-vertex
+lighting gradient scene, and fluid surface/drain stress scene without launching
+Minecraft. The GPU-only throughput gate is the normal way to verify 1000+
+RTCore dispatch capacity without CPU diagnostic readback distorting FPS.
 
 Deploy the remapped jar to the local HMCL test version:
 
@@ -202,12 +211,16 @@ Bounded unattended smoke test:
 ```powershell
 $env:JAVA_HOME = 'C:\Program Files\Java\graalvm-jdk-25.0.3+9.1'
 $env:Path = "$env:JAVA_HOME\bin;$env:Path"
-python .\tools\run_mc_smoke.py --version-dir 'D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST' --java 'C:\Program Files\Java\graalvm-jdk-25.0.3+9.1\bin\java.exe' --timeout 120 --max-heap 2G --enable-presentation --require-gated-presentation
+python .\tools\run_mc_smoke.py --version-dir 'D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST' --java 'C:\Program Files\Java\graalvm-jdk-25.0.3+9.1\bin\java.exe' --timeout 120 --max-heap 2G --enable-gpu-shared-presentation --require-gpu-shared-presentation --require-runtime-dispatch --enable-presentation --require-gated-presentation
 ```
 
 For world-dependent smoke assertions, the harness reuses the managed save
 `mcvulkanrt-smoke-reuse` after the first run. Use `--fresh-smoke-world` when a
 new disposable world is required.
+
+For manual acceptance, keep the same expected-marker requirements and add
+`--hold-after-markers` with a longer `--timeout`. The harness keeps Minecraft
+alive after the RT markers are observed, then still terminates it at the timeout.
 
 The smoke harness must only terminate the Java process it starts.
 

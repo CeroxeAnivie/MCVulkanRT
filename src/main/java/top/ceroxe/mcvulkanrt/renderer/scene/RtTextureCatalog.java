@@ -2,6 +2,8 @@ package top.ceroxe.mcvulkanrt.renderer.scene;
 
 import com.mojang.blaze3d.platform.NativeImage;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.resources.metadata.animation.AnimationFrame;
+import net.minecraft.client.resources.metadata.animation.AnimationMetadataSection;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
@@ -37,7 +39,7 @@ import java.util.Optional;
  */
 public final class RtTextureCatalog {
     static final int MISSING_TEXTURE_ID = 0;
-    static final int INTS_PER_TEXTURE_RECORD = 4;
+    public static final int INTS_PER_TEXTURE_RECORD = 4;
     static final int TEXTURE_FLAG_HAS_TRANSPARENT_TEXELS = 1;
 
     private static final Object LOCK = new Object();
@@ -91,6 +93,7 @@ public final class RtTextureCatalog {
             }
     };
     private static long revision;
+    private static long animationTicks;
 
     static {
         synchronized (LOCK) {
@@ -160,7 +163,7 @@ public final class RtTextureCatalog {
             int[] textureRecords = new int[Math.multiplyExact(TEXTURES.size(), INTS_PER_TEXTURE_RECORD)];
             int totalPixels = 0;
             for (TextureEntry texture : TEXTURES) {
-                totalPixels = Math.addExact(totalPixels, texture.pixels.length);
+                totalPixels = Math.addExact(totalPixels, texture.pixels().length);
             }
             int[] pixels = new int[totalPixels];
             int pixelCursor = 0;
@@ -171,10 +174,45 @@ public final class RtTextureCatalog {
                 textureRecords[recordOffset + 1] = texture.width();
                 textureRecords[recordOffset + 2] = texture.height();
                 textureRecords[recordOffset + 3] = texture.hasTransparentTexels() ? TEXTURE_FLAG_HAS_TRANSPARENT_TEXELS : 0;
-                System.arraycopy(texture.pixels, 0, pixels, pixelCursor, texture.pixels.length);
-                pixelCursor = Math.addExact(pixelCursor, texture.pixels.length);
+                int[] texturePixels = texture.pixels();
+                System.arraycopy(texturePixels, 0, pixels, pixelCursor, texturePixels.length);
+                pixelCursor = Math.addExact(pixelCursor, texturePixels.length);
             }
             return new Snapshot(textureRecords, pixels, revision);
+        }
+    }
+
+    public static long revision() {
+        synchronized (LOCK) {
+            return revision;
+        }
+    }
+
+    public static AnimationUpdate advanceAnimations() {
+        synchronized (LOCK) {
+            animationTicks++;
+            int animatedTextures = 0;
+            int changedTextures = 0;
+            int changedPixels = 0;
+            for (int textureId = 0; textureId < TEXTURES.size(); textureId++) {
+                TextureEntry texture = TEXTURES.get(textureId);
+                TextureAnimation animation = texture.animation();
+                if (animation == null) {
+                    continue;
+                }
+                animatedTextures++;
+                int[] nextPixels = animation.advanceFramePixels();
+                if (nextPixels == null || Arrays.equals(nextPixels, texture.pixels())) {
+                    continue;
+                }
+                TEXTURES.set(textureId, texture.withPixels(nextPixels));
+                changedTextures++;
+                changedPixels = Math.addExact(changedPixels, nextPixels.length);
+            }
+            if (changedTextures > 0) {
+                revision++;
+            }
+            return new AnimationUpdate(animationTicks, revision, animatedTextures, changedTextures, changedPixels);
         }
     }
 
@@ -186,6 +224,7 @@ public final class RtTextureCatalog {
             Map<ModelFaceKey, FaceTexture> previousFaceTextureCache = new LinkedHashMap<>(FACE_TEXTURE_CACHE);
             Map<Integer, ModelQuads> previousModelQuadCache = new LinkedHashMap<>(MODEL_QUAD_CACHE);
             long previousRevision = revision;
+            long previousAnimationTicks = animationTicks;
             for (TestTexture texture : testTextures) {
                 TestTexture checked = Objects.requireNonNull(texture, "test texture");
                 if (TEXTURE_IDS.containsKey(checked.name())) {
@@ -200,7 +239,44 @@ public final class RtTextureCatalog {
                     previousTextures,
                     previousFaceTextureCache,
                     previousModelQuadCache,
-                    previousRevision
+                    previousRevision,
+                    previousAnimationTicks
+            );
+        }
+    }
+
+    public static TestTextureScope installAnimatedTestTexturesForSelfTest(List<TestAnimatedTexture> testTextures) {
+        Objects.requireNonNull(testTextures, "testTextures");
+        synchronized (LOCK) {
+            Map<String, Integer> previousTextureIds = new HashMap<>(TEXTURE_IDS);
+            List<TextureEntry> previousTextures = new ArrayList<>(TEXTURES);
+            Map<ModelFaceKey, FaceTexture> previousFaceTextureCache = new LinkedHashMap<>(FACE_TEXTURE_CACHE);
+            Map<Integer, ModelQuads> previousModelQuadCache = new LinkedHashMap<>(MODEL_QUAD_CACHE);
+            long previousRevision = revision;
+            long previousAnimationTicks = animationTicks;
+            for (TestAnimatedTexture texture : testTextures) {
+                TestAnimatedTexture checked = Objects.requireNonNull(texture, "test animated texture");
+                if (TEXTURE_IDS.containsKey(checked.name())) {
+                    throw new IllegalArgumentException("test texture name already exists: " + checked.name());
+                }
+                TextureAnimation animation = testAnimation(checked);
+                addTextureLocked(
+                        checked.name(),
+                        checked.width(),
+                        checked.height(),
+                        animation.currentFramePixels(),
+                        animation
+                );
+            }
+            FACE_TEXTURE_CACHE.clear();
+            MODEL_QUAD_CACHE.clear();
+            return new TestTextureScope(
+                    previousTextureIds,
+                    previousTextures,
+                    previousFaceTextureCache,
+                    previousModelQuadCache,
+                    previousRevision,
+                    previousAnimationTicks
             );
         }
     }
@@ -323,7 +399,8 @@ public final class RtTextureCatalog {
                 orderedUvs[2],
                 orderedUvs[3],
                 vertexOrderTexture.tinted(),
-                vertexOrderTexture.alphaCutout()
+                vertexOrderTexture.alphaCutout(),
+                vertexOrderTexture.shade()
         );
     }
 
@@ -346,7 +423,8 @@ public final class RtTextureCatalog {
                 packLocalUv(quad.packedUV(2), sprite),
                 packLocalUv(quad.packedUV(3), sprite),
                 quad.materialInfo().isTinted(),
-                materialAlphaCutout(quad.materialInfo(), hasTransparentTexels)
+                materialAlphaCutout(quad.materialInfo(), hasTransparentTexels),
+                quad.materialInfo().shade()
         );
     }
 
@@ -512,7 +590,8 @@ public final class RtTextureCatalog {
                 packUv16(1.0F, 1.0F),
                 packUv16(0.0F, 1.0F),
                 tinted,
-                false
+                false,
+                true
         );
     }
 
@@ -568,15 +647,23 @@ public final class RtTextureCatalog {
             }
 
             int[] sourceArgb = image.getPixels();
-            int[] pixels = new int[Math.multiplyExact(frameWidth, frameHeight)];
-            for (int y = 0; y < frameHeight; y++) {
-                int sourceRow = y * image.getWidth();
-                int targetRow = y * frameWidth;
-                for (int x = 0; x < frameWidth; x++) {
-                    pixels[targetRow + x] = argbToRgba8(sourceArgb[sourceRow + x]);
-                }
-            }
-            return new TextureEntry(textureName, frameWidth, frameHeight, pixels, hasTransparentTexels(pixels));
+            Optional<AnimationMetadataSection> animationMetadata = animationMetadata(resource.get(), textureResource);
+            TextureAnimation animation = createTextureAnimation(
+                    textureName,
+                    contents,
+                    image.getWidth(),
+                    image.getHeight(),
+                    sourceArgb,
+                    animationMetadata
+            );
+            int frameRowSize = Math.max(1, image.getWidth() / frameWidth);
+            int[] pixels = animation == null
+                    ? copyFramePixels(sourceArgb, image.getWidth(), image.getHeight(), frameWidth, frameHeight, 0, frameRowSize)
+                    : animation.currentFramePixels();
+            boolean hasTransparentTexels = animation == null
+                    ? hasTransparentTexels(pixels)
+                    : animation.hasTransparentTexels();
+            return new TextureEntry(textureName, frameWidth, frameHeight, pixels, hasTransparentTexels, animation);
         } catch (IOException | RuntimeException | LinkageError ex) {
             MCVulkanRT.LOGGER.warn("failed to load vanilla sprite pixels for RT material: {}", textureResource, ex);
             return missingTextureEntry(textureName);
@@ -584,6 +671,10 @@ public final class RtTextureCatalog {
     }
 
     private static int addTextureLocked(String name, int width, int height, int[] pixels) {
+        return addTextureLocked(name, width, height, pixels, null);
+    }
+
+    private static int addTextureLocked(String name, int width, int height, int[] pixels, TextureAnimation animation) {
         if (width <= 0 || height <= 0) {
             throw new IllegalArgumentException("texture dimensions must be positive");
         }
@@ -591,7 +682,8 @@ public final class RtTextureCatalog {
             throw new IllegalArgumentException("texture pixel count does not match dimensions");
         }
         int textureId = TEXTURES.size();
-        TEXTURES.add(new TextureEntry(name, width, height, pixels, hasTransparentTexels(pixels)));
+        boolean hasTransparentTexels = animation == null ? hasTransparentTexels(pixels) : animation.hasTransparentTexels();
+        TEXTURES.add(new TextureEntry(name, width, height, pixels, hasTransparentTexels, animation));
         TEXTURE_IDS.put(name, textureId);
         revision++;
         return textureId;
@@ -599,7 +691,14 @@ public final class RtTextureCatalog {
 
     private static TextureEntry missingTextureEntry(String requestedName) {
         TextureEntry missing = TEXTURES.get(MISSING_TEXTURE_ID);
-        return new TextureEntry(requestedName, missing.width(), missing.height(), missing.pixels, missing.hasTransparentTexels());
+        return new TextureEntry(
+                requestedName,
+                missing.width(),
+                missing.height(),
+                missing.pixels(),
+                missing.hasTransparentTexels(),
+                null
+        );
     }
 
     private static boolean textureHasTransparentTexels(int textureId) {
@@ -613,7 +712,11 @@ public final class RtTextureCatalog {
     }
 
     static boolean materialAlphaCutout(ChunkSectionLayer layer, boolean hasTransparentTexels) {
-        return layer == ChunkSectionLayer.CUTOUT && hasTransparentTexels;
+        if (!hasTransparentTexels || layer == null) {
+            return false;
+        }
+        String layerName = layer.name();
+        return "CUTOUT".equals(layerName) || "CUTOUT_MIPPED".equals(layerName);
     }
 
     private static boolean hasTransparentTexels(int[] pixels) {
@@ -623,6 +726,143 @@ public final class RtTextureCatalog {
             }
         }
         return false;
+    }
+
+    private static Optional<AnimationMetadataSection> animationMetadata(Resource resource, Identifier textureResource) {
+        try {
+            return resource.metadata().getSection(AnimationMetadataSection.TYPE);
+        } catch (IOException | RuntimeException | LinkageError ex) {
+            MCVulkanRT.LOGGER.warn("failed to read vanilla animation metadata for RT material: {}", textureResource, ex);
+            return Optional.empty();
+        }
+    }
+
+    private static TextureAnimation createTextureAnimation(
+            String textureName,
+            SpriteContents contents,
+            int imageWidth,
+            int imageHeight,
+            int[] sourceArgb,
+            Optional<AnimationMetadataSection> metadata
+    ) {
+        int frameWidth = contents.width();
+        int frameHeight = contents.height();
+        if (frameWidth <= 0 || frameHeight <= 0
+                || imageWidth < frameWidth
+                || imageHeight < frameHeight
+                || imageWidth % frameWidth != 0
+                || imageHeight % frameHeight != 0) {
+            return null;
+        }
+        int frameRowSize = imageWidth / frameWidth;
+        int frameCapacity = Math.multiplyExact(frameRowSize, imageHeight / frameHeight);
+        if (frameCapacity <= 1 || (!contents.isAnimated() && metadata.isEmpty())) {
+            return null;
+        }
+
+        List<TextureAnimation.FrameTiming> frames = animationFrames(metadata, frameCapacity);
+        if (frames.size() <= 1) {
+            return null;
+        }
+
+        int[][] framePixels = new int[frameCapacity][];
+        boolean hasTransparentTexels = false;
+        for (TextureAnimation.FrameTiming frame : frames) {
+            if (framePixels[frame.index()] == null) {
+                int[] pixels = copyFramePixels(
+                        sourceArgb,
+                        imageWidth,
+                        imageHeight,
+                        frameWidth,
+                        frameHeight,
+                        frame.index(),
+                        frameRowSize
+                );
+                hasTransparentTexels |= hasTransparentTexels(pixels);
+                framePixels[frame.index()] = pixels;
+            }
+        }
+        return new TextureAnimation(textureName, frameWidth, frameHeight, framePixels, frames, hasTransparentTexels);
+    }
+
+    private static List<TextureAnimation.FrameTiming> animationFrames(
+            Optional<AnimationMetadataSection> metadata,
+            int frameCapacity
+    ) {
+        int defaultFrameTime = metadata.map(AnimationMetadataSection::defaultFrameTime).orElse(1);
+        defaultFrameTime = Math.max(1, defaultFrameTime);
+        Optional<List<AnimationFrame>> explicitFrames = metadata.flatMap(AnimationMetadataSection::frames);
+        if (explicitFrames.isPresent() && !explicitFrames.get().isEmpty()) {
+            List<TextureAnimation.FrameTiming> frames = new ArrayList<>(explicitFrames.get().size());
+            for (AnimationFrame frame : explicitFrames.get()) {
+                int index = frame.index();
+                if (index < 0 || index >= frameCapacity) {
+                    return List.of();
+                }
+                frames.add(new TextureAnimation.FrameTiming(index, Math.max(1, frame.timeOr(defaultFrameTime))));
+            }
+            return List.copyOf(frames);
+        }
+
+        List<TextureAnimation.FrameTiming> frames = new ArrayList<>(frameCapacity);
+        for (int index = 0; index < frameCapacity; index++) {
+            frames.add(new TextureAnimation.FrameTiming(index, defaultFrameTime));
+        }
+        return List.copyOf(frames);
+    }
+
+    private static TextureAnimation testAnimation(TestAnimatedTexture texture) {
+        List<int[]> frames = texture.rgba8Frames();
+        int[][] framePixels = new int[frames.size()][];
+        List<TextureAnimation.FrameTiming> timings = new ArrayList<>(frames.size());
+        boolean hasTransparentTexels = false;
+        for (int index = 0; index < frames.size(); index++) {
+            int[] pixels = frames.get(index);
+            framePixels[index] = pixels;
+            hasTransparentTexels |= hasTransparentTexels(pixels);
+            timings.add(new TextureAnimation.FrameTiming(index, texture.frameDurationTicks()));
+        }
+        return new TextureAnimation(
+                texture.name(),
+                texture.width(),
+                texture.height(),
+                framePixels,
+                timings,
+                hasTransparentTexels
+        );
+    }
+
+    private static int[] copyFramePixels(
+            int[] sourceArgb,
+            int imageWidth,
+            int imageHeight,
+            int frameWidth,
+            int frameHeight,
+            int frameIndex,
+            int frameRowSize
+    ) {
+        Objects.requireNonNull(sourceArgb, "sourceArgb");
+        if (imageWidth <= 0 || imageHeight <= 0 || frameWidth <= 0 || frameHeight <= 0 || frameRowSize <= 0) {
+            throw new IllegalArgumentException("texture frame dimensions must be positive");
+        }
+        if (sourceArgb.length != Math.multiplyExact(imageWidth, imageHeight)) {
+            throw new IllegalArgumentException("source image pixel count does not match dimensions");
+        }
+        int frameX = Math.multiplyExact(frameIndex % frameRowSize, frameWidth);
+        int frameY = Math.multiplyExact(frameIndex / frameRowSize, frameHeight);
+        if (frameIndex < 0 || frameX + frameWidth > imageWidth || frameY + frameHeight > imageHeight) {
+            throw new IllegalArgumentException("animation frame index exceeds source image bounds: " + frameIndex);
+        }
+
+        int[] pixels = new int[Math.multiplyExact(frameWidth, frameHeight)];
+        for (int y = 0; y < frameHeight; y++) {
+            int sourceRow = (frameY + y) * imageWidth + frameX;
+            int targetRow = y * frameWidth;
+            for (int x = 0; x < frameWidth; x++) {
+                pixels[targetRow + x] = argbToRgba8(sourceArgb[sourceRow + x]);
+            }
+        }
+        return pixels;
     }
 
     private static int packLocalUv(long packedAtlasUv, TextureAtlasSprite sprite) {
@@ -745,19 +985,106 @@ public final class RtTextureCatalog {
         }
     }
 
-    private record TextureEntry(String name, int width, int height, int[] pixels, boolean hasTransparentTexels) {
+    private record TextureEntry(
+            String name,
+            int width,
+            int height,
+            int[] pixels,
+            boolean hasTransparentTexels,
+            TextureAnimation animation
+    ) {
         private TextureEntry {
             name = Objects.requireNonNull(name, "name");
             pixels = Arrays.copyOf(Objects.requireNonNull(pixels, "pixels"), pixels.length);
+            if (width <= 0 || height <= 0) {
+                throw new IllegalArgumentException("texture dimensions must be positive");
+            }
+            if (pixels.length != Math.multiplyExact(width, height)) {
+                throw new IllegalArgumentException("texture pixel count does not match dimensions");
+            }
         }
 
         @Override
         public int[] pixels() {
             return Arrays.copyOf(pixels, pixels.length);
         }
+
+        private TextureEntry withPixels(int[] replacementPixels) {
+            boolean replacementHasTransparentTexels =
+                    animation == null ? RtTextureCatalog.hasTransparentTexels(replacementPixels) : hasTransparentTexels;
+            return new TextureEntry(name, width, height, replacementPixels, replacementHasTransparentTexels, animation);
+        }
     }
 
-    record FaceTexture(int textureId, int uv0, int uv1, int uv2, int uv3, boolean tinted, boolean alphaCutout) {
+    private static final class TextureAnimation {
+        private final String textureName;
+        private final int frameWidth;
+        private final int frameHeight;
+        private final int[][] framePixels;
+        private final List<FrameTiming> frames;
+        private final boolean hasTransparentTexels;
+        private int frameCursor;
+        private int subFrameTicks;
+
+        private TextureAnimation(
+                String textureName,
+                int frameWidth,
+                int frameHeight,
+                int[][] framePixels,
+                List<FrameTiming> frames,
+                boolean hasTransparentTexels
+        ) {
+            this.textureName = Objects.requireNonNull(textureName, "textureName");
+            if (frameWidth <= 0 || frameHeight <= 0) {
+                throw new IllegalArgumentException("animation frame dimensions must be positive");
+            }
+            this.frameWidth = frameWidth;
+            this.frameHeight = frameHeight;
+            this.framePixels = Arrays.copyOf(Objects.requireNonNull(framePixels, "framePixels"), framePixels.length);
+            this.frames = List.copyOf(Objects.requireNonNull(frames, "frames"));
+            if (this.frames.size() <= 1) {
+                throw new IllegalArgumentException("animated texture requires at least two frames");
+            }
+            for (FrameTiming frame : this.frames) {
+                if (frame.index() >= this.framePixels.length || this.framePixels[frame.index()] == null) {
+                    throw new IllegalArgumentException("animated texture frame is missing pixels: " + textureName);
+                }
+            }
+            this.hasTransparentTexels = hasTransparentTexels;
+        }
+
+        private boolean hasTransparentTexels() {
+            return hasTransparentTexels;
+        }
+
+        private int[] currentFramePixels() {
+            return framePixels[frames.get(frameCursor).index()];
+        }
+
+        private int[] advanceFramePixels() {
+            FrameTiming current = frames.get(frameCursor);
+            subFrameTicks++;
+            if (subFrameTicks < current.durationTicks()) {
+                return null;
+            }
+            subFrameTicks = 0;
+            frameCursor = (frameCursor + 1) % frames.size();
+            return currentFramePixels();
+        }
+
+        private record FrameTiming(int index, int durationTicks) {
+            private FrameTiming {
+                if (index < 0) {
+                    throw new IllegalArgumentException("animation frame index must not be negative");
+                }
+                if (durationTicks <= 0) {
+                    throw new IllegalArgumentException("animation frame duration must be positive");
+                }
+            }
+        }
+    }
+
+    record FaceTexture(int textureId, int uv0, int uv1, int uv2, int uv3, boolean tinted, boolean alphaCutout, boolean shade) {
         static FaceTexture missing() {
             return new FaceTexture(
                     MISSING_TEXTURE_ID,
@@ -766,7 +1093,8 @@ public final class RtTextureCatalog {
                     packUv16(1.0F, 1.0F),
                     packUv16(0.0F, 1.0F),
                     false,
-                    false
+                    false,
+                    true
             );
         }
     }
@@ -852,6 +1180,26 @@ public final class RtTextureCatalog {
         }
     }
 
+    public record AnimationUpdate(
+            long animationTicks,
+            long revision,
+            int animatedTextures,
+            int changedTextures,
+            int changedPixels
+    ) {
+        public AnimationUpdate {
+            if (animationTicks < 0L || revision < 0L
+                    || animatedTextures < 0
+                    || changedTextures < 0
+                    || changedPixels < 0) {
+                throw new IllegalArgumentException("animation update counters must not be negative");
+            }
+            if (changedTextures > animatedTextures) {
+                throw new IllegalArgumentException("changed texture count cannot exceed animated texture count");
+            }
+        }
+    }
+
     public record TestTexture(String name, int width, int height, int[] rgba8Pixels) {
         public TestTexture {
             name = Objects.requireNonNull(name, "name");
@@ -873,12 +1221,56 @@ public final class RtTextureCatalog {
         }
     }
 
+    public record TestAnimatedTexture(
+            String name,
+            int width,
+            int height,
+            List<int[]> rgba8Frames,
+            int frameDurationTicks
+    ) {
+        public TestAnimatedTexture {
+            name = Objects.requireNonNull(name, "name");
+            if (name.isBlank()) {
+                throw new IllegalArgumentException("test texture name must not be blank");
+            }
+            if (width <= 0 || height <= 0) {
+                throw new IllegalArgumentException("test texture dimensions must be positive");
+            }
+            if (frameDurationTicks <= 0) {
+                throw new IllegalArgumentException("test animation frame duration must be positive");
+            }
+            List<int[]> copiedFrames = new ArrayList<>(Objects.requireNonNull(rgba8Frames, "rgba8Frames").size());
+            int expectedPixels = Math.multiplyExact(width, height);
+            for (int[] frame : rgba8Frames) {
+                int[] copied = Arrays.copyOf(Objects.requireNonNull(frame, "animation frame"), frame.length);
+                if (copied.length != expectedPixels) {
+                    throw new IllegalArgumentException("test animation frame pixel count does not match dimensions");
+                }
+                copiedFrames.add(copied);
+            }
+            if (copiedFrames.size() <= 1) {
+                throw new IllegalArgumentException("test animated texture requires at least two frames");
+            }
+            rgba8Frames = List.copyOf(copiedFrames);
+        }
+
+        @Override
+        public List<int[]> rgba8Frames() {
+            List<int[]> copy = new ArrayList<>(rgba8Frames.size());
+            for (int[] frame : rgba8Frames) {
+                copy.add(Arrays.copyOf(frame, frame.length));
+            }
+            return List.copyOf(copy);
+        }
+    }
+
     public static final class TestTextureScope implements AutoCloseable {
         private final Map<String, Integer> previousTextureIds;
         private final List<TextureEntry> previousTextures;
         private final Map<ModelFaceKey, FaceTexture> previousFaceTextureCache;
         private final Map<Integer, ModelQuads> previousModelQuadCache;
         private final long previousRevision;
+        private final long previousAnimationTicks;
         private boolean closed;
 
         private TestTextureScope(
@@ -886,13 +1278,15 @@ public final class RtTextureCatalog {
                 List<TextureEntry> previousTextures,
                 Map<ModelFaceKey, FaceTexture> previousFaceTextureCache,
                 Map<Integer, ModelQuads> previousModelQuadCache,
-                long previousRevision
+                long previousRevision,
+                long previousAnimationTicks
         ) {
             this.previousTextureIds = Map.copyOf(previousTextureIds);
             this.previousTextures = List.copyOf(previousTextures);
             this.previousFaceTextureCache = Map.copyOf(previousFaceTextureCache);
             this.previousModelQuadCache = Map.copyOf(previousModelQuadCache);
             this.previousRevision = previousRevision;
+            this.previousAnimationTicks = previousAnimationTicks;
         }
 
         public int textureId(String name) {
@@ -903,6 +1297,21 @@ public final class RtTextureCatalog {
                     throw new IllegalArgumentException("unknown scoped test texture: " + name);
                 }
                 return textureId;
+            }
+        }
+
+        public void replaceTexturePixels(int textureId, int[] rgba8Pixels) {
+            Objects.requireNonNull(rgba8Pixels, "rgba8Pixels");
+            synchronized (LOCK) {
+                if (closed) {
+                    throw new IllegalStateException("test texture scope is already closed");
+                }
+                if (textureId <= MISSING_TEXTURE_ID || textureId >= TEXTURES.size()) {
+                    throw new IllegalArgumentException("unknown scoped test texture id: " + textureId);
+                }
+                TextureEntry current = TEXTURES.get(textureId);
+                TEXTURES.set(textureId, current.withPixels(rgba8Pixels));
+                revision++;
             }
         }
 
@@ -922,6 +1331,7 @@ public final class RtTextureCatalog {
                 MODEL_QUAD_CACHE.clear();
                 MODEL_QUAD_CACHE.putAll(previousModelQuadCache);
                 revision = previousRevision;
+                animationTicks = previousAnimationTicks;
             }
         }
     }

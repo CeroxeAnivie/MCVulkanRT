@@ -8,6 +8,11 @@ import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import java.util.List;
 
 public final class RenderObservationHooksSelfTest {
+    private static final String MAX_CHUNK_SNAPSHOTS_PER_FRAME_PROPERTY =
+            "mcvulkanrt.bridge.maxChunkSnapshotsPerFrame";
+    private static final String MAX_DIRTY_SECTION_REFRESHES_PER_FRAME_PROPERTY =
+            "mcvulkanrt.bridge.maxDirtySectionRefreshesPerFrame";
+
     private RenderObservationHooksSelfTest() {
     }
 
@@ -17,6 +22,7 @@ public final class RenderObservationHooksSelfTest {
         prioritizesCameraAdjacentChunksDuringDrain();
         periodicallyDrainsOldestChunkToAvoidStarvation();
         adaptsChunkDrainBudgetToRendererBacklog();
+        throttlesDirtySectionRefreshesWhenRendererIsBusy();
         decodesMinecraftCameraOrientationHandedness();
         System.out.println("RenderObservationHooksSelfTest passed");
     }
@@ -94,16 +100,59 @@ public final class RenderObservationHooksSelfTest {
     }
 
     private static void adaptsChunkDrainBudgetToRendererBacklog() {
-        require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(0, 0, 0, 48, 64, 32)) == 8,
-                "empty backlog should use the configured chunk snapshot budget");
-        require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(96, 0, 0, 48, 64, 32)) == 4,
-                "moderate scene backlog should halve chunk extraction");
-        require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(192, 0, 0, 48, 64, 32)) == 2,
-                "large scene backlog should quarter chunk extraction");
-        require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(0, 64, 0, 48, 64, 32)) == 1,
-                "full CPU build queue should reduce chunk extraction to one chunk");
-        require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(0, 0, 32, 48, 64, 32)) == 1,
-                "full completed-build queue should reduce chunk extraction to one chunk");
+        String previousBudget = System.getProperty(MAX_CHUNK_SNAPSHOTS_PER_FRAME_PROPERTY);
+        try {
+            System.clearProperty(MAX_CHUNK_SNAPSHOTS_PER_FRAME_PROPERTY);
+            require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(0, 0, 0, 48, 64, 32)) == 1,
+                    "empty backlog should use the production default chunk snapshot budget");
+            require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(96, 0, 0, 48, 64, 32)) == 1,
+                    "moderate scene backlog should keep production-default chunk extraction at the minimum");
+            require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(192, 0, 0, 48, 64, 32)) == 1,
+                    "large scene backlog should keep production-default chunk extraction at the minimum");
+
+            System.setProperty(MAX_CHUNK_SNAPSHOTS_PER_FRAME_PROPERTY, "8");
+            require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(0, 0, 0, 48, 64, 32)) == 8,
+                    "empty backlog should honor the configured chunk snapshot budget");
+            require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(96, 0, 0, 48, 64, 32)) == 4,
+                    "moderate scene backlog should halve configured chunk extraction");
+            require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(192, 0, 0, 48, 64, 32)) == 2,
+                    "large scene backlog should quarter configured chunk extraction");
+            require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(0, 64, 0, 48, 64, 32)) == 1,
+                    "full CPU build queue should reduce chunk extraction to one chunk");
+            require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(0, 0, 32, 48, 64, 32)) == 1,
+                    "full completed-build queue should reduce chunk extraction to one chunk");
+        } finally {
+            if (previousBudget == null) {
+                System.clearProperty(MAX_CHUNK_SNAPSHOTS_PER_FRAME_PROPERTY);
+            } else {
+                System.setProperty(MAX_CHUNK_SNAPSHOTS_PER_FRAME_PROPERTY, previousBudget);
+            }
+        }
+    }
+
+    private static void throttlesDirtySectionRefreshesWhenRendererIsBusy() {
+        String previousBudget = System.getProperty(MAX_DIRTY_SECTION_REFRESHES_PER_FRAME_PROPERTY);
+        try {
+            System.clearProperty(MAX_DIRTY_SECTION_REFRESHES_PER_FRAME_PROPERTY);
+            require(RenderObservationHooks.dirtySectionRefreshBudgetThisFrame(backlog(0, 0, 0, 48, 64, 32)) == 2,
+                    "empty backlog should use the production dirty-section refresh budget");
+            require(RenderObservationHooks.dirtySectionRefreshBudgetThisFrame(backlog(1, 0, 0, 48, 64, 32)) == 0,
+                    "pending scene sections should pause dirty-section refreshes");
+            require(RenderObservationHooks.dirtySectionRefreshBudgetThisFrame(backlog(0, 1, 0, 48, 64, 32)) == 0,
+                    "pending CPU builds should pause dirty-section refreshes");
+            require(RenderObservationHooks.dirtySectionRefreshBudgetThisFrame(backlog(0, 0, 1, 48, 64, 32)) == 0,
+                    "waiting completed builds should pause dirty-section refreshes");
+
+            System.setProperty(MAX_DIRTY_SECTION_REFRESHES_PER_FRAME_PROPERTY, "6");
+            require(RenderObservationHooks.dirtySectionRefreshBudgetThisFrame(backlog(0, 0, 0, 48, 64, 32)) == 6,
+                    "empty backlog should honor configured dirty-section refresh budget");
+        } finally {
+            if (previousBudget == null) {
+                System.clearProperty(MAX_DIRTY_SECTION_REFRESHES_PER_FRAME_PROPERTY);
+            } else {
+                System.setProperty(MAX_DIRTY_SECTION_REFRESHES_PER_FRAME_PROPERTY, previousBudget);
+            }
+        }
     }
 
     private static void decodesMinecraftCameraOrientationHandedness() {

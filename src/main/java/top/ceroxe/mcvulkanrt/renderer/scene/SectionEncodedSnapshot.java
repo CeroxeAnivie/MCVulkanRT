@@ -20,6 +20,7 @@ public record SectionEncodedSnapshot(
         int[] mapColorPalette,
         byte[] lightEmissionPalette,
         byte[] materialFlagPalette,
+        byte[] shadeBrightnessPalette,
         int[] runPaletteIndices,
         int[] runLengths,
         boolean hasOnlyAir,
@@ -33,6 +34,7 @@ public record SectionEncodedSnapshot(
         mapColorPalette = copyIntArray(mapColorPalette, "mapColorPalette", blockStatePalette.length);
         lightEmissionPalette = copyByteArray(lightEmissionPalette, "lightEmissionPalette", blockStatePalette.length);
         materialFlagPalette = copyByteArray(materialFlagPalette, "materialFlagPalette", blockStatePalette.length);
+        shadeBrightnessPalette = copyByteArray(shadeBrightnessPalette, "shadeBrightnessPalette", blockStatePalette.length);
         runPaletteIndices = copyIntArray(runPaletteIndices, "runPaletteIndices");
         runLengths = copyIntArray(runLengths, "runLengths");
         if (runPaletteIndices.length != runLengths.length) {
@@ -58,6 +60,7 @@ public record SectionEncodedSnapshot(
                 new int[blockStatePalette.length],
                 new byte[blockStatePalette.length],
                 defaultMaterialFlags(blockStatePalette, fluidAmountPalette),
+                defaultShadeBrightnessPalette(blockStatePalette.length),
                 runPaletteIndices,
                 runLengths,
                 hasOnlyAir,
@@ -81,7 +84,8 @@ public record SectionEncodedSnapshot(
                     snapshot.fluidAmountAtLinearIndex(index),
                     snapshot.mapColorAtLinearIndex(index),
                     snapshot.lightEmissionAtLinearIndex(index),
-                    snapshot.materialFlagsAtLinearIndex(index)
+                    snapshot.materialFlagsAtLinearIndex(index),
+                    snapshot.shadeBrightnessAtLinearIndex(index)
             );
             Integer paletteIndex = palette.get(material);
             if (paletteIndex == null) {
@@ -105,6 +109,7 @@ public record SectionEncodedSnapshot(
         int[] mapColorPalette = new int[palette.size()];
         byte[] lightEmissionPalette = new byte[palette.size()];
         byte[] materialFlagPalette = new byte[palette.size()];
+        byte[] shadeBrightnessPalette = new byte[palette.size()];
         for (Map.Entry<MaterialKey, Integer> entry : palette.entrySet()) {
             int paletteIndex = entry.getValue();
             blockStatePalette[paletteIndex] = entry.getKey().blockStateId();
@@ -113,6 +118,7 @@ public record SectionEncodedSnapshot(
             mapColorPalette[paletteIndex] = entry.getKey().mapColor();
             lightEmissionPalette[paletteIndex] = (byte) entry.getKey().lightEmission();
             materialFlagPalette[paletteIndex] = (byte) entry.getKey().materialFlags();
+            shadeBrightnessPalette[paletteIndex] = (byte) entry.getKey().shadeBrightness();
         }
 
         return new SectionEncodedSnapshot(
@@ -123,6 +129,7 @@ public record SectionEncodedSnapshot(
                 mapColorPalette,
                 lightEmissionPalette,
                 materialFlagPalette,
+                shadeBrightnessPalette,
                 Arrays.copyOf(tempRunPaletteIndices, runCount),
                 Arrays.copyOf(tempRunLengths, runCount),
                 snapshot.hasOnlyAir(),
@@ -168,6 +175,11 @@ public record SectionEncodedSnapshot(
         return Byte.toUnsignedInt(materialFlagPalette[paletteIndex]);
     }
 
+    public int shadeBrightnessAt(int x, int y, int z) {
+        int paletteIndex = paletteIndexAtLinearIndex(SectionVoxelSnapshot.localBlockIndex(x, y, z));
+        return Byte.toUnsignedInt(shadeBrightnessPalette[paletteIndex]);
+    }
+
     public int estimatedBytes() {
         return Integer.BYTES * blockStatePalette.length
                 + Integer.BYTES * fluidBlockStatePalette.length
@@ -175,6 +187,7 @@ public record SectionEncodedSnapshot(
                 + Integer.BYTES * mapColorPalette.length
                 + lightEmissionPalette.length
                 + materialFlagPalette.length
+                + shadeBrightnessPalette.length
                 + Integer.BYTES * runPaletteIndices.length
                 + Integer.BYTES * runLengths.length;
     }
@@ -207,6 +220,11 @@ public record SectionEncodedSnapshot(
     @Override
     public byte[] materialFlagPalette() {
         return Arrays.copyOf(materialFlagPalette, materialFlagPalette.length);
+    }
+
+    @Override
+    public byte[] shadeBrightnessPalette() {
+        return Arrays.copyOf(shadeBrightnessPalette, shadeBrightnessPalette.length);
     }
 
     @Override
@@ -286,6 +304,12 @@ public record SectionEncodedSnapshot(
         return flags;
     }
 
+    private static byte[] defaultShadeBrightnessPalette(int paletteSize) {
+        byte[] shadeBrightnessPalette = new byte[paletteSize];
+        Arrays.fill(shadeBrightnessPalette, (byte) 255);
+        return shadeBrightnessPalette;
+    }
+
     private static int[] defaultFluidBlockStatePalette(int[] blockStatePalette, byte[] fluidAmountPalette) {
         Objects.requireNonNull(blockStatePalette, "blockStatePalette");
         Objects.requireNonNull(fluidAmountPalette, "fluidAmountPalette");
@@ -307,7 +331,8 @@ public record SectionEncodedSnapshot(
             int fluidAmount,
             int mapColor,
             int lightEmission,
-            int materialFlags
+            int materialFlags,
+            int shadeBrightness
     ) {
         private MaterialKey {
             if (fluidAmount < 0 || fluidAmount > 255) {
@@ -318,6 +343,9 @@ public record SectionEncodedSnapshot(
             }
             if (materialFlags < 0 || materialFlags > 255) {
                 throw new IllegalArgumentException("materialFlags must be unsigned byte compatible: " + materialFlags);
+            }
+            if (shadeBrightness < 0 || shadeBrightness > 255) {
+                throw new IllegalArgumentException("shadeBrightness must be unsigned byte compatible: " + shadeBrightness);
             }
         }
     }

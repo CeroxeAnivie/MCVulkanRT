@@ -300,6 +300,57 @@ GraalVM Java 25 自动 smoke 默认禁用 JVMCI compiler：曾在 Mixin 初始�
 - Implementation: `RtDynamicTriangleMesh.fromScene()` filters to `usesTlasGeometry()` primitives only. `RtRayTracingPipeline.packDynamicScene()` packs only `usesAnalyticFastPath()` primitives into the dynamic SSBO. `RtNativeDynamicBlasTlasStressSelfTest` now uses `MODEL` primitives so it remains a real BLAS/TLAS stress gate. `RtNativeDynamicObjectSceneSelfTest` now asserts the impostor/particle/beam scene does not create dynamic TLAS instances while still uploading the dynamic SSBO and clearing visible content correctly.
 - Verification without Minecraft on GraalVM Java 25 / offline Gradle: `compileJava testClasses rtCoreSelfTest` passed; `rtNativeDynamicObjectSceneSelfTest` passed at about 105 FPS with 88 dynamic updates; `rtNativeDynamicBlasTlasStressSelfTest` passed at about 37 FPS under MODEL BLAS/TLAS churn and per-frame readback; `rtNativeGpuThroughputSelfTest` passed at about 11236 FPS standalone and about 12470 FPS inside the full gate; full `rtNativeExternalGate` passed in 43 seconds. This satisfies the current external 1000+ GPU-only dispatch target, while remaining MC visual parity issues still require further MC/UE5 audit, external reproduction, and user-approved Minecraft smoke.
 
+## 2026-07-09 Vanilla Lightmap / Quad AO RT Path
+
+- UE5 checkpoint: the relevant engineering contract is the stable GPU scene /
+  material table update path, not copying a lighting formula into a late shader
+  hack. The MC-compatible implementation keeps vanilla lighting facts as
+  renderer-owned section data and streams them through the same material-table
+  path as texture/material metadata.
+- Minecraft 26.2 audit: `BlockModelLighter` / `LightCoordsUtil` semantics were
+  used as the reference for full-cube face smooth lighting: `pack(block, sky)`
+  uses `block << 4 | sky << 20`; smooth blending repairs zero / sky-zero
+  neighbors from center light; per-vertex AO shade is averaged before optional
+  cardinal face shade from `BakedQuad.materialInfo().shade()`.
+- Implementation: added `VanillaQuadLighting`, extended `SectionVoxelSnapshot`
+  with vanilla shade brightness, AO-translucent and full-collision flags, and
+  extended `SectionEncodedSnapshot` palette/RLE data accordingly. `SectionFace`
+  and `SectionTriangleMesh` now carry four packed vertex-lighting words per
+  face. `RtSceneMaterialTable` face records expanded from 8 ints / 2 `uvec4`s
+  to 12 ints / 3 `uvec4`s; the third `uvec4` stores the four vertex-lighting
+  words. `bootstrap.rchit` reads that third record and barycentrically
+  interpolates smooth block light, smooth sky light, and AO shade.
+- Test fixes made during gate hardening: `rtNativeMaskedMaterialStressSelfTest`
+  now recognizes the synthetic backplate texture both as unlit direct texture
+  and shaded output, while still rejecting sky-blue fallthroughs and wrong
+  cutout UV/material records. `rtNativeMicroSceneSelfTest` synthetic textured
+  quads now explicitly set vanilla-light-known and full-bright positive-Z
+  vertex lighting so its "MC face shading" assertions remain semantically
+  aligned with the new shader contract.
+- New native visual guard: `RtNativeVanillaDynamicLightingSceneSelfTest`
+  includes a single face with explicit left-to-right vanilla sky-light vertex
+  gradient and asserts sampled luminance increases across the face. This catches
+  regressions where RT falls back to face-flat lighting or loses vertex
+  interpolation, the class of bug that makes block-to-block lighting look like
+  hard grid steps.
+- Verification on GraalVM Java 25 / offline Gradle: `build rtNativeExternalGate`
+  passed after the above fixes. `rtCoreSelfTest` printed
+  `MaterialStreamingStressGate fps=3721`, `VanillaLightmapParityStressGate
+  fps=49066`, `VanillaQuadLightingParityStressGate fps=37941`, and
+  `RtClosestHitVanillaLightingParityStressGate fps=20919`, all above the
+  current 1000 FPS threshold. Hardware gates passed for micro, stress, masked,
+  fluid, dynamic sky/object, dynamic BLAS/TLAS, GPU throughput, and vanilla
+  dynamic lighting / per-vertex gradient.
+- Controlled Minecraft smoke after the external gate: deployed
+  `build\libs\MCVulkanRT-0.1.0.jar` to the `26.2-RT-TEST` mods folder and ran
+  `tools\run_mc_smoke.py` with 120 second timeout, GPU shared presentation,
+  runtime-dispatch, presentation, and gated-presentation requirements. The
+  harness reported `all expected markers observed`; key markers included
+  `nativeBackend=vulkanDevice`, `rt runtime dispatch active:`,
+  `rt gpu shared presentation frame ready:`, `rt presentation frame ready:`,
+  `rt render replacement frame accepted:`, and `rt presentation gated`.
+  The process return code was the harness terminating Minecraft after success.
+
 2026-07-09 controlled Minecraft smoke after external gate:
 
 - Built and deployed `build\libs\MCVulkanRT-0.1.0.jar` to `D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkanRT-0.1.0.jar`.

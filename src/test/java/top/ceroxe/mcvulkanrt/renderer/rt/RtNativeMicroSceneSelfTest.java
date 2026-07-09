@@ -14,6 +14,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog;
+import top.ceroxe.mcvulkanrt.renderer.scene.VanillaQuadLighting;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -566,6 +567,9 @@ public final class RtNativeMicroSceneSelfTest {
     }
 
     private static SectionTriangleMesh texturedPositiveZQuadAtLocalZ(SectionKey key, int textureId, int localZ) {
+        int vertexLighting = fullBrightPositiveZVertexLighting();
+        byte knownLightMaterial = (byte) (SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN);
         return new SectionTriangleMesh(
                 key,
                 new short[]{
@@ -579,8 +583,12 @@ public final class RtNativeMicroSceneSelfTest {
                 new byte[]{0},
                 new byte[]{(byte) FaceDirection.POSITIVE_Z.ordinal()},
                 new int[]{0xFFFFFF},
+                new int[]{vertexLighting},
+                new int[]{vertexLighting},
+                new int[]{vertexLighting},
+                new int[]{vertexLighting},
                 new byte[]{0},
-                new byte[]{SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE},
+                new byte[]{knownLightMaterial},
                 new int[]{textureId},
                 new int[]{RtTextureCatalog.packUv16(0.0F, 0.0F)},
                 new int[]{RtTextureCatalog.packUv16(1.0F, 0.0F)},
@@ -596,6 +604,9 @@ public final class RtNativeMicroSceneSelfTest {
             int frontTextureId,
             int backTextureId
     ) {
+        int vertexLighting = fullBrightPositiveZVertexLighting();
+        byte knownLightMaterial = (byte) (SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN);
         return new SectionTriangleMesh(
                 key,
                 new short[]{
@@ -616,10 +627,14 @@ public final class RtNativeMicroSceneSelfTest {
                         (byte) FaceDirection.POSITIVE_Z.ordinal()
                 },
                 new int[]{0xFFFFFF, 0xFFFFFF},
+                new int[]{vertexLighting, vertexLighting},
+                new int[]{vertexLighting, vertexLighting},
+                new int[]{vertexLighting, vertexLighting},
+                new int[]{vertexLighting, vertexLighting},
                 new byte[]{0, 0},
                 new byte[]{
-                        SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE,
-                        SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                        knownLightMaterial,
+                        knownLightMaterial
                 },
                 new int[]{frontTextureId, backTextureId},
                 new int[]{
@@ -693,6 +708,14 @@ public final class RtNativeMicroSceneSelfTest {
 
     private static short fixed(int blockUnits) {
         return (short) (blockUnits * SectionTriangleMesh.POSITION_SCALE);
+    }
+
+    private static int fullBrightPositiveZVertexLighting() {
+        return VanillaQuadLighting.packVertex(
+                VanillaQuadLighting.SMOOTH_LIGHT_MAX,
+                VanillaQuadLighting.SMOOTH_LIGHT_MAX,
+                VanillaQuadLighting.cardinalShade(FaceDirection.POSITIVE_Z)
+        );
     }
 
     private static RendererFrameState frameState(long sequence) {
@@ -913,13 +936,12 @@ public final class RtNativeMicroSceneSelfTest {
 
     private static int shadedRgba8(int red, int green, int blue, FaceDirection direction) {
         double vanillaDirectional = switch (direction) {
-            case NEGATIVE_Y -> 0.52D;
+            case NEGATIVE_Y -> 0.50D;
             case POSITIVE_Y -> 1.00D;
-            case NEGATIVE_X, POSITIVE_X -> 0.74D;
-            case NEGATIVE_Z -> 0.64D;
-            case POSITIVE_Z -> 0.84D;
+            case NEGATIVE_X, POSITIVE_X -> 0.60D;
+            case NEGATIVE_Z, POSITIVE_Z -> 0.80D;
         };
-        double shade = 0.36D + vanillaDirectional * 0.60D;
+        double shade = vanillaDirectional;
         return rgba8(
                 (int) Math.round(red * shade),
                 (int) Math.round(green * shade),

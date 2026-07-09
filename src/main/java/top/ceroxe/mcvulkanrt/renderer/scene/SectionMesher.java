@@ -52,6 +52,7 @@ public final class SectionMesher {
                 section::mapColorAt,
                 section::lightEmissionAt,
                 section::materialFlagsAt,
+                section::shadeBrightnessAt,
                 normalizeNeighbors(section.key(), neighborSections)
         );
     }
@@ -81,6 +82,7 @@ public final class SectionMesher {
                 section::mapColorAt,
                 section::lightEmissionAt,
                 section::materialFlagsAt,
+                section::shadeBrightnessAt,
                 normalizeNeighbors(section.key(), neighborSections)
         );
     }
@@ -95,6 +97,7 @@ public final class SectionMesher {
             VoxelIntAccessor mapColors,
             VoxelIntAccessor lightEmissions,
             VoxelIntAccessor materialFlags,
+            VoxelIntAccessor shadeBrightnesses,
             Map<FaceDirection, SectionVoxelSnapshot> neighborSections
     ) {
         boolean[] blockRenderable = new boolean[BLOCKS_PER_SECTION];
@@ -105,6 +108,7 @@ public final class SectionMesher {
         int[] mapColorValues = new int[BLOCKS_PER_SECTION];
         int[] lightEmissionValues = new int[BLOCKS_PER_SECTION];
         int[] materialFlagValues = new int[BLOCKS_PER_SECTION];
+        int[] shadeBrightnessValues = new int[BLOCKS_PER_SECTION];
         int renderableFaceSources = 0;
 
         /*
@@ -126,6 +130,7 @@ public final class SectionMesher {
                     mapColorValues[index] = mapColors.at(x, y, z);
                     lightEmissionValues[index] = lightEmissions.at(x, y, z);
                     materialFlagValues[index] = flags;
+                    shadeBrightnessValues[index] = shadeBrightnesses.at(x, y, z);
                     boolean pureFluidBlock = isPureFluidBlock(blockStateId, fluidBlockStateId, fluidAmount, flags);
                     boolean voxelBlockRenderable = !pureFluidBlock
                             && classifier.isRenderable(blockStateId, 0, flags)
@@ -164,6 +169,27 @@ public final class SectionMesher {
                                     y,
                                     z
                             )) {
+                                int faceMapColor = mapColorWithExteriorLight(
+                                        mapColorValues[index],
+                                        mapColorValues,
+                                        neighborSections,
+                                        direction,
+                                        x,
+                                        y,
+                                        z
+                                );
+                                int[] vertexLighting = vanillaVertexLighting(
+                                        mapColorValues,
+                                        lightEmissionValues,
+                                        materialFlagValues,
+                                        shadeBrightnessValues,
+                                        neighborSections,
+                                        direction,
+                                        x,
+                                        y,
+                                        z,
+                                        true
+                                );
                                 faces.add(new SectionFace(
                                         x,
                                         y,
@@ -171,9 +197,13 @@ public final class SectionMesher {
                                         direction,
                                         blockStateId,
                                         0,
-                                        mapColorValues[index],
+                                        faceMapColor,
                                         lightEmissionValues[index],
-                                        flags & ~SectionVoxelSnapshot.FLAG_LIQUID
+                                        flags & ~SectionVoxelSnapshot.FLAG_LIQUID,
+                                        vertexLighting[0],
+                                        vertexLighting[1],
+                                        vertexLighting[2],
+                                        vertexLighting[3]
                                 ));
                             }
                         }
@@ -183,7 +213,8 @@ public final class SectionMesher {
                         int fluidBlockStateId = fluidBlockStateValues[index];
                         int fluidFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
                                 | SectionVoxelSnapshot.FLAG_LIQUID
-                                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
+                                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
+                                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
                         for (FaceDirection direction : FACE_DIRECTIONS) {
                             if (shouldRenderFluidFace(
                                     fluidBlockStateId,
@@ -198,6 +229,27 @@ public final class SectionMesher {
                                     y,
                                     z
                             )) {
+                                int faceMapColor = mapColorWithExteriorLight(
+                                        mapColorValues[index],
+                                        mapColorValues,
+                                        neighborSections,
+                                        direction,
+                                        x,
+                                        y,
+                                        z
+                                );
+                                int[] vertexLighting = vanillaVertexLighting(
+                                        mapColorValues,
+                                        lightEmissionValues,
+                                        materialFlagValues,
+                                        shadeBrightnessValues,
+                                        neighborSections,
+                                        direction,
+                                        x,
+                                        y,
+                                        z,
+                                        true
+                                );
                                 faces.add(new SectionFace(
                                         x,
                                         y,
@@ -205,9 +257,13 @@ public final class SectionMesher {
                                         direction,
                                         fluidBlockStateId,
                                         fluidAmount,
-                                        mapColorValues[index],
+                                        faceMapColor,
                                         lightEmissionValues[index],
-                                        fluidFlags
+                                        fluidFlags,
+                                        vertexLighting[0],
+                                        vertexLighting[1],
+                                        vertexLighting[2],
+                                        vertexLighting[3]
                                 ));
                             }
                         }
@@ -371,6 +427,215 @@ public final class SectionMesher {
                 && neighborFluidAmount > 0
                 && currentFluidBlockStateId != 0
                 && currentFluidBlockStateId == neighborFluidBlockStateId;
+    }
+
+    private static int[] vanillaVertexLighting(
+            int[] sectionPackedMapColors,
+            int[] sectionLightEmissions,
+            int[] sectionMaterialFlags,
+            int[] sectionShadeBrightnesses,
+            Map<FaceDirection, SectionVoxelSnapshot> neighborSections,
+            FaceDirection direction,
+            int x,
+            int y,
+            int z,
+            boolean applyDirectionalShade
+    ) {
+        VanillaQuadLighting.LightSample source = lightSample(
+                sectionPackedMapColors,
+                sectionLightEmissions,
+                sectionMaterialFlags,
+                sectionShadeBrightnesses,
+                neighborSections,
+                x,
+                y,
+                z
+        );
+        VanillaQuadLighting.LightSampler sampler = (sampleX, sampleY, sampleZ) -> {
+            VanillaQuadLighting.LightSample sample = lightSample(
+                    sectionPackedMapColors,
+                    sectionLightEmissions,
+                    sectionMaterialFlags,
+                    sectionShadeBrightnesses,
+                    neighborSections,
+                    sampleX,
+                    sampleY,
+                    sampleZ
+            );
+            return sample == null ? source : sample;
+        };
+        return VanillaQuadLighting.fullCubeFace(direction, x, y, z, sampler, applyDirectionalShade);
+    }
+
+    private static VanillaQuadLighting.LightSample lightSample(
+            int[] sectionPackedMapColors,
+            int[] sectionLightEmissions,
+            int[] sectionMaterialFlags,
+            int[] sectionShadeBrightnesses,
+            Map<FaceDirection, SectionVoxelSnapshot> neighborSections,
+            int x,
+            int y,
+            int z
+    ) {
+        if (insideSection(x, y, z)) {
+            int index = linearIndex(x, y, z);
+            return new VanillaQuadLighting.LightSample(
+                    SectionVoxelSnapshot.packedLight(sectionPackedMapColors[index]),
+                    sectionLightEmissions[index],
+                    sectionShadeBrightnesses[index],
+                    sectionMaterialFlags[index]
+            );
+        }
+
+        FaceDirection boundaryDirection = singleAxisBoundaryDirection(x, y, z);
+        if (boundaryDirection == null) {
+            return null;
+        }
+        SectionVoxelSnapshot neighborSection = neighborSections.get(boundaryDirection);
+        if (neighborSection == null) {
+            return null;
+        }
+
+        int wrappedX = wrapToSection(x);
+        int wrappedY = wrapToSection(y);
+        int wrappedZ = wrapToSection(z);
+        return new VanillaQuadLighting.LightSample(
+                SectionVoxelSnapshot.packedLight(neighborSection.mapColorAt(wrappedX, wrappedY, wrappedZ)),
+                neighborSection.lightEmissionAt(wrappedX, wrappedY, wrappedZ),
+                neighborSection.shadeBrightnessAt(wrappedX, wrappedY, wrappedZ),
+                neighborSection.materialFlagsAt(wrappedX, wrappedY, wrappedZ)
+        );
+    }
+
+    private static int mapColorWithExteriorLight(
+            int sourcePackedMapColor,
+            int[] sectionPackedMapColors,
+            Map<FaceDirection, SectionVoxelSnapshot> neighborSections,
+            FaceDirection direction,
+            int x,
+            int y,
+            int z
+    ) {
+        int exteriorPackedLight = exteriorPackedLight(
+                sourcePackedMapColor,
+                sectionPackedMapColors,
+                neighborSections,
+                direction,
+                x,
+                y,
+                z
+        );
+        return (sourcePackedMapColor & SectionVoxelSnapshot.MAP_COLOR_RGB_MASK)
+                | (exteriorPackedLight << SectionVoxelSnapshot.PACKED_LIGHT_SHIFT);
+    }
+
+    private static int exteriorPackedLight(
+            int sourcePackedMapColor,
+            int[] sectionPackedMapColors,
+            Map<FaceDirection, SectionVoxelSnapshot> neighborSections,
+            FaceDirection direction,
+            int x,
+            int y,
+            int z
+    ) {
+        int neighborX = x + direction.stepX();
+        int neighborY = y + direction.stepY();
+        int neighborZ = z + direction.stepZ();
+        int directPackedLight = samplePackedLight(sectionPackedMapColors, neighborSections, neighborX, neighborY, neighborZ);
+        if (directPackedLight < 0) {
+            /*
+             * Missing neighbor sections are still a streaming boundary, not a
+             * license to invent full daylight. Preserve the source packed light
+             * until SceneDatabase can provide the real adjacent air/terrain
+             * section, while fixing the common in-section case that made exposed
+             * solid faces sample their own black interior light.
+             */
+            return SectionVoxelSnapshot.packedLight(sourcePackedMapColor);
+        }
+
+        /*
+         * Minecraft's ModelBlockRenderer does not let one stale exterior voxel
+         * decide a whole face: flat lighting samples the face-adjacent position,
+         * while AO also consults the four side/corner positions around that face.
+         * Block mutations can momentarily expose an air voxel whose section
+         * snapshot still carries 0/0 light; taking the channel-wise maximum over
+         * the same exterior plane keeps newly dug faces readable without
+         * fabricating light across unloaded section boundaries.
+         */
+        int bestPackedLight = directPackedLight;
+        for (FaceDirection sideDirection : FACE_DIRECTIONS) {
+            if (!isPerpendicular(direction, sideDirection)) {
+                continue;
+            }
+            int sidePackedLight = samplePackedLight(
+                    sectionPackedMapColors,
+                    neighborSections,
+                    neighborX + sideDirection.stepX(),
+                    neighborY + sideDirection.stepY(),
+                    neighborZ + sideDirection.stepZ()
+            );
+            if (sidePackedLight >= 0) {
+                bestPackedLight = maxPackedLight(bestPackedLight, sidePackedLight);
+            }
+        }
+        return bestPackedLight;
+    }
+
+    private static int samplePackedLight(
+            int[] sectionPackedMapColors,
+            Map<FaceDirection, SectionVoxelSnapshot> neighborSections,
+            int x,
+            int y,
+            int z
+    ) {
+        if (insideSection(x, y, z)) {
+            return SectionVoxelSnapshot.packedLight(sectionPackedMapColors[linearIndex(x, y, z)]);
+        }
+
+        FaceDirection boundaryDirection = singleAxisBoundaryDirection(x, y, z);
+        if (boundaryDirection == null) {
+            return -1;
+        }
+        SectionVoxelSnapshot neighborSection = neighborSections.get(boundaryDirection);
+        if (neighborSection == null) {
+            return -1;
+        }
+        return SectionVoxelSnapshot.packedLight(
+                neighborSection.mapColorAt(wrapToSection(x), wrapToSection(y), wrapToSection(z))
+        );
+    }
+
+    private static FaceDirection singleAxisBoundaryDirection(int x, int y, int z) {
+        FaceDirection boundaryDirection = null;
+        if (x < 0 || x >= SECTION_SIZE) {
+            boundaryDirection = x < 0 ? FaceDirection.NEGATIVE_X : FaceDirection.POSITIVE_X;
+        }
+        if (y < 0 || y >= SECTION_SIZE) {
+            if (boundaryDirection != null) {
+                return null;
+            }
+            boundaryDirection = y < 0 ? FaceDirection.NEGATIVE_Y : FaceDirection.POSITIVE_Y;
+        }
+        if (z < 0 || z >= SECTION_SIZE) {
+            if (boundaryDirection != null) {
+                return null;
+            }
+            boundaryDirection = z < 0 ? FaceDirection.NEGATIVE_Z : FaceDirection.POSITIVE_Z;
+        }
+        return boundaryDirection;
+    }
+
+    private static boolean isPerpendicular(FaceDirection faceDirection, FaceDirection candidate) {
+        int dot = faceDirection.stepX() * candidate.stepX()
+                + faceDirection.stepY() * candidate.stepY()
+                + faceDirection.stepZ() * candidate.stepZ();
+        return dot == 0;
+    }
+
+    private static int maxPackedLight(int first, int second) {
+        int sky = Math.max((first >>> 4) & 0x0F, (second >>> 4) & 0x0F);
+        int block = Math.max(first & 0x0F, second & 0x0F);
+        return (sky << 4) | block;
     }
 
     private static Boolean vanillaShouldRenderFace(

@@ -43,6 +43,8 @@ import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.RendererCore;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.RtPresentationBridge;
+import top.ceroxe.mcvulkanrt.renderer.VanillaLightmapLut;
+import top.ceroxe.mcvulkanrt.renderer.VanillaLightmapState;
 
 /**
  * Minimal ray tracing pipeline bootstrap.
@@ -118,7 +120,8 @@ final class RtRayTracingPipeline implements AutoCloseable {
     private static final int MAX_DYNAMIC_PARTICLES = DynamicRenderScene.MAX_GPU_PARTICLES;
     private static final int MAX_DYNAMIC_BEAMS = DynamicRenderScene.MAX_GPU_BEAMS;
     private static final int MAX_DYNAMIC_LIGHTS = DynamicRenderScene.MAX_GPU_LIGHTS;
-    private static final int DYNAMIC_SCENE_HEADER_VEC4_RECORDS = 6;
+    private static final int DYNAMIC_SCENE_LIGHTMAP_RGBA_RECORDS = VanillaLightmapLut.PACKED_UVEC4_RECORDS;
+    private static final int DYNAMIC_SCENE_HEADER_VEC4_RECORDS = 12 + DYNAMIC_SCENE_LIGHTMAP_RGBA_RECORDS;
     private static final int DYNAMIC_SCENE_VEC4_RECORDS = DYNAMIC_SCENE_HEADER_VEC4_RECORDS
             + MAX_DYNAMIC_CELESTIAL_BODIES * 2
             + MAX_DYNAMIC_PRIMITIVES * 2
@@ -2291,6 +2294,52 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 directionalLight.blue(),
                 directionalLight.castsShadow() ? 1.0F : 0.0F
         );
+        VanillaLightmapState lightmapState = dynamicScene.lightmapState();
+        putVec4(
+                buffer,
+                lightmapState.skyFactor(),
+                lightmapState.blockFactor(),
+                lightmapState.nightVisionFactor(),
+                lightmapState.darknessScale()
+        );
+        putVec4(
+                buffer,
+                lightmapState.bossOverlayWorldDarkeningFactor(),
+                lightmapState.brightnessFactor(),
+                lightmapState.known() ? 1.0F : 0.0F,
+                0.0F
+        );
+        putVec4(
+                buffer,
+                lightmapState.blockLightTintRed(),
+                lightmapState.blockLightTintGreen(),
+                lightmapState.blockLightTintBlue(),
+                0.0F
+        );
+        putVec4(
+                buffer,
+                lightmapState.skyLightColorRed(),
+                lightmapState.skyLightColorGreen(),
+                lightmapState.skyLightColorBlue(),
+                0.0F
+        );
+        putVec4(
+                buffer,
+                lightmapState.ambientColorRed(),
+                lightmapState.ambientColorGreen(),
+                lightmapState.ambientColorBlue(),
+                0.0F
+        );
+        putVec4(
+                buffer,
+                lightmapState.nightVisionColorRed(),
+                lightmapState.nightVisionColorGreen(),
+                lightmapState.nightVisionColorBlue(),
+                0.0F
+        );
+        VanillaLightmapLut.bake(lightmapState).writePackedUvec4Records(
+                (x, y, z, w) -> putUvec4(buffer, x, y, z, w)
+        );
 
         for (int index = 0; index < MAX_DYNAMIC_CELESTIAL_BODIES; index++) {
             if (index < celestialCount) {
@@ -2515,9 +2564,10 @@ final class RtRayTracingPipeline implements AutoCloseable {
         uniforms.putInt(outputWidth);
         uniforms.putInt(outputHeight);
         uniforms.putInt(renderMode);
-        uniforms.putInt(0);
+        uniforms.putInt(frameState.cameraFluidMedium().active() ? 1 : 0);
         uniforms.putLong(frameState.sequence());
-        uniforms.putLong(0L);
+        uniforms.putInt(frameState.cameraFluidMedium().packedRgba());
+        uniforms.putInt(Float.floatToRawIntBits(frameState.cameraFluidMedium().density()));
         return uniforms.array();
     }
 

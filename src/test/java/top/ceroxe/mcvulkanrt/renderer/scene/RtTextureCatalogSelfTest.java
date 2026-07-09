@@ -2,6 +2,8 @@ package top.ceroxe.mcvulkanrt.renderer.scene;
 
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 
+import java.util.List;
+
 public final class RtTextureCatalogSelfTest {
     private RtTextureCatalogSelfTest() {
     }
@@ -10,6 +12,8 @@ public final class RtTextureCatalogSelfTest {
         reordersQuadUvsToGeneratedFaceVertexOrder();
         acceptsSixteenUnitModelCoordinates();
         keepsTranslucentLayersOutOfAlphaCutoutAnyHit();
+        updatesScopedTexturePixelsAndRevision();
+        advancesAnimatedTexturePixelsOnCatalogTicks();
         rejectsMalformedUvReorderInputs();
         System.out.println("RtTextureCatalogSelfTest passed");
     }
@@ -84,6 +88,13 @@ public final class RtTextureCatalogSelfTest {
                 RtTextureCatalog.materialAlphaCutout(ChunkSectionLayer.CUTOUT, true),
                 "CUTOUT layer with transparent texels must use alpha-cutout any-hit"
         );
+        ChunkSectionLayer cutoutMipped = optionalLayer("CUTOUT_MIPPED");
+        if (cutoutMipped != null) {
+            require(
+                    RtTextureCatalog.materialAlphaCutout(cutoutMipped, true),
+                    "CUTOUT_MIPPED layer with transparent texels must use alpha-cutout any-hit"
+            );
+        }
         require(
                 !RtTextureCatalog.materialAlphaCutout(ChunkSectionLayer.CUTOUT, false),
                 "CUTOUT layer without transparent texels should stay in opaque geometry"
@@ -96,6 +107,75 @@ public final class RtTextureCatalogSelfTest {
                 !RtTextureCatalog.materialAlphaCutout(ChunkSectionLayer.TRANSLUCENT, true),
                 "TRANSLUCENT water/glass layer must not be routed through masked any-hit"
         );
+    }
+
+    private static ChunkSectionLayer optionalLayer(String name) {
+        try {
+            return Enum.valueOf(ChunkSectionLayer.class, name);
+        } catch (IllegalArgumentException ex) {
+            return null;
+        }
+    }
+
+    private static void updatesScopedTexturePixelsAndRevision() {
+        try (RtTextureCatalog.TestTextureScope scope = RtTextureCatalog.installTestTexturesForSelfTest(List.of(
+                new RtTextureCatalog.TestTexture(
+                        "mcvulkanrt:selftest/static_replace",
+                        1,
+                        1,
+                        new int[]{rgba8(10, 20, 30, 255)}
+                )
+        ))) {
+            int textureId = scope.textureId("mcvulkanrt:selftest/static_replace");
+            RtTextureCatalog.Snapshot before = RtTextureCatalog.snapshot();
+            scope.replaceTexturePixels(textureId, new int[]{rgba8(200, 40, 20, 255)});
+            RtTextureCatalog.Snapshot after = RtTextureCatalog.snapshot();
+
+            require(after.revision() > before.revision(), "texture pixel replacement must advance catalog revision");
+            require(texturePixel(after, textureId, 0) == rgba8(200, 40, 20, 255),
+                    "texture pixel replacement must affect the uploaded RT texture snapshot");
+        }
+    }
+
+    private static void advancesAnimatedTexturePixelsOnCatalogTicks() {
+        try (RtTextureCatalog.TestTextureScope scope = RtTextureCatalog.installAnimatedTestTexturesForSelfTest(List.of(
+                new RtTextureCatalog.TestAnimatedTexture(
+                        "mcvulkanrt:selftest/animated_fire",
+                        1,
+                        1,
+                        List.of(
+                                new int[]{rgba8(255, 32, 0, 255)},
+                                new int[]{rgba8(255, 224, 32, 255)}
+                        ),
+                        1
+                )
+        ))) {
+            int textureId = scope.textureId("mcvulkanrt:selftest/animated_fire");
+            RtTextureCatalog.Snapshot before = RtTextureCatalog.snapshot();
+            RtTextureCatalog.AnimationUpdate update = RtTextureCatalog.advanceAnimations();
+            RtTextureCatalog.Snapshot after = RtTextureCatalog.snapshot();
+
+            require(update.animatedTextures() == 1, "catalog tick should see the registered animated texture");
+            require(update.changedTextures() == 1, "catalog tick should advance one animated texture frame");
+            require(after.revision() > before.revision(), "animated texture tick must advance catalog revision");
+            require(texturePixel(after, textureId, 0) == rgba8(255, 224, 32, 255),
+                    "animated texture tick must publish the next frame into the RT snapshot");
+        }
+    }
+
+    private static int texturePixel(RtTextureCatalog.Snapshot snapshot, int textureId, int localPixelIndex) {
+        int[] records = snapshot.textureRecords();
+        int[] pixels = snapshot.texturePixels();
+        int recordOffset = textureId * RtTextureCatalog.INTS_PER_TEXTURE_RECORD;
+        int pixelOffset = records[recordOffset];
+        return pixels[pixelOffset + localPixelIndex];
+    }
+
+    private static int rgba8(int red, int green, int blue, int alpha) {
+        return (red & 0xFF)
+                | ((green & 0xFF) << 8)
+                | ((blue & 0xFF) << 16)
+                | ((alpha & 0xFF) << 24);
     }
 
     private static RuntimeException expectFailure(Runnable runnable) {

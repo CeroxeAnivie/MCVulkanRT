@@ -6,6 +6,7 @@ import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
 import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
+import top.ceroxe.mcvulkanrt.renderer.VanillaLightmapState;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
@@ -17,6 +18,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog;
+import top.ceroxe.mcvulkanrt.renderer.scene.VanillaQuadLighting;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -33,12 +35,11 @@ import java.util.Set;
 /**
  * Hardware-backed MC-outside gate for vanilla-style dynamic lighting.
  *
- * <p>UE-style RT renderers keep dynamic lights in their own bounded GPU stream
- * instead of burying them inside static terrain geometry. Minecraft has the
- * same split in practice: block emission, entity emission, beam emission, sky
- * and celestial state are renderer facts with lifetimes that do not match
- * chunk-section meshing. This test therefore stresses the dynamic light SSBO
- * contract directly before any Minecraft smoke is allowed to validate it.</p>
+ * <p>Terrain lighting must stay on Minecraft's packed-light/lightmap contract:
+ * dynamic renderer facts may update every frame, but they must not add a
+ * separate RT-colored light pass on top of chunk geometry. This gate keeps the
+ * dynamic scene upload path hot while checking that visible terrain follows the
+ * vanilla lightmap bands.</p>
  */
 public final class RtNativeVanillaDynamicLightingSceneSelfTest {
     private static final int OUTPUT_WIDTH =
@@ -60,9 +61,11 @@ public final class RtNativeVanillaDynamicLightingSceneSelfTest {
     private static final long PUMP_SLEEP_MILLIS =
             longProperty("mcvulkanrt.rt.vanillaLighting.pumpSleepMillis", 5L);
     private static final int BLOCK_STATE_ID = 1;
-    private static final int RED_SAMPLE_X = OUTPUT_WIDTH * 7 / 16;
+    private static final int RED_SAMPLE_X = OUTPUT_WIDTH * 5 / 16;
     private static final int GREEN_SAMPLE_X = OUTPUT_WIDTH / 2;
-    private static final int BLUE_SAMPLE_X = OUTPUT_WIDTH * 9 / 16;
+    private static final int BLUE_SAMPLE_X = OUTPUT_WIDTH * 11 / 16;
+    private static final int GRADIENT_LEFT_SAMPLE_X = OUTPUT_WIDTH * 7 / 16;
+    private static final int GRADIENT_RIGHT_SAMPLE_X = OUTPUT_WIDTH * 9 / 16;
     private static final int SAMPLE_Y = OUTPUT_HEIGHT / 2;
     private static final double TERRAIN_Z = 16.0D;
     private static final Path SNAPSHOT_PATH =
@@ -126,9 +129,13 @@ public final class RtNativeVanillaDynamicLightingSceneSelfTest {
                     readySnapshot,
                     "initial native vanilla dynamic lighting frame"
             );
-            assertDominantRed(readySnapshot, RED_SAMPLE_X, SAMPLE_Y, "initial block-emission light");
-            assertDominantGreen(readySnapshot, GREEN_SAMPLE_X, SAMPLE_Y, "initial entity-emission light");
-            assertDominantBlue(readySnapshot, BLUE_SAMPLE_X, SAMPLE_Y, "initial beam-emission light");
+            assertNoDominantColor(readySnapshot, RED_SAMPLE_X, SAMPLE_Y, "initial low-light terrain");
+            assertNoDominantColor(readySnapshot, GREEN_SAMPLE_X, SAMPLE_Y, "initial sky-light terrain");
+            assertNoDominantColor(readySnapshot, BLUE_SAMPLE_X, SAMPLE_Y, "initial block-light terrain");
+            assertLowLightTerrainVisible(readySnapshot, RED_SAMPLE_X, SAMPLE_Y, "initial vanilla low-light terrain");
+            assertSkyLightTerrainVisible(readySnapshot, GREEN_SAMPLE_X, SAMPLE_Y, "initial vanilla sky-light terrain");
+            assertBlockLightTerrainWarm(readySnapshot, BLUE_SAMPLE_X, SAMPLE_Y, "initial vanilla block-light terrain");
+            assertSmoothVertexLightingGradient(readySnapshot, "initial vanilla per-vertex sky-light gradient");
 
             long phaseStartNanos = System.nanoTime();
             long lastCompletedSequence = Math.max(0L, rtCore.runtimeActivity().latestCompletedFrameStateSequence());
@@ -184,7 +191,8 @@ public final class RtNativeVanillaDynamicLightingSceneSelfTest {
                     List.of(),
                     List.of(),
                     List.of(),
-                    List.of()
+                    List.of(),
+                    vanillaLightmapState(50_000L + dynamicUpdates)
             );
             rtCore.acceptFrameUpdate(RendererFrameUpdate.dynamicOnly(
                     emptyBatch(),
@@ -206,6 +214,10 @@ public final class RtNativeVanillaDynamicLightingSceneSelfTest {
             assertNoDominantColor(clearSnapshot, RED_SAMPLE_X, SAMPLE_Y, "cleared red local light");
             assertNoDominantColor(clearSnapshot, GREEN_SAMPLE_X, SAMPLE_Y, "cleared green local light");
             assertNoDominantColor(clearSnapshot, BLUE_SAMPLE_X, SAMPLE_Y, "cleared blue local light");
+            assertLowLightTerrainVisible(clearSnapshot, RED_SAMPLE_X, SAMPLE_Y, "cleared vanilla low-light terrain");
+            assertSkyLightTerrainVisible(clearSnapshot, GREEN_SAMPLE_X, SAMPLE_Y, "cleared vanilla sky-light terrain");
+            assertBlockLightTerrainWarm(clearSnapshot, BLUE_SAMPLE_X, SAMPLE_Y, "cleared vanilla block-light terrain");
+            assertSmoothVertexLightingGradient(clearSnapshot, "cleared vanilla per-vertex sky-light gradient");
 
             long elapsedNanos = Math.max(1L, System.nanoTime() - phaseStartNanos);
             double averageCompletedFps = completedFrames * 1_000_000_000.0D / elapsedNanos;
@@ -220,7 +232,7 @@ public final class RtNativeVanillaDynamicLightingSceneSelfTest {
             );
             require(
                     observedLightingStateChanges >= 2,
-                    "vanilla dynamic lighting scene did not update sampled local-light colors across revisions"
+                    "vanilla dynamic lighting scene did not update sampled vanilla lightmap colors across revisions"
                             + ", observedLightingStateChanges=" + observedLightingStateChanges
                             + ", lastLightingSignature=" + Long.toHexString(lastLightingSignature)
                             + ", clearLightingSignature=" + Long.toHexString(clearLightingSignature)
@@ -446,7 +458,33 @@ public final class RtNativeVanillaDynamicLightingSceneSelfTest {
                         0,
                         0.25F
                 )),
-                lights
+                lights,
+                vanillaLightmapState(revision)
+        );
+    }
+
+    private static VanillaLightmapState vanillaLightmapState(long revision) {
+        float phase = (revision & 31L) / 31.0F;
+        return new VanillaLightmapState(
+                revision,
+                0.92F + 0.16F * phase,
+                1.22F + 0.28F * (1.0F - phase),
+                0.0F,
+                0.0F,
+                0.0F,
+                0.04F + 0.12F * phase,
+                1.0F,
+                0.78F,
+                0.62F,
+                0.92F,
+                0.96F,
+                1.0F,
+                0.10F + 0.04F * phase,
+                0.10F + 0.04F * phase,
+                0.10F + 0.04F * phase,
+                1.0F,
+                1.0F,
+                1.0F
         );
     }
 
@@ -492,28 +530,81 @@ public final class RtNativeVanillaDynamicLightingSceneSelfTest {
     }
 
     private static SectionTriangleMesh litTerrainPlane(SectionKey key) {
+        int lowLight = SectionVoxelSnapshot.packMapColorAndLight(0x606060, 0, 0);
+        int skyLight = SectionVoxelSnapshot.packMapColorAndLight(0x606060, 15, 0);
+        int blockLight = SectionVoxelSnapshot.packMapColorAndLight(0x606060, 0, 11);
+        int lowLightVertex = VanillaQuadLighting.packFlatVertex(lowLight, FaceDirection.POSITIVE_Z);
+        int skyLeftVertex = VanillaQuadLighting.packVertex(
+                0,
+                10 * 16,
+                VanillaQuadLighting.cardinalShade(FaceDirection.POSITIVE_Z)
+        );
+        int skyRightVertex = VanillaQuadLighting.packVertex(
+                0,
+                VanillaQuadLighting.SMOOTH_LIGHT_MAX,
+                VanillaQuadLighting.cardinalShade(FaceDirection.POSITIVE_Z)
+        );
+        int blockLightVertex = VanillaQuadLighting.packFlatVertex(blockLight, FaceDirection.POSITIVE_Z);
+        byte knownLightMaterial = (byte) (SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN);
         return new SectionTriangleMesh(
                 key,
                 new short[]{
                         fixed(0.0F), fixed(0.0F), fixed(16.0F),
+                        fixed(5.3333335F), fixed(0.0F), fixed(16.0F),
+                        fixed(5.3333335F), fixed(16.0F), fixed(16.0F),
+                        fixed(0.0F), fixed(16.0F), fixed(16.0F),
+                        fixed(5.3333335F), fixed(0.0F), fixed(16.0F),
+                        fixed(10.666667F), fixed(0.0F), fixed(16.0F),
+                        fixed(10.666667F), fixed(16.0F), fixed(16.0F),
+                        fixed(5.3333335F), fixed(16.0F), fixed(16.0F),
+                        fixed(10.666667F), fixed(0.0F), fixed(16.0F),
                         fixed(16.0F), fixed(0.0F), fixed(16.0F),
                         fixed(16.0F), fixed(16.0F), fixed(16.0F),
-                        fixed(0.0F), fixed(16.0F), fixed(16.0F),
+                        fixed(10.666667F), fixed(16.0F), fixed(16.0F),
                 },
-                new int[]{0, 1, 2, 0, 2, 3},
-                new int[]{BLOCK_STATE_ID},
-                new byte[]{0},
-                new byte[]{(byte) FaceDirection.POSITIVE_Z.ordinal()},
-                new int[]{0x606060},
-                new byte[]{0},
-                new byte[]{SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE},
-                new int[]{0},
-                new int[]{RtTextureCatalog.packUv16(0.0F, 0.0F)},
-                new int[]{RtTextureCatalog.packUv16(1.0F, 0.0F)},
-                new int[]{RtTextureCatalog.packUv16(1.0F, 1.0F)},
-                new int[]{RtTextureCatalog.packUv16(0.0F, 1.0F)},
-                new byte[]{1},
-                new byte[]{0}
+                new int[]{
+                        0, 1, 2, 0, 2, 3,
+                        4, 5, 6, 4, 6, 7,
+                        8, 9, 10, 8, 10, 11
+                },
+                new int[]{BLOCK_STATE_ID, BLOCK_STATE_ID, BLOCK_STATE_ID},
+                new byte[]{0, 0, 0},
+                new byte[]{
+                        (byte) FaceDirection.POSITIVE_Z.ordinal(),
+                        (byte) FaceDirection.POSITIVE_Z.ordinal(),
+                        (byte) FaceDirection.POSITIVE_Z.ordinal()
+                },
+                new int[]{lowLight, skyLight, blockLight},
+                new int[]{lowLightVertex, skyLeftVertex, blockLightVertex},
+                new int[]{lowLightVertex, skyRightVertex, blockLightVertex},
+                new int[]{lowLightVertex, skyRightVertex, blockLightVertex},
+                new int[]{lowLightVertex, skyLeftVertex, blockLightVertex},
+                new byte[]{0, 0, 0},
+                new byte[]{knownLightMaterial, knownLightMaterial, knownLightMaterial},
+                new int[]{0, 0, 0},
+                new int[]{
+                        RtTextureCatalog.packUv16(0.0F, 0.0F),
+                        RtTextureCatalog.packUv16(0.0F, 0.0F),
+                        RtTextureCatalog.packUv16(0.0F, 0.0F)
+                },
+                new int[]{
+                        RtTextureCatalog.packUv16(1.0F, 0.0F),
+                        RtTextureCatalog.packUv16(1.0F, 0.0F),
+                        RtTextureCatalog.packUv16(1.0F, 0.0F)
+                },
+                new int[]{
+                        RtTextureCatalog.packUv16(1.0F, 1.0F),
+                        RtTextureCatalog.packUv16(1.0F, 1.0F),
+                        RtTextureCatalog.packUv16(1.0F, 1.0F)
+                },
+                new int[]{
+                        RtTextureCatalog.packUv16(0.0F, 1.0F),
+                        RtTextureCatalog.packUv16(0.0F, 1.0F),
+                        RtTextureCatalog.packUv16(0.0F, 1.0F)
+                },
+                new byte[]{1, 1, 1},
+                new byte[]{0, 0, 0}
         );
     }
 
@@ -567,7 +658,7 @@ public final class RtNativeVanillaDynamicLightingSceneSelfTest {
 
     private static void assertDominantRed(RtFrameSnapshot snapshot, int x, int y, String label) {
         require(
-                countMatching(snapshot, x, y, 5, RtNativeVanillaDynamicLightingSceneSelfTest::isDominantRed) >= 10,
+                countMatching(snapshot, x, y, 5, RtNativeVanillaDynamicLightingSceneSelfTest::isLocallyDominantRed) >= 10,
                 label + " did not produce red-dominant RT lighting near sample"
                         + ", sample=(" + x + "," + y + ")"
                         + ", snapshot=" + snapshot.asLogFragment()
@@ -577,7 +668,7 @@ public final class RtNativeVanillaDynamicLightingSceneSelfTest {
 
     private static void assertDominantGreen(RtFrameSnapshot snapshot, int x, int y, String label) {
         require(
-                countMatching(snapshot, x, y, 5, RtNativeVanillaDynamicLightingSceneSelfTest::isDominantGreen) >= 10,
+                countMatching(snapshot, x, y, 5, RtNativeVanillaDynamicLightingSceneSelfTest::isLocallyDominantGreen) >= 10,
                 label + " did not produce green-dominant RT lighting near sample"
                         + ", sample=(" + x + "," + y + ")"
                         + ", snapshot=" + snapshot.asLogFragment()
@@ -587,7 +678,7 @@ public final class RtNativeVanillaDynamicLightingSceneSelfTest {
 
     private static void assertDominantBlue(RtFrameSnapshot snapshot, int x, int y, String label) {
         require(
-                countMatching(snapshot, x, y, 5, RtNativeVanillaDynamicLightingSceneSelfTest::isDominantBlue) >= 10,
+                countMatching(snapshot, x, y, 5, RtNativeVanillaDynamicLightingSceneSelfTest::isLocallyDominantBlue) >= 10,
                 label + " did not produce blue-dominant RT lighting near sample"
                         + ", sample=(" + x + "," + y + ")"
                         + ", snapshot=" + snapshot.asLogFragment()
@@ -598,11 +689,85 @@ public final class RtNativeVanillaDynamicLightingSceneSelfTest {
     private static void assertNoDominantColor(RtFrameSnapshot snapshot, int x, int y, String label) {
         require(
                 countMatching(snapshot, x, y, 5, pixel ->
-                        isDominantRed(pixel) || isDominantGreen(pixel) || isDominantBlue(pixel)) == 0,
+                        isStrongDominantRed(pixel) || isStrongDominantGreen(pixel) || isStrongDominantBlue(pixel)) == 0,
                 label + " left stale colored local-light pixels"
                         + ", sample=(" + x + "," + y + ")"
                         + ", snapshot=" + snapshot.asLogFragment()
                         + ", colors=" + sampleWindow(snapshot, x, y, 2)
+        );
+    }
+
+    private static void assertSkyLightTerrainVisible(RtFrameSnapshot snapshot, int x, int y, String label) {
+        int average = averagePixel(snapshot.copyRgba8(), snapshot.width(), snapshot.height(), x, y, 5);
+        int red = average & 0xff;
+        int green = (average >>> 8) & 0xff;
+        int blue = (average >>> 16) & 0xff;
+        int luminance = luminance8(average);
+        require(
+                luminance >= 42 && blue >= red && green >= red - 4,
+                label + " collapsed to the black/gray terrain failure seen in MC smoke"
+                        + ", sample=(" + x + "," + y + ")"
+                        + ", luminance=" + luminance
+                        + ", average=" + RtFrameSnapshot.hex(average)
+                        + ", snapshot=" + snapshot.asLogFragment()
+                        + ", colors=" + sampleWindow(snapshot, x, y, 2)
+        );
+    }
+
+    private static void assertLowLightTerrainVisible(RtFrameSnapshot snapshot, int x, int y, String label) {
+        int average = averagePixel(snapshot.copyRgba8(), snapshot.width(), snapshot.height(), x, y, 5);
+        int luminance = luminance8(average);
+        require(
+                luminance >= 8,
+                label + " collapsed to pure black under canopy-like low packed light"
+                        + ", sample=(" + x + "," + y + ")"
+                        + ", luminance=" + luminance
+                        + ", average=" + RtFrameSnapshot.hex(average)
+                        + ", snapshot=" + snapshot.asLogFragment()
+                        + ", colors=" + sampleWindow(snapshot, x, y, 2)
+        );
+    }
+
+    private static void assertBlockLightTerrainWarm(RtFrameSnapshot snapshot, int x, int y, String label) {
+        int average = averagePixel(snapshot.copyRgba8(), snapshot.width(), snapshot.height(), x, y, 5);
+        int red = average & 0xff;
+        int green = (average >>> 8) & 0xff;
+        int blue = (average >>> 16) & 0xff;
+        int luminance = luminance8(average);
+        require(
+                luminance >= 42 && red >= blue + 8 && green >= blue,
+                label + " did not keep vanilla block-light warmth after dynamic lights were cleared"
+                        + ", sample=(" + x + "," + y + ")"
+                        + ", luminance=" + luminance
+                        + ", average=" + RtFrameSnapshot.hex(average)
+                        + ", snapshot=" + snapshot.asLogFragment()
+                + ", colors=" + sampleWindow(snapshot, x, y, 2)
+        );
+    }
+
+    private static void assertSmoothVertexLightingGradient(RtFrameSnapshot snapshot, String label) {
+        byte[] rgba = snapshot.copyRgba8();
+        int left = averagePixel(rgba, snapshot.width(), snapshot.height(), GRADIENT_LEFT_SAMPLE_X, SAMPLE_Y, 5);
+        int center = averagePixel(rgba, snapshot.width(), snapshot.height(), GREEN_SAMPLE_X, SAMPLE_Y, 5);
+        int right = averagePixel(rgba, snapshot.width(), snapshot.height(), GRADIENT_RIGHT_SAMPLE_X, SAMPLE_Y, 5);
+        int leftLuminance = luminance8(left);
+        int centerLuminance = luminance8(center);
+        int rightLuminance = luminance8(right);
+        require(
+                leftLuminance + 2 <= centerLuminance
+                        && centerLuminance + 2 <= rightLuminance
+                        && rightLuminance >= leftLuminance + 8,
+                label + " collapsed to flat/stepped face lighting instead of RT-interpolated vanilla vertex lighting"
+                        + ", luminance=(left=" + leftLuminance
+                        + ", center=" + centerLuminance
+                        + ", right=" + rightLuminance + ")"
+                        + ", colors=(left=" + RtFrameSnapshot.hex(left)
+                        + ", center=" + RtFrameSnapshot.hex(center)
+                        + ", right=" + RtFrameSnapshot.hex(right) + ")"
+                        + ", leftWindow=" + sampleWindow(snapshot, GRADIENT_LEFT_SAMPLE_X, SAMPLE_Y, 2)
+                        + ", centerWindow=" + sampleWindow(snapshot, GREEN_SAMPLE_X, SAMPLE_Y, 2)
+                        + ", rightWindow=" + sampleWindow(snapshot, GRADIENT_RIGHT_SAMPLE_X, SAMPLE_Y, 2)
+                        + ", snapshot=" + snapshot.asLogFragment()
         );
     }
 
@@ -618,6 +783,13 @@ public final class RtNativeVanillaDynamicLightingSceneSelfTest {
     private static long mixSignature(long signature, int rgba8) {
         signature ^= rgba8;
         return signature * 0x100000001b3L;
+    }
+
+    private static int luminance8(int rgba8) {
+        int red = rgba8 & 0xff;
+        int green = (rgba8 >>> 8) & 0xff;
+        int blue = (rgba8 >>> 16) & 0xff;
+        return (red * 54 + green * 183 + blue * 19) >> 8;
     }
 
     private static int averagePixel(byte[] rgba, int width, int height, int centerX, int centerY, int radius) {
@@ -655,21 +827,42 @@ public final class RtNativeVanillaDynamicLightingSceneSelfTest {
         return count;
     }
 
-    private static boolean isDominantRed(int rgba8) {
+    private static boolean isLocallyDominantRed(int rgba8) {
+        int red = rgba8 & 0xff;
+        int green = (rgba8 >>> 8) & 0xff;
+        int blue = (rgba8 >>> 16) & 0xff;
+        return red >= 70 && red >= green + 15 && red >= blue + 15;
+    }
+
+    private static boolean isLocallyDominantGreen(int rgba8) {
+        int red = rgba8 & 0xff;
+        int green = (rgba8 >>> 8) & 0xff;
+        int blue = (rgba8 >>> 16) & 0xff;
+        return green >= 70 && green >= red + 15 && green >= blue + 15;
+    }
+
+    private static boolean isLocallyDominantBlue(int rgba8) {
+        int red = rgba8 & 0xff;
+        int green = (rgba8 >>> 8) & 0xff;
+        int blue = (rgba8 >>> 16) & 0xff;
+        return blue >= 70 && blue >= red + 15 && blue >= green + 15;
+    }
+
+    private static boolean isStrongDominantRed(int rgba8) {
         int red = rgba8 & 0xff;
         int green = (rgba8 >>> 8) & 0xff;
         int blue = (rgba8 >>> 16) & 0xff;
         return red >= 118 && red >= green + 30 && red >= blue + 30;
     }
 
-    private static boolean isDominantGreen(int rgba8) {
+    private static boolean isStrongDominantGreen(int rgba8) {
         int red = rgba8 & 0xff;
         int green = (rgba8 >>> 8) & 0xff;
         int blue = (rgba8 >>> 16) & 0xff;
         return green >= 118 && green >= red + 30 && green >= blue + 30;
     }
 
-    private static boolean isDominantBlue(int rgba8) {
+    private static boolean isStrongDominantBlue(int rgba8) {
         int red = rgba8 & 0xff;
         int green = (rgba8 >>> 8) & 0xff;
         int blue = (rgba8 >>> 16) & 0xff;

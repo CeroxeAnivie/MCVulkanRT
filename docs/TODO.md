@@ -2,6 +2,28 @@
 
 ## Highest priority: external renderer closure before any Minecraft smoke
 
+- 2026-07-09 update: vanilla lightmap / quad AO now has a full renderer-owned
+  RT path. `ChunkSectionExtractor` captures vanilla light and AO facts,
+  `VanillaQuadLighting` reproduces Minecraft full-cube face smooth lighting,
+  `SectionTriangleMesh` carries four vertex-lighting words per face, the RT
+  material face record is 12 ints / 3 `uvec4`s, and `bootstrap.rchit`
+  interpolates smooth block light, sky light, and AO shade in closest-hit.
+  Current gates on GraalVM Java 25: `MaterialStreamingStressGate fps=3721`,
+  `VanillaLightmapParityStressGate fps=49066`,
+  `VanillaQuadLightingParityStressGate fps=37941`,
+  `RtClosestHitVanillaLightingParityStressGate fps=20919`, and full
+  `build rtNativeExternalGate` passed. `RtNativeVanillaDynamicLightingSceneSelfTest`
+  now includes a native single-face per-vertex sky-light gradient assertion so
+  flat/grid lighting regressions fail outside Minecraft.
+- 2026-07-09 smoke fact: after the vanilla lighting/material-table gate passed,
+  `build\libs\MCVulkanRT-0.1.0.jar` was deployed to the local `26.2-RT-TEST`
+  mods folder and `tools\run_mc_smoke.py` passed with `--timeout 120`,
+  GPU shared presentation, runtime-dispatch, presentation, and gated
+  presentation requirements. The harness observed all expected markers,
+  including runtime dispatch, GPU shared presentation frame ready, presentation
+  frame ready, render replacement accepted, and presentation gated. For manual
+  acceptance, use the same marker requirements plus `--hold-after-markers` and
+  a longer timeout so the client remains open while still having a hard stop.
 - 2026-07-09 update: fixed the dynamic-object FPS root cause by splitting dynamic primitive paths the way UE5 separates real dynamic instances from frame-stream impostors/particles. `DynamicPrimitive.geometryKind == MODEL` is the only primitive kind that enters `RtDynamicTriangleMesh` -> `RtDynamicBlasCache` -> combined world TLAS. `IMPOSTOR`, `BILLBOARD`, and `CROSS_PLANE` primitives now stay in the per-frame-slot dynamic SSBO with particles/beams/sky/lights. This keeps particle-like motion from forcing world TLAS rebuilds while preserving the stale dynamic TLAS dispatch gate for real model geometry. External results on GraalVM Java 25: `rtCoreSelfTest` passed; `rtNativeDynamicObjectSceneSelfTest` improved from the previous failing ~12.85 FPS path to ~105 FPS with 88 dynamic updates and no dynamic TLAS churn; `rtNativeDynamicBlasTlasStressSelfTest` still exercises real MODEL BLAS/TLAS and passed at ~37 FPS under per-frame readback; full `rtNativeExternalGate` passed; `rtNativeGpuThroughputSelfTest` passed at ~12470 FPS in the full gate, satisfying the current 1000+ GPU-only target.
 - 2026-07-09 update: fixed a dense cutout material-index bug in the Vulkan RT hit shaders. UE5/RHI checkpoint: after a BLAS is split into opaque and masked geometry segments, hit shaders must index material records from the geometry-local primitive id plus the segment material offset. `bootstrap.rchit` and `bootstrap.rahit` now use the same `sectionFaceIndex()` helper and no longer subtract the material-table offset from `gl_PrimitiveID` in the second geometry. This bug directly explains leaf/cocoa/grass-derived symptoms where dense masked faces used the wrong texture record, became hollow, or fell through to sky blue.
 - 2026-07-09 gate and smoke facts for the face-index fix: `rtCoreSelfTest` now includes a dense cutout split guard that would fail the old shader formula. `rtNativeMaskedMaterialStressSelfTest` now includes a dense canopy/cocoa probe after a short opaque prefix; it passed on hardware with 861 sections, 240 sustained frames, 30 dynamic bursts, averageCompletedFps about 19.03, maxReadySnapshotLag 7. A controlled leaf-up15 Minecraft smoke then passed the harness with fresh RT shared output: baseline `mcvulkanrt-baseline-forest-leaf-up15-after-faceindex.png`, RT `mcvulkanrt-rt-forest-leaf-up15-after-faceindex.png`, yaw -55, pitch 10, `rtSharedFreshness{ready=true, sharedSeq=210, expectedSeq=220, lag=10, maxLag=12}`. Visual result is substantially closer for leaves/cocoa than the previous `mcvulkanrt-rt-forest-leaf-up15-freshgate.png`, but not complete: vanilla lighting/cloud/sky parity, leaf density/detail parity, frame pacing, and remaining shared-frame lag/fail-closed pressure still block 0.1.0 acceptance.

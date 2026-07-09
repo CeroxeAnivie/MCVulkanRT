@@ -192,6 +192,9 @@ public final class RtNativeFluidSceneSelfTest {
                 if (snapshot != null) {
                     lastSnapshot = snapshot;
                     checksums.add(snapshot.checksum());
+                    ProbeSamples visibleSamples = probeSamples(snapshot);
+                    observedFluidA |= isFluidA(visibleSamples.centerColor());
+                    observedFluidB |= isFluidB(visibleSamples.centerColor());
                 }
                 if (readiness.builtRevisionIsCurrent() && !readiness.hasPendingRtBuilds()) {
                     long pendingAge = activity.pendingFrameAgeMillis();
@@ -249,8 +252,6 @@ public final class RtNativeFluidSceneSelfTest {
                     );
                     if (snapshot != null && snapshotLag <= MAX_READY_SNAPSHOT_LAG) {
                         ProbeSamples samples = assertSustainedProbePixels(snapshot, "sustained fluid frame " + frame);
-                        observedFluidA |= isFluidA(samples.centerColor());
-                        observedFluidB |= isFluidB(samples.centerColor());
                         RtNativeStressGuards.assertFrameNotPathological(snapshot, "fluid ready frame " + frame);
                     }
                 }
@@ -570,6 +571,7 @@ public final class RtNativeFluidSceneSelfTest {
                             + ", window=" + sampleWindow(snapshot, samples.centerX(), samples.centerY(), 2)
                             + ", snapshot=" + snapshot.asLogFragment()
             );
+            requireFluidProbeNotNearBlack(snapshot, samples.centerX(), samples.centerY(), samples, label, "center");
             require(
                     countMatching(snapshot, samples.centerX(), samples.centerY(), 2, RtNativeFluidSceneSelfTest::isSeagrassCutout) == 0,
                     label + " translucent water center was routed as masked cutout and revealed submerged seagrass"
@@ -612,6 +614,7 @@ public final class RtNativeFluidSceneSelfTest {
                         + ", window=" + sampleWindow(snapshot, samples.centerX(), samples.centerY(), 2)
                         + ", snapshot=" + snapshot.asLogFragment()
         );
+        requireFluidProbeNotNearBlack(snapshot, samples.centerX(), samples.centerY(), samples, label, "center");
         require(
                 countMatching(snapshot, samples.centerX(), samples.centerY(), 2, RtNativeFluidSceneSelfTest::isSeagrassCutout) == 0,
                 label + " translucent water center was routed as masked cutout and revealed submerged seagrass"
@@ -642,6 +645,23 @@ public final class RtNativeFluidSceneSelfTest {
                         + ", snapshot=" + snapshot.asLogFragment()
         );
         return samples;
+    }
+
+    private static void requireFluidProbeNotNearBlack(
+            RtFrameSnapshot snapshot,
+            int centerX,
+            int centerY,
+            ProbeSamples samples,
+            String label,
+            String probeName
+    ) {
+        require(
+                countMatching(snapshot, centerX, centerY, 2, RtNativeFluidSceneSelfTest::isNearBlackWaterFailure) == 0,
+                label + " fluid " + probeName + " contains near-black water pixels"
+                        + ", samples=" + samples.asLogFragment()
+                        + ", window=" + sampleWindow(snapshot, centerX, centerY, 2)
+                        + ", snapshot=" + snapshot.asLogFragment()
+        );
     }
 
     private static ProbeSamples probeSamples(RtFrameSnapshot snapshot) {
@@ -717,6 +737,10 @@ public final class RtNativeFluidSceneSelfTest {
                 && blue(pixel) <= 120
                 && green(pixel) > red(pixel) + 55
                 && green(pixel) > blue(pixel) + 45;
+    }
+
+    private static boolean isNearBlackWaterFailure(int pixel) {
+        return red(pixel) <= 24 && green(pixel) <= 36 && blue(pixel) <= 52;
     }
 
     private static long completedSequenceLag(long sequence, long latestCompletedSequence) {
@@ -1151,8 +1175,14 @@ public final class RtNativeFluidSceneSelfTest {
 
     private static List<RtTextureCatalog.TestTexture> testTextures() {
         return List.of(
-                new RtTextureCatalog.TestTexture(WATER_A_TEXTURE, 16, 16, solidTexture(0, 255, 96, 96, 16, 16)),
-                new RtTextureCatalog.TestTexture(WATER_B_TEXTURE, 16, 16, solidTexture(255, 0, 255, 96, 16, 16)),
+                /*
+                 * Keep the probe textures recognizably water-colored after the
+                 * closest-hit shader applies vanilla face shade. The gate must
+                 * validate material-driven fluid color, not the old shader-side
+                 * "every liquid is blue water" fallback.
+                 */
+                new RtTextureCatalog.TestTexture(WATER_A_TEXTURE, 16, 16, solidTexture(0, 190, 220, 96, 16, 16)),
+                new RtTextureCatalog.TestTexture(WATER_B_TEXTURE, 16, 16, solidTexture(60, 80, 255, 96, 16, 16)),
                 new RtTextureCatalog.TestTexture(BACKPLATE_TEXTURE, 8, 8, solidTexture(180, 100, 48, 255, 8, 8)),
                 new RtTextureCatalog.TestTexture(FOAM_CUTOUT_TEXTURE, 8, 8, foamCutoutTexture()),
                 new RtTextureCatalog.TestTexture(SEAGRASS_CUTOUT_TEXTURE, 8, 8, seagrassCutoutTexture())

@@ -21,6 +21,9 @@ public final class RtPresentationBridgeSelfTest {
         summarizesInitialPresentationTelemetry();
         rtReplacementDefaultsToGpuSharedPresentation();
         detectsReusableCachedSharedFrames();
+        detectsSafeHeldSharedFrontBuffers();
+        detectsSafeHeldCpuReadbackFrames();
+        detectsVisualOnlyHeldFramesWithoutWeakeningFreshness();
         renderReplacementKeepsGpuSharedPresentationOptIn();
         presentationGateRejectsIncompleteWorldScene();
         sceneReadinessControlsFrameDispatchEligibility();
@@ -28,7 +31,7 @@ public final class RtPresentationBridgeSelfTest {
         visualOutputGateKeepsRtDiagnosticsSeparateFromMainWorldReplacement();
         renderReplacementRejectsRejectedVisualDecisions();
         renderReplacementAllowsStableRtHoldDuringTransientSceneCatchup();
-        renderReplacementFailClosedModeIsMandatory();
+        renderReplacementFailClosedModeIsDiagnosticOnly();
         pipelineStatusLogGateRatesInitialPeriodicSlowFramesAndFailures();
         frameEndTimingLogGateRateLimitsSlowFrames();
         postVanillaPresentationNeverCoversMainWorld();
@@ -219,8 +222,8 @@ public final class RtPresentationBridgeSelfTest {
                 "unavailable shared frame sequence must not hit the cached blit path"
         );
         require(
-                RtPresentationBridge.cachedSharedBlitAvailable(44L, 44L, true, 400L),
-                "cached RT front buffer must remain presentable when MC frame sequencing outruns RT dispatch"
+                !RtPresentationBridge.cachedSharedBlitAvailable(44L, 44L, true, 400L),
+                "cached RT front buffer must not hide an unbounded stale shared frame"
         );
         require(
                 RtPresentationBridge.sharedFrameFreshEnough(44L, 56L),
@@ -235,12 +238,105 @@ public final class RtPresentationBridgeSelfTest {
                 "future shared frames should not be accepted for an older observed game frame"
         );
         require(
-                RtPresentationBridge.sharedFramePresentable(44L, 400L),
-                "lagged completed shared frame should stay presentable as a front buffer"
+                !RtPresentationBridge.sharedFramePresentable(44L, 400L),
+                "lagged completed shared frame must obey the same freshness bound as smoke capture"
         );
         require(
                 !RtPresentationBridge.sharedFramePresentable(45L, 44L),
                 "front-buffer policy must still reject impossible future shared frames"
+        );
+    }
+
+    private static void detectsSafeHeldSharedFrontBuffers() {
+        require(
+                RtPresentationBridge.heldSharedBlitAvailable(44L, true, 44L),
+                "held front-buffer blit should allow the last successfully presented shared import"
+        );
+        require(
+                !RtPresentationBridge.heldSharedBlitAvailable(44L, true, 44L, 400L),
+                "held front-buffer blit must not bypass the shared-frame freshness bound"
+        );
+        require(
+                !RtPresentationBridge.heldSharedBlitAvailable(44L, true, 45L),
+                "held front-buffer blit must not present a newer import that never passed synchronization"
+        );
+        require(
+                !RtPresentationBridge.heldSharedBlitAvailable(-1L, true, -1L),
+                "held front-buffer blit requires at least one presented shared frame"
+        );
+        require(
+                !RtPresentationBridge.heldSharedBlitAvailable(44L, false, 44L),
+                "held front-buffer blit requires a cached GL import"
+        );
+    }
+
+    private static void detectsSafeHeldCpuReadbackFrames() {
+        require(
+                RtPresentationBridge.heldCpuReadbackBlitAvailable(44L, true, 56L),
+                "held CPU readback blit should allow a diagnostic texture at the freshness boundary"
+        );
+        require(
+                !RtPresentationBridge.heldCpuReadbackBlitAvailable(44L, true, 57L),
+                "held CPU readback blit must not hide an unbounded stale diagnostic texture"
+        );
+        require(
+                !RtPresentationBridge.heldCpuReadbackBlitAvailable(45L, true, 44L),
+                "held CPU readback blit must reject impossible future frame sequencing"
+        );
+        require(
+                !RtPresentationBridge.heldCpuReadbackBlitAvailable(44L, false, 56L),
+                "held CPU readback blit requires an allocated presentation target"
+        );
+        require(
+                !RtPresentationBridge.heldCpuReadbackBlitAvailable(-1L, true, 56L),
+                "held CPU readback blit requires a previous uploaded snapshot"
+        );
+    }
+
+    private static void detectsVisualOnlyHeldFramesWithoutWeakeningFreshness() {
+        require(
+                RtPresentationBridge.visualHeldSharedBlitAvailable(44L, true, 44L, 400L),
+                "visual-only shared hold should allow the last presented import to cover active-mode RT latency"
+        );
+        require(
+                !RtPresentationBridge.sharedFramePresentable(44L, 400L),
+                "visual-only hold must not weaken the fresh/current presentation contract"
+        );
+        require(
+                !RtPresentationBridge.visualHeldSharedBlitAvailable(44L, true, 45L, 400L),
+                "visual-only shared hold must not present an import that never completed a successful blit"
+        );
+        require(
+                !RtPresentationBridge.visualHeldSharedBlitAvailable(45L, true, 45L, 44L),
+                "visual-only shared hold must reject impossible future frame sequencing"
+        );
+        require(
+                !RtPresentationBridge.visualHeldSharedBlitAvailable(-1L, true, -1L, 400L),
+                "visual-only shared hold requires a previous presented shared frame"
+        );
+        require(
+                !RtPresentationBridge.visualHeldSharedBlitAvailable(44L, false, 44L, 400L),
+                "visual-only shared hold requires a cached GL import"
+        );
+        require(
+                RtPresentationBridge.visualHeldCpuReadbackBlitAvailable(44L, true, 400L),
+                "visual-only CPU hold should allow the last presented upload to cover active-mode RT latency"
+        );
+        require(
+                !RtPresentationBridge.visualHeldCpuReadbackBlitAvailable(45L, true, 44L),
+                "visual-only CPU hold must reject future frame sequencing"
+        );
+        require(
+                !RtPresentationBridge.visualHeldCpuReadbackBlitAvailable(-1L, true, 400L),
+                "visual-only CPU hold requires a previous presented upload"
+        );
+        require(
+                !RtPresentationBridge.visualHeldCpuReadbackBlitAvailable(44L, false, 400L),
+                "visual-only CPU hold requires an allocated presentation target"
+        );
+        require(
+                RtPresentationBridge.reusableVisualHoldFrame(44L, -1L),
+                "unknown expected sequence should still allow a known previous frame for visual hold"
         );
     }
 
@@ -483,6 +579,11 @@ public final class RtPresentationBridgeSelfTest {
                 "streaming TLAS with valid cached coverage should keep producing presentation probes"
         );
         require(
+                new RtSceneReadiness(true, 8, 4, 4096L, 8000L, 10L, 11L, true)
+                        .isFrameProductionEligible(RendererUpdateLoop.BacklogSnapshot.empty()),
+                "streaming TLAS with accounted coverage must keep producing fresh camera frames"
+        );
+        require(
                 !RtSceneReadiness.unavailable().isWorldTlasDispatchUseful(),
                 "unavailable scene must not be useful for world TLAS dispatch"
         );
@@ -651,19 +752,25 @@ public final class RtPresentationBridgeSelfTest {
         );
     }
 
-    private static void renderReplacementFailClosedModeIsMandatory() {
+    private static void renderReplacementFailClosedModeIsDiagnosticOnly() {
         String previous = System.getProperty(RendererCore.RENDER_REPLACEMENT_FAIL_CLOSED_PROPERTY);
         try {
             System.clearProperty(RendererCore.RENDER_REPLACEMENT_FAIL_CLOSED_PROPERTY);
             require(
-                    RendererCore.renderReplacementFailClosedEnabled(),
-                    "render replacement must fail closed by default instead of falling back to vanilla"
+                    !RendererCore.renderReplacementFailClosedEnabled(),
+                    "render replacement must keep vanilla visible by default until RT owns a frame"
             );
 
             System.setProperty(RendererCore.RENDER_REPLACEMENT_FAIL_CLOSED_PROPERTY, "false");
             require(
+                    !RendererCore.renderReplacementFailClosedEnabled(),
+                    "explicit false must keep fail-closed clear disabled"
+            );
+
+            System.setProperty(RendererCore.RENDER_REPLACEMENT_FAIL_CLOSED_PROPERTY, "true");
+            require(
                     RendererCore.renderReplacementFailClosedEnabled(),
-                    "render replacement must not expose a property escape hatch back to vanilla fallback"
+                    "explicit diagnostics must still be able to force fail-closed clear"
             );
         } finally {
             restoreProperty(RendererCore.RENDER_REPLACEMENT_FAIL_CLOSED_PROPERTY, previous);
@@ -831,11 +938,15 @@ public final class RtPresentationBridgeSelfTest {
                         emptyBacklog,
                         true
                 );
-                if (sequence < 21) {
-                    require(!decision.accepted(), "streaming candidate should still require fresh stable frames");
-                } else {
-                    require(decision.accepted(), "high-coverage streaming candidates should satisfy stability");
-                }
+                boolean finalStableFrame = sequence == 21;
+                require(
+                        decision.accepted() == finalStableFrame,
+                        "accounted streaming candidate should bootstrap after the normal stability window"
+                );
+                require(
+                        decision.reason().endsWith(":streamingReady"),
+                        "streaming stability reason should preserve the candidate scene reason"
+                );
             }
         } finally {
             restoreProperty(RtScenePresentationGate.ALLOW_STREAMING_REPLACEMENT_PROPERTY, previousStreaming);

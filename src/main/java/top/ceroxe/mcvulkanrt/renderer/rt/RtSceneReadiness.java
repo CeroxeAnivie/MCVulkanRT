@@ -82,6 +82,19 @@ public record RtSceneReadiness(
         return READY_REASON.equals(frameDispatchBlockReason(rendererBacklog));
     }
 
+    public String frameProductionBlockReason(RendererUpdateLoop.BacklogSnapshot rendererBacklog) {
+        Objects.requireNonNull(rendererBacklog, "rendererBacklog");
+        String strictReason = frameDispatchBlockReason(rendererBacklog);
+        if (READY_REASON.equals(strictReason) || isStreamingFrameDispatchUseful(rendererBacklog)) {
+            return READY_REASON;
+        }
+        return strictReason;
+    }
+
+    public boolean isFrameProductionEligible(RendererUpdateLoop.BacklogSnapshot rendererBacklog) {
+        return READY_REASON.equals(frameProductionBlockReason(rendererBacklog));
+    }
+
     public boolean isWorldTlasDispatchUseful() {
         return worldTlasReady
                 && hasWorldInstances()

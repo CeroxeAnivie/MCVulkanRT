@@ -100,7 +100,7 @@ void main()
     uint totalFaceCount = max(section.y, 1u);
     uint secondGeometryFaceOffset = min(section.z, totalFaceCount);
     uint faceIndex = sectionFaceIndex(gl_GeometryIndexEXT, gl_PrimitiveID, secondGeometryFaceOffset, totalFaceCount);
-    uint faceRecordIndex = (section.x + faceIndex) * 2u;
+    uint faceRecordIndex = (section.x + faceIndex) * 3u;
     uvec4 face = faceRecords.faces[faceRecordIndex];
     uvec4 faceUv = faceRecords.faces[faceRecordIndex + 1u];
     uint direction = (face.y >> 8u) & 0xffu;
