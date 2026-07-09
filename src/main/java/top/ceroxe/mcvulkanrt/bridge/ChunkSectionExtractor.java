@@ -108,6 +108,7 @@ public final class ChunkSectionExtractor {
             int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
             byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
             byte[] materialFlags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+            byte[] shadeBrightnesses = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
             BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
             Map<BlockState, BlockMaterialFacts> materialFacts = new IdentityHashMap<>();
 
@@ -125,6 +126,7 @@ public final class ChunkSectionExtractor {
                         blockPos.set((key.x() << 4) + x, (key.y() << 4) + y, (key.z() << 4) + z);
                         mapColors[index] = extractTintMapColorAndLight(state, level, blockPos);
                         lightEmissions[index] = facts.lightEmission();
+                        shadeBrightnesses[index] = packShadeBrightness(state, level, blockPos);
 
                         int fluidAmount = 0;
                         if (hasFluid) {
@@ -135,7 +137,7 @@ public final class ChunkSectionExtractor {
                                 fluidBlockStateIds[index] = Block.getId(fluid.createLegacyBlock());
                             }
                         }
-                        materialFlags[index] = facts.materialFlags();
+                        materialFlags[index] = packMaterialFlags(state, level, blockPos, facts);
                     }
                 }
             }
@@ -148,6 +150,7 @@ public final class ChunkSectionExtractor {
                     mapColors,
                     lightEmissions,
                     materialFlags,
+                    shadeBrightnesses,
                     hasOnlyAir,
                     hasFluid
             );
@@ -189,7 +192,8 @@ public final class ChunkSectionExtractor {
         byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         java.util.Arrays.fill(lightEmissions, (byte) clampUnsignedByte(state.getLightEmission()));
         byte[] materialFlags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        java.util.Arrays.fill(materialFlags, packMaterialFlags(state));
+        byte[] shadeBrightnesses = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        fillSingletonVanillaLightingFacts(state, level, key, materialFlags, shadeBrightnesses);
 
         return new SectionVoxelSnapshot(
                 key,
@@ -199,6 +203,7 @@ public final class ChunkSectionExtractor {
                 mapColors,
                 lightEmissions,
                 materialFlags,
+                shadeBrightnesses,
                 hasOnlyAir,
                 hasFluid
         );
@@ -257,6 +262,31 @@ public final class ChunkSectionExtractor {
         }
     }
 
+    private static void fillSingletonVanillaLightingFacts(
+            BlockState state,
+            Level level,
+            SectionKey key,
+            byte[] materialFlags,
+            byte[] shadeBrightnesses
+    ) {
+        if (materialFlags.length != SectionVoxelSnapshot.BLOCKS_PER_SECTION
+                || shadeBrightnesses.length != SectionVoxelSnapshot.BLOCKS_PER_SECTION) {
+            throw new IllegalArgumentException("singleton vanilla lighting targets must match section size");
+        }
+        BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
+        BlockMaterialFacts facts = BlockMaterialFacts.from(state);
+        for (int y = 0; y < SectionVoxelSnapshot.SECTION_SIZE; y++) {
+            for (int z = 0; z < SectionVoxelSnapshot.SECTION_SIZE; z++) {
+                for (int x = 0; x < SectionVoxelSnapshot.SECTION_SIZE; x++) {
+                    blockPos.set((key.x() << 4) + x, (key.y() << 4) + y, (key.z() << 4) + z);
+                    int index = SectionVoxelSnapshot.localBlockIndex(x, y, z);
+                    materialFlags[index] = packMaterialFlags(state, level, blockPos, facts);
+                    shadeBrightnesses[index] = packShadeBrightness(state, level, blockPos);
+                }
+            }
+        }
+    }
+
     private static int extractBlockTintColor(BlockState state, Level level, BlockPos pos) {
         try {
             Minecraft minecraft = Minecraft.getInstance();
@@ -288,22 +318,64 @@ public final class ChunkSectionExtractor {
         }
     }
 
-    private static byte packMaterialFlags(BlockState state) {
+    private static byte packMaterialFlags(
+            BlockState state,
+            Level level,
+            BlockPos pos,
+            BlockMaterialFacts facts
+    ) {
         int flags = SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
                 | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
-        if (state.getRenderShape() != RenderShape.INVISIBLE) {
+        if (facts.renderShapeVisible()) {
             flags |= SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE;
         }
-        if (state.isAir()) {
+        if (facts.air()) {
             flags |= SectionVoxelSnapshot.FLAG_AIR;
         }
-        if (state.liquid()) {
+        if (facts.liquid()) {
             flags |= SectionVoxelSnapshot.FLAG_LIQUID;
         }
-        if (state.canOcclude()) {
+        if (facts.occludesNeighbors()) {
             flags |= SectionVoxelSnapshot.FLAG_OCCLUDES_NEIGHBORS;
         }
+        if (isVanillaAoTranslucent(state, level, pos)) {
+            flags |= SectionVoxelSnapshot.FLAG_VANILLA_AO_TRANSLUCENT;
+        }
+        if (isCollisionShapeFullBlock(state, level, pos)) {
+            flags |= SectionVoxelSnapshot.FLAG_COLLISION_SHAPE_FULL_BLOCK;
+        }
         return (byte) flags;
+    }
+
+    private static byte packShadeBrightness(BlockState state, Level level, BlockPos pos) {
+        try {
+            return (byte) Math.round(clamp01(state.getShadeBrightness(level, pos)) * 255.0F);
+        } catch (RuntimeException | LinkageError ex) {
+            return (byte) 255;
+        }
+    }
+
+    private static boolean isVanillaAoTranslucent(BlockState state, Level level, BlockPos pos) {
+        try {
+            return !state.isViewBlocking(level, pos) || state.getLightDampening() == 0;
+        } catch (RuntimeException | LinkageError ex) {
+            return !state.canOcclude() || state.isAir() || state.liquid();
+        }
+    }
+
+    private static boolean isCollisionShapeFullBlock(BlockState state, Level level, BlockPos pos) {
+        try {
+            return state.isCollisionShapeFullBlock(level, pos);
+        } catch (RuntimeException | LinkageError ex) {
+            return state.canOcclude();
+        }
+    }
+
+    private static float clamp01(float value) {
+        if (!Float.isFinite(value)) {
+            return 0.0F;
+        }
+        return Math.max(0.0F, Math.min(1.0F, value));
     }
 
     private static int clampUnsignedByte(int value) {

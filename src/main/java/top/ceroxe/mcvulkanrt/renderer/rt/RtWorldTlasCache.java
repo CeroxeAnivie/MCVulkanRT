@@ -21,10 +21,10 @@ import java.util.Objects;
 final class RtWorldTlasCache implements AutoCloseable {
     private static final long UNBUILT_REVISION = -1L;
     private static final long DEFAULT_MIN_REBUILD_INTERVAL_MILLIS = 100L;
-    private static final long DEFAULT_MIN_STREAMING_REBUILD_INTERVAL_MILLIS = 180L;
+    private static final long DEFAULT_MIN_STREAMING_REBUILD_INTERVAL_MILLIS = 750L;
     private static final int DEFAULT_MIN_INITIAL_INSTANCES = 64;
-    private static final long DEFAULT_MIN_STREAMING_REVISION_DELTA = 96L;
-    private static final int DEFAULT_MIN_STREAMING_INSTANCE_DELTA = 64;
+    private static final long DEFAULT_MIN_STREAMING_REVISION_DELTA = 256L;
+    private static final int DEFAULT_MIN_STREAMING_INSTANCE_DELTA = 128;
     private static final int MIN_EMPTY_TRANSITION_STABLE_FRAMES = 120;
     private static final boolean DEFAULT_ALLOW_BACKLOGGED_STREAMING_REBUILDS = true;
     private static final String MIN_REBUILD_INTERVAL_MILLIS_PROPERTY = "mcvulkanrt.rt.worldTlas.minRebuildIntervalMillis";
@@ -285,7 +285,7 @@ final class RtWorldTlasCache implements AutoCloseable {
 
         SceneTlasBuildInput input = SceneTlasBuildInput.from(
                 sectionBlasCache.snapshotTlasBuildInput(),
-                dynamicBlasCache.snapshotTlasBuildInput(stats.sectionInstances())
+                dynamicBlasCache
         );
         if (input.instances().isEmpty()) {
             return null;
@@ -612,6 +612,7 @@ final class RtWorldTlasCache implements AutoCloseable {
                     builtDynamicRevision,
                     builtInstances,
                     pending.materialSnapshot(),
+                    pending.submittedWithPendingBacklog(),
                     previous,
                     previousRevision,
                     previousSectionRevision,
@@ -848,6 +849,7 @@ final class RtWorldTlasCache implements AutoCloseable {
             long dynamicRevision,
             int instanceCount,
             RtSceneMaterialTable.Snapshot materialSnapshot,
+            boolean submittedWithPendingBacklog,
             RtAccelerationStructure previousTopLevelAccelerationStructure,
             long previousRevision,
             long previousSectionRevision,
@@ -873,8 +875,8 @@ final class RtWorldTlasCache implements AutoCloseable {
             if (materialSnapshot.sectionCount() <= 0) {
                 throw new IllegalArgumentException("world TLAS material snapshot must not be empty");
             }
-            if (materialSnapshot.sectionCount() != instanceCount) {
-                throw new IllegalArgumentException("world TLAS material snapshot must match instance count");
+            if (materialSnapshot.sectionCount() < instanceCount) {
+                throw new IllegalArgumentException("world TLAS material slots must cover active instances");
             }
             if (previousRevision < UNBUILT_REVISION) {
                 throw new IllegalArgumentException("previousRevision must be -1 or greater");
@@ -1029,8 +1031,8 @@ final class RtWorldTlasCache implements AutoCloseable {
             if (instanceCount <= 0) {
                 throw new IllegalArgumentException("pending TLAS instance count must be positive");
             }
-            if (materialSnapshot.sectionCount() != instanceCount) {
-                throw new IllegalArgumentException("pending TLAS material snapshot must match instance count");
+            if (materialSnapshot.sectionCount() < instanceCount) {
+                throw new IllegalArgumentException("pending TLAS material slots must cover active instances");
             }
         }
 
@@ -1116,11 +1118,13 @@ final class RtWorldTlasCache implements AutoCloseable {
             if (revision < 0L || sectionRevision < 0L || dynamicRevision < 0L) {
                 throw new IllegalArgumentException("scene TLAS input revisions must not be negative");
             }
-            if (instances.isEmpty() != (materialSnapshot.sectionCount() == 0)) {
-                throw new IllegalArgumentException("scene TLAS input instances and materials must agree on emptiness");
+            if (!instances.isEmpty() && materialSnapshot.sectionCount() == 0) {
+                throw new IllegalArgumentException("scene TLAS input instances require material slots");
             }
-            if (!instances.isEmpty() && instances.size() != materialSnapshot.sectionCount()) {
-                throw new IllegalArgumentException("scene TLAS input instances and materials must have matching counts");
+            for (RtAccelerationStructure.TlasInstance instance : instances) {
+                if (instance.customIndex() >= materialSnapshot.sectionCount()) {
+                    throw new IllegalArgumentException("scene TLAS instance custom index exceeds material slots");
+                }
             }
             if (pendingSectionBuilds < 0 || pendingTriangles < 0L || cachedTriangles < 0L) {
                 throw new IllegalArgumentException("scene TLAS input pending counts must not be negative");
@@ -1129,35 +1133,29 @@ final class RtWorldTlasCache implements AutoCloseable {
 
         static SceneTlasBuildInput from(
                 RtSectionBlasCache.TlasBuildInput sectionInput,
-                RtDynamicBlasCache.TlasBuildInput dynamicInput
+                RtDynamicBlasCache dynamicBlasCache
         ) {
             Objects.requireNonNull(sectionInput, "sectionInput");
+            Objects.requireNonNull(dynamicBlasCache, "dynamicBlasCache");
+            RtSceneMaterialTable.Snapshot sectionMaterialSnapshot = sectionInput.materialSnapshot();
+            RtDynamicBlasCache.TlasBuildInput dynamicInput =
+                    dynamicBlasCache.snapshotTlasBuildInput(sectionMaterialSnapshot.sectionCount());
             Objects.requireNonNull(dynamicInput, "dynamicInput");
             List<RtAccelerationStructure.TlasInstance> instances =
                     new ArrayList<>(sectionInput.instances().size() + dynamicInput.instances().size());
             instances.addAll(sectionInput.instances());
             instances.addAll(dynamicInput.instances());
 
-            List<RtSceneMaterialTable.SectionMaterial> materials =
-                    new ArrayList<>(sectionInput.materialSnapshot().sectionCount() + dynamicInput.materials().size());
-            int[] sectionRecords = sectionInput.materialSnapshot().sectionRecords();
-            int[] faceRecords = sectionInput.materialSnapshot().faceRecords();
-            for (int index = 0; index < sectionInput.materialSnapshot().sectionCount(); index++) {
-                materials.add(new RtSceneMaterialTable.SectionMaterial(
-                        sliceSectionFaceRecords(sectionRecords, faceRecords, index),
-                        sectionRecords[index * 4 + 2]
-                ));
-            }
-            materials.addAll(dynamicInput.materials());
-
             return new SceneTlasBuildInput(
                     combinedRevision(sectionInput.revision(), dynamicInput.revision()),
                     sectionInput.revision(),
                     dynamicInput.revision(),
                     instances,
-                    RtSceneMaterialTable.Snapshot.fromSectionMaterials(
-                            materials,
-                            combinedRevision(sectionInput.revision(), dynamicInput.revision())
+                    RtSceneMaterialTable.Snapshot.compose(
+                            sectionMaterialSnapshot,
+                            dynamicInput.materials(),
+                            combinedRevision(sectionInput.revision(), dynamicInput.revision()),
+                            instanceLayoutHash(instances)
                     ),
                     sectionInput.pendingSectionBuilds(),
                     dynamicInput.pendingBuild(),
@@ -1178,14 +1176,16 @@ final class RtWorldTlasCache implements AutoCloseable {
         return sectionRevision + dynamicRevision;
     }
 
-    private static int[] sliceSectionFaceRecords(int[] sectionRecords, int[] faceRecords, int sectionIndex) {
-        int recordOffset = sectionIndex * 4;
-        int firstFace = sectionRecords[recordOffset];
-        int faceCount = sectionRecords[recordOffset + 1];
-        int firstInt = firstFace * 8;
-        int intCount = faceCount * 8;
-        int[] slice = new int[intCount];
-        System.arraycopy(faceRecords, firstInt, slice, 0, intCount);
-        return slice;
+    private static int instanceLayoutHash(List<RtAccelerationStructure.TlasInstance> instances) {
+        int result = 1;
+        for (int index = 0; index < instances.size(); index++) {
+            RtAccelerationStructure.TlasInstance instance = instances.get(index);
+            result = 31 * result + index;
+            result = 31 * result + instance.customIndex();
+            result = 31 * result + Float.floatToIntBits(instance.translateX());
+            result = 31 * result + Float.floatToIntBits(instance.translateY());
+            result = 31 * result + Float.floatToIntBits(instance.translateZ());
+        }
+        return result;
     }
 }

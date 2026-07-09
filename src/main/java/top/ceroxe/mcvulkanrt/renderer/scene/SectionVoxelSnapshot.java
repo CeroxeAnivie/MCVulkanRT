@@ -17,6 +17,7 @@ public record SectionVoxelSnapshot(
         int[] mapColors,
         byte[] lightEmissions,
         byte[] materialFlags,
+        byte[] shadeBrightnesses,
         boolean hasOnlyAir,
         boolean hasFluid
 ) {
@@ -29,6 +30,8 @@ public record SectionVoxelSnapshot(
     public static final int FLAG_OCCLUDES_NEIGHBORS = 1 << 3;
     public static final int FLAG_VANILLA_OCCLUSION_KNOWN = 1 << 4;
     public static final int FLAG_VANILLA_LIGHT_KNOWN = 1 << 5;
+    public static final int FLAG_VANILLA_AO_TRANSLUCENT = 1 << 6;
+    public static final int FLAG_COLLISION_SHAPE_FULL_BLOCK = 1 << 7;
     public static final int MAP_COLOR_RGB_MASK = 0x00FF_FFFF;
     public static final int PACKED_LIGHT_SHIFT = 24;
     public static final int PACKED_LIGHT_MASK = 0xFF00_0000;
@@ -41,6 +44,32 @@ public record SectionVoxelSnapshot(
         mapColors = copyIntArray(mapColors, "mapColors");
         lightEmissions = copyByteArray(lightEmissions, "lightEmissions");
         materialFlags = copyByteArray(materialFlags, "materialFlags");
+        shadeBrightnesses = copyByteArray(shadeBrightnesses, "shadeBrightnesses");
+    }
+
+    public SectionVoxelSnapshot(
+            SectionKey key,
+            int[] blockStateIds,
+            int[] fluidBlockStateIds,
+            byte[] fluidAmounts,
+            int[] mapColors,
+            byte[] lightEmissions,
+            byte[] materialFlags,
+            boolean hasOnlyAir,
+            boolean hasFluid
+    ) {
+        this(
+                key,
+                blockStateIds,
+                fluidBlockStateIds,
+                fluidAmounts,
+                mapColors,
+                lightEmissions,
+                materialFlags,
+                defaultShadeBrightnesses(blockStateIds, fluidAmounts),
+                hasOnlyAir,
+                hasFluid
+        );
     }
 
     public SectionVoxelSnapshot(
@@ -61,6 +90,7 @@ public record SectionVoxelSnapshot(
                 mapColors,
                 lightEmissions,
                 materialFlags,
+                defaultShadeBrightnesses(blockStateIds, fluidAmounts),
                 hasOnlyAir,
                 hasFluid
         );
@@ -81,6 +111,7 @@ public record SectionVoxelSnapshot(
                 defaultMapColors(),
                 defaultLightEmissions(),
                 defaultMaterialFlags(blockStateIds, fluidAmounts),
+                defaultShadeBrightnesses(blockStateIds, fluidAmounts),
                 hasOnlyAir,
                 hasFluid
         );
@@ -132,6 +163,10 @@ public record SectionVoxelSnapshot(
         return materialFlagsAtLinearIndex(localBlockIndex(x, y, z));
     }
 
+    public int shadeBrightnessAt(int x, int y, int z) {
+        return shadeBrightnessAtLinearIndex(localBlockIndex(x, y, z));
+    }
+
     public int blockStateIdAtLinearIndex(int index) {
         checkLinearIndex(index);
         return blockStateIds[index];
@@ -160,6 +195,11 @@ public record SectionVoxelSnapshot(
     public int materialFlagsAtLinearIndex(int index) {
         checkLinearIndex(index);
         return Byte.toUnsignedInt(materialFlags[index]);
+    }
+
+    public int shadeBrightnessAtLinearIndex(int index) {
+        checkLinearIndex(index);
+        return Byte.toUnsignedInt(shadeBrightnesses[index]);
     }
 
     public boolean visibleRenderShapeAtLinearIndex(int index) {
@@ -196,6 +236,11 @@ public record SectionVoxelSnapshot(
         return Arrays.copyOf(materialFlags, materialFlags.length);
     }
 
+    @Override
+    public byte[] shadeBrightnesses() {
+        return Arrays.copyOf(shadeBrightnesses, shadeBrightnesses.length);
+    }
+
     private static int[] copyIntArray(int[] source, String name) {
         Objects.requireNonNull(source, name);
         if (source.length != BLOCKS_PER_SECTION) {
@@ -218,6 +263,17 @@ public record SectionVoxelSnapshot(
 
     private static byte[] defaultLightEmissions() {
         return new byte[BLOCKS_PER_SECTION];
+    }
+
+    private static byte[] defaultShadeBrightnesses(int[] blockStateIds, byte[] fluidAmounts) {
+        Objects.requireNonNull(blockStateIds, "blockStateIds");
+        Objects.requireNonNull(fluidAmounts, "fluidAmounts");
+        if (blockStateIds.length != BLOCKS_PER_SECTION || fluidAmounts.length != BLOCKS_PER_SECTION) {
+            throw new IllegalArgumentException("legacy shade defaults require full section arrays");
+        }
+        byte[] shadeBrightnesses = new byte[BLOCKS_PER_SECTION];
+        Arrays.fill(shadeBrightnesses, (byte) 255);
+        return shadeBrightnesses;
     }
 
     private static int[] defaultFluidBlockStateIds(int[] blockStateIds, byte[] fluidAmounts) {
@@ -249,11 +305,14 @@ public record SectionVoxelSnapshot(
                 if (fluidAmount > 0) {
                     materialFlags |= FLAG_LIQUID;
                 }
+                if ((materialFlags & FLAG_OCCLUDES_NEIGHBORS) == 0 || (materialFlags & FLAG_LIQUID) != 0) {
+                    materialFlags |= FLAG_VANILLA_AO_TRANSLUCENT;
+                }
                 flags[index] = (byte) materialFlags;
             } else if (fluidAmount > 0) {
-                flags[index] = FLAG_LIQUID;
+                flags[index] = (byte) (FLAG_LIQUID | FLAG_VANILLA_AO_TRANSLUCENT);
             } else {
-                flags[index] = FLAG_AIR;
+                flags[index] = (byte) (FLAG_AIR | FLAG_VANILLA_AO_TRANSLUCENT);
             }
         }
         return flags;

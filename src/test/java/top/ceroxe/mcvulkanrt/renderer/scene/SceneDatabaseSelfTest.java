@@ -34,6 +34,8 @@ public final class SceneDatabaseSelfTest {
         marksNeighborSectionsDirtyWhenBoundaryDependenciesChange();
         buildsSnapshotGeometryEquivalentToEncodedGeometry();
         preservesRendererMaterialFactsThroughMeshing();
+        usesExteriorPackedLightForVisibleFaces();
+        usesAdjacentExteriorPackedLightWhenDirectExteriorLightIsStale();
         skipsInvisibleNonFluidBlocksDuringMeshing();
         appliesEncodedSectionsToGeometryCache();
         tracksGeometryCacheBudgetPressure();
@@ -670,6 +672,113 @@ public final class SceneDatabaseSelfTest {
             require((Byte.toUnsignedInt(faceMaterialFlags[face])
                     & SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE) != 0, "mesh face should preserve material flags");
         }
+    }
+
+    private static void usesExteriorPackedLightForVisibleFaces() {
+        SectionKey key = new SectionKey(0, 0, 0);
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] flags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int blockIndex = SectionVoxelSnapshot.localBlockIndex(1, 1, 1);
+        int exteriorLightIndex = SectionVoxelSnapshot.localBlockIndex(1, 2, 1);
+        ids[blockIndex] = 5;
+        mapColors[blockIndex] = SectionVoxelSnapshot.packMapColorAndLight(0x2255AA, 0, 0);
+        mapColors[exteriorLightIndex] = SectionVoxelSnapshot.packMapColorAndLight(
+                SectionVoxelSnapshot.NO_MAP_COLOR,
+                15,
+                3
+        );
+        flags[blockIndex] = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                | SectionVoxelSnapshot.FLAG_OCCLUDES_NEIGHBORS
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+        flags[exteriorLightIndex] = SectionVoxelSnapshot.FLAG_AIR
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+
+        SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(
+                key,
+                ids,
+                fluids,
+                mapColors,
+                lightEmissions,
+                flags,
+                false,
+                false
+        );
+        SectionGeometrySnapshot geometry = new SectionMesher().build(snapshot, 2, 2);
+        SectionFace topFace = geometry.faces().stream()
+                .filter(face -> face.x() == 1 && face.y() == 1 && face.z() == 1)
+                .filter(face -> face.direction() == FaceDirection.POSITIVE_Y)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("top face should be visible against exterior air light"));
+
+        require(
+                SectionVoxelSnapshot.mapColorRgb(topFace.mapColor()) == 0x2255AA,
+                "visible face must keep the source block tint/map color"
+        );
+        require(
+                SectionVoxelSnapshot.packedLight(topFace.mapColor()) == 0xF3,
+                "visible face must sample packed light from the exterior neighbor, not the solid block interior"
+        );
+    }
+
+    private static void usesAdjacentExteriorPackedLightWhenDirectExteriorLightIsStale() {
+        SectionKey key = new SectionKey(0, 0, 0);
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] flags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int blockIndex = SectionVoxelSnapshot.localBlockIndex(1, 1, 1);
+        int staleExteriorIndex = SectionVoxelSnapshot.localBlockIndex(1, 2, 1);
+        int adjacentExteriorIndex = SectionVoxelSnapshot.localBlockIndex(2, 2, 1);
+
+        ids[blockIndex] = 5;
+        mapColors[blockIndex] = SectionVoxelSnapshot.packMapColorAndLight(0x335577, 0, 0);
+        mapColors[staleExteriorIndex] = SectionVoxelSnapshot.packMapColorAndLight(
+                SectionVoxelSnapshot.NO_MAP_COLOR,
+                0,
+                0
+        );
+        mapColors[adjacentExteriorIndex] = SectionVoxelSnapshot.packMapColorAndLight(
+                SectionVoxelSnapshot.NO_MAP_COLOR,
+                14,
+                2
+        );
+        flags[blockIndex] = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                | SectionVoxelSnapshot.FLAG_OCCLUDES_NEIGHBORS
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+        flags[staleExteriorIndex] = SectionVoxelSnapshot.FLAG_AIR
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+        flags[adjacentExteriorIndex] = SectionVoxelSnapshot.FLAG_AIR
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+
+        SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(
+                key,
+                ids,
+                fluids,
+                mapColors,
+                lightEmissions,
+                flags,
+                false,
+                false
+        );
+        SectionGeometrySnapshot geometry = new SectionMesher().build(snapshot, 2, 3);
+        SectionFace topFace = geometry.faces().stream()
+                .filter(face -> face.x() == 1 && face.y() == 1 && face.z() == 1)
+                .filter(face -> face.direction() == FaceDirection.POSITIVE_Y)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("dug top face should stay visible against stale exterior air"));
+
+        require(
+                SectionVoxelSnapshot.mapColorRgb(topFace.mapColor()) == 0x335577,
+                "dug face must keep its source block tint/map color"
+        );
+        require(
+                SectionVoxelSnapshot.packedLight(topFace.mapColor()) == 0xE2,
+                "dug face must borrow valid light from the exterior face neighborhood when the direct air sample is stale"
+        );
     }
 
     private static void skipsInvisibleNonFluidBlocksDuringMeshing() {

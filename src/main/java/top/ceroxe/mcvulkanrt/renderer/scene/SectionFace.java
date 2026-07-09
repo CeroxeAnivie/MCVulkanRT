@@ -18,7 +18,11 @@ public record SectionFace(
         int fluidAmount,
         int mapColor,
         int lightEmission,
-        int materialFlags
+        int materialFlags,
+        int vertexLighting0,
+        int vertexLighting1,
+        int vertexLighting2,
+        int vertexLighting3
 ) {
     public SectionFace {
         SectionVoxelSnapshot.localBlockIndex(x, y, z);
@@ -32,6 +36,34 @@ public record SectionFace(
         if (materialFlags < 0 || materialFlags > 255) {
             throw new IllegalArgumentException("materialFlags must be unsigned byte compatible: " + materialFlags);
         }
+    }
+
+    public SectionFace(
+            int x,
+            int y,
+            int z,
+            FaceDirection direction,
+            int blockStateId,
+            int fluidAmount,
+            int mapColor,
+            int lightEmission,
+            int materialFlags
+    ) {
+        this(
+                x,
+                y,
+                z,
+                direction,
+                blockStateId,
+                fluidAmount,
+                mapColor,
+                lightEmission,
+                materialFlags,
+                VanillaQuadLighting.packFlatVertex(mapColor, direction),
+                VanillaQuadLighting.packFlatVertex(mapColor, direction),
+                VanillaQuadLighting.packFlatVertex(mapColor, direction),
+                VanillaQuadLighting.packFlatVertex(mapColor, direction)
+        );
     }
 
     public SectionFace(

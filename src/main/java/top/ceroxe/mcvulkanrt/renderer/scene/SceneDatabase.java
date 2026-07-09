@@ -27,6 +27,7 @@ public final class SceneDatabase {
     private final Set<SectionKey> removedSections = new HashSet<>();
     private final Set<ChunkKey> unloadedChunks = new HashSet<>();
     private final Map<SectionKey, SectionVoxelSnapshot> sectionSnapshots = new HashMap<>();
+    private final Map<SectionKey, Integer> sectionSourceFlags = new HashMap<>();
     private long sectionDirtyMarks;
     private long blockMutationMarks;
     private long chunkPacketReplacementMarks;
@@ -35,17 +36,18 @@ public final class SceneDatabase {
     private long sectionSnapshotRemovals;
     private long fullResyncRequests;
     private boolean fullResyncRequested;
+    private int pendingSourceFlags;
 
     public void markSectionDirty(int sectionX, int sectionY, int sectionZ) {
         synchronized (lock) {
-            markSectionDirtyLocked(sectionX, sectionY, sectionZ);
+            markSectionDirtyLocked(sectionX, sectionY, sectionZ, SceneUpdateBatch.sourceFlagsForRenderDirty());
         }
     }
 
     public void markRenderSectionDirty(int sectionX, int sectionY, int sectionZ) {
         synchronized (lock) {
             if (rebuildOnRenderDirtyEnabled()) {
-                markSectionDirtyLocked(sectionX, sectionY, sectionZ);
+                markSectionDirtyLocked(sectionX, sectionY, sectionZ, SceneUpdateBatch.sourceFlagsForRenderDirty());
                 return;
             }
             sectionDirtyMarks++;
@@ -74,7 +76,12 @@ public final class SceneDatabase {
             for (long x = minX; x <= maxX; x++) {
                 for (long y = minY; y <= maxY; y++) {
                     for (long z = minZ; z <= maxZ; z++) {
-                        markSectionDirtyLocked((int) x, (int) y, (int) z);
+                        markSectionDirtyLocked(
+                                (int) x,
+                                (int) y,
+                                (int) z,
+                                SceneUpdateBatch.sourceFlagsForRenderDirty()
+                        );
                     }
                 }
             }
@@ -101,8 +108,14 @@ public final class SceneDatabase {
 
     public void markBlockMutation(int blockX, int blockY, int blockZ) {
         synchronized (lock) {
-            markSectionDirtyLocked(Math.floorDiv(blockX, 16), Math.floorDiv(blockY, 16), Math.floorDiv(blockZ, 16));
+            markSectionDirtyLocked(
+                    Math.floorDiv(blockX, 16),
+                    Math.floorDiv(blockY, 16),
+                    Math.floorDiv(blockZ, 16),
+                    SceneUpdateBatch.sourceFlagsForBlockMutation()
+            );
             blockMutationMarks++;
+            pendingSourceFlags |= SceneUpdateBatch.sourceFlagsForBlockMutation();
         }
     }
 
@@ -110,7 +123,14 @@ public final class SceneDatabase {
         Objects.requireNonNull(snapshot, "snapshot");
         synchronized (lock) {
             blockMutationMarks++;
-            replaceSectionSnapshotLocked(snapshot);
+            replaceSectionSnapshotLocked(snapshot, SceneUpdateBatch.sourceFlagsForBlockMutation());
+        }
+    }
+
+    public void replaceRenderDirtySectionSnapshot(SectionVoxelSnapshot snapshot) {
+        Objects.requireNonNull(snapshot, "snapshot");
+        synchronized (lock) {
+            replaceSectionSnapshotLocked(snapshot, SceneUpdateBatch.sourceFlagsForRenderDirty());
         }
     }
 
@@ -118,7 +138,14 @@ public final class SceneDatabase {
         Objects.requireNonNull(key, "key");
         synchronized (lock) {
             blockMutationMarks++;
-            removeSectionSnapshotLocked(key);
+            removeSectionSnapshotLocked(key, SceneUpdateBatch.sourceFlagsForBlockMutation());
+        }
+    }
+
+    public void removeRenderDirtySectionSnapshot(SectionKey key) {
+        Objects.requireNonNull(key, "key");
+        synchronized (lock) {
+            removeSectionSnapshotLocked(key, SceneUpdateBatch.sourceFlagsForRenderDirty());
         }
     }
 
@@ -129,6 +156,7 @@ public final class SceneDatabase {
                 dirtyChunks.add(chunkKey);
             }
             chunkPacketReplacementMarks++;
+            pendingSourceFlags |= SceneUpdateBatch.sourceFlagsForChunkStreaming();
         }
     }
 
@@ -140,10 +168,15 @@ public final class SceneDatabase {
             Set<SectionKey> incomingSections = new HashSet<>();
             for (SectionVoxelSnapshot section : snapshot.sections()) {
                 incomingSections.add(section.key());
-                replaceSectionSnapshotLocked(section);
+                replaceSectionSnapshotLocked(section, SceneUpdateBatch.sourceFlagsForChunkStreaming());
             }
-            sectionSnapshotRemovals += removeStaleChunkSectionsLocked(chunkKey, incomingSections);
+            sectionSnapshotRemovals += removeStaleChunkSectionsLocked(
+                    chunkKey,
+                    incomingSections,
+                    SceneUpdateBatch.sourceFlagsForChunkStreaming()
+            );
             chunkSnapshotReplacements++;
+            pendingSourceFlags |= SceneUpdateBatch.sourceFlagsForChunkStreaming();
         }
     }
 
@@ -153,8 +186,12 @@ public final class SceneDatabase {
             dirtyChunks.remove(chunkKey);
             removeDirtySectionsLocked(chunkKey);
             unloadedChunks.add(chunkKey);
-            sectionSnapshotRemovals += removeChunkSectionsLocked(chunkKey);
+            sectionSnapshotRemovals += removeChunkSectionsLocked(
+                    chunkKey,
+                    SceneUpdateBatch.sourceFlagsForChunkStreaming()
+            );
             chunkUnloadMarks++;
+            pendingSourceFlags |= SceneUpdateBatch.sourceFlagsForChunkStreaming();
         }
     }
 
@@ -162,6 +199,7 @@ public final class SceneDatabase {
         synchronized (lock) {
             fullResyncRequested = true;
             fullResyncRequests++;
+            pendingSourceFlags = SceneUpdateBatch.sourceFlagsForFullResync(pendingSourceFlags);
         }
     }
 
@@ -192,7 +230,9 @@ public final class SceneDatabase {
             dirtyChunks.clear();
             removedSections.clear();
             unloadedChunks.clear();
+            sectionSourceFlags.clear();
             fullResyncRequested = false;
+            pendingSourceFlags = 0;
             return batch;
         }
     }
@@ -204,7 +244,9 @@ public final class SceneDatabase {
             removedSections.clear();
             unloadedChunks.clear();
             sectionSnapshots.clear();
+            sectionSourceFlags.clear();
             fullResyncRequested = false;
+            pendingSourceFlags = 0;
         }
     }
 
@@ -212,20 +254,23 @@ public final class SceneDatabase {
         return snapshotPendingUpdates().summary();
     }
 
-    private void markSectionDirtyLocked(int sectionX, int sectionY, int sectionZ) {
+    private void markSectionDirtyLocked(int sectionX, int sectionY, int sectionZ, int sourceFlags) {
         SectionKey key = new SectionKey(sectionX, sectionY, sectionZ);
         ChunkKey chunkKey = key.chunkKey();
         sectionDirtyMarks++;
+        pendingSourceFlags |= sourceFlags;
         if (unloadedChunks.contains(chunkKey)) {
             return;
         }
         dirtySections.add(key);
         dirtyChunks.add(chunkKey);
+        mergeSectionSourceFlags(key, sourceFlags);
     }
 
-    private void replaceSectionSnapshotLocked(SectionVoxelSnapshot snapshot) {
+    private void replaceSectionSnapshotLocked(SectionVoxelSnapshot snapshot, int sourceFlags) {
         SectionKey key = snapshot.key();
         ChunkKey chunkKey = key.chunkKey();
+        pendingSourceFlags |= sourceFlags;
         if (unloadedChunks.contains(chunkKey)) {
             return;
         }
@@ -233,11 +278,13 @@ public final class SceneDatabase {
         dirtySections.add(key);
         dirtyChunks.add(chunkKey);
         removedSections.remove(key);
-        markExistingNeighborSectionsDirtyLocked(key);
+        mergeSectionSourceFlags(key, sourceFlags);
+        markExistingNeighborSectionsDirtyLocked(key, sourceFlags);
     }
 
-    private void removeSectionSnapshotLocked(SectionKey key) {
+    private void removeSectionSnapshotLocked(SectionKey key, int sourceFlags) {
         ChunkKey chunkKey = key.chunkKey();
+        pendingSourceFlags |= SceneUpdateBatch.sourceFlagsForRemoval(sourceFlags);
         if (unloadedChunks.contains(chunkKey)) {
             return;
         }
@@ -245,20 +292,29 @@ public final class SceneDatabase {
         if (sectionSnapshots.remove(key) != null) {
             removedSections.add(key);
             dirtyChunks.add(chunkKey);
+            mergeSectionSourceFlags(key, SceneUpdateBatch.sourceFlagsForRemoval(sourceFlags));
             sectionSnapshotRemovals++;
-            markExistingNeighborSectionsDirtyLocked(key);
+            markExistingNeighborSectionsDirtyLocked(key, sourceFlags);
         }
     }
 
     private int removeChunkSectionsLocked(ChunkKey chunkKey) {
-        return removeChunkSectionsLocked(chunkKey, Set.of());
+        return removeChunkSectionsLocked(chunkKey, Set.of(), 0);
     }
 
-    private int removeStaleChunkSectionsLocked(ChunkKey chunkKey, Set<SectionKey> retainedSections) {
-        return removeChunkSectionsLocked(chunkKey, retainedSections);
+    private int removeStaleChunkSectionsLocked(
+            ChunkKey chunkKey,
+            Set<SectionKey> retainedSections,
+            int sourceFlags
+    ) {
+        return removeChunkSectionsLocked(chunkKey, retainedSections, sourceFlags);
     }
 
-    private int removeChunkSectionsLocked(ChunkKey chunkKey, Set<SectionKey> retainedSections) {
+    private int removeChunkSectionsLocked(ChunkKey chunkKey, int sourceFlags) {
+        return removeChunkSectionsLocked(chunkKey, Set.of(), sourceFlags);
+    }
+
+    private int removeChunkSectionsLocked(ChunkKey chunkKey, Set<SectionKey> retainedSections, int sourceFlags) {
         int removedCount = 0;
         List<SectionKey> removedKeys = new ArrayList<>();
         Iterator<Map.Entry<SectionKey, SectionVoxelSnapshot>> iterator = sectionSnapshots.entrySet().iterator();
@@ -270,21 +326,27 @@ public final class SceneDatabase {
             iterator.remove();
             dirtySections.remove(sectionKey);
             removedSections.add(sectionKey);
+            mergeSectionSourceFlags(sectionKey, SceneUpdateBatch.sourceFlagsForRemoval(sourceFlags));
             removedKeys.add(sectionKey);
             removedCount++;
         }
+        if (removedCount > 0) {
+            pendingSourceFlags |= SceneUpdateBatch.sourceFlagsForRemoval(sourceFlags);
+        }
         for (SectionKey removedKey : removedKeys) {
-            markExistingNeighborSectionsDirtyLocked(removedKey);
+            markExistingNeighborSectionsDirtyLocked(removedKey, sourceFlags);
         }
         return removedCount;
     }
 
-    private void markExistingNeighborSectionsDirtyLocked(SectionKey key) {
+    private void markExistingNeighborSectionsDirtyLocked(SectionKey key, int sourceFlags) {
         for (FaceDirection direction : FaceDirection.values()) {
             SectionKey neighborKey = neighborKey(key, direction);
             if (sectionSnapshots.containsKey(neighborKey)) {
                 dirtySections.add(neighborKey);
                 dirtyChunks.add(neighborKey.chunkKey());
+                pendingSourceFlags |= sourceFlags;
+                mergeSectionSourceFlags(neighborKey, sourceFlags);
             }
         }
     }
@@ -298,12 +360,31 @@ public final class SceneDatabase {
         }
     }
 
+    private void mergeSectionSourceFlags(SectionKey key, int sourceFlags) {
+        int sanitized = sanitizeSourceFlags(sourceFlags);
+        if (sanitized == 0) {
+            return;
+        }
+        sectionSourceFlags.merge(key, sanitized, (left, right) -> sanitizeSourceFlags(left | right));
+    }
+
     private SceneUpdateBatch batchLocked() {
         Map<SectionKey, SectionVoxelSnapshot> changedSnapshots = new HashMap<>();
+        Map<SectionKey, Integer> changedSourceFlags = new HashMap<>();
         for (SectionKey key : dirtySections) {
             SectionVoxelSnapshot snapshot = sectionSnapshots.get(key);
             if (snapshot != null) {
                 changedSnapshots.put(key, snapshot);
+            }
+            int sourceFlags = sectionSourceFlags.getOrDefault(key, 0);
+            if (sourceFlags != 0) {
+                changedSourceFlags.put(key, sourceFlags);
+            }
+        }
+        for (SectionKey key : removedSections) {
+            int sourceFlags = sectionSourceFlags.getOrDefault(key, 0);
+            if (sourceFlags != 0) {
+                changedSourceFlags.put(key, sourceFlags);
             }
         }
 
@@ -320,8 +401,19 @@ public final class SceneDatabase {
                 chunkSnapshotReplacements,
                 chunkUnloadMarks,
                 sectionSnapshotRemovals,
-                fullResyncRequests
+                fullResyncRequests,
+                pendingSourceFlags,
+                changedSourceFlags
         );
+    }
+
+    private static int sanitizeSourceFlags(int sourceFlags) {
+        return sourceFlags
+                & (SceneUpdateBatch.SOURCE_RENDER_DIRTY
+                | SceneUpdateBatch.SOURCE_BLOCK_MUTATION
+                | SceneUpdateBatch.SOURCE_CHUNK_STREAMING
+                | SceneUpdateBatch.SOURCE_SECTION_REMOVAL
+                | SceneUpdateBatch.SOURCE_FULL_RESYNC);
     }
 
     private static SectionKey neighborKey(SectionKey key, FaceDirection direction) {

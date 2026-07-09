@@ -104,7 +104,7 @@ public final class RtNativeGpuThroughputSelfTest {
             rtCore.acceptCapability(capability);
             requireReady(rtCore, "diagnostic readback");
             rtCore.acceptFrameUpdate(initialUpdate(textures, frameState(1L)));
-            return pumpUntilFreshSnapshot(rtCore, 2L, "GPU throughput diagnostic readback");
+            return pumpUntilStrictVisualSnapshot(rtCore, 2L, "GPU throughput diagnostic readback");
         } finally {
             restoreProperties(previous);
         }
@@ -122,14 +122,14 @@ public final class RtNativeGpuThroughputSelfTest {
             pumpUntilReady(rtCore, 2L, "GPU-only throughput initial scene");
 
             for (int frame = 0; frame < WARMUP_VALID_FRAMES; frame++) {
-                rtCore.acceptFrameUpdate(RendererFrameUpdate.empty(emptyBatch(), frameState(10_000L + frame)));
+                rtCore.acceptFrameUpdate(emptyUpdate(10_000L + frame));
             }
             drainPendingFrames(rtCore, 20_000L, "GPU-only throughput warmup drain");
 
             long startDispatches = rtCore.runtimeActivity().frameDispatches();
             long startNanos = System.nanoTime();
             for (int frame = 0; frame < MEASURED_VALID_FRAMES; frame++) {
-                rtCore.acceptFrameUpdate(RendererFrameUpdate.empty(emptyBatch(), frameState(30_000L + frame)));
+                rtCore.acceptFrameUpdate(emptyUpdate(30_000L + frame));
             }
             drainPendingFrames(rtCore, 40_000L, "GPU-only throughput measured drain");
             long elapsedNanos = Math.max(1L, System.nanoTime() - startNanos);
@@ -168,10 +168,7 @@ public final class RtNativeGpuThroughputSelfTest {
 
     private static void refreshBackendSummary(GuardedRtCore rtCore, long sequenceBase) {
         for (int frame = 0; frame < 128; frame++) {
-            rtCore.acceptFrameUpdate(RendererFrameUpdate.empty(
-                    emptyBatch(),
-                    RendererFrameState.unavailable(sequenceBase + frame)
-            ));
+            rtCore.acceptFrameUpdate(unavailableEmptyUpdate(sequenceBase + frame));
             requireReady(rtCore, "GPU throughput summary refresh");
         }
     }
@@ -214,7 +211,7 @@ public final class RtNativeGpuThroughputSelfTest {
                 geometry,
                 meshResult,
                 frameState,
-                RendererUpdateLoop.BacklogSnapshot.empty()
+                throughputBacklog()
         );
     }
 
@@ -298,24 +295,35 @@ public final class RtNativeGpuThroughputSelfTest {
         return new SectionVoxelSnapshot(key, ids, fluids, mapColors, emissions, flags, false, false);
     }
 
-    private static RtFrameSnapshot pumpUntilFreshSnapshot(
+    private static RtFrameSnapshot pumpUntilStrictVisualSnapshot(
             GuardedRtCore rtCore,
             long minimumSequence,
             String label
     ) throws InterruptedException {
         RtFrameSnapshot snapshot = null;
+        long strictReadyMinimumSequence = -1L;
         for (int frame = 0; frame < MAX_INITIAL_PUMP_FRAMES; frame++) {
-            rtCore.acceptFrameUpdate(RendererFrameUpdate.empty(emptyBatch(), frameState(minimumSequence + frame)));
+            long sequence = minimumSequence + frame;
+            rtCore.acceptFrameUpdate(emptyUpdate(sequence));
             snapshot = rtCore.latestFrameSnapshot();
-            if (snapshot != null && snapshot.frameStateSequence() >= minimumSequence) {
+            RtSceneReadiness readiness = rtCore.sceneReadiness();
+            String strictReason = readiness.frameDispatchBlockReason(throughputBacklog());
+            if (RtSceneReadiness.READY_REASON.equals(strictReason) && strictReadyMinimumSequence < 0L) {
+                strictReadyMinimumSequence = sequence;
+            }
+            if (strictReadyMinimumSequence >= 0L
+                    && snapshot != null
+                    && snapshot.frameStateSequence() >= strictReadyMinimumSequence) {
                 return snapshot;
             }
             requireReady(rtCore, label);
         }
         throw new AssertionError(label + " did not produce a fresh RT readback"
                 + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
+                + ", strictReadyMinimumSequence=" + strictReadyMinimumSequence
                 + ", activity=" + rtCore.runtimeActivity().asLogFragment()
                 + ", readiness=" + rtCore.sceneReadiness().asLogFragment()
+                + ", backlog=" + throughputBacklog().asLogFragment()
                 + ", summary=" + rtCore.summary().asLogFragment());
     }
 
@@ -324,19 +332,25 @@ public final class RtNativeGpuThroughputSelfTest {
             long minimumSequence,
             String label
     ) throws InterruptedException {
+        long strictReadyMinimumSequence = -1L;
         for (int frame = 0; frame < MAX_INITIAL_PUMP_FRAMES; frame++) {
-            rtCore.acceptFrameUpdate(RendererFrameUpdate.empty(emptyBatch(), frameState(minimumSequence + frame)));
+            long sequence = minimumSequence + frame;
+            rtCore.acceptFrameUpdate(emptyUpdate(sequence));
             RtSceneReadiness readiness = rtCore.sceneReadiness();
             RtCore.RuntimeActivity activity = rtCore.runtimeActivity();
-            if (readiness.builtRevisionIsCurrent()
-                    && !readiness.hasPendingRtBuilds()
-                    && activity.latestCompletedFrameStateSequence() >= minimumSequence) {
+            if (RtSceneReadiness.READY_REASON.equals(readiness.frameDispatchBlockReason(throughputBacklog()))
+                    && strictReadyMinimumSequence < 0L) {
+                strictReadyMinimumSequence = sequence;
+            }
+            if (strictReadyMinimumSequence >= 0L
+                    && activity.latestCompletedFrameStateSequence() >= strictReadyMinimumSequence) {
                 return;
             }
             requireReady(rtCore, label);
         }
         throw new AssertionError(label + " did not reach a ready GPU-only RT scene"
                 + ", activity=" + rtCore.runtimeActivity().asLogFragment()
+                + ", strictReadyMinimumSequence=" + strictReadyMinimumSequence
                 + ", readiness=" + rtCore.sceneReadiness().asLogFragment()
                 + ", summary=" + rtCore.summary().asLogFragment());
     }
@@ -351,10 +365,7 @@ public final class RtNativeGpuThroughputSelfTest {
             if (!activity.pendingFrame()) {
                 return;
             }
-            rtCore.acceptFrameUpdate(RendererFrameUpdate.empty(
-                    emptyBatch(),
-                    RendererFrameState.unavailable(sequenceBase + frame)
-            ));
+            rtCore.acceptFrameUpdate(unavailableEmptyUpdate(sequenceBase + frame));
             requireReady(rtCore, label);
         }
         throw new AssertionError(label + " did not drain pending GPU frames"
@@ -408,6 +419,42 @@ public final class RtNativeGpuThroughputSelfTest {
                 0L,
                 0L,
                 0L,
+                0L
+        );
+    }
+
+    private static RendererFrameUpdate emptyUpdate(long sequence) {
+        return RendererFrameUpdate.empty(emptyBatch(), frameState(sequence), throughputBacklog());
+    }
+
+    private static RendererFrameUpdate unavailableEmptyUpdate(long sequence) {
+        return RendererFrameUpdate.empty(
+                emptyBatch(),
+                RendererFrameState.unavailable(sequence),
+                throughputBacklog()
+        );
+    }
+
+    private static RendererUpdateLoop.BacklogSnapshot throughputBacklog() {
+        /*
+         * The throughput scene bypasses the real MC update loop and injects
+         * prepared meshes directly. Keep the same renderable-coverage contract
+         * the game path would carry, otherwise the first tiny streaming TLAS can
+         * masquerade as a valid diagnostic frame.
+         */
+        int sectionBudget = Math.max(1, Math.min(TOTAL_SECTIONS, 256));
+        return new RendererUpdateLoop.BacklogSnapshot(
+                0,
+                0,
+                0,
+                0,
+                sectionBudget,
+                sectionBudget,
+                sectionBudget,
+                16,
+                Math.max(16, sectionBudget),
+                TOTAL_SECTIONS,
+                TOTAL_SECTIONS,
                 0L
         );
     }

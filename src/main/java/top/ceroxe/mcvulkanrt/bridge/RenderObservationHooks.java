@@ -4,10 +4,16 @@ import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.platform.FramerateLimitTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.state.LightmapRenderState;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.core.BlockPos;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.material.FluidState;
+import net.minecraft.world.level.material.MapColor;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4fc;
 import org.joml.Quaternionfc;
@@ -15,13 +21,16 @@ import org.joml.Vector3f;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.diagnostics.SmokeCameraRaycastProbe;
 import top.ceroxe.mcvulkanrt.renderer.CameraRayMath;
+import top.ceroxe.mcvulkanrt.renderer.CameraFluidMedium;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.FastInverseSqrt;
 import top.ceroxe.mcvulkanrt.renderer.RendererTelemetry;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
+import top.ceroxe.mcvulkanrt.renderer.VanillaLightmapState;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 
@@ -43,24 +52,31 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public final class RenderObservationHooks {
     private static final long ERROR_LOG_INTERVAL = 64L;
-    private static final int DEFAULT_MAX_CHUNK_SNAPSHOTS_PER_FRAME = 8;
+    private static final int DEFAULT_MAX_CHUNK_SNAPSHOTS_PER_FRAME = 1;
+    private static final int DEFAULT_MAX_DIRTY_SECTION_REFRESHES_PER_FRAME = 2;
+    private static final int MAX_SECTION_REFRESH_ENQUEUES_PER_EVENT = 4096;
     private static final int CHUNK_PRIORITY_FAIR_DRAIN_INTERVAL = 8;
     private static final int CHUNK_PRIORITY_FAIR_QUOTA_DIVISOR = 8;
     private static final int DEFAULT_CAMERA_PROBE_INTERVAL = 120;
     private static final String MAX_CHUNK_SNAPSHOTS_PER_FRAME_PROPERTY =
             "mcvulkanrt.bridge.maxChunkSnapshotsPerFrame";
+    private static final String MAX_DIRTY_SECTION_REFRESHES_PER_FRAME_PROPERTY =
+            "mcvulkanrt.bridge.maxDirtySectionRefreshesPerFrame";
     private static final String CAMERA_PROBE_ENABLED_PROPERTY =
             "mcvulkanrt.bridge.cameraProbe.enabled";
     private static final String CAMERA_PROBE_INTERVAL_PROPERTY =
             "mcvulkanrt.bridge.cameraProbe.interval";
     private static final AtomicLong hookErrors = new AtomicLong();
     private static final AtomicLong levelFrameStates = new AtomicLong();
+    private static final AtomicLong lightmapStates = new AtomicLong();
     private static final AtomicLong playerCompiledSectionReadySignals = new AtomicLong();
     private static final AtomicReference<RendererFrameState> LATEST_FRAME_STATE =
             new AtomicReference<>(RendererFrameState.unavailable());
     private static final ChunkSectionExtractor CHUNK_SECTION_EXTRACTOR = new ChunkSectionExtractor();
     private static final PendingChunkReplacements<LevelChunk> PENDING_CHUNK_REPLACEMENTS =
             new PendingChunkReplacements<>();
+    private static final PendingSectionRefreshes<LevelChunk> PENDING_SECTION_REFRESHES =
+            new PendingSectionRefreshes<>();
     private static final Vector3f MC_FORWARD = new Vector3f(0.0F, 0.0F, -1.0F);
     private static final Vector3f MC_LEFT = new Vector3f(-1.0F, 0.0F, 0.0F);
     private static final Vector3f MC_UP = new Vector3f(0.0F, 1.0F, 0.0F);
@@ -69,6 +85,9 @@ public final class RenderObservationHooks {
     }
 
     public static void frameStart(boolean tick) {
+        if (tick) {
+            RtTextureCatalog.advanceAnimations();
+        }
         invokeCore("frameStart", renderer -> renderer.onObservedFrameStart(tick));
     }
 
@@ -78,6 +97,7 @@ public final class RenderObservationHooks {
 
     public static void frameEnd() {
         flushPendingChunkReplacements();
+        flushPendingSectionRefreshes();
         invokeCore("frameEnd", renderer -> renderer.onObservedFrameEnd());
     }
 
@@ -146,6 +166,7 @@ public final class RenderObservationHooks {
                 cameraProjectionMatrix.m23(),
                 cameraProjectionMatrix.m32(),
                 cameraProjectionMatrix.m33(),
+                cameraFluidMedium(cameraPos),
                 renderBlockOutline,
                 renderBlockEntities
         );
@@ -155,9 +176,111 @@ public final class RenderObservationHooks {
         invokeCore("levelRendererFrameState", renderer -> renderer.onObservedLevelFrameState(frameState));
     }
 
+    private static CameraFluidMedium cameraFluidMedium(Vec3 cameraPos) {
+        if (cameraPos == null) {
+            return CameraFluidMedium.air();
+        }
+        try {
+            Minecraft minecraft = Minecraft.getInstance();
+            ClientLevel level = minecraft == null ? null : minecraft.level;
+            if (level == null) {
+                return CameraFluidMedium.air();
+            }
+            BlockPos cameraBlock = BlockPos.containing(cameraPos.x, cameraPos.y, cameraPos.z);
+            FluidState fluidState = level.getFluidState(cameraBlock);
+            if (fluidState == null || fluidState.isEmpty()) {
+                return CameraFluidMedium.air();
+            }
+            float fluidHeight = Math.max(fluidState.getHeight(level, cameraBlock), fluidState.getOwnHeight());
+            double localCameraY = cameraPos.y - cameraBlock.getY();
+            if (!(localCameraY < fluidHeight - 1.0e-4D)) {
+                return CameraFluidMedium.air();
+            }
+
+            boolean lava = fluidState.getType().is(FluidTags.LAVA);
+            boolean water = fluidState.getType().is(FluidTags.WATER);
+            int rgb = fluidMediumRgb(level, cameraBlock, fluidState, water, lava);
+            int alpha = lava ? 255 : (water ? 175 : 210);
+            float amountScale = Math.max(0.25F, Math.min(1.0F, fluidState.getAmount() / 8.0F));
+            float density = (lava ? 2.60F : (water ? 0.22F : 0.48F)) * amountScale;
+            return CameraFluidMedium.fluid(rgb, alpha, density);
+        } catch (RuntimeException | LinkageError ex) {
+            return CameraFluidMedium.air();
+        }
+    }
+
+    private static int fluidMediumRgb(
+            ClientLevel level,
+            BlockPos pos,
+            FluidState fluidState,
+            boolean water,
+            boolean lava
+    ) {
+        if (lava) {
+            return 0xFF5A14;
+        }
+        int legacyColor = legacyFluidMapColor(level, pos, fluidState);
+        if (legacyColor != -1) {
+            return legacyColor;
+        }
+        if (water) {
+            return 0x3F76E4;
+        }
+        return 0x8EA6A0;
+    }
+
+    private static int legacyFluidMapColor(ClientLevel level, BlockPos pos, FluidState fluidState) {
+        try {
+            BlockState legacyBlock = fluidState.createLegacyBlock();
+            if (legacyBlock == null) {
+                return -1;
+            }
+            MapColor mapColor = legacyBlock.getMapColor(level, pos);
+            if (mapColor == null || mapColor == MapColor.NONE) {
+                return -1;
+            }
+            return mapColor.col & 0x00FF_FFFF;
+        } catch (RuntimeException | LinkageError ex) {
+            return -1;
+        }
+    }
+
     public static void levelRendererEnd(RenderTarget mainRenderTarget) {
         invoke("levelRendererEnd", RendererTelemetry::onLevelRendererEnd);
         invokeCore("levelRendererPresentation", renderer -> renderer.onObservedLevelRendererEnd(mainRenderTarget));
+    }
+
+    public static void lightmapRenderState(LightmapRenderState state) {
+        if (state == null
+                || state.blockLightTint == null
+                || state.skyLightColor == null
+                || state.ambientColor == null
+                || state.nightVisionColor == null) {
+            return;
+        }
+        long revision = lightmapStates.incrementAndGet();
+        VanillaLightmapState lightmapState = new VanillaLightmapState(
+                revision,
+                state.skyFactor,
+                state.blockFactor,
+                state.nightVisionEffectIntensity,
+                state.darknessEffectScale,
+                state.bossOverlayWorldDarkening,
+                state.brightness,
+                state.blockLightTint.x(),
+                state.blockLightTint.y(),
+                state.blockLightTint.z(),
+                state.skyLightColor.x(),
+                state.skyLightColor.y(),
+                state.skyLightColor.z(),
+                state.ambientColor.x(),
+                state.ambientColor.y(),
+                state.ambientColor.z(),
+                state.nightVisionColor.x(),
+                state.nightVisionColor.y(),
+                state.nightVisionColor.z()
+        );
+        invokeCore("lightmapRenderState", renderer -> renderer.onObservedVanillaLightmapState(lightmapState));
     }
 
     public static void dynamicScene(DynamicRenderScene dynamicScene) {
@@ -249,6 +372,11 @@ public final class RenderObservationHooks {
         invoke("sectionDirtyWithNeighbors", telemetry -> telemetry.onSectionDirtyWithNeighbors(sectionX, sectionY, sectionZ));
     }
 
+    public static void sectionDirtyWithNeighbors(ClientLevel level, int sectionX, int sectionY, int sectionZ) {
+        sectionDirtyWithNeighbors(sectionX, sectionY, sectionZ);
+        enqueueSectionRefresh(level, sectionX, sectionY, sectionZ);
+    }
+
     public static void sectionRangeDirty(int sectionMinX, int sectionMinY, int sectionMinZ,
                                          int sectionMaxX, int sectionMaxY, int sectionMaxZ) {
         invoke("sectionRangeDirty", telemetry -> telemetry.onSectionRangeDirty(
@@ -259,6 +387,36 @@ public final class RenderObservationHooks {
                 sectionMaxY,
                 sectionMaxZ
         ));
+    }
+
+    public static void sectionRangeDirty(
+            ClientLevel level,
+            int sectionMinX,
+            int sectionMinY,
+            int sectionMinZ,
+            int sectionMaxX,
+            int sectionMaxY,
+            int sectionMaxZ
+    ) {
+        sectionRangeDirty(sectionMinX, sectionMinY, sectionMinZ, sectionMaxX, sectionMaxY, sectionMaxZ);
+        int minX = Math.min(sectionMinX, sectionMaxX);
+        int minY = Math.min(sectionMinY, sectionMaxY);
+        int minZ = Math.min(sectionMinZ, sectionMaxZ);
+        int maxX = Math.max(sectionMinX, sectionMaxX);
+        int maxY = Math.max(sectionMinY, sectionMaxY);
+        int maxZ = Math.max(sectionMinZ, sectionMaxZ);
+        long enqueues = 0L;
+        for (long x = minX; x <= maxX; x++) {
+            for (long y = minY; y <= maxY; y++) {
+                for (long z = minZ; z <= maxZ; z++) {
+                    if (enqueues >= MAX_SECTION_REFRESH_ENQUEUES_PER_EVENT) {
+                        return;
+                    }
+                    enqueueSectionRefresh(level, (int) x, (int) y, (int) z);
+                    enqueues++;
+                }
+            }
+        }
     }
 
     public static void blockStateChanged(BlockPos pos, boolean changed) {
@@ -332,6 +490,51 @@ public final class RenderObservationHooks {
         });
     }
 
+    private static void enqueueSectionRefresh(ClientLevel level, int sectionX, int sectionY, int sectionZ) {
+        if (level == null || !level.hasChunk(sectionX, sectionZ)) {
+            return;
+        }
+        try {
+            LevelChunk chunk = level.getChunk(sectionX, sectionZ);
+            if (chunk != null) {
+                PENDING_SECTION_REFRESHES.enqueue(new SectionKey(sectionX, sectionY, sectionZ), chunk, sectionY);
+            }
+        } catch (RuntimeException | LinkageError throwable) {
+            long count = hookErrors.incrementAndGet();
+            if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
+                MCVulkanRT.LOGGER.warn(
+                        "observation hook failed: hook=enqueueSectionRefresh, section=({}, {}, {}), failures={}",
+                        sectionX,
+                        sectionY,
+                        sectionZ,
+                        count,
+                        throwable
+                );
+            }
+        }
+    }
+
+    private static void flushPendingSectionRefreshes() {
+        List<PendingSectionRefresh<LevelChunk>> pending = PENDING_SECTION_REFRESHES.drain(
+                dirtySectionRefreshBudgetThisFrame(rendererBacklogSnapshot()),
+                LATEST_FRAME_STATE.get()
+        );
+        for (PendingSectionRefresh<LevelChunk> refresh : pending) {
+            flushPendingSectionRefresh(refresh);
+        }
+    }
+
+    private static void flushPendingSectionRefresh(PendingSectionRefresh<LevelChunk> refresh) {
+        invoke("renderDirtySectionRefresh", telemetry -> {
+            var snapshot = CHUNK_SECTION_EXTRACTOR.extractSection(refresh.value(), refresh.sectionY());
+            if (snapshot.isPresent()) {
+                telemetry.onRenderDirtySectionSnapshot(snapshot.get());
+            } else {
+                telemetry.onRenderDirtySectionRemoved(refresh.key());
+            }
+        });
+    }
+
     private static int maxChunkSnapshotsPerFrame() {
         return positiveIntProperty(MAX_CHUNK_SNAPSHOTS_PER_FRAME_PROPERTY, DEFAULT_MAX_CHUNK_SNAPSHOTS_PER_FRAME);
     }
@@ -353,6 +556,22 @@ public final class RenderObservationHooks {
             return Math.max(1, maxChunks / 2);
         }
         return maxChunks;
+    }
+
+    static int dirtySectionRefreshBudgetThisFrame(RendererUpdateLoop.BacklogSnapshot backlog) {
+        RendererUpdateLoop.BacklogSnapshot effectiveBacklog =
+                backlog == null ? RendererUpdateLoop.BacklogSnapshot.empty() : backlog;
+        if (PENDING_CHUNK_REPLACEMENTS.pendingChunks() > 0 || effectiveBacklog.hasPendingRendererWork()) {
+            return 0;
+        }
+        int maxSections = positiveIntProperty(
+                MAX_DIRTY_SECTION_REFRESHES_PER_FRAME_PROPERTY,
+                DEFAULT_MAX_DIRTY_SECTION_REFRESHES_PER_FRAME
+        );
+        if (maxSections <= 1) {
+            return 1;
+        }
+        return maxSections;
     }
 
     private static RendererUpdateLoop.BacklogSnapshot rendererBacklogSnapshot() {
@@ -664,6 +883,141 @@ public final class RenderObservationHooks {
         }
     }
 
+    static final class PendingSectionRefreshes<T> {
+        private final LinkedHashMap<SectionKey, PendingSectionRefresh<T>> pendingSections = new LinkedHashMap<>();
+        private long nextPendingSequence = 1L;
+        private long cameraPriorityDrainFrames;
+
+        synchronized void enqueue(SectionKey key, T value, int sectionY) {
+            if (key == null || value == null) {
+                throw new IllegalArgumentException("pending section refresh requires key and value");
+            }
+            PendingSectionRefresh<T> previous = pendingSections.get(key);
+            long sequence = previous == null ? nextPendingSequence() : previous.sequence();
+            pendingSections.put(key, new PendingSectionRefresh<>(key, value, sectionY, sequence));
+        }
+
+        synchronized List<PendingSectionRefresh<T>> drain(int maxSections, RendererFrameState frameState) {
+            if (maxSections < 0) {
+                throw new IllegalArgumentException("maxSections must not be negative");
+            }
+            int selectedCount = Math.min(maxSections, pendingSections.size());
+            if (selectedCount <= 0) {
+                return List.of();
+            }
+
+            List<SectionKey> selectedKeys = selectPendingSectionKeys(selectedCount, frameState);
+            List<PendingSectionRefresh<T>> selectedSections = new ArrayList<>(selectedKeys.size());
+            for (SectionKey key : selectedKeys) {
+                PendingSectionRefresh<T> pending = pendingSections.remove(key);
+                if (pending != null) {
+                    selectedSections.add(pending);
+                }
+            }
+            return selectedSections;
+        }
+
+        synchronized int pendingSections() {
+            return pendingSections.size();
+        }
+
+        synchronized void clear() {
+            pendingSections.clear();
+            nextPendingSequence = 1L;
+            cameraPriorityDrainFrames = 0L;
+        }
+
+        private List<SectionKey> selectPendingSectionKeys(int selectedCount, RendererFrameState frameState) {
+            RendererFrameState effectiveFrameState = frameState == null ? RendererFrameState.unavailable() : frameState;
+            if (!effectiveFrameState.valid() || pendingSections.size() <= selectedCount) {
+                return oldestPendingSectionKeys(selectedCount);
+            }
+
+            cameraPriorityDrainFrames++;
+            LinkedHashSet<SectionKey> selected = new LinkedHashSet<>(selectedCount);
+            addOldestPendingSectionKeys(selected, fairDrainSlots(selectedCount));
+
+            List<Map.Entry<SectionKey, PendingSectionRefresh<T>>> prioritized =
+                    new ArrayList<>(pendingSections.size());
+            for (Map.Entry<SectionKey, PendingSectionRefresh<T>> entry : pendingSections.entrySet()) {
+                if (!selected.contains(entry.getKey())) {
+                    prioritized.add(entry);
+                }
+            }
+            prioritized.sort(sectionCameraPriorityComparator(effectiveFrameState));
+            for (Map.Entry<SectionKey, PendingSectionRefresh<T>> entry : prioritized) {
+                if (selected.size() >= selectedCount) {
+                    break;
+                }
+                selected.add(entry.getKey());
+            }
+            return new ArrayList<>(selected);
+        }
+
+        private List<SectionKey> oldestPendingSectionKeys(int count) {
+            LinkedHashSet<SectionKey> selected = new LinkedHashSet<>(count);
+            addOldestPendingSectionKeys(selected, count);
+            return new ArrayList<>(selected);
+        }
+
+        private void addOldestPendingSectionKeys(Set<SectionKey> selected, int count) {
+            if (count <= 0) {
+                return;
+            }
+            for (SectionKey key : pendingSections.keySet()) {
+                if (selected.size() >= count || selected.size() >= pendingSections.size()) {
+                    return;
+                }
+                selected.add(key);
+            }
+        }
+
+        private int fairDrainSlots(int selectedCount) {
+            if (cameraPriorityDrainFrames % CHUNK_PRIORITY_FAIR_DRAIN_INTERVAL != 0L) {
+                return 0;
+            }
+            if (selectedCount <= 1) {
+                return selectedCount;
+            }
+            return Math.max(1, selectedCount / CHUNK_PRIORITY_FAIR_QUOTA_DIVISOR);
+        }
+
+        private long nextPendingSequence() {
+            if (nextPendingSequence == Long.MAX_VALUE) {
+                renumberPendingSections();
+            }
+            return nextPendingSequence++;
+        }
+
+        private void renumberPendingSections() {
+            long sequence = 1L;
+            for (Map.Entry<SectionKey, PendingSectionRefresh<T>> entry : pendingSections.entrySet()) {
+                PendingSectionRefresh<T> pending = entry.getValue();
+                entry.setValue(new PendingSectionRefresh<>(
+                        pending.key(),
+                        pending.value(),
+                        pending.sectionY(),
+                        sequence++
+                ));
+            }
+            nextPendingSequence = sequence;
+        }
+    }
+
+    record PendingSectionRefresh<T>(SectionKey key, T value, int sectionY, long sequence) {
+        PendingSectionRefresh {
+            if (key == null || value == null) {
+                throw new IllegalArgumentException("pending section refresh requires key and value");
+            }
+            if (sectionY != key.y()) {
+                throw new IllegalArgumentException("pending section refresh sectionY must match key");
+            }
+            if (sequence <= 0L) {
+                throw new IllegalArgumentException("sequence must be positive");
+            }
+        }
+    }
+
     private record CameraChunk(int x, int z) {
         static CameraChunk from(RendererFrameState frameState) {
             return new CameraChunk(blockToChunkCoord(frameState.cameraX()), blockToChunkCoord(frameState.cameraZ()));
@@ -686,6 +1040,26 @@ public final class RenderObservationHooks {
         return absDifference(key.x(), cameraChunk.x()) + absDifference(key.z(), cameraChunk.z());
     }
 
+    private static <T> Comparator<Map.Entry<SectionKey, PendingSectionRefresh<T>>> sectionCameraPriorityComparator(
+            RendererFrameState frameState
+    ) {
+        CameraChunk cameraChunk = CameraChunk.from(frameState);
+        int cameraSectionY = blockToSectionCoord(frameState.cameraY());
+        return Comparator
+                .comparingLong((Map.Entry<SectionKey, PendingSectionRefresh<T>> entry) ->
+                        sectionManhattanDistance(entry.getKey(), cameraChunk, cameraSectionY))
+                .thenComparingLong(entry -> entry.getValue().sequence())
+                .thenComparingInt(entry -> entry.getKey().x())
+                .thenComparingInt(entry -> entry.getKey().y())
+                .thenComparingInt(entry -> entry.getKey().z());
+    }
+
+    private static long sectionManhattanDistance(SectionKey key, CameraChunk cameraChunk, int cameraSectionY) {
+        return absDifference(key.x(), cameraChunk.x())
+                + absDifference(key.y(), cameraSectionY)
+                + absDifference(key.z(), cameraChunk.z());
+    }
+
     private static long absDifference(int first, int second) {
         return Math.abs((long) first - second);
     }
@@ -699,5 +1073,16 @@ public final class RenderObservationHooks {
             return Integer.MAX_VALUE;
         }
         return (int) chunkCoord;
+    }
+
+    private static int blockToSectionCoord(double blockCoord) {
+        double sectionCoord = Math.floor(blockCoord / SectionVoxelSnapshot.SECTION_SIZE);
+        if (sectionCoord <= Integer.MIN_VALUE) {
+            return Integer.MIN_VALUE;
+        }
+        if (sectionCoord >= Integer.MAX_VALUE) {
+            return Integer.MAX_VALUE;
+        }
+        return (int) sectionCoord;
     }
 }

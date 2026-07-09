@@ -49,6 +49,21 @@ Fabric Loader entrypoint
 - Geometry cache 从 encoded material 构建保守 face proxy；当前会使用同 section 内部邻居和已经可用的相邻 section snapshot 做邻接剔除，只有邻居 section 缺失时才保守视为可见。禁止回到“section 边界统一可见”的旧策略，因为它会在大量 section 边界制造假外表面并直接拖垮 RT face/BLAS/TLAS 压力。
 - Mesh cache 将 face proxy 转成 section-local triangle/index CPU staging buffer。当前每个 face 独立持有四个顶点和两个三角形，牺牲顶点复用换取早期 BLAS 输入的可审计性。
 - `SectionVoxelSnapshot` 同时保存 block state 与 fluid legacy block state。水草、海草、栅栏等 waterlogged block 的 block 几何不能继承 liquid flag 或 fluid material；独立 fluid 几何必须用 `FluidState.createLegacyBlock()` 的 material id 进入 RT mesh。这样 MC 的 block model path 与 `FluidRenderer` path 在 RT 输入层保持分离。
+- Vanilla lighting is a renderer-owned data contract, not a closest-hit guess.
+  `ChunkSectionExtractor` captures packed sky/block light, light emission,
+  vanilla shade brightness, AO translucency, and full-block collision facts
+  into `SectionVoxelSnapshot`. `SectionMesher` bakes Minecraft-style
+  four-vertex quad lighting through `VanillaQuadLighting`, including smooth
+  light repair, ambient occlusion shade averaging, face remap, and optional
+  cardinal face shade. `SectionTriangleMesh`, `SectionFace`, and
+  `RtSceneMaterialTable` carry all four packed vertex lighting words through to
+  the GPU so `bootstrap.rchit` can barycentrically interpolate them. Do not
+  reintroduce face-flat lightmap shading for terrain parity.
+- The terrain face material record is currently 12 ints / 3 `uvec4`s:
+  block/metadata/map/texture-info, four packed UVs, then four packed vanilla
+  vertex-lighting words. Any shader, native test, or synthetic mesh that builds
+  face records must use this stride. Opaque/cutout geometry split changes only
+  which face index is addressed; it does not change the material record layout.
 - Material / geometry / mesh cache 都消费同一个 `SceneUpdateBatch.removedSections()`，确保卸载 chunk 时三层 staging 数据同步失效。
 - Scene cache budget 只做 payload 估算、峰值记录和 over-budget 诊断，不做自动 eviction。当前阶段还没有最终可视化输出，自动驱逐会把 correctness 问题藏成缺面。
 - Vulkan RT capability probe 是延迟的一次性硬闸门：只创建临时 `VkInstance`，枚举 physical device extension 和 feature bit，随后立即销毁 instance。它不创建 logical device，不接管 queue/surface/swapchain，也不代表 RT renderer 已启用。

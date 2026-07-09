@@ -40,11 +40,13 @@ public final class RtDebugOverlay {
             RtCore.RuntimeActivity runtimeActivity = MCVulkanRT.renderer().rtCore().runtimeActivity();
             long replacementFrames = MCVulkanRT.renderer().renderReplacementFrames();
             long failClosedFrames = MCVulkanRT.renderer().failClosedRenderReplacementFrames();
+            long fallbackFrames = MCVulkanRT.renderer().vanillaFallbackRenderReplacementFrames();
+            long heldFrames = MCVulkanRT.renderer().heldRenderReplacementFrames();
             String clientUi = clientUiFragment(minecraft);
             String mode = replacementFrames > 0L
                     ? "RT ACTIVE"
-                    : (failClosedFrames > 0L
-                    ? "RT BLOCKED"
+                    : (fallbackFrames > 0L
+                    ? "RT WARMUP"
                     : (presentation.hasPresentedFrame()
                     ? "RT PRESENT"
                     : (runtimeActivity.hasFrameDispatch() ? "RT TRACE" : "RT WARMUP")));
@@ -52,7 +54,9 @@ public final class RtDebugOverlay {
                     + " | " + mode
                     + " | repl " + replacementFrames
                     + "/" + presentation.blits()
+                    + " | fallback " + fallbackFrames
                     + " | closed " + failClosedFrames
+                    + " | hold " + heldFrames
                     + " | skip " + MCVulkanRT.renderer().renderReplacementSceneSkips()
                     + " | ui " + clientUi
                     + " | " + frameRate.currentFrameMillis() + " ms";

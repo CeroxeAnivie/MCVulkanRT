@@ -25,6 +25,10 @@ public final class SectionMeshBuilder {
         byte[] faceFluidAmounts = new byte[faceCount];
         byte[] faceDirections = new byte[faceCount];
         int[] faceMapColors = new int[faceCount];
+        int[] faceVertexLighting0 = new int[faceCount];
+        int[] faceVertexLighting1 = new int[faceCount];
+        int[] faceVertexLighting2 = new int[faceCount];
+        int[] faceVertexLighting3 = new int[faceCount];
         byte[] faceLightEmissions = new byte[faceCount];
         byte[] faceMaterialFlags = new byte[faceCount];
         int[] faceTextureIds = new int[faceCount];
@@ -55,6 +59,10 @@ public final class SectionMeshBuilder {
             faceFluidAmounts[faceIndex] = (byte) face.fluidAmount();
             faceDirections[faceIndex] = (byte) emission.direction().ordinal();
             faceMapColors[faceIndex] = face.mapColor();
+            faceVertexLighting0[faceIndex] = faceVertexLighting(face.vertexLighting0(), emission.direction(), texture);
+            faceVertexLighting1[faceIndex] = faceVertexLighting(face.vertexLighting1(), emission.direction(), texture);
+            faceVertexLighting2[faceIndex] = faceVertexLighting(face.vertexLighting2(), emission.direction(), texture);
+            faceVertexLighting3[faceIndex] = faceVertexLighting(face.vertexLighting3(), emission.direction(), texture);
             faceLightEmissions[faceIndex] = (byte) face.lightEmission();
             faceMaterialFlags[faceIndex] = (byte) face.materialFlags();
             faceTextureIds[faceIndex] = texture.textureId();
@@ -74,6 +82,10 @@ public final class SectionMeshBuilder {
                 faceFluidAmounts,
                 faceDirections,
                 faceMapColors,
+                faceVertexLighting0,
+                faceVertexLighting1,
+                faceVertexLighting2,
+                faceVertexLighting3,
                 faceLightEmissions,
                 faceMaterialFlags,
                 faceTextureIds,
@@ -127,6 +139,16 @@ public final class SectionMeshBuilder {
 
     private static long textureCacheKey(int blockStateId, FaceDirection direction) {
         return ((long) blockStateId << 32) ^ direction.ordinal();
+    }
+
+    private static int faceVertexLighting(
+            int packedVertexLighting,
+            FaceDirection direction,
+            RtTextureCatalog.FaceTexture texture
+    ) {
+        return texture.shade()
+                ? packedVertexLighting
+                : VanillaQuadLighting.removeCardinalShade(packedVertexLighting, direction);
     }
 
     private static void writeEmissionVertices(QuadEmission emission, short[] positions, int offset) {

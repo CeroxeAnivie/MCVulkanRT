@@ -267,6 +267,38 @@ public final class RendererTelemetry {
         }
     }
 
+    public void onRenderDirtySectionSnapshot(SectionVoxelSnapshot snapshot) {
+        sceneDatabase.replaceRenderDirtySectionSnapshot(snapshot);
+        long count = sectionDirtyEvents.incrementAndGet();
+        if (shouldLog(count, worldEventLogInterval)) {
+            MCVulkanRT.LOGGER.info(
+                    "render dirty section snapshot count={}, section=({}, {}, {}), air={}, fluid={}, scene={}",
+                    count,
+                    snapshot.key().x(),
+                    snapshot.key().y(),
+                    snapshot.key().z(),
+                    snapshot.hasOnlyAir(),
+                    snapshot.hasFluid(),
+                    sceneDatabase.summary()
+            );
+        }
+    }
+
+    public void onRenderDirtySectionRemoved(SectionKey key) {
+        sceneDatabase.removeRenderDirtySectionSnapshot(key);
+        long count = sectionDirtyEvents.incrementAndGet();
+        if (shouldLog(count, worldEventLogInterval)) {
+            MCVulkanRT.LOGGER.info(
+                    "render dirty section removal count={}, section=({}, {}, {}), scene={}",
+                    count,
+                    key.x(),
+                    key.y(),
+                    key.z(),
+                    sceneDatabase.summary()
+            );
+        }
+    }
+
     public void onChunkPacketReplacement(int chunkX, int chunkZ) {
         sceneDatabase.markChunkPacketReplacement(chunkX, chunkZ);
         long count = chunkPacketReplacementEvents.incrementAndGet();

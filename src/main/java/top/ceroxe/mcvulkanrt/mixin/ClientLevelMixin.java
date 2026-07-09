@@ -11,7 +11,7 @@ import top.ceroxe.mcvulkanrt.bridge.RenderObservationHooks;
 public abstract class ClientLevelMixin {
     @Inject(method = "setSectionDirtyWithNeighbors(III)V", at = @At("HEAD"), remap = false)
     private void mcvulkanrt$onSectionDirtyWithNeighbors(int sectionX, int sectionY, int sectionZ, CallbackInfo callbackInfo) {
-        RenderObservationHooks.sectionDirtyWithNeighbors(sectionX, sectionY, sectionZ);
+        RenderObservationHooks.sectionDirtyWithNeighbors((ClientLevel) (Object) this, sectionX, sectionY, sectionZ);
     }
 
     @Inject(method = "setSectionRangeDirty(IIIIII)V", at = @At("HEAD"), remap = false)
@@ -24,6 +24,14 @@ public abstract class ClientLevelMixin {
             int sectionMaxZ,
             CallbackInfo callbackInfo
     ) {
-        RenderObservationHooks.sectionRangeDirty(sectionMinX, sectionMinY, sectionMinZ, sectionMaxX, sectionMaxY, sectionMaxZ);
+        RenderObservationHooks.sectionRangeDirty(
+                (ClientLevel) (Object) this,
+                sectionMinX,
+                sectionMinY,
+                sectionMinZ,
+                sectionMaxX,
+                sectionMaxY,
+                sectionMaxZ
+        );
     }
 }

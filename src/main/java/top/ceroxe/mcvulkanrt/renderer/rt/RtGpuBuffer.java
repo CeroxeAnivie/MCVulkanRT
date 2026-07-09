@@ -113,16 +113,28 @@ final class RtGpuBuffer implements AutoCloseable {
 
     synchronized void writeInts(int[] values) {
         Objects.requireNonNull(values, "values");
-        writeIntChunks(List.of(values));
+        writeIntChunksAt(0L, List.of(values));
     }
 
     synchronized void writeIntChunks(List<int[]> chunks) {
+        writeIntChunksAt(0L, chunks);
+    }
+
+    synchronized void writeIntsAt(long byteOffset, int[] values) {
+        Objects.requireNonNull(values, "values");
+        writeIntChunksAt(byteOffset, List.of(values));
+    }
+
+    synchronized void writeIntChunksAt(long byteOffset, List<int[]> chunks) {
         Objects.requireNonNull(chunks, "chunks");
         if (!hostVisible) {
             throw new IllegalStateException("buffer was not created as host-visible");
         }
         if (closed) {
             throw new IllegalStateException("buffer is already closed");
+        }
+        if (byteOffset < 0L || byteOffset % Integer.BYTES != 0L) {
+            throw new IllegalArgumentException("byteOffset must be non-negative and int-aligned");
         }
         long totalInts = 0L;
         for (int[] chunk : chunks) {
@@ -137,7 +149,7 @@ final class RtGpuBuffer implements AutoCloseable {
         if (requestedBytes <= 0L) {
             throw new IllegalArgumentException("values must not be empty");
         }
-        if (requestedBytes > sizeBytes) {
+        if (byteOffset > sizeBytes || requestedBytes > sizeBytes - byteOffset) {
             throw new IllegalArgumentException("write exceeds buffer size: requested=" + requestedBytes + ", size=" + sizeBytes);
         }
         if (requestedBytes > Integer.MAX_VALUE) {
@@ -148,13 +160,13 @@ final class RtGpuBuffer implements AutoCloseable {
             PointerBuffer mapped = stack.mallocPointer(1);
             checkVk(Vma.vmaMapMemory(allocator, allocation, mapped), "vmaMapMemory.writeInts");
             try {
-                ByteBuffer view = MemoryUtil.memByteBuffer(mapped.get(0), (int) requestedBytes)
+                ByteBuffer view = MemoryUtil.memByteBuffer(mapped.get(0) + byteOffset, (int) requestedBytes)
                         .order(ByteOrder.nativeOrder());
                 IntBuffer ints = view.asIntBuffer();
                 for (int[] chunk : chunks) {
                     ints.put(chunk);
                 }
-                Vma.vmaFlushAllocation(allocator, allocation, 0L, requestedBytes);
+                Vma.vmaFlushAllocation(allocator, allocation, byteOffset, requestedBytes);
             } finally {
                 Vma.vmaUnmapMemory(allocator, allocation);
             }

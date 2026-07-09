@@ -20,6 +20,10 @@ public record SectionTriangleMesh(
         byte[] faceFluidAmounts,
         byte[] faceDirections,
         int[] faceMapColors,
+        int[] faceVertexLighting0,
+        int[] faceVertexLighting1,
+        int[] faceVertexLighting2,
+        int[] faceVertexLighting3,
         byte[] faceLightEmissions,
         byte[] faceMaterialFlags,
         int[] faceTextureIds,
@@ -43,6 +47,10 @@ public record SectionTriangleMesh(
         faceFluidAmounts = copyByteArray(faceFluidAmounts, "faceFluidAmounts", faceBlockStateIds.length);
         faceDirections = copyByteArray(faceDirections, "faceDirections", faceBlockStateIds.length);
         faceMapColors = copyIntArray(faceMapColors, "faceMapColors", faceBlockStateIds.length);
+        faceVertexLighting0 = copyIntArray(faceVertexLighting0, "faceVertexLighting0", faceBlockStateIds.length);
+        faceVertexLighting1 = copyIntArray(faceVertexLighting1, "faceVertexLighting1", faceBlockStateIds.length);
+        faceVertexLighting2 = copyIntArray(faceVertexLighting2, "faceVertexLighting2", faceBlockStateIds.length);
+        faceVertexLighting3 = copyIntArray(faceVertexLighting3, "faceVertexLighting3", faceBlockStateIds.length);
         faceLightEmissions = copyByteArray(faceLightEmissions, "faceLightEmissions", faceBlockStateIds.length);
         faceMaterialFlags = copyByteArray(faceMaterialFlags, "faceMaterialFlags", faceBlockStateIds.length);
         faceTextureIds = copyIntArray(faceTextureIds, "faceTextureIds", faceBlockStateIds.length);
@@ -87,6 +95,10 @@ public record SectionTriangleMesh(
                 faceFluidAmounts,
                 faceDirections,
                 new int[faceBlockStateIds.length],
+                defaultVertexLighting(faceBlockStateIds.length),
+                defaultVertexLighting(faceBlockStateIds.length),
+                defaultVertexLighting(faceBlockStateIds.length),
+                defaultVertexLighting(faceBlockStateIds.length),
                 new byte[faceBlockStateIds.length],
                 defaultMaterialFlags(faceBlockStateIds, faceFluidAmounts),
                 defaultTextureIds(faceBlockStateIds.length),
@@ -118,6 +130,10 @@ public record SectionTriangleMesh(
                 faceFluidAmounts,
                 faceDirections,
                 faceMapColors,
+                defaultVertexLighting(faceMapColors, faceDirections, 0),
+                defaultVertexLighting(faceMapColors, faceDirections, 1),
+                defaultVertexLighting(faceMapColors, faceDirections, 2),
+                defaultVertexLighting(faceMapColors, faceDirections, 3),
                 faceLightEmissions,
                 faceMaterialFlags,
                 defaultTextureIds(faceBlockStateIds.length),
@@ -127,6 +143,48 @@ public record SectionTriangleMesh(
                 defaultUv3(faceBlockStateIds.length),
                 new byte[faceBlockStateIds.length],
                 new byte[faceBlockStateIds.length]
+        );
+    }
+
+    public SectionTriangleMesh(
+            SectionKey key,
+            short[] vertexPositions,
+            int[] indices,
+            int[] faceBlockStateIds,
+            byte[] faceFluidAmounts,
+            byte[] faceDirections,
+            int[] faceMapColors,
+            byte[] faceLightEmissions,
+            byte[] faceMaterialFlags,
+            int[] faceTextureIds,
+            int[] faceUv0,
+            int[] faceUv1,
+            int[] faceUv2,
+            int[] faceUv3,
+            byte[] faceTintFlags,
+            byte[] faceAlphaCutoutFlags
+    ) {
+        this(
+                key,
+                vertexPositions,
+                indices,
+                faceBlockStateIds,
+                faceFluidAmounts,
+                faceDirections,
+                faceMapColors,
+                defaultVertexLighting(faceMapColors, faceDirections, 0),
+                defaultVertexLighting(faceMapColors, faceDirections, 1),
+                defaultVertexLighting(faceMapColors, faceDirections, 2),
+                defaultVertexLighting(faceMapColors, faceDirections, 3),
+                faceLightEmissions,
+                faceMaterialFlags,
+                faceTextureIds,
+                faceUv0,
+                faceUv1,
+                faceUv2,
+                faceUv3,
+                faceTintFlags,
+                faceAlphaCutoutFlags
         );
     }
 
@@ -153,6 +211,10 @@ public record SectionTriangleMesh(
                 + faceFluidAmounts.length
                 + faceDirections.length
                 + Integer.BYTES * faceMapColors.length
+                + Integer.BYTES * faceVertexLighting0.length
+                + Integer.BYTES * faceVertexLighting1.length
+                + Integer.BYTES * faceVertexLighting2.length
+                + Integer.BYTES * faceVertexLighting3.length
                 + faceLightEmissions.length
                 + faceMaterialFlags.length
                 + Integer.BYTES * faceTextureIds.length
@@ -201,6 +263,10 @@ public record SectionTriangleMesh(
         byte[] copiedFluidAmounts = new byte[copiedFaceCount];
         byte[] copiedDirections = new byte[copiedFaceCount];
         int[] copiedMapColors = new int[copiedFaceCount];
+        int[] copiedVertexLighting0 = new int[copiedFaceCount];
+        int[] copiedVertexLighting1 = new int[copiedFaceCount];
+        int[] copiedVertexLighting2 = new int[copiedFaceCount];
+        int[] copiedVertexLighting3 = new int[copiedFaceCount];
         byte[] copiedLightEmissions = new byte[copiedFaceCount];
         byte[] copiedMaterialFlags = new byte[copiedFaceCount];
         int[] copiedTextureIds = new int[copiedFaceCount];
@@ -245,6 +311,10 @@ public record SectionTriangleMesh(
             copiedFluidAmounts[targetFace] = faceFluidAmounts[sourceFace];
             copiedDirections[targetFace] = faceDirections[sourceFace];
             copiedMapColors[targetFace] = faceMapColors[sourceFace];
+            copiedVertexLighting0[targetFace] = faceVertexLighting0[sourceFace];
+            copiedVertexLighting1[targetFace] = faceVertexLighting1[sourceFace];
+            copiedVertexLighting2[targetFace] = faceVertexLighting2[sourceFace];
+            copiedVertexLighting3[targetFace] = faceVertexLighting3[sourceFace];
             copiedLightEmissions[targetFace] = faceLightEmissions[sourceFace];
             copiedMaterialFlags[targetFace] = faceMaterialFlags[sourceFace];
             copiedTextureIds[targetFace] = faceTextureIds[sourceFace];
@@ -268,6 +338,10 @@ public record SectionTriangleMesh(
                 copiedFluidAmounts,
                 copiedDirections,
                 copiedMapColors,
+                copiedVertexLighting0,
+                copiedVertexLighting1,
+                copiedVertexLighting2,
+                copiedVertexLighting3,
                 copiedLightEmissions,
                 copiedMaterialFlags,
                 copiedTextureIds,
@@ -316,6 +390,26 @@ public record SectionTriangleMesh(
     @Override
     public int[] faceMapColors() {
         return Arrays.copyOf(faceMapColors, faceMapColors.length);
+    }
+
+    @Override
+    public int[] faceVertexLighting0() {
+        return Arrays.copyOf(faceVertexLighting0, faceVertexLighting0.length);
+    }
+
+    @Override
+    public int[] faceVertexLighting1() {
+        return Arrays.copyOf(faceVertexLighting1, faceVertexLighting1.length);
+    }
+
+    @Override
+    public int[] faceVertexLighting2() {
+        return Arrays.copyOf(faceVertexLighting2, faceVertexLighting2.length);
+    }
+
+    @Override
+    public int[] faceVertexLighting3() {
+        return Arrays.copyOf(faceVertexLighting3, faceVertexLighting3.length);
     }
 
     @Override
@@ -424,6 +518,36 @@ public record SectionTriangleMesh(
 
     private static int[] defaultTextureIds(int faceCount) {
         return new int[faceCount];
+    }
+
+    private static int[] defaultVertexLighting(int faceCount) {
+        int[] values = new int[faceCount];
+        Arrays.fill(values, VanillaQuadLighting.packVertex(
+                VanillaQuadLighting.SMOOTH_LIGHT_MAX,
+                VanillaQuadLighting.SMOOTH_LIGHT_MAX,
+                1.0F
+        ));
+        return values;
+    }
+
+    private static int[] defaultVertexLighting(int[] faceMapColors, byte[] faceDirections, int vertexIndex) {
+        Objects.requireNonNull(faceMapColors, "faceMapColors");
+        Objects.requireNonNull(faceDirections, "faceDirections");
+        if (faceMapColors.length != faceDirections.length) {
+            throw new IllegalArgumentException("legacy vertex lighting defaults require matching face arrays");
+        }
+        if (vertexIndex < 0 || vertexIndex >= VERTICES_PER_FACE) {
+            throw new IllegalArgumentException("vertexIndex outside quad range: " + vertexIndex);
+        }
+        int[] values = new int[faceMapColors.length];
+        for (int face = 0; face < faceMapColors.length; face++) {
+            int directionOrdinal = Byte.toUnsignedInt(faceDirections[face]);
+            FaceDirection direction = directionOrdinal >= 0 && directionOrdinal < FaceDirection.values().length
+                    ? FaceDirection.values()[directionOrdinal]
+                    : FaceDirection.POSITIVE_Y;
+            values[face] = VanillaQuadLighting.packFlatVertex(faceMapColors[face], direction);
+        }
+        return values;
     }
 
     private static int[] defaultUv0(int faceCount) {

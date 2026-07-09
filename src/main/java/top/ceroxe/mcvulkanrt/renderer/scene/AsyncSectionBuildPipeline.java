@@ -124,16 +124,47 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
     }
 
     public List<CompletedSectionBuild> drainCompleted(int maxResults) {
+        return drainCompleted(maxResults, Long.MAX_VALUE, Long.MAX_VALUE, Long.MAX_VALUE);
+    }
+
+    public List<CompletedSectionBuild> drainCompleted(
+            int maxResults,
+            long maxMeshBytes,
+            long maxTriangles,
+            long deadlineNanos
+    ) {
         if (maxResults <= 0) {
             throw new IllegalArgumentException("maxResults must be positive");
         }
+        if (maxMeshBytes <= 0L) {
+            throw new IllegalArgumentException("maxMeshBytes must be positive");
+        }
+        if (maxTriangles <= 0L) {
+            throw new IllegalArgumentException("maxTriangles must be positive");
+        }
         List<CompletedSectionBuild> results = new ArrayList<>(Math.min(maxResults, completedBuilds.size()));
+        long drainedMeshBytes = 0L;
+        long drainedTriangles = 0L;
         while (results.size() < maxResults) {
-            CompletedSectionBuild result = completedBuilds.poll();
+            CompletedSectionBuild result = completedBuilds.peek();
+            if (result == null) {
+                break;
+            }
+            long resultMeshBytes = result.mesh().estimatedBytes();
+            long resultTriangles = result.mesh().triangleCount();
+            if (!results.isEmpty()
+                    && (drainedMeshBytes + resultMeshBytes > maxMeshBytes
+                    || drainedTriangles + resultTriangles > maxTriangles
+                    || System.nanoTime() >= deadlineNanos)) {
+                break;
+            }
+            result = completedBuilds.poll();
             if (result == null) {
                 break;
             }
             results.add(result);
+            drainedMeshBytes += resultMeshBytes;
+            drainedTriangles += resultTriangles;
         }
         return results;
     }
@@ -330,6 +361,7 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
                     new int[]{SectionVoxelSnapshot.NO_MAP_COLOR},
                     new byte[]{0},
                     new byte[]{SectionVoxelSnapshot.FLAG_AIR},
+                    new byte[]{(byte) 255},
                     new int[]{0},
                     new int[]{SectionVoxelSnapshot.BLOCKS_PER_SECTION},
                     true,

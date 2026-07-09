@@ -62,8 +62,8 @@ public final class RendererCore implements AutoCloseable {
             "mcvulkanrt.visualOutput.maxTransientUnreadyFrames";
     private static final int DEFAULT_VISUAL_OUTPUT_MIN_STABLE_FRAMES = 3;
     private static final int DEFAULT_VISUAL_OUTPUT_MAX_TRANSIENT_UNREADY_FRAMES = 2;
-    private static final int RT_MESH_BACKFILL_MAX_SECTIONS_PER_FRAME = 96;
-    private static final long RT_MESH_BACKFILL_MAX_BYTES_PER_FRAME = 192L * 1024L * 1024L;
+    private static final int RT_MESH_BACKFILL_MAX_SECTIONS_PER_FRAME = 32;
+    private static final long RT_MESH_BACKFILL_MAX_BYTES_PER_FRAME = 64L * 1024L * 1024L;
     private static final Vector4f RT_STANDBY_CLEAR_COLOR = new Vector4f(92.0F / 255.0F, 148.0F / 255.0F, 224.0F / 255.0F, 1.0F);
 
     private final AtomicReference<RendererState> state = new AtomicReference<>(RendererState.NEW);
@@ -116,7 +116,9 @@ public final class RendererCore implements AutoCloseable {
     private final AtomicLong renderReplacementFrames = new AtomicLong();
     private final AtomicLong failClosedRenderReplacementFrames = new AtomicLong();
     private final AtomicLong clearedFailClosedRenderReplacementFrames = new AtomicLong();
+    private final AtomicLong heldRenderReplacementFrames = new AtomicLong();
     private final AtomicLong failedFailClosedRenderReplacementClears = new AtomicLong();
+    private final AtomicLong vanillaFallbackRenderReplacementFrames = new AtomicLong();
     private final AtomicLong failedSuccessfulRenderReplacementCallbacks = new AtomicLong();
     private final AtomicLong skippedRenderReplacementDisabled = new AtomicLong();
     private final AtomicLong skippedRenderReplacementMissingSnapshot = new AtomicLong();
@@ -202,6 +204,14 @@ public final class RendererCore implements AutoCloseable {
         return failClosedRenderReplacementFrames.get();
     }
 
+    public long heldRenderReplacementFrames() {
+        return heldRenderReplacementFrames.get();
+    }
+
+    public long vanillaFallbackRenderReplacementFrames() {
+        return vanillaFallbackRenderReplacementFrames.get();
+    }
+
     public long renderReplacementSceneSkips() {
         return skippedRenderReplacementSceneNotReady.get();
     }
@@ -240,6 +250,10 @@ public final class RendererCore implements AutoCloseable {
 
     public void onObservedDynamicSceneClear() {
         updateLoop.clearDynamicScene();
+    }
+
+    public void onObservedVanillaLightmapState(VanillaLightmapState lightmapState) {
+        updateLoop.updateVanillaLightmapState(lightmapState);
     }
 
     public void onObservedLevelRendererEnd(RenderTarget mainRenderTarget) {
@@ -309,7 +323,7 @@ public final class RendererCore implements AutoCloseable {
                 mainRenderTarget,
                 sharedFrameSequence >= 0L ? null : snapshot,
                 rtCore,
-                sharedFrameSequence >= 0L ? expectedFrameStateSequence : -1L
+                expectedFrameStateSequence
         )) {
             skippedRenderReplacementPresentation.incrementAndGet();
             maybeLogPresentation();
@@ -323,7 +337,24 @@ public final class RendererCore implements AutoCloseable {
     }
 
     private boolean rejectRenderReplacementFrame(RenderTarget mainRenderTarget, String reason) {
-        return failClosedRenderReplacementFrame(mainRenderTarget, reason);
+        if (renderReplacementFrames.get() > 0L || presentationBridge.summary().hasPresentedFrame()) {
+            RendererFrameState currentFrameState = updateLoop.latestFrameState();
+            long expectedFrameStateSequence = currentFrameState.valid() ? currentFrameState.sequence() : -1L;
+            if (presentationBridge.presentLastFrame(mainRenderTarget, rtCore, expectedFrameStateSequence)) {
+                heldRenderReplacementFrames.incrementAndGet();
+                maybeLogRenderReplacementHeld(reason);
+                return true;
+            }
+            if (presentationBridge.presentVisualHoldFrame(mainRenderTarget, rtCore, expectedFrameStateSequence)) {
+                heldRenderReplacementFrames.incrementAndGet();
+                maybeLogRenderReplacementHeld(reason + ":visualOnly");
+                return true;
+            }
+        }
+        if (renderReplacementFailClosedEnabled()) {
+            return failClosedRenderReplacementFrame(mainRenderTarget, reason);
+        }
+        return fallbackToVanillaRenderReplacementFrame(reason);
     }
 
     private boolean failClosedRenderReplacementFrame(RenderTarget mainRenderTarget, String reason) {
@@ -331,6 +362,12 @@ public final class RendererCore implements AutoCloseable {
         clearFailClosedRenderReplacementTarget(mainRenderTarget);
         maybeLogRenderReplacementFailClosed(reason);
         return true;
+    }
+
+    private boolean fallbackToVanillaRenderReplacementFrame(String reason) {
+        vanillaFallbackRenderReplacementFrames.incrementAndGet();
+        maybeLogRenderReplacementVanillaFallback(reason);
+        return false;
     }
 
     private void clearFailClosedRenderReplacementTarget(RenderTarget mainRenderTarget) {
@@ -342,8 +379,6 @@ public final class RendererCore implements AutoCloseable {
             return;
         }
         try {
-            // RT-only replacement must not leave stale vanilla pixels behind while
-            // waiting for the first CPU-visible RT snapshot.
             if (mainRenderTarget.useDepth && mainRenderTarget.getDepthTexture() != null) {
                 RenderSystem.getDevice().createCommandEncoder().clearColorAndDepthTextures(
                         mainRenderTarget.getColorTexture(),
@@ -761,13 +796,51 @@ public final class RendererCore implements AutoCloseable {
         long frames = renderReplacementFrames.get();
         if (frames <= INITIAL_PRESENTATION_LOGS || frames % PRESENTATION_LOG_INTERVAL == 0L) {
             MCVulkanRT.LOGGER.info(
-                    "rt render replacement frame accepted: attempts={}, frames={}, failClosed={}, clearedFailClosed={}, clearFailures={}, skippedDisabled={}, skippedMissingSnapshot={}, skippedSceneNotReady={}, skippedPresentation={}",
+                    "rt render replacement frame accepted: attempts={}, frames={}, vanillaFallback={}, failClosed={}, clearedFailClosed={}, held={}, clearFailures={}, skippedDisabled={}, skippedMissingSnapshot={}, skippedSceneNotReady={}, skippedPresentation={}",
                     renderReplacementAttempts.get(),
                     frames,
+                    vanillaFallbackRenderReplacementFrames.get(),
                     failClosedRenderReplacementFrames.get(),
                     clearedFailClosedRenderReplacementFrames.get(),
+                    heldRenderReplacementFrames.get(),
                     failedFailClosedRenderReplacementClears.get(),
                     skippedRenderReplacementDisabled.get(),
+                    skippedRenderReplacementMissingSnapshot.get(),
+                    skippedRenderReplacementSceneNotReady.get(),
+                    skippedRenderReplacementPresentation.get()
+            );
+        }
+    }
+
+    private void maybeLogRenderReplacementHeld(String reason) {
+        long frames = heldRenderReplacementFrames.get();
+        if (frames <= INITIAL_PRESENTATION_LOGS || frames % PRESENTATION_LOG_INTERVAL == 0L) {
+            MCVulkanRT.LOGGER.info(
+                    "rt render replacement front-buffer held: reason={}, attempts={}, held={}, acceptedFrames={}, vanillaFallback={}, failClosed={}, clearedFailClosed={}, skippedMissingSnapshot={}, skippedSceneNotReady={}, skippedPresentation={}",
+                    reason,
+                    renderReplacementAttempts.get(),
+                    frames,
+                    renderReplacementFrames.get(),
+                    vanillaFallbackRenderReplacementFrames.get(),
+                    failClosedRenderReplacementFrames.get(),
+                    clearedFailClosedRenderReplacementFrames.get(),
+                    skippedRenderReplacementMissingSnapshot.get(),
+                    skippedRenderReplacementSceneNotReady.get(),
+                    skippedRenderReplacementPresentation.get()
+            );
+        }
+    }
+
+    private void maybeLogRenderReplacementVanillaFallback(String reason) {
+        long frames = vanillaFallbackRenderReplacementFrames.get();
+        if (frames <= INITIAL_PRESENTATION_LOGS || frames % PRESENTATION_LOG_INTERVAL == 0L) {
+            MCVulkanRT.LOGGER.info(
+                    "rt render replacement vanilla fallback: reason={}, attempts={}, vanillaFallback={}, held={}, acceptedFrames={}, skippedMissingSnapshot={}, skippedSceneNotReady={}, skippedPresentation={}",
+                    reason,
+                    renderReplacementAttempts.get(),
+                    frames,
+                    heldRenderReplacementFrames.get(),
+                    renderReplacementFrames.get(),
                     skippedRenderReplacementMissingSnapshot.get(),
                     skippedRenderReplacementSceneNotReady.get(),
                     skippedRenderReplacementPresentation.get()
@@ -779,11 +852,12 @@ public final class RendererCore implements AutoCloseable {
         long frames = failClosedRenderReplacementFrames.get();
         if (frames <= INITIAL_PRESENTATION_LOGS || frames % PRESENTATION_LOG_INTERVAL == 0L) {
             MCVulkanRT.LOGGER.info(
-                    "rt render replacement fail-closed: reason={}, attempts={}, failClosed={}, clearedFailClosed={}, clearFailures={}, acceptedFrames={}, skippedMissingSnapshot={}, skippedSceneNotReady={}, skippedPresentation={}",
+                    "rt render replacement fail-closed: reason={}, attempts={}, failClosed={}, clearedFailClosed={}, held={}, clearFailures={}, acceptedFrames={}, skippedMissingSnapshot={}, skippedSceneNotReady={}, skippedPresentation={}",
                     reason,
                     renderReplacementAttempts.get(),
                     frames,
                     clearedFailClosedRenderReplacementFrames.get(),
+                    heldRenderReplacementFrames.get(),
                     failedFailClosedRenderReplacementClears.get(),
                     renderReplacementFrames.get(),
                     skippedRenderReplacementMissingSnapshot.get(),
@@ -1252,7 +1326,7 @@ public final class RendererCore implements AutoCloseable {
     }
 
     static boolean renderReplacementFailClosedEnabled() {
-        return true;
+        return Boolean.getBoolean(RENDER_REPLACEMENT_FAIL_CLOSED_PROPERTY);
     }
 
     private static int visualOutputMinStableFramesByProperty() {
@@ -1352,6 +1426,9 @@ public final class RendererCore implements AutoCloseable {
             if (!sceneDecision.accepted()) {
                 return handleUnreadyScene(frameStateSequence, sceneDecision, sceneReadiness, rendererBacklog);
             }
+            if (!RtSceneReadiness.READY_REASON.equals(sceneDecision.reason())) {
+                return handleAcceptedNonStrictScene(frameStateSequence, sceneDecision.reason(), sceneReadiness);
+            }
 
             transientUnreadyFrames = 0;
             long sequence = frameStateSequence;
@@ -1374,6 +1451,50 @@ public final class RendererCore implements AutoCloseable {
             return stableFrames >= requiredStableFrames
                     ? Decision.accepted(stableFrames, requiredStableFrames)
                     : Decision.rejected(WAITING_FOR_STABLE_READY_FRAMES_REASON, stableFrames, requiredStableFrames);
+        }
+
+        private Decision handleAcceptedNonStrictScene(
+                long frameStateSequence,
+                String reason,
+                RtSceneReadiness sceneReadiness
+        ) {
+            if (frameStateSequence < lastAcceptedSequence) {
+                resetHard();
+                return Decision.rejected(SEQUENCE_REGRESSED_REASON, stableFrames, requiredStableFrames);
+            }
+            if (lastAcceptedBuiltRevision >= 0L
+                    && sceneReadiness.builtRevision() >= 0L
+                    && sceneReadiness.builtRevision() < lastAcceptedBuiltRevision) {
+                resetHard();
+                return Decision.rejected(reason, stableFrames, requiredStableFrames);
+            }
+            if (frameStateSequence == lastAcceptedSequence) {
+                return stableFrames >= requiredStableFrames
+                        ? Decision.accepted(TRANSIENT_UNREADY_GRACE_REASON + ":" + reason,
+                        stableFrames,
+                        requiredStableFrames)
+                        : Decision.rejected(WAITING_FOR_FRESH_FRAME_REASON, stableFrames, requiredStableFrames);
+            }
+            /*
+             * Minecraft rarely reaches a quiescent "latest TLAS revision equals
+             * latest observed world revision" state while chunks, animated
+             * textures, fluids, and block ticks are streaming. Treating every
+             * bounded revision lag as an unsafe first frame deadlocks visual
+             * output behind the vanilla fallback path. This mirrors the UE-style
+             * GPUScene contract: a complete, accounted scene snapshot is
+             * presentable while incremental updates continue catching up.
+             */
+            lastAcceptedSequence = frameStateSequence;
+            lastAcceptedBuiltRevision = sceneReadiness.builtRevision();
+            stableFrames++;
+            transientUnreadyFrames = 0;
+            return stableFrames >= requiredStableFrames
+                    ? Decision.accepted(TRANSIENT_UNREADY_GRACE_REASON + ":" + reason,
+                    stableFrames,
+                    requiredStableFrames)
+                    : Decision.rejected(WAITING_FOR_STABLE_READY_FRAMES_REASON + ":" + reason,
+                    stableFrames,
+                    requiredStableFrames);
         }
 
         private Decision handleUnreadyScene(

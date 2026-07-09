@@ -31,10 +31,12 @@ public final class RendererUpdateLoopSelfTest {
         prioritizesCameraAdjacentSectionsDuringSnapshotDrain();
         periodicallyDrainsOldestSectionToAvoidCameraPriorityStarvation();
         keepsBackpressuredRequeuesEligibleForFairDrain();
+        preservesBatchSourceAcrossPendingWorkSplitsAndRequeues();
         keepsPumpingPendingWorkOnEmptySceneFrames();
         pausesSubmissionsWhenCpuPipelineIsBackpressured();
         countsQueuedCpuWorkAsBackpressure();
-        drainsCompletedBurstsBeforeSubmittingMoreSections();
+        drainsCompletedBuildsWithinFrameBudget();
+        drainsCompletedBuildsWithinMeshByteBudget();
         replacesStalePendingSectionWork();
         fastPathsEmptyAirSections();
         System.out.println("RendererUpdateLoopSelfTest passed");
@@ -233,7 +235,7 @@ public final class RendererUpdateLoopSelfTest {
         RendererFrameState frameState = frameStateAt(33L, 1.0D, 65.0D, 1.0D);
 
         work.ingest(batch(filledSection(farOld, 90)));
-        work.requeueFront(List.of(filledSection(farOld, 91)));
+        work.requeueFront(List.of(filledSection(farOld, 91)), SceneUpdateBatch.sourceFlagsForRenderDirty());
         for (int index = 0; index < 7; index++) {
             work.ingest(batch(filledSection(new SectionKey(index, 4, 0), 92 + index)));
             SceneUpdateBatch drained = work.drainFrame(1, frameState);
@@ -247,6 +249,34 @@ public final class RendererUpdateLoopSelfTest {
                 "backpressured requeue should retain oldest fairness eligibility");
         require(fairDrain.sectionSnapshots().get(farOld).blockStateIdAtLinearIndex(0) == 91,
                 "backpressured requeue should keep the latest snapshot payload");
+    }
+
+    private static void preservesBatchSourceAcrossPendingWorkSplitsAndRequeues() {
+        RendererUpdateLoop.PendingSceneWork work = new RendererUpdateLoop.PendingSceneWork();
+        SectionVoxelSnapshot first = filledSection(new SectionKey(1, 4, 0), 110);
+        SectionVoxelSnapshot second = filledSection(new SectionKey(2, 4, 0), 111);
+
+        work.ingest(batchWithSource(SceneUpdateBatch.sourceFlagsForChunkStreaming(), first, second));
+        SceneUpdateBatch firstDrain = work.drainFrame(1, frameStateAt(41L, 0.0D, 72.0D, 0.0D));
+        require(firstDrain.hasBatchChunkStreamingSource(), "first split chunk batch should keep chunk-streaming source");
+        require(!firstDrain.hasBatchBlockMutationSource(), "chunk split must not become a fake block mutation");
+
+        SceneUpdateBatch secondDrain = work.drainFrame(1, frameStateAt(42L, 0.0D, 72.0D, 0.0D));
+        require(secondDrain.hasBatchChunkStreamingSource(), "second split chunk batch should keep chunk-streaming source");
+        require(!secondDrain.hasBatchBlockMutationSource(), "second chunk split must not become a fake block mutation");
+
+        work.requeueFront(List.copyOf(secondDrain.sectionSnapshots().values()), secondDrain.batchSourceFlags());
+        SceneUpdateBatch requeued = work.drainFrame(1, frameStateAt(43L, 0.0D, 72.0D, 0.0D));
+        require(requeued.hasBatchChunkStreamingSource(), "requeued chunk work should keep chunk-streaming source");
+        require(!requeued.hasBatchBlockMutationSource(), "requeued chunk work must not become a fake block mutation");
+
+        work.ingest(batchWithSource(
+                SceneUpdateBatch.sourceFlagsForBlockMutation(),
+                filledSection(new SectionKey(3, 4, 0), 112)
+        ));
+        SceneUpdateBatch blockDrain = work.drainFrame(1, frameStateAt(44L, 0.0D, 72.0D, 0.0D));
+        require(blockDrain.hasBatchBlockMutationSource(), "block mutation batch should keep interaction source");
+        require(!blockDrain.hasBatchChunkStreamingSource(), "pure block mutation should not be classified as streaming");
     }
 
     private static void keepsPumpingPendingWorkOnEmptySceneFrames() {
@@ -359,7 +389,7 @@ public final class RendererUpdateLoopSelfTest {
         }
     }
 
-    private static void drainsCompletedBurstsBeforeSubmittingMoreSections() {
+    private static void drainsCompletedBuildsWithinFrameBudget() {
         SceneDatabase database = new SceneDatabase();
         SceneCacheBudget budget = new SceneCacheBudget(
                 64L * 1024L,
@@ -408,10 +438,71 @@ public final class RendererUpdateLoopSelfTest {
             );
             RendererFrameUpdate built = loop.drainFrameUpdates();
             require(built.hasChanges(), "backlogged completions should produce a changed frame");
-            require(built.meshResult().builtInBatch() > 2,
-                    "completed backlog should drain a burst when it blocks future submissions");
-            require(summaryValue(loop.summary(), "completedWaiting") <= budget.maxCompletedBuildsWaiting() / 2,
-                    "completed backlog should drain below the low-water mark instead of hovering at backpressure");
+            require(built.meshResult().builtInBatch() == 2,
+                    "completed backlog should drain only the configured per-frame budget");
+            require(summaryValue(loop.summary(), "completedWaiting") == 6,
+                    "completed backlog should remain queued for later frames instead of stalling one interaction frame");
+        }
+    }
+
+    private static void drainsCompletedBuildsWithinMeshByteBudget() {
+        String property = "mcvulkanrt.renderer.maxCompletedSectionBuildMeshBytesPerFrame";
+        String previousProperty = System.getProperty(property);
+        System.setProperty(property, "1");
+        try {
+            SceneDatabase database = new SceneDatabase();
+            SceneCacheBudget budget = new SceneCacheBudget(
+                    64L * 1024L,
+                    64L * 1024L,
+                    64L * 1024L,
+                    64,
+                    16,
+                    8,
+                    64L * 1024L
+            );
+            try (RendererUpdateLoop loop = new RendererUpdateLoop(
+                    database,
+                    new SectionMaterialCache(budget),
+                    new SectionGeometryCache(new top.ceroxe.mcvulkanrt.renderer.scene.SectionMesher(), budget),
+                    new SectionMeshCache(new top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshBuilder(), budget),
+                    16,
+                    8,
+                    4,
+                    budget,
+                    false
+            )) {
+                database.replaceChunkSnapshot(new ChunkSnapshot(
+                        new ChunkKey(18, 19),
+                        0,
+                        List.of(
+                                filledSection(new SectionKey(18, 0, 19), 71),
+                                filledSection(new SectionKey(18, 1, 19), 72),
+                                filledSection(new SectionKey(18, 2, 19), 73),
+                                filledSection(new SectionKey(18, 3, 19), 74)
+                        )
+                ));
+
+                RendererFrameUpdate first = loop.drainFrameUpdates();
+                require(!first.hasChanges(), "first byte-budget frame should only submit CPU work");
+
+                waitUntilSummary(
+                        loop,
+                        summary -> summaryValue(summary, "completedWaiting") == 4,
+                        "all byte-budget test completions should be ready"
+                );
+                RendererFrameUpdate built = loop.drainFrameUpdates();
+                require(built.hasChanges(), "byte-budgeted completions should produce a changed frame");
+                require(built.meshResult().builtInBatch() == 1,
+                        "mesh byte budget must prevent one frame from applying a whole completed burst");
+                require(summaryValue(loop.summary(), "completedWaiting") == 3,
+                        "byte-budgeted drain must leave the rest queued for later frames");
+            }
+        } finally {
+            if (previousProperty == null) {
+                System.clearProperty(property);
+            } else {
+                System.setProperty(property, previousProperty);
+            }
         }
     }
 
@@ -631,6 +722,10 @@ public final class RendererUpdateLoopSelfTest {
     }
 
     private static SceneUpdateBatch batch(SectionVoxelSnapshot... snapshots) {
+        return batchWithSource(SceneUpdateBatch.sourceFlagsForRenderDirty(), snapshots);
+    }
+
+    private static SceneUpdateBatch batchWithSource(int sourceFlags, SectionVoxelSnapshot... snapshots) {
         Map<SectionKey, SectionVoxelSnapshot> snapshotMap = new LinkedHashMap<>();
         java.util.Set<SectionKey> dirtySections = new java.util.LinkedHashSet<>();
         java.util.Set<ChunkKey> dirtyChunks = new java.util.LinkedHashSet<>();
@@ -647,12 +742,13 @@ public final class RendererUpdateLoopSelfTest {
                 snapshotMap,
                 false,
                 dirtySections.size(),
+                (sourceFlags & SceneUpdateBatch.SOURCE_BLOCK_MUTATION) == 0 ? 0L : 1L,
+                (sourceFlags & SceneUpdateBatch.SOURCE_CHUNK_STREAMING) == 0 ? 0L : 1L,
+                (sourceFlags & SceneUpdateBatch.SOURCE_CHUNK_STREAMING) == 0 ? 0L : 1L,
                 0L,
                 0L,
                 0L,
-                0L,
-                0L,
-                0L
+                sourceFlags
         );
     }
 

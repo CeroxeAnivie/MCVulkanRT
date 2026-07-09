@@ -3,6 +3,7 @@ package top.ceroxe.mcvulkanrt.renderer.rt;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
 import top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog;
+import top.ceroxe.mcvulkanrt.renderer.scene.VanillaQuadLighting;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -21,7 +22,7 @@ final class RtDynamicTriangleMesh {
     private static final int COMPONENTS_PER_VERTEX = 3;
     private static final int VERTICES_PER_FACE = 4;
     private static final int INDICES_PER_FACE = 6;
-    private static final int INTS_PER_FACE_RECORD = 8;
+    private static final int INTS_PER_FACE_RECORD = 12;
 
     private final long revision;
     private final float[] vertexPositions;
@@ -255,6 +256,16 @@ final class RtDynamicTriangleMesh {
             faceRecords.add(RtTextureCatalog.packUv16(1.0F, 0.0F));
             faceRecords.add(RtTextureCatalog.packUv16(1.0F, 1.0F));
             faceRecords.add(RtTextureCatalog.packUv16(0.0F, 1.0F));
+            int smoothLight = VanillaQuadLighting.SMOOTH_LIGHT_MAX;
+            int vertexLighting = VanillaQuadLighting.packVertex(
+                    smoothLight,
+                    smoothLight,
+                    VanillaQuadLighting.cardinalShade(direction)
+            );
+            faceRecords.add(vertexLighting);
+            faceRecords.add(vertexLighting);
+            faceRecords.add(vertexLighting);
+            faceRecords.add(vertexLighting);
         }
 
         private void addVertex(float x, float y, float z) {

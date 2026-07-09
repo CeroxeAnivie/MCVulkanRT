@@ -18,7 +18,8 @@ public record DynamicRenderScene(
         List<BillboardParticle> particles,
         List<Beam> beams,
         List<CelestialBody> celestialBodies,
-        List<SceneLight> lights
+        List<SceneLight> lights,
+        VanillaLightmapState lightmapState
 ) {
     public static final int MAX_GPU_CELESTIAL_BODIES = 8;
     public static final int MAX_GPU_PRIMITIVES = 64;
@@ -32,7 +33,8 @@ public record DynamicRenderScene(
             List.of(),
             List.of(),
             List.of(),
-            List.of()
+            List.of(),
+            VanillaLightmapState.unknown()
     );
 
     public DynamicRenderScene {
@@ -44,9 +46,29 @@ public record DynamicRenderScene(
         beams = List.copyOf(beams == null ? List.of() : beams);
         celestialBodies = List.copyOf(celestialBodies == null ? List.of() : celestialBodies);
         lights = List.copyOf(lights == null ? List.of() : lights);
+        lightmapState = lightmapState == null ? VanillaLightmapState.unknown() : lightmapState;
         if (revision == 0L && totalElements(primitives, particles, beams, celestialBodies, lights) > 0) {
             throw new IllegalArgumentException("non-empty dynamic scene requires a positive revision");
         }
+    }
+
+    public DynamicRenderScene(
+            long revision,
+            List<DynamicPrimitive> primitives,
+            List<BillboardParticle> particles,
+            List<Beam> beams,
+            List<CelestialBody> celestialBodies,
+            List<SceneLight> lights
+    ) {
+        this(
+                revision,
+                primitives,
+                particles,
+                beams,
+                celestialBodies,
+                lights,
+                VanillaLightmapState.unknown()
+        );
     }
 
     public static DynamicRenderScene empty() {
@@ -58,7 +80,7 @@ public record DynamicRenderScene(
     }
 
     public boolean hasSceneUpdate() {
-        return revision > 0L || hasRenderContent();
+        return revision > 0L || hasRenderContent() || lightmapState.known();
     }
 
     public int totalElements() {
@@ -73,7 +95,25 @@ public record DynamicRenderScene(
                 + ", celestialBodies=" + celestialBodies.size()
                 + ", lights=" + lights.size()
                 + ", totalElements=" + totalElements()
+                + ", " + lightmapState.asLogFragment()
                 + "}";
+    }
+
+    public DynamicRenderScene withLightmapState(VanillaLightmapState nextLightmapState) {
+        VanillaLightmapState effectiveLightmapState =
+                nextLightmapState == null ? VanillaLightmapState.unknown() : nextLightmapState;
+        if (lightmapState.equals(effectiveLightmapState)) {
+            return this;
+        }
+        return new DynamicRenderScene(
+                revision,
+                primitives,
+                particles,
+                beams,
+                celestialBodies,
+                lights,
+                effectiveLightmapState
+        );
     }
 
     private static int totalElements(

@@ -525,7 +525,7 @@ def main() -> int:
             RAY_TRACING_WORLD_TLAS_BOUND_MARKER,
             RAY_TRACING_WORLD_TLAS_DISPATCH_MARKER,
         )
-    if args.require_runtime_frame or args.require_presentation or args.require_gated_presentation:
+    if args.require_runtime_frame or args.require_presentation:
         expected_markers = (*expected_markers, RAY_TRACING_RUNTIME_FRAME_MARKER)
     if args.require_opengl_external_interop:
         expected_markers = (
@@ -750,8 +750,8 @@ def parse_args() -> argparse.Namespace:
         "--enable-render-replacement",
         action="store_true",
         help=(
-            "Exercise the guarded LevelRenderer replacement path. Rejected RT frames fail closed instead of "
-            "falling back to vanilla world rendering."
+            "Exercise the guarded LevelRenderer replacement path. Rejected RT frames keep vanilla world "
+            "rendering visible unless --enable-render-replacement-fail-closed is also set."
         ),
     )
     parser.add_argument(

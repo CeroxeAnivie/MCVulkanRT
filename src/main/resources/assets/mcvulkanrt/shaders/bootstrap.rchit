@@ -32,6 +32,13 @@ layout(set = 0, binding = 7, std430) readonly buffer DynamicSceneBuffer
     vec4 skyHorizon;
     vec4 primaryLightDirectionIntensity;
     vec4 primaryLightColorFlags;
+    vec4 lightmapFactors0;
+    vec4 lightmapFactors1;
+    vec4 lightmapBlockTint;
+    vec4 lightmapSkyColor;
+    vec4 lightmapAmbientColor;
+    vec4 lightmapNightVisionColor;
+    uvec4 lightmapPackedRgba[64];
     vec4 celestialDirectionRadius[8];
     uvec4 celestialColorKind[8];
     vec4 primitivePositionRadius[64];
@@ -50,14 +57,11 @@ const uint FLAG_LIQUID = 4u;
 const uint FLAG_VANILLA_LIGHT_KNOWN = 32u;
 const uint MAX_DYNAMIC_LIGHTS = 64u;
 const uint TEXTURE_INFO_TEXTURE_ID_MASK = 0x3fffffffu;
+const uint TEXTURE_INFO_ALPHA_CUTOUT_BIT = 0x40000000u;
 const uint TEXTURE_INFO_TINT_BIT = 0x80000000u;
 
 vec3 fallbackBlockColor(uint blockStateId, uint materialFlags)
 {
-    if ((materialFlags & FLAG_LIQUID) != 0u) {
-        return vec3(0.12, 0.42, 0.95);
-    }
-
     uint value = blockStateId * 747796405u + 2891336453u;
     value = ((value >> ((value >> 28u) + 4u)) ^ value) * 277803737u;
     value = (value >> 22u) ^ value;
@@ -76,19 +80,16 @@ vec3 fallbackBlockColor(uint blockStateId, uint materialFlags)
 float faceShade(uint direction)
 {
     if (direction == 2u) {
-        return 0.52;
+        return 0.50;
     }
     if (direction == 3u) {
         return 1.00;
     }
     if (direction == 0u || direction == 1u) {
-        return 0.74;
+        return 0.60;
     }
-    if (direction == 4u) {
-        return 0.64;
-    }
-    if (direction == 5u) {
-        return 0.84;
+    if (direction == 4u || direction == 5u) {
+        return 0.80;
     }
     return 0.70;
 }
@@ -126,22 +127,88 @@ vec3 unpackMapColor(uint packedRgb)
     );
 }
 
-float lightmapBrightness(uint level)
+uint vanillaLightmapPackedRgba(uint skyLight, uint blockLight)
 {
-    float normalized = float(min(level, 15u)) / 15.0;
-    return normalized / max(4.0 - 3.0 * normalized, 0.0001);
+    uint tableIndex = min(skyLight, 15u) * 16u + min(blockLight, 15u);
+    uvec4 packed = dynamicScene.lightmapPackedRgba[tableIndex >> 2u];
+    uint lane = tableIndex & 3u;
+    if (lane == 0u) {
+        return packed.x;
+    }
+    if (lane == 1u) {
+        return packed.y;
+    }
+    if (lane == 2u) {
+        return packed.z;
+    }
+    return packed.w;
 }
 
-float vanillaPackedLight(uint packedMapColorAndLight, uint materialFlags, float emissive)
+vec3 unpackLightmapRgba8(uint packedRgba)
+{
+    return vec3(
+        float(packedRgba & 0xffu) / 255.0,
+        float((packedRgba >> 8u) & 0xffu) / 255.0,
+        float((packedRgba >> 16u) & 0xffu) / 255.0
+    );
+}
+
+vec3 vanillaLightmapColorSmooth(float skyLight, float blockLight)
+{
+    float sky = clamp(skyLight, 0.0, 15.0);
+    float block = clamp(blockLight, 0.0, 15.0);
+    uint sky0 = uint(floor(sky));
+    uint block0 = uint(floor(block));
+    uint sky1 = min(sky0 + 1u, 15u);
+    uint block1 = min(block0 + 1u, 15u);
+    float skyT = sky - float(sky0);
+    float blockT = block - float(block0);
+    vec3 c00 = unpackLightmapRgba8(vanillaLightmapPackedRgba(sky0, block0));
+    vec3 c10 = unpackLightmapRgba8(vanillaLightmapPackedRgba(sky1, block0));
+    vec3 c01 = unpackLightmapRgba8(vanillaLightmapPackedRgba(sky0, block1));
+    vec3 c11 = unpackLightmapRgba8(vanillaLightmapPackedRgba(sky1, block1));
+    return mix(mix(c00, c10, skyT), mix(c01, c11, skyT), blockT);
+}
+
+vec3 vanillaLightmapColor(uint packedMapColorAndLight, uint materialFlags, float emissive)
 {
     if ((materialFlags & FLAG_VANILLA_LIGHT_KNOWN) == 0u) {
-        return -1.0;
+        return vec3(1.0);
     }
     uint packedLight = (packedMapColorAndLight >> 24u) & 0xffu;
     uint skyLight = (packedLight >> 4u) & 0x0fu;
     uint blockLight = packedLight & 0x0fu;
     blockLight = max(blockLight, uint(round(clamp(emissive, 0.0, 1.0) * 15.0)));
-    return clamp(max(lightmapBrightness(skyLight), lightmapBrightness(blockLight)), 0.0, 1.0);
+    uint packedRgba = vanillaLightmapPackedRgba(skyLight, blockLight);
+    return vec3(
+        float(packedRgba & 0xffu) / 255.0,
+        float((packedRgba >> 8u) & 0xffu) / 255.0,
+        float((packedRgba >> 16u) & 0xffu) / 255.0
+    );
+}
+
+float vertexSmoothBlock(uint packedVertexLighting)
+{
+    return float(packedVertexLighting & 0xffu);
+}
+
+float vertexSmoothSky(uint packedVertexLighting)
+{
+    return float((packedVertexLighting >> 8u) & 0xffu);
+}
+
+float vertexShade(uint packedVertexLighting)
+{
+    return float((packedVertexLighting >> 16u) & 0xffu) / 255.0;
+}
+
+vec3 primitiveBarycentric(uint primitiveId)
+{
+    return vec3(
+        1.0 - hitAttributes.x - hitAttributes.y,
+        hitAttributes.x,
+        hitAttributes.y
+    );
 }
 
 vec2 unpackUv16(uint packedUv)
@@ -168,11 +235,7 @@ float unpackAlpha8(uint packedRgba)
 
 vec2 primitiveUv(uint primitiveId, uvec4 faceUv)
 {
-    vec3 barycentric = vec3(
-        1.0 - hitAttributes.x - hitAttributes.y,
-        hitAttributes.x,
-        hitAttributes.y
-    );
+    vec3 barycentric = primitiveBarycentric(primitiveId);
     vec2 uv0 = unpackUv16(faceUv.x);
     vec2 uv1 = unpackUv16(faceUv.y);
     vec2 uv2 = unpackUv16(faceUv.z);
@@ -181,6 +244,34 @@ vec2 primitiveUv(uint primitiveId, uvec4 faceUv)
         return uv0 * barycentric.x + uv1 * barycentric.y + uv2 * barycentric.z;
     }
     return uv0 * barycentric.x + uv2 * barycentric.y + uv3 * barycentric.z;
+}
+
+vec3 shadeWithVanillaVertexLighting(
+    vec3 baseColor,
+    float emissive,
+    uint materialFlags,
+    uvec4 vertexLighting
+)
+{
+    if ((materialFlags & FLAG_VANILLA_LIGHT_KNOWN) == 0u) {
+        return baseColor;
+    }
+    vec3 barycentric = primitiveBarycentric(gl_PrimitiveID);
+    uint v0 = vertexLighting.x;
+    uint v1 = (gl_PrimitiveID & 1u) == 0u ? vertexLighting.y : vertexLighting.z;
+    uint v2 = (gl_PrimitiveID & 1u) == 0u ? vertexLighting.z : vertexLighting.w;
+    float smoothBlock = vertexSmoothBlock(v0) * barycentric.x
+        + vertexSmoothBlock(v1) * barycentric.y
+        + vertexSmoothBlock(v2) * barycentric.z;
+    float smoothSky = vertexSmoothSky(v0) * barycentric.x
+        + vertexSmoothSky(v1) * barycentric.y
+        + vertexSmoothSky(v2) * barycentric.z;
+    float shade = vertexShade(v0) * barycentric.x
+        + vertexShade(v1) * barycentric.y
+        + vertexShade(v2) * barycentric.z;
+    smoothBlock = max(smoothBlock, round(clamp(emissive, 0.0, 1.0) * 240.0));
+    vec3 lightmapColor = vanillaLightmapColorSmooth(smoothSky / 16.0, smoothBlock / 16.0);
+    return clamp(baseColor * lightmapColor * shade, vec3(0.0), vec3(1.0));
 }
 
 uint sectionFaceIndex(uint geometryIndex, uint primitiveId, uint secondGeometryFaceOffset, uint totalFaceCount)
@@ -217,62 +308,17 @@ vec4 sampleTextureNearest(uint textureId, vec2 uv)
     return vec4(unpackRgba8(packed), unpackAlpha8(packed));
 }
 
-vec3 shadeWithDynamicLights(
+vec3 shadeWithVanillaLightmap(
     vec3 baseColor,
-    vec3 hitPosition,
-    vec3 normal,
     uint direction,
     float emissive,
     uint materialFlags,
     uint packedMapColorAndLight
 )
 {
-    float vanillaDirectional = faceShade(direction);
-    float packedLight = vanillaPackedLight(packedMapColorAndLight, materialFlags, emissive);
-    vec3 lighting = packedLight >= 0.0
-        ? vec3(max(packedLight, emissive)) * (0.86 + vanillaDirectional * 0.14)
-        : vec3(0.36) + vec3(vanillaDirectional) * 0.60;
-
-    if (dynamicScene.info.w != 0u) {
-        vec3 primaryDirection = normalize(dynamicScene.primaryLightDirectionIntensity.xyz);
-        float primaryIntensity = max(dynamicScene.primaryLightDirectionIntensity.w, 0.0);
-        vec3 primaryColor = max(dynamicScene.primaryLightColorFlags.rgb, vec3(0.0));
-        float ndl = max(dot(normal, -primaryDirection), 0.0);
-        lighting += primaryColor * ndl * min(primaryIntensity, 4.0) * 0.32;
-
-        uint localLightCount = min(dynamicScene.counts.w, MAX_DYNAMIC_LIGHTS);
-        for (uint index = 0u; index < MAX_DYNAMIC_LIGHTS; index++) {
-            if (index >= localLightCount) {
-                continue;
-            }
-            vec4 positionRadius = dynamicScene.localLightPositionRadius[index];
-            if (positionRadius.w <= 0.0) {
-                continue;
-            }
-            vec3 delta = positionRadius.xyz - hitPosition;
-            float distance2 = dot(delta, delta);
-            float radius2 = max(positionRadius.w * positionRadius.w, 0.0001);
-            float attenuation = clamp(1.0 - distance2 / radius2, 0.0, 1.0);
-            if (attenuation <= 0.0) {
-                continue;
-            }
-            vec3 lightDirection = normalize(delta);
-            float normalFactor = 0.35 + 0.65 * max(dot(normal, lightDirection), 0.0);
-            uvec4 packedLight = dynamicScene.localLightColorKindIntensity[index];
-            vec3 lightColor = unpackRgba8(packedLight.x);
-            float intensity = max(uintBitsToFloat(packedLight.z), 0.0);
-            lighting += lightColor * attenuation * attenuation * normalFactor * min(intensity, 16.0) * 0.18;
-        }
-    }
-
-    /*
-     * Minecraft lighting is bounded by packed block/sky light, not by an
-     * unbounded HDR light list. Clamp before material modulation so a dense
-     * dynamic-light stream cannot bleach every texel into white.
-     */
-    lighting = min(lighting, vec3(1.85));
-    lighting = max(lighting, vec3(emissive));
-    return min(baseColor * lighting + baseColor * emissive * 0.45, vec3(1.0));
+    vec3 lightmapColor = vanillaLightmapColor(packedMapColorAndLight, materialFlags, emissive);
+    float directionalShade = faceShade(direction);
+    return clamp(baseColor * lightmapColor * directionalShade, vec3(0.0), vec3(1.0));
 }
 
 void main()
@@ -281,9 +327,10 @@ void main()
     uint totalFaceCount = max(section.y, 1u);
     uint secondGeometryFaceOffset = min(section.z, totalFaceCount);
     uint faceIndex = sectionFaceIndex(gl_GeometryIndexEXT, gl_PrimitiveID, secondGeometryFaceOffset, totalFaceCount);
-    uint faceRecordIndex = (section.x + faceIndex) * 2u;
+    uint faceRecordIndex = (section.x + faceIndex) * 3u;
     uvec4 face = faceRecords.faces[faceRecordIndex];
     uvec4 faceUv = faceRecords.faces[faceRecordIndex + 1u];
+    uvec4 vertexLighting = faceRecords.faces[faceRecordIndex + 2u];
     uint fluidAmount = face.y & 0xffu;
     uint direction = (face.y >> 8u) & 0xffu;
     uint lightEmission = (face.y >> 16u) & 0xffu;
@@ -301,6 +348,8 @@ void main()
     vec3 baseColor;
     if (textureId == 0u && mapRgb != 0u) {
         baseColor = unpackMapColor(face.z);
+    } else if (textureId == 0u) {
+        baseColor = fallbackBlockColor(face.x, materialFlags);
     } else {
         vec4 texel = sampleTextureNearest(textureId, primitiveUv(gl_PrimitiveID, faceUv));
         baseColor = texel.rgb;
@@ -308,15 +357,9 @@ void main()
             baseColor *= unpackMapColor(face.z);
         }
     }
-    if (fluidAmount > 0u) {
-        float fluid = clamp(float(fluidAmount) / 8.0, 0.0, 1.0);
-        baseColor = mix(baseColor, vec3(0.12, 0.42, 0.95), 0.35 + 0.45 * fluid);
-    }
     float emissive = clamp(float(lightEmission) / 15.0, 0.0, 1.0);
-    vec3 hitPosition = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * gl_HitTEXT;
-    vec3 normal = faceNormal(direction);
     payload = vec4(
-        shadeWithDynamicLights(baseColor, hitPosition, normal, direction, emissive, materialFlags, face.z),
+        shadeWithVanillaVertexLighting(baseColor, emissive, materialFlags, vertexLighting),
         gl_HitTEXT
     );
 }
