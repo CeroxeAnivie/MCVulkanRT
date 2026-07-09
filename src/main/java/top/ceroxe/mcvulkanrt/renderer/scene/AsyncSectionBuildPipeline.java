@@ -77,7 +77,8 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
     }
 
     public void submit(SectionVoxelSnapshot snapshot, long generation) {
-        submit(snapshot, generation, Map.of());
+        Objects.requireNonNull(snapshot, "snapshot");
+        submit(snapshot, generation, SectionNeighborhood.empty(snapshot.key()));
     }
 
     public void submit(
@@ -87,6 +88,16 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
     ) {
         Objects.requireNonNull(snapshot, "snapshot");
         Objects.requireNonNull(neighborSections, "neighborSections");
+        submit(snapshot, generation, SectionNeighborhood.fromFaceNeighbors(snapshot.key(), neighborSections));
+    }
+
+    public void submit(
+            SectionVoxelSnapshot snapshot,
+            long generation,
+            SectionNeighborhood neighborhood
+    ) {
+        Objects.requireNonNull(snapshot, "snapshot");
+        Objects.requireNonNull(neighborhood, "neighborhood");
         if (generation <= 0L) {
             throw new IllegalArgumentException("generation must be positive");
         }
@@ -94,7 +105,7 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
             throw new IllegalStateException("section build pipeline is closed");
         }
 
-        Task task = new Task(snapshot, generation, neighborSections);
+        Task task = new Task(snapshot, generation, neighborhood);
         Task previous = latestTasks.put(snapshot.key(), task);
         submittedSections.incrementAndGet();
         if (previous != null) {
@@ -281,7 +292,7 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
             try {
                 CompletedSectionPayload payload = buildPayload(
                         task.snapshot(),
-                        task.neighborSections(),
+                        task.neighborhood(),
                         mesher,
                         meshBuilder
                 );
@@ -347,7 +358,7 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
 
     private CompletedSectionPayload buildPayload(
             SectionVoxelSnapshot snapshot,
-            Map<FaceDirection, SectionVoxelSnapshot> neighborSections,
+            SectionNeighborhood neighborhood,
             SectionMesher mesher,
             SectionMeshBuilder meshBuilder
     ) {
@@ -357,7 +368,11 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
                     snapshot.key(),
                     new int[]{0},
                     new int[]{0},
+                    new int[]{0},
                     new byte[]{0},
+                    new byte[]{0},
+                    new byte[]{0},
+                    new int[]{SectionVoxelSnapshot.NO_MAP_COLOR},
                     new int[]{SectionVoxelSnapshot.NO_MAP_COLOR},
                     new byte[]{0},
                     new byte[]{SectionVoxelSnapshot.FLAG_AIR},
@@ -392,7 +407,7 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
                 snapshot,
                 encoded.paletteSize(),
                 encoded.runCount(),
-                neighborSections
+                neighborhood
         );
         SectionTriangleMesh mesh = meshBuilder.build(geometry);
         return new CompletedSectionPayload(encoded, geometry, mesh);
@@ -401,11 +416,14 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
     private record Task(
             SectionVoxelSnapshot snapshot,
             long generation,
-            Map<FaceDirection, SectionVoxelSnapshot> neighborSections
+            SectionNeighborhood neighborhood
     ) {
         private Task {
             snapshot = Objects.requireNonNull(snapshot, "snapshot");
-            neighborSections = Map.copyOf(Objects.requireNonNull(neighborSections, "neighborSections"));
+            neighborhood = Objects.requireNonNull(neighborhood, "neighborhood");
+            if (!snapshot.key().equals(neighborhood.centerKey())) {
+                throw new IllegalArgumentException("task neighborhood center must match snapshot key");
+            }
         }
     }
 

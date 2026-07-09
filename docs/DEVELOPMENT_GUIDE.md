@@ -19,6 +19,53 @@ README，也不是营销说明。
 - 提交粒度要更大：一次完成一批有意义的代码、测试、文档，再提交。
 - README/docs 不要每个小粒度都改；每进入约 10% 进度阶段才做一次文档批处理。
 
+## 当前硬性开发规范
+
+以下规则是长期执行约束，不受上下文压缩、换 agent、隔天续跑影响：
+
+- Minecraft 原版渲染语义只以本机 26.2 测试版本为准：
+  `D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\26.2-RT-TEST.jar`。
+  禁止用 1.21.x、Gradle 缓存旧 jar、其它版本目录或记忆里的旧结论替代。
+- 已保留的该 jar 全量 CFR 反编译审计目录是：
+  `<local-root>\scratch\mcvulkanrt-mc-26.2-RT-TEST-cfr`。
+  该目录是长期本地参考源，必须保持完整；除非用户明确要求刷新，否则不要删除、覆盖、搬入仓库或重新生成。
+- 需要原版结论时，先把 26.2 jar 只读反编译/`javap` 到仓库外临时目录，完整看清
+  Minecraft 的输入链路、材质链路、光照链路和呈现语义，再改 RT 路径。不得复制
+  Mojang 源码进仓库。
+- UE5 工程参考只使用本机源码树 `D:\UnrealEngine-ue5-main`。renderer-core、
+  Vulkan RT、GPUScene/材质表、RDG/RHI 生命周期、SBT/geometry segment、
+  BLAS/TLAS、descriptor、presentation、frame pacing、fluid/transparent 相关改动，
+  都必须先做 UE5 comparison checkpoint：UE5 怎样解决同类问题，MCVulkanRT 为何
+  匹配或为何因 Minecraft 语义而偏离。只转译工程模式，禁止复制 UE5 源码。
+- 禁止把 vanilla/OpenGL fallback、CPU readback 画面、诊断 debug frame 或“偶尔一帧正常”
+  当成 RT 替换成功。正式成功必须是 RT-native 数据链、GPU-to-GPU 呈现、presentation
+  gate、测试和用户可见画面同时成立。
+- 禁止为了止血做语义回退。看到错误材质、蓝屏、黑格、0 FPS、闪烁、挖方块阴影异常时，
+  必须追到 renderer-owned scene data、material table、lighting、BLAS/TLAS、descriptor、
+  frame resource、presentation gate 的源头，不能只在 shader 或 smoke 脚本里遮掩。
+- 液体是一整类动态材质，不是 water/lava 两个特判。RT 数据链必须保留并测试 fluid state、
+  legacy block material、still/flowing material choice、flow vector、surface height、
+  tint、UV animation、side/overlay、camera medium、under-fluid visibility、流动几何变化
+  和邻接遮挡。新增液体类型时应自然走同一类机制。
+- 火、流体、cutout、translucent、leaves/grass/cross-plane、实体、掉落物、手持物、天气、
+  粒子和方块刷新都按 Minecraft 动态场景处理。静态 demo 或单帧 toy scene 不能证明修复。
+- 光照 parity 必须以 26.2 的 `BlockModelLighter`、`LightCoordsUtil`、packed block/sky
+  light、AO、tint、render layer、directional/non-directional baked quad 语义为锚点。
+  RT 内部可以用 ray tracing 实现，但用户可见结果必须向原版效果收敛，黑色格子、硬块状
+  过渡和挖方块后异常阴影都必须由重型回归测试覆盖。
+- 进入 Minecraft 可视 smoke 前，必须先有 MC-like Vulkan RT 重压测试复现并锁住当前失败类。
+  测试需要覆盖持续动态方块刷新、流体流动/动画、火动画、材质 revision、光照更新、
+  BLAS/TLAS/material table 增量更新、GPU shared presentation、frame pacing 和无 readback
+  稳态。
+- 当前性能门槛是用户指定真实视口下持续 1000+ FPS、无 0 FPS 卡顿、无周期性 2 秒卡 1 秒、
+  fast RT warmup、无 steady-state frame readback。达不到时不做通过结论，也不启动下一轮
+  用户验收 smoke。
+- 无人值守 smoke 必须带硬超时，只能清理 harness 自己启动的 Java PID。默认测试版本目录是
+  `D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST`，部署目标是
+  `D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkanRT-0.1.0.jar`。
+- 上下文快满时，拿到足够事实就先改一批正确代码并跑对应测试，再继续审计。不要把大量阅读
+  留到压缩前最后几千 token，导致只能总结不能落地。
+
 ## 无人值守 MC 测试规则
 
 用户允许在无人值守时启动 Minecraft 窗口测试，但必须遵守：

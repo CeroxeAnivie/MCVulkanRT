@@ -31,6 +31,8 @@ public final class DynamicRenderSceneCollector {
     private long nextRevision = 1L;
     private boolean dirty;
     private boolean clearRequested;
+    private boolean frameCollectionActive;
+    private boolean lastDrainedHadRenderContent;
     private Summary lastDrainSummary = Summary.empty();
 
     public DynamicRenderSceneCollector() {
@@ -71,6 +73,40 @@ public final class DynamicRenderSceneCollector {
         lights.put(fact.id(), fact);
     }
 
+    public synchronized void beginFrameCollection() {
+        /*
+         * Minecraft 26.2 extracts and submits non-terrain render state as a
+         * per-LevelRenderer frame collection. UE5's FRayTracingInstanceCollector
+         * has the same lifetime: a frame owns the temporary dynamic RT instances
+         * gathered for that view. Once a hook site opts into this mode, stale
+         * facts from an older frame must not survive merely because the new frame
+         * contains no entities, particles, beams, or sky facts.
+         */
+        primitives.clear();
+        particles.clear();
+        beams.clear();
+        celestialBodies.clear();
+        lights.clear();
+        clearRequested = false;
+        dirty = false;
+        frameCollectionActive = true;
+    }
+
+    public synchronized void endFrameCollection() {
+        if (!frameCollectionActive) {
+            return;
+        }
+        frameCollectionActive = false;
+        if (totalPendingElements() > 0) {
+            dirty = true;
+            return;
+        }
+        if (lastDrainedHadRenderContent) {
+            clearRequested = true;
+            dirty = true;
+        }
+    }
+
     public synchronized void requestClear() {
         primitives.clear();
         particles.clear();
@@ -91,6 +127,7 @@ public final class DynamicRenderSceneCollector {
         if (clearRequested || totalPendingElements() == 0) {
             clearRequested = false;
             dirty = false;
+            lastDrainedHadRenderContent = false;
             lastDrainSummary = new Summary(revision, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, true);
             return new DynamicRenderScene(revision, List.of(), List.of(), List.of(), List.of(), List.of());
         }
@@ -139,7 +176,7 @@ public final class DynamicRenderSceneCollector {
                 false
         );
         clearPending();
-        return new DynamicRenderScene(
+        DynamicRenderScene scene = new DynamicRenderScene(
                 revision,
                 selectedPrimitives,
                 selectedParticles,
@@ -147,6 +184,8 @@ public final class DynamicRenderSceneCollector {
                 selectedCelestialBodies,
                 selectedLights
         );
+        lastDrainedHadRenderContent = scene.hasRenderContent();
+        return scene;
     }
 
     public synchronized int pendingElements() {
@@ -160,6 +199,7 @@ public final class DynamicRenderSceneCollector {
     public synchronized void reset() {
         clearPending();
         nextRevision = 1L;
+        lastDrainedHadRenderContent = false;
         lastDrainSummary = Summary.empty();
     }
 
@@ -183,6 +223,11 @@ public final class DynamicRenderSceneCollector {
         lights.clear();
         clearRequested = false;
         dirty = false;
+        frameCollectionActive = false;
+    }
+
+    synchronized void rememberRetainedRenderContent(boolean retainedRenderContent) {
+        lastDrainedHadRenderContent = retainedRenderContent;
     }
 
     private int totalPendingElements() {

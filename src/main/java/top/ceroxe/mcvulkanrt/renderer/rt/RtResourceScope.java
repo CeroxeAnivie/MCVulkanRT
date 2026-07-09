@@ -48,7 +48,10 @@ public final class RtResourceScope implements AutoCloseable {
             Entry entry = resources.pop();
             try {
                 entry.resource().close();
-            } catch (Exception ex) {
+            } catch (Throwable ex) {
+                if (ex instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                }
                 RuntimeException wrapped = new IllegalStateException("failed to close RT resource: " + entry.name(), ex);
                 if (failure == null) {
                     failure = wrapped;

@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
 import top.ceroxe.mcvulkanrt.renderer.rt.RtFrameSnapshot;
+import top.ceroxe.mcvulkanrt.renderer.rt.RtCore;
 import top.ceroxe.mcvulkanrt.renderer.rt.RtSceneReadiness;
 
 import java.nio.ByteBuffer;
@@ -20,6 +21,7 @@ public final class RtPresentationBridgeSelfTest {
         disabledPresentationDoesNotRequireMinecraftRenderState();
         summarizesInitialPresentationTelemetry();
         rtReplacementDefaultsToGpuSharedPresentation();
+        reusesSharedImportsAcrossFrameSequences();
         detectsReusableCachedSharedFrames();
         detectsSafeHeldSharedFrontBuffers();
         detectsSafeHeldCpuReadbackFrames();
@@ -27,16 +29,19 @@ public final class RtPresentationBridgeSelfTest {
         renderReplacementKeepsGpuSharedPresentationOptIn();
         presentationGateRejectsIncompleteWorldScene();
         sceneReadinessControlsFrameDispatchEligibility();
+        backfillSkipsStreamingGapsAlreadyCoveredByPendingRtBuilds();
+        backfillTreatsDynamicPendingAsDynamicNotTerrainCredit();
         presentationGateAcceptsCaughtUpWorldScene();
         visualOutputGateKeepsRtDiagnosticsSeparateFromMainWorldReplacement();
         renderReplacementRejectsRejectedVisualDecisions();
-        renderReplacementRejectsStableRtHoldDuringTransientSceneCatchup();
+        renderReplacementAcceptsStableStreamingRtScene();
+        renderReplacementDefersOnlyBeforeFirstCommittedFrame();
         renderReplacementFailClosedModeIsDefault();
         pipelineStatusLogGateRatesInitialPeriodicSlowFramesAndFailures();
         frameEndTimingLogGateRateLimitsSlowFrames();
         postVanillaPresentationNeverCoversMainWorld();
         visualCandidateGateTracksAccountedStreamingWithoutReplacement();
-        visualStabilityGateHoldsTransientReadyFramesAfterStableOutput();
+        visualStabilityGateAcceptsCoveredStreamingFramesAfterStableOutput();
         visualStabilityGateAcceptsSharedFrameSequencesWithoutCpuSnapshots();
         System.out.println("RtPresentationBridgeSelfTest passed");
     }
@@ -204,6 +209,38 @@ public final class RtPresentationBridgeSelfTest {
         }
     }
 
+    private static void reusesSharedImportsAcrossFrameSequences() {
+        RtCore.SharedFrameImage first = sharedFrame(44L, 2560, 1494, 0x1010L, 0x2020L, 64L << 20, true);
+        RtCore.SharedFrameImage nextSequence = sharedFrame(45L, 2560, 1494, 0x1010L, 0x2020L, 64L << 20, true);
+        RtCore.SharedFrameImage differentImage = sharedFrame(45L, 2560, 1494, 0x1011L, 0x2020L, 64L << 20, true);
+        RtCore.SharedFrameImage differentExtent = sharedFrame(45L, 1920, 1080, 0x1010L, 0x2020L, 64L << 20, true);
+        RtCore.SharedFrameImage differentAllocation =
+                sharedFrame(45L, 2560, 1494, 0x1010L, 0x2020L, 128L << 20, true);
+        RtCore.SharedFrameImage differentDedicated =
+                sharedFrame(45L, 2560, 1494, 0x1010L, 0x2020L, 64L << 20, false);
+
+        require(
+                RtPresentationBridge.sameSharedImportStorage(first, nextSequence),
+                "shared GL import cache must be keyed by Vulkan storage, not by frame sequence"
+        );
+        require(
+                !RtPresentationBridge.sameSharedImportStorage(first, differentImage),
+                "shared GL import cache must distinguish different Vulkan images"
+        );
+        require(
+                !RtPresentationBridge.sameSharedImportStorage(first, differentExtent),
+                "shared GL import cache must distinguish different extents"
+        );
+        require(
+                !RtPresentationBridge.sameSharedImportStorage(first, differentAllocation),
+                "shared GL import cache must distinguish different memory allocations"
+        );
+        require(
+                !RtPresentationBridge.sameSharedImportStorage(first, differentDedicated),
+                "shared GL import cache must distinguish dedicated and suballocated images"
+        );
+    }
+
     private static void detectsReusableCachedSharedFrames() {
         require(
                 RtPresentationBridge.cachedSharedBlitAvailable(44L, 44L, true, 46L),
@@ -295,8 +332,8 @@ public final class RtPresentationBridgeSelfTest {
 
     private static void detectsVisualOnlyHeldFramesWithoutWeakeningFreshness() {
         require(
-                !RtPresentationBridge.visualHeldSharedBlitAvailable(44L, true, 44L, 400L),
-                "visual-only shared hold must not present an unbounded stale import over current Minecraft state"
+                RtPresentationBridge.visualHeldSharedBlitAvailable(44L, true, 44L, 400L),
+                "visual-only shared hold should keep the last committed RT front buffer instead of clearing blue"
         );
         require(
                 !RtPresentationBridge.sharedFramePresentable(44L, 400L),
@@ -319,8 +356,8 @@ public final class RtPresentationBridgeSelfTest {
                 "visual-only shared hold requires a cached GL import"
         );
         require(
-                !RtPresentationBridge.visualHeldCpuReadbackBlitAvailable(44L, true, 400L),
-                "visual-only CPU hold must not present an unbounded stale upload over current Minecraft state"
+                RtPresentationBridge.visualHeldCpuReadbackBlitAvailable(44L, true, 400L),
+                "visual-only CPU hold should keep the last committed diagnostic front buffer instead of clearing blue"
         );
         require(
                 !RtPresentationBridge.visualHeldCpuReadbackBlitAvailable(45L, true, 44L),
@@ -339,8 +376,8 @@ public final class RtPresentationBridgeSelfTest {
                 "visual hold may reuse only frames inside the normal shared-frame freshness fence"
         );
         require(
-                !RtPresentationBridge.reusableVisualHoldFrame(44L, 57L),
-                "visual hold must fail once it is older than the normal shared-frame freshness fence"
+                RtPresentationBridge.reusableVisualHoldFrame(44L, 57L),
+                "visual hold may outlive the normal freshness fence while stale holds remain separately diagnosed"
         );
     }
 
@@ -412,6 +449,20 @@ public final class RtPresentationBridgeSelfTest {
         require(!coveredPendingRtBuilds.accepted(), "pending RT section builds must not replace vanilla by default");
         require("rtSectionBuildsPending".equals(coveredPendingRtBuilds.reason()), "covered pending RT reason mismatch");
 
+        RtScenePresentationGate.Decision pendingDynamicBuild = RtScenePresentationGate.evaluate(
+                snapshot,
+                new RtSceneReadiness(true, 65, 64, 1, 64, 1, 0, true, 0L, 2002L, 7L, 7L, false),
+                RendererUpdateLoop.BacklogSnapshot.empty(),
+                true,
+                0.05F,
+                0.60F
+        );
+        require(!pendingDynamicBuild.accepted(), "pending RT dynamic build must keep vanilla rendering visible");
+        require(
+                "rtDynamicBuildPending".equals(pendingDynamicBuild.reason()),
+                "pending dynamic RT reason mismatch"
+        );
+
         RtScenePresentationGate.Decision experimentalCoveredPendingRtBuilds = RtScenePresentationGate.evaluate(
                 snapshot,
                 pendingRt,
@@ -475,6 +526,18 @@ public final class RtPresentationBridgeSelfTest {
         require(!rendererBacklog.accepted(), "renderer backlog must keep vanilla rendering visible");
         require("rendererBacklogPending".equals(rendererBacklog.reason()), "renderer backlog reason mismatch");
 
+        RtScenePresentationGate.Decision streamingRendererBacklog =
+                RtScenePresentationGate.evaluateVisualOutputCandidate(
+                        snapshot,
+                        new RtSceneReadiness(true, 12, 0, 0L, 8000L, 9L, 9L, false),
+                        new RendererUpdateLoop.BacklogSnapshot(1, 0, 1, 0, 4, 4, 4, 4, 4, 12, 12, 0L)
+                );
+        require(
+                streamingRendererBacklog.accepted(),
+                "streaming replacement candidate should not stall on accounted renderer backlog"
+        );
+        require("ready".equals(streamingRendererBacklog.reason()), "streaming renderer backlog reason mismatch");
+
         RtScenePresentationGate.Decision completedTail = RtScenePresentationGate.evaluate(
                 snapshot,
                 new RtSceneReadiness(true, 12, 0, 0L, 8000L, 9L, 9L, false),
@@ -496,6 +559,48 @@ public final class RtPresentationBridgeSelfTest {
         );
         require(!coverageGap.accepted(), "RT scene must not present when non-empty mesh coverage exceeds TLAS instances");
         require("rtSceneCoverageGap".equals(coverageGap.reason()), "coverage gap reason mismatch");
+
+        RtScenePresentationGate.Decision dynamicInstancesDoNotFillTerrainGap = RtScenePresentationGate.evaluate(
+                snapshot,
+                new RtSceneReadiness(true, 14, 6, 8, 6, 8, 0, false, 0L, 8000L, 9L, 9L, false),
+                new RendererUpdateLoop.BacklogSnapshot(0, 0, 0, 0, 4, 4, 4, 4, 4, 6, 12, 0L),
+                true,
+                0.05F
+        );
+        require(
+                !dynamicInstancesDoNotFillTerrainGap.accepted(),
+                "dynamic TLAS instances must not hide missing terrain sections from presentation coverage"
+        );
+        require(
+                "rtSceneCoverageGap".equals(dynamicInstancesDoNotFillTerrainGap.reason()),
+                "dynamic instance coverage gap reason mismatch"
+        );
+
+        RtSceneReadiness staleBuiltCoverage =
+                new RtSceneReadiness(true, 12, 12, 0, 8, 0, 0, false, 0L, 8000L, 9L, 10L, true);
+        RtScenePresentationGate.Decision staleBuiltCoverageGap = RtScenePresentationGate.evaluate(
+                snapshot,
+                staleBuiltCoverage,
+                new RendererUpdateLoop.BacklogSnapshot(0, 0, 0, 0, 4, 4, 4, 4, 4, 12, 12, 0L),
+                true,
+                0.05F,
+                0.60F,
+                true
+        );
+        require(
+                !staleBuiltCoverageGap.accepted(),
+                "stale TLAS built coverage must gate presentation even when latest observed coverage is complete"
+        );
+        require(
+                "rtSceneCoverageGap".equals(staleBuiltCoverageGap.reason()),
+                "stale built coverage gap reason mismatch"
+        );
+        require(
+                !staleBuiltCoverage.isStreamingFrameDispatchUseful(
+                        new RendererUpdateLoop.BacklogSnapshot(0, 0, 0, 0, 4, 4, 4, 4, 4, 12, 12, 0L)
+                ),
+                "streaming dispatch must use built terrain coverage, not latest observed terrain coverage"
+        );
 
         RtScenePresentationGate.Decision evictedCoverageGap = RtScenePresentationGate.evaluate(
                 snapshot,
@@ -569,6 +674,10 @@ public final class RtPresentationBridgeSelfTest {
                 "renderer backlog should defer presentation frame dispatch"
         );
         require(
+                ready.isFrameProductionEligible(new RendererUpdateLoop.BacklogSnapshot(1, 0, 1, 0, 4, 4, 4, 4, 4, 64, 64, 0L)),
+                "renderer backlog should not stop streaming frame production when coverage is accounted"
+        );
+        require(
                 ready.isFrameDispatchEligible(new RendererUpdateLoop.BacklogSnapshot(0, 0, 0, 1, 4, 4, 4, 4, 4, 64, 64, 0L)),
                 "completed CPU build tail alone should not defer presentation frame dispatch"
         );
@@ -584,6 +693,13 @@ public final class RtPresentationBridgeSelfTest {
         );
         require(
                 new RtSceneReadiness(true, 8, 4, 4096L, 8000L, 10L, 11L, true)
+                        .isStreamingFrameDispatchUseful(
+                                new RendererUpdateLoop.BacklogSnapshot(1, 0, 1, 0, 4, 4, 4, 4, 4, 8, 8, 0L)
+                        ),
+                "accounted renderer backlog should still keep streaming frame production useful"
+        );
+        require(
+                new RtSceneReadiness(true, 8, 4, 4096L, 8000L, 10L, 11L, true)
                         .isFrameProductionEligible(RendererUpdateLoop.BacklogSnapshot.empty()),
                 "streaming TLAS with accounted coverage must keep producing fresh camera frames"
         );
@@ -595,6 +711,102 @@ public final class RtPresentationBridgeSelfTest {
                 !new RtSceneReadiness(true, 8, 0, 0L, 8000L, 10L, 11L, false)
                         .isFrameDispatchEligible(RendererUpdateLoop.BacklogSnapshot.empty()),
                 "stale TLAS revision should defer presentation frame dispatch"
+        );
+        RtSceneReadiness dynamicPendingScene =
+                new RtSceneReadiness(true, 9, 8, 1, 8, 1, 0, true, 0L, 8000L, 10L, 10L, false);
+        require(
+                "rtDynamicBuildPending".equals(dynamicPendingScene.frameDispatchBlockReason(RendererUpdateLoop.BacklogSnapshot.empty())),
+                "dynamic pending readiness must expose a dynamic-specific block reason"
+        );
+        require(
+                dynamicPendingScene.isFrameProductionEligible(RendererUpdateLoop.BacklogSnapshot.empty()),
+                "dynamic pending scene with accounted terrain should still produce streaming presentation probes"
+        );
+        RtSceneReadiness dynamicHeavyScene =
+                new RtSceneReadiness(true, 14, 6, 8, 6, 8, 0, false, 0L, 8000L, 10L, 10L, false);
+        RendererUpdateLoop.BacklogSnapshot terrainCoverageGap =
+                new RendererUpdateLoop.BacklogSnapshot(0, 0, 0, 0, 4, 4, 4, 4, 4, 6, 12, 0L);
+        require(
+                !dynamicHeavyScene.isFrameDispatchEligible(terrainCoverageGap),
+                "frame dispatch readiness must compare terrain coverage against terrain instances only"
+        );
+        require(
+                "rtSceneCoverageGap".equals(dynamicHeavyScene.frameDispatchBlockReason(terrainCoverageGap)),
+                "dynamic-heavy terrain coverage gap reason mismatch"
+        );
+        require(
+                !dynamicHeavyScene.isStreamingFrameDispatchUseful(terrainCoverageGap),
+                "streaming dispatch must not treat dynamic instances as terrain coverage"
+        );
+        require(
+                dynamicHeavyScene.asLogFragment().contains("observedSectionInstances=6")
+                        && dynamicHeavyScene.asLogFragment().contains("observedDynamicInstances=8")
+                        && dynamicHeavyScene.asLogFragment().contains("builtSectionInstances=6")
+                        && dynamicHeavyScene.asLogFragment().contains("builtDynamicInstances=8")
+                        && dynamicHeavyScene.asLogFragment().contains("pendingRtDynamicBuild=false"),
+                "readiness log fragment should expose section/dynamic split"
+        );
+        require(
+                expectFailure(() -> new RtSceneReadiness(true, 14, 6, 7, 6, 7, 0, false, 0L, 8000L, 10L, 10L, false))
+                        instanceof IllegalArgumentException,
+                "readiness must reject mismatched total/section/dynamic instance counts"
+        );
+        require(
+                expectFailure(() -> new RtSceneReadiness(true, 14, 6, 8, 0, 0, 0, false, 0L, 8000L, 10L, 10L, false))
+                        instanceof IllegalArgumentException,
+                "ready world TLAS must reject empty built coverage"
+        );
+        require(
+                expectFailure(() -> new RtSceneReadiness(false, 14, 6, 8, 6, 8, 0, false, 0L, 8000L, -1L, 10L, false))
+                        instanceof IllegalArgumentException,
+                "unready world TLAS must reject non-empty built coverage"
+        );
+    }
+
+    private static void backfillSkipsStreamingGapsAlreadyCoveredByPendingRtBuilds() {
+        RendererUpdateLoop.BacklogSnapshot backlog =
+                new RendererUpdateLoop.BacklogSnapshot(0, 0, 0, 0, 4, 4, 4, 4, 4, 96, 100, 0L);
+
+        require(
+                !RendererCore.shouldSubmitRtMeshBackfill(
+                        backlog,
+                        new RtSceneReadiness(true, 96, 4, 32000L, 8000L, 10L, 11L, true)
+                ),
+                "RT mesh backfill must not scan when pending native builds already cover the TLAS gap"
+        );
+        require(
+                RendererCore.shouldSubmitRtMeshBackfill(
+                        backlog,
+                        new RtSceneReadiness(true, 96, 3, 24000L, 8000L, 10L, 11L, true)
+                ),
+                "RT mesh backfill should scan when observed plus pending native builds still undershoots renderable coverage"
+        );
+        require(
+                RendererCore.shouldSubmitRtMeshBackfill(
+                        backlog,
+                        new RtSceneReadiness(true, 96, 0, 0L, 8000L, 10L, 10L, false)
+                ),
+                "RT mesh backfill should recover a real coverage gap after pending native builds drain"
+        );
+    }
+
+    private static void backfillTreatsDynamicPendingAsDynamicNotTerrainCredit() {
+        RendererUpdateLoop.BacklogSnapshot backlog =
+                new RendererUpdateLoop.BacklogSnapshot(0, 0, 0, 0, 4, 4, 4, 4, 4, 96, 100, 0L);
+
+        require(
+                RendererCore.shouldSubmitRtMeshBackfill(
+                        backlog,
+                        new RtSceneReadiness(true, 104, 96, 8, 96, 8, 3, true, 24000L, 18000L, 10L, 11L, true)
+                ),
+                "dynamic pending BLAS work must not count as terrain section coverage for backfill"
+        );
+        require(
+                !RendererCore.shouldSubmitRtMeshBackfill(
+                        backlog,
+                        new RtSceneReadiness(true, 104, 96, 8, 96, 8, 4, true, 32000L, 18000L, 10L, 11L, true)
+                ),
+                "section pending builds should still account for terrain coverage gaps"
         );
     }
 
@@ -720,40 +932,72 @@ public final class RtPresentationBridgeSelfTest {
         }
     }
 
-    private static void renderReplacementRejectsStableRtHoldDuringTransientSceneCatchup() {
-        RtScenePresentationGate.Decision transientScene =
+    private static void renderReplacementAcceptsStableStreamingRtScene() {
+        RtScenePresentationGate.Decision streamingScene =
+                RtScenePresentationGate.Decision.accepted(
+                        RtScenePresentationGate.STREAMING_READY_REASON,
+                        0.75F
+                );
+        RtVisualOutputGate.Decision acceptedStreamingVisual =
+                RtVisualOutputGate.Decision.accepted(streamingScene.reason(), streamingScene);
+        RendererCore.VisualStabilityTracker.Decision stableStreaming =
+                RendererCore.VisualStabilityTracker.Decision.accepted(
+                        RtScenePresentationGate.STREAMING_READY_REASON,
+                        3,
+                        3
+                );
+
+        RtVisualOutputGate.Decision streamingDecision = RendererCore.visualDecisionWithStability(
+                acceptedStreamingVisual,
+                streamingScene,
+                stableStreaming
+        );
+
+        require(streamingDecision.accepted(), "stable covered streaming RT scene should be presentable");
+        require(
+                RendererCore.renderReplacementDecisionAllowsPresentation(streamingDecision),
+                "render replacement should consume a stable committed streaming RT scene"
+        );
+        require(
+                RtScenePresentationGate.STREAMING_READY_REASON.equals(streamingDecision.reason()),
+                "accepted streaming decision should preserve the committed scene reason"
+        );
+
+        RtScenePresentationGate.Decision rejectedScene =
                 RtScenePresentationGate.Decision.rejected(
                         RtSceneReadiness.WORLD_TLAS_REVISION_NOT_CURRENT_REASON,
                         0.75F
                 );
         RtVisualOutputGate.Decision rejectedVisual =
-                RtVisualOutputGate.Decision.rejected(transientScene.reason(), transientScene);
-        RendererCore.VisualStabilityTracker.Decision stableHold =
-                RendererCore.VisualStabilityTracker.Decision.accepted(
-                        "visualOutputTransientUnreadyGrace:" + transientScene.reason(),
-                        3,
-                        3
-                );
-
-        RtVisualOutputGate.Decision heldDecision = RendererCore.visualDecisionWithStability(
+                RtVisualOutputGate.Decision.rejected(rejectedScene.reason(), rejectedScene);
+        RtVisualOutputGate.Decision rejectedDecision = RendererCore.visualDecisionWithStability(
                 rejectedVisual,
-                transientScene,
-                stableHold
+                rejectedScene,
+                stableStreaming
         );
+        require(
+                !RendererCore.renderReplacementDecisionAllowsPresentation(rejectedDecision),
+                "render replacement must still fail closed when the scene gate itself rejected the frame"
+        );
+    }
 
-        require(!heldDecision.accepted(), "stable RT-only output must not override a rejected scene gate");
+    private static void renderReplacementDefersOnlyBeforeFirstCommittedFrame() {
         require(
-                !RendererCore.renderReplacementDecisionAllowsPresentation(heldDecision),
-                "render replacement must fail closed instead of presenting transient RT holds"
+                RendererCore.renderReplacementShouldDeferUntilFirstCommittedFrame(0L, false),
+                "render replacement must not fail-closed before the first committed RT frame exists"
         );
         require(
-                RtSceneReadiness.WORLD_TLAS_REVISION_NOT_CURRENT_REASON.equals(heldDecision.reason()),
-                "rejected transient decision should preserve the strict scene gate reason"
+                !RendererCore.renderReplacementShouldDeferUntilFirstCommittedFrame(1L, false),
+                "accepted RT replacement frames must disable pre-takeover deferral"
         );
         require(
-                heldDecision.sceneDecision() == transientScene,
-                "held render replacement decision must preserve the original scene diagnostics"
+                !RendererCore.renderReplacementShouldDeferUntilFirstCommittedFrame(0L, true),
+                "a committed presentation bridge frame must disable pre-takeover deferral"
         );
+        RuntimeException negative = expectFailure(
+                () -> RendererCore.renderReplacementShouldDeferUntilFirstCommittedFrame(-1L, false)
+        );
+        require(negative instanceof IllegalArgumentException, "negative accepted frame counts should be rejected");
     }
 
     private static void renderReplacementFailClosedModeIsDefault() {
@@ -920,7 +1164,7 @@ public final class RtPresentationBridgeSelfTest {
                     "diagnostic visual candidate may still track high-coverage streaming output"
             );
             require(
-                    "streamingReady".equals(defaultCandidateDecision.reason()),
+                    RtScenePresentationGate.STREAMING_READY_REASON.equals(defaultCandidateDecision.reason()),
                     "default visual candidate streaming reason mismatch"
             );
 
@@ -931,7 +1175,10 @@ public final class RtPresentationBridgeSelfTest {
                     explicitStreamingDecision.accepted(),
                     "explicit streaming replacement override should still allow high-coverage diagnostics"
             );
-            require("streamingReady".equals(explicitStreamingDecision.reason()), "explicit streaming reason mismatch");
+            require(
+                    RtScenePresentationGate.STREAMING_READY_REASON.equals(explicitStreamingDecision.reason()),
+                    "explicit streaming reason mismatch"
+            );
 
             RendererCore.VisualStabilityTracker tracker = new RendererCore.VisualStabilityTracker(3);
             for (int sequence = 19; sequence <= 21; sequence++) {
@@ -942,21 +1189,29 @@ public final class RtPresentationBridgeSelfTest {
                         emptyBacklog,
                         true
                 );
+                boolean shouldAccept = sequence == 21;
                 require(
-                        !decision.accepted(),
-                        "streaming candidates must not pass visual stability for main replacement"
+                        decision.accepted() == shouldAccept,
+                        "covered streaming candidates should pass only after the stable-frame threshold"
                 );
-                require(
-                        decision.reason().endsWith(":streamingReady"),
-                        "streaming stability rejection should preserve the candidate scene reason"
-                );
+                if (shouldAccept) {
+                    require(
+                            RtScenePresentationGate.STREAMING_READY_REASON.equals(decision.reason()),
+                            "accepted streaming stability reason mismatch"
+                    );
+                } else {
+                    require(
+                            decision.reason().endsWith(":streamingReady"),
+                            "streaming stability rejection should preserve the candidate scene reason"
+                    );
+                }
             }
         } finally {
             restoreProperty(RtScenePresentationGate.ALLOW_STREAMING_REPLACEMENT_PROPERTY, previousStreaming);
         }
     }
 
-    private static void visualStabilityGateHoldsTransientReadyFramesAfterStableOutput() {
+    private static void visualStabilityGateAcceptsCoveredStreamingFramesAfterStableOutput() {
         RendererCore.VisualStabilityTracker tracker = new RendererCore.VisualStabilityTracker(3);
         RtSceneReadiness ready = readyScene();
         RendererUpdateLoop.BacklogSnapshot emptyBacklog = RendererUpdateLoop.BacklogSnapshot.empty();
@@ -1030,7 +1285,9 @@ public final class RtPresentationBridgeSelfTest {
                 transientPendingSection,
                 emptyBacklog,
                 true,
-                0.05F
+                0.05F,
+                0.60F,
+                true
         );
         RendererCore.VisualStabilityTracker.Decision transientGrace = tracker.evaluate(
                 solidSnapshot(22L, 4, 4, rgba8(90, 160, 80, 255)),
@@ -1039,8 +1296,8 @@ public final class RtPresentationBridgeSelfTest {
                 emptyBacklog,
                 true
         );
-        require(!transientGrace.accepted(), "transient RT work before stable output must not present the current frame");
-        require(transientGrace.stableFrames() == 1, "short transient RT work should preserve stability history");
+        require(!transientGrace.accepted(), "transient RT work before stable output must wait for stability");
+        require(transientGrace.stableFrames() == 2, "short transient RT work should preserve stability history");
 
         tracker.evaluate(solidSnapshot(22L, 4, 4, rgba8(90, 160, 80, 255)),
                 readyDecision, ready, emptyBacklog, true);
@@ -1062,30 +1319,27 @@ public final class RtPresentationBridgeSelfTest {
                     emptyBacklog,
                     true
             );
+            require(transientHold.accepted(), "stable covered RT output should continue through bounded scene catch-up");
             require(
-                    !transientHold.accepted(),
-                    "stable RT-only output must not hold through transient RT scene catch-up"
+                    RtScenePresentationGate.STREAMING_READY_REASON.equals(transientHold.reason()),
+                    "transient committed scene should present as streamingReady"
             );
-            require(
-                    transientHold.reason().startsWith("visualOutputTransientUnreadyGrace:rtSectionBuildsPending"),
-                    "transient hold reason should preserve the scene gate cause"
-            );
-            require(transientHold.stableFrames() == 3, "transient hold must not count as a fresh stable frame");
+            require(transientHold.stableFrames() >= 3, "streaming committed frames should preserve stability");
         }
 
-        RendererCore.VisualStabilityTracker.Decision exhaustedTransientHold = tracker.evaluate(
+        RendererCore.VisualStabilityTracker.Decision continuedTransientCatchup = tracker.evaluate(
                 solidSnapshot(26L, 4, 4, rgba8(90, 160, 80, 255)),
                 transientDecision,
                 transientPendingSection,
                 emptyBacklog,
                 true
         );
-        require(!exhaustedTransientHold.accepted(), "exhausted transient RT work must stay fail-closed");
+        require(continuedTransientCatchup.accepted(), "bounded covered RT catch-up should stay presentable");
         require(
-                "visualOutputTransientUnreadyExhausted".equals(exhaustedTransientHold.reason()),
-                "exhausted transient hold reason mismatch"
+                RtScenePresentationGate.STREAMING_READY_REASON.equals(continuedTransientCatchup.reason()),
+                "covered RT catch-up reason mismatch"
         );
-        require(exhaustedTransientHold.stableFrames() == 0, "exhausted transient hold must reset stability");
+        require(continuedTransientCatchup.stableFrames() >= 3, "covered RT catch-up should not reset stability");
 
         RendererCore.VisualStabilityTracker.Decision catastrophicRegression = tracker.evaluate(
                 solidSnapshot(28L, 4, 4, rgba8(90, 160, 80, 255)),
@@ -1154,6 +1408,32 @@ public final class RtPresentationBridgeSelfTest {
 
     private static RtFrameSnapshot snapshot(long sequence, int width, int height) {
         return RtFrameSnapshot.capture(rgbaBytes(width, height), width, height, sequence);
+    }
+
+    private static RtCore.SharedFrameImage sharedFrame(
+            long sequence,
+            int width,
+            int height,
+            long image,
+            long memory,
+            long allocationSize,
+            boolean dedicatedAllocation
+    ) {
+        return new RtCore.SharedFrameImage(
+                sequence,
+                width,
+                height,
+                37,
+                0x8058,
+                image,
+                memory,
+                allocationSize,
+                1,
+                dedicatedAllocation,
+                0x3030L,
+                0L,
+                0
+        );
     }
 
     private static RtFrameSnapshot solidSnapshot(long sequence, int width, int height, int color) {

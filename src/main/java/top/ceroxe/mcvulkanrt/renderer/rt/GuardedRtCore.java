@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.renderer.rt;
 
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameCommitPlan;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
 
 import java.util.Objects;
@@ -109,15 +110,16 @@ public final class GuardedRtCore implements RtCore {
             sceneReadiness.set(RtSceneReadiness.unavailable());
             if (state.compareAndSet(State.READY_FOR_SCENE_UPDATES, State.DISABLED_BACKEND_FAILURE)) {
                 MCVulkanRT.LOGGER.error(
-                        "native Vulkan RT backend failed while accepting frame update: acceptedFrameUpdates={}, observedMeshSections={}, observedRemovedSections={}, observedDynamicFrames={}, observedDynamicElements={}, updateHasChanges={}, updateHasTerrainChanges={}, updateHasDynamicContent={}, dynamicScene={}, frameState={}, backlog={}",
+                        "native Vulkan RT backend failed while accepting frame update: acceptedFrameUpdates={}, observedMeshSections={}, observedRemovedSections={}, observedDynamicFrames={}, observedDynamicElements={}, updateHasChanges={}, updateHasTerrainChanges={}, updateHasDynamicContent={}, commitPlan={}, dynamicScene={}, frameState={}, backlog={}",
                         acceptedFrameUpdates.get(),
                         observedMeshSections.get(),
                         observedRemovedSections.get(),
                         observedDynamicFrames.get(),
                         observedDynamicElements.get(),
                         update.hasChanges(),
-                        update.hasTerrainChanges(),
+                        update.commitPlan().hasTerrainWork(),
                         update.hasDynamicContent(),
+                        update.commitPlan().asLogFragment(),
                         update.dynamicScene().asLogFragment(),
                         update.frameState().asLogFragment(),
                         update.backlogSnapshot().asLogFragment(),
@@ -132,11 +134,12 @@ public final class GuardedRtCore implements RtCore {
             return;
         }
         acceptedFrameUpdates.incrementAndGet();
-        if (update.hasTerrainChanges()) {
-            observedMeshSections.addAndGet(update.meshResult().builtInBatch());
-            observedRemovedSections.addAndGet(update.batch().removedSectionCount());
-            lastMeshBatchBytes.set(update.meshResult().estimatedBytesInBatch());
-            totalMeshBatchBytes.addAndGet(update.meshResult().estimatedBytesInBatch());
+        RendererFrameCommitPlan commitPlan = update.commitPlan();
+        if (commitPlan.hasTerrainWork()) {
+            observedMeshSections.addAndGet(commitPlan.sectionMeshCount());
+            observedRemovedSections.addAndGet(commitPlan.removedSectionCount());
+            lastMeshBatchBytes.set(commitPlan.sectionMeshBytes());
+            totalMeshBatchBytes.addAndGet(commitPlan.sectionMeshBytes());
         }
         if (update.hasDynamicSceneUpdate()) {
             observedDynamicFrames.incrementAndGet();

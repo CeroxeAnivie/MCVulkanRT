@@ -335,6 +335,7 @@ void main()
     uint direction = (face.y >> 8u) & 0xffu;
     uint lightEmission = (face.y >> 16u) & 0xffu;
     uint materialFlags = (face.y >> 24u) & 0xffu;
+    bool liquid = (materialFlags & FLAG_LIQUID) != 0u && fluidAmount > 0u;
 
     if (direction == BOOTSTRAP_SENTINEL_DIRECTION) {
         payload = vec4(32.0 / 255.0, 128.0 / 255.0, 1.0, gl_HitTEXT);
@@ -346,16 +347,23 @@ void main()
     bool tinted = (textureInfo & TEXTURE_INFO_TINT_BIT) != 0u;
     uint mapRgb = face.z & 0x00ffffffu;
     vec3 baseColor;
+    float textureAlpha = 1.0;
     if (textureId == 0u && mapRgb != 0u) {
         baseColor = unpackMapColor(face.z);
     } else if (textureId == 0u) {
         baseColor = fallbackBlockColor(face.x, materialFlags);
     } else {
         vec4 texel = sampleTextureNearest(textureId, primitiveUv(gl_PrimitiveID, faceUv));
+        textureAlpha = texel.a;
         baseColor = texel.rgb;
         if (tinted && mapRgb != 0u) {
             baseColor *= unpackMapColor(face.z);
         }
+    }
+    if (liquid && textureId != 0u && mapRgb != 0u) {
+        vec3 liquidTint = unpackMapColor(face.z);
+        float detailWeight = clamp(textureAlpha, 0.35, 0.85);
+        baseColor = mix(liquidTint, baseColor, detailWeight);
     }
     float emissive = clamp(float(lightEmission) / 15.0, 0.0, 1.0);
     payload = vec4(

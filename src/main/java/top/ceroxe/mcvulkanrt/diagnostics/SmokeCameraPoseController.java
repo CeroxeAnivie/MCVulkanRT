@@ -20,16 +20,28 @@ public final class SmokeCameraPoseController {
     public static final String ENABLED_PROPERTY = "mcvulkanrt.smokeCameraPose.enabled";
     public static final String PITCH_PROPERTY = "mcvulkanrt.smokeCameraPose.pitch";
     public static final String YAW_PROPERTY = "mcvulkanrt.smokeCameraPose.yaw";
+    public static final String RELEASE_AFTER_SCREENSHOT_PROPERTY =
+            "mcvulkanrt.smokeCameraPose.releaseAfterScreenshot";
 
     private static final float DEFAULT_PITCH = 60.0F;
     private static final float DEFAULT_YAW = 0.0F;
     private static final AtomicBoolean logged = new AtomicBoolean();
+    private static final AtomicBoolean releaseLogged = new AtomicBoolean();
 
     private SmokeCameraPoseController() {
     }
 
     public static void beforeRenderFrame(Minecraft minecraft) {
-        if (!Boolean.getBoolean(ENABLED_PROPERTY) || minecraft == null) {
+        boolean enabled = Boolean.getBoolean(ENABLED_PROPERTY);
+        boolean screenshotEnabled = Boolean.getBoolean(SmokeScreenshotCapture.ENABLED_PROPERTY);
+        boolean screenshotRequested = SmokeScreenshotCapture.screenshotRequested();
+        if (!shouldApplyPose(enabled, screenshotEnabled, screenshotRequested, releaseAfterScreenshot())) {
+            if (enabled && screenshotEnabled && screenshotRequested && releaseLogged.compareAndSet(false, true)) {
+                MCVulkanRT.LOGGER.info("mcvulkanrt smoke camera pose released: reason=screenshotRequested");
+            }
+            return;
+        }
+        if (minecraft == null) {
             return;
         }
         LocalPlayer player = minecraft.player;
@@ -56,6 +68,22 @@ public final class SmokeCameraPoseController {
                     format(player.getZ())
             );
         }
+    }
+
+    static boolean shouldApplyPose(
+            boolean enabled,
+            boolean screenshotEnabled,
+            boolean screenshotRequested,
+            boolean releaseAfterScreenshot
+    ) {
+        if (!enabled) {
+            return false;
+        }
+        return !(releaseAfterScreenshot && screenshotEnabled && screenshotRequested);
+    }
+
+    private static boolean releaseAfterScreenshot() {
+        return !"false".equalsIgnoreCase(System.getProperty(RELEASE_AFTER_SCREENSHOT_PROPERTY, "true"));
     }
 
     private static float clampedFloatProperty(String property, float defaultValue, float minInclusive, float maxInclusive) {

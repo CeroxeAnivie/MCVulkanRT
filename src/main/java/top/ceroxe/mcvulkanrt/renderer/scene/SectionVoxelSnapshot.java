@@ -13,8 +13,12 @@ public record SectionVoxelSnapshot(
         SectionKey key,
         int[] blockStateIds,
         int[] fluidBlockStateIds,
+        int[] fluidTypeIds,
         byte[] fluidAmounts,
+        byte[] fluidFlowX,
+        byte[] fluidFlowZ,
         int[] mapColors,
+        int[] fluidMapColors,
         byte[] lightEmissions,
         byte[] materialFlags,
         byte[] shadeBrightnesses,
@@ -31,7 +35,7 @@ public record SectionVoxelSnapshot(
     public static final int FLAG_VANILLA_OCCLUSION_KNOWN = 1 << 4;
     public static final int FLAG_VANILLA_LIGHT_KNOWN = 1 << 5;
     public static final int FLAG_VANILLA_AO_TRANSLUCENT = 1 << 6;
-    public static final int FLAG_COLLISION_SHAPE_FULL_BLOCK = 1 << 7;
+    public static final int FLAG_FLUID_HEIGHT_SOLID = 1 << 7;
     public static final int MAP_COLOR_RGB_MASK = 0x00FF_FFFF;
     public static final int PACKED_LIGHT_SHIFT = 24;
     public static final int PACKED_LIGHT_MASK = 0xFF00_0000;
@@ -40,11 +44,78 @@ public record SectionVoxelSnapshot(
         key = Objects.requireNonNull(key, "key");
         blockStateIds = copyIntArray(blockStateIds, "blockStateIds");
         fluidBlockStateIds = copyIntArray(fluidBlockStateIds, "fluidBlockStateIds");
+        fluidTypeIds = copyIntArray(fluidTypeIds, "fluidTypeIds");
         fluidAmounts = copyByteArray(fluidAmounts, "fluidAmounts");
+        fluidFlowX = copyByteArray(fluidFlowX, "fluidFlowX");
+        fluidFlowZ = copyByteArray(fluidFlowZ, "fluidFlowZ");
         mapColors = copyIntArray(mapColors, "mapColors");
+        fluidMapColors = copyIntArray(fluidMapColors, "fluidMapColors");
         lightEmissions = copyByteArray(lightEmissions, "lightEmissions");
         materialFlags = copyByteArray(materialFlags, "materialFlags");
         shadeBrightnesses = copyByteArray(shadeBrightnesses, "shadeBrightnesses");
+    }
+
+    public SectionVoxelSnapshot(
+            SectionKey key,
+            int[] blockStateIds,
+            int[] fluidBlockStateIds,
+            byte[] fluidAmounts,
+            int[] mapColors,
+            int[] fluidMapColors,
+            byte[] lightEmissions,
+            byte[] materialFlags,
+            byte[] shadeBrightnesses,
+            boolean hasOnlyAir,
+            boolean hasFluid
+    ) {
+        this(
+                key,
+                blockStateIds,
+                fluidBlockStateIds,
+                defaultFluidTypeIds(fluidBlockStateIds, fluidAmounts),
+                fluidAmounts,
+                defaultFluidFlow(),
+                defaultFluidFlow(),
+                mapColors,
+                fluidMapColors,
+                lightEmissions,
+                materialFlags,
+                shadeBrightnesses,
+                hasOnlyAir,
+                hasFluid
+        );
+    }
+
+    public SectionVoxelSnapshot(
+            SectionKey key,
+            int[] blockStateIds,
+            int[] fluidBlockStateIds,
+            int[] fluidTypeIds,
+            byte[] fluidAmounts,
+            int[] mapColors,
+            int[] fluidMapColors,
+            byte[] lightEmissions,
+            byte[] materialFlags,
+            byte[] shadeBrightnesses,
+            boolean hasOnlyAir,
+            boolean hasFluid
+    ) {
+        this(
+                key,
+                blockStateIds,
+                fluidBlockStateIds,
+                fluidTypeIds,
+                fluidAmounts,
+                defaultFluidFlow(),
+                defaultFluidFlow(),
+                mapColors,
+                fluidMapColors,
+                lightEmissions,
+                materialFlags,
+                shadeBrightnesses,
+                hasOnlyAir,
+                hasFluid
+        );
     }
 
     public SectionVoxelSnapshot(
@@ -62,8 +133,12 @@ public record SectionVoxelSnapshot(
                 key,
                 blockStateIds,
                 fluidBlockStateIds,
+                defaultFluidTypeIds(fluidBlockStateIds, fluidAmounts),
                 fluidAmounts,
+                defaultFluidFlow(),
+                defaultFluidFlow(),
                 mapColors,
+                defaultFluidMapColors(mapColors, fluidAmounts),
                 lightEmissions,
                 materialFlags,
                 defaultShadeBrightnesses(blockStateIds, fluidAmounts),
@@ -86,8 +161,12 @@ public record SectionVoxelSnapshot(
                 key,
                 blockStateIds,
                 defaultFluidBlockStateIds(blockStateIds, fluidAmounts),
+                defaultFluidTypeIds(defaultFluidBlockStateIds(blockStateIds, fluidAmounts), fluidAmounts),
                 fluidAmounts,
+                defaultFluidFlow(),
+                defaultFluidFlow(),
                 mapColors,
+                defaultFluidMapColors(mapColors, fluidAmounts),
                 lightEmissions,
                 materialFlags,
                 defaultShadeBrightnesses(blockStateIds, fluidAmounts),
@@ -107,7 +186,11 @@ public record SectionVoxelSnapshot(
                 key,
                 blockStateIds,
                 defaultFluidBlockStateIds(blockStateIds, fluidAmounts),
+                defaultFluidTypeIds(defaultFluidBlockStateIds(blockStateIds, fluidAmounts), fluidAmounts),
                 fluidAmounts,
+                defaultFluidFlow(),
+                defaultFluidFlow(),
+                defaultMapColors(),
                 defaultMapColors(),
                 defaultLightEmissions(),
                 defaultMaterialFlags(blockStateIds, fluidAmounts),
@@ -151,8 +234,24 @@ public record SectionVoxelSnapshot(
         return fluidBlockStateIdAtLinearIndex(localBlockIndex(x, y, z));
     }
 
+    public int fluidTypeIdAt(int x, int y, int z) {
+        return fluidTypeIdAtLinearIndex(localBlockIndex(x, y, z));
+    }
+
+    public int fluidFlowXAt(int x, int y, int z) {
+        return fluidFlowXAtLinearIndex(localBlockIndex(x, y, z));
+    }
+
+    public int fluidFlowZAt(int x, int y, int z) {
+        return fluidFlowZAtLinearIndex(localBlockIndex(x, y, z));
+    }
+
     public int mapColorAt(int x, int y, int z) {
         return mapColorAtLinearIndex(localBlockIndex(x, y, z));
+    }
+
+    public int fluidMapColorAt(int x, int y, int z) {
+        return fluidMapColorAtLinearIndex(localBlockIndex(x, y, z));
     }
 
     public int lightEmissionAt(int x, int y, int z) {
@@ -182,9 +281,29 @@ public record SectionVoxelSnapshot(
         return fluidBlockStateIds[index];
     }
 
+    public int fluidTypeIdAtLinearIndex(int index) {
+        checkLinearIndex(index);
+        return fluidTypeIds[index];
+    }
+
+    public int fluidFlowXAtLinearIndex(int index) {
+        checkLinearIndex(index);
+        return fluidFlowX[index];
+    }
+
+    public int fluidFlowZAtLinearIndex(int index) {
+        checkLinearIndex(index);
+        return fluidFlowZ[index];
+    }
+
     public int mapColorAtLinearIndex(int index) {
         checkLinearIndex(index);
         return mapColors[index];
+    }
+
+    public int fluidMapColorAtLinearIndex(int index) {
+        checkLinearIndex(index);
+        return fluidMapColors[index];
     }
 
     public int lightEmissionAtLinearIndex(int index) {
@@ -217,13 +336,33 @@ public record SectionVoxelSnapshot(
     }
 
     @Override
+    public int[] fluidTypeIds() {
+        return Arrays.copyOf(fluidTypeIds, fluidTypeIds.length);
+    }
+
+    @Override
     public byte[] fluidAmounts() {
         return Arrays.copyOf(fluidAmounts, fluidAmounts.length);
     }
 
     @Override
+    public byte[] fluidFlowX() {
+        return Arrays.copyOf(fluidFlowX, fluidFlowX.length);
+    }
+
+    @Override
+    public byte[] fluidFlowZ() {
+        return Arrays.copyOf(fluidFlowZ, fluidFlowZ.length);
+    }
+
+    @Override
     public int[] mapColors() {
         return Arrays.copyOf(mapColors, mapColors.length);
+    }
+
+    @Override
+    public int[] fluidMapColors() {
+        return Arrays.copyOf(fluidMapColors, fluidMapColors.length);
     }
 
     @Override
@@ -261,6 +400,25 @@ public record SectionVoxelSnapshot(
         return new int[BLOCKS_PER_SECTION];
     }
 
+    private static byte[] defaultFluidFlow() {
+        return new byte[BLOCKS_PER_SECTION];
+    }
+
+    private static int[] defaultFluidMapColors(int[] mapColors, byte[] fluidAmounts) {
+        Objects.requireNonNull(mapColors, "mapColors");
+        Objects.requireNonNull(fluidAmounts, "fluidAmounts");
+        if (mapColors.length != BLOCKS_PER_SECTION || fluidAmounts.length != BLOCKS_PER_SECTION) {
+            throw new IllegalArgumentException("legacy fluid map color defaults require full section arrays");
+        }
+        int[] fluidMapColors = new int[BLOCKS_PER_SECTION];
+        for (int index = 0; index < BLOCKS_PER_SECTION; index++) {
+            if (Byte.toUnsignedInt(fluidAmounts[index]) > 0) {
+                fluidMapColors[index] = mapColors[index];
+            }
+        }
+        return fluidMapColors;
+    }
+
     private static byte[] defaultLightEmissions() {
         return new byte[BLOCKS_PER_SECTION];
     }
@@ -291,6 +449,21 @@ public record SectionVoxelSnapshot(
         return fluidBlockStateIds;
     }
 
+    private static int[] defaultFluidTypeIds(int[] fluidBlockStateIds, byte[] fluidAmounts) {
+        Objects.requireNonNull(fluidBlockStateIds, "fluidBlockStateIds");
+        Objects.requireNonNull(fluidAmounts, "fluidAmounts");
+        if (fluidBlockStateIds.length != BLOCKS_PER_SECTION || fluidAmounts.length != BLOCKS_PER_SECTION) {
+            throw new IllegalArgumentException("legacy fluid type defaults require full section arrays");
+        }
+        int[] fluidTypeIds = new int[BLOCKS_PER_SECTION];
+        for (int index = 0; index < BLOCKS_PER_SECTION; index++) {
+            if (Byte.toUnsignedInt(fluidAmounts[index]) > 0) {
+                fluidTypeIds[index] = fluidBlockStateIds[index];
+            }
+        }
+        return fluidTypeIds;
+    }
+
     private static byte[] defaultMaterialFlags(int[] blockStateIds, byte[] fluidAmounts) {
         Objects.requireNonNull(blockStateIds, "blockStateIds");
         Objects.requireNonNull(fluidAmounts, "fluidAmounts");
@@ -301,7 +474,7 @@ public record SectionVoxelSnapshot(
         for (int index = 0; index < BLOCKS_PER_SECTION; index++) {
             int fluidAmount = Byte.toUnsignedInt(fluidAmounts[index]);
             if (blockStateIds[index] != 0) {
-                int materialFlags = FLAG_RENDER_SHAPE_VISIBLE | FLAG_OCCLUDES_NEIGHBORS;
+                int materialFlags = FLAG_RENDER_SHAPE_VISIBLE | FLAG_OCCLUDES_NEIGHBORS | FLAG_FLUID_HEIGHT_SOLID;
                 if (fluidAmount > 0) {
                     materialFlags |= FLAG_LIQUID;
                 }

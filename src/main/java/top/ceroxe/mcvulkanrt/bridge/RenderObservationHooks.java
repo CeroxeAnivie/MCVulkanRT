@@ -7,11 +7,13 @@ import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.state.LightmapRenderState;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.renderer.state.level.SkyRenderState;
 import net.minecraft.core.BlockPos;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.material.MapColor;
 import net.minecraft.world.phys.Vec3;
@@ -24,6 +26,7 @@ import top.ceroxe.mcvulkanrt.renderer.CameraRayMath;
 import top.ceroxe.mcvulkanrt.renderer.CameraFluidMedium;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.FastInverseSqrt;
+import top.ceroxe.mcvulkanrt.renderer.MinecraftSkySceneAdapter;
 import top.ceroxe.mcvulkanrt.renderer.RendererTelemetry;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
@@ -283,11 +286,51 @@ public final class RenderObservationHooks {
         invokeCore("lightmapRenderState", renderer -> renderer.onObservedVanillaLightmapState(lightmapState));
     }
 
+    public static void skyRenderState(SkyRenderState state) {
+        if (state == null || state.skybox == null || state.skybox == DimensionType.Skybox.NONE) {
+            return;
+        }
+
+        MinecraftSkySceneAdapter.DynamicFacts facts = switch (state.skybox) {
+            case OVERWORLD -> MinecraftSkySceneAdapter.fromOverworldSky(
+                    state.sunAngle,
+                    state.moonAngle,
+                    state.starAngle,
+                    state.moonPhase == null ? 0 : state.moonPhase.index(),
+                    state.rainBrightness,
+                    state.starBrightness,
+                    state.skyColor
+            );
+            case END -> MinecraftSkySceneAdapter.fromEndSky(
+                    state.endFlashIntensity,
+                    state.endFlashXAngle,
+                    state.endFlashYAngle
+            );
+            case NONE -> MinecraftSkySceneAdapter.empty();
+        };
+        for (DynamicRenderScene.CelestialBody body : facts.celestialBodies()) {
+            dynamicCelestialBody(body);
+        }
+        for (DynamicRenderScene.SceneLight light : facts.lights()) {
+            dynamicLight(light);
+        }
+    }
+
     public static void dynamicScene(DynamicRenderScene dynamicScene) {
         if (dynamicScene == null) {
             return;
         }
         invokeCore("dynamicScene", renderer -> renderer.onObservedDynamicScene(dynamicScene));
+    }
+
+    public static void dynamicFrameCollectionStart() {
+        invokeCore("dynamicFrameCollectionStart",
+                top.ceroxe.mcvulkanrt.renderer.RendererCore::onObservedDynamicFrameCollectionStart);
+    }
+
+    public static void dynamicFrameCollectionEnd() {
+        invokeCore("dynamicFrameCollectionEnd",
+                top.ceroxe.mcvulkanrt.renderer.RendererCore::onObservedDynamicFrameCollectionEnd);
     }
 
     public static void dynamicPrimitive(DynamicRenderScene.DynamicPrimitive primitive) {
@@ -374,7 +417,7 @@ public final class RenderObservationHooks {
 
     public static void sectionDirtyWithNeighbors(ClientLevel level, int sectionX, int sectionY, int sectionZ) {
         sectionDirtyWithNeighbors(sectionX, sectionY, sectionZ);
-        enqueueSectionRefresh(level, sectionX, sectionY, sectionZ);
+        enqueueSectionRefreshWithNeighbors(level, sectionX, sectionY, sectionZ);
     }
 
     public static void sectionRangeDirty(int sectionMinX, int sectionMinY, int sectionMinZ,
@@ -446,6 +489,9 @@ public final class RenderObservationHooks {
                 telemetry.onBlockMutationSectionRemoved(sectionKey);
             }
         });
+        if (chunk.getLevel() instanceof ClientLevel clientLevel) {
+            enqueueSectionRefreshWithNeighbors(clientLevel, chunkPos.x(), sectionY, chunkPos.z());
+        }
     }
 
     public static void chunkPacketReplaced(ChunkPos pos) {
@@ -561,9 +607,6 @@ public final class RenderObservationHooks {
     static int dirtySectionRefreshBudgetThisFrame(RendererUpdateLoop.BacklogSnapshot backlog) {
         RendererUpdateLoop.BacklogSnapshot effectiveBacklog =
                 backlog == null ? RendererUpdateLoop.BacklogSnapshot.empty() : backlog;
-        if (PENDING_CHUNK_REPLACEMENTS.pendingChunks() > 0 || effectiveBacklog.hasPendingRendererWork()) {
-            return 0;
-        }
         int maxSections = positiveIntProperty(
                 MAX_DIRTY_SECTION_REFRESHES_PER_FRAME_PROPERTY,
                 DEFAULT_MAX_DIRTY_SECTION_REFRESHES_PER_FRAME
@@ -571,7 +614,34 @@ public final class RenderObservationHooks {
         if (maxSections <= 1) {
             return 1;
         }
+        /*
+         * Dirty section refreshes carry the Minecraft-side truth for lighting,
+         * fluid overlays, and neighbor-dependent faces. Treating them as optional
+         * under renderer backlog leaves RT with stale material/light records right
+         * where the player is editing the world. This mirrors UE5 GPUScene's dirty
+         * upload contract: under pressure the budget shrinks, but visible dirty
+         * records still make forward progress every frame.
+         */
+        if (PENDING_CHUNK_REPLACEMENTS.pendingChunks() > 0 || effectiveBacklog.isCpuBackpressured()) {
+            return 1;
+        }
+        if (effectiveBacklog.hasLargeSceneBacklog()) {
+            return Math.max(1, maxSections / 4);
+        }
+        if (effectiveBacklog.hasPendingRendererWork()) {
+            return Math.max(1, maxSections / 2);
+        }
         return maxSections;
+    }
+
+    private static void enqueueSectionRefreshWithNeighbors(ClientLevel level, int sectionX, int sectionY, int sectionZ) {
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    enqueueSectionRefresh(level, sectionX + dx, sectionY + dy, sectionZ + dz);
+                }
+            }
+        }
     }
 
     private static RendererUpdateLoop.BacklogSnapshot rendererBacklogSnapshot() {

@@ -26,20 +26,20 @@ import java.util.Set;
  * stall 面积压到一个明确、可调的预算边界内。</p>
  */
 final class RtSectionBlasCache implements AutoCloseable {
-    private static final int DEFAULT_MAX_BUILDS_PER_FRAME = 32;
-    private static final long DEFAULT_MAX_TRIANGLES_PER_FRAME = 768_000L;
-    private static final int DEFAULT_MAX_ASYNC_BUILDS_IN_FLIGHT = 8;
-    private static final int DEFAULT_MAX_ASYNC_BUILD_SECTIONS_IN_FLIGHT = 256;
-    private static final long DEFAULT_MAX_ASYNC_BUILD_BYTES_IN_FLIGHT = 512L * 1024L * 1024L;
+    private static final int DEFAULT_MAX_BUILDS_PER_FRAME = 128;
+    private static final long DEFAULT_MAX_TRIANGLES_PER_FRAME = 3_072_000L;
+    private static final int DEFAULT_MAX_ASYNC_BUILDS_IN_FLIGHT = 12;
+    private static final int DEFAULT_MAX_ASYNC_BUILD_SECTIONS_IN_FLIGHT = 512;
+    private static final long DEFAULT_MAX_ASYNC_BUILD_BYTES_IN_FLIGHT = 1024L * 1024L * 1024L;
     private static final long TARGET_BUILD_NANOS = 4_000_000L;
     private static final long HIGH_BUILD_NANOS = 8_000_000L;
     private static final int MIN_ADAPTIVE_BUILDS_PER_FRAME = 1;
     private static final long MIN_ADAPTIVE_TRIANGLES_PER_FRAME = 12_000L;
-    private static final int WARMUP_BUILD_DIVISOR = 8;
-    private static final int MIN_WARMUP_BUILDS = 2;
-    private static final int MAX_WARMUP_BUILDS = 8;
-    private static final long WARMUP_TRIANGLE_DIVISOR = 8L;
-    private static final long MAX_WARMUP_TRIANGLES = 192_000L;
+    private static final int WARMUP_BUILD_DIVISOR = 4;
+    private static final int MIN_WARMUP_BUILDS = 8;
+    private static final int MAX_WARMUP_BUILDS = 32;
+    private static final long WARMUP_TRIANGLE_DIVISOR = 4L;
+    private static final long MAX_WARMUP_TRIANGLES = 768_000L;
     private static final String MAX_BUILDS_PER_FRAME_PROPERTY = "mcvulkanrt.rt.sectionBlas.maxBuildsPerFrame";
     private static final String MAX_TRIANGLES_PER_FRAME_PROPERTY = "mcvulkanrt.rt.sectionBlas.maxTrianglesPerFrame";
     private static final String MAX_ASYNC_BUILDS_IN_FLIGHT_PROPERTY =
@@ -72,10 +72,7 @@ final class RtSectionBlasCache implements AutoCloseable {
     private final Map<SectionKey, Integer> sectionTriangleCounts = new HashMap<>();
     private final Map<SectionKey, Long> sectionBlasStorageBytes = new HashMap<>();
     private final Map<SectionKey, RtSceneMaterialTable.SectionMaterial> sectionMaterials = new HashMap<>();
-    private final Map<SectionKey, Integer> sectionMaterialSlots = new HashMap<>();
-    private final List<RtSceneMaterialTable.SectionMaterial> materialSlotContents = new ArrayList<>();
-    private final List<Integer> materialSlotFirstFaces = new ArrayList<>();
-    private final List<Integer> materialSlotFaceCapacities = new ArrayList<>();
+    private final MaterialSlotAllocator materialSlots = new MaterialSlotAllocator();
     private final List<RetiredSectionBlas> retiredSectionBlases = new ArrayList<>();
     private final List<PendingSectionBlasBuild> pendingAsyncBuilds = new ArrayList<>();
     private long appliedBatches;
@@ -107,7 +104,6 @@ final class RtSectionBlasCache implements AutoCloseable {
     private long totalAsyncBuildLatencyMillis;
     private int lastBuildBatchSections;
     private long lastBuildBatchTriangles;
-    private int materialFaceCapacity;
     private long revision;
     private boolean closed;
 
@@ -339,8 +335,16 @@ final class RtSectionBlasCache implements AutoCloseable {
                 + ", emptyMeshes=" + emptyMeshes
                 + ", cachedTriangles=" + cachedTriangles
                 + ", cachedBlasBytes=" + cachedBlasBytes
-                + ", materialSlots=" + materialSlotContents.size()
-                + ", materialFaceCapacity=" + materialFaceCapacity
+                + ", materialSlots=" + materialSlots.slotCount()
+                + ", activeMaterialSlots=" + materialSlots.activeSlotCount()
+                + ", freeMaterialSlots=" + materialSlots.freeSlotCount()
+                + ", reusedMaterialSlots=" + materialSlots.reusedSlotAllocations()
+                + ", materialFaceCapacity=" + materialSlots.faceCapacity()
+                + ", materialFaceFreeRanges=" + materialSlots.freeFaceRangeCount()
+                + ", materialFaceFreeCapacity=" + materialSlots.freeFaceCapacity()
+                + ", reusedMaterialFaceRanges=" + materialSlots.reusedFaceRangeAllocations()
+                + ", movedMaterialFaceRanges=" + materialSlots.movedFaceRangeAllocations()
+                + ", tailExtendedMaterialFaceRanges=" + materialSlots.tailExtendedFaceRangeAllocations()
                 + ", peakCachedBlasBytes=" + peakCachedBlasBytes
                 + ", cachedOverBudget=" + cachedResourcesOverBudget()
                 + ", evictedCachedSections=" + evictedCachedSections
@@ -399,7 +403,7 @@ final class RtSectionBlasCache implements AutoCloseable {
 
         List<RtAccelerationStructure.TlasInstance> instances = new ArrayList<>(entries.size());
         for (Map.Entry<SectionKey, RtAccelerationStructure> entry : entries) {
-            Integer materialSlot = sectionMaterialSlots.get(entry.getKey());
+            Integer materialSlot = materialSlots.slotFor(entry.getKey());
             if (materialSlot == null) {
                 throw new IllegalStateException("missing RT section material slot for " + entry.getKey());
             }
@@ -418,9 +422,9 @@ final class RtSectionBlasCache implements AutoCloseable {
                 revision,
                 instances,
                 RtSceneMaterialTable.Snapshot.fromMaterialSlots(
-                        materialSlotContents,
-                        materialSlotFirstFacesArray(),
-                        materialFaceCapacity,
+                        materialSlots.sectionMaterials(),
+                        materialSlots.firstFacesArray(),
+                        materialSlots.faceCapacity(),
                         revision,
                         sectionInstanceLayoutHash(entries)
                 ),
@@ -434,7 +438,7 @@ final class RtSectionBlasCache implements AutoCloseable {
         int result = 1;
         for (int index = 0; index < entries.size(); index++) {
             SectionKey key = entries.get(index).getKey();
-            Integer materialSlot = sectionMaterialSlots.get(key);
+            Integer materialSlot = materialSlots.slotFor(key);
             if (materialSlot == null) {
                 throw new IllegalStateException("missing RT section material slot for " + key);
             }
@@ -445,14 +449,6 @@ final class RtSectionBlasCache implements AutoCloseable {
             result = 31 * result + key.z();
         }
         return result;
-    }
-
-    private int[] materialSlotFirstFacesArray() {
-        int[] firstFaces = new int[materialSlotFirstFaces.size()];
-        for (int index = 0; index < materialSlotFirstFaces.size(); index++) {
-            firstFaces[index] = materialSlotFirstFaces.get(index);
-        }
-        return firstFaces;
     }
 
     synchronized TlasBuildStats snapshotTlasBuildStats() {
@@ -676,47 +672,19 @@ final class RtSectionBlasCache implements AutoCloseable {
     }
 
     private void updateMaterialSlot(SectionKey key, RtSceneMaterialTable.SectionMaterial material) {
-        Objects.requireNonNull(key, "key");
-        Objects.requireNonNull(material, "material");
-        int slot = materialSlot(key);
-        int requiredFaces = material.faceCount();
-        int currentCapacity = materialSlotFaceCapacities.get(slot);
-        if (requiredFaces > currentCapacity) {
-            materialSlotFirstFaces.set(slot, materialFaceCapacity);
-            materialSlotFaceCapacities.set(slot, requiredFaces);
-            materialFaceCapacity = checkedIntAdd(materialFaceCapacity, requiredFaces);
-        }
-        materialSlotContents.set(slot, material);
+        materialSlots.update(key, material);
     }
 
-    private int materialSlot(SectionKey key) {
-        Integer existingSlot = sectionMaterialSlots.get(key);
-        if (existingSlot != null) {
-            return existingSlot;
-        }
-        int slot = materialSlotContents.size();
-        sectionMaterialSlots.put(key, slot);
-        materialSlotContents.add(RtSceneMaterialTable.tombstoneSectionMaterial());
-        materialSlotFirstFaces.add(materialFaceCapacity);
-        materialSlotFaceCapacities.add(1);
-        materialFaceCapacity = checkedIntAdd(materialFaceCapacity, 1);
-        return slot;
+    static int grownMaterialSlotFaceCapacity(int currentCapacity, int requiredFaces) {
+        return MaterialSlotAllocator.grownFaceCapacity(currentCapacity, requiredFaces);
     }
 
     private void tombstoneMaterialSlot(SectionKey key) {
-        Integer slot = sectionMaterialSlots.get(key);
-        if (slot == null) {
-            return;
-        }
-        materialSlotContents.set(slot, RtSceneMaterialTable.tombstoneSectionMaterial());
+        materialSlots.release(key);
     }
 
     private void clearMaterialSlots() {
-        sectionMaterialSlots.clear();
-        materialSlotContents.clear();
-        materialSlotFirstFaces.clear();
-        materialSlotFaceCapacities.clear();
-        materialFaceCapacity = 0;
+        materialSlots.clear();
     }
 
     private static void closeUnappliedResultsSuppressing(
@@ -797,6 +765,28 @@ final class RtSectionBlasCache implements AutoCloseable {
 
     private static int checkedIntAdd(int left, int right) {
         int result = left + right;
+        if (((left ^ result) & (right ^ result)) < 0) {
+            throw new IllegalArgumentException("size overflow");
+        }
+        return result;
+    }
+
+    private static long alignUp(long value, long alignment) {
+        if (value <= 0L) {
+            throw new IllegalArgumentException("value must be positive");
+        }
+        if (alignment <= 0L) {
+            throw new IllegalArgumentException("alignment must be positive");
+        }
+        long remainder = value % alignment;
+        if (remainder == 0L) {
+            return value;
+        }
+        return checkedLongAdd(value, alignment - remainder);
+    }
+
+    private static long checkedLongAdd(long left, long right) {
+        long result = left + right;
         if (((left ^ result) & (right ^ result)) < 0) {
             throw new IllegalArgumentException("size overflow");
         }
@@ -1442,4 +1432,5 @@ final class RtSectionBlasCache implements AutoCloseable {
             accelerationStructure = Objects.requireNonNull(accelerationStructure, "accelerationStructure");
         }
     }
+
 }

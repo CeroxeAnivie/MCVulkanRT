@@ -22,7 +22,7 @@ public final class RenderObservationHooksSelfTest {
         prioritizesCameraAdjacentChunksDuringDrain();
         periodicallyDrainsOldestChunkToAvoidStarvation();
         adaptsChunkDrainBudgetToRendererBacklog();
-        throttlesDirtySectionRefreshesWhenRendererIsBusy();
+        drainsDirtySectionRefreshesUnderRendererBacklog();
         decodesMinecraftCameraOrientationHandedness();
         System.out.println("RenderObservationHooksSelfTest passed");
     }
@@ -130,22 +130,26 @@ public final class RenderObservationHooksSelfTest {
         }
     }
 
-    private static void throttlesDirtySectionRefreshesWhenRendererIsBusy() {
+    private static void drainsDirtySectionRefreshesUnderRendererBacklog() {
         String previousBudget = System.getProperty(MAX_DIRTY_SECTION_REFRESHES_PER_FRAME_PROPERTY);
         try {
             System.clearProperty(MAX_DIRTY_SECTION_REFRESHES_PER_FRAME_PROPERTY);
             require(RenderObservationHooks.dirtySectionRefreshBudgetThisFrame(backlog(0, 0, 0, 48, 64, 32)) == 2,
                     "empty backlog should use the production dirty-section refresh budget");
-            require(RenderObservationHooks.dirtySectionRefreshBudgetThisFrame(backlog(1, 0, 0, 48, 64, 32)) == 0,
-                    "pending scene sections should pause dirty-section refreshes");
-            require(RenderObservationHooks.dirtySectionRefreshBudgetThisFrame(backlog(0, 1, 0, 48, 64, 32)) == 0,
-                    "pending CPU builds should pause dirty-section refreshes");
-            require(RenderObservationHooks.dirtySectionRefreshBudgetThisFrame(backlog(0, 0, 1, 48, 64, 32)) == 0,
-                    "waiting completed builds should pause dirty-section refreshes");
+            require(RenderObservationHooks.dirtySectionRefreshBudgetThisFrame(backlog(1, 0, 0, 48, 64, 32)) == 1,
+                    "pending scene sections must not starve dirty-section refreshes");
+            require(RenderObservationHooks.dirtySectionRefreshBudgetThisFrame(backlog(0, 1, 0, 48, 64, 32)) == 1,
+                    "pending CPU builds must not starve dirty-section refreshes");
+            require(RenderObservationHooks.dirtySectionRefreshBudgetThisFrame(backlog(0, 0, 1, 48, 64, 32)) == 1,
+                    "waiting completed builds must not starve dirty-section refreshes");
 
             System.setProperty(MAX_DIRTY_SECTION_REFRESHES_PER_FRAME_PROPERTY, "6");
             require(RenderObservationHooks.dirtySectionRefreshBudgetThisFrame(backlog(0, 0, 0, 48, 64, 32)) == 6,
                     "empty backlog should honor configured dirty-section refresh budget");
+            require(RenderObservationHooks.dirtySectionRefreshBudgetThisFrame(backlog(32, 0, 0, 48, 64, 32)) == 3,
+                    "moderate renderer backlog should reduce but continue dirty-section refreshes");
+            require(RenderObservationHooks.dirtySectionRefreshBudgetThisFrame(backlog(192, 0, 0, 48, 64, 32)) == 1,
+                    "large renderer backlog should keep at least one dirty-section refresh moving");
         } finally {
             if (previousBudget == null) {
                 System.clearProperty(MAX_DIRTY_SECTION_REFRESHES_PER_FRAME_PROPERTY);

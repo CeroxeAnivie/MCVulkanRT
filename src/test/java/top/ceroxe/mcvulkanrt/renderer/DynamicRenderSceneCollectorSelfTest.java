@@ -10,6 +10,7 @@ public final class DynamicRenderSceneCollectorSelfTest {
     public static void main(String[] args) {
         coalescesRepeatedMinecraftFactsByStableId();
         emitsExplicitPositiveRevisionClearScene();
+        frameScopedCollectionClearsRetainedDynamicContent();
         clipsToGpuCapacityAndKeepsNearestFacts();
         rejectsInvalidLimits();
         sustainsHighPressureMcLikeFactChurn();
@@ -54,9 +55,33 @@ public final class DynamicRenderSceneCollectorSelfTest {
         require(collector.lastDrainSummary().clear(), "clear should be visible in summary");
     }
 
-    private static void clipsToGpuCapacityAndKeepsNearestFacts() {
+    private static void frameScopedCollectionClearsRetainedDynamicContent() {
         DynamicRenderSceneCollector collector = new DynamicRenderSceneCollector();
         RendererFrameState frameState = frameState(4L, 0.0D, 64.0D, 0.0D);
+
+        collector.beginFrameCollection();
+        collector.submitPrimitive(primitive(1L, 1.0D, 64.0D, -1.0D, 0xFFFFFFFF, "frame-entity"));
+        collector.endFrameCollection();
+        DynamicRenderScene content = collector.drain(frameState);
+        require(content.hasRenderContent(), "frame-scoped content should drain normally");
+
+        collector.beginFrameCollection();
+        collector.endFrameCollection();
+        DynamicRenderScene clear = collector.drain(frameState);
+        require(clear.revision() == content.revision() + 1L, "empty frame after content should advance revision");
+        require(clear.hasSceneUpdate(), "empty frame after content should be an explicit scene update");
+        require(!clear.hasRenderContent(), "empty frame after content must clear retained dynamic objects");
+        require(collector.lastDrainSummary().clear(), "frame-scoped empty drain should be summarized as clear");
+
+        collector.beginFrameCollection();
+        collector.endFrameCollection();
+        require(collector.drain(frameState).equals(DynamicRenderScene.empty()),
+                "consecutive empty frame should not spam clear revisions");
+    }
+
+    private static void clipsToGpuCapacityAndKeepsNearestFacts() {
+        DynamicRenderSceneCollector collector = new DynamicRenderSceneCollector();
+        RendererFrameState frameState = frameState(5L, 0.0D, 64.0D, 0.0D);
 
         for (int index = 0; index < DynamicRenderScene.MAX_GPU_PRIMITIVES + 8; index++) {
             double distance = index < 8 ? 500.0D + index : index - 8.0D;

@@ -45,6 +45,7 @@ import org.lwjgl.util.vma.VmaAllocatorCreateInfo;
 import org.lwjgl.util.vma.VmaVulkanFunctions;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameCommitPlan;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
 import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
@@ -62,10 +63,13 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * RTCore 鐨勭涓€鐗?native Vulkan device context銆? *
- * <p>杩欎釜 context 寤虹珛鐙珛鐨?Vulkan instance銆乴ogical device銆乹ueue銆乂MA allocator
- * 鍜岀涓€鎵?RT native resource锛岀敤鏉ヨ瘉鏄?capability gate 涔嬪悗鍙互鍙潬杩涘叆鐪熷疄
- * Vulkan RT 璋冪敤璺緞銆傚畠浼氬垱寤?RT pipeline銆乨escriptor銆乻torage image 鍜?SBT锛? * 浣嗕粛涓嶆嫢鏈?Minecraft window surface銆乻wapchain 鎴?final present銆?/p>
+ * Native Vulkan device context for RTCore.
+ *
+ * <p>This context creates the independent Vulkan instance, logical device,
+ * queues, VMA allocator and first RT resources after the capability gate has
+ * proved the hardware path. It owns the RT pipeline, descriptors, storage
+ * images and SBT, while presentation into Minecraft is still mediated by the
+ * renderer bridge and explicit interop probes.</p>
  */
 final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     private static final String APPLICATION_NAME = "MCVulkanRT";
@@ -414,15 +418,16 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     @Override
     public void acceptFrameUpdate(RendererFrameUpdate update) {
         Objects.requireNonNull(update, "update");
+        RendererFrameCommitPlan commitPlan = update.commitPlan();
         if (update.hasDynamicSceneUpdate()) {
             rayTracingPipeline.acceptDynamicSceneUpdate(update.dynamicScene());
             dynamicBlasCache.acceptDynamicScene(update.dynamicScene());
         }
-        if (update.hasTerrainChanges()) {
+        if (commitPlan.hasTerrainWork()) {
             sectionBlasCache.enqueue(
-                    update.meshResult().builtMeshes().values(),
-                    update.batch().removedSections(),
-                    update.batch().fullResyncRequested()
+                    commitPlan.sectionMeshes().values(),
+                    commitPlan.removedSections(),
+                    commitPlan.fullResyncRequested()
             );
         }
         boolean worldSceneDescriptorsCanBeUpdated = rayTracingPipeline.canUpdateWorldSceneDescriptors();
@@ -474,7 +479,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
                         && pendingMaterialOnlyBind == null
                         && deferredWorldSceneBind == null;
         boolean forceCurrentWorldTlas = consumeWorldTlasUrgency(update);
-        if (forceCurrentWorldTlas && update.hasTerrainChanges()) {
+        if (forceCurrentWorldTlas && update.commitPlan().hasTerrainWork()) {
             pendingInteractiveWorldSceneBindUrgency = true;
         }
         boolean forceWorldSceneBind = shouldSubmitUrgentWorldSceneBind(
@@ -521,13 +526,14 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
 
     private static boolean shouldDispatchBeforeBuildBudget(RendererFrameUpdate update) {
         Objects.requireNonNull(update, "update");
-        if (!update.hasTerrainChanges()) {
+        RendererFrameCommitPlan commitPlan = update.commitPlan();
+        if (!commitPlan.hasTerrainWork()) {
             return true;
         }
         SceneUpdateBatch batch = update.batch();
-        if (batch.fullResyncRequested()
-                || !batch.removedSections().isEmpty()
-                || !batch.unloadedChunks().isEmpty()
+        if (commitPlan.fullResyncRequested()
+                || !commitPlan.removedSections().isEmpty()
+                || !commitPlan.unloadedChunks().isEmpty()
                 || batch.hasBatchSectionRemovalSource()) {
             return false;
         }
@@ -542,7 +548,7 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     }
 
     private boolean consumeWorldTlasUrgency(RendererFrameUpdate update) {
-        if (!update.hasTerrainChanges()) {
+        if (!update.commitPlan().hasTerrainWork()) {
             return consumeDynamicWorldTlasUrgency(update);
         }
         SceneUpdateBatch batch = update.batch();
@@ -1289,7 +1295,12 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
         return new RtSceneReadiness(
                 unboundUpdate.previousTopLevelAccelerationStructure() != null,
                 readiness.observedInstances(),
+                readiness.observedSectionInstances(),
+                readiness.observedDynamicInstances(),
+                unboundUpdate.previousSectionInstanceCount(),
+                unboundUpdate.previousDynamicInstanceCount(),
                 readiness.pendingRtSectionBuilds(),
+                readiness.pendingRtDynamicBuild(),
                 readiness.pendingRtTriangles(),
                 readiness.cachedRtTriangles(),
                 unboundUpdate.previousRevision(),

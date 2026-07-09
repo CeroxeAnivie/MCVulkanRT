@@ -49,6 +49,8 @@ public final class RtNativeGpuThroughputSelfTest {
     private static final int MAX_INITIAL_PUMP_FRAMES = intProperty("mcvulkanrt.rt.gpuThroughput.maxInitialPumpFrames", 2400);
     private static final int MAX_DRAIN_PUMP_FRAMES = intProperty("mcvulkanrt.rt.gpuThroughput.maxDrainPumpFrames", 12000);
     private static final double MIN_COMPLETED_FPS = doubleProperty("mcvulkanrt.rt.gpuThroughput.minCompletedFps", 1000.0D);
+    private static final int MIN_GPU_ONLY_COMPLETED_FRAMES =
+            intProperty("mcvulkanrt.rt.gpuThroughput.minGpuOnlyCompletedFrames", 512);
     private static final int MC_PRESSURE_MUTATION_PERIOD_FRAMES =
             intProperty("mcvulkanrt.rt.gpuThroughput.mcMutationPeriodFrames", 8);
     private static final int MC_PRESSURE_MUTATION_SECTIONS =
@@ -82,9 +84,13 @@ public final class RtNativeGpuThroughputSelfTest {
                     "GPU-only RT throughput is below the 1000+ fps gate"
                             + ", averageCompletedFps=" + result.averageCompletedFps()
                             + ", minCompletedFps=" + MIN_COMPLETED_FPS
+                            + ", minGpuOnlyCompletedFrames=" + MIN_GPU_ONLY_COMPLETED_FRAMES
                             + ", completedFrames=" + result.completedFrames()
                             + ", submittedFrames=" + result.submittedFrames()
+                            + ", residentPumpFrames=" + result.residentPumpFrames()
                             + ", terrainMutationSections=" + result.terrainMutationSections()
+                            + ", pressureFrameUpdates=" + result.pressureFrameUpdates()
+                            + ", pressureElapsedMillis=" + result.pressureElapsedNanos() / 1_000_000L
                             + ", elapsedMillis=" + result.elapsedNanos() / 1_000_000L
                             + ", activity=" + result.activity().asLogFragment()
                             + ", readiness=" + result.readiness().asLogFragment()
@@ -95,8 +101,11 @@ public final class RtNativeGpuThroughputSelfTest {
                     + ", output=" + OUTPUT_WIDTH + "x" + OUTPUT_HEIGHT
                     + ", submittedFrames=" + result.submittedFrames()
                     + ", completedFrames=" + result.completedFrames()
+                    + ", residentPumpFrames=" + result.residentPumpFrames()
                     + ", averageCompletedFps=" + result.averageCompletedFps()
                     + ", terrainMutationSections=" + result.terrainMutationSections()
+                    + ", pressureFrameUpdates=" + result.pressureFrameUpdates()
+                    + ", pressureElapsedMillis=" + result.pressureElapsedNanos() / 1_000_000L
                     + ", diagnostic=" + diagnostic.asLogFragment()
                     + ", diagnosticPng=" + SNAPSHOT_PATH
                     + ", activity=" + result.activity().asLogFragment()
@@ -137,26 +146,58 @@ public final class RtNativeGpuThroughputSelfTest {
             }
             drainPendingFrames(rtCore, 20_000L, "GPU-only throughput warmup drain");
 
-            long startDispatches = rtCore.runtimeActivity().frameDispatches();
-            long startNanos = System.nanoTime();
+            long pressureStartNanos = System.nanoTime();
             int terrainMutationSections = 0;
+            int pressureFrameUpdates = 0;
             for (int frame = 0; frame < MEASURED_VALID_FRAMES; frame++) {
                 RendererFrameUpdate update = scene.pressureUpdate(30_000L + frame, frame);
                 if (update.hasTerrainChanges()) {
                     terrainMutationSections += update.batch().dirtySectionCount();
+                    pressureFrameUpdates++;
                 }
                 rtCore.acceptFrameUpdate(update);
             }
             drainSceneAndFrames(rtCore, 40_000L, "GPU-only throughput measured drain");
+            long pressureElapsedNanos = Math.max(1L, System.nanoTime() - pressureStartNanos);
+
+            long startDispatches = rtCore.runtimeActivity().frameDispatches();
+            long startNanos = System.nanoTime();
+            int residentPumpFrames = 0;
+            long submittedFrames = 0L;
+            for (; residentPumpFrames < MAX_DRAIN_PUMP_FRAMES; residentPumpFrames++) {
+                rtCore.acceptFrameUpdate(emptyUpdate(60_000L + residentPumpFrames));
+                submittedFrames = rtCore.runtimeActivity().frameDispatches() - startDispatches;
+                if (submittedFrames >= MIN_GPU_ONLY_COMPLETED_FRAMES) {
+                    residentPumpFrames++;
+                    break;
+                }
+                requireReady(rtCore, "GPU-only throughput resident frame pump");
+            }
+            drainPendingFrames(rtCore, 70_000L, "GPU-only throughput resident frame drain");
             long elapsedNanos = Math.max(1L, System.nanoTime() - startNanos);
 
-            long submittedFrames = rtCore.runtimeActivity().frameDispatches() - startDispatches;
+            submittedFrames = rtCore.runtimeActivity().frameDispatches() - startDispatches;
             long completedFrames = submittedFrames;
             require(
                     completedFrames > 0L && submittedFrames > 0L,
                     "GPU-only throughput gate did not submit and complete RT frames"
                             + ", completedFrames=" + completedFrames
                             + ", submittedFrames=" + submittedFrames
+                            + ", summary=" + rtCore.summary().asLogFragment()
+            );
+            require(
+                    completedFrames >= MIN_GPU_ONLY_COMPLETED_FRAMES,
+                    "GPU-only throughput gate completed too few resident frames for a stable 1000+ fps measurement"
+                            + ", completedFrames=" + completedFrames
+                            + ", minGpuOnlyCompletedFrames=" + MIN_GPU_ONLY_COMPLETED_FRAMES
+                            + ", submittedFrames=" + submittedFrames
+                            + ", activity=" + rtCore.runtimeActivity().asLogFragment()
+                            + ", summary=" + rtCore.summary().asLogFragment()
+            );
+            require(
+                    rtCore.runtimeActivity().frameReadbacks() == 0L,
+                    "GPU-only throughput gate must not use CPU frame readbacks"
+                            + ", activity=" + rtCore.runtimeActivity().asLogFragment()
                             + ", summary=" + rtCore.summary().asLogFragment()
             );
             require(
@@ -172,6 +213,10 @@ public final class RtNativeGpuThroughputSelfTest {
                     "MC pressure throughput did not inject any terrain/material/fluid mutations"
             );
             require(
+                    pressureFrameUpdates > 0,
+                    "MC pressure throughput did not execute any dynamic terrain/material update frames"
+            );
+            require(
                     RtSceneReadiness.READY_REASON.equals(rtCore.sceneReadiness().frameDispatchBlockReason(throughputBacklog())),
                     "MC pressure throughput ended with stale TLAS/material state"
                             + ", terrainMutationSections=" + terrainMutationSections
@@ -185,7 +230,10 @@ public final class RtNativeGpuThroughputSelfTest {
                     submittedFrames,
                     elapsedNanos,
                     completedFrames * 1_000_000_000.0D / elapsedNanos,
+                    residentPumpFrames,
                     terrainMutationSections,
+                    pressureFrameUpdates,
+                    pressureElapsedNanos,
                     rtCore.runtimeActivity(),
                     rtCore.sceneReadiness(),
                     rtCore.summary()
@@ -766,7 +814,7 @@ public final class RtNativeGpuThroughputSelfTest {
         set(previous, "mcvulkanrt.rt.output.readback.interval", readbackEnabled ? "1" : "1000000");
         set(previous, "mcvulkanrt.rt.output.dispatchInterval", "1");
         set(previous, "mcvulkanrt.rt.output.externalSemaphore.enabled", "false");
-        set(previous, "mcvulkanrt.rt.output.frameResourceRingSize", "6");
+        set(previous, "mcvulkanrt.rt.output.frameResourceRingSize", "24");
         set(previous, "mcvulkanrt.rt.output.width", Integer.toString(OUTPUT_WIDTH));
         set(previous, "mcvulkanrt.rt.output.height", Integer.toString(OUTPUT_HEIGHT));
         set(previous, "mcvulkanrt.rt.output.maxPixels", Integer.toString(OUTPUT_WIDTH * OUTPUT_HEIGHT));
@@ -876,7 +924,10 @@ public final class RtNativeGpuThroughputSelfTest {
             long submittedFrames,
             long elapsedNanos,
             double averageCompletedFps,
+            int residentPumpFrames,
             int terrainMutationSections,
+            int pressureFrameUpdates,
+            long pressureElapsedNanos,
             RtCore.RuntimeActivity activity,
             RtSceneReadiness readiness,
             RtCore.Summary summary

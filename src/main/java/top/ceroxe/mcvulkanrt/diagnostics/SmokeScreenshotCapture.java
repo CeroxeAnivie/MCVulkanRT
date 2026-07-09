@@ -94,6 +94,10 @@ public final class SmokeScreenshotCapture {
         return sanitized.toLowerCase(Locale.ROOT).endsWith(".png") ? sanitized : sanitized + ".png";
     }
 
+    static boolean screenshotRequested() {
+        return requested.get();
+    }
+
     private static boolean worldReady(Minecraft minecraft) {
         return minecraft != null
                 && minecraft.isGameLoadFinished()

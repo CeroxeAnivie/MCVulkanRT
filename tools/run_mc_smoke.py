@@ -50,6 +50,7 @@ RAY_TRACING_RUNTIME_FRAME_MARKER = "rt frame snapshot ready:"
 RT_PRESENTATION_MARKER = "rt presentation frame ready:"
 RT_PRESENTATION_SHARED_BLIT_MARKER = "rt gpu shared presentation frame ready:"
 RT_RENDER_REPLACEMENT_MARKER = "rt render replacement frame accepted:"
+RT_RENDER_REPLACEMENT_PRE_TAKEOVER_MARKER = "rt render replacement pre-takeover deferred:"
 RT_RENDER_REPLACEMENT_FAIL_CLOSED_MARKER = "rt render replacement fail-closed:"
 RT_RENDER_REPLACEMENT_VANILLA_FALLBACK_MARKER = "rt render replacement vanilla fallback:"
 RT_PRESENTATION_GATED_MARKER = "rt presentation gated"
@@ -67,11 +68,14 @@ EARLY_FAILURE_MARKERS = (
     "rtCoreState=DISABLED_BACKEND_FAILURE",
 )
 FORBIDDEN_RENDER_REPLACEMENT_MARKERS = (
+    RT_RENDER_REPLACEMENT_FAIL_CLOSED_MARKER,
     RT_RENDER_REPLACEMENT_VANILLA_FALLBACK_MARKER,
     "lastSharedLag=staleVisualHoldFrame",
     "staleVisualHoldFrame:",
 )
 FORBIDDEN_RENDER_REPLACEMENT_COUNTERS = (
+    "failClosed",
+    "clearedFailClosed",
     "vanillaFallback",
     "visualHeldStaleBlits",
 )
@@ -343,6 +347,17 @@ def sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8", errors="replace")).hexdigest()[:16]
 
 
+def positive_int_argument(value: str, name: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as ex:
+        fail(f"{name} must be a positive integer: {value}")
+        raise AssertionError("unreachable") from ex
+    if parsed <= 0:
+        fail(f"{name} must be a positive integer: {value}")
+    return parsed
+
+
 def main() -> int:
     force_utf8_stdio()
     args = parse_args()
@@ -350,6 +365,16 @@ def main() -> int:
         fail("--disable-render-replacement and --enable-render-replacement are mutually exclusive")
     if args.disable_render_replacement and args.require_render_replacement:
         fail("--disable-render-replacement and --require-render-replacement are mutually exclusive")
+    if args.detach_after_markers and args.require_sustained_visual_stability:
+        fail("--detach-after-markers cannot prove --require-sustained-visual-stability")
+    if args.rt_frame_resource_ring_size != 0 and not 2 <= args.rt_frame_resource_ring_size <= 24:
+        fail("--rt-frame-resource-ring-size must be 0 or within the engine-supported 2..24 range")
+    if args.smoke_max_fps < 0:
+        fail("--smoke-max-fps must be non-negative")
+    if args.warmup_frame_time_min_world_frames < 0:
+        fail("--warmup-frame-time-min-world-frames must be non-negative")
+    smoke_override_width = positive_int_argument(args.width, "--width")
+    smoke_override_height = positive_int_argument(args.height, "--height")
     version_dir = args.version_dir.resolve()
     metadata_path = version_dir / f"{version_dir.name}.json"
     if not metadata_path.is_file():
@@ -416,7 +441,11 @@ def main() -> int:
         "is_quick_play_realms": False,
     }
 
-    jvm_args = expand_argument_list(metadata.get("arguments", {}).get("jvm", []), variables, features)
+    java_major = detect_java_major_version(java_exe)
+    jvm_args = filter_jvm_args_for_java(
+        expand_argument_list(metadata.get("arguments", {}).get("jvm", []), variables, features),
+        java_major,
+    )
     game_args = expand_argument_list(metadata.get("arguments", {}).get("game", []), variables, features)
     smoke_screenshot_name = screenshot_filename(args.smoke_screenshot_name)
     smoke_screenshot_path = (
@@ -446,10 +475,22 @@ def main() -> int:
         or args.require_render_replacement
         or args.require_gpu_shared_presentation
     )
+    strict_frame_diagnostics_requested = (
+        args.require_sustained_visual_stability
+        or args.require_fast_rt_warmup
+    )
     command = [
         str(java_exe),
         "-Dfile.encoding=UTF-8",
         "-Dmcvulkanrt.disableVulkanRtCapabilityProbe=false",
+        *(
+            [
+                "-Dmcvulkanrt.telemetry.pipelineStatusSlowFrameInterval=1",
+                "-Dmcvulkanrt.telemetry.slowFrameLogInterval=1",
+            ]
+            if strict_frame_diagnostics_requested
+            else []
+        ),
         *(
             ["-Dmcvulkanrt.presentation.enabled=true"]
             if presentation_requested
@@ -468,6 +509,16 @@ def main() -> int:
         *(
             ["-Dmcvulkanrt.rt.output.readback.enabled=true"]
             if args.require_runtime_frame
+            else []
+        ),
+        *(
+            [f"-Dmcvulkanrt.smoke.frameLimitOverride={args.smoke_max_fps}"]
+            if args.smoke_max_fps > 0
+            else []
+        ),
+        *(
+            [f"-Dmcvulkanrt.rt.output.frameResourceRingSize={args.rt_frame_resource_ring_size}"]
+            if args.rt_frame_resource_ring_size != 0
             else []
         ),
         *(
@@ -515,7 +566,7 @@ def main() -> int:
             else []
         ),
         f"-Xmx{args.max_heap}",
-        *([] if args.use_jvmci_compiler else ["-XX:-UseJVMCICompiler"]),
+        *([] if args.use_jvmci_compiler else ["-XX:+UnlockExperimentalVMOptions", "-XX:-UseJVMCICompiler"]),
         *jvm_args,
         metadata["mainClass"],
         *game_args,
@@ -565,25 +616,43 @@ def main() -> int:
         expected_markers = (*expected_markers, RT_PRESENTATION_MARKER, RT_RENDER_REPLACEMENT_MARKER)
     expected_markers = unique_markers(expected_markers)
 
-    return run_and_watch(
-        command=command,
-        java_exe=java_exe,
-        game_dir=version_dir,
-        timeout_seconds=args.timeout,
-        expected_markers=expected_markers,
-        keep_natives=args.keep_natives,
-        natives_dir=natives_dir,
-        prefer_high_performance_gpu=args.prefer_high_performance_gpu,
-        detach_after_markers=args.detach_after_markers,
-        hold_after_markers=args.hold_after_markers,
-        runtime_audit_enabled=args.runtime_audit_enabled,
-        runtime_audit_interval=args.runtime_audit_interval,
-        smoke_screenshot_path=smoke_screenshot_path,
-        smoke_world_dir=smoke_world_dir,
-        smoke_world_mode=smoke_world_mode,
-        cleanup_smoke_world=cleanup_smoke_world,
-        auto_create_smoke_world=auto_create_smoke_world,
-    )
+    with temporary_smoke_options(
+        version_dir,
+        max_fps=args.smoke_max_fps,
+        disable_vsync=args.smoke_disable_vsync,
+        override_width=smoke_override_width,
+        override_height=smoke_override_height,
+    ):
+        return run_and_watch(
+            command=command,
+            java_exe=java_exe,
+            game_dir=version_dir,
+            timeout_seconds=args.timeout,
+            expected_markers=expected_markers,
+            keep_natives=args.keep_natives,
+            natives_dir=natives_dir,
+            prefer_high_performance_gpu=args.prefer_high_performance_gpu,
+            detach_after_markers=args.detach_after_markers,
+            hold_after_markers=args.hold_after_markers,
+            runtime_audit_enabled=args.runtime_audit_enabled,
+            runtime_audit_interval=args.runtime_audit_interval,
+            smoke_screenshot_path=smoke_screenshot_path,
+            smoke_world_dir=smoke_world_dir,
+            smoke_world_mode=smoke_world_mode,
+            cleanup_smoke_world=cleanup_smoke_world,
+            auto_create_smoke_world=auto_create_smoke_world,
+            require_sustained_visual_stability=args.require_sustained_visual_stability,
+            sustained_min_current_fps=args.sustained_min_current_fps,
+            sustained_min_presentation_fps=args.sustained_min_presentation_fps,
+            sustained_max_current_frame_millis=args.sustained_max_current_frame_millis,
+            sustained_max_observed_frame_millis=args.sustained_max_observed_frame_millis,
+            sustained_max_frame_readbacks=args.sustained_max_frame_readbacks,
+            require_fast_rt_warmup=args.require_fast_rt_warmup or args.require_sustained_visual_stability,
+            warmup_max_seconds=args.warmup_max_seconds,
+            warmup_min_current_fps=args.warmup_min_current_fps,
+            warmup_max_current_frame_millis=args.warmup_max_current_frame_millis,
+            warmup_frame_time_min_world_frames=args.warmup_frame_time_min_world_frames,
+        )
 
 
 def force_utf8_stdio() -> None:
@@ -602,6 +671,20 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--width", default="854", help="Minecraft window width for custom resolution.")
     parser.add_argument("--height", default="480", help="Minecraft window height for custom resolution.")
     parser.add_argument("--max-heap", default="2G", help="Maximum Java heap for the smoke client.")
+    parser.add_argument(
+        "--smoke-max-fps",
+        type=int,
+        default=0,
+        help=(
+            "Temporarily override this isolated version's options.txt maxFps for the smoke process; "
+            "the original file is restored after the client exits. Use 0 to leave it unchanged."
+        ),
+    )
+    parser.add_argument(
+        "--smoke-disable-vsync",
+        action="store_true",
+        help="Temporarily force enableVsync:false in this isolated version's options.txt during smoke.",
+    )
     parser.add_argument(
         "--quick-play-singleplayer",
         default="",
@@ -669,8 +752,8 @@ def parse_args() -> argparse.Namespace:
         "--enable-presentation",
         action="store_true",
         help=(
-            "Enable RT readback and visual-output gate evaluation. Main-screen blit stays blocked "
-            "unless --enable-visual-output-experiment is also set."
+            "Enable RT presentation and visual-output gate evaluation. CPU readback is only enabled by "
+            "--require-runtime-frame or explicit mcvulkanrt.* readback properties."
         ),
     )
     parser.add_argument(
@@ -761,8 +844,9 @@ def parse_args() -> argparse.Namespace:
         "--enable-render-replacement",
         action="store_true",
         help=(
-            "Exercise the guarded LevelRenderer replacement path. Rejected RT frames fail closed; "
-            "vanilla/OpenGL fallback is treated as a smoke failure."
+            "Exercise the guarded LevelRenderer replacement path. After RT owns the target, transient "
+            "rejects must hold the committed RT front buffer; blue fail-closed clears and vanilla/OpenGL "
+            "fallback are smoke failures."
         ),
     )
     parser.add_argument(
@@ -786,6 +870,15 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help=(
             "Allow experimental RT frames to touch the main render target. Use only for bounded visual tests."
+        ),
+    )
+    parser.add_argument(
+        "--rt-frame-resource-ring-size",
+        type=int,
+        default=12,
+        help=(
+            "RT output frame-slot ring passed to the client smoke run. 12 matches the GPU-shared "
+            "render-replacement default; use 0 to let the engine choose."
         ),
     )
     parser.add_argument(
@@ -822,6 +915,82 @@ def parse_args() -> argparse.Namespace:
         default=5.0,
         help="Seconds between read-only runtime audit samples while the smoke client is alive.",
     )
+    parser.add_argument(
+        "--require-sustained-visual-stability",
+        action="store_true",
+        help=(
+            "After all markers are observed, keep the client alive until --timeout and fail on blue "
+            "fail-closed clears, stale visual holds, excessive readbacks, or low sustained presentation FPS."
+        ),
+    )
+    parser.add_argument(
+        "--sustained-min-current-fps",
+        type=float,
+        default=90.0,
+        help="Minimum latest in-game FPS sample after RT replacement has been accepted; use 0 to disable.",
+    )
+    parser.add_argument(
+        "--sustained-min-presentation-fps",
+        type=float,
+        default=90.0,
+        help="Minimum RT presentation bridge FPS after RT replacement has been accepted; use 0 to disable.",
+    )
+    parser.add_argument(
+        "--sustained-max-current-frame-millis",
+        type=float,
+        default=50.0,
+        help="Maximum latest in-game frame time sample after RT replacement acceptance; use 0 to disable.",
+    )
+    parser.add_argument(
+        "--sustained-max-observed-frame-millis",
+        type=float,
+        default=250.0,
+        help=(
+            "Maximum observed in-game frame-time spike after RT replacement acceptance; use 0 to disable. "
+            "This checks slow-frame/status samples instead of only the final latest sample."
+        ),
+    )
+    parser.add_argument(
+        "--sustained-max-frame-readbacks",
+        type=int,
+        default=4,
+        help="Maximum RT CPU frame readbacks allowed during GPU-shared sustained visual smoke.",
+    )
+    parser.add_argument(
+        "--require-fast-rt-warmup",
+        action="store_true",
+        help=(
+            "Fail if render replacement stays in RT WARMUP too long before the first accepted/shared RT frame. "
+            "This is implied by --require-sustained-visual-stability."
+        ),
+    )
+    parser.add_argument(
+        "--warmup-max-seconds",
+        type=float,
+        default=5.0,
+        help="Maximum seconds from first render-replacement warmup deferral to first accepted/shared RT frame.",
+    )
+    parser.add_argument(
+        "--warmup-min-current-fps",
+        type=float,
+        default=0.0,
+        help="Minimum latest in-game FPS sample while RT render replacement is warming up; use 0 to disable.",
+    )
+    parser.add_argument(
+        "--warmup-max-current-frame-millis",
+        type=float,
+        default=250.0,
+        help="Maximum in-game frame time sample while RT render replacement is warming up; use 0 to disable.",
+    )
+    parser.add_argument(
+        "--warmup-frame-time-min-world-frames",
+        type=int,
+        default=8,
+        help=(
+            "Ignore Minecraft's first N world frames for warmup frame-time spike checks while still enforcing "
+            "--warmup-max-seconds from world entry. This keeps chunk-load entry spikes separate from RT warmup."
+        ),
+    )
     parser.set_defaults(prefer_high_performance_gpu=True, require_nvidia_device=True)
     return parser.parse_args()
 
@@ -846,6 +1015,41 @@ def resolve_java(explicit: Path | None) -> Path:
         return Path(path_java).resolve()
 
     fail("java executable not found; pass --java or set JAVA_HOME")
+
+
+def detect_java_major_version(java_exe: Path) -> int:
+    try:
+        completed = subprocess.run(
+            [str(java_exe), "-version"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    version_text = f"{completed.stdout}\n{completed.stderr}"
+    match = re.search(r'version "([^"]+)"', version_text)
+    if not match:
+        match = re.search(r"\b(?:openjdk|java)\s+([0-9][^\s]*)", version_text, re.IGNORECASE)
+    if not match:
+        return 0
+    version = match.group(1)
+    if version.startswith("1."):
+        legacy = re.match(r"1\.([0-9]+)", version)
+        return int(legacy.group(1)) if legacy else 0
+    modern = re.match(r"([0-9]+)", version)
+    return int(modern.group(1)) if modern else 0
+
+
+def filter_jvm_args_for_java(jvm_args: list[str], java_major: int) -> list[str]:
+    filtered: list[str] = []
+    for arg in jvm_args:
+        if arg == "--sun-misc-unsafe-memory-access=allow" and 0 < java_major < 24:
+            print(f"filtered_jvm_arg={{arg={arg}, javaMajor={java_major}, reason=requiresJava24Plus}}")
+            continue
+        filtered.append(arg)
+    return filtered
 
 
 def prepare_native_dirs(natives_dir: Path) -> None:
@@ -1137,6 +1341,17 @@ def run_and_watch(
     smoke_world_mode: str,
     cleanup_smoke_world: bool,
     auto_create_smoke_world: bool,
+    require_sustained_visual_stability: bool,
+    sustained_min_current_fps: float,
+    sustained_min_presentation_fps: float,
+    sustained_max_current_frame_millis: float,
+    sustained_max_observed_frame_millis: float,
+    sustained_max_frame_readbacks: int,
+    require_fast_rt_warmup: bool,
+    warmup_max_seconds: float,
+    warmup_min_current_fps: float,
+    warmup_max_current_frame_millis: float,
+    warmup_frame_time_min_world_frames: int,
 ) -> int:
     log_path = game_dir / "logs" / "latest.log"
     start_time = time.time()
@@ -1183,6 +1398,17 @@ def run_and_watch(
             smoke_screenshot_path=smoke_screenshot_path,
             smoke_world_dir=smoke_world_dir,
             cleanup_smoke_world=cleanup_smoke_world,
+            require_sustained_visual_stability=require_sustained_visual_stability,
+            sustained_min_current_fps=sustained_min_current_fps,
+            sustained_min_presentation_fps=sustained_min_presentation_fps,
+            sustained_max_current_frame_millis=sustained_max_current_frame_millis,
+            sustained_max_observed_frame_millis=sustained_max_observed_frame_millis,
+            sustained_max_frame_readbacks=sustained_max_frame_readbacks,
+            require_fast_rt_warmup=require_fast_rt_warmup,
+            warmup_max_seconds=warmup_max_seconds,
+            warmup_min_current_fps=warmup_min_current_fps,
+            warmup_max_current_frame_millis=warmup_max_current_frame_millis,
+            warmup_frame_time_min_world_frames=warmup_frame_time_min_world_frames,
         )
 
 
@@ -1205,6 +1431,17 @@ def watch_process(
     smoke_screenshot_path: Path | None,
     smoke_world_dir: Path | None,
     cleanup_smoke_world: bool,
+    require_sustained_visual_stability: bool,
+    sustained_min_current_fps: float,
+    sustained_min_presentation_fps: float,
+    sustained_max_current_frame_millis: float,
+    sustained_max_observed_frame_millis: float,
+    sustained_max_frame_readbacks: int,
+    require_fast_rt_warmup: bool,
+    warmup_max_seconds: float,
+    warmup_min_current_fps: float,
+    warmup_max_current_frame_millis: float,
+    warmup_frame_time_min_world_frames: int,
 ) -> int:
     found: set[str] = set()
     markers_reported = False
@@ -1238,6 +1475,28 @@ def watch_process(
                     terminated_by_harness=True,
                 )
                 return 1
+            warmup_reason = fast_rt_warmup_smoke_reason(
+                log_text,
+                warmup_max_seconds,
+                warmup_min_current_fps,
+                warmup_max_current_frame_millis,
+                warmup_frame_time_min_world_frames,
+            ) if require_fast_rt_warmup else ""
+            if warmup_reason:
+                runtime_audit.sample(force=True)
+                return_code = terminate_process(process)
+                print(f"fast_rt_warmup_smoke_log={warmup_reason}")
+                print_result(
+                    found,
+                    expected_markers,
+                    return_code,
+                    log_text,
+                    read_output_tail(output_path),
+                    runtime_audit.summary_lines(),
+                    screenshot_summary(smoke_screenshot_path, start_time),
+                    terminated_by_harness=True,
+                )
+                return 1
             if len(found) == len(expected_markers):
                 runtime_audit.sample(force=True)
                 if detach_after_markers:
@@ -1253,13 +1512,32 @@ def watch_process(
                         detached_by_harness=True,
                     )
                     return 0
-                if hold_after_markers:
+                if hold_after_markers or require_sustained_visual_stability:
                     if not markers_reported:
                         print("all expected markers observed; holding process until timeout")
                         markers_reported = True
                     return_code = process.poll()
                     if return_code is not None:
                         runtime_audit.sample(force=True)
+                        sustained_reason = sustained_visual_smoke_reason(
+                            log_text,
+                            sustained_min_current_fps,
+                            sustained_min_presentation_fps,
+                            sustained_max_current_frame_millis,
+                            sustained_max_observed_frame_millis,
+                            sustained_max_frame_readbacks,
+                        ) if require_sustained_visual_stability else ""
+                        warmup_reason = fast_rt_warmup_smoke_reason(
+                            log_text,
+                            warmup_max_seconds,
+                            warmup_min_current_fps,
+                            warmup_max_current_frame_millis,
+                            warmup_frame_time_min_world_frames,
+                        ) if require_fast_rt_warmup else ""
+                        if sustained_reason:
+                            print(f"sustained_visual_smoke_log={sustained_reason}")
+                        if warmup_reason:
+                            print(f"fast_rt_warmup_smoke_log={warmup_reason}")
                         print_result(
                             found,
                             expected_markers,
@@ -1269,7 +1547,7 @@ def watch_process(
                             runtime_audit.summary_lines(),
                             screenshot_summary(smoke_screenshot_path, start_time),
                         )
-                        return 0 if return_code == 0 else 1
+                        return 0 if return_code == 0 and not sustained_reason and not warmup_reason else 1
                     time.sleep(0.5)
                     continue
                 print("all expected markers observed")
@@ -1326,6 +1604,27 @@ def watch_process(
         forbidden_reason = forbidden_smoke_reason(log_text)
         if forbidden_reason:
             print(f"forbidden_smoke_log={forbidden_reason}")
+            harness_success = False
+        warmup_reason = fast_rt_warmup_smoke_reason(
+            log_text,
+            warmup_max_seconds,
+            warmup_min_current_fps,
+            warmup_max_current_frame_millis,
+            warmup_frame_time_min_world_frames,
+        ) if require_fast_rt_warmup else ""
+        if warmup_reason:
+            print(f"fast_rt_warmup_smoke_log={warmup_reason}")
+            harness_success = False
+        sustained_reason = sustained_visual_smoke_reason(
+            log_text,
+            sustained_min_current_fps,
+            sustained_min_presentation_fps,
+            sustained_max_current_frame_millis,
+            sustained_max_observed_frame_millis,
+            sustained_max_frame_readbacks,
+        ) if require_sustained_visual_stability else ""
+        if sustained_reason:
+            print(f"sustained_visual_smoke_log={sustained_reason}")
             harness_success = False
         print_result(
             found,
@@ -1407,7 +1706,24 @@ def read_fresh_log(log_path: Path, start_time: float) -> str:
 
 
 def markers_in_log(log_text: str, expected_markers: tuple[str, ...]) -> set[str]:
-    return {marker for marker in expected_markers if marker in log_text}
+    return {marker for marker in expected_markers if marker_present(log_text, marker)}
+
+
+def marker_present(log_text: str, marker: str) -> bool:
+    if marker in log_text:
+        return True
+    if marker == OPENGL_EXTERNAL_MEMORY_INTEROP_MARKER:
+        return structured_probe_ready(log_text, "externalMemoryProbe")
+    if marker == OPENGL_EXTERNAL_SEMAPHORE_INTEROP_MARKER:
+        return structured_probe_ready(log_text, "externalSemaphoreProbe")
+    return False
+
+
+def structured_probe_ready(log_text: str, probe_name: str) -> bool:
+    return re.search(
+        rf"{re.escape(probe_name)}\{{[^}}\n]*successful=true[^}}\n]*reason=ready",
+        log_text,
+    ) is not None
 
 
 def forbidden_smoke_reason(log_text: str) -> str:
@@ -1420,8 +1736,293 @@ def forbidden_smoke_reason(log_text: str) -> str:
     return ""
 
 
+@contextlib.contextmanager
+def temporary_smoke_options(
+    version_dir: Path,
+    *,
+    max_fps: int,
+    disable_vsync: bool,
+    override_width: int,
+    override_height: int,
+):
+    updates: dict[str, str] = {}
+    if disable_vsync:
+        updates["enableVsync"] = "false"
+    if max_fps > 0:
+        updates["maxFps"] = str(max_fps)
+    if override_width > 0 and override_height > 0:
+        updates["fullscreen"] = "false"
+        updates["exclusiveFullscreen"] = "false"
+        updates["overrideWidth"] = str(override_width)
+        updates["overrideHeight"] = str(override_height)
+    if not updates:
+        yield
+        return
+
+    options_path = version_dir / "options.txt"
+    original_exists = options_path.exists()
+    original_text = options_path.read_text(encoding="utf-8", errors="replace") if original_exists else ""
+    updated_text = upsert_minecraft_options(original_text, updates)
+
+    if updated_text != original_text or not original_exists:
+        options_path.parent.mkdir(parents=True, exist_ok=True)
+        options_path.write_text(updated_text, encoding="utf-8", errors="replace", newline="")
+    print(
+        "temporary_smoke_options={"
+        + ", ".join([f"path={options_path}", *(f"{key}={value}" for key, value in updates.items())])
+        + "}"
+    )
+    try:
+        yield
+    finally:
+        if original_exists:
+            options_path.write_text(original_text, encoding="utf-8", errors="replace", newline="")
+        elif options_path.exists():
+            options_path.unlink()
+        print(f"temporary_smoke_options_restored={{path={options_path}}}")
+
+
+def upsert_minecraft_options(text: str, updates: dict[str, str]) -> str:
+    lines = text.splitlines()
+    ends_with_newline = text.endswith(("\n", "\r"))
+    seen: set[str] = set()
+    rewritten: list[str] = []
+
+    for line in lines:
+        key, separator, _ = line.partition(":")
+        if separator and key in updates:
+            if key not in seen:
+                rewritten.append(f"{key}:{updates[key]}")
+                seen.add(key)
+            continue
+        rewritten.append(line)
+
+    for key, value in updates.items():
+        if key not in seen:
+            rewritten.append(f"{key}:{value}")
+
+    result = "\n".join(rewritten)
+    if result and ends_with_newline:
+        result += "\n"
+    return result
+
+
+def sustained_visual_smoke_reason(
+    log_text: str,
+    min_current_fps: float,
+    min_presentation_fps: float,
+    max_current_frame_millis: float,
+    max_observed_frame_millis: float,
+    max_frame_readbacks: int,
+) -> str:
+    accepted_index = log_text.find(RT_RENDER_REPLACEMENT_MARKER)
+    if accepted_index < 0:
+        return "renderReplacementNotAccepted"
+    accepted_log = log_text[accepted_index:]
+    if RT_RENDER_REPLACEMENT_FAIL_CLOSED_MARKER in accepted_log:
+        return "failClosedAfterRenderReplacementAccepted"
+    for counter in FORBIDDEN_RENDER_REPLACEMENT_COUNTERS:
+        if positive_log_counter(accepted_log, counter):
+            return f"{counter}>0AfterRenderReplacementAccepted"
+
+    frame_readbacks = latest_int(
+        accepted_log,
+        r"rtRuntimeActivity\{frameDispatches=[0-9]+, frameReadbacks=([0-9]+)\b",
+    )
+    if max_frame_readbacks >= 0 and frame_readbacks is not None and frame_readbacks > max_frame_readbacks:
+        return f"frameReadbacks={frame_readbacks}>max={max_frame_readbacks}"
+
+    current_fps = latest_float(accepted_log, r"frameRate\{currentFps=([0-9]+(?:\.[0-9]+)?)")
+    if current_fps is None:
+        return "noFrameRateSampleAfterRenderReplacementAccepted"
+    if min_current_fps > 0.0 and current_fps < min_current_fps:
+        return f"currentFps={current_fps}<min={min_current_fps}"
+
+    current_frame_millis = latest_float(
+        accepted_log,
+        r"frameRate\{[^}\n]*currentFrameMillis=([0-9]+(?:\.[0-9]+)?)",
+    )
+    if current_frame_millis is None:
+        return "noCurrentFrameMillisSampleAfterRenderReplacementAccepted"
+    if max_current_frame_millis > 0.0 and current_frame_millis > max_current_frame_millis:
+        return f"currentFrameMillis={current_frame_millis}>max={max_current_frame_millis}"
+
+    observed_frame_millis = max_float(
+        accepted_log,
+        r"frameRate\{[^}\n]*currentFrameMillis=([0-9]+(?:\.[0-9]+)?)",
+    )
+    if (
+            max_observed_frame_millis > 0.0
+            and observed_frame_millis is not None
+            and observed_frame_millis > max_observed_frame_millis
+    ):
+        return f"observedCurrentFrameMillis={observed_frame_millis}>max={max_observed_frame_millis}"
+
+    baseline_max_frame_millis = latest_float(
+        log_text[:accepted_index],
+        r"frameRate\{[^}\n]*maxFrameMillis=([0-9]+(?:\.[0-9]+)?)",
+    )
+    observed_max_frame_millis = max_float(
+        accepted_log,
+        r"frameRate\{[^}\n]*maxFrameMillis=([0-9]+(?:\.[0-9]+)?)",
+    )
+    baseline = 0.0 if baseline_max_frame_millis is None else baseline_max_frame_millis
+    if (
+            max_observed_frame_millis > 0.0
+            and observed_max_frame_millis is not None
+            and observed_max_frame_millis > max_observed_frame_millis
+            and observed_max_frame_millis > baseline
+    ):
+        return (
+            f"observedMaxFrameMillis={observed_max_frame_millis}>max={max_observed_frame_millis}"
+            f",baseline={baseline}"
+        )
+
+    presentation_fps = latest_float(
+        accepted_log,
+        r"rtPresentation\{[^}\n]*fps=([0-9]+(?:\.[0-9]+)?)",
+    )
+    if presentation_fps is None:
+        return "noRtPresentationFpsAfterRenderReplacementAccepted"
+    if min_presentation_fps > 0.0 and presentation_fps < min_presentation_fps:
+        return f"presentationFps={presentation_fps}<min={min_presentation_fps}"
+    return ""
+
+
+def fast_rt_warmup_smoke_reason(
+    log_text: str,
+    max_seconds: float,
+    min_current_fps: float,
+    max_current_frame_millis: float,
+    frame_time_min_world_frames: int = 8,
+) -> str:
+    raw_start_index = log_text.find(RT_RENDER_REPLACEMENT_PRE_TAKEOVER_MARKER)
+    if raw_start_index < 0:
+        return ""
+
+    world_index = first_world_render_index(log_text, raw_start_index)
+    if world_index < 0:
+        return ""
+    marker_after_world = log_text.find(RT_RENDER_REPLACEMENT_PRE_TAKEOVER_MARKER, world_index)
+    start_index = marker_after_world if marker_after_world >= 0 else world_index
+
+    ready_index = first_marker_after(
+        log_text,
+        start_index,
+        (RT_RENDER_REPLACEMENT_MARKER, RT_PRESENTATION_SHARED_BLIT_MARKER),
+    )
+    window_end = ready_index if ready_index >= 0 else len(log_text)
+    warmup_log = log_text[start_index:window_end]
+    frame_time_log = log_after_min_world_frames(warmup_log, frame_time_min_world_frames)
+
+    if max_seconds > 0.0:
+        start_seconds = log_timestamp_seconds_at_or_before(log_text, start_index)
+        end_seconds = log_timestamp_seconds_at_or_before(
+            log_text,
+            ready_index if ready_index >= 0 else max(0, len(log_text) - 1),
+        )
+        if start_seconds is not None and end_seconds is not None:
+            elapsed = elapsed_log_seconds(start_seconds, end_seconds)
+            if ready_index < 0 and elapsed > max_seconds:
+                return f"rtWarmupNoReadyFrame elapsedSeconds={elapsed:.1f}>max={max_seconds:.1f}"
+            if ready_index >= 0 and elapsed > max_seconds:
+                return f"rtWarmupSeconds={elapsed:.1f}>max={max_seconds:.1f}"
+
+    warmup_frame_millis = max_float(
+        frame_time_log,
+        r"frameRate\{[^}\n]*currentFrameMillis=([0-9]+(?:\.[0-9]+)?)",
+    )
+    if (
+            max_current_frame_millis > 0.0
+            and warmup_frame_millis is not None
+            and warmup_frame_millis > max_current_frame_millis
+    ):
+        return f"rtWarmupCurrentFrameMillis={warmup_frame_millis}>max={max_current_frame_millis}"
+
+    warmup_fps = latest_float(frame_time_log, r"frameRate\{currentFps=([0-9]+(?:\.[0-9]+)?)")
+    if min_current_fps > 0.0 and warmup_fps is not None and warmup_fps < min_current_fps:
+        return f"rtWarmupCurrentFps={warmup_fps}<min={min_current_fps}"
+
+    return ""
+
+
+def log_after_min_world_frames(log_text: str, min_world_frames: int) -> str:
+    if min_world_frames <= 0:
+        return log_text
+    selected: list[str] = []
+    for line in log_text.splitlines():
+        match = re.search(r"gameLevelRender=([0-9]+)/", line)
+        if match is None:
+            continue
+        try:
+            if int(match.group(1)) >= min_world_frames:
+                selected.append(line)
+        except ValueError:
+            continue
+    return "\n".join(selected)
+
+
+def first_world_render_index(log_text: str, start_index: int = 0) -> int:
+    world_sample = re.search(
+        r"(?:gameLevelRender=[1-9][0-9]*/|frameStateSeq=[1-9][0-9]*|frameTarget=[1-9][0-9]*x[1-9][0-9]*|camera=\()",
+        log_text[start_index:],
+    )
+    if world_sample is None:
+        return -1
+    match_index = start_index + world_sample.start()
+    return log_text.rfind("\n", 0, match_index) + 1
+
+
+def first_marker_after(log_text: str, start_index: int, markers: tuple[str, ...]) -> int:
+    found = [index for marker in markers if (index := log_text.find(marker, start_index)) >= 0]
+    return min(found) if found else -1
+
+
+def log_timestamp_seconds_at_or_before(log_text: str, index: int) -> int | None:
+    timestamp = None
+    for match in re.finditer(r"\[(\d{2}):(\d{2}):(\d{2})\]", log_text[:index + 128]):
+        timestamp = int(match.group(1)) * 3600 + int(match.group(2)) * 60 + int(match.group(3))
+    return timestamp
+
+
+def elapsed_log_seconds(start_seconds: int, end_seconds: int) -> int:
+    if end_seconds < start_seconds:
+        end_seconds += 24 * 3600
+    return end_seconds - start_seconds
+
+
 def positive_log_counter(log_text: str, counter: str) -> bool:
     return re.search(rf"\b{re.escape(counter)}=([1-9][0-9]*)\b", log_text) is not None
+
+
+def latest_float(log_text: str, pattern: str) -> float | None:
+    matches = re.findall(pattern, log_text)
+    if not matches:
+        return None
+    try:
+        return float(matches[-1])
+    except ValueError:
+        return None
+
+
+def max_float(log_text: str, pattern: str) -> float | None:
+    values: list[float] = []
+    for match in re.findall(pattern, log_text):
+        try:
+            values.append(float(match))
+        except ValueError:
+            continue
+    return max(values) if values else None
+
+
+def latest_int(log_text: str, pattern: str) -> int | None:
+    matches = re.findall(pattern, log_text)
+    if not matches:
+        return None
+    try:
+        return int(matches[-1])
+    except ValueError:
+        return None
 
 
 def unique_markers(markers: tuple[str, ...]) -> tuple[str, ...]:
@@ -1781,6 +2382,7 @@ def interesting_log_lines(log_text: str) -> list[str]:
     needles = (
         "MCVulkanRT",
         "hook signature audit",
+        "vulkan rt capability probe scheduled",
         "deferred Vulkan RT capability probe",
         "vulkanRtCapability",
         "renderer update batch",
@@ -1795,8 +2397,12 @@ def interesting_log_lines(log_text: str) -> list[str]:
         "rt world TLAS dispatch active",
         "rt frame snapshot ready",
         "rt presentation frame ready",
+        "externalMemoryProbe",
+        "externalSemaphoreProbe",
         "rt pipeline status",
         "rt render replacement frame accepted",
+        "rt render replacement pre-takeover deferred",
+        "rt render replacement front-buffer held",
         "rt render replacement fail-closed",
         "rt render replacement vanilla fallback",
         "rt presentation gated",

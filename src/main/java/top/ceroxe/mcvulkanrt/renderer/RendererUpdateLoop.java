@@ -38,11 +38,11 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class RendererUpdateLoop implements AutoCloseable {
     private static final long INITIAL_VERBOSE_BATCHES = 8;
     private static final long UPDATE_LOG_INTERVAL = 256;
-    private static final int DEFAULT_MAX_SECTION_SNAPSHOTS_PER_FRAME = 16;
-    private static final int DEFAULT_MAX_COMPLETED_SECTION_BUILDS_PER_FRAME = 16;
-    private static final long DEFAULT_MAX_COMPLETED_SECTION_BUILD_MESH_BYTES_PER_FRAME = 1024L * 1024L;
-    private static final long DEFAULT_MAX_COMPLETED_SECTION_BUILD_TRIANGLES_PER_FRAME = 48_000L;
-    private static final long DEFAULT_MAX_COMPLETED_SECTION_BUILD_DRAIN_MICROS_PER_FRAME = 1_500L;
+    private static final int DEFAULT_MAX_SECTION_SNAPSHOTS_PER_FRAME = 128;
+    private static final int DEFAULT_MAX_COMPLETED_SECTION_BUILDS_PER_FRAME = 128;
+    private static final long DEFAULT_MAX_COMPLETED_SECTION_BUILD_MESH_BYTES_PER_FRAME = 96L * 1024L * 1024L;
+    private static final long DEFAULT_MAX_COMPLETED_SECTION_BUILD_TRIANGLES_PER_FRAME = 1_500_000L;
+    private static final long DEFAULT_MAX_COMPLETED_SECTION_BUILD_DRAIN_MICROS_PER_FRAME = 8_000L;
     private static final int MAX_DEFAULT_SECTION_BUILD_THREADS = 20;
     private static final int RESERVED_SYSTEM_THREADS = 2;
     private static final int MIN_SECTION_SNAPSHOTS_PER_FRAME = 4;
@@ -256,9 +256,10 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 drainedDynamicElements.addAndGet(dynamicScene.totalElements());
                 if (logUpdates && shouldLog(changed, UPDATE_LOG_INTERVAL)) {
                     MCVulkanRT.LOGGER.info(
-                            "renderer dynamic-only update drained count={}, {}, pendingSceneSections={}, pendingSceneRemovals={}, pendingCpuBuilds={}, completedCpuBuildsWaiting={}, budgetLimited={}",
+                            "renderer dynamic-only update drained count={}, {}, {}, pendingSceneSections={}, pendingSceneRemovals={}, pendingCpuBuilds={}, completedCpuBuildsWaiting={}, budgetLimited={}",
                             changed,
                             dynamicScene.asLogFragment(),
+                            update.commitPlan().asLogFragment(),
                             pendingSceneWork.pendingSectionSnapshots(),
                             pendingSceneWork.pendingRemovedSections(),
                             sectionBuildPipeline.pendingSectionBuilds(),
@@ -312,10 +313,11 @@ public final class RendererUpdateLoop implements AutoCloseable {
         }
         if (logUpdates && shouldLog(changed, UPDATE_LOG_INTERVAL)) {
             MCVulkanRT.LOGGER.info(
-                    "renderer update batch drained count={}, {}, {}, encodedSections={}, removedMaterialSections={}, cachedSections={}, {}, builtGeometrySections={}, removedGeometrySections={}, facesInBatch={}, builtMeshSections={}, removedMeshSections={}, trianglesInBatch={}, updateMillis={}, submittedSectionBuilds={}, completedSectionBuilds={}, staleCompletedSectionBuilds={}, pendingSceneSections={}, pendingSceneRemovals={}, pendingCpuBuilds={}, completedCpuBuildsWaiting={}, sectionBudgetThisFrame={}, nextSectionBudget={}, maxSectionSnapshotsPerFrame={}, maxCompletedSectionBuildsPerFrame={}, budgetLimited={}",
+                    "renderer update batch drained count={}, {}, {}, {}, encodedSections={}, removedMaterialSections={}, cachedSections={}, {}, builtGeometrySections={}, removedGeometrySections={}, facesInBatch={}, builtMeshSections={}, removedMeshSections={}, trianglesInBatch={}, updateMillis={}, submittedSectionBuilds={}, completedSectionBuilds={}, staleCompletedSectionBuilds={}, pendingSceneSections={}, pendingSceneRemovals={}, pendingCpuBuilds={}, completedCpuBuildsWaiting={}, sectionBudgetThisFrame={}, nextSectionBudget={}, maxSectionSnapshotsPerFrame={}, maxCompletedSectionBuildsPerFrame={}, budgetLimited={}",
                     changed,
                     batch.summary(),
                     dynamicScene.asLogFragment(),
+                    update.commitPlan().asLogFragment(),
                     cacheResult.encodedInBatch(),
                     cacheResult.removedInBatch(),
                     cacheResult.cachedSections(),
@@ -371,6 +373,14 @@ public final class RendererUpdateLoop implements AutoCloseable {
         }
     }
 
+    public void beginDynamicFrameCollection() {
+        dynamicSceneCollector.beginFrameCollection();
+    }
+
+    public void endDynamicFrameCollection() {
+        dynamicSceneCollector.endFrameCollection();
+    }
+
     public void submitDynamicPrimitive(DynamicRenderScene.DynamicPrimitive primitive) {
         dynamicSceneCollector.submitPrimitive(primitive);
         submittedDynamicFacts.incrementAndGet();
@@ -410,12 +420,14 @@ public final class RendererUpdateLoop implements AutoCloseable {
                     ? directScene
                     : directScene.withLightmapState(lightmapState);
             lastDrainedLightmapRevision = Math.max(lastDrainedLightmapRevision, merged.lightmapState().revision());
+            dynamicSceneCollector.rememberRetainedRenderContent(merged.hasRenderContent());
             return merged;
         }
         DynamicRenderScene collectedScene = dynamicSceneCollector.drain(frameState);
         if (collectedScene.hasSceneUpdate()) {
             DynamicRenderScene merged = collectedScene.withLightmapState(lightmapState);
             lastDrainedLightmapRevision = Math.max(lastDrainedLightmapRevision, merged.lightmapState().revision());
+            dynamicSceneCollector.rememberRetainedRenderContent(merged.hasRenderContent());
             return merged;
         }
         if (lightmapState.revision() > lastDrainedLightmapRevision) {
@@ -588,7 +600,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
             }
             long generation = nextSectionBuildGeneration();
             sectionBuildGenerations.put(snapshot.key(), generation);
-            sectionBuildPipeline.submit(snapshot, generation, sceneDatabase.snapshotNeighborSections(snapshot.key()));
+            sectionBuildPipeline.submit(snapshot, generation, sceneDatabase.snapshotSectionNeighborhood(snapshot.key()));
             submitted++;
         }
         pendingSceneWork.requeueFront(deferredSnapshots, submissionBatch);
@@ -813,21 +825,21 @@ public final class RendererUpdateLoop implements AutoCloseable {
                     || pendingCpuBuilds > 0;
         }
 
-        public boolean hasRtCoverageGap(int observedRtInstances) {
-            if (observedRtInstances < 0) {
-                throw new IllegalArgumentException("observedRtInstances must not be negative");
+        public boolean hasRtCoverageGap(int builtRtSections) {
+            if (builtRtSections < 0) {
+                throw new IllegalArgumentException("builtRtSections must not be negative");
             }
-            return rtCoverageReferenceSections() > observedRtInstances;
+            return rtCoverageReferenceSections() > builtRtSections;
         }
 
-        public boolean hasUnaccountedRtCoverageGap(int observedRtInstances, int pendingRtSectionBuilds) {
-            if (observedRtInstances < 0) {
-                throw new IllegalArgumentException("observedRtInstances must not be negative");
+        public boolean hasUnaccountedRtCoverageGap(int builtRtSections, int pendingRtSectionBuilds) {
+            if (builtRtSections < 0) {
+                throw new IllegalArgumentException("builtRtSections must not be negative");
             }
             if (pendingRtSectionBuilds < 0) {
                 throw new IllegalArgumentException("pendingRtSectionBuilds must not be negative");
             }
-            long accountedRtSections = (long) observedRtInstances + pendingRtSectionBuilds;
+            long accountedRtSections = (long) builtRtSections + pendingRtSectionBuilds;
             return rtCoverageReferenceSections() > accountedRtSections;
         }
 

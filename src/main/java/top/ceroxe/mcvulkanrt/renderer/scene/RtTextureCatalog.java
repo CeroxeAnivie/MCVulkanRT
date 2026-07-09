@@ -6,6 +6,7 @@ import net.minecraft.client.resources.metadata.animation.AnimationFrame;
 import net.minecraft.client.resources.metadata.animation.AnimationMetadataSection;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
+import net.minecraft.client.renderer.block.FluidModel;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.texture.SpriteContents;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
@@ -16,6 +17,7 @@ import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.material.FluidState;
 import org.joml.Vector3fc;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 
@@ -135,6 +137,55 @@ public final class RtTextureCatalog {
             FACE_TEXTURE_CACHE.put(key, resolved);
         }
         return resolved;
+    }
+
+    static FaceTexture resolveFluidTexture(
+            int blockStateId,
+            FaceDirection direction,
+            int fluidAmount,
+            boolean flowingSurface,
+            boolean overlaySide
+    ) {
+        Objects.requireNonNull(direction, "direction");
+        if (blockStateId < 0 || fluidAmount <= 0) {
+            return FaceTexture.missing();
+        }
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft == null || minecraft.getModelManager() == null
+                || minecraft.getModelManager().getFluidStateModelSet() == null) {
+            return resolveFaceTexture(blockStateId, direction);
+        }
+        BlockState state = Block.stateById(blockStateId);
+        if (state == null) {
+            return FaceTexture.missing();
+        }
+        try {
+            FluidState fluidState = state.getFluidState();
+            if (fluidState == null || fluidState.isEmpty()) {
+                return resolveFaceTexture(blockStateId, direction);
+            }
+            FluidModel model = minecraft.getModelManager().getFluidStateModelSet().get(fluidState);
+            if (model == null) {
+                return resolveFaceTexture(blockStateId, direction);
+            }
+            TextureAtlasSprite sprite;
+            if (overlaySide && model.overlayMaterial() != null) {
+                sprite = model.overlayMaterial().sprite();
+            } else if (direction == FaceDirection.NEGATIVE_Y || (direction == FaceDirection.POSITIVE_Y && !flowingSurface)) {
+                sprite = model.stillMaterial().sprite();
+            } else {
+                sprite = model.flowingMaterial().sprite();
+            }
+            return faceTextureFromSprite(sprite, model.tintSource() != null, model.layer());
+        } catch (RuntimeException | LinkageError ex) {
+            MCVulkanRT.LOGGER.warn(
+                    "failed to resolve vanilla fluid texture for blockStateId={}, face={}",
+                    blockStateId,
+                    direction,
+                    ex
+            );
+            return resolveFaceTexture(blockStateId, direction);
+        }
     }
 
     static ModelQuads resolveModelQuads(int blockStateId) {
@@ -583,7 +634,12 @@ public final class RtTextureCatalog {
     }
 
     private static FaceTexture faceTextureFromSprite(TextureAtlasSprite sprite, boolean tinted) {
+        return faceTextureFromSprite(sprite, tinted, null);
+    }
+
+    private static FaceTexture faceTextureFromSprite(TextureAtlasSprite sprite, boolean tinted, ChunkSectionLayer layer) {
         int textureId = registerSprite(sprite);
+        boolean hasTransparentTexels = textureHasTransparentTexels(textureId);
         return new FaceTexture(
                 textureId,
                 packUv16(0.0F, 0.0F),
@@ -591,7 +647,7 @@ public final class RtTextureCatalog {
                 packUv16(1.0F, 1.0F),
                 packUv16(0.0F, 1.0F),
                 tinted,
-                false,
+                materialAlphaCutout(layer, hasTransparentTexels),
                 true
         );
     }

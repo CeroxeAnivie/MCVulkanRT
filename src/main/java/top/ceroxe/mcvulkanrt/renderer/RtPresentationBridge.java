@@ -22,6 +22,9 @@ import top.ceroxe.mcvulkanrt.renderer.rt.RtCore;
 import top.ceroxe.mcvulkanrt.renderer.rt.RtFrameSnapshot;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.Iterator;
 import java.util.Objects;
 
 /**
@@ -37,10 +40,11 @@ public final class RtPresentationBridge implements AutoCloseable {
     public static final String GPU_SHARED_ENABLED_PROPERTY = "mcvulkanrt.presentation.gpuShared.enabled";
     public static final String VERTICAL_FLIP_PROPERTY = "mcvulkanrt.presentation.verticalFlip";
     public static final long MAX_SHARED_FRAME_SEQUENCE_LAG = 12L;
+    private static final int MAX_SHARED_IMPORT_CACHE_ENTRIES = 32;
 
     private TextureTarget presentationTarget;
     private SharedImport sharedImport;
-    private SharedImport alternateSharedImport;
+    private final Deque<SharedImport> sharedImportCache = new ArrayDeque<>();
     private SharedDrawTarget sharedDrawTarget;
     private MainTargetInterop cachedMainTargetInterop;
     private ByteBuffer uploadBuffer;
@@ -53,6 +57,9 @@ public final class RtPresentationBridge implements AutoCloseable {
     private long blits;
     private long sharedAttempts;
     private long sharedImports;
+    private long sharedImportCacheHits;
+    private long sharedImportCacheMisses;
+    private long sharedImportCacheEvictions;
     private long sharedBlits;
     private long sharedCachedBlits;
     private long heldBlits;
@@ -280,6 +287,10 @@ public final class RtPresentationBridge implements AutoCloseable {
                 gpuSharedEnabled(),
                 sharedAttempts,
                 sharedImports,
+                sharedImportCacheHits,
+                sharedImportCacheMisses,
+                sharedImportCacheEvictions,
+                sharedImportCache.size(),
                 sharedBlits,
                 sharedCachedBlits,
                 heldBlits,
@@ -823,16 +834,31 @@ public final class RtPresentationBridge implements AutoCloseable {
     }
 
     private SharedImport ensureSharedImport(RtCore.SharedFrameImage sharedImage) {
-        if (sharedImport != null && sharedImport.matches(sharedImage)) {
-            return sharedImport;
-        }
-        if (alternateSharedImport != null && alternateSharedImport.matches(sharedImage)) {
-            SharedImport matched = alternateSharedImport;
-            alternateSharedImport = sharedImport;
-            sharedImport = matched;
+        if (sharedImport != null && sharedImport.matchesStorage(sharedImage)) {
+            sharedImport.markFrameStateSequence(sharedImage.frameStateSequence());
+            sharedImportCacheHits++;
             return sharedImport;
         }
 
+        SharedImport cachedImport = null;
+        Iterator<SharedImport> iterator = sharedImportCache.iterator();
+        while (iterator.hasNext()) {
+            SharedImport candidate = iterator.next();
+            if (candidate.matchesStorage(sharedImage)) {
+                iterator.remove();
+                cachedImport = candidate;
+                break;
+            }
+        }
+        if (cachedImport != null) {
+            sharedImportCache.addFirst(cachedImport);
+            cachedImport.markFrameStateSequence(sharedImage.frameStateSequence());
+            sharedImport = cachedImport;
+            sharedImportCacheHits++;
+            return cachedImport;
+        }
+
+        sharedImportCacheMisses++;
         int memoryObject = 0;
         int sharedTexture = 0;
         int readFramebuffer = 0;
@@ -894,12 +920,15 @@ public final class RtPresentationBridge implements AutoCloseable {
 
             SharedImport imported = new SharedImport(
                     sharedImage.frameStateSequence(),
+                    sharedImage.vulkanFormat(),
                     sharedImage.vulkanImage(),
                     sharedImage.vulkanMemory(),
                     sharedImage.width(),
                     sharedImage.height(),
                     sharedImage.glInternalFormat(),
                     sharedImage.allocationSize(),
+                    sharedImage.memoryTypeIndex(),
+                    sharedImage.dedicatedAllocation(),
                     memoryObject,
                     sharedTexture,
                     readFramebuffer
@@ -907,11 +936,9 @@ public final class RtPresentationBridge implements AutoCloseable {
             memoryObject = 0;
             sharedTexture = 0;
             readFramebuffer = 0;
-            if (alternateSharedImport != null) {
-                alternateSharedImport.close();
-            }
-            alternateSharedImport = sharedImport;
             sharedImport = imported;
+            sharedImportCache.addFirst(imported);
+            evictOldSharedImportsIfNeeded();
             return sharedImport;
         } finally {
             if (readFramebuffer != 0) {
@@ -975,13 +1002,33 @@ public final class RtPresentationBridge implements AutoCloseable {
     }
 
     private void closeSharedImport() {
-        if (sharedImport != null) {
-            sharedImport.close();
-            sharedImport = null;
+        RuntimeException firstFailure = null;
+        while (!sharedImportCache.isEmpty()) {
+            SharedImport importState = sharedImportCache.removeFirst();
+            try {
+                importState.close();
+            } catch (RuntimeException ex) {
+                if (firstFailure == null) {
+                    firstFailure = ex;
+                } else {
+                    firstFailure.addSuppressed(ex);
+                }
+            }
         }
-        if (alternateSharedImport != null) {
-            alternateSharedImport.close();
-            alternateSharedImport = null;
+        sharedImport = null;
+        if (firstFailure != null) {
+            throw firstFailure;
+        }
+    }
+
+    private void evictOldSharedImportsIfNeeded() {
+        while (sharedImportCache.size() > MAX_SHARED_IMPORT_CACHE_ENTRIES) {
+            SharedImport evicted = sharedImportCache.removeLast();
+            if (evicted == sharedImport) {
+                sharedImport = sharedImportCache.peekFirst();
+            }
+            evicted.close();
+            sharedImportCacheEvictions++;
         }
     }
 
@@ -1057,6 +1104,10 @@ public final class RtPresentationBridge implements AutoCloseable {
             boolean gpuSharedEnabled,
             long sharedAttempts,
             long sharedImports,
+            long sharedImportCacheHits,
+            long sharedImportCacheMisses,
+            long sharedImportCacheEvictions,
+            int sharedImportCacheSize,
             long sharedBlits,
             long sharedCachedBlits,
             long heldBlits,
@@ -1143,6 +1194,10 @@ public final class RtPresentationBridge implements AutoCloseable {
                     + ", gpuSharedEnabled=" + gpuSharedEnabled
                     + ", sharedAttempts=" + sharedAttempts
                     + ", sharedImports=" + sharedImports
+                    + ", sharedImportCacheHits=" + sharedImportCacheHits
+                    + ", sharedImportCacheMisses=" + sharedImportCacheMisses
+                    + ", sharedImportCacheEvictions=" + sharedImportCacheEvictions
+                    + ", sharedImportCacheSize=" + sharedImportCacheSize
                     + ", sharedBlits=" + sharedBlits
                     + ", sharedCachedBlits=" + sharedCachedBlits
                     + ", heldBlits=" + heldBlits
@@ -1363,13 +1418,16 @@ public final class RtPresentationBridge implements AutoCloseable {
 
     static boolean reusableVisualHoldFrame(long frameStateSequence, long expectedFrameStateSequence) {
         /*
-         * Visual hold used to allow any older frame, which made the bridge look
-         * smooth while silently compositing a stale TLAS/material snapshot over
-         * Minecraft's current camera. UE-style front-buffer reuse is only safe
-         * while the previous output is still inside the same freshness fence as
-         * a normal shared frame; beyond that, vanilla must remain visible.
+         * This is front-buffer ownership, not a fresh-frame claim. Once the RT
+         * path has successfully taken over the main world target, transient
+         * GPUScene/TLAS/material misses must not leak as a blue fail-closed
+         * clear. A stale visual hold is still diagnosed through
+         * visualHeldStaleBlits and fails the sustained smoke gate; the runtime
+         * policy here is only to keep the last committed RT image visible
+         * instead of flashing an invalid standby color.
          */
-        return sharedFramePresentable(frameStateSequence, expectedFrameStateSequence);
+        return frameStateSequence >= 0L
+                && (expectedFrameStateSequence < 0L || frameStateSequence <= expectedFrameStateSequence);
     }
 
     static boolean sharedFrameFreshEnough(long sharedFrameSequence, long expectedFrameStateSequence) {
@@ -1413,6 +1471,20 @@ public final class RtPresentationBridge implements AutoCloseable {
     static String nonPresentableSharedFrameReason(long sharedFrameSequence, long expectedFrameStateSequence) {
         return "nonPresentableSharedFrame:sharedSeq=" + sharedFrameSequence
                 + ", expectedSeq=" + expectedFrameStateSequence;
+    }
+
+    static boolean sameSharedImportStorage(RtCore.SharedFrameImage left, RtCore.SharedFrameImage right) {
+        Objects.requireNonNull(left, "left");
+        Objects.requireNonNull(right, "right");
+        return left.vulkanImage() == right.vulkanImage()
+                && left.vulkanMemory() == right.vulkanMemory()
+                && left.width() == right.width()
+                && left.height() == right.height()
+                && left.vulkanFormat() == right.vulkanFormat()
+                && left.glInternalFormat() == right.glInternalFormat()
+                && left.allocationSize() == right.allocationSize()
+                && left.memoryTypeIndex() == right.memoryTypeIndex()
+                && left.dedicatedAllocation() == right.dedicatedAllocation();
     }
 
     private void recordSharedLagIfNeeded(long sharedFrameSequence, long expectedFrameStateSequence) {
@@ -1471,26 +1543,72 @@ public final class RtPresentationBridge implements AutoCloseable {
         }
     }
 
-    private record SharedImport(
-            long frameStateSequence,
-            long vulkanImage,
-            long vulkanMemory,
-            int width,
-            int height,
-            int glInternalFormat,
-            long allocationSize,
-            int memoryObject,
-            int texture,
-            int readFramebuffer
-    ) implements AutoCloseable {
-        private boolean matches(RtCore.SharedFrameImage image) {
-            return frameStateSequence == image.frameStateSequence()
-                    && vulkanImage == image.vulkanImage()
+    private static final class SharedImport implements AutoCloseable {
+        private long frameStateSequence;
+        private final int vulkanFormat;
+        private final long vulkanImage;
+        private final long vulkanMemory;
+        private final int width;
+        private final int height;
+        private final int glInternalFormat;
+        private final long allocationSize;
+        private final int memoryTypeIndex;
+        private final boolean dedicatedAllocation;
+        private final int memoryObject;
+        private final int texture;
+        private final int readFramebuffer;
+
+        private SharedImport(
+                long frameStateSequence,
+                int vulkanFormat,
+                long vulkanImage,
+                long vulkanMemory,
+                int width,
+                int height,
+                int glInternalFormat,
+                long allocationSize,
+                int memoryTypeIndex,
+                boolean dedicatedAllocation,
+                int memoryObject,
+                int texture,
+                int readFramebuffer
+        ) {
+            markFrameStateSequence(frameStateSequence);
+            this.vulkanFormat = vulkanFormat;
+            this.vulkanImage = vulkanImage;
+            this.vulkanMemory = vulkanMemory;
+            this.width = width;
+            this.height = height;
+            this.glInternalFormat = glInternalFormat;
+            this.allocationSize = allocationSize;
+            this.memoryTypeIndex = memoryTypeIndex;
+            this.dedicatedAllocation = dedicatedAllocation;
+            this.memoryObject = memoryObject;
+            this.texture = texture;
+            this.readFramebuffer = readFramebuffer;
+        }
+
+        private boolean matchesStorage(RtCore.SharedFrameImage image) {
+            return vulkanImage == image.vulkanImage()
                     && vulkanMemory == image.vulkanMemory()
                     && width == image.width()
                     && height == image.height()
+                    && vulkanFormat == image.vulkanFormat()
                     && glInternalFormat == image.glInternalFormat()
-                    && allocationSize == image.allocationSize();
+                    && allocationSize == image.allocationSize()
+                    && memoryTypeIndex == image.memoryTypeIndex()
+                    && dedicatedAllocation == image.dedicatedAllocation();
+        }
+
+        private void markFrameStateSequence(long sequence) {
+            if (sequence < 0L) {
+                throw new IllegalArgumentException("frameStateSequence must not be negative");
+            }
+            frameStateSequence = sequence;
+        }
+
+        private long frameStateSequence() {
+            return frameStateSequence;
         }
 
         @Override

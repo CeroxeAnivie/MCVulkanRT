@@ -29,9 +29,19 @@ public final class SceneDatabaseSelfTest {
         buildsConservativeSectionGeometry();
         cullsFacesAcrossSectionBoundaries();
         cullsInternalSameLiquidFacesDuringMeshing();
+        cullsSameFluidTypeWithDifferentLegacyStatesDuringMeshing();
         cullsSameLiquidFacesAcrossSectionBoundaries();
+        cullsSameFluidTypeAcrossSectionBoundariesWithDifferentLegacyStates();
         separatesWaterloggedBlockFacesFromFluidFaces();
+        usesDedicatedFluidTintForWaterloggedFluidFaces();
+        usesFluidRendererMaxLightForLiquidFaces();
+        emitsDynamicFluidSurfaceHeights();
+        samplesVanillaEmptyNonFluidNeighborsForFluidCornerHeights();
+        excludesVanillaSolidNeighborsFromFluidCornerHeights();
+        ignoresDiagonalOnlyFluidForVanillaCornerHeights();
+        samplesCrossSectionFluidCornerHeightsFromCompleteNeighborhood();
         marksNeighborSectionsDirtyWhenBoundaryDependenciesChange();
+        marksDiagonalNeighborSectionsDirtyForCornerDependencies();
         buildsSnapshotGeometryEquivalentToEncodedGeometry();
         preservesRendererMaterialFactsThroughMeshing();
         usesExteriorPackedLightForVisibleFaces();
@@ -43,6 +53,12 @@ public final class SceneDatabaseSelfTest {
         buildsTriangleMeshFromSectionGeometry();
         keepsBakedModelLightingDirectionsWhenCubeFacesAreCulled();
         emitsBakedModelQuadsWithPerDirectionLightingAndVanillaCull();
+        resolvesLiquidFacesThroughFluidTextureResolver();
+        resolvesFlowingFluidTopFacesAsFlowingMaterials();
+        reordersStillFluidTopUvsToVanillaVertexOrder();
+        usesVanillaFluidSideUvsFromSurfaceHeights();
+        resolvesFluidOverlaySideFacesAsOverlayMaterials();
+        tintsNonEmissiveLiquidParticleFallbacks();
         emitsOutwardTriangleWindingForEachFaceDirection();
         appliesGeometryBatchesToMeshCache();
         tracksMeshCacheBudgetPressure();
@@ -332,6 +348,7 @@ public final class SceneDatabaseSelfTest {
         int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] flags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] shadeBrightnesses = fullShadeBrightnesses();
         int first = SectionVoxelSnapshot.localBlockIndex(1, 1, 1);
         int second = SectionVoxelSnapshot.localBlockIndex(2, 1, 1);
         ids[first] = 10;
@@ -494,6 +511,62 @@ public final class SceneDatabaseSelfTest {
                 "second liquid voxel must not expose its negative-X internal face");
     }
 
+    private static void cullsSameFluidTypeWithDifferentLegacyStatesDuringMeshing() {
+        SectionKey key = new SectionKey(0, 0, 0);
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidTypes = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidMapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] flags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] shadeBrightnesses = fullShadeBrightnesses();
+        int sourceState = 91;
+        int flowingState = 92;
+        int waterFamily = 7;
+        int first = SectionVoxelSnapshot.localBlockIndex(1, 1, 1);
+        int second = SectionVoxelSnapshot.localBlockIndex(2, 1, 1);
+        ids[first] = sourceState;
+        ids[second] = flowingState;
+        fluidIds[first] = sourceState;
+        fluidIds[second] = flowingState;
+        fluidTypes[first] = waterFamily;
+        fluidTypes[second] = waterFamily;
+        fluids[first] = 8;
+        fluids[second] = 2;
+        flags[first] = SectionVoxelSnapshot.FLAG_LIQUID | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
+        flags[second] = flags[first];
+
+        SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(
+                key,
+                ids,
+                fluidIds,
+                fluidTypes,
+                fluids,
+                mapColors,
+                fluidMapColors,
+                lightEmissions,
+                flags,
+                shadeBrightnesses,
+                false,
+                true
+        );
+        SectionEncodedSnapshot encoded = SectionEncodedSnapshot.encode(snapshot);
+        require(encoded.fluidTypeIdAt(1, 1, 1) == waterFamily,
+                "encoded section must preserve renderer-owned fluid type family id");
+        require(encoded.fluidTypeIdAt(2, 1, 1) == waterFamily,
+                "encoded flowing-level state must keep the same fluid family id");
+
+        SectionGeometrySnapshot geometry = new SectionMesher().build(snapshot, encoded.paletteSize(), encoded.runCount());
+        require(geometry.faceCount() == 10,
+                "same MC fluid type with different legacy level states must not expose internal faces");
+        require(geometry.faces().stream().noneMatch(face -> face.x() == 1 && face.direction() == FaceDirection.POSITIVE_X),
+                "source fluid voxel must not expose its positive-X face against flowing same-fluid neighbor");
+        require(geometry.faces().stream().noneMatch(face -> face.x() == 2 && face.direction() == FaceDirection.NEGATIVE_X),
+                "flowing fluid voxel must not expose its negative-X face against source same-fluid neighbor");
+    }
+
     private static void cullsSameLiquidFacesAcrossSectionBoundaries() {
         SectionKey leftKey = new SectionKey(0, 0, 0);
         SectionKey rightKey = new SectionKey(1, 0, 0);
@@ -518,6 +591,26 @@ public final class SceneDatabaseSelfTest {
                 "same-liquid neighbor section should hide the shared liquid boundary face");
         require(withNeighbor.faces().stream().noneMatch(face -> face.direction() == FaceDirection.POSITIVE_X),
                 "positive-X same-liquid boundary face should be removed");
+    }
+
+    private static void cullsSameFluidTypeAcrossSectionBoundariesWithDifferentLegacyStates() {
+        SectionKey leftKey = new SectionKey(0, 0, 0);
+        SectionKey rightKey = new SectionKey(1, 0, 0);
+        SectionVoxelSnapshot left = singleLiquidVoxelSection(leftKey, 15, 4, 4, 91, 7, 8);
+        SectionVoxelSnapshot right = singleLiquidVoxelSection(rightKey, 0, 4, 4, 92, 7, 2);
+        SectionEncodedSnapshot encodedLeft = SectionEncodedSnapshot.encode(left);
+
+        SectionGeometrySnapshot withNeighbor = new SectionMesher().build(
+                left,
+                encodedLeft.paletteSize(),
+                encodedLeft.runCount(),
+                java.util.Map.of(FaceDirection.POSITIVE_X, right)
+        );
+
+        require(withNeighbor.faceCount() == 5,
+                "same fluid type across section boundaries must hide the shared face even when legacy states differ");
+        require(withNeighbor.faces().stream().noneMatch(face -> face.direction() == FaceDirection.POSITIVE_X),
+                "positive-X same-fluid-type boundary face should be removed");
     }
 
     private static void separatesWaterloggedBlockFacesFromFluidFaces() {
@@ -589,6 +682,402 @@ public final class SceneDatabaseSelfTest {
         require(sawFluidMeshFace, "waterlogged fluid mesh faces should survive mesh build");
     }
 
+    private static void usesDedicatedFluidTintForWaterloggedFluidFaces() {
+        SectionKey key = new SectionKey(4, 0, 8);
+        int plantBlockStateId = 2_001;
+        int waterBlockStateId = 91;
+        int index = SectionVoxelSnapshot.localBlockIndex(8, 7, 8);
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidMapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] flags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] shadeBrightnesses = fullShadeBrightnesses();
+        ids[index] = plantBlockStateId;
+        fluidIds[index] = waterBlockStateId;
+        fluids[index] = 8;
+        mapColors[index] = SectionVoxelSnapshot.packMapColorAndLight(0x44AA33, 15, 0);
+        fluidMapColors[index] = SectionVoxelSnapshot.packMapColorAndLight(0x2F69D9, 15, 0);
+        flags[index] = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+
+        SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(
+                key,
+                ids,
+                fluidIds,
+                fluids,
+                mapColors,
+                fluidMapColors,
+                lightEmissions,
+                flags,
+                shadeBrightnesses,
+                false,
+                true
+        );
+        SectionGeometrySnapshot geometry = new SectionMesher().build(snapshot, 3, 3);
+        SectionFace fluidFace = geometry.faces().stream()
+                .filter(face -> face.blockStateId() == waterBlockStateId && face.fluidAmount() == 8)
+                .filter(face -> face.direction() == FaceDirection.POSITIVE_Y)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("waterlogged fluid top face missing"));
+
+        require(SectionVoxelSnapshot.mapColorRgb(fluidFace.mapColor()) == 0x2F69D9,
+                "waterlogged fluid face must use dedicated fluid tint, not the host block tint");
+    }
+
+    private static void usesFluidRendererMaxLightForLiquidFaces() {
+        SectionKey key = new SectionKey(4, 0, 9);
+        int moddedFluidBlockStateId = 3_301;
+        int moddedFluidTypeId = 777;
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidTypes = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidMapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] flags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] shadeBrightnesses = fullShadeBrightnesses();
+        int source = SectionVoxelSnapshot.localBlockIndex(8, 7, 8);
+        int above = SectionVoxelSnapshot.localBlockIndex(8, 8, 8);
+
+        ids[source] = moddedFluidBlockStateId;
+        fluidIds[source] = moddedFluidBlockStateId;
+        fluidTypes[source] = moddedFluidTypeId;
+        fluids[source] = 8;
+        mapColors[source] = SectionVoxelSnapshot.packMapColorAndLight(0x111111, 0, 0);
+        fluidMapColors[source] = SectionVoxelSnapshot.packMapColorAndLight(0x2F69D9, 0, 0);
+        flags[source] = (byte) (SectionVoxelSnapshot.FLAG_LIQUID
+                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN);
+        mapColors[above] = SectionVoxelSnapshot.packMapColorAndLight(
+                SectionVoxelSnapshot.NO_MAP_COLOR,
+                15,
+                3
+        );
+        flags[above] = SectionVoxelSnapshot.FLAG_AIR
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+
+        SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(
+                key,
+                ids,
+                fluidIds,
+                fluidTypes,
+                fluids,
+                mapColors,
+                fluidMapColors,
+                lightEmissions,
+                flags,
+                shadeBrightnesses,
+                false,
+                true
+        );
+        SectionGeometrySnapshot geometry = new SectionMesher().build(snapshot, 3, 3);
+        SectionFace topFace = geometry.faces().stream()
+                .filter(face -> face.x() == 8 && face.y() == 7 && face.z() == 8)
+                .filter(face -> face.direction() == FaceDirection.POSITIVE_Y)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("fluid top face missing"));
+
+        int expectedLight = 0xF3;
+        int expectedVertex = VanillaQuadLighting.packVertex(3 * 16, 15 * 16, 1.0F);
+        require(SectionVoxelSnapshot.mapColorRgb(topFace.mapColor()) == 0x2F69D9,
+                "fluid light repair must preserve the dedicated fluid tint");
+        require(SectionVoxelSnapshot.packedLight(topFace.mapColor()) == expectedLight,
+                "fluid faces must use FluidRenderer LightCoordsUtil.max(pos, pos.above()) packed light");
+        require(topFace.vertexLighting0() == expectedVertex
+                        && topFace.vertexLighting1() == expectedVertex
+                        && topFace.vertexLighting2() == expectedVertex
+                        && topFace.vertexLighting3() == expectedVertex,
+                "fluid faces must carry flat FluidRenderer lighting instead of block AO corner lighting");
+    }
+
+    private static void emitsDynamicFluidSurfaceHeights() {
+        SectionKey key = new SectionKey(5, 0, 8);
+        int waterBlockStateId = 91;
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidMapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] flags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] shadeBrightnesses = fullShadeBrightnesses();
+        int source = SectionVoxelSnapshot.localBlockIndex(8, 7, 8);
+        int eastFlow = SectionVoxelSnapshot.localBlockIndex(9, 7, 8);
+        ids[source] = waterBlockStateId;
+        fluidIds[source] = waterBlockStateId;
+        fluids[source] = 8;
+        fluidMapColors[source] = SectionVoxelSnapshot.packMapColorAndLight(0x2F69D9, 15, 0);
+        flags[source] = SectionVoxelSnapshot.FLAG_LIQUID
+                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+        ids[eastFlow] = waterBlockStateId;
+        fluidIds[eastFlow] = waterBlockStateId;
+        fluids[eastFlow] = 2;
+        fluidMapColors[eastFlow] = SectionVoxelSnapshot.packMapColorAndLight(0x2F69D9, 15, 0);
+        flags[eastFlow] = flags[source];
+
+        SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(
+                key,
+                ids,
+                fluidIds,
+                fluids,
+                mapColors,
+                fluidMapColors,
+                lightEmissions,
+                flags,
+                shadeBrightnesses,
+                false,
+                true
+        );
+        SectionGeometrySnapshot geometry = new SectionMesher().build(snapshot, 3, 3);
+        SectionFace topFace = geometry.faces().stream()
+                .filter(face -> face.x() == 8 && face.y() == 7 && face.z() == 8)
+                .filter(face -> face.direction() == FaceDirection.POSITIVE_Y)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("flowing fluid top face missing"));
+        require(topFace.fluidHeight0() != topFace.fluidHeight1()
+                        || topFace.fluidHeight1() != topFace.fluidHeight2()
+                        || topFace.fluidHeight2() != topFace.fluidHeight3(),
+                "flowing fluid top face must carry corner heights instead of a static full cube surface");
+
+        SectionTriangleMesh mesh = new SectionMeshBuilder().build(geometry);
+        float[] positions = mesh.vertexPositionsAsFloats();
+        boolean sawNonIntegerFluidY = false;
+        byte[] fluidAmounts = mesh.faceFluidAmounts();
+        for (int face = 0; face < mesh.faceCount(); face++) {
+            if (Byte.toUnsignedInt(fluidAmounts[face]) == 0) {
+                continue;
+            }
+            int vertexBase = face * 4 * 3;
+            for (int vertex = 0; vertex < 4; vertex++) {
+                float y = positions[vertexBase + vertex * 3 + 1];
+                if (Math.abs(y - Math.round(y)) > 0.001F) {
+                    sawNonIntegerFluidY = true;
+                }
+            }
+        }
+        require(sawNonIntegerFluidY, "flowing fluid mesh must emit non-integer surface vertices");
+    }
+
+    private static void samplesVanillaEmptyNonFluidNeighborsForFluidCornerHeights() {
+        SectionKey key = new SectionKey(5, 0, 18);
+        int waterBlockStateId = 91;
+        int transparentNonSolidBlockStateId = 144;
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidMapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] flags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] shadeBrightnesses = fullShadeBrightnesses();
+        int source = SectionVoxelSnapshot.localBlockIndex(8, 7, 8);
+        int transparentNeighbor = SectionVoxelSnapshot.localBlockIndex(9, 7, 8);
+        ids[source] = waterBlockStateId;
+        fluidIds[source] = waterBlockStateId;
+        fluids[source] = 8;
+        fluidMapColors[source] = SectionVoxelSnapshot.packMapColorAndLight(0x2F69D9, 15, 0);
+        flags[source] = SectionVoxelSnapshot.FLAG_LIQUID
+                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+        ids[transparentNeighbor] = transparentNonSolidBlockStateId;
+        flags[transparentNeighbor] = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
+
+        SectionFace topFace = new SectionMesher().build(new SectionVoxelSnapshot(
+                        key,
+                        ids,
+                        fluidIds,
+                        fluids,
+                        mapColors,
+                        fluidMapColors,
+                        lightEmissions,
+                        flags,
+                        shadeBrightnesses,
+                        false,
+                        true
+                ), 3, 3)
+                .faces()
+                .stream()
+                .filter(face -> face.x() == 8 && face.y() == 7 && face.z() == 8)
+                .filter(face -> face.direction() == FaceDirection.POSITIVE_Y)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("non-solid-neighbor fluid top face missing"));
+
+        int emptySampleHeight = Math.round(((8.0F / 9.0F) * 10.0F / 12.0F) * SectionFace.FLUID_HEIGHT_SCALE);
+        require(topFace.fluidHeight1() == emptySampleHeight
+                        && topFace.fluidHeight2() == emptySampleHeight,
+                "known non-solid non-fluid samples must participate as vanilla 0.0 fluid-height samples");
+        require(topFace.fluidHeight0() == emptySampleHeight
+                        && topFace.fluidHeight3() == emptySampleHeight,
+                "air samples must also participate as vanilla 0.0 fluid-height samples instead of solid/missing samples");
+    }
+
+    private static void excludesVanillaSolidNeighborsFromFluidCornerHeights() {
+        SectionKey key = new SectionKey(5, 0, 19);
+        int waterBlockStateId = 91;
+        int solidBlockStateId = 12;
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidMapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] flags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] shadeBrightnesses = fullShadeBrightnesses();
+        int source = SectionVoxelSnapshot.localBlockIndex(8, 7, 8);
+        int eastSolid = SectionVoxelSnapshot.localBlockIndex(9, 7, 8);
+        int southSolid = SectionVoxelSnapshot.localBlockIndex(8, 7, 9);
+        ids[source] = waterBlockStateId;
+        fluidIds[source] = waterBlockStateId;
+        fluids[source] = 8;
+        fluidMapColors[source] = SectionVoxelSnapshot.packMapColorAndLight(0x2F69D9, 15, 0);
+        flags[source] = SectionVoxelSnapshot.FLAG_LIQUID
+                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+        ids[eastSolid] = solidBlockStateId;
+        ids[southSolid] = solidBlockStateId;
+        flags[eastSolid] = (byte) (SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                | SectionVoxelSnapshot.FLAG_FLUID_HEIGHT_SOLID
+                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN);
+        flags[southSolid] = flags[eastSolid];
+
+        SectionEncodedSnapshot encoded = SectionEncodedSnapshot.encode(new SectionVoxelSnapshot(
+                key,
+                ids,
+                fluidIds,
+                fluids,
+                mapColors,
+                fluidMapColors,
+                lightEmissions,
+                flags,
+                shadeBrightnesses,
+                false,
+                true
+        ));
+        require((encoded.materialFlagsAt(9, 7, 8) & SectionVoxelSnapshot.FLAG_FLUID_HEIGHT_SOLID) != 0,
+                "encoded section snapshots must preserve vanilla fluid-height solid facts");
+
+        SectionFace topFace = new SectionMesher().build(encoded, SectionNeighborhood.empty(key))
+                .faces()
+                .stream()
+                .filter(face -> face.x() == 8 && face.y() == 7 && face.z() == 8)
+                .filter(face -> face.direction() == FaceDirection.POSITIVE_Y)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("solid-neighbor fluid top face missing"));
+
+        int sourceOnlyHeight = Math.round((8.0F / 9.0F) * SectionFace.FLUID_HEIGHT_SCALE);
+        int oneEmptySampleHeight = Math.round(((8.0F / 9.0F) * 10.0F / 11.0F) * SectionFace.FLUID_HEIGHT_SCALE);
+        int twoEmptySamplesHeight = Math.round(((8.0F / 9.0F) * 10.0F / 12.0F) * SectionFace.FLUID_HEIGHT_SCALE);
+        require(topFace.fluidHeight1() == sourceOnlyHeight,
+                "vanilla solid samples must be excluded from fluid corner averaging");
+        require(topFace.fluidHeight0() == oneEmptySampleHeight
+                        && topFace.fluidHeight2() == oneEmptySampleHeight,
+                "mixed solid and empty samples must keep only the empty sample in fluid corner averaging");
+        require(topFace.fluidHeight3() == twoEmptySamplesHeight,
+                "corners bounded only by empty samples must remain lower than solid-bounded corners");
+    }
+
+    private static void ignoresDiagonalOnlyFluidForVanillaCornerHeights() {
+        SectionKey key = new SectionKey(5, 0, 9);
+        int waterBlockStateId = 91;
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidMapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] flags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] shadeBrightnesses = fullShadeBrightnesses();
+        int source = SectionVoxelSnapshot.localBlockIndex(8, 7, 8);
+        int diagonalOnly = SectionVoxelSnapshot.localBlockIndex(9, 7, 9);
+        ids[source] = waterBlockStateId;
+        fluidIds[source] = waterBlockStateId;
+        fluids[source] = 8;
+        fluidMapColors[source] = SectionVoxelSnapshot.packMapColorAndLight(0x2F69D9, 15, 0);
+        flags[source] = SectionVoxelSnapshot.FLAG_LIQUID
+                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+        ids[diagonalOnly] = waterBlockStateId;
+        fluidIds[diagonalOnly] = waterBlockStateId;
+        fluids[diagonalOnly] = 2;
+        fluidMapColors[diagonalOnly] = SectionVoxelSnapshot.packMapColorAndLight(0x2F69D9, 15, 0);
+        flags[diagonalOnly] = flags[source];
+
+        SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(
+                key,
+                ids,
+                fluidIds,
+                fluids,
+                mapColors,
+                fluidMapColors,
+                lightEmissions,
+                flags,
+                shadeBrightnesses,
+                false,
+                true
+        );
+        SectionGeometrySnapshot geometry = new SectionMesher().build(snapshot, 3, 3);
+        SectionFace topFace = geometry.faces().stream()
+                .filter(face -> face.x() == 8 && face.y() == 7 && face.z() == 8)
+                .filter(face -> face.direction() == FaceDirection.POSITIVE_Y)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("diagonal-only fluid top face missing"));
+
+        require(topFace.fluidHeight0() == topFace.fluidHeight1()
+                        && topFace.fluidHeight1() == topFace.fluidHeight2()
+                        && topFace.fluidHeight2() == topFace.fluidHeight3(),
+                "vanilla FluidRenderer ignores diagonal-only neighbors when both edge neighbors are absent");
+    }
+
+    private static void samplesCrossSectionFluidCornerHeightsFromCompleteNeighborhood() {
+        SectionKey centerKey = new SectionKey(6, 0, 9);
+        int waterBlockStateId = 91;
+        int waterTypeId = 7;
+        SectionVoxelSnapshot center = singleLiquidVoxelSection(centerKey, 15, 7, 15, waterBlockStateId, waterTypeId, 4);
+        SectionVoxelSnapshot east = singleLiquidVoxelSection(new SectionKey(7, 0, 9), 0, 7, 15, waterBlockStateId, waterTypeId, 2);
+        SectionVoxelSnapshot south = singleLiquidVoxelSection(new SectionKey(6, 0, 10), 15, 7, 0, waterBlockStateId, waterTypeId, 2);
+        SectionVoxelSnapshot diagonal = singleLiquidVoxelSection(new SectionKey(7, 0, 10), 0, 7, 0, waterBlockStateId, waterTypeId, 8);
+        SectionNeighborhood completeNeighborhood = SectionNeighborhood.fromSnapshots(
+                centerKey,
+                java.util.Map.of(
+                        east.key(), east,
+                        south.key(), south,
+                        diagonal.key(), diagonal
+                )
+        );
+
+        SectionFace completeCorner = new SectionMesher().build(center, 4, 4, completeNeighborhood)
+                .faces()
+                .stream()
+                .filter(face -> face.direction() == FaceDirection.POSITIVE_Y)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("complete-neighborhood fluid top face missing"));
+        require(completeCorner.fluidHeight1() > completeCorner.fluidHeight0(),
+                "cross-section fluid corner must sample diagonal section when both edge samples exist");
+
+        SectionNeighborhood missingDiagonalNeighborhood = SectionNeighborhood.fromSnapshots(
+                centerKey,
+                java.util.Map.of(
+                        east.key(), east,
+                        south.key(), south
+                )
+        );
+        SectionFace missingDiagonalCorner = new SectionMesher().build(center, 3, 3, missingDiagonalNeighborhood)
+                .faces()
+                .stream()
+                .filter(face -> face.direction() == FaceDirection.POSITIVE_Y)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("missing-diagonal fluid top face missing"));
+        require(missingDiagonalCorner.fluidHeight1() < completeCorner.fluidHeight1(),
+                "missing diagonal section must not be fabricated during fluid corner smoothing");
+    }
+
     private static void marksNeighborSectionsDirtyWhenBoundaryDependenciesChange() {
         SceneDatabase database = new SceneDatabase();
         SectionKey left = new SectionKey(30, 0, 31);
@@ -613,6 +1102,24 @@ public final class SceneDatabaseSelfTest {
                 "unloading an adjacent section must rebuild the surviving neighbor boundary");
         require(!database.snapshotNeighborSections(left).containsKey(FaceDirection.POSITIVE_X),
                 "unloaded neighbor must disappear from boundary meshing input");
+    }
+
+    private static void marksDiagonalNeighborSectionsDirtyForCornerDependencies() {
+        SceneDatabase database = new SceneDatabase();
+        SectionKey center = new SectionKey(40, 0, 41);
+        SectionKey diagonal = new SectionKey(41, 0, 42);
+
+        database.replaceChunkSnapshot(new ChunkSnapshot(center.chunkKey(), 0, java.util.List.of(filledSection(center, 11))));
+        database.drainPendingUpdates();
+
+        database.replaceChunkSnapshot(new ChunkSnapshot(diagonal.chunkKey(), 0, java.util.List.of(filledSection(diagonal, 12))));
+        SceneUpdateBatch diagonalLoaded = database.drainPendingUpdates();
+        require(diagonalLoaded.sectionSnapshots().containsKey(center),
+                "loading a diagonal section must rebuild existing fluid/AO corner dependents");
+        require(diagonalLoaded.sectionSnapshots().containsKey(diagonal),
+                "loading a diagonal section must include the new section snapshot");
+        require(database.snapshotSectionNeighborhood(center).snapshots().containsKey(diagonal),
+                "scene database should expose diagonal section snapshots for corner sampling");
     }
 
     private static void buildsSnapshotGeometryEquivalentToEncodedGeometry() {
@@ -780,6 +1287,17 @@ public final class SceneDatabaseSelfTest {
         require(
                 SectionVoxelSnapshot.packedLight(topFace.mapColor()) == 0xE2,
                 "dug face must borrow valid light from the exterior face neighborhood when the direct air sample is stale"
+        );
+        require(
+                VanillaQuadLighting.smoothSky(topFace.vertexLighting0()) >= 14 * 16
+                        && VanillaQuadLighting.smoothBlock(topFace.vertexLighting0()) >= 2 * 16
+                        && VanillaQuadLighting.smoothSky(topFace.vertexLighting1()) >= 14 * 16
+                        && VanillaQuadLighting.smoothBlock(topFace.vertexLighting1()) >= 2 * 16
+                        && VanillaQuadLighting.smoothSky(topFace.vertexLighting2()) >= 14 * 16
+                        && VanillaQuadLighting.smoothBlock(topFace.vertexLighting2()) >= 2 * 16
+                        && VanillaQuadLighting.smoothSky(topFace.vertexLighting3()) >= 14 * 16
+                        && VanillaQuadLighting.smoothBlock(topFace.vertexLighting3()) >= 2 * 16,
+                "dug face vertex lighting must receive the same stale-air repair as the face light"
         );
     }
 
@@ -990,6 +1508,321 @@ public final class SceneDatabaseSelfTest {
                 "directional baked quad must use its own direction lighting, not the first block face");
         require(mesh.faceVertexLighting0()[1] == positiveYLight,
                 "unculled baked quad must prefer its geometric direction lighting");
+    }
+
+    private static void tintsNonEmissiveLiquidParticleFallbacks() {
+        RtTextureCatalog.FaceTexture untintedParticleTexture = new RtTextureCatalog.FaceTexture(
+                7,
+                RtTextureCatalog.packUv16(0.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 1.0F),
+                RtTextureCatalog.packUv16(0.0F, 1.0F),
+                false,
+                false,
+                true
+        );
+        int liquidFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                | SectionVoxelSnapshot.FLAG_LIQUID
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+        SectionFace waterLikeFace = new SectionFace(
+                1,
+                1,
+                1,
+                FaceDirection.POSITIVE_Y,
+                91,
+                8,
+                SectionVoxelSnapshot.packMapColorAndLight(0x3366CC, 15, 0),
+                0,
+                liquidFlags
+        );
+        SectionFace lavaLikeFace = new SectionFace(
+                2,
+                1,
+                1,
+                FaceDirection.POSITIVE_Y,
+                92,
+                8,
+                SectionVoxelSnapshot.packMapColorAndLight(0xFF6600, 15, 15),
+                15,
+                liquidFlags
+        );
+
+        SectionTriangleMesh mesh = new SectionMeshBuilder(
+                ignored -> RtTextureCatalog.ModelQuads.generatedFaceFallback(),
+                (ignoredBlockStateId, ignoredDirection) -> untintedParticleTexture
+        ).build(new SectionGeometrySnapshot(
+                new SectionKey(0, 0, 0),
+                java.util.List.of(waterLikeFace, lavaLikeFace),
+                2,
+                2
+        ));
+
+        require(mesh.faceCount() == 2, "liquid tint test should emit both generated fluid faces");
+        require(mesh.faceTextureIds()[0] == 7 && mesh.faceTextureIds()[1] == 7,
+                "liquid tinting must preserve the resolved fluid texture id");
+        require(mesh.faceTintFlags()[0] == 1,
+                "non-emissive liquid particle fallback must be tinted by captured Minecraft material color");
+        require(mesh.faceTintFlags()[1] == 0,
+                "emissive liquid fallback must keep its authored texture color instead of receiving water-style tint");
+    }
+
+    private static void resolvesLiquidFacesThroughFluidTextureResolver() {
+        RtTextureCatalog.FaceTexture blockFallbackTexture = new RtTextureCatalog.FaceTexture(
+                7,
+                RtTextureCatalog.packUv16(0.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 1.0F),
+                RtTextureCatalog.packUv16(0.0F, 1.0F),
+                false,
+                false,
+                true
+        );
+        RtTextureCatalog.FaceTexture fluidTexture = new RtTextureCatalog.FaceTexture(
+                41,
+                RtTextureCatalog.packUv16(0.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 1.0F),
+                RtTextureCatalog.packUv16(0.0F, 1.0F),
+                true,
+                false,
+                true
+        );
+        int liquidFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                | SectionVoxelSnapshot.FLAG_LIQUID
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+        SectionFace waterFace = new SectionFace(
+                1,
+                1,
+                1,
+                FaceDirection.POSITIVE_Y,
+                91,
+                8,
+                SectionVoxelSnapshot.packMapColorAndLight(0x3366CC, 15, 0),
+                0,
+                liquidFlags
+        );
+
+        SectionTriangleMesh mesh = new SectionMeshBuilder(
+                ignored -> RtTextureCatalog.ModelQuads.generatedFaceFallback(),
+                (ignoredBlockStateId, ignoredDirection) -> blockFallbackTexture,
+                (ignoredBlockStateId, ignoredDirection, ignoredFluidAmount, ignoredFlowingSurface, ignoredOverlaySide) -> fluidTexture
+        ).build(new SectionGeometrySnapshot(
+                new SectionKey(0, 0, 0),
+                java.util.List.of(waterFace),
+                1,
+                1
+        ));
+
+        require(mesh.faceTextureIds()[0] == 41,
+                "liquid faces must resolve through FluidRenderer-style fluid texture resolver, not block particle fallback");
+        require(mesh.faceTintFlags()[0] == 1,
+                "fluid texture resolver tint flag must survive mesh build");
+    }
+
+    private static void resolvesFlowingFluidTopFacesAsFlowingMaterials() {
+        RtTextureCatalog.FaceTexture stillTexture = new RtTextureCatalog.FaceTexture(
+                11,
+                RtTextureCatalog.packUv16(0.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 1.0F),
+                RtTextureCatalog.packUv16(0.0F, 1.0F),
+                true,
+                false,
+                true
+        );
+        RtTextureCatalog.FaceTexture flowingTexture = new RtTextureCatalog.FaceTexture(
+                12,
+                RtTextureCatalog.packUv16(0.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 1.0F),
+                RtTextureCatalog.packUv16(0.0F, 1.0F),
+                true,
+                false,
+                true
+        );
+        int liquidFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                | SectionVoxelSnapshot.FLAG_LIQUID
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+        SectionFace flowingTopFace = new SectionFace(
+                1,
+                1,
+                1,
+                FaceDirection.POSITIVE_Y,
+                91,
+                8,
+                SectionVoxelSnapshot.packMapColorAndLight(0x3366CC, 15, 0),
+                0,
+                liquidFlags
+        ).withFluidFlow(96, 0);
+
+        SectionTriangleMesh mesh = new SectionMeshBuilder(
+                ignored -> RtTextureCatalog.ModelQuads.generatedFaceFallback(),
+                (ignoredBlockStateId, ignoredDirection) -> stillTexture,
+                (ignoredBlockStateId, ignoredDirection, ignoredFluidAmount, flowingSurface, ignoredOverlaySide) ->
+                        flowingSurface ? flowingTexture : stillTexture
+        ).build(new SectionGeometrySnapshot(
+                new SectionKey(0, 0, 0),
+                java.util.List.of(flowingTopFace),
+                1,
+                1
+        ));
+
+        require(mesh.faceTextureIds()[0] == 12,
+                "top fluid faces with vanilla flow vectors must resolve flowing material, not still material");
+        float flowX = 96 / (float) Byte.MAX_VALUE;
+        float angle = (float) Math.atan2(0.0F, flowX) - ((float) Math.PI / 2.0F);
+        float sin = (float) Math.sin(angle) * 0.25F;
+        float cos = (float) Math.cos(angle) * 0.25F;
+        int vanillaU00 = RtTextureCatalog.packUv16(0.5F - cos - sin, 0.5F - cos + sin);
+        int vanillaU01 = RtTextureCatalog.packUv16(0.5F - cos + sin, 0.5F + cos + sin);
+        int vanillaU10 = RtTextureCatalog.packUv16(0.5F + cos + sin, 0.5F + cos - sin);
+        int vanillaU11 = RtTextureCatalog.packUv16(0.5F + cos - sin, 0.5F - cos - sin);
+        require(mesh.faceUv0()[0] == vanillaU01
+                        && mesh.faceUv1()[0] == vanillaU10
+                        && mesh.faceUv2()[0] == vanillaU11
+                        && mesh.faceUv3()[0] == vanillaU00,
+                "flowing top fluid UVs must use vanilla flow orientation remapped to RT generated vertex order");
+    }
+
+    private static void reordersStillFluidTopUvsToVanillaVertexOrder() {
+        RtTextureCatalog.FaceTexture stillTexture = new RtTextureCatalog.FaceTexture(
+                11,
+                RtTextureCatalog.packUv16(0.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 1.0F),
+                RtTextureCatalog.packUv16(0.0F, 1.0F),
+                true,
+                false,
+                true
+        );
+        int liquidFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                | SectionVoxelSnapshot.FLAG_LIQUID
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+        SectionFace stillTopFace = new SectionFace(
+                1,
+                1,
+                1,
+                FaceDirection.POSITIVE_Y,
+                91,
+                8,
+                SectionVoxelSnapshot.packMapColorAndLight(0x3366CC, 15, 0),
+                0,
+                liquidFlags
+        );
+
+        SectionTriangleMesh mesh = new SectionMeshBuilder(
+                ignored -> RtTextureCatalog.ModelQuads.generatedFaceFallback(),
+                (ignoredBlockStateId, ignoredDirection) -> stillTexture,
+                (ignoredBlockStateId, ignoredDirection, ignoredFluidAmount, ignoredFlowingSurface, ignoredOverlaySide) -> stillTexture
+        ).build(new SectionGeometrySnapshot(
+                new SectionKey(0, 0, 0),
+                java.util.List.of(stillTopFace),
+                1,
+                1
+        ));
+
+        require(mesh.faceUv0()[0] == RtTextureCatalog.packUv16(0.0F, 1.0F)
+                        && mesh.faceUv1()[0] == RtTextureCatalog.packUv16(1.0F, 1.0F)
+                        && mesh.faceUv2()[0] == RtTextureCatalog.packUv16(1.0F, 0.0F)
+                        && mesh.faceUv3()[0] == RtTextureCatalog.packUv16(0.0F, 0.0F),
+                "still fluid top UVs must be remapped from vanilla addFace order to RT generated vertex order");
+    }
+
+    private static void usesVanillaFluidSideUvsFromSurfaceHeights() {
+        RtTextureCatalog.FaceTexture flowingTexture = new RtTextureCatalog.FaceTexture(
+                12,
+                RtTextureCatalog.packUv16(0.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 1.0F),
+                RtTextureCatalog.packUv16(0.0F, 1.0F),
+                true,
+                false,
+                true
+        );
+        int liquidFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                | SectionVoxelSnapshot.FLAG_LIQUID
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+        SectionFace sideFace = new SectionFace(
+                1,
+                1,
+                1,
+                FaceDirection.NEGATIVE_X,
+                91,
+                8,
+                SectionVoxelSnapshot.packMapColorAndLight(0x3366CC, 15, 0),
+                0,
+                liquidFlags
+        ).withFluidHeights(0, 0, 128, 255);
+
+        SectionTriangleMesh mesh = new SectionMeshBuilder(
+                ignored -> RtTextureCatalog.ModelQuads.generatedFaceFallback(),
+                (ignoredBlockStateId, ignoredDirection) -> flowingTexture,
+                (ignoredBlockStateId, ignoredDirection, ignoredFluidAmount, ignoredFlowingSurface, ignoredOverlaySide) -> flowingTexture
+        ).build(new SectionGeometrySnapshot(
+                new SectionKey(0, 0, 0),
+                java.util.List.of(sideFace),
+                1,
+                1
+        ));
+
+        int expectedTopV2 = RtTextureCatalog.packUv16(0.0F, (1.0F - 128 / 255.0F) * 0.5F);
+        require(mesh.faceUv0()[0] == RtTextureCatalog.packUv16(0.5F, 0.5F)
+                        && mesh.faceUv1()[0] == RtTextureCatalog.packUv16(0.0F, 0.5F)
+                        && mesh.faceUv2()[0] == expectedTopV2
+                        && mesh.faceUv3()[0] == RtTextureCatalog.packUv16(0.5F, 0.0F),
+                "fluid side UVs must use vanilla half-flowing sprite V coordinates derived from surface heights");
+    }
+
+    private static void resolvesFluidOverlaySideFacesAsOverlayMaterials() {
+        RtTextureCatalog.FaceTexture flowingTexture = new RtTextureCatalog.FaceTexture(
+                12,
+                RtTextureCatalog.packUv16(0.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 1.0F),
+                RtTextureCatalog.packUv16(0.0F, 1.0F),
+                true,
+                false,
+                true
+        );
+        RtTextureCatalog.FaceTexture overlayTexture = new RtTextureCatalog.FaceTexture(
+                13,
+                RtTextureCatalog.packUv16(0.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 1.0F),
+                RtTextureCatalog.packUv16(0.0F, 1.0F),
+                true,
+                false,
+                true
+        );
+        int liquidFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                | SectionVoxelSnapshot.FLAG_LIQUID
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+        SectionFace overlaySideFace = new SectionFace(
+                1,
+                1,
+                1,
+                FaceDirection.NEGATIVE_X,
+                91,
+                8,
+                SectionVoxelSnapshot.packMapColorAndLight(0x3366CC, 15, 0),
+                0,
+                liquidFlags
+        ).withFluidOverlay(true);
+
+        SectionTriangleMesh mesh = new SectionMeshBuilder(
+                ignored -> RtTextureCatalog.ModelQuads.generatedFaceFallback(),
+                (ignoredBlockStateId, ignoredDirection) -> flowingTexture,
+                (ignoredBlockStateId, ignoredDirection, ignoredFluidAmount, ignoredFlowingSurface, overlaySide) ->
+                        overlaySide ? overlayTexture : flowingTexture
+        ).build(new SectionGeometrySnapshot(
+                new SectionKey(0, 0, 0),
+                java.util.List.of(overlaySideFace),
+                1,
+                1
+        ));
+
+        require(mesh.faceTextureIds()[0] == 13,
+                "fluid side faces marked for vanilla overlay must resolve the overlay material");
     }
 
     private static SectionFace litFace(
@@ -1273,6 +2106,12 @@ public final class SceneDatabaseSelfTest {
         return new SectionVoxelSnapshot(key, ids, fluids, false, false);
     }
 
+    private static byte[] fullShadeBrightnesses() {
+        byte[] values = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        java.util.Arrays.fill(values, (byte) 255);
+        return values;
+    }
+
     private static SectionVoxelSnapshot singleVoxelSection(
             SectionKey key,
             int x,
@@ -1304,6 +2143,46 @@ public final class SceneDatabaseSelfTest {
         fluids[index] = (byte) fluidAmount;
         flags[index] = SectionVoxelSnapshot.FLAG_LIQUID | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
         return new SectionVoxelSnapshot(key, ids, fluids, mapColors, lightEmissions, flags, false, true);
+    }
+
+    private static SectionVoxelSnapshot singleLiquidVoxelSection(
+            SectionKey key,
+            int x,
+            int y,
+            int z,
+            int fluidBlockStateId,
+            int fluidTypeId,
+            int fluidAmount
+    ) {
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidTypes = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidMapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] flags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] shadeBrightnesses = fullShadeBrightnesses();
+        int index = SectionVoxelSnapshot.localBlockIndex(x, y, z);
+        ids[index] = fluidBlockStateId;
+        fluidIds[index] = fluidBlockStateId;
+        fluidTypes[index] = fluidTypeId;
+        fluids[index] = (byte) fluidAmount;
+        flags[index] = SectionVoxelSnapshot.FLAG_LIQUID | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
+        return new SectionVoxelSnapshot(
+                key,
+                ids,
+                fluidIds,
+                fluidTypes,
+                fluids,
+                mapColors,
+                fluidMapColors,
+                lightEmissions,
+                flags,
+                shadeBrightnesses,
+                false,
+                true
+        );
     }
 
     private static SectionTriangleMesh singleFaceMesh(SectionKey key, int blockStateId) {
