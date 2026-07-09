@@ -21,7 +21,7 @@
 
 ```text
 VulkanMod: xCollateral/VulkanMod branch 1.21, commit 3adda56
-Sodium: CaffeineMC/Sodium branch 1.21.11/stable, commit 9d11e9c
+Sodium: CaffeineMC/Sodium observed renderer reference, commit 9d11e9c
 Iris: IrisShaders/Iris branch 26.2, commit 3a27f8e
 ```
 

@@ -76,8 +76,8 @@ final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend {
     private static final long INITIAL_WORLD_TLAS_DISPATCH_LOGS = 4L;
     private static final long WORLD_TLAS_DISPATCH_LOG_INTERVAL = 128L;
     private static final long DEFAULT_MAX_PENDING_FRAME_AGE_BEFORE_BUILD_MILLIS = 32L;
-    private static final long DEFAULT_MIN_STREAMING_SCENE_BIND_INTERVAL_MILLIS = 120L;
-    private static final long DEFAULT_MAX_STREAMING_SCENE_BIND_DEFERRALS = 48L;
+    private static final long DEFAULT_MIN_STREAMING_SCENE_BIND_INTERVAL_MILLIS = 16L;
+    private static final long DEFAULT_MAX_STREAMING_SCENE_BIND_DEFERRALS = 4L;
     private static final long DEFAULT_IMMEDIATE_STREAMING_BIND_MAX_FACES = 100_000L;
     private static final long DEFAULT_INTERACTIVE_MUTATION_RADIUS_SECTIONS = 2L;
     private static final long DEFAULT_MAX_INTERACTIVE_MUTATION_SECTIONS = 12L;

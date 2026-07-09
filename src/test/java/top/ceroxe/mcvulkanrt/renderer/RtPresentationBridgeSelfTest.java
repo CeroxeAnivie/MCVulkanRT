@@ -30,12 +30,12 @@ public final class RtPresentationBridgeSelfTest {
         presentationGateAcceptsCaughtUpWorldScene();
         visualOutputGateKeepsRtDiagnosticsSeparateFromMainWorldReplacement();
         renderReplacementRejectsRejectedVisualDecisions();
-        renderReplacementAllowsStableRtHoldDuringTransientSceneCatchup();
-        renderReplacementFailClosedModeIsDiagnosticOnly();
+        renderReplacementRejectsStableRtHoldDuringTransientSceneCatchup();
+        renderReplacementFailClosedModeIsDefault();
         pipelineStatusLogGateRatesInitialPeriodicSlowFramesAndFailures();
         frameEndTimingLogGateRateLimitsSlowFrames();
         postVanillaPresentationNeverCoversMainWorld();
-        visualCandidateGateAllowsAccountedStreamingReplacement();
+        visualCandidateGateTracksAccountedStreamingWithoutReplacement();
         visualStabilityGateHoldsTransientReadyFramesAfterStableOutput();
         visualStabilityGateAcceptsSharedFrameSequencesWithoutCpuSnapshots();
         System.out.println("RtPresentationBridgeSelfTest passed");
@@ -295,8 +295,8 @@ public final class RtPresentationBridgeSelfTest {
 
     private static void detectsVisualOnlyHeldFramesWithoutWeakeningFreshness() {
         require(
-                RtPresentationBridge.visualHeldSharedBlitAvailable(44L, true, 44L, 400L),
-                "visual-only shared hold should allow the last presented import to cover active-mode RT latency"
+                !RtPresentationBridge.visualHeldSharedBlitAvailable(44L, true, 44L, 400L),
+                "visual-only shared hold must not present an unbounded stale import over current Minecraft state"
         );
         require(
                 !RtPresentationBridge.sharedFramePresentable(44L, 400L),
@@ -319,8 +319,8 @@ public final class RtPresentationBridgeSelfTest {
                 "visual-only shared hold requires a cached GL import"
         );
         require(
-                RtPresentationBridge.visualHeldCpuReadbackBlitAvailable(44L, true, 400L),
-                "visual-only CPU hold should allow the last presented upload to cover active-mode RT latency"
+                !RtPresentationBridge.visualHeldCpuReadbackBlitAvailable(44L, true, 400L),
+                "visual-only CPU hold must not present an unbounded stale upload over current Minecraft state"
         );
         require(
                 !RtPresentationBridge.visualHeldCpuReadbackBlitAvailable(45L, true, 44L),
@@ -335,8 +335,12 @@ public final class RtPresentationBridgeSelfTest {
                 "visual-only CPU hold requires an allocated presentation target"
         );
         require(
-                RtPresentationBridge.reusableVisualHoldFrame(44L, -1L),
-                "unknown expected sequence should still allow a known previous frame for visual hold"
+                RtPresentationBridge.reusableVisualHoldFrame(44L, 56L),
+                "visual hold may reuse only frames inside the normal shared-frame freshness fence"
+        );
+        require(
+                !RtPresentationBridge.reusableVisualHoldFrame(44L, 57L),
+                "visual hold must fail once it is older than the normal shared-frame freshness fence"
         );
     }
 
@@ -716,7 +720,7 @@ public final class RtPresentationBridgeSelfTest {
         }
     }
 
-    private static void renderReplacementAllowsStableRtHoldDuringTransientSceneCatchup() {
+    private static void renderReplacementRejectsStableRtHoldDuringTransientSceneCatchup() {
         RtScenePresentationGate.Decision transientScene =
                 RtScenePresentationGate.Decision.rejected(
                         RtSceneReadiness.WORLD_TLAS_REVISION_NOT_CURRENT_REASON,
@@ -737,14 +741,14 @@ public final class RtPresentationBridgeSelfTest {
                 stableHold
         );
 
-        require(heldDecision.accepted(), "stable RT-only output should keep presenting during transient catch-up");
+        require(!heldDecision.accepted(), "stable RT-only output must not override a rejected scene gate");
         require(
-                RendererCore.renderReplacementDecisionAllowsPresentation(heldDecision),
-                "render replacement must not fail-close accepted transient RT holds"
+                !RendererCore.renderReplacementDecisionAllowsPresentation(heldDecision),
+                "render replacement must fail closed instead of presenting transient RT holds"
         );
         require(
-                heldDecision.reason().startsWith("visualOutputTransientUnreadyGrace:"),
-                "held render replacement decision should expose the transient gate reason"
+                RtSceneReadiness.WORLD_TLAS_REVISION_NOT_CURRENT_REASON.equals(heldDecision.reason()),
+                "rejected transient decision should preserve the strict scene gate reason"
         );
         require(
                 heldDecision.sceneDecision() == transientScene,
@@ -752,25 +756,25 @@ public final class RtPresentationBridgeSelfTest {
         );
     }
 
-    private static void renderReplacementFailClosedModeIsDiagnosticOnly() {
+    private static void renderReplacementFailClosedModeIsDefault() {
         String previous = System.getProperty(RendererCore.RENDER_REPLACEMENT_FAIL_CLOSED_PROPERTY);
         try {
             System.clearProperty(RendererCore.RENDER_REPLACEMENT_FAIL_CLOSED_PROPERTY);
             require(
-                    !RendererCore.renderReplacementFailClosedEnabled(),
-                    "render replacement must keep vanilla visible by default until RT owns a frame"
+                    RendererCore.renderReplacementFailClosedEnabled(),
+                    "render replacement must fail closed by default; vanilla fallback is not a success path"
             );
 
             System.setProperty(RendererCore.RENDER_REPLACEMENT_FAIL_CLOSED_PROPERTY, "false");
             require(
-                    !RendererCore.renderReplacementFailClosedEnabled(),
-                    "explicit false must keep fail-closed clear disabled"
+                    RendererCore.renderReplacementFailClosedEnabled(),
+                    "legacy explicit false must not re-enable vanilla fallback"
             );
 
             System.setProperty(RendererCore.RENDER_REPLACEMENT_FAIL_CLOSED_PROPERTY, "true");
             require(
                     RendererCore.renderReplacementFailClosedEnabled(),
-                    "explicit diagnostics must still be able to force fail-closed clear"
+                    "explicit true must keep fail-closed clear enabled"
             );
         } finally {
             restoreProperty(RendererCore.RENDER_REPLACEMENT_FAIL_CLOSED_PROPERTY, previous);
@@ -891,7 +895,7 @@ public final class RtPresentationBridgeSelfTest {
         }
     }
 
-    private static void visualCandidateGateAllowsAccountedStreamingReplacement() {
+    private static void visualCandidateGateTracksAccountedStreamingWithoutReplacement() {
         String previousStreaming =
                 System.getProperty(RtScenePresentationGate.ALLOW_STREAMING_REPLACEMENT_PROPERTY);
         try {
@@ -913,7 +917,7 @@ public final class RtPresentationBridgeSelfTest {
                     RtScenePresentationGate.evaluateVisualOutputCandidate(snapshot, streamingScene, emptyBacklog);
             require(
                     defaultCandidateDecision.accepted(),
-                    "visual RT candidate should allow high-coverage streaming output without blue fail-closed frames"
+                    "diagnostic visual candidate may still track high-coverage streaming output"
             );
             require(
                     "streamingReady".equals(defaultCandidateDecision.reason()),
@@ -938,14 +942,13 @@ public final class RtPresentationBridgeSelfTest {
                         emptyBacklog,
                         true
                 );
-                boolean finalStableFrame = sequence == 21;
                 require(
-                        decision.accepted() == finalStableFrame,
-                        "accounted streaming candidate should bootstrap after the normal stability window"
+                        !decision.accepted(),
+                        "streaming candidates must not pass visual stability for main replacement"
                 );
                 require(
                         decision.reason().endsWith(":streamingReady"),
-                        "streaming stability reason should preserve the candidate scene reason"
+                        "streaming stability rejection should preserve the candidate scene reason"
                 );
             }
         } finally {
@@ -1051,7 +1054,7 @@ public final class RtPresentationBridgeSelfTest {
         require(third.accepted(), "third consecutive fresh ready RT frame should pass visual stability");
         require(third.stableFrames() == 3, "accepted stability count mismatch");
 
-        for (long sequence = 24L; sequence <= 27L; sequence++) {
+        for (long sequence = 24L; sequence <= 25L; sequence++) {
             RendererCore.VisualStabilityTracker.Decision transientHold = tracker.evaluate(
                     solidSnapshot(sequence, 4, 4, rgba8(90, 160, 80, 255)),
                     transientDecision,
@@ -1060,8 +1063,8 @@ public final class RtPresentationBridgeSelfTest {
                     true
             );
             require(
-                    transientHold.accepted(),
-                    "stable RT-only output should hold through transient RT scene catch-up"
+                    !transientHold.accepted(),
+                    "stable RT-only output must not hold through transient RT scene catch-up"
             );
             require(
                     transientHold.reason().startsWith("visualOutputTransientUnreadyGrace:rtSectionBuildsPending"),
@@ -1069,6 +1072,20 @@ public final class RtPresentationBridgeSelfTest {
             );
             require(transientHold.stableFrames() == 3, "transient hold must not count as a fresh stable frame");
         }
+
+        RendererCore.VisualStabilityTracker.Decision exhaustedTransientHold = tracker.evaluate(
+                solidSnapshot(26L, 4, 4, rgba8(90, 160, 80, 255)),
+                transientDecision,
+                transientPendingSection,
+                emptyBacklog,
+                true
+        );
+        require(!exhaustedTransientHold.accepted(), "exhausted transient RT work must stay fail-closed");
+        require(
+                "visualOutputTransientUnreadyExhausted".equals(exhaustedTransientHold.reason()),
+                "exhausted transient hold reason mismatch"
+        );
+        require(exhaustedTransientHold.stableFrames() == 0, "exhausted transient hold must reset stability");
 
         RendererCore.VisualStabilityTracker.Decision catastrophicRegression = tracker.evaluate(
                 solidSnapshot(28L, 4, 4, rgba8(90, 160, 80, 255)),

@@ -21,7 +21,7 @@ import java.util.Objects;
 final class RtWorldTlasCache implements AutoCloseable {
     private static final long UNBUILT_REVISION = -1L;
     private static final long DEFAULT_MIN_REBUILD_INTERVAL_MILLIS = 100L;
-    private static final long DEFAULT_MIN_STREAMING_REBUILD_INTERVAL_MILLIS = 750L;
+    private static final long DEFAULT_MIN_STREAMING_REBUILD_INTERVAL_MILLIS = 16L;
     private static final int DEFAULT_MIN_INITIAL_INSTANCES = 64;
     private static final long DEFAULT_MIN_STREAMING_REVISION_DELTA = 256L;
     private static final int DEFAULT_MIN_STREAMING_INSTANCE_DELTA = 128;

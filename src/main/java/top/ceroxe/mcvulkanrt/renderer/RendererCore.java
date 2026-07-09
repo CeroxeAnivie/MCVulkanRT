@@ -345,16 +345,8 @@ public final class RendererCore implements AutoCloseable {
                 maybeLogRenderReplacementHeld(reason);
                 return true;
             }
-            if (presentationBridge.presentVisualHoldFrame(mainRenderTarget, rtCore, expectedFrameStateSequence)) {
-                heldRenderReplacementFrames.incrementAndGet();
-                maybeLogRenderReplacementHeld(reason + ":visualOnly");
-                return true;
-            }
         }
-        if (renderReplacementFailClosedEnabled()) {
-            return failClosedRenderReplacementFrame(mainRenderTarget, reason);
-        }
-        return fallbackToVanillaRenderReplacementFrame(reason);
+        return failClosedRenderReplacementFrame(mainRenderTarget, reason);
     }
 
     private boolean failClosedRenderReplacementFrame(RenderTarget mainRenderTarget, String reason) {
@@ -362,12 +354,6 @@ public final class RendererCore implements AutoCloseable {
         clearFailClosedRenderReplacementTarget(mainRenderTarget);
         maybeLogRenderReplacementFailClosed(reason);
         return true;
-    }
-
-    private boolean fallbackToVanillaRenderReplacementFrame(String reason) {
-        vanillaFallbackRenderReplacementFrames.incrementAndGet();
-        maybeLogRenderReplacementVanillaFallback(reason);
-        return false;
     }
 
     private void clearFailClosedRenderReplacementTarget(RenderTarget mainRenderTarget) {
@@ -941,11 +927,6 @@ public final class RendererCore implements AutoCloseable {
         Objects.requireNonNull(strictSceneDecision, "strictSceneDecision");
         Objects.requireNonNull(stabilityDecision, "stabilityDecision");
         if (!visualDecision.accepted()) {
-            if (stabilityDecision.accepted()) {
-                return RtVisualOutputGate.Decision
-                        .accepted(stabilityDecision.reason(), visualDecision.sceneDecision())
-                        .withStabilityDecision(stabilityDecision);
-            }
             return visualDecision.withStabilityDecision(stabilityDecision);
         }
         if (!stabilityDecision.accepted()) {
@@ -1010,7 +991,16 @@ public final class RendererCore implements AutoCloseable {
 
     static boolean renderReplacementDecisionAllowsPresentation(RtVisualOutputGate.Decision visualDecision) {
         Objects.requireNonNull(visualDecision, "visualDecision");
-        return visualDecision.accepted();
+        /*
+         * Match the UE5 RenderGraph/TLAS contract: background RT work may run
+         * with a streaming TLAS, but the main world view only consumes a frame
+         * whose scene graph, material table and TLAS have converged to the
+         * current revision. Stability grace is useful telemetry; it is not an
+         * ownership fence for replacing Minecraft's freshly rendered view.
+         */
+        return visualDecision.accepted()
+                && visualDecision.sceneDecision().accepted()
+                && RtSceneReadiness.READY_REASON.equals(visualDecision.sceneDecision().reason());
     }
 
     public record FrameEndTimingSnapshot(
@@ -1326,7 +1316,13 @@ public final class RendererCore implements AutoCloseable {
     }
 
     static boolean renderReplacementFailClosedEnabled() {
-        return Boolean.getBoolean(RENDER_REPLACEMENT_FAIL_CLOSED_PROPERTY);
+        /*
+         * Render replacement is now fail-closed by policy. The legacy system
+         * property remains readable for old launch scripts, but it must not
+         * re-enable the vanilla/OpenGL fallback path after RT has claimed the
+         * main world render target.
+         */
+        return true;
     }
 
     private static int visualOutputMinStableFramesByProperty() {
@@ -1470,31 +1466,25 @@ public final class RendererCore implements AutoCloseable {
             }
             if (frameStateSequence == lastAcceptedSequence) {
                 return stableFrames >= requiredStableFrames
-                        ? Decision.accepted(TRANSIENT_UNREADY_GRACE_REASON + ":" + reason,
-                        stableFrames,
-                        requiredStableFrames)
+                        ? Decision.rejected(TRANSIENT_UNREADY_GRACE_REASON + ":" + reason,
+                                stableFrames,
+                                requiredStableFrames)
                         : Decision.rejected(WAITING_FOR_FRESH_FRAME_REASON, stableFrames, requiredStableFrames);
             }
             /*
-             * Minecraft rarely reaches a quiescent "latest TLAS revision equals
-             * latest observed world revision" state while chunks, animated
-             * textures, fluids, and block ticks are streaming. Treating every
-             * bounded revision lag as an unsafe first frame deadlocks visual
-             * output behind the vanilla fallback path. This mirrors the UE-style
-             * GPUScene contract: a complete, accounted scene snapshot is
-             * presentable while incremental updates continue catching up.
+             * UE5 still allows background GPUScene/TLAS work to run while the
+             * visible frame waits on the graph-owned state for the current
+             * revision. Keep accounting continuity for diagnostics, but never
+             * turn a non-strict streaming candidate into main-view ownership.
              */
             lastAcceptedSequence = frameStateSequence;
             lastAcceptedBuiltRevision = sceneReadiness.builtRevision();
             stableFrames++;
             transientUnreadyFrames = 0;
-            return stableFrames >= requiredStableFrames
-                    ? Decision.accepted(TRANSIENT_UNREADY_GRACE_REASON + ":" + reason,
-                    stableFrames,
-                    requiredStableFrames)
-                    : Decision.rejected(WAITING_FOR_STABLE_READY_FRAMES_REASON + ":" + reason,
-                    stableFrames,
-                    requiredStableFrames);
+            String rejectedReason = stableFrames >= requiredStableFrames
+                    ? TRANSIENT_UNREADY_GRACE_REASON + ":" + reason
+                    : WAITING_FOR_STABLE_READY_FRAMES_REASON + ":" + reason;
+            return Decision.rejected(rejectedReason, stableFrames, requiredStableFrames);
         }
 
         private Decision handleUnreadyScene(
@@ -1522,8 +1512,12 @@ public final class RendererCore implements AutoCloseable {
 
         private Decision handleTransientUnready(String reason) {
             if (stableFrames >= requiredStableFrames) {
+                if (transientUnreadyFrames >= maxTransientUnreadyFrames) {
+                    resetHard();
+                    return Decision.rejected(TRANSIENT_UNREADY_EXHAUSTED_REASON, stableFrames, requiredStableFrames);
+                }
                 transientUnreadyFrames++;
-                return Decision.accepted(
+                return Decision.rejected(
                         TRANSIENT_UNREADY_GRACE_REASON + ":" + reason,
                         stableFrames,
                         requiredStableFrames

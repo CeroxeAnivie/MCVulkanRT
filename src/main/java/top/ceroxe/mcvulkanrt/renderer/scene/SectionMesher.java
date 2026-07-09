@@ -6,9 +6,11 @@ import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.IntPredicate;
 
 /**
  * 从 material facts 生成 section face proxy。
@@ -23,13 +25,19 @@ public final class SectionMesher {
     private static final int SECTION_SIZE = SectionVoxelSnapshot.SECTION_SIZE;
 
     private final VoxelMaterialClassifier classifier;
+    private final IntPredicate bakedModelResolver;
 
     public SectionMesher() {
         this(VoxelMaterialClassifier.DEFAULT_CONSERVATIVE);
     }
 
     public SectionMesher(VoxelMaterialClassifier classifier) {
+        this(classifier, blockStateId -> RtTextureCatalog.resolveModelQuads(blockStateId).usesBakedGeometry());
+    }
+
+    SectionMesher(VoxelMaterialClassifier classifier, IntPredicate bakedModelResolver) {
         this.classifier = Objects.requireNonNull(classifier, "classifier");
+        this.bakedModelResolver = Objects.requireNonNull(bakedModelResolver, "bakedModelResolver");
     }
 
     public SectionGeometrySnapshot build(SectionEncodedSnapshot section) {
@@ -109,6 +117,7 @@ public final class SectionMesher {
         int[] lightEmissionValues = new int[BLOCKS_PER_SECTION];
         int[] materialFlagValues = new int[BLOCKS_PER_SECTION];
         int[] shadeBrightnessValues = new int[BLOCKS_PER_SECTION];
+        Map<Integer, Boolean> bakedModelBlockCache = new HashMap<>();
         int renderableFaceSources = 0;
 
         /*
@@ -157,8 +166,9 @@ public final class SectionMesher {
                     int fluidAmount = fluidValues[index];
                     int flags = materialFlagValues[index];
                     if (blockRenderable[index]) {
+                        boolean bakedModelBlock = isBakedModelBlock(blockStateId, bakedModelBlockCache);
                         for (FaceDirection direction : FACE_DIRECTIONS) {
-                            if (shouldRenderBlockFace(
+                            boolean faceVisible = shouldRenderBlockFace(
                                     blockStateId,
                                     flags,
                                     blockStateValues,
@@ -168,7 +178,8 @@ public final class SectionMesher {
                                     x,
                                     y,
                                     z
-                            )) {
+                            );
+                            if (faceVisible || bakedModelBlock) {
                                 int faceMapColor = mapColorWithExteriorLight(
                                         mapColorValues[index],
                                         mapColorValues,
@@ -200,6 +211,7 @@ public final class SectionMesher {
                                         faceMapColor,
                                         lightEmissionValues[index],
                                         flags & ~SectionVoxelSnapshot.FLAG_LIQUID,
+                                        faceVisible,
                                         vertexLighting[0],
                                         vertexLighting[1],
                                         vertexLighting[2],
@@ -273,6 +285,16 @@ public final class SectionMesher {
         }
 
         return new SectionGeometrySnapshot(key, faces, sourcePaletteSize, sourceRunCount);
+    }
+
+    private boolean isBakedModelBlock(int blockStateId, Map<Integer, Boolean> bakedModelBlockCache) {
+        if (blockStateId == 0) {
+            return false;
+        }
+        return bakedModelBlockCache.computeIfAbsent(
+                blockStateId,
+                ignored -> bakedModelResolver.test(blockStateId)
+        );
     }
 
     private boolean shouldRenderBlockFace(

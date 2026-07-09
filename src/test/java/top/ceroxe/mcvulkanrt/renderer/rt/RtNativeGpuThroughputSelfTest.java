@@ -24,6 +24,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -48,9 +49,15 @@ public final class RtNativeGpuThroughputSelfTest {
     private static final int MAX_INITIAL_PUMP_FRAMES = intProperty("mcvulkanrt.rt.gpuThroughput.maxInitialPumpFrames", 2400);
     private static final int MAX_DRAIN_PUMP_FRAMES = intProperty("mcvulkanrt.rt.gpuThroughput.maxDrainPumpFrames", 12000);
     private static final double MIN_COMPLETED_FPS = doubleProperty("mcvulkanrt.rt.gpuThroughput.minCompletedFps", 1000.0D);
+    private static final int MC_PRESSURE_MUTATION_PERIOD_FRAMES =
+            intProperty("mcvulkanrt.rt.gpuThroughput.mcMutationPeriodFrames", 8);
+    private static final int MC_PRESSURE_MUTATION_SECTIONS =
+            intProperty("mcvulkanrt.rt.gpuThroughput.mcMutationSections", 2);
     private static final int BLOCK_STATE_ID = 1;
     private static final int CUTOUT_TEXTURE_SIZE = 8;
     private static final String CUTOUT_TEXTURE = "mcvulkanrt:selftest/throughput_cutout";
+    private static final String FIRE_TEXTURE_A = "mcvulkanrt:selftest/throughput_fire_a";
+    private static final String FIRE_TEXTURE_B = "mcvulkanrt:selftest/throughput_fire_b";
     private static final Path SNAPSHOT_PATH =
             Path.of(System.getProperty("java.io.tmpdir"), "mcvulkanrt-native-gpu-throughput-diagnostic.png");
 
@@ -77,6 +84,7 @@ public final class RtNativeGpuThroughputSelfTest {
                             + ", minCompletedFps=" + MIN_COMPLETED_FPS
                             + ", completedFrames=" + result.completedFrames()
                             + ", submittedFrames=" + result.submittedFrames()
+                            + ", terrainMutationSections=" + result.terrainMutationSections()
                             + ", elapsedMillis=" + result.elapsedNanos() / 1_000_000L
                             + ", activity=" + result.activity().asLogFragment()
                             + ", readiness=" + result.readiness().asLogFragment()
@@ -88,6 +96,7 @@ public final class RtNativeGpuThroughputSelfTest {
                     + ", submittedFrames=" + result.submittedFrames()
                     + ", completedFrames=" + result.completedFrames()
                     + ", averageCompletedFps=" + result.averageCompletedFps()
+                    + ", terrainMutationSections=" + result.terrainMutationSections()
                     + ", diagnostic=" + diagnostic.asLogFragment()
                     + ", diagnosticPng=" + SNAPSHOT_PATH
                     + ", activity=" + result.activity().asLogFragment()
@@ -101,9 +110,10 @@ public final class RtNativeGpuThroughputSelfTest {
     ) throws InterruptedException {
         Map<String, String> previous = installProperties(true);
         try (GuardedRtCore rtCore = GuardedRtCore.production()) {
+            McPressureScene scene = new McPressureScene(textures);
             rtCore.acceptCapability(capability);
             requireReady(rtCore, "diagnostic readback");
-            rtCore.acceptFrameUpdate(initialUpdate(textures, frameState(1L)));
+            rtCore.acceptFrameUpdate(scene.initialUpdate(frameState(1L)));
             return pumpUntilStrictVisualSnapshot(rtCore, 2L, "GPU throughput diagnostic readback");
         } finally {
             restoreProperties(previous);
@@ -116,9 +126,10 @@ public final class RtNativeGpuThroughputSelfTest {
     ) throws InterruptedException {
         Map<String, String> previous = installProperties(false);
         try (GuardedRtCore rtCore = GuardedRtCore.production()) {
+            McPressureScene scene = new McPressureScene(textures);
             rtCore.acceptCapability(capability);
             requireReady(rtCore, "GPU-only throughput");
-            rtCore.acceptFrameUpdate(initialUpdate(textures, frameState(1L)));
+            rtCore.acceptFrameUpdate(scene.initialUpdate(frameState(1L)));
             pumpUntilReady(rtCore, 2L, "GPU-only throughput initial scene");
 
             for (int frame = 0; frame < WARMUP_VALID_FRAMES; frame++) {
@@ -128,10 +139,15 @@ public final class RtNativeGpuThroughputSelfTest {
 
             long startDispatches = rtCore.runtimeActivity().frameDispatches();
             long startNanos = System.nanoTime();
+            int terrainMutationSections = 0;
             for (int frame = 0; frame < MEASURED_VALID_FRAMES; frame++) {
-                rtCore.acceptFrameUpdate(emptyUpdate(30_000L + frame));
+                RendererFrameUpdate update = scene.pressureUpdate(30_000L + frame, frame);
+                if (update.hasTerrainChanges()) {
+                    terrainMutationSections += update.batch().dirtySectionCount();
+                }
+                rtCore.acceptFrameUpdate(update);
             }
-            drainPendingFrames(rtCore, 40_000L, "GPU-only throughput measured drain");
+            drainSceneAndFrames(rtCore, 40_000L, "GPU-only throughput measured drain");
             long elapsedNanos = Math.max(1L, System.nanoTime() - startNanos);
 
             long submittedFrames = rtCore.runtimeActivity().frameDispatches() - startDispatches;
@@ -151,12 +167,25 @@ public final class RtNativeGpuThroughputSelfTest {
                             + ", activity=" + rtCore.runtimeActivity().asLogFragment()
                             + ", summary=" + rtCore.summary().asLogFragment()
             );
+            require(
+                    terrainMutationSections > 0,
+                    "MC pressure throughput did not inject any terrain/material/fluid mutations"
+            );
+            require(
+                    RtSceneReadiness.READY_REASON.equals(rtCore.sceneReadiness().frameDispatchBlockReason(throughputBacklog())),
+                    "MC pressure throughput ended with stale TLAS/material state"
+                            + ", terrainMutationSections=" + terrainMutationSections
+                            + ", activity=" + rtCore.runtimeActivity().asLogFragment()
+                            + ", readiness=" + rtCore.sceneReadiness().asLogFragment()
+                            + ", summary=" + rtCore.summary().asLogFragment()
+            );
             refreshBackendSummary(rtCore, 50_000L);
             return new ThroughputResult(
                     completedFrames,
                     submittedFrames,
                     elapsedNanos,
                     completedFrames * 1_000_000_000.0D / elapsedNanos,
+                    terrainMutationSections,
                     rtCore.runtimeActivity(),
                     rtCore.sceneReadiness(),
                     rtCore.summary()
@@ -170,6 +199,146 @@ public final class RtNativeGpuThroughputSelfTest {
         for (int frame = 0; frame < 128; frame++) {
             rtCore.acceptFrameUpdate(unavailableEmptyUpdate(sequenceBase + frame));
             requireReady(rtCore, "GPU throughput summary refresh");
+        }
+    }
+
+    private static final class McPressureScene {
+        private final RtTextureCatalog.TestTextureScope textures;
+        private final SectionMaterialCache materialCache = new SectionMaterialCache();
+        private final SectionGeometryCache geometryCache = new SectionGeometryCache();
+        private final SectionMeshCache meshCache = new SectionMeshCache();
+
+        private McPressureScene(RtTextureCatalog.TestTextureScope textures) {
+            this.textures = textures;
+        }
+
+        RendererFrameUpdate initialUpdate(RendererFrameState frameState) {
+            Map<SectionKey, SectionVoxelSnapshot> snapshots = new LinkedHashMap<>();
+            Map<SectionKey, SectionTriangleMesh> meshes = new LinkedHashMap<>();
+            Set<SectionKey> dirtySections = new LinkedHashSet<>();
+            Set<ChunkKey> dirtyChunks = new LinkedHashSet<>();
+            for (int index = 0; index < TOTAL_SECTIONS; index++) {
+                SectionKey key = sectionKeyByLinearIndex(index);
+                int phase = index;
+                dirtySections.add(key);
+                dirtyChunks.add(key.chunkKey());
+                snapshots.put(key, filledSection(key, phase));
+                meshes.put(key, pressureSectionMesh(key, phase));
+            }
+            SceneUpdateBatch batch = new SceneUpdateBatch(
+                    dirtySections,
+                    dirtyChunks,
+                    Set.of(),
+                    Set.of(),
+                    snapshots,
+                    true,
+                    dirtySections.size(),
+                    0L,
+                    dirtyChunks.size(),
+                    dirtyChunks.size(),
+                    0L,
+                    0L,
+                    1L,
+                    SceneUpdateBatch.SOURCE_RENDER_DIRTY
+                            | SceneUpdateBatch.SOURCE_CHUNK_STREAMING
+                            | SceneUpdateBatch.SOURCE_FULL_RESYNC
+            );
+            return apply(batch, meshes, frameState);
+        }
+
+        RendererFrameUpdate pressureUpdate(long sequence, int frame) {
+            if (frame % MC_PRESSURE_MUTATION_PERIOD_FRAMES != 0) {
+                return emptyUpdate(sequence);
+            }
+            int mutationOrdinal = frame / MC_PRESSURE_MUTATION_PERIOD_FRAMES;
+            int mutationSections = Math.max(1, Math.min(MC_PRESSURE_MUTATION_SECTIONS, TOTAL_SECTIONS));
+            Map<SectionKey, SectionVoxelSnapshot> snapshots = new LinkedHashMap<>();
+            Map<SectionKey, SectionTriangleMesh> meshes = new LinkedHashMap<>();
+            Set<SectionKey> dirtySections = new LinkedHashSet<>();
+            Set<ChunkKey> dirtyChunks = new LinkedHashSet<>();
+            Map<SectionKey, Integer> sectionSourceFlags = new LinkedHashMap<>();
+            boolean streamingLikeBatch = mutationOrdinal % 4 == 0;
+            int sourceFlags = SceneUpdateBatch.SOURCE_RENDER_DIRTY | SceneUpdateBatch.SOURCE_BLOCK_MUTATION;
+            if (streamingLikeBatch) {
+                sourceFlags |= SceneUpdateBatch.SOURCE_CHUNK_STREAMING;
+            }
+            for (int offset = 0; offset < mutationSections; offset++) {
+                int index = Math.floorMod(mutationOrdinal * mutationSections + offset, TOTAL_SECTIONS);
+                SectionKey key = sectionKeyByLinearIndex(index);
+                int phase = mutationOrdinal + offset + 1;
+                dirtySections.add(key);
+                dirtyChunks.add(key.chunkKey());
+                snapshots.put(key, filledSection(key, phase));
+                meshes.put(key, pressureSectionMesh(key, phase));
+                sectionSourceFlags.put(key, sourceFlags);
+            }
+            SceneUpdateBatch batch = new SceneUpdateBatch(
+                    dirtySections,
+                    dirtyChunks,
+                    Set.of(),
+                    Set.of(),
+                    snapshots,
+                    false,
+                    mutationSections,
+                    mutationSections,
+                    streamingLikeBatch ? dirtyChunks.size() : 0L,
+                    streamingLikeBatch ? dirtyChunks.size() : 0L,
+                    0L,
+                    0L,
+                    0L,
+                    sourceFlags,
+                    sectionSourceFlags
+            );
+            return apply(batch, meshes, frameState(sequence));
+        }
+
+        private RendererFrameUpdate apply(
+                SceneUpdateBatch batch,
+                Map<SectionKey, SectionTriangleMesh> meshes,
+                RendererFrameState frameState
+        ) {
+            SectionMaterialCache.ApplyResult material = materialCache.apply(batch);
+            SectionGeometryCache.ApplyResult geometry = geometryCache.apply(
+                    material.encodedSections(),
+                    batch.removedSections(),
+                    batch.fullResyncRequested()
+            );
+            SectionMeshCache.ApplyResult mesh = meshCache.applyPrepared(
+                    meshes,
+                    batch.removedSections(),
+                    batch.fullResyncRequested()
+            );
+            require(mesh.trianglesInBatch() > 0, "MC pressure update must submit visible triangles");
+            return new RendererFrameUpdate(
+                    batch,
+                    material,
+                    geometry,
+                    mesh,
+                    frameState,
+                    throughputBacklog()
+            );
+        }
+
+        private SectionTriangleMesh pressureSectionMesh(SectionKey key, int phase) {
+            int pattern = Math.floorMod(key.x() * 31 + key.y() * 17 + phase * 7, 13);
+            boolean liquid = pattern == 0 || pattern == 5 || pattern == 9;
+            boolean fire = pattern == 3 || pattern == 7;
+            boolean cutout = fire || pattern == 4 || pattern == 11;
+            int textureId = fire
+                    ? textures.textureId((phase & 1) == 0 ? FIRE_TEXTURE_A : FIRE_TEXTURE_B)
+                    : (cutout ? textures.textureId(CUTOUT_TEXTURE) : 0);
+            int fluidAmount = liquid ? 4 + Math.floorMod(phase, 5) : 0;
+            int lightEmission = fire ? 15 : 0;
+            int rgb = pressureMapColor(pattern, phase, liquid, fire);
+            return sectionQuad(
+                    key,
+                    fluidAmount,
+                    liquid,
+                    cutout,
+                    textureId,
+                    lightEmission,
+                    SectionVoxelSnapshot.packMapColorAndLight(rgb, 15, Math.max(lightEmission, liquid ? 0 : 2))
+            );
         }
     }
 
@@ -244,12 +413,49 @@ public final class RtNativeGpuThroughputSelfTest {
         return Map.copyOf(meshes);
     }
 
+    private static SectionKey sectionKeyByLinearIndex(int index) {
+        int wrapped = Math.floorMod(index, TOTAL_SECTIONS);
+        return new SectionKey(wrapped % SECTION_COLUMNS, wrapped / SECTION_COLUMNS, 0);
+    }
+
+    private static int pressureMapColor(int pattern, int phase, boolean liquid, boolean fire) {
+        if (fire) {
+            return (phase & 1) == 0 ? 0xF28A24 : 0xFFD45A;
+        }
+        if (liquid) {
+            return switch (Math.floorMod(phase, 3)) {
+                case 0 -> 0xD85B22;
+                case 1 -> 0x3B7BC0;
+                default -> 0x68A850;
+            };
+        }
+        return switch (Math.floorMod(pattern, 5)) {
+            case 0 -> 0x4C8BE8;
+            case 1 -> 0x58A84B;
+            case 2 -> 0xA0A0A0;
+            case 3 -> 0x6FBF62;
+            default -> 0xD0C070;
+        };
+    }
+
     private static SectionTriangleMesh sectionQuad(
             SectionKey key,
             int fluidAmount,
             boolean liquid,
             boolean alphaCutout,
             int textureId,
+            int packedMapColorAndLight
+    ) {
+        return sectionQuad(key, fluidAmount, liquid, alphaCutout, textureId, 0, packedMapColorAndLight);
+    }
+
+    private static SectionTriangleMesh sectionQuad(
+            SectionKey key,
+            int fluidAmount,
+            boolean liquid,
+            boolean alphaCutout,
+            int textureId,
+            int lightEmission,
             int packedMapColorAndLight
     ) {
         int flags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
@@ -270,7 +476,7 @@ public final class RtNativeGpuThroughputSelfTest {
                 new byte[]{(byte) fluidAmount},
                 new byte[]{(byte) FaceDirection.POSITIVE_Z.ordinal()},
                 new int[]{packedMapColorAndLight},
-                new byte[]{0},
+                new byte[]{(byte) lightEmission},
                 new byte[]{(byte) flags},
                 new int[]{textureId},
                 new int[]{RtTextureCatalog.packUv16(0.0F, 0.0F)},
@@ -283,15 +489,30 @@ public final class RtNativeGpuThroughputSelfTest {
     }
 
     private static SectionVoxelSnapshot filledSection(SectionKey key) {
+        return filledSection(key, 0);
+    }
+
+    private static SectionVoxelSnapshot filledSection(SectionKey key, int phase) {
+        int pattern = Math.floorMod(key.x() * 31 + key.y() * 17 + phase * 7, 13);
+        boolean liquid = pattern == 0 || pattern == 5 || pattern == 9;
+        boolean fire = pattern == 3 || pattern == 7;
         int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] emissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] flags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         Arrays.fill(ids, BLOCK_STATE_ID);
-        Arrays.fill(mapColors, SectionVoxelSnapshot.packMapColorAndLight(0x80A080, 15, 0));
-        Arrays.fill(flags, (byte) (SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN));
+        Arrays.fill(fluids, (byte) (liquid ? 4 + Math.floorMod(phase, 5) : 0));
+        Arrays.fill(mapColors, SectionVoxelSnapshot.packMapColorAndLight(
+                pressureMapColor(pattern, phase, liquid, fire),
+                15,
+                fire ? 15 : 0
+        ));
+        Arrays.fill(emissions, (byte) (fire ? 15 : 0));
+        int blockFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN
+                | (liquid ? SectionVoxelSnapshot.FLAG_LIQUID : 0);
+        Arrays.fill(flags, (byte) blockFlags);
         return new SectionVoxelSnapshot(key, ids, fluids, mapColors, emissions, flags, false, false);
     }
 
@@ -369,6 +590,35 @@ public final class RtNativeGpuThroughputSelfTest {
             requireReady(rtCore, label);
         }
         throw new AssertionError(label + " did not drain pending GPU frames"
+                + ", activity=" + rtCore.runtimeActivity().asLogFragment()
+                + ", readiness=" + rtCore.sceneReadiness().asLogFragment()
+                + ", summary=" + rtCore.summary().asLogFragment());
+    }
+
+    private static void drainSceneAndFrames(
+            GuardedRtCore rtCore,
+            long sequenceBase,
+            String label
+    ) {
+        long strictReadyMinimumSequence = -1L;
+        for (int frame = 0; frame < MAX_DRAIN_PUMP_FRAMES; frame++) {
+            long sequence = sequenceBase + frame;
+            rtCore.acceptFrameUpdate(emptyUpdate(sequence));
+            RtSceneReadiness readiness = rtCore.sceneReadiness();
+            RtCore.RuntimeActivity activity = rtCore.runtimeActivity();
+            if (RtSceneReadiness.READY_REASON.equals(readiness.frameDispatchBlockReason(throughputBacklog()))
+                    && strictReadyMinimumSequence < 0L) {
+                strictReadyMinimumSequence = sequence;
+            }
+            if (strictReadyMinimumSequence >= 0L
+                    && !activity.pendingFrame()
+                    && activity.latestCompletedFrameStateSequence() >= strictReadyMinimumSequence) {
+                return;
+            }
+            requireReady(rtCore, label);
+        }
+        throw new AssertionError(label + " did not drain GPU scene and frame work"
+                + ", strictReadyMinimumSequence=" + strictReadyMinimumSequence
                 + ", activity=" + rtCore.runtimeActivity().asLogFragment()
                 + ", readiness=" + rtCore.sceneReadiness().asLogFragment()
                 + ", summary=" + rtCore.summary().asLogFragment());
@@ -460,12 +710,26 @@ public final class RtNativeGpuThroughputSelfTest {
     }
 
     private static List<RtTextureCatalog.TestTexture> testTextures() {
-        return List.of(new RtTextureCatalog.TestTexture(
-                CUTOUT_TEXTURE,
-                CUTOUT_TEXTURE_SIZE,
-                CUTOUT_TEXTURE_SIZE,
-                cutoutTexture()
-        ));
+        return List.of(
+                new RtTextureCatalog.TestTexture(
+                        CUTOUT_TEXTURE,
+                        CUTOUT_TEXTURE_SIZE,
+                        CUTOUT_TEXTURE_SIZE,
+                        cutoutTexture()
+                ),
+                new RtTextureCatalog.TestTexture(
+                        FIRE_TEXTURE_A,
+                        CUTOUT_TEXTURE_SIZE,
+                        CUTOUT_TEXTURE_SIZE,
+                        fireTexture(0)
+                ),
+                new RtTextureCatalog.TestTexture(
+                        FIRE_TEXTURE_B,
+                        CUTOUT_TEXTURE_SIZE,
+                        CUTOUT_TEXTURE_SIZE,
+                        fireTexture(1)
+                )
+        );
     }
 
     private static int[] cutoutTexture() {
@@ -475,6 +739,20 @@ public final class RtNativeGpuThroughputSelfTest {
                 boolean leaf = (x + y) % 3 != 0;
                 pixels[y * CUTOUT_TEXTURE_SIZE + x] = leaf
                         ? rgba8(70, 180, 72, 255)
+                        : rgba8(0, 0, 0, 0);
+            }
+        }
+        return pixels;
+    }
+
+    private static int[] fireTexture(int phase) {
+        int[] pixels = new int[CUTOUT_TEXTURE_SIZE * CUTOUT_TEXTURE_SIZE];
+        for (int y = 0; y < CUTOUT_TEXTURE_SIZE; y++) {
+            for (int x = 0; x < CUTOUT_TEXTURE_SIZE; x++) {
+                boolean flame = y >= x / 2 && (x + y + phase) % 4 != 0;
+                int warm = Math.min(255, 140 + y * 12 + phase * 20);
+                pixels[y * CUTOUT_TEXTURE_SIZE + x] = flame
+                        ? rgba8(255, warm, phase == 0 ? 32 : 72, 255)
                         : rgba8(0, 0, 0, 0);
             }
         }
@@ -598,6 +876,7 @@ public final class RtNativeGpuThroughputSelfTest {
             long submittedFrames,
             long elapsedNanos,
             double averageCompletedFps,
+            int terrainMutationSections,
             RtCore.RuntimeActivity activity,
             RtSceneReadiness readiness,
             RtCore.Summary summary

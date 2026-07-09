@@ -28,6 +28,15 @@ C:\Program Files\Java\graalvm-jdk-25.0.3+9.1
 D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkanRT-0.1.0.jar
 ```
 
+## 2026-07-09 当前修复记录
+
+- 版本审计源已重新钉死为 `D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\26.2-RT-TEST.jar`。本轮不再使用 Gradle 缓存、旧客户端 jar 或其它版本目录做原版光照结论。
+- 只读 `javap -p -c` 对照 26.2 `net.minecraft.client.renderer.block.BlockModelLighter` / `net.minecraft.util.LightCoordsUtil` 后确认：full-cube AO 的 diagonal fallback 在四个 corner 两侧都遮挡时确实回退到 side0，这属于 26.2 bytecode 行为，不应作为本轮黑格根因强改。
+- 实际修复点在 MCVulkanRT 的 baked model 链路：旧 `SectionMeshBuilder` 会用某个触发 cube face 的一套 vertex lighting 发射整块 baked model 的全部 quad，破坏火、草、植物、非完整方块和部分液体边界的 per-quad 光照/剔除。现在 `SectionMesher` 对 baked model 方块保留六个方向的光照源并记录每向 vanilla face culling 结果；`RtTextureCatalog.ModelQuad` 区分 directional `getQuads(direction)` 与 non-directional `getQuads(null)`；`SectionMeshBuilder` 按 quad 自身方向取光照，directional quad 被遮挡时跳过，unculled quad 只发射一次。
+- `SceneDatabaseSelfTest` 新增两个回归：完全遮挡的 baked model 仍保留六向光照源但不可见；builder 会跳过被遮挡 directional quad，同时让 unculled quad 使用自身方向光照。
+- `RtNativeGpuThroughputSelfTest` 的 measured drain 已升级为 full scene drain：压力阶段结束后必须在硬帧数内同时清空 pending frame、BLAS/TLAS/material readiness，否则继续失败。单独运行结果：`averageCompletedFps=1241.606`，`terrainMutationSections=450`，结束 readiness 为 `pendingRtSectionBuilds=0`、`builtRevision=latestRevision=707`。
+- 本轮验证：`sceneDatabaseSelfTest` passed；`rtCoreSelfTest rtPresentationBridgeSelfTest compileTestJava` passed；完整 `build rtNativeExternalGate` passed。
+
 ## 参考资料
 
 - `<local-root>\code\AgentBridge`

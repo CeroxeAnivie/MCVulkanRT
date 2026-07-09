@@ -19,6 +19,7 @@ public record SectionFace(
         int mapColor,
         int lightEmission,
         int materialFlags,
+        boolean faceVisible,
         int vertexLighting0,
         int vertexLighting1,
         int vertexLighting2,
@@ -47,6 +48,39 @@ public record SectionFace(
             int fluidAmount,
             int mapColor,
             int lightEmission,
+            int materialFlags,
+            int vertexLighting0,
+            int vertexLighting1,
+            int vertexLighting2,
+            int vertexLighting3
+    ) {
+        this(
+                x,
+                y,
+                z,
+                direction,
+                blockStateId,
+                fluidAmount,
+                mapColor,
+                lightEmission,
+                materialFlags,
+                true,
+                vertexLighting0,
+                vertexLighting1,
+                vertexLighting2,
+                vertexLighting3
+        );
+    }
+
+    public SectionFace(
+            int x,
+            int y,
+            int z,
+            FaceDirection direction,
+            int blockStateId,
+            int fluidAmount,
+            int mapColor,
+            int lightEmission,
             int materialFlags
     ) {
         this(
@@ -59,6 +93,7 @@ public record SectionFace(
                 mapColor,
                 lightEmission,
                 materialFlags,
+                true,
                 VanillaQuadLighting.packFlatVertex(mapColor, direction),
                 VanillaQuadLighting.packFlatVertex(mapColor, direction),
                 VanillaQuadLighting.packFlatVertex(mapColor, direction),

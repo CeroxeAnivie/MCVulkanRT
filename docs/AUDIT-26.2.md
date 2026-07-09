@@ -45,6 +45,39 @@ RenderSystem
 - `SectionRenderDispatcher.RenderSection` 使用 `AtomicReference<SectionMesh>` 持有当前 mesh，`setSectionMesh` 后会触发 `onSectionMeshUpdate` consumer；RT scene 的 section mesh / BLAS / TLAS / descriptor revision 必须跟这个 replacement 语义对齐。
 - `FluidRenderer` 是独立路径，不是 terrain baked quad 的子集。它计算 fluid height、overlay material、neighbor face occlusion、light coords，并在部分场景追加反向顶点；水/岩浆和液体内视野需要单独 RT-native geometry/material gate。
 
+## 2026-07-09 BlockModelLighter / LightCoordsUtil 审计补充
+
+用户确认的真实运行目录是：
+
+```text
+D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST
+```
+
+本轮审计只使用该目录下的 `26.2-RT-TEST.jar`。任何 Gradle 缓存、旧客户端 jar 或其它版本目录都不能作为 26.2 渲染语义来源。
+
+26.2 jar 中相关 class 为 named package：
+
+```text
+net.minecraft.client.renderer.block.BlockModelLighter
+net.minecraft.client.renderer.block.BlockModelLighter$AdjacencyInfo
+net.minecraft.client.renderer.block.BlockModelLighter$AmbientVertexRemap
+net.minecraft.util.LightCoordsUtil
+```
+
+只读 `javap -p -c` 结论：
+
+- `BlockModelLighter.prepareQuadAmbientOcclusion` 先通过 `prepareQuadShape` 得到 `faceCubic` / `facePartial`，full-cube face 使用 `pos.relative(face)` 作为 AO 采样基准，partial/non-cubic quad 需要额外权重。
+- Full-cube AO 中，四个 diagonal corner 在相邻两侧都不透光时均回退到 side0 的 light/shade 值。这个行为反直觉，但它是 26.2 bytecode 事实；不能因为视觉怀疑就把 `VanillaQuadLighting.fullCubeFace` 改成“每个 corner 回退到对应 side”。
+- `LightCoordsUtil.smoothBlend` 在 center sky/block 大于 2 时修复 0-light neighbor；neighbor 为 0 时回退 center，neighbor sky 为 0 时继承 center sky bits，随后做四样本平均并输出 smooth block/sky。
+- Directional baked quads 与 non-directional baked quads 是两条原版路径：`getQuads(direction)` 必须受 vanilla face culling 约束，`getQuads(null)` 必须按自身 quad direction 光照但不能被当成任意一个 cube face 的副产品。
+
+MCVulkanRT 对应修复：
+
+- `SectionMesher` 对 baked model 方块保留六个方向的光照源，并为每个方向记录 face culling 是否通过。
+- `RtTextureCatalog.ModelQuad` 记录 quad 是否来自 directional `getQuads(direction)`。
+- `SectionMeshBuilder` 按 quad 自身 direction 选取 vertex lighting；directional quad 只有对应 face 可见时才发射，non-directional quad 只发射一次但优先使用自身 direction 的光照源。
+- `SceneDatabaseSelfTest` 已加入遮挡 baked model 六向光照源和 per-quad culling/light regression。
+
 ## 2026-07-08 MC-outside fluid gate mapping
 
 - `rtNativeFluidSceneSelfTest` now maps this audit finding into a hardware-backed external gate. It does not claim complete `FluidRenderer` parity yet; it specifically guards the visible terrain fluid surface/drain failure class before the next Minecraft smoke.

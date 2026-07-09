@@ -3,15 +3,30 @@ package top.ceroxe.mcvulkanrt.renderer.scene;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
+import java.util.function.IntFunction;
 
 public final class SectionMeshBuilder {
     private static final int COMPONENTS_PER_VERTEX = 3;
     private static final int VERTICES_PER_FACE = 4;
     private static final int INDICES_PER_FACE = 6;
+
+    private final IntFunction<RtTextureCatalog.ModelQuads> modelResolver;
+    private final FaceTextureResolver faceTextureResolver;
+
+    public SectionMeshBuilder() {
+        this(RtTextureCatalog::resolveModelQuads, RtTextureCatalog::resolveFaceTexture);
+    }
+
+    SectionMeshBuilder(
+            IntFunction<RtTextureCatalog.ModelQuads> modelResolver,
+            FaceTextureResolver faceTextureResolver
+    ) {
+        this.modelResolver = Objects.requireNonNull(modelResolver, "modelResolver");
+        this.faceTextureResolver = Objects.requireNonNull(faceTextureResolver, "faceTextureResolver");
+    }
 
     public SectionTriangleMesh build(SectionGeometrySnapshot geometry) {
         Objects.requireNonNull(geometry, "geometry");
@@ -98,17 +113,17 @@ public final class SectionMeshBuilder {
         );
     }
 
-    private static List<QuadEmission> collectQuadEmissions(List<SectionFace> faces) {
+    private List<QuadEmission> collectQuadEmissions(List<SectionFace> faces) {
         List<QuadEmission> emissions = new ArrayList<>(faces.size());
         Map<Long, RtTextureCatalog.FaceTexture> textureCache = new HashMap<>();
         Map<Integer, RtTextureCatalog.ModelQuads> modelCache = new HashMap<>();
-        Set<Integer> emittedModelBlocks = new HashSet<>();
+        Map<Integer, BakedModelEmission> bakedModelBlocks = new LinkedHashMap<>();
 
         for (SectionFace face : faces) {
             if ((face.materialFlags() & SectionVoxelSnapshot.FLAG_LIQUID) != 0 && face.fluidAmount() > 0) {
                 RtTextureCatalog.FaceTexture texture = textureCache.computeIfAbsent(
                         textureCacheKey(face.blockStateId(), face.direction()),
-                        ignored -> RtTextureCatalog.resolveFaceTexture(face.blockStateId(), face.direction())
+                        ignored -> faceTextureResolver.resolve(face.blockStateId(), face.direction())
                 );
                 emissions.add(QuadEmission.generated(face, texture));
                 continue;
@@ -116,29 +131,40 @@ public final class SectionMeshBuilder {
 
             RtTextureCatalog.ModelQuads model = modelCache.computeIfAbsent(
                     face.blockStateId(),
-                    RtTextureCatalog::resolveModelQuads
+                    blockStateId -> modelResolver.apply(blockStateId)
             );
             if (model.usesBakedGeometry()) {
                 int blockIndex = SectionVoxelSnapshot.localBlockIndex(face.x(), face.y(), face.z());
-                if (emittedModelBlocks.add(blockIndex)) {
-                    for (RtTextureCatalog.ModelQuad quad : model.quads()) {
-                        emissions.add(QuadEmission.model(face, quad));
-                    }
-                }
+                bakedModelBlocks
+                        .computeIfAbsent(blockIndex, ignored -> new BakedModelEmission(model))
+                        .addFace(face);
                 continue;
             }
 
             RtTextureCatalog.FaceTexture texture = textureCache.computeIfAbsent(
                     textureCacheKey(face.blockStateId(), face.direction()),
-                    ignored -> RtTextureCatalog.resolveFaceTexture(face.blockStateId(), face.direction())
+                    ignored -> faceTextureResolver.resolve(face.blockStateId(), face.direction())
             );
             emissions.add(QuadEmission.generated(face, texture));
+        }
+        for (BakedModelEmission bakedModelBlock : bakedModelBlocks.values()) {
+            for (RtTextureCatalog.ModelQuad quad : bakedModelBlock.model().quads()) {
+                SectionFace sourceFace = bakedModelBlock.sourceFaceFor(quad);
+                if (sourceFace != null) {
+                    emissions.add(QuadEmission.model(sourceFace, quad));
+                }
+            }
         }
         return emissions;
     }
 
     private static long textureCacheKey(int blockStateId, FaceDirection direction) {
         return ((long) blockStateId << 32) ^ direction.ordinal();
+    }
+
+    @FunctionalInterface
+    interface FaceTextureResolver {
+        RtTextureCatalog.FaceTexture resolve(int blockStateId, FaceDirection direction);
     }
 
     private static int faceVertexLighting(
@@ -260,6 +286,37 @@ public final class SectionMeshBuilder {
         private static QuadEmission model(SectionFace face, RtTextureCatalog.ModelQuad quad) {
             Objects.requireNonNull(quad, "quad");
             return new QuadEmission(face, quad.direction(), quad.texture(), quad);
+        }
+    }
+
+    private static final class BakedModelEmission {
+        private final RtTextureCatalog.ModelQuads model;
+        private final SectionFace[] facesByDirection = new SectionFace[FaceDirection.values().length];
+        private SectionFace firstFace;
+
+        private BakedModelEmission(RtTextureCatalog.ModelQuads model) {
+            this.model = Objects.requireNonNull(model, "model");
+        }
+
+        private RtTextureCatalog.ModelQuads model() {
+            return model;
+        }
+
+        private void addFace(SectionFace face) {
+            Objects.requireNonNull(face, "face");
+            if (firstFace == null) {
+                firstFace = face;
+            }
+            facesByDirection[face.direction().ordinal()] = face;
+        }
+
+        private SectionFace sourceFaceFor(RtTextureCatalog.ModelQuad quad) {
+            Objects.requireNonNull(quad, "quad");
+            SectionFace directionalFace = facesByDirection[quad.direction().ordinal()];
+            if (quad.directionalCull()) {
+                return directionalFace != null && directionalFace.faceVisible() ? directionalFace : null;
+            }
+            return directionalFace != null ? directionalFace : firstFace;
         }
     }
 }
