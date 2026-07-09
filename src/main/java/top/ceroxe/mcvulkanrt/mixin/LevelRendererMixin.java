@@ -7,6 +7,7 @@ import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.renderer.state.level.LevelRenderState;
 import org.joml.Matrix4fc;
 import org.joml.Vector4f;
 import org.spongepowered.asm.mixin.Final;
@@ -22,6 +23,10 @@ public abstract class LevelRendererMixin {
     @Shadow
     @Final
     private GameRenderer gameRenderer;
+
+    @Shadow
+    @Final
+    private LevelRenderState levelRenderState;
 
     @Inject(
             method = "render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;Lnet/minecraft/client/DeltaTracker;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lorg/joml/Matrix4fc;Lcom/mojang/blaze3d/buffers/GpuBufferSlice;Lorg/joml/Vector4f;Z)V",
@@ -41,6 +46,8 @@ public abstract class LevelRendererMixin {
             CallbackInfo callbackInfo
     ) {
         RenderObservationHooks.levelRendererStart(renderBlockOutline, renderBlockEntities);
+        RenderObservationHooks.dynamicFrameCollectionStart();
+        RenderObservationHooks.skyRenderState(levelRenderState.skyRenderState);
         RenderTarget target = gameRenderer.mainRenderTarget();
         RenderObservationHooks.levelRendererFrameState(
                 cameraRenderState,
@@ -51,6 +58,7 @@ public abstract class LevelRendererMixin {
                 renderBlockEntities
         );
         if (RenderObservationHooks.tryReplaceLevelRender(target)) {
+            RenderObservationHooks.dynamicFrameCollectionEnd();
             callbackInfo.cancel();
         }
     }
@@ -71,6 +79,7 @@ public abstract class LevelRendererMixin {
             boolean renderBlockEntities,
             CallbackInfo callbackInfo
     ) {
+        RenderObservationHooks.dynamicFrameCollectionEnd();
         RenderObservationHooks.levelRendererEnd(gameRenderer.mainRenderTarget());
     }
 }

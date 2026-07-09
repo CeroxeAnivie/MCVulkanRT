@@ -43,6 +43,7 @@ public final class RtCoreSelfTest {
     private static final int VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU = 1;
     private static final int VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU = 2;
     private static final int VK_API_VERSION_1_2 = makeApiVersion(1, 2, 0);
+    private static final int TEST_INTS_PER_SECTION_RECORD = 4;
     private static final int TEST_INTS_PER_FACE_RECORD = 12;
     private static final int NVIDIA_VENDOR_ID = 0x10DE;
     private static final int AMD_VENDOR_ID = 0x1002;
@@ -80,6 +81,7 @@ public final class RtCoreSelfTest {
         keepsSplitAlphaCutoutMaterialRecordsAlignedWithGeometrySegments();
         keepsShaderFaceLookupLocalToSplitGeometrySegments();
         keepsEmissiveFluidsOutOfWaterTintFallback();
+        keepsTranslucentLiquidClosestHitDataDriven();
         keepsMaskedEmittersOutOfFullWhiteEmissivePath();
         bakesVanillaLightmapLutFromOriginalShaderFormula();
         keepsClosestHitShaderOnVanillaLightmapOnly();
@@ -88,6 +90,8 @@ public final class RtCoreSelfTest {
         exposesStreamingSectionMaterialsWithoutPackedRecordRoundTrip();
         separatesMaterialUploadSignatureFromTlasInstanceLayout();
         keepsStableMaterialSlotsIncrementalAcrossSparseUpdates();
+        growsMaterialSlotsWithSlackForMcDynamicFaceChurn();
+        meetsThousandFpsMcDynamicMaterialSlotChurnStressGate();
         meetsThousandFpsMaterialStreamingStressGate();
         meetsThousandFpsVanillaLightmapParityStressGate();
         meetsThousandFpsVanillaQuadLightingParityStressGate();
@@ -744,23 +748,23 @@ public final class RtCoreSelfTest {
         );
 
         RtSectionBlasCache.AdaptiveBuildBudget.Limits initial = budget.currentLimits();
-        require(initial.maxBuilds() == 2, "adaptive budget should start at a conservative warm-up build count");
-        require(initial.maxTriangles() == 12_000L, "adaptive budget should start at a conservative warm-up triangle count");
+        require(initial.maxBuilds() == 8, "adaptive budget should immediately feed the async BLAS queue");
+        require(initial.maxTriangles() == 24_000L, "adaptive budget should start with a real warm-up triangle budget");
 
         budget.recordBuild(8_000_000L, true);
         RtSectionBlasCache.AdaptiveBuildBudget.Limits reduced = budget.currentLimits();
-        require(reduced.maxBuilds() == 1, "slow BLAS builds should reduce per-frame build count");
+        require(reduced.maxBuilds() == 4, "slow BLAS builds should reduce per-frame build count");
         require(reduced.maxTriangles() == 12_000L, "slow BLAS builds should reduce per-frame triangle count");
 
         budget.recordBuild(1_000_000L, true);
         RtSectionBlasCache.AdaptiveBuildBudget.Limits recovered = budget.currentLimits();
-        require(recovered.maxBuilds() == 3, "fast backlogged builds should recover build count without jumping to max");
+        require(recovered.maxBuilds() == 8, "fast backlogged builds should recover enough build slots to keep the GPU fed");
         require(recovered.maxTriangles() > reduced.maxTriangles(), "fast backlogged builds should recover triangle count");
 
         budget.recordIdle(false);
         RtSectionBlasCache.AdaptiveBuildBudget.Limits reset = budget.currentLimits();
-        require(reset.maxBuilds() == 2, "idle budget should reset to the warm-up build count");
-        require(reset.maxTriangles() == 12_000L, "idle budget should reset to the warm-up triangle count");
+        require(reset.maxBuilds() == 8, "idle budget should reset to the warm-up build count");
+        require(reset.maxTriangles() == 24_000L, "idle budget should reset to the warm-up triangle count");
     }
 
     private static void keepsAsyncSectionBlasLatencyOutOfSubmissionBudget() {
@@ -775,16 +779,16 @@ public final class RtCoreSelfTest {
 
         budget.recordBuild(600_000L, true);
         RtSectionBlasCache.AdaptiveBuildBudget.Limits afterFastSubmit = budget.currentLimits();
-        require(afterFastSubmit.maxBuilds() == 4,
+        require(afterFastSubmit.maxBuilds() == 8,
                 "fast async BLAS submission should ramp build count despite later fence latency");
-        require(afterFastSubmit.maxTriangles() == 24_000L,
+        require(afterFastSubmit.maxTriangles() == 48_000L,
                 "fast async BLAS submission should ramp triangle budget despite later fence latency");
 
         budget.recordBuild(600_000L, true);
         RtSectionBlasCache.AdaptiveBuildBudget.Limits afterSecondFastSubmit = budget.currentLimits();
-        require(afterSecondFastSubmit.maxBuilds() == 6,
+        require(afterSecondFastSubmit.maxBuilds() == 8,
                 "async BLAS budget should keep feeding the GPU while main-thread submission is cheap");
-        require(afterSecondFastSubmit.maxTriangles() == 36_000L,
+        require(afterSecondFastSubmit.maxTriangles() == 72_000L,
                 "async BLAS triangle budget should keep increasing while submissions are cheap");
     }
 
@@ -1120,10 +1124,6 @@ public final class RtCoreSelfTest {
                     "non-emissive fluid surfaces must not be hard-coded to water blue"
             );
             require(
-                    !source.contains("(materialFlags & FLAG_LIQUID)"),
-                    "liquid fallback must not assume every unknown liquid is water"
-            );
-            require(
                     !source.contains("return vec3(0.12, 0.42, 0.95);"),
                     "missing liquid material data must fail into neutral block fallback, not a hard-coded water tint"
             );
@@ -1133,6 +1133,36 @@ public final class RtCoreSelfTest {
             );
         } catch (IOException ex) {
             throw new AssertionError("failed to read shader source for emissive fluid tint guard", ex);
+        }
+    }
+
+    private static void keepsTranslucentLiquidClosestHitDataDriven() {
+        String shaderPath = "src/main/resources/assets/mcvulkanrt/shaders/bootstrap.rchit";
+        try {
+            String source = Files.readString(Path.of(shaderPath));
+            require(
+                    source.contains("bool liquid = (materialFlags & FLAG_LIQUID) != 0u && fluidAmount > 0u;"),
+                    "closest-hit shader must classify liquid faces from packed material flags and fluid amount"
+            );
+            require(
+                    source.contains("float textureAlpha = 1.0;"),
+                    "closest-hit shader must retain sampled texture alpha for translucent fluid composition"
+            );
+            require(
+                    source.contains("textureAlpha = texel.a;"),
+                    "closest-hit shader must read atlas alpha instead of discarding translucent fluid data"
+            );
+            require(
+                    source.contains("baseColor = mix(liquidTint, baseColor, detailWeight);"),
+                    "closest-hit shader must combine fluid tint and texture detail through data-driven alpha"
+            );
+            require(
+                    !source.contains("vec3(0.12, 0.42, 0.95)")
+                            && !source.contains("vec3(0.95, 0.32, 0.04)"),
+                    "fluid closest-hit shading must not encode water/lava-specific hard-coded colors"
+            );
+        } catch (IOException ex) {
+            throw new AssertionError("failed to read shader source for translucent-liquid guard", ex);
         }
     }
 
@@ -1419,6 +1449,296 @@ public final class RtCoreSelfTest {
                 "incremental material diff staged byte count mismatch");
         require(next.instanceLayoutHash() == 0x200,
                 "stable material snapshot must still carry TLAS layout hash outside upload signature");
+    }
+
+    private static void growsMaterialSlotsWithSlackForMcDynamicFaceChurn() {
+        require(MaterialSlotAllocator.grownFaceCapacity(128, 64) == 128,
+                "material slot growth must preserve existing slack while the new face range fits");
+        require(MaterialSlotAllocator.grownFaceCapacity(128, 129) == 192,
+                "material slot growth should use 1.5x slack instead of exact-fit reallocations");
+        require(MaterialSlotAllocator.grownFaceCapacity(192, 193) == 320,
+                "material slot growth should remain aligned for scatter-friendly face tables");
+        int largeGrowth = MaterialSlotAllocator.grownFaceCapacity(320, 1025);
+        require(largeGrowth >= 1025 && largeGrowth % 64 == 0,
+                "large material slot growth must cover the requested faces and stay aligned");
+
+        RuntimeException zeroCurrent =
+                expectFailure(() -> MaterialSlotAllocator.grownFaceCapacity(0, 1));
+        require(zeroCurrent instanceof IllegalArgumentException,
+                "zero material slot capacity should be rejected at the source");
+        RuntimeException zeroRequired =
+                expectFailure(() -> MaterialSlotAllocator.grownFaceCapacity(128, 0));
+        require(zeroRequired instanceof IllegalArgumentException,
+                "zero required material faces should be rejected at the source");
+        RuntimeException overflow = expectFailure(() -> MaterialSlotAllocator.grownFaceCapacity(
+                Integer.MAX_VALUE - 1,
+                Integer.MAX_VALUE
+        ));
+        require(overflow instanceof IllegalArgumentException,
+                "material slot growth overflow must fail before corrupting face offsets");
+
+        MaterialSlotAllocator.FaceRangeAllocator faceRanges =
+                new MaterialSlotAllocator.FaceRangeAllocator();
+        MaterialSlotAllocator.FaceRange first = faceRanges.allocate(128);
+        MaterialSlotAllocator.FaceRange second = faceRanges.allocate(128);
+        require(first.firstFace() == 0 && second.firstFace() == 128,
+                "material face allocator must append stable ranges in first-use order");
+        faceRanges.release(first);
+        MaterialSlotAllocator.FaceRange reusedPrefix = faceRanges.allocate(64);
+        require(reusedPrefix.firstFace() == 0 && reusedPrefix.capacity() == 64,
+                "material face allocator must reuse free ranges instead of appending");
+        MaterialSlotAllocator.FaceRange grownInPlace = faceRanges.grow(reusedPrefix, 128);
+        require(grownInPlace.firstFace() == 0 && grownInPlace.capacity() == 128,
+                "material face allocator must grow in-place into an adjacent free range");
+        faceRanges.release(grownInPlace);
+        faceRanges.release(second);
+        require(faceRanges.freeRangeCount() == 1 && faceRanges.freeFaceCapacity() == 256,
+                "released material face ranges must coalesce for later MC churn reuse");
+        MaterialSlotAllocator.FaceRange bestFit = faceRanges.allocate(192);
+        require(bestFit.firstFace() == 0 && bestFit.capacity() == 192,
+                "material face allocator must best-fit a coalesced free range before tail growth");
+
+        MaterialSlotAllocator materialSlots =
+                new MaterialSlotAllocator();
+        SectionKey firstKey = new SectionKey(0, 0, 0);
+        SectionKey secondKey = new SectionKey(1, 0, 0);
+        SectionKey recycledKey = new SectionKey(2, 0, 0);
+        int firstSlot = materialSlots.update(firstKey, stressSectionMaterial(10, 64));
+        int secondSlot = materialSlots.update(secondKey, stressSectionMaterial(11, 64));
+        require(firstSlot == 0 && secondSlot == 1, "material slots must allocate stable TLAS custom indices");
+        materialSlots.release(firstKey);
+        require(materialSlots.freeSlotCount() == 1 && materialSlots.slotCount() == 2,
+                "non-tail section removal must leave a reusable tombstoned material slot");
+        int recycledSlot = materialSlots.update(recycledKey, stressSectionMaterial(12, 96));
+        require(recycledSlot == firstSlot,
+                "new sections must reuse tombstoned material slots instead of growing the section table");
+        require(materialSlots.reusedSlotAllocations() == 1L,
+                "material slot reuse telemetry must catch free-list regressions");
+        materialSlots.release(secondKey);
+        require(materialSlots.slotCount() == 1 && materialSlots.freeSlotCount() == 0,
+                "tail free slots must be trimmed without shifting active material slots");
+    }
+
+    private static void meetsThousandFpsMcDynamicMaterialSlotChurnStressGate() {
+        final int sectionSlots = 4096;
+        final int minFacesPerSection = 40;
+        final int maxFacesPerSection = 192;
+        final int frames = 1000;
+        final int mutationsPerFrame = 64;
+        final int recycledSectionsPerFrame = 16;
+        final long minimumFps = 1000L;
+
+        MaterialSlotAllocator materialSlots =
+                new MaterialSlotAllocator();
+        SectionKey[] activeKeys = new SectionKey[sectionSlots];
+        for (int index = 0; index < sectionSlots; index++) {
+            SectionKey key = stressSectionKey(index);
+            activeKeys[index] = key;
+            materialSlots.update(key, stressSectionMaterial(index, maxFacesPerSection));
+        }
+
+        SectionKey warmupReplacement = stressSectionKey(1_000_000);
+        materialSlots.release(activeKeys[0]);
+        activeKeys[0] = warmupReplacement;
+        materialSlots.update(warmupReplacement, stressSectionMaterial(1_000_000, maxFacesPerSection));
+
+        RtSceneMaterialTable.Snapshot previous = RtSceneMaterialTable.Snapshot.fromMaterialSlots(
+                materialSlots.sectionMaterials(),
+                materialSlots.firstFacesArray(),
+                materialSlots.faceCapacity(),
+                1L,
+                stressMaterialSlotLayoutHash(materialSlots, activeKeys)
+        );
+        RtSceneMaterialTable.MaterialBufferUploadPlan initialUploadPlan =
+                RtSceneMaterialTable.materialBufferUploadPlan(
+                        RtSceneMaterialTable.Snapshot.empty(),
+                        previous,
+                        0L,
+                        0L,
+                        0L,
+                        0L
+                );
+        long currentSectionBufferBytes = initialUploadPlan.requiredSectionBytes();
+        long currentFaceBufferBytes = initialUploadPlan.requiredFaceBytes();
+        long currentTextureRecordBufferBytes = initialUploadPlan.requiredTextureRecordBytes();
+        long currentTexturePixelBufferBytes = initialUploadPlan.requiredTexturePixelBytes();
+
+        int[] touchedFrames = new int[materialSlots.slotCount() + recycledSectionsPerFrame + 8];
+        int[] touchedFaces = new int[touchedFrames.length];
+        Arrays.fill(touchedFrames, -1);
+        long totalDirtySectionRecords = 0L;
+        long totalDirtyFaces = 0L;
+        long expectedDirtyFaces = 0L;
+        long totalStagedBytes = 0L;
+        long maxFrameStagedBytes = 0L;
+        long materialBufferChanges = 0L;
+        long copiedPreviousBytes = 0L;
+        long unexpectedFullUploads = 0L;
+        long inPlaceUploads = 0L;
+        int nextSectionId = 1_000_001;
+        long start = System.nanoTime();
+        for (int frame = 0; frame < frames; frame++) {
+            for (int mutation = 0; mutation < mutationsPerFrame; mutation++) {
+                int activeIndex = Math.floorMod(frame * 97 + mutation * 53, sectionSlots);
+                int faces = stressMcDynamicFaceCount(
+                        frame,
+                        activeIndex,
+                        mutation,
+                        minFacesPerSection,
+                        maxFacesPerSection
+                );
+                int slot = materialSlots.update(
+                        activeKeys[activeIndex],
+                        stressSectionMaterial(200_000 + frame * mutationsPerFrame + mutation, faces)
+                );
+                expectedDirtyFaces += markTouchedMaterialSlot(frame, slot, faces, touchedFrames, touchedFaces);
+            }
+            for (int recycle = 0; recycle < recycledSectionsPerFrame; recycle++) {
+                int activeIndex = Math.floorMod(frame * 211 + recycle * 67 + sectionSlots / 2, sectionSlots);
+                materialSlots.release(activeKeys[activeIndex]);
+                SectionKey replacement = stressSectionKey(nextSectionId++);
+                activeKeys[activeIndex] = replacement;
+                int faces = stressMcDynamicFaceCount(
+                        frame,
+                        activeIndex,
+                        recycle + 10_000,
+                        minFacesPerSection,
+                        maxFacesPerSection
+                );
+                int slot = materialSlots.update(
+                        replacement,
+                        stressSectionMaterial(400_000 + frame * recycledSectionsPerFrame + recycle, faces)
+                );
+                if (slot >= touchedFrames.length) {
+                    throw new AssertionError("material slot table grew past the stress gate guard: slot=" + slot
+                            + ", slots=" + materialSlots.slotCount());
+                }
+                expectedDirtyFaces += markTouchedMaterialSlot(frame, slot, faces, touchedFrames, touchedFaces);
+            }
+
+            RtSceneMaterialTable.Snapshot next = RtSceneMaterialTable.Snapshot.fromMaterialSlots(
+                    materialSlots.sectionMaterials(),
+                    materialSlots.firstFacesArray(),
+                    materialSlots.faceCapacity(),
+                    frame + 2L,
+                    stressMaterialSlotLayoutHash(materialSlots, activeKeys)
+            );
+            RtSceneMaterialTable.MaterialUploadDiff diff = next.uploadDiffFrom(previous, false);
+            RtSceneMaterialTable.MaterialBufferUploadPlan uploadPlan =
+                    RtSceneMaterialTable.materialBufferUploadPlan(
+                            previous,
+                            next,
+                            currentSectionBufferBytes,
+                            currentFaceBufferBytes,
+                            currentTextureRecordBufferBytes,
+                            currentTexturePixelBufferBytes
+                    );
+            totalDirtySectionRecords += diff.dirtySectionRecords();
+            totalDirtyFaces += diff.dirtyFaceRecords();
+            totalStagedBytes += diff.stagedBytes();
+            maxFrameStagedBytes = Math.max(maxFrameStagedBytes, diff.stagedBytes());
+            copiedPreviousBytes += uploadPlan.copiedPreviousBytes();
+            if (uploadPlan.materialBuffersChanged()) {
+                materialBufferChanges++;
+                currentSectionBufferBytes = uploadPlan.requiredSectionBytes();
+                currentFaceBufferBytes = uploadPlan.requiredFaceBytes();
+                currentTextureRecordBufferBytes = uploadPlan.requiredTextureRecordBytes();
+                currentTexturePixelBufferBytes = uploadPlan.requiredTexturePixelBytes();
+            }
+            if (uploadPlan.fullUpload()) {
+                unexpectedFullUploads++;
+            }
+            if (uploadPlan.inPlace()) {
+                inPlaceUploads++;
+            }
+            previous = next;
+        }
+        long elapsedNanos = Math.max(System.nanoTime() - start, 1L);
+        long simulatedFps = frames * 1_000_000_000L / elapsedNanos;
+        long finalFullFrameBytes = checkedStressBytes(materialSlots.slotCount() * TEST_INTS_PER_SECTION_RECORD)
+                + checkedStressBytes(materialSlots.faceCapacity() * TEST_INTS_PER_FACE_RECORD);
+        long fullRewriteBytes = finalFullFrameBytes * frames;
+        long changedSlotsPerFrameUpperBound = mutationsPerFrame + recycledSectionsPerFrame;
+        long maxAllowedFrameBytes = changedSlotsPerFrameUpperBound
+                * (maxFacesPerSection * TEST_INTS_PER_FACE_RECORD + TEST_INTS_PER_SECTION_RECORD)
+                * Integer.BYTES;
+
+        System.out.println(
+                "McDynamicMaterialSlotChurnStressGate fps=" + simulatedFps
+                        + ", frames=" + frames
+                        + ", sectionSlots=" + sectionSlots
+                        + ", materialSlots=" + materialSlots.slotCount()
+                        + ", freeMaterialSlots=" + materialSlots.freeSlotCount()
+                        + ", reusedMaterialSlots=" + materialSlots.reusedSlotAllocations()
+                        + ", minFacesPerSection=" + minFacesPerSection
+                        + ", maxFacesPerSection=" + maxFacesPerSection
+                        + ", mutationsPerFrame=" + mutationsPerFrame
+                        + ", recycledSectionsPerFrame=" + recycledSectionsPerFrame
+                        + ", faceCapacity=" + materialSlots.faceCapacity()
+                        + ", freeFaceRanges=" + materialSlots.freeFaceRangeCount()
+                        + ", freeFaceCapacity=" + materialSlots.freeFaceCapacity()
+                        + ", reusedFaceRanges=" + materialSlots.reusedFaceRangeAllocations()
+                        + ", movedFaceRanges=" + materialSlots.movedFaceRangeAllocations()
+                        + ", tailExtendedFaceRanges=" + materialSlots.tailExtendedFaceRangeAllocations()
+                        + ", materialBufferChanges=" + materialBufferChanges
+                        + ", copiedPreviousBytes=" + copiedPreviousBytes
+                        + ", inPlaceUploads=" + inPlaceUploads
+                        + ", totalDirtySectionRecords=" + totalDirtySectionRecords
+                        + ", totalDirtyFaces=" + totalDirtyFaces
+                        + ", totalStagedBytes=" + totalStagedBytes
+                        + ", maxFrameStagedBytes=" + maxFrameStagedBytes
+                        + ", finalFullFrameBytes=" + finalFullFrameBytes
+                        + ", fullRewriteBytes=" + fullRewriteBytes
+        );
+
+        require(totalDirtyFaces == expectedDirtyFaces,
+                "dynamic material slot churn dirty face count drifted: expected=" + expectedDirtyFaces
+                        + ", actual=" + totalDirtyFaces);
+        require(totalDirtySectionRecords <= (long) frames * changedSlotsPerFrameUpperBound,
+                "dynamic material slot churn dirtied too many section records: dirtySectionRecords="
+                        + totalDirtySectionRecords);
+        require(maxFrameStagedBytes <= maxAllowedFrameBytes,
+                "dynamic material slot churn staged a broad material update: maxFrameStagedBytes="
+                        + maxFrameStagedBytes
+                        + ", maxAllowedFrameBytes=" + maxAllowedFrameBytes);
+        require(totalStagedBytes * 50L < fullRewriteBytes,
+                "dynamic material slot churn regressed toward full material rewrites: totalStagedBytes="
+                        + totalStagedBytes
+                        + ", fullRewriteBytes=" + fullRewriteBytes);
+        require(materialSlots.slotCount() == sectionSlots,
+                "dynamic material slot churn must reuse slots instead of growing the section table: materialSlots="
+                        + materialSlots.slotCount());
+        require(materialSlots.activeSlotCount() == sectionSlots,
+                "dynamic material slot churn lost active section slots: activeSlots=" + materialSlots.activeSlotCount());
+        require(materialSlots.reusedSlotAllocations() * 100L >= (long) frames * recycledSectionsPerFrame * 95L,
+                "dynamic material slot churn did not exercise slot reuse enough: reusedSlots="
+                        + materialSlots.reusedSlotAllocations());
+        require(materialSlots.reusedFaceRangeAllocations() > 0L,
+                "dynamic material slot churn must reuse material face ranges");
+        require(materialSlots.faceCapacity() <= sectionSlots * maxFacesPerSection + 1,
+                "dynamic material slot churn grew face capacity beyond warmed MC bounds: faceCapacity="
+                        + materialSlots.faceCapacity());
+        require(unexpectedFullUploads == 0L,
+                "dynamic material slot churn should never fall back to full material upload");
+        require(materialBufferChanges == 0L,
+                "dynamic material slot churn must stay in-place after warmup: materialBufferChanges="
+                        + materialBufferChanges);
+        require(inPlaceUploads == frames,
+                "dynamic material slot churn must keep every measured upload in-place: inPlaceUploads="
+                        + inPlaceUploads + ", frames=" + frames);
+        require(copiedPreviousBytes == 0L,
+                "dynamic material slot churn must not copy previous material buffers after warmup: copiedPreviousBytes="
+                        + copiedPreviousBytes);
+        require(simulatedFps >= minimumFps,
+                "MC dynamic material slot churn stress gate below 1000fps: fps=" + simulatedFps
+                        + ", frames=" + frames
+                        + ", totalStagedBytes=" + totalStagedBytes
+                        + ", maxFrameStagedBytes=" + maxFrameStagedBytes
+                        + ", materialSlots=" + materialSlots.slotCount()
+                        + ", faceCapacity=" + materialSlots.faceCapacity()
+                        + ", reusedSlots=" + materialSlots.reusedSlotAllocations()
+                        + ", reusedFaceRanges=" + materialSlots.reusedFaceRangeAllocations()
+                        + ", materialBufferChanges=" + materialBufferChanges);
     }
 
     private static void meetsThousandFpsMaterialStreamingStressGate() {
@@ -2335,8 +2655,13 @@ public final class RtCoreSelfTest {
             );
             require(
                     RtRayTracingPipeline.frameReadbackIntervalByProperties(true, true, true, true, true)
+                            == RtRayTracingPipeline.DEFAULT_GPU_SHARED_VISUAL_DIAGNOSTIC_READBACK_INTERVAL,
+                    "GPU shared visual smoke should prove readback once without turning presentation into a CPU copy loop"
+            );
+            require(
+                    RtRayTracingPipeline.frameReadbackIntervalByProperties(true, true, false, true, true)
                             == RtRayTracingPipeline.DEFAULT_EXPLICIT_FRAME_READBACK_INTERVAL,
-                    "explicit diagnostic readback should keep the highest default sampling cadence"
+                    "CPU visual presentation still needs explicit readback sampling"
             );
             require(
                     RtRayTracingPipeline.frameReadbackIntervalByProperties(false, true, false, false, false)
@@ -2451,6 +2776,18 @@ public final class RtCoreSelfTest {
                     RtRayTracingPipeline.frameResourceRingSizeByProperties() == 3,
                     "default RT frame resource ring should keep a writable slot separate from the latest shared frame"
             );
+            require(
+                    RtRayTracingPipeline.frameResourceRingSizeByProperties(true, true, false) == 12,
+                    "GPU-shared render replacement should use a deeper resident output ring by default"
+            );
+            require(
+                    RtRayTracingPipeline.frameResourceRingSizeByProperties(true, false, true) == 12,
+                    "GPU-shared visual output should keep enough slots for writer, presenter, and front-buffer hold"
+            );
+            require(
+                    RtRayTracingPipeline.frameResourceRingSizeByProperties(true, false, false) == 3,
+                    "GPU-shared allocation alone must not inflate non-visual background dispatches"
+            );
 
             System.setProperty(RtRayTracingPipeline.FRAME_RESOURCE_RING_SIZE_PROPERTY, "1");
             require(
@@ -2466,8 +2803,8 @@ public final class RtCoreSelfTest {
 
             System.setProperty(RtRayTracingPipeline.FRAME_RESOURCE_RING_SIZE_PROPERTY, "64");
             require(
-                    RtRayTracingPipeline.frameResourceRingSizeByProperties() == 6,
-                    "frame resource ring override should be capped to avoid runaway exportable image allocation"
+                    RtRayTracingPipeline.frameResourceRingSizeByProperties() == 24,
+                    "frame resource ring override should allow heavy GPU-resident gates without runaway allocation"
             );
 
             System.setProperty(RtRayTracingPipeline.FRAME_RESOURCE_RING_SIZE_PROPERTY, "bad");
@@ -4404,6 +4741,74 @@ public final class RtCoreSelfTest {
             throw new IllegalArgumentException("int count must not be negative");
         }
         return (long) ints * Integer.BYTES;
+    }
+
+    private static int checkedStressInt(int value) {
+        if (value < 0) {
+            throw new IllegalArgumentException("stress value must not be negative");
+        }
+        return value;
+    }
+
+    private static SectionKey stressSectionKey(int id) {
+        if (id < 0) {
+            throw new IllegalArgumentException("stress section id must not be negative");
+        }
+        return new SectionKey(id & 0x3FF, (id >>> 10) & 0x3F, id >>> 16);
+    }
+
+    private static int stressMcDynamicFaceCount(
+            int frame,
+            int section,
+            int salt,
+            int minFaces,
+            int maxFaces
+    ) {
+        if (minFaces <= 0 || maxFaces < minFaces) {
+            throw new IllegalArgumentException("invalid MC dynamic face range");
+        }
+        int value = frame * 1_103_515_245 + section * 65_537 + salt * 4_099;
+        value ^= value >>> 16;
+        return minFaces + Math.floorMod(value, maxFaces - minFaces + 1);
+    }
+
+    private static long markTouchedMaterialSlot(
+            int frame,
+            int slot,
+            int faceCount,
+            int[] touchedFrames,
+            int[] touchedFaces
+    ) {
+        if (slot < 0 || slot >= touchedFrames.length || touchedFrames.length != touchedFaces.length) {
+            throw new IllegalArgumentException("invalid touched material slot table");
+        }
+        if (faceCount <= 0) {
+            throw new IllegalArgumentException("faceCount must be positive");
+        }
+        long previousFacesThisFrame = touchedFrames[slot] == frame ? touchedFaces[slot] : 0L;
+        touchedFrames[slot] = frame;
+        touchedFaces[slot] = faceCount;
+        return faceCount - previousFacesThisFrame;
+    }
+
+    private static int stressMaterialSlotLayoutHash(
+            MaterialSlotAllocator materialSlots,
+            SectionKey[] activeKeys
+    ) {
+        int result = 1;
+        for (int index = 0; index < activeKeys.length; index++) {
+            SectionKey key = Objects.requireNonNull(activeKeys[index], "active stress section key");
+            Integer slot = materialSlots.slotFor(key);
+            if (slot == null) {
+                throw new AssertionError("missing material slot for active stress key " + key);
+            }
+            result = 31 * result + index;
+            result = 31 * result + slot;
+            result = 31 * result + key.x();
+            result = 31 * result + key.y();
+            result = 31 * result + key.z();
+        }
+        return result;
     }
 
     private static int[] stressTexturePixels(int texture, int frame, int size) {

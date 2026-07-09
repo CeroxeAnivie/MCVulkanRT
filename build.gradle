@@ -119,6 +119,22 @@ tasks.register('dynamicRenderSceneCollectorSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.DynamicRenderSceneCollectorSelfTest'
 }
 
+tasks.register('cameraRayMathSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs dependency-free self checks for RT camera ray projection and shader NDC contracts.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.CameraRayMathSelfTest'
+}
+
+tasks.register('minecraftSkySceneAdapterSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs dependency-free self checks for vanilla sky fact extraction into RT dynamic scene facts.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.MinecraftSkySceneAdapterSelfTest'
+}
+
 tasks.register('renderObservationHooksSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs dependency-free self checks for render observation hook queues.'
@@ -133,6 +149,14 @@ tasks.register('smokeScreenshotCaptureSelfTest', JavaExec) {
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.diagnostics.SmokeScreenshotCaptureSelfTest'
+}
+
+tasks.register('smokeCameraPoseControllerSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs dependency-free self checks for smoke camera pose release contracts.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.diagnostics.SmokeCameraPoseControllerSelfTest'
 }
 
 tasks.register('smokeAutoWorldLoaderSelfTest', JavaExec) {
@@ -157,6 +181,14 @@ tasks.register('hookSignatureAuditSelfTest', JavaExec) {
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.diagnostics.HookSignatureAuditSelfTest'
+}
+
+tasks.register('rtResourceScopeSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs dependency-free self checks for RT native resource close ordering and failure aggregation.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.RtResourceScopeSelfTest'
 }
 
 tasks.register('rtCoreSelfTest', JavaExec) {
@@ -265,10 +297,14 @@ tasks.register('rtPresentationBridgeSelfTest', JavaExec) {
 tasks.named('check') {
     dependsOn tasks.named('renderObservationHooksSelfTest')
     dependsOn tasks.named('dynamicRenderSceneCollectorSelfTest')
+    dependsOn tasks.named('cameraRayMathSelfTest')
+    dependsOn tasks.named('minecraftSkySceneAdapterSelfTest')
     dependsOn tasks.named('hookSignatureAuditSelfTest')
     dependsOn tasks.named('hardwarePressureMonitorSelfTest')
     dependsOn tasks.named('smokeScreenshotCaptureSelfTest')
+    dependsOn tasks.named('smokeCameraPoseControllerSelfTest')
     dependsOn tasks.named('smokeAutoWorldLoaderSelfTest')
+    dependsOn tasks.named('rtResourceScopeSelfTest')
     dependsOn tasks.named('rtCoreSelfTest')
     dependsOn tasks.named('rtPresentationBridgeSelfTest')
     dependsOn tasks.named('sceneDatabaseSelfTest')

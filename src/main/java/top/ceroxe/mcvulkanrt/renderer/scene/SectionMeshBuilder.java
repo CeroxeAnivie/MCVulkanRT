@@ -15,17 +15,28 @@ public final class SectionMeshBuilder {
 
     private final IntFunction<RtTextureCatalog.ModelQuads> modelResolver;
     private final FaceTextureResolver faceTextureResolver;
+    private final FluidTextureResolver fluidTextureResolver;
 
     public SectionMeshBuilder() {
-        this(RtTextureCatalog::resolveModelQuads, RtTextureCatalog::resolveFaceTexture);
+        this(RtTextureCatalog::resolveModelQuads, RtTextureCatalog::resolveFaceTexture, RtTextureCatalog::resolveFluidTexture);
     }
 
     SectionMeshBuilder(
             IntFunction<RtTextureCatalog.ModelQuads> modelResolver,
             FaceTextureResolver faceTextureResolver
     ) {
+        this(modelResolver, faceTextureResolver, (blockStateId, direction, ignoredFluidAmount, ignoredFlowingSurface, ignoredOverlaySide) ->
+                faceTextureResolver.resolve(blockStateId, direction));
+    }
+
+    SectionMeshBuilder(
+            IntFunction<RtTextureCatalog.ModelQuads> modelResolver,
+            FaceTextureResolver faceTextureResolver,
+            FluidTextureResolver fluidTextureResolver
+    ) {
         this.modelResolver = Objects.requireNonNull(modelResolver, "modelResolver");
         this.faceTextureResolver = Objects.requireNonNull(faceTextureResolver, "faceTextureResolver");
+        this.fluidTextureResolver = Objects.requireNonNull(fluidTextureResolver, "fluidTextureResolver");
     }
 
     public SectionTriangleMesh build(SectionGeometrySnapshot geometry) {
@@ -81,10 +92,11 @@ public final class SectionMeshBuilder {
             faceLightEmissions[faceIndex] = (byte) face.lightEmission();
             faceMaterialFlags[faceIndex] = (byte) face.materialFlags();
             faceTextureIds[faceIndex] = texture.textureId();
-            faceUv0[faceIndex] = texture.uv0();
-            faceUv1[faceIndex] = texture.uv1();
-            faceUv2[faceIndex] = texture.uv2();
-            faceUv3[faceIndex] = texture.uv3();
+            RtTextureCatalog.FaceTexture uvTexture = fluidUvTexture(face, texture);
+            faceUv0[faceIndex] = uvTexture.uv0();
+            faceUv1[faceIndex] = uvTexture.uv1();
+            faceUv2[faceIndex] = uvTexture.uv2();
+            faceUv3[faceIndex] = uvTexture.uv3();
             faceTintFlags[faceIndex] = (byte) (texture.tinted() ? 1 : 0);
             faceAlphaCutoutFlags[faceIndex] = (byte) (texture.alphaCutout() ? 1 : 0);
         }
@@ -121,11 +133,18 @@ public final class SectionMeshBuilder {
 
         for (SectionFace face : faces) {
             if ((face.materialFlags() & SectionVoxelSnapshot.FLAG_LIQUID) != 0 && face.fluidAmount() > 0) {
+                boolean flowingSurface = isFlowingFluidSurface(face);
                 RtTextureCatalog.FaceTexture texture = textureCache.computeIfAbsent(
-                        textureCacheKey(face.blockStateId(), face.direction()),
-                        ignored -> faceTextureResolver.resolve(face.blockStateId(), face.direction())
+                        textureCacheKey(face.blockStateId(), face.direction(), face.fluidAmount(), flowingSurface, face.fluidOverlay()),
+                        ignored -> fluidTextureResolver.resolve(
+                                face.blockStateId(),
+                                face.direction(),
+                                face.fluidAmount(),
+                                flowingSurface,
+                                face.fluidOverlay()
+                        )
                 );
-                emissions.add(QuadEmission.generated(face, texture));
+                emissions.add(QuadEmission.generated(face, liquidTexture(face, texture)));
                 continue;
             }
 
@@ -162,9 +181,155 @@ public final class SectionMeshBuilder {
         return ((long) blockStateId << 32) ^ direction.ordinal();
     }
 
+    private static long textureCacheKey(int blockStateId, FaceDirection direction, int fluidAmount) {
+        return ((long) blockStateId << 32) ^ ((long) (fluidAmount & 0xFF) << 8) ^ direction.ordinal();
+    }
+
+    private static long textureCacheKey(
+            int blockStateId,
+            FaceDirection direction,
+            int fluidAmount,
+            boolean flowingSurface,
+            boolean overlaySide
+    ) {
+        return textureCacheKey(blockStateId, direction, fluidAmount)
+                ^ (flowingSurface ? 0x8000_0000_0000_0000L : 0L)
+                ^ (overlaySide ? 0x4000_0000_0000_0000L : 0L);
+    }
+
+    private static boolean isFlowingFluidSurface(SectionFace face) {
+        return face.direction() != FaceDirection.NEGATIVE_Y
+                && (face.direction() != FaceDirection.POSITIVE_Y
+                || face.fluidFlowX() != 0
+                || face.fluidFlowZ() != 0);
+    }
+
+    private static RtTextureCatalog.FaceTexture liquidTexture(
+            SectionFace face,
+            RtTextureCatalog.FaceTexture texture
+    ) {
+        /*
+         * Minecraft's FluidRenderer is not the normal cube-model path: water-like
+         * fluids commonly get their color from world tint/map-color data while the
+         * atlas sprite supplies animated surface detail. If the block model lookup
+         * falls back to an untinted particle sprite, the RT path shows the raw gray
+         * sprite and can look like gravel. Keep emissive fluids such as lava on
+         * their authored texture color, but tint non-emissive fluid surfaces with
+         * the captured Minecraft material color.
+         */
+        int mapRgb = SectionVoxelSnapshot.mapColorRgb(face.mapColor());
+        if (texture.tinted() || mapRgb == SectionVoxelSnapshot.NO_MAP_COLOR || face.lightEmission() > 0) {
+            return texture;
+        }
+        return new RtTextureCatalog.FaceTexture(
+                texture.textureId(),
+                texture.uv0(),
+                texture.uv1(),
+                texture.uv2(),
+                texture.uv3(),
+                true,
+                texture.alphaCutout(),
+                texture.shade()
+        );
+    }
+
+    private static RtTextureCatalog.FaceTexture fluidUvTexture(
+            SectionFace face,
+            RtTextureCatalog.FaceTexture texture
+    ) {
+        if ((face.materialFlags() & SectionVoxelSnapshot.FLAG_LIQUID) == 0
+                || face.fluidAmount() <= 0) {
+            return texture;
+        }
+        if (face.direction() == FaceDirection.POSITIVE_Y) {
+            return fluidTopUvTexture(face, texture);
+        }
+        if (face.direction() != FaceDirection.NEGATIVE_Y) {
+            return fluidSideUvTexture(face, texture);
+        }
+        return texture;
+    }
+
+    private static RtTextureCatalog.FaceTexture fluidTopUvTexture(
+            SectionFace face,
+            RtTextureCatalog.FaceTexture texture
+    ) {
+        if (face.fluidFlowX() == 0 && face.fluidFlowZ() == 0) {
+            return new RtTextureCatalog.FaceTexture(
+                    texture.textureId(),
+                    RtTextureCatalog.packUv16(0.0F, 1.0F),
+                    RtTextureCatalog.packUv16(1.0F, 1.0F),
+                    RtTextureCatalog.packUv16(1.0F, 0.0F),
+                    RtTextureCatalog.packUv16(0.0F, 0.0F),
+                    texture.tinted(),
+                    texture.alphaCutout(),
+                    texture.shade()
+            );
+        }
+        /*
+         * Vanilla FluidRenderer rotates the top flowing sprite from the fluid
+         * vector instead of treating every liquid top as a still full-quad UV.
+         * The RT mesh stores the resolved UVs per emitted face, so carrying the
+         * same orientation here keeps the shader data-oriented and avoids adding
+         * a frame-varying branch to closest-hit.
+         */
+        float flowX = face.fluidFlowX() / (float) Byte.MAX_VALUE;
+        float flowZ = face.fluidFlowZ() / (float) Byte.MAX_VALUE;
+        float lengthSquared = flowX * flowX + flowZ * flowZ;
+        if (!Float.isFinite(lengthSquared) || lengthSquared <= 1.0e-8F) {
+            return texture;
+        }
+        float angle = (float) Math.atan2(flowZ, flowX) - ((float) Math.PI / 2.0F);
+        float sin = (float) Math.sin(angle) * 0.25F;
+        float cos = (float) Math.cos(angle) * 0.25F;
+        int vanillaU00 = RtTextureCatalog.packUv16(0.5F - cos - sin, 0.5F - cos + sin);
+        int vanillaU01 = RtTextureCatalog.packUv16(0.5F - cos + sin, 0.5F + cos + sin);
+        int vanillaU10 = RtTextureCatalog.packUv16(0.5F + cos + sin, 0.5F + cos - sin);
+        int vanillaU11 = RtTextureCatalog.packUv16(0.5F + cos - sin, 0.5F - cos - sin);
+        return new RtTextureCatalog.FaceTexture(
+                texture.textureId(),
+                vanillaU01,
+                vanillaU10,
+                vanillaU11,
+                vanillaU00,
+                texture.tinted(),
+                texture.alphaCutout(),
+                texture.shade()
+        );
+    }
+
+    private static RtTextureCatalog.FaceTexture fluidSideUvTexture(
+            SectionFace face,
+            RtTextureCatalog.FaceTexture texture
+    ) {
+        float v2 = (1.0F - fluidHeight(face.fluidHeight2())) * 0.5F;
+        float v3 = (1.0F - fluidHeight(face.fluidHeight3())) * 0.5F;
+        return new RtTextureCatalog.FaceTexture(
+                texture.textureId(),
+                RtTextureCatalog.packUv16(0.5F, 0.5F),
+                RtTextureCatalog.packUv16(0.0F, 0.5F),
+                RtTextureCatalog.packUv16(0.0F, v2),
+                RtTextureCatalog.packUv16(0.5F, v3),
+                texture.tinted(),
+                texture.alphaCutout(),
+                texture.shade()
+        );
+    }
+
     @FunctionalInterface
     interface FaceTextureResolver {
         RtTextureCatalog.FaceTexture resolve(int blockStateId, FaceDirection direction);
+    }
+
+    @FunctionalInterface
+    interface FluidTextureResolver {
+        RtTextureCatalog.FaceTexture resolve(
+                int blockStateId,
+                FaceDirection direction,
+                int fluidAmount,
+                boolean flowingSurface,
+                boolean overlaySide
+        );
     }
 
     private static int faceVertexLighting(
@@ -180,6 +345,11 @@ public final class SectionMeshBuilder {
     private static void writeEmissionVertices(QuadEmission emission, short[] positions, int offset) {
         RtTextureCatalog.ModelQuad modelQuad = emission.modelQuad();
         if (modelQuad == null) {
+            SectionFace face = emission.sourceFace();
+            if ((face.materialFlags() & SectionVoxelSnapshot.FLAG_LIQUID) != 0 && face.fluidAmount() > 0) {
+                writeFluidFaceVertices(face, positions, offset);
+                return;
+            }
             writeFaceVertices(emission.sourceFace(), positions, offset);
             return;
         }
@@ -244,6 +414,61 @@ public final class SectionMeshBuilder {
                 writeVertex(positions, offset + 9, x0, y1, z1);
             }
         }
+    }
+
+    private static void writeFluidFaceVertices(SectionFace face, short[] positions, int offset) {
+        int x0 = face.x();
+        int y0 = face.y();
+        int z0 = face.z();
+        int x1 = x0 + 1;
+        int z1 = z0 + 1;
+        float yv0 = y0 + fluidHeight(face.fluidHeight0());
+        float yv1 = y0 + fluidHeight(face.fluidHeight1());
+        float yv2 = y0 + fluidHeight(face.fluidHeight2());
+        float yv3 = y0 + fluidHeight(face.fluidHeight3());
+
+        switch (face.direction()) {
+            case NEGATIVE_X -> {
+                writeVertex(positions, offset, x0, y0, z0);
+                writeVertex(positions, offset + 3, x0, y0, z1);
+                writeVertex(positions, offset + 6, x0, yv2, z1);
+                writeVertex(positions, offset + 9, x0, yv3, z0);
+            }
+            case POSITIVE_X -> {
+                writeVertex(positions, offset, x1, y0, z1);
+                writeVertex(positions, offset + 3, x1, y0, z0);
+                writeVertex(positions, offset + 6, x1, yv2, z0);
+                writeVertex(positions, offset + 9, x1, yv3, z1);
+            }
+            case NEGATIVE_Y -> {
+                writeVertex(positions, offset, x0, y0, z0);
+                writeVertex(positions, offset + 3, x1, y0, z0);
+                writeVertex(positions, offset + 6, x1, y0, z1);
+                writeVertex(positions, offset + 9, x0, y0, z1);
+            }
+            case POSITIVE_Y -> {
+                writeVertex(positions, offset, x0, yv0, z1);
+                writeVertex(positions, offset + 3, x1, yv1, z1);
+                writeVertex(positions, offset + 6, x1, yv2, z0);
+                writeVertex(positions, offset + 9, x0, yv3, z0);
+            }
+            case NEGATIVE_Z -> {
+                writeVertex(positions, offset, x1, y0, z0);
+                writeVertex(positions, offset + 3, x0, y0, z0);
+                writeVertex(positions, offset + 6, x0, yv2, z0);
+                writeVertex(positions, offset + 9, x1, yv3, z0);
+            }
+            case POSITIVE_Z -> {
+                writeVertex(positions, offset, x0, y0, z1);
+                writeVertex(positions, offset + 3, x1, y0, z1);
+                writeVertex(positions, offset + 6, x1, yv2, z1);
+                writeVertex(positions, offset + 9, x0, yv3, z1);
+            }
+        }
+    }
+
+    private static float fluidHeight(int packedHeight) {
+        return Math.max(0.0F, Math.min(1.0F, packedHeight / (float) SectionFace.FLUID_HEIGHT_SCALE));
     }
 
     private static void writeVertex(short[] positions, int offset, int x, int y, int z) {

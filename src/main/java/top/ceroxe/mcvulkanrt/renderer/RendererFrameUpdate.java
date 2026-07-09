@@ -27,7 +27,8 @@ public record RendererFrameUpdate(
         SectionMeshCache.ApplyResult meshResult,
         RendererFrameState frameState,
         RendererUpdateLoop.BacklogSnapshot backlogSnapshot,
-        DynamicRenderScene dynamicScene
+        DynamicRenderScene dynamicScene,
+        RendererFrameCommitPlan commitPlan
 ) {
     public RendererFrameUpdate(
             SceneUpdateBatch batch,
@@ -83,17 +84,46 @@ public record RendererFrameUpdate(
         );
     }
 
+    public RendererFrameUpdate(
+            SceneUpdateBatch batch,
+            SectionMaterialCache.ApplyResult materialResult,
+            SectionGeometryCache.ApplyResult geometryResult,
+            SectionMeshCache.ApplyResult meshResult,
+            RendererFrameState frameState,
+            RendererUpdateLoop.BacklogSnapshot backlogSnapshot,
+            DynamicRenderScene dynamicScene
+    ) {
+        this(
+                batch,
+                materialResult,
+                geometryResult,
+                meshResult,
+                frameState,
+                backlogSnapshot,
+                dynamicScene,
+                RendererFrameCommitPlan.from(batch, materialResult, meshResult, dynamicScene)
+        );
+    }
+
     public RendererFrameUpdate {
         batch = Objects.requireNonNull(batch, "batch");
         frameState = frameState == null ? RendererFrameState.unavailable() : frameState;
         backlogSnapshot = backlogSnapshot == null ? RendererUpdateLoop.BacklogSnapshot.empty() : backlogSnapshot;
         dynamicScene = dynamicScene == null ? DynamicRenderScene.empty() : dynamicScene;
+        commitPlan = commitPlan == null
+                ? RendererFrameCommitPlan.from(batch, materialResult, meshResult, dynamicScene)
+                : commitPlan;
         if (batch.hasChanges()) {
             materialResult = Objects.requireNonNull(materialResult, "materialResult");
             geometryResult = Objects.requireNonNull(geometryResult, "geometryResult");
             meshResult = Objects.requireNonNull(meshResult, "meshResult");
         } else if (materialResult != null || geometryResult != null || meshResult != null) {
             throw new IllegalArgumentException("empty frame update must not carry cache apply results");
+        }
+        RendererFrameCommitPlan derivedPlan =
+                RendererFrameCommitPlan.from(batch, materialResult, meshResult, dynamicScene);
+        if (!commitPlan.equals(derivedPlan)) {
+            throw new IllegalArgumentException("frame commit plan must match frame update payload");
         }
     }
 

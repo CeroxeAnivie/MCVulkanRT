@@ -1,6 +1,5 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
-import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -209,18 +208,30 @@ public final class SceneDatabase {
         }
     }
 
-    public Map<FaceDirection, SectionVoxelSnapshot> snapshotNeighborSections(SectionKey key) {
+    public SectionNeighborhood snapshotSectionNeighborhood(SectionKey key) {
         Objects.requireNonNull(key, "key");
         synchronized (lock) {
-            EnumMap<FaceDirection, SectionVoxelSnapshot> neighbors = new EnumMap<>(FaceDirection.class);
-            for (FaceDirection direction : FaceDirection.values()) {
-                SectionVoxelSnapshot snapshot = sectionSnapshots.get(neighborKey(key, direction));
-                if (snapshot != null) {
-                    neighbors.put(direction, snapshot);
+            Map<SectionKey, SectionVoxelSnapshot> neighbors = new HashMap<>();
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dy = -1; dy <= 1; dy++) {
+                    for (int dz = -1; dz <= 1; dz++) {
+                        if (dx == 0 && dy == 0 && dz == 0) {
+                            continue;
+                        }
+                        SectionKey neighborKey = new SectionKey(key.x() + dx, key.y() + dy, key.z() + dz);
+                        SectionVoxelSnapshot snapshot = sectionSnapshots.get(neighborKey);
+                        if (snapshot != null) {
+                            neighbors.put(neighborKey, snapshot);
+                        }
+                    }
                 }
             }
-            return Map.copyOf(neighbors);
+            return SectionNeighborhood.fromSnapshots(key, neighbors);
         }
+    }
+
+    public Map<FaceDirection, SectionVoxelSnapshot> snapshotNeighborSections(SectionKey key) {
+        return faceNeighbors(snapshotSectionNeighborhood(key));
     }
 
     public SceneUpdateBatch drainPendingUpdates() {
@@ -340,13 +351,20 @@ public final class SceneDatabase {
     }
 
     private void markExistingNeighborSectionsDirtyLocked(SectionKey key, int sourceFlags) {
-        for (FaceDirection direction : FaceDirection.values()) {
-            SectionKey neighborKey = neighborKey(key, direction);
-            if (sectionSnapshots.containsKey(neighborKey)) {
-                dirtySections.add(neighborKey);
-                dirtyChunks.add(neighborKey.chunkKey());
-                pendingSourceFlags |= sourceFlags;
-                mergeSectionSourceFlags(neighborKey, sourceFlags);
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    if (dx == 0 && dy == 0 && dz == 0) {
+                        continue;
+                    }
+                    SectionKey neighborKey = new SectionKey(key.x() + dx, key.y() + dy, key.z() + dz);
+                    if (sectionSnapshots.containsKey(neighborKey)) {
+                        dirtySections.add(neighborKey);
+                        dirtyChunks.add(neighborKey.chunkKey());
+                        pendingSourceFlags |= sourceFlags;
+                        mergeSectionSourceFlags(neighborKey, sourceFlags);
+                    }
+                }
             }
         }
     }
@@ -416,12 +434,20 @@ public final class SceneDatabase {
                 | SceneUpdateBatch.SOURCE_FULL_RESYNC);
     }
 
-    private static SectionKey neighborKey(SectionKey key, FaceDirection direction) {
-        return new SectionKey(
-                key.x() + direction.stepX(),
-                key.y() + direction.stepY(),
-                key.z() + direction.stepZ()
-        );
+    private static Map<FaceDirection, SectionVoxelSnapshot> faceNeighbors(SectionNeighborhood neighborhood) {
+        Map<FaceDirection, SectionVoxelSnapshot> neighbors = new HashMap<>();
+        SectionKey center = neighborhood.centerKey();
+        for (FaceDirection direction : FaceDirection.values()) {
+            SectionVoxelSnapshot snapshot = neighborhood.snapshots().get(new SectionKey(
+                    center.x() + direction.stepX(),
+                    center.y() + direction.stepY(),
+                    center.z() + direction.stepZ()
+            ));
+            if (snapshot != null) {
+                neighbors.put(direction, snapshot);
+            }
+        }
+        return Map.copyOf(neighbors);
     }
 
     private static long axisLength(int minInclusive, int maxInclusive) {

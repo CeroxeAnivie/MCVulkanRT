@@ -148,6 +148,17 @@ public record RendererFrameState(
                     "cameraForward", "cameraUp");
             requireOrthogonal(cameraRightX, cameraRightY, cameraRightZ, cameraUpX, cameraUpY, cameraUpZ,
                     "cameraRight", "cameraUp");
+            requireScreenBasisHandedness(
+                    cameraForwardX,
+                    cameraForwardY,
+                    cameraForwardZ,
+                    cameraRightX,
+                    cameraRightY,
+                    cameraRightZ,
+                    cameraUpX,
+                    cameraUpY,
+                    cameraUpZ
+            );
         } else {
             targetWidth = 0;
             targetHeight = 0;
@@ -249,6 +260,32 @@ public record RendererFrameState(
         float dot = leftX * rightX + leftY * rightY + leftZ * rightZ;
         if (Math.abs(dot) > 1.0e-3F) {
             throw new IllegalArgumentException(leftName + " must be orthogonal to " + rightName);
+        }
+    }
+
+    private static void requireScreenBasisHandedness(
+            float forwardX,
+            float forwardY,
+            float forwardZ,
+            float rightX,
+            float rightY,
+            float rightZ,
+            float upX,
+            float upY,
+            float upZ
+    ) {
+        /*
+         * The raygen shader expands NDC as forward + right*x + up*y. For the
+         * Minecraft camera convention used here, up x right must point forward;
+         * otherwise every mathematically unit/orthogonal basis still renders a
+         * mirrored RT image.
+         */
+        float crossX = upY * rightZ - upZ * rightY;
+        float crossY = upZ * rightX - upX * rightZ;
+        float crossZ = upX * rightY - upY * rightX;
+        float alignment = crossX * forwardX + crossY * forwardY + crossZ * forwardZ;
+        if (alignment < 1.0F - 1.0e-3F) {
+            throw new IllegalArgumentException("camera basis must preserve Minecraft screen handedness");
         }
     }
 }

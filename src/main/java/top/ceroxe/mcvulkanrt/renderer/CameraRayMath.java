@@ -122,6 +122,16 @@ public final class CameraRayMath {
     }
 
     public record RayDirection(float x, float y, float z) {
+        public RayDirection {
+            requireFinite(x, "x");
+            requireFinite(y, "y");
+            requireFinite(z, "z");
+            float lengthSquared = x * x + y * y + z * z;
+            if (Math.abs(lengthSquared - 1.0F) > 1.0e-3F) {
+                throw new IllegalArgumentException("ray direction must be normalized");
+            }
+        }
+
         private static RayDirection normalized(float x, float y, float z) {
             float lengthSquared = x * x + y * y + z * z;
             if (!Float.isFinite(lengthSquared) || lengthSquared < EPSILON * EPSILON) {
@@ -133,6 +143,12 @@ public final class CameraRayMath {
 
         public String asLogFragment() {
             return "(" + x + ", " + y + ", " + z + ")";
+        }
+
+        private static void requireFinite(float value, String name) {
+            if (!Float.isFinite(value)) {
+                throw new IllegalArgumentException(name + " must be finite");
+            }
         }
     }
 }

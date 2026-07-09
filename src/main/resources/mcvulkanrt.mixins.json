@@ -7,6 +7,7 @@
     "GameRendererMixin",
     "GuiMixin",
     "LightmapMixin",
+    "FramerateLimitTrackerMixin",
     "LevelRendererMixin",
     "ClientChunkCacheMixin",
     "ClientLevelMixin",

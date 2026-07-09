@@ -22,6 +22,7 @@ final class RtScenePresentationGate {
     static final String MIN_FOREGROUND_COVERAGE_PROPERTY = "mcvulkanrt.presentation.minForegroundCoverage";
     static final String STREAMING_MIN_FOREGROUND_COVERAGE_PROPERTY =
             "mcvulkanrt.presentation.streamingMinForegroundCoverage";
+    static final String STREAMING_READY_REASON = "streamingReady";
     static final float DEFAULT_MIN_FOREGROUND_COVERAGE = 0.05F;
     static final float DEFAULT_STREAMING_MIN_FOREGROUND_COVERAGE = 0.60F;
 
@@ -128,11 +129,11 @@ final class RtScenePresentationGate {
         if (!sceneReadiness.hasWorldInstances()) {
             return Decision.rejected(RtSceneReadiness.WORLD_TLAS_HAS_NO_WORLD_GEOMETRY_REASON, foregroundCoverage);
         }
-        if (rendererBacklog.hasPresentationBlockingRendererWork()) {
+        if (rendererBacklog.hasPresentationBlockingRendererWork() && !allowStreamingReplacement) {
             return Decision.rejected(RtSceneReadiness.RENDERER_BACKLOG_PENDING_REASON, foregroundCoverage);
         }
         if (rendererBacklog.hasUnaccountedRtCoverageGap(
-                sceneReadiness.observedInstances(),
+                sceneReadiness.builtSectionInstances(),
                 sceneReadiness.pendingRtSectionBuilds()
         )) {
             return Decision.rejected(RtSceneReadiness.RT_SCENE_COVERAGE_GAP_REASON, foregroundCoverage);
@@ -161,15 +162,15 @@ final class RtScenePresentationGate {
             if (!sceneReadiness.builtRevisionIsCurrent()) {
                 return Decision.rejected(RtSceneReadiness.WORLD_TLAS_REVISION_NOT_CURRENT_REASON, foregroundCoverage);
             }
-            return Decision.rejected(RtSceneReadiness.RT_SECTION_BUILDS_PENDING_REASON, foregroundCoverage);
+            return Decision.rejected(sceneReadiness.pendingRtBuildBlockReason(), foregroundCoverage);
         }
         if (foregroundCoverage < streamingMinForegroundCoverage) {
             if (!sceneReadiness.builtRevisionIsCurrent()) {
                 return Decision.rejected(RtSceneReadiness.WORLD_TLAS_REVISION_NOT_CURRENT_REASON, foregroundCoverage);
             }
-            return Decision.rejected(RtSceneReadiness.RT_SECTION_BUILDS_PENDING_REASON, foregroundCoverage);
+            return Decision.rejected(sceneReadiness.pendingRtBuildBlockReason(), foregroundCoverage);
         }
-        return Decision.accepted("streamingReady", foregroundCoverage);
+        return Decision.accepted(STREAMING_READY_REASON, foregroundCoverage);
     }
 
     private static float foregroundCoverage(RtFrameSnapshot snapshot) {

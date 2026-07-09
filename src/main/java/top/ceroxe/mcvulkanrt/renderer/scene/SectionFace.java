@@ -23,8 +23,17 @@ public record SectionFace(
         int vertexLighting0,
         int vertexLighting1,
         int vertexLighting2,
-        int vertexLighting3
+        int vertexLighting3,
+        int fluidHeight0,
+        int fluidHeight1,
+        int fluidHeight2,
+        int fluidHeight3,
+        int fluidFlowX,
+        int fluidFlowZ,
+        boolean fluidOverlay
 ) {
+    public static final int FLUID_HEIGHT_SCALE = 255;
+
     public SectionFace {
         SectionVoxelSnapshot.localBlockIndex(x, y, z);
         direction = Objects.requireNonNull(direction, "direction");
@@ -37,6 +46,53 @@ public record SectionFace(
         if (materialFlags < 0 || materialFlags > 255) {
             throw new IllegalArgumentException("materialFlags must be unsigned byte compatible: " + materialFlags);
         }
+        fluidHeight0 = validateFluidHeight(fluidHeight0);
+        fluidHeight1 = validateFluidHeight(fluidHeight1);
+        fluidHeight2 = validateFluidHeight(fluidHeight2);
+        fluidHeight3 = validateFluidHeight(fluidHeight3);
+        fluidFlowX = validateFluidFlow(fluidFlowX, "fluidFlowX");
+        fluidFlowZ = validateFluidFlow(fluidFlowZ, "fluidFlowZ");
+    }
+
+    public SectionFace(
+            int x,
+            int y,
+            int z,
+            FaceDirection direction,
+            int blockStateId,
+            int fluidAmount,
+            int mapColor,
+            int lightEmission,
+            int materialFlags,
+            boolean faceVisible,
+            int vertexLighting0,
+            int vertexLighting1,
+            int vertexLighting2,
+            int vertexLighting3
+    ) {
+        this(
+                x,
+                y,
+                z,
+                direction,
+                blockStateId,
+                fluidAmount,
+                mapColor,
+                lightEmission,
+                materialFlags,
+                faceVisible,
+                vertexLighting0,
+                vertexLighting1,
+                vertexLighting2,
+                vertexLighting3,
+                FLUID_HEIGHT_SCALE,
+                FLUID_HEIGHT_SCALE,
+                FLUID_HEIGHT_SCALE,
+                FLUID_HEIGHT_SCALE,
+                0,
+                0,
+                false
+        );
     }
 
     public SectionFace(
@@ -68,7 +124,14 @@ public record SectionFace(
                 vertexLighting0,
                 vertexLighting1,
                 vertexLighting2,
-                vertexLighting3
+                vertexLighting3,
+                FLUID_HEIGHT_SCALE,
+                FLUID_HEIGHT_SCALE,
+                FLUID_HEIGHT_SCALE,
+                FLUID_HEIGHT_SCALE,
+                0,
+                0,
+                false
         );
     }
 
@@ -97,7 +160,14 @@ public record SectionFace(
                 VanillaQuadLighting.packFlatVertex(mapColor, direction),
                 VanillaQuadLighting.packFlatVertex(mapColor, direction),
                 VanillaQuadLighting.packFlatVertex(mapColor, direction),
-                VanillaQuadLighting.packFlatVertex(mapColor, direction)
+                VanillaQuadLighting.packFlatVertex(mapColor, direction),
+                FLUID_HEIGHT_SCALE,
+                FLUID_HEIGHT_SCALE,
+                FLUID_HEIGHT_SCALE,
+                FLUID_HEIGHT_SCALE,
+                0,
+                0,
+                false
         );
     }
 
@@ -122,5 +192,98 @@ public record SectionFace(
                         ? SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
                         : SectionVoxelSnapshot.FLAG_AIR
         );
+    }
+
+    public SectionFace withFluidHeights(int height0, int height1, int height2, int height3) {
+        return new SectionFace(
+                x,
+                y,
+                z,
+                direction,
+                blockStateId,
+                fluidAmount,
+                mapColor,
+                lightEmission,
+                materialFlags,
+                faceVisible,
+                vertexLighting0,
+                vertexLighting1,
+                vertexLighting2,
+                vertexLighting3,
+                height0,
+                height1,
+                height2,
+                height3,
+                fluidFlowX,
+                fluidFlowZ,
+                fluidOverlay
+        );
+    }
+
+    public SectionFace withFluidFlow(int flowX, int flowZ) {
+        return new SectionFace(
+                x,
+                y,
+                z,
+                direction,
+                blockStateId,
+                fluidAmount,
+                mapColor,
+                lightEmission,
+                materialFlags,
+                faceVisible,
+                vertexLighting0,
+                vertexLighting1,
+                vertexLighting2,
+                vertexLighting3,
+                fluidHeight0,
+                fluidHeight1,
+                fluidHeight2,
+                fluidHeight3,
+                flowX,
+                flowZ,
+                fluidOverlay
+        );
+    }
+
+    public SectionFace withFluidOverlay(boolean overlay) {
+        return new SectionFace(
+                x,
+                y,
+                z,
+                direction,
+                blockStateId,
+                fluidAmount,
+                mapColor,
+                lightEmission,
+                materialFlags,
+                faceVisible,
+                vertexLighting0,
+                vertexLighting1,
+                vertexLighting2,
+                vertexLighting3,
+                fluidHeight0,
+                fluidHeight1,
+                fluidHeight2,
+                fluidHeight3,
+                fluidFlowX,
+                fluidFlowZ,
+                overlay
+        );
+    }
+
+    private static int validateFluidHeight(int height) {
+        if (height < 0 || height > FLUID_HEIGHT_SCALE) {
+            throw new IllegalArgumentException("fluid height must be in [0, "
+                    + FLUID_HEIGHT_SCALE + "]: " + height);
+        }
+        return height;
+    }
+
+    private static int validateFluidFlow(int flow, String name) {
+        if (flow < Byte.MIN_VALUE || flow > Byte.MAX_VALUE) {
+            throw new IllegalArgumentException(name + " must be signed byte compatible: " + flow);
+        }
+        return flow;
     }
 }

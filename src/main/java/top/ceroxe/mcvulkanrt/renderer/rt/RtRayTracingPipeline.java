@@ -76,7 +76,8 @@ final class RtRayTracingPipeline implements AutoCloseable {
     private static final int GROUP_COUNT = RAYGEN_GROUPS + MISS_GROUPS + HIT_GROUPS + CALLABLE_GROUPS;
     private static final int MIN_FRAME_RESOURCE_RING_SIZE = 2;
     private static final int DEFAULT_FRAME_RESOURCE_RING_SIZE = 3;
-    private static final int MAX_FRAME_RESOURCE_RING_SIZE = 6;
+    private static final int DEFAULT_GPU_SHARED_FRAME_RESOURCE_RING_SIZE = 12;
+    private static final int MAX_FRAME_RESOURCE_RING_SIZE = 24;
     private static final int MAX_UPDATE_BUFFER_BYTES = 65_536;
     private static final int BOOTSTRAP_OUTPUT_WIDTH = 64;
     private static final int BOOTSTRAP_OUTPUT_HEIGHT = 64;
@@ -91,6 +92,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
     static final int DEFAULT_EXPLICIT_FRAME_READBACK_INTERVAL = 1;
     static final int DEFAULT_PRESENTATION_DIAGNOSTIC_READBACK_INTERVAL = 4;
     static final int DEFAULT_VISUAL_EXPERIMENT_READBACK_INTERVAL = 1;
+    static final int DEFAULT_GPU_SHARED_VISUAL_DIAGNOSTIC_READBACK_INTERVAL = 1_000_000;
     private static final int PRESENTATION_GATE_PROBE_INTERVAL = 60;
     private static final int BOOTSTRAP_OUTPUT_FORMAT = VK10.VK_FORMAT_R8G8B8A8_UNORM;
     private static final String FRAME_OUTPUT_WIDTH_PROPERTY = "mcvulkanrt.rt.output.width";
@@ -385,7 +387,11 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 );
                 FrameOutputConfig frameOutputConfig = frameOutputConfigByProperties(outputFollowsRenderTarget);
                 FrameOutputExtent initialOutputExtent = frameOutputConfig.initialExtent();
-                int frameResourceRingSize = frameResourceRingSizeByProperties();
+                int frameResourceRingSize = frameResourceRingSizeByProperties(
+                        gpuSharedPresentationEnabled,
+                        renderReplacementEnabled,
+                        visualOutputExperimentEnabled
+                );
                 frameUniformBuffer = createFrameUniformBuffer(device, allocator);
                 bootstrapReadbackBuffer = createReadbackBuffer(
                         device,
@@ -407,6 +413,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
                         device,
                         allocator,
                         externalOutputDedicatedAllocation,
+                        frameReadbackEnabled,
                         descriptorSets,
                         topLevelAccelerationStructure,
                         sceneMaterialTable,
@@ -843,6 +850,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
                         device,
                         allocator,
                         externalOutputDedicatedAllocation,
+                        frameReadbackEnabled,
                         frameSlotDescriptorSets(),
                         boundTopLevelAccelerationStructure,
                         boundSceneMaterialTable,
@@ -1794,6 +1802,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
             VkDevice device,
             long allocator,
             boolean externalOutputDedicatedAllocation,
+            boolean frameReadbackResourcesEnabled,
             long[] descriptorSets,
             RtAccelerationStructure topLevelAccelerationStructure,
             RtSceneMaterialTable sceneMaterialTable,
@@ -1808,6 +1817,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
                 device,
                 allocator,
                 externalOutputDedicatedAllocation,
+                frameReadbackResourcesEnabled,
                 descriptorSets,
                 topLevelAccelerationStructure.handle(),
                 sceneMaterialTable,
@@ -1823,6 +1833,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
             VkDevice device,
             long allocator,
             boolean externalOutputDedicatedAllocation,
+            boolean frameReadbackResourcesEnabled,
             long[] descriptorSets,
             long topLevelAccelerationStructure,
             RtSceneMaterialTable sceneMaterialTable,
@@ -1862,7 +1873,9 @@ final class RtRayTracingPipeline implements AutoCloseable {
                             extent.height(),
                             externalOutputDedicatedAllocation
                     );
-                    readbackBuffer = createReadbackBuffer(device, allocator, extent.width(), extent.height());
+                    readbackBuffer = frameReadbackResourcesEnabled
+                            ? createReadbackBuffer(device, allocator, extent.width(), extent.height())
+                            : null;
                     dynamicSceneBuffer = createDynamicSceneBuffer(device, allocator);
                     updateDescriptors(
                             stack,
@@ -2880,11 +2893,43 @@ final class RtRayTracingPipeline implements AutoCloseable {
     }
 
     static int frameResourceRingSizeByProperties() {
+        return frameResourceRingSizeByProperties(false, false, false);
+    }
+
+    static int frameResourceRingSizeByProperties(
+            boolean gpuSharedPresentationEnabled,
+            boolean renderReplacementEnabled,
+            boolean visualOutputExperimentEnabled
+    ) {
         int configuredRingSize = positiveOptionalIntProperty(FRAME_RESOURCE_RING_SIZE_PROPERTY);
-        if (configuredRingSize == 0) {
-            return DEFAULT_FRAME_RESOURCE_RING_SIZE;
+        int requestedRingSize = configuredRingSize == 0
+                ? defaultFrameResourceRingSize(
+                        gpuSharedPresentationEnabled,
+                        renderReplacementEnabled,
+                        visualOutputExperimentEnabled
+                )
+                : configuredRingSize;
+        return Math.max(MIN_FRAME_RESOURCE_RING_SIZE, Math.min(MAX_FRAME_RESOURCE_RING_SIZE, requestedRingSize));
+    }
+
+    private static int defaultFrameResourceRingSize(
+            boolean gpuSharedPresentationEnabled,
+            boolean renderReplacementEnabled,
+            boolean visualOutputExperimentEnabled
+    ) {
+        if (gpuSharedPresentationEnabled && (renderReplacementEnabled || visualOutputExperimentEnabled)) {
+            /*
+             * The visible GPU-shared path has three independent consumers of the
+             * same resource family: the GPU writer, the OpenGL presenter, and the
+             * stable front buffer held across transient scene gates. A shallow
+             * ring makes those roles fight each other and turns normal MC chunk or
+             * material churn into skipped submissions. Keep the non-presentation
+             * default small, but give the real replacement path enough resident
+             * images to behave like an RDG external-resource queue.
+             */
+            return DEFAULT_GPU_SHARED_FRAME_RESOURCE_RING_SIZE;
         }
-        return Math.max(MIN_FRAME_RESOURCE_RING_SIZE, Math.min(MAX_FRAME_RESOURCE_RING_SIZE, configuredRingSize));
+        return DEFAULT_FRAME_RESOURCE_RING_SIZE;
     }
 
     private static FrameOutputConfig frameOutputConfigByProperties(boolean followsRenderTarget) {
@@ -2974,6 +3019,17 @@ final class RtRayTracingPipeline implements AutoCloseable {
         int configuredInterval = positiveOptionalIntProperty(FRAME_READBACK_INTERVAL_PROPERTY);
         if (configuredInterval > 0) {
             return configuredInterval;
+        }
+        if (explicitReadbackEnabled
+                && gpuSharedPresentationEnabled
+                && (visualOutputExperimentEnabled || renderReplacementEnabled)) {
+            /*
+             * Requiring a runtime snapshot should prove the diagnostic path once,
+             * not turn the real GPU-shared presentation path into a per-frame
+             * PCIe/JVM readback loop. Sustained visual smoke is judged from the
+             * shared-image present counters and frame timing.
+             */
+            return DEFAULT_GPU_SHARED_VISUAL_DIAGNOSTIC_READBACK_INTERVAL;
         }
         if (explicitReadbackEnabled) {
             return DEFAULT_EXPLICIT_FRAME_READBACK_INTERVAL;
@@ -3325,7 +3381,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
             this.index = index;
             this.descriptorSet = descriptorSet;
             this.outputImage = Objects.requireNonNull(outputImage, "outputImage");
-            this.readbackBuffer = Objects.requireNonNull(readbackBuffer, "readbackBuffer");
+            this.readbackBuffer = readbackBuffer;
             this.dynamicSceneBuffer = Objects.requireNonNull(dynamicSceneBuffer, "dynamicSceneBuffer");
             this.imageLayout = imageLayout;
             this.descriptorGeneration = descriptorGeneration;
@@ -3344,6 +3400,9 @@ final class RtRayTracingPipeline implements AutoCloseable {
         }
 
         private RtGpuBuffer readbackBuffer() {
+            if (readbackBuffer == null) {
+                throw new IllegalStateException("frame readback buffer was not allocated for this GPU-only slot");
+            }
             return readbackBuffer;
         }
 
@@ -3377,6 +3436,7 @@ final class RtRayTracingPipeline implements AutoCloseable {
                     + ", layout=" + imageLayoutName(imageLayout)
                     + ", descriptorGeneration=" + descriptorGeneration
                     + ", extent=" + outputImage.width() + "x" + outputImage.height()
+                    + ", readbackBuffer=" + (readbackBuffer == null ? "disabled" : "0x" + Long.toHexString(readbackBuffer.buffer()))
                     + ", dynamicSceneBuffer=0x" + Long.toHexString(dynamicSceneBuffer.buffer())
                     + ", exportable=" + outputImage.exportableWin32Memory()
                     + "}";
@@ -3394,13 +3454,15 @@ final class RtRayTracingPipeline implements AutoCloseable {
             } catch (RuntimeException ex) {
                 firstFailure = ex;
             }
-            try {
-                readbackBuffer.close();
-            } catch (RuntimeException ex) {
-                if (firstFailure == null) {
-                    firstFailure = ex;
-                } else {
-                    firstFailure.addSuppressed(ex);
+            if (readbackBuffer != null) {
+                try {
+                    readbackBuffer.close();
+                } catch (RuntimeException ex) {
+                    if (firstFailure == null) {
+                        firstFailure = ex;
+                    } else {
+                        firstFailure.addSuppressed(ex);
+                    }
                 }
             }
             try {

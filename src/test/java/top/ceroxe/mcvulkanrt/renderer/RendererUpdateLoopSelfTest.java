@@ -25,7 +25,9 @@ public final class RendererUpdateLoopSelfTest {
     public static void main(String[] args) {
         carriesLatestFrameStateOnEmptyAndChangedUpdates();
         drainsDynamicOnlySceneWithoutTerrainResults();
+        rejectsMismatchedExplicitCommitPlans();
         drainsCollectedDynamicFactsWithoutTerrainResults();
+        drainsFrameScopedDynamicClearWithoutRetainingOldFacts();
         directDynamicSceneDiscardsOlderCollectedFacts();
         offloadsLargeChunkSnapshotBatches();
         prioritizesCameraAdjacentSectionsDuringSnapshotDrain();
@@ -39,6 +41,8 @@ public final class RendererUpdateLoopSelfTest {
         drainsCompletedBuildsWithinMeshByteBudget();
         replacesStalePendingSectionWork();
         fastPathsEmptyAirSections();
+        emitsCommitPlanForSectionRemoval();
+        emitsCommitPlanForFullResync();
         System.out.println("RendererUpdateLoopSelfTest passed");
     }
 
@@ -56,6 +60,15 @@ public final class RendererUpdateLoopSelfTest {
             RendererFrameUpdate changed = drainUntil(loop, update -> update.hasChanges()
                     && update.meshResult().builtInBatch() == 1, "changed update should eventually be built");
             require(changed.frameState().equals(frameState), "changed updates should carry the latest frame state");
+            require(changed.commitPlan().hasTerrainWork(), "changed terrain update should publish RT terrain work");
+            require(changed.commitPlan().sectionMeshCount() == 1,
+                    "changed terrain update should publish one section mesh in the RT commit plan");
+            require(changed.commitPlan().materialSectionCount() == 1,
+                    "changed terrain update should publish one material section in the RT commit plan");
+            require(changed.commitPlan().hasMaterialWork(),
+                    "section mesh upload should be visible as RT material-slot work");
+            require(changed.commitPlan().sectionTriangles() == changed.meshResult().trianglesInBatch(),
+                    "RT commit plan triangle count must match mesh cache result");
         }
     }
 
@@ -74,6 +87,10 @@ public final class RendererUpdateLoopSelfTest {
             require(update.meshResult() == null, "dynamic-only update must not require terrain mesh results");
             require(update.dynamicScene().equals(scene), "dynamic scene should drain unchanged");
             require(update.frameState().equals(frameState), "dynamic-only update should carry frame state");
+            require(update.commitPlan().dynamicSceneUpdate(),
+                    "dynamic-only update should publish dynamic scene work in the RT commit plan");
+            require(!update.commitPlan().hasTerrainWork(),
+                    "dynamic-only update must not publish terrain work in the RT commit plan");
             require(loop.lastChangedUpdate().equals(update), "last changed update should track dynamic-only frames");
             require(loop.summary().contains("submittedDynamicScenes=1"), "summary should count submitted dynamic scenes");
             require(loop.summary().contains("drainedDynamicScenes=1"), "summary should count drained dynamic scenes");
@@ -84,6 +101,50 @@ public final class RendererUpdateLoopSelfTest {
             require(!empty.hasChanges(), "dynamic scene should be consumed once");
             require(empty.dynamicScene().equals(DynamicRenderScene.empty()), "empty update should not retain old dynamic content");
         }
+    }
+
+    private static void rejectsMismatchedExplicitCommitPlans() {
+        SceneUpdateBatch emptyBatch = new SceneUpdateBatch(
+                Set.of(),
+                Set.of(),
+                Set.of(),
+                Set.of(),
+                Map.of(),
+                false,
+                0L,
+                0L,
+                0L,
+                0L,
+                0L,
+                0L,
+                0L
+        );
+        DynamicRenderScene dynamicScene = representativeDynamicScene(21L);
+        RendererFrameCommitPlan stalePlan = new RendererFrameCommitPlan(
+                false,
+                Set.of(),
+                Set.of(),
+                Map.of(),
+                Set.of(),
+                0,
+                0L,
+                0L,
+                false,
+                false
+        );
+
+        RuntimeException failure = expectFailure(() -> new RendererFrameUpdate(
+                emptyBatch,
+                null,
+                null,
+                null,
+                frameState(21L, 1280, 720),
+                RendererUpdateLoop.BacklogSnapshot.empty(),
+                dynamicScene,
+                stalePlan
+        ));
+        require(failure.getMessage().contains("commit plan"),
+                "frame update should reject an explicit RT commit plan that disagrees with its payload");
     }
 
     private static void drainsCollectedDynamicFactsWithoutTerrainResults() {
@@ -119,6 +180,52 @@ public final class RendererUpdateLoopSelfTest {
                     "summary should count submitted dynamic facts");
             require(loop.summary().contains("dynamicCollector{revision=1"),
                     "summary should include collector drain status");
+        }
+    }
+
+    private static void drainsFrameScopedDynamicClearWithoutRetainingOldFacts() {
+        SceneDatabase database = new SceneDatabase();
+        try (RendererUpdateLoop loop = updateLoop(database, 1, 1)) {
+            RendererFrameState frameState = frameState(119L, 1280, 720);
+            loop.updateFrameState(frameState);
+
+            loop.beginDynamicFrameCollection();
+            loop.submitDynamicPrimitive(new DynamicRenderScene.DynamicPrimitive(
+                    34L,
+                    DynamicRenderScene.PrimitiveKind.ENTITY,
+                    DynamicRenderScene.PrimitiveGeometryKind.IMPOSTOR,
+                    1.0D,
+                    65.0D,
+                    -2.0D,
+                    0.0F,
+                    0.0F,
+                    0.0F,
+                    0.45F,
+                    0xFFFFCC55,
+                    0,
+                    0x00F000F0,
+                    true,
+                    "frame-scoped-entity"
+            ));
+            loop.endDynamicFrameCollection();
+
+            RendererFrameUpdate content = loop.drainFrameUpdates();
+            require(content.hasChanges(), "frame-scoped dynamic content should produce update");
+            require(content.dynamicScene().hasRenderContent(), "frame-scoped content should be retained by RT");
+
+            loop.beginDynamicFrameCollection();
+            loop.endDynamicFrameCollection();
+            RendererFrameUpdate clear = loop.drainFrameUpdates();
+            require(clear.hasChanges(), "empty dynamic frame after content should produce clear update");
+            require(clear.dynamicScene().hasSceneUpdate(), "clear update should carry positive revision");
+            require(!clear.dynamicScene().hasRenderContent(), "clear update must remove old dynamic facts");
+            require(clear.dynamicScene().revision() > content.dynamicScene().revision(),
+                    "clear update should advance revision after content");
+
+            loop.beginDynamicFrameCollection();
+            loop.endDynamicFrameCollection();
+            RendererFrameUpdate empty = loop.drainFrameUpdates();
+            require(!empty.hasChanges(), "consecutive empty frame should not spam dynamic clears");
         }
     }
 
@@ -584,6 +691,52 @@ public final class RendererUpdateLoopSelfTest {
         }
     }
 
+    private static void emitsCommitPlanForSectionRemoval() {
+        SceneDatabase database = new SceneDatabase();
+        try (RendererUpdateLoop loop = updateLoop(database, 1, 1)) {
+            ChunkKey chunkKey = new ChunkKey(10, 11);
+            SectionKey sectionKey = new SectionKey(10, 0, 11);
+            database.replaceChunkSnapshot(new ChunkSnapshot(
+                    chunkKey,
+                    0,
+                    List.of(filledSection(sectionKey, 81))
+            ));
+            drainUntil(loop, update -> update.hasTerrainChanges()
+                    && update.commitPlan().sectionMeshCount() == 1, "loaded section should first reach RT commit plan");
+
+            database.unloadChunk(chunkKey.x(), chunkKey.z());
+            RendererFrameUpdate removal = loop.drainFrameUpdates();
+            require(removal.hasTerrainChanges(), "section unload should produce a terrain update");
+            require(removal.commitPlan().hasTerrainWork(), "section unload should publish RT terrain work");
+            require(removal.commitPlan().removedSections().contains(sectionKey),
+                    "section unload should publish the removed stable section slot");
+            require(removal.commitPlan().sectionMeshCount() == 0,
+                    "section unload must not publish replacement mesh payload");
+            require(removal.commitPlan().hasSectionAccelerationWork(),
+                    "section unload must invalidate BLAS/TLAS inputs");
+            require(removal.commitPlan().hasMaterialWork(),
+                    "section unload must invalidate material slots");
+        }
+    }
+
+    private static void emitsCommitPlanForFullResync() {
+        SceneDatabase database = new SceneDatabase();
+        try (RendererUpdateLoop loop = updateLoop(database, 1, 1)) {
+            database.requestFullResync();
+
+            RendererFrameUpdate update = loop.drainFrameUpdates();
+            require(update.hasTerrainChanges(), "full resync should produce a terrain update");
+            require(update.commitPlan().fullResyncRequested(),
+                    "full resync should publish a reset in the RT commit plan");
+            require(update.commitPlan().hasTerrainWork(), "full resync should be visible as RT terrain work");
+            require(update.commitPlan().hasSectionAccelerationWork(),
+                    "full resync must reset acceleration structures");
+            require(update.commitPlan().hasMaterialWork(), "full resync must reset material slots");
+            require(update.commitPlan().sectionMeshCount() == 0,
+                    "empty full resync should not invent section meshes");
+        }
+    }
+
     private static RendererUpdateLoop updateLoop(
             SceneDatabase database,
             int maxSectionsPerFrame,
@@ -674,6 +827,15 @@ public final class RendererUpdateLoopSelfTest {
             Thread.currentThread().interrupt();
             throw new AssertionError("interrupted while waiting for renderer update worker", ex);
         }
+    }
+
+    private static RuntimeException expectFailure(Runnable action) {
+        try {
+            action.run();
+        } catch (RuntimeException ex) {
+            return ex;
+        }
+        throw new AssertionError("expected action to fail");
     }
 
     private static SectionVoxelSnapshot filledSection(SectionKey key, int blockStateId) {

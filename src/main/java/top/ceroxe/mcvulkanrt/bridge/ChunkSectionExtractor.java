@@ -5,6 +5,7 @@ import net.minecraft.client.color.block.BlockColors;
 import net.minecraft.client.color.block.BlockTintSource;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.Level;
@@ -14,8 +15,10 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainer;
+import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.material.MapColor;
+import net.minecraft.world.phys.Vec3;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
@@ -104,13 +107,18 @@ public final class ChunkSectionExtractor {
 
             int[] blockStateIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
             int[] fluidBlockStateIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+            int[] fluidTypeIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
             byte[] fluidAmounts = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+            byte[] fluidFlowX = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+            byte[] fluidFlowZ = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
             int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+            int[] fluidMapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
             byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
             byte[] materialFlags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
             byte[] shadeBrightnesses = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
             BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
             Map<BlockState, BlockMaterialFacts> materialFacts = new IdentityHashMap<>();
+            Map<Fluid, Integer> fluidTypeFamilyIds = new IdentityHashMap<>();
 
             for (int y = 0; y < SectionVoxelSnapshot.SECTION_SIZE; y++) {
                 for (int z = 0; z < SectionVoxelSnapshot.SECTION_SIZE; z++) {
@@ -134,7 +142,13 @@ public final class ChunkSectionExtractor {
                             if (fluid != null && !fluid.isEmpty()) {
                                 fluidAmount = fluid.getAmount();
                                 fluidAmounts[index] = (byte) fluidAmount;
-                                fluidBlockStateIds[index] = Block.getId(fluid.createLegacyBlock());
+                                BlockState fluidBlockState = fluid.createLegacyBlock();
+                                fluidBlockStateIds[index] = Block.getId(fluidBlockState);
+                                fluidTypeIds[index] = fluidTypeFamilyIds.computeIfAbsent(fluid.getType(), ChunkSectionExtractor::fluidTypeFamilyId);
+                                fluidMapColors[index] = extractTintMapColorAndLight(fluidBlockState, level, blockPos);
+                                Vec3 flow = fluid.getFlow(level, blockPos);
+                                fluidFlowX[index] = quantizeFluidFlow(flow == null ? 0.0D : flow.x);
+                                fluidFlowZ[index] = quantizeFluidFlow(flow == null ? 0.0D : flow.z);
                             }
                         }
                         materialFlags[index] = packMaterialFlags(state, level, blockPos, facts);
@@ -146,8 +160,12 @@ public final class ChunkSectionExtractor {
                     key,
                     blockStateIds,
                     fluidBlockStateIds,
+                    fluidTypeIds,
                     fluidAmounts,
+                    fluidFlowX,
+                    fluidFlowZ,
                     mapColors,
+                    fluidMapColors,
                     lightEmissions,
                     materialFlags,
                     shadeBrightnesses,
@@ -179,16 +197,25 @@ public final class ChunkSectionExtractor {
         int[] blockStateIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         java.util.Arrays.fill(blockStateIds, Block.getId(state));
         int[] fluidBlockStateIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidTypeIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] fluidAmounts = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluidFlowX = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluidFlowZ = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         if (hasFluid) {
             FluidState fluid = state.getFluidState();
             if (fluid != null && !fluid.isEmpty()) {
                 java.util.Arrays.fill(fluidBlockStateIds, Block.getId(fluid.createLegacyBlock()));
+                java.util.Arrays.fill(fluidTypeIds, fluidTypeFamilyId(fluid.getType()));
                 java.util.Arrays.fill(fluidAmounts, (byte) fluid.getAmount());
+                fillSingletonFluidFlow(level, key, fluid, fluidFlowX, fluidFlowZ);
             }
         }
         int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         fillSingletonTintMapColorAndLight(state, level, key, mapColors);
+        int[] fluidMapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        if (hasFluid) {
+            fillSingletonFluidTintMapColorAndLight(state, level, key, fluidMapColors);
+        }
         byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         java.util.Arrays.fill(lightEmissions, (byte) clampUnsignedByte(state.getLightEmission()));
         byte[] materialFlags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
@@ -199,8 +226,12 @@ public final class ChunkSectionExtractor {
                 key,
                 blockStateIds,
                 fluidBlockStateIds,
+                fluidTypeIds,
                 fluidAmounts,
+                fluidFlowX,
+                fluidFlowZ,
                 mapColors,
+                fluidMapColors,
                 lightEmissions,
                 materialFlags,
                 shadeBrightnesses,
@@ -254,12 +285,87 @@ public final class ChunkSectionExtractor {
         }
     }
 
+    private static void fillSingletonFluidTintMapColorAndLight(
+            BlockState state,
+            Level level,
+            SectionKey key,
+            int[] target
+    ) {
+        if (target.length != SectionVoxelSnapshot.BLOCKS_PER_SECTION) {
+            throw new IllegalArgumentException("singleton fluid map color target length must match section size");
+        }
+        FluidState fluid = state.getFluidState();
+        if (fluid == null || fluid.isEmpty()) {
+            return;
+        }
+        BlockState fluidBlockState = fluid.createLegacyBlock();
+        BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
+        for (int y = 0; y < SectionVoxelSnapshot.SECTION_SIZE; y++) {
+            for (int z = 0; z < SectionVoxelSnapshot.SECTION_SIZE; z++) {
+                for (int x = 0; x < SectionVoxelSnapshot.SECTION_SIZE; x++) {
+                    blockPos.set((key.x() << 4) + x, (key.y() << 4) + y, (key.z() << 4) + z);
+                    target[SectionVoxelSnapshot.localBlockIndex(x, y, z)] =
+                            extractTintMapColorAndLight(fluidBlockState, level, blockPos);
+                }
+            }
+        }
+    }
+
     private static int extractLight(Level level, LightLayer layer, BlockPos pos) {
         try {
             return Math.max(0, Math.min(15, level.getBrightness(layer, pos)));
         } catch (RuntimeException | LinkageError ex) {
             return 0;
         }
+    }
+
+    private static void fillSingletonFluidFlow(
+            Level level,
+            SectionKey key,
+            FluidState fluid,
+            byte[] targetX,
+            byte[] targetZ
+    ) {
+        if (targetX.length != SectionVoxelSnapshot.BLOCKS_PER_SECTION
+                || targetZ.length != SectionVoxelSnapshot.BLOCKS_PER_SECTION) {
+            throw new IllegalArgumentException("singleton fluid flow targets must match section size");
+        }
+        BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
+        for (int y = 0; y < SectionVoxelSnapshot.SECTION_SIZE; y++) {
+            for (int z = 0; z < SectionVoxelSnapshot.SECTION_SIZE; z++) {
+                for (int x = 0; x < SectionVoxelSnapshot.SECTION_SIZE; x++) {
+                    blockPos.set((key.x() << 4) + x, (key.y() << 4) + y, (key.z() << 4) + z);
+                    Vec3 flow = fluid.getFlow(level, blockPos);
+                    int index = SectionVoxelSnapshot.localBlockIndex(x, y, z);
+                    targetX[index] = quantizeFluidFlow(flow == null ? 0.0D : flow.x);
+                    targetZ[index] = quantizeFluidFlow(flow == null ? 0.0D : flow.z);
+                }
+            }
+        }
+    }
+
+    private static byte quantizeFluidFlow(double component) {
+        if (!Double.isFinite(component)) {
+            return 0;
+        }
+        int signed = (int) Math.round(Math.max(-1.0D, Math.min(1.0D, component)) * Byte.MAX_VALUE);
+        return (byte) Math.max(Byte.MIN_VALUE, Math.min(Byte.MAX_VALUE, signed));
+    }
+
+    private static int fluidTypeFamilyId(Fluid fluid) {
+        if (fluid == null) {
+            return 0;
+        }
+        int canonical = BuiltInRegistries.FLUID.getId(fluid);
+        for (Fluid candidate : BuiltInRegistries.FLUID) {
+            if (candidate != null && (fluid.isSame(candidate) || candidate.isSame(fluid))) {
+                int candidateId = BuiltInRegistries.FLUID.getId(candidate);
+                if (candidateId >= 0) {
+                    canonical = canonical < 0 ? candidateId : Math.min(canonical, candidateId);
+                }
+            }
+        }
+        return Math.max(0, canonical);
     }
 
     private static void fillSingletonVanillaLightingFacts(
@@ -341,8 +447,8 @@ public final class ChunkSectionExtractor {
         if (isVanillaAoTranslucent(state, level, pos)) {
             flags |= SectionVoxelSnapshot.FLAG_VANILLA_AO_TRANSLUCENT;
         }
-        if (isCollisionShapeFullBlock(state, level, pos)) {
-            flags |= SectionVoxelSnapshot.FLAG_COLLISION_SHAPE_FULL_BLOCK;
+        if (facts.fluidHeightSolid()) {
+            flags |= SectionVoxelSnapshot.FLAG_FLUID_HEIGHT_SOLID;
         }
         return (byte) flags;
     }
@@ -360,14 +466,6 @@ public final class ChunkSectionExtractor {
             return !state.isViewBlocking(level, pos) || state.getLightDampening() == 0;
         } catch (RuntimeException | LinkageError ex) {
             return !state.canOcclude() || state.isAir() || state.liquid();
-        }
-    }
-
-    private static boolean isCollisionShapeFullBlock(BlockState state, Level level, BlockPos pos) {
-        try {
-            return state.isCollisionShapeFullBlock(level, pos);
-        } catch (RuntimeException | LinkageError ex) {
-            return state.canOcclude();
         }
     }
 
@@ -423,7 +521,8 @@ public final class ChunkSectionExtractor {
             boolean renderShapeVisible,
             boolean air,
             boolean liquid,
-            boolean occludesNeighbors
+            boolean occludesNeighbors,
+            boolean fluidHeightSolid
     ) {
         private static BlockMaterialFacts from(BlockState state) {
             return new BlockMaterialFacts(
@@ -432,7 +531,8 @@ public final class ChunkSectionExtractor {
                     state.getRenderShape() != RenderShape.INVISIBLE,
                     state.isAir(),
                     state.liquid(),
-                    state.canOcclude()
+                    state.canOcclude(),
+                    isFluidHeightSolid(state)
             );
         }
 
@@ -451,7 +551,24 @@ public final class ChunkSectionExtractor {
             if (occludesNeighbors) {
                 flags |= SectionVoxelSnapshot.FLAG_OCCLUDES_NEIGHBORS;
             }
+            if (fluidHeightSolid) {
+                flags |= SectionVoxelSnapshot.FLAG_FLUID_HEIGHT_SOLID;
+            }
             return (byte) flags;
+        }
+    }
+
+    private static boolean isFluidHeightSolid(BlockState state) {
+        try {
+            /*
+             * FluidRenderer.getHeight uses BlockState.isSolid() for non-fluid
+             * samples. Capture that exact vanilla fact at extraction time so RT
+             * fluid corners do not approximate it from render occlusion or
+             * collision-shape metadata later in the pipeline.
+             */
+            return state.isSolid();
+        } catch (RuntimeException | LinkageError ex) {
+            return false;
         }
     }
 }
