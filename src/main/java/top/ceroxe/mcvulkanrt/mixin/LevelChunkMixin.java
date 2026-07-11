@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.mixin;
 
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkPacketData;
@@ -30,7 +31,10 @@ public abstract class LevelChunkMixin {
             int flags,
             CallbackInfoReturnable<BlockState> callbackInfo
     ) {
-        RenderObservationHooks.blockStateChanged((LevelChunk) (Object) this, pos, callbackInfo.getReturnValue() != null);
+        LevelChunk chunk = (LevelChunk) (Object) this;
+        if (chunk.getLevel() instanceof ClientLevel) {
+            RenderObservationHooks.blockStateChanged(chunk, pos, callbackInfo.getReturnValue() != null);
+        }
     }
 
     @Inject(
@@ -44,6 +48,9 @@ public abstract class LevelChunkMixin {
             Consumer<ClientboundLevelChunkPacketData.BlockEntityTagOutput> blockEntityTagConsumer,
             CallbackInfo callbackInfo
     ) {
-        RenderObservationHooks.chunkPacketReplaced((LevelChunk) (Object) this);
+        LevelChunk chunk = (LevelChunk) (Object) this;
+        if (chunk.getLevel() instanceof ClientLevel) {
+            RenderObservationHooks.chunkPacketReplaced(chunk);
+        }
     }
 }

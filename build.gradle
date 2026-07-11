@@ -103,6 +103,78 @@ tasks.register('rtTextureCatalogSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalogSelfTest'
 }
 
+tasks.register('materialSlotAllocatorSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs failure-atomicity and MC-like high-pressure checks for persistent RT material slots.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.MaterialSlotAllocatorSelfTest'
+}
+
+tasks.register('vanillaEntityRenderStateAdapterSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs vanilla entity-state to RT primitive extraction and identity checks.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.bridge.VanillaEntityRenderStateAdapterSelfTest'
+}
+
+tasks.register('vanillaItemRenderStateAdapterSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs Minecraft 26.2 dropped-item model transform, stack, light, and identity checks.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.bridge.VanillaItemRenderStateAdapterSelfTest'
+}
+
+tasks.register('vanillaModelRenderStateAdapterSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs vanilla ModelPart hierarchy, shared cube BLAS, material, and 4096-frame pressure checks.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.bridge.VanillaModelRenderStateAdapterSelfTest'
+}
+
+tasks.register('vanillaSubmitCaptureContextSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs frame ownership, nested submit, failure atomicity, and 4096-frame capture pressure checks.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.bridge.VanillaSubmitCaptureContextSelfTest'
+}
+
+tasks.register('vanillaFeatureSubmissionBoundarySelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Locks vanilla CPU submission ownership across accepted and declined RT replacement.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.bridge.VanillaFeatureSubmissionBoundarySelfTest'
+}
+
+tasks.register('rtDynamicMeshContractsSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs dynamic mesh ownership, TLAS transform, material-instance, and BLAS queue checks.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.RtDynamicMeshContractsSelfTest'
+}
+
+tasks.register('vanillaParticleRenderStateAdapterSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs vanilla quad-particle extraction, packing, and high-pressure checks.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.bridge.VanillaParticleRenderStateAdapterSelfTest'
+}
+
+tasks.register('vanillaBlockEntityRenderStateAdapterSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs vanilla block-entity extraction, stable identity, and high-pressure checks.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.bridge.VanillaBlockEntityRenderStateAdapterSelfTest'
+}
+
 tasks.register('rendererUpdateLoopSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs dependency-free self checks for renderer update throttling.'
@@ -255,6 +327,14 @@ tasks.register('rtNativeDynamicBlasTlasStressSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeDynamicBlasTlasStressSelfTest'
 }
 
+tasks.register('rtNativeDynamicMeshInstanceStressSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs hardware-backed shared dynamic mesh BLAS, moving TLAS instance, tint, and cache-reuse checks.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeDynamicMeshInstanceStressSelfTest'
+}
+
 tasks.register('rtNativeVanillaDynamicLightingSceneSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs hardware-backed Vulkan RT stress checks for vanilla-style local, entity, beam, sky, and celestial lighting.'
@@ -282,6 +362,7 @@ tasks.register('rtNativeExternalGate') {
     dependsOn tasks.named('rtNativeDynamicSkySceneSelfTest')
     dependsOn tasks.named('rtNativeDynamicObjectSceneSelfTest')
     dependsOn tasks.named('rtNativeDynamicBlasTlasStressSelfTest')
+    dependsOn tasks.named('rtNativeDynamicMeshInstanceStressSelfTest')
     dependsOn tasks.named('rtNativeVanillaDynamicLightingSceneSelfTest')
     dependsOn tasks.named('rtNativeGpuThroughputSelfTest')
 }
@@ -297,6 +378,10 @@ tasks.register('rtPresentationBridgeSelfTest', JavaExec) {
 tasks.named('check') {
     dependsOn tasks.named('renderObservationHooksSelfTest')
     dependsOn tasks.named('dynamicRenderSceneCollectorSelfTest')
+    dependsOn tasks.named('vanillaItemRenderStateAdapterSelfTest')
+    dependsOn tasks.named('vanillaModelRenderStateAdapterSelfTest')
+    dependsOn tasks.named('vanillaSubmitCaptureContextSelfTest')
+    dependsOn tasks.named('rtDynamicMeshContractsSelfTest')
     dependsOn tasks.named('cameraRayMathSelfTest')
     dependsOn tasks.named('minecraftSkySceneAdapterSelfTest')
     dependsOn tasks.named('hookSignatureAuditSelfTest')

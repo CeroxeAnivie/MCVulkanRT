@@ -87,7 +87,12 @@ float sampleTextureAlphaNearest(uint textureId, vec2 uv)
     uint pixelOffset = textureRecord.x;
     uint width = max(textureRecord.y, 1u);
     uint height = max(textureRecord.z, 1u);
-    vec2 clampedUv = clamp(uv, vec2(0.0), vec2(1.0));
+    /*
+     * Keep any-hit alpha testing bit-identical with closest-hit texture lookup.
+     * Sprite-local UVs are interpreted as a half-open interval so an authored
+     * 1.0 edge does not force dense cutout quads onto the last atlas texel.
+     */
+    vec2 clampedUv = clamp(uv, vec2(0.0), vec2(0.99999994));
     uint x = min(uint(floor(clampedUv.x * float(width))), width - 1u);
     uint y = min(uint(floor(clampedUv.y * float(height))), height - 1u);
     uint packed = texturePixels.pixels[pixelOffset + y * width + x];

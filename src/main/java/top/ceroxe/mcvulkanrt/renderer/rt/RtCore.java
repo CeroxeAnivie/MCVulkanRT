@@ -2,9 +2,16 @@ package top.ceroxe.mcvulkanrt.renderer.rt;
 
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
+import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
+import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+
+import java.util.Set;
 
 public interface RtCore extends AutoCloseable {
     void acceptCapability(VulkanRtCapabilityProbe.Result capability);
+
+    void acceptViewState(RendererViewState viewState);
 
     void acceptFrameUpdate(RendererFrameUpdate update);
 
@@ -12,7 +19,31 @@ public interface RtCore extends AutoCloseable {
 
     long latestSharedFrameSequence();
 
+    Set<SectionKey> latestSharedFrameSectionKeys();
+
+    default SharedFrameState latestSharedFrameState() {
+        long sequence = latestSharedFrameSequence();
+        return sequence < 0L ? SharedFrameState.unavailable() : new SharedFrameState(
+                sequence,
+                latestSharedFrameSectionKeys()
+        );
+    }
+
     SharedFrameImage exportLatestSharedFrameImage();
+
+    default SharedFrameImage exportSharedFrameImage(long requiredFrameStateSequence) {
+        if (requiredFrameStateSequence < 0L) {
+            throw new IllegalArgumentException("requiredFrameStateSequence must not be negative");
+        }
+        SharedFrameImage image = exportLatestSharedFrameImage();
+        if (image == null || image.frameStateSequence() == requiredFrameStateSequence) {
+            return image;
+        }
+        image.close();
+        return null;
+    }
+
+    boolean acknowledgeSharedFramePresented(long frameStateSequence, long vulkanImage);
 
     RuntimeActivity runtimeActivity();
 
@@ -36,6 +67,41 @@ public interface RtCore extends AutoCloseable {
         DISABLED_UNSUPPORTED,
         DISABLED_BACKEND_FAILURE,
         CLOSED
+    }
+
+    record SharedFrameState(
+            long frameStateSequence,
+            Set<SectionKey> sectionKeys,
+            RendererViewState viewState
+    ) {
+        private static final SharedFrameState UNAVAILABLE =
+                new SharedFrameState(-1L, Set.of(), RendererViewState.allResident());
+
+        public SharedFrameState(long frameStateSequence, Set<SectionKey> sectionKeys) {
+            this(frameStateSequence, sectionKeys, RendererViewState.allResident());
+        }
+
+        public SharedFrameState {
+            if (frameStateSequence < -1L) {
+                throw new IllegalArgumentException("frameStateSequence must be -1 or greater");
+            }
+            sectionKeys = Set.copyOf(sectionKeys);
+            viewState = java.util.Objects.requireNonNull(viewState, "viewState");
+            if (frameStateSequence < 0L && !sectionKeys.isEmpty()) {
+                throw new IllegalArgumentException("unavailable shared frame must not retain section coverage");
+            }
+            if (frameStateSequence < 0L && !viewState.equals(RendererViewState.allResident())) {
+                throw new IllegalArgumentException("unavailable shared frame must not retain a view generation");
+            }
+        }
+
+        public static SharedFrameState unavailable() {
+            return UNAVAILABLE;
+        }
+
+        public boolean available() {
+            return frameStateSequence >= 0L;
+        }
     }
 
     record SharedFrameImage(
@@ -118,6 +184,7 @@ public interface RtCore extends AutoCloseable {
             long pendingFrameAgeMillis,
             long pendingFramePolls,
             long pendingFrameObservedLag,
+            long latestCompletedFrameDispatch,
             long latestCompletedFrameStateSequence
     ) {
         private static final long UNAVAILABLE_SEQUENCE = -1L;
@@ -134,6 +201,7 @@ public interface RtCore extends AutoCloseable {
                     latestFrameReadbackSequence,
                     false,
                     UNAVAILABLE_SEQUENCE,
+                    0L,
                     0L,
                     0L,
                     0L,
@@ -166,6 +234,9 @@ public interface RtCore extends AutoCloseable {
             if (pendingFrameObservedLag < 0L) {
                 throw new IllegalArgumentException("pendingFrameObservedLag must not be negative");
             }
+            if (latestCompletedFrameDispatch < 0L) {
+                throw new IllegalArgumentException("latestCompletedFrameDispatch must not be negative");
+            }
             if (latestCompletedFrameStateSequence < UNAVAILABLE_SEQUENCE) {
                 throw new IllegalArgumentException("latestCompletedFrameStateSequence must be -1 or greater");
             }
@@ -194,6 +265,7 @@ public interface RtCore extends AutoCloseable {
                     + ", pendingFrameAgeMillis=" + pendingFrameAgeMillis
                     + ", pendingFramePolls=" + pendingFramePolls
                     + ", pendingFrameObservedLag=" + pendingFrameObservedLag
+                    + ", latestCompletedFrameDispatch=" + latestCompletedFrameDispatch
                     + ", latestCompletedFrameStateSequence=" + latestCompletedFrameStateSequence
                     + "}";
         }

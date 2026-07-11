@@ -1,0 +1,475 @@
+package top.ceroxe.mcvulkanrt.renderer.rt;
+
+import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+
+/**
+ * Stateful Base/FarField admission for persistent section BLAS resources.
+ *
+ * <p>The resident scene is deliberately not the active ray tracing scene. Base
+ * keeps the nearest full-detail sections, while FarField groups the remainder
+ * into distance-scaled cells that can later own independent proxy BLASes and
+ * material slots. A retention margin keeps instances near a capacity boundary
+ * stable across small camera movements instead of rebuilding the TLAS every
+ * time two equally distant sections exchange rank.</p>
+ */
+final class RtSectionInstanceAdmission {
+    private static final int NEAR_FAR_FIELD_SPAN = 2;
+    private static final int MID_FAR_FIELD_SPAN = 4;
+    private static final int DISTANT_FAR_FIELD_SPAN = 8;
+    private static final int MID_FAR_FIELD_START_SECTIONS = 16;
+    private static final int DISTANT_FAR_FIELD_START_SECTIONS = 32;
+
+    private final int baseCapacity;
+    private final int initialFarFieldCellCapacity;
+    private final int retentionMargin;
+    private final boolean persistentResidentCoverage;
+    private final boolean growFarFieldCapacityToFit;
+    private int farFieldCellHighWater;
+    private Set<SectionKey> retainedBaseSections = Set.of();
+    private Set<FarFieldCellKey> retainedFarFieldCells = Set.of();
+
+    RtSectionInstanceAdmission(int baseCapacity, int farFieldCellCapacity, int retentionMargin) {
+        this(baseCapacity, farFieldCellCapacity, retentionMargin, false, false);
+    }
+
+    RtSectionInstanceAdmission(
+            int baseCapacity,
+            int farFieldCellCapacity,
+            int retentionMargin,
+            boolean persistentResidentCoverage,
+            boolean growFarFieldCapacityToFit
+    ) {
+        if (baseCapacity <= 0) {
+            throw new IllegalArgumentException("baseCapacity must be positive");
+        }
+        if (farFieldCellCapacity <= 0) {
+            throw new IllegalArgumentException("farFieldCellCapacity must be positive");
+        }
+        if (retentionMargin < 0) {
+            throw new IllegalArgumentException("retentionMargin must not be negative");
+        }
+        this.baseCapacity = baseCapacity;
+        this.initialFarFieldCellCapacity = farFieldCellCapacity;
+        this.retentionMargin = retentionMargin;
+        this.persistentResidentCoverage = persistentResidentCoverage;
+        this.growFarFieldCapacityToFit = growFarFieldCapacityToFit;
+        this.farFieldCellHighWater = farFieldCellCapacity;
+    }
+
+    synchronized Admission plan(RendererViewState viewState, Collection<SectionKey> residentSectionKeys) {
+        return plan(viewState, residentSectionKeys, residentSectionKeys);
+    }
+
+    synchronized Admission plan(
+            RendererViewState viewState,
+            Collection<SectionKey> residentSectionKeys,
+            Collection<SectionKey> baseAvailableSectionKeys
+    ) {
+        Objects.requireNonNull(viewState, "viewState");
+        Objects.requireNonNull(residentSectionKeys, "residentSectionKeys");
+        Objects.requireNonNull(baseAvailableSectionKeys, "baseAvailableSectionKeys");
+        Set<SectionKey> residentSections = Set.copyOf(residentSectionKeys);
+        Set<SectionKey> baseAvailableSections = Set.copyOf(baseAvailableSectionKeys);
+        if (!residentSections.containsAll(baseAvailableSections)) {
+            throw new IllegalArgumentException("Base-available sections must be resident source sections");
+        }
+        if (!viewState.authoritative()) {
+            List<SectionKey> allResident = baseAvailableSections.stream()
+                    .sorted(stableSectionOrder())
+                    .toList();
+            retainedBaseSections = Set.copyOf(allResident);
+            retainedFarFieldCells = Set.of();
+            return new Admission(allResident, List.of(), allResident.size(), 0);
+        }
+        if (!persistentResidentCoverage
+                && residentSections.size() <= baseCapacity
+                && baseAvailableSections.containsAll(residentSections)) {
+            /*
+             * UE5 GPUScene keeps persistent primitives resident and treats view
+             * relevance as a consumer-side selection. Rebuilding the TLAS from
+             * Minecraft's rotating frustum when every resident section already
+             * fits the Base budget turns camera motion into topology churn.
+             * Keep the complete resident set in stable section order; only real
+             * section residency changes may alter this compact TLAS.
+             */
+            List<SectionKey> allResident = residentSections.stream()
+                    .sorted(stableSectionOrder())
+                    .toList();
+            retainedBaseSections = Set.copyOf(allResident);
+            retainedFarFieldCells = Set.of();
+            return new Admission(allResident, List.of(), allResident.size(), 0);
+        }
+
+        if (persistentResidentCoverage && residentSections.size() <= baseCapacity) {
+            /*
+             * GPUScene keeps persistent primitive identities independent from
+             * per-view relevance. While Minecraft's complete resident section
+             * set fits the exact BLAS/TLAS capacity, making Base membership a
+             * function of the rotating frustum needlessly converts camera motion
+             * into FarField topology churn. Admit every completed exact BLAS in
+             * canonical order and use FarField only as temporary coverage for
+             * source sections whose exact BLAS is still building.
+             */
+            List<SectionKey> baseSections = baseAvailableSections.stream()
+                    .sorted(stableSectionOrder())
+                    .toList();
+            Set<SectionKey> baseSet = Set.copyOf(baseSections);
+            List<SectionKey> rankedResidentSections = rankVisibleSections(
+                    viewState,
+                    List.copyOf(residentSections)
+            );
+            List<FarFieldCell> farFieldCells = selectFarFieldCellsWithRetention(
+                    buildFarFieldCells(viewState, rankedResidentSections, baseSet)
+            );
+            int coveredSections = baseSections.size();
+            for (FarFieldCell cell : farFieldCells) {
+                coveredSections = Math.addExact(coveredSections, cell.sourceSections().size());
+            }
+            retainedBaseSections = baseSet;
+            retainedFarFieldCells = farFieldCells.stream()
+                    .map(FarFieldCell::key)
+                    .collect(java.util.stream.Collectors.toUnmodifiableSet());
+            return new Admission(
+                    baseSections,
+                    farFieldCells,
+                    residentSections.size(),
+                    residentSections.size() - coveredSections
+            );
+        }
+
+        List<SectionKey> coverageSections = persistentResidentCoverage
+                ? rankVisibleSections(viewState, List.copyOf(residentSections))
+                : visibleResidentSections(viewState, residentSections);
+        if (coverageSections.isEmpty()) {
+            retainedBaseSections = Set.of();
+            retainedFarFieldCells = Set.of();
+            return Admission.empty();
+        }
+
+        List<SectionKey> rankedSections = rankVisibleSections(viewState, coverageSections);
+        List<SectionKey> rankedBaseCandidates = persistentResidentCoverage
+                ? rankVisibleSections(viewState, visibleResidentSections(viewState, residentSections))
+                : rankedSections;
+        List<SectionKey> rankedBaseAvailableSections = rankedBaseCandidates.stream()
+                .filter(baseAvailableSections::contains)
+                .toList();
+        List<SectionKey> baseSections = selectWithRetention(
+                rankedBaseAvailableSections,
+                retainedBaseSections,
+                baseCapacity,
+                retentionMargin
+        );
+        Set<SectionKey> baseSet = Set.copyOf(baseSections);
+        List<FarFieldCell> rankedFarFieldCells = buildFarFieldCells(viewState, rankedSections, baseSet);
+        List<FarFieldCell> farFieldCells = selectFarFieldCellsWithRetention(rankedFarFieldCells);
+
+        int coveredSections = baseSections.size();
+        for (FarFieldCell cell : farFieldCells) {
+            coveredSections = Math.addExact(coveredSections, cell.sourceSections().size());
+        }
+        retainedBaseSections = baseSet;
+        retainedFarFieldCells = farFieldCells.stream()
+                .map(FarFieldCell::key)
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+        return new Admission(
+                baseSections,
+                farFieldCells,
+                coverageSections.size(),
+                coverageSections.size() - coveredSections
+        );
+    }
+
+    private List<FarFieldCell> selectFarFieldCellsWithRetention(List<FarFieldCell> rankedCells) {
+        Map<FarFieldCellKey, FarFieldCell> cellsByKey = new HashMap<>();
+        for (FarFieldCell cell : rankedCells) {
+            cellsByKey.put(cell.key(), cell);
+        }
+
+        int farFieldCellCapacity = effectiveFarFieldCellCapacity(rankedCells.size());
+        int retentionLimit = Math.min(rankedCells.size(), saturatedAdd(farFieldCellCapacity, retentionMargin));
+        Set<FarFieldCellKey> retentionCandidates = new HashSet<>();
+        for (int index = 0; index < retentionLimit; index++) {
+            retentionCandidates.add(rankedCells.get(index).key());
+        }
+        LinkedHashSet<FarFieldCellKey> selected = new LinkedHashSet<>();
+        for (FarFieldCell cell : rankedCells) {
+            if (retainedFarFieldCells.contains(cell.key()) && retentionCandidates.contains(cell.key())) {
+                selected.add(cell.key());
+                if (selected.size() == farFieldCellCapacity) {
+                    break;
+                }
+            }
+        }
+        for (FarFieldCell cell : rankedCells) {
+            if (selected.size() == farFieldCellCapacity) {
+                break;
+            }
+            selected.add(cell.key());
+        }
+
+        List<FarFieldCell> result = new ArrayList<>(selected.size());
+        for (FarFieldCellKey key : selected) {
+            result.add(cellsByKey.get(key));
+        }
+        result.sort(farFieldCellOrder());
+        return List.copyOf(result);
+    }
+
+    private int effectiveFarFieldCellCapacity(int requiredCells) {
+        if (!growFarFieldCapacityToFit || requiredCells <= farFieldCellHighWater) {
+            return farFieldCellHighWater;
+        }
+        farFieldCellHighWater = nextPowerOfTwo(requiredCells);
+        return farFieldCellHighWater;
+    }
+
+    private static int nextPowerOfTwo(int value) {
+        if (value <= 1) {
+            return 1;
+        }
+        if (value > 1 << 30) {
+            return Integer.MAX_VALUE;
+        }
+        return 1 << (32 - Integer.numberOfLeadingZeros(value - 1));
+    }
+
+    private static int saturatedAdd(int left, int right) {
+        long result = (long) left + right;
+        return result >= Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) result;
+    }
+
+    private static List<SectionKey> visibleResidentSections(
+            RendererViewState viewState,
+            Set<SectionKey> residentSections
+    ) {
+        List<SectionKey> result = new ArrayList<>();
+        for (SectionKey key : viewState.visibleSectionKeys()) {
+            if (residentSections.contains(key)) {
+                result.add(key);
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    private static List<SectionKey> rankVisibleSections(
+            RendererViewState viewState,
+            List<SectionKey> visibleSections
+    ) {
+        List<SectionKey> ranked = new ArrayList<>(visibleSections);
+        if (viewState.cameraValid()) {
+            ranked.sort(Comparator
+                    .comparingLong((SectionKey key) -> sectionDistanceSquared(key, viewState))
+                    .thenComparing(stableSectionOrder()));
+        }
+        return List.copyOf(ranked);
+    }
+
+    private static List<SectionKey> selectWithRetention(
+            List<SectionKey> rankedSections,
+            Set<SectionKey> retainedSections,
+            int capacity,
+            int retentionMargin
+    ) {
+        int retentionLimit = Math.min(rankedSections.size(), capacity + retentionMargin);
+        Set<SectionKey> retentionCandidates = new HashSet<>(rankedSections.subList(0, retentionLimit));
+        LinkedHashSet<SectionKey> selected = new LinkedHashSet<>();
+        for (SectionKey key : rankedSections) {
+            if (retainedSections.contains(key) && retentionCandidates.contains(key)) {
+                selected.add(key);
+                if (selected.size() == capacity) {
+                    break;
+                }
+            }
+        }
+        for (SectionKey key : rankedSections) {
+            if (selected.size() == capacity) {
+                break;
+            }
+            selected.add(key);
+        }
+        return List.copyOf(selected);
+    }
+
+    private static List<FarFieldCell> buildFarFieldCells(
+            RendererViewState viewState,
+            List<SectionKey> rankedSections,
+            Set<SectionKey> baseSections
+    ) {
+        Map<FarFieldCellKey, FarFieldCellBuilder> builders = new LinkedHashMap<>();
+        for (SectionKey key : rankedSections) {
+            if (baseSections.contains(key)) {
+                continue;
+            }
+            int span = farFieldSpan(key, viewState);
+            FarFieldCellKey cellKey = new FarFieldCellKey(
+                    Math.floorDiv(key.x(), span) * span,
+                    Math.floorDiv(key.z(), span) * span,
+                    span
+            );
+            builders.computeIfAbsent(cellKey, FarFieldCellBuilder::new)
+                    .add(key, viewState.cameraValid() ? sectionDistanceSquared(key, viewState) : 0L);
+        }
+
+        List<FarFieldCell> cells = new ArrayList<>(builders.size());
+        for (FarFieldCellBuilder builder : builders.values()) {
+            cells.add(builder.build());
+        }
+        cells.sort(farFieldCellOrder());
+        return List.copyOf(cells);
+    }
+
+    private static int farFieldSpan(SectionKey key, RendererViewState viewState) {
+        if (!viewState.cameraValid()) {
+            return NEAR_FAR_FIELD_SPAN;
+        }
+        long deltaX = Math.abs((long) key.x() - viewState.cameraSectionX());
+        long deltaZ = Math.abs((long) key.z() - viewState.cameraSectionZ());
+        long horizontalDistance = Math.max(deltaX, deltaZ);
+        if (horizontalDistance >= DISTANT_FAR_FIELD_START_SECTIONS) {
+            return DISTANT_FAR_FIELD_SPAN;
+        }
+        if (horizontalDistance >= MID_FAR_FIELD_START_SECTIONS) {
+            return MID_FAR_FIELD_SPAN;
+        }
+        return NEAR_FAR_FIELD_SPAN;
+    }
+
+    private static Comparator<FarFieldCell> farFieldCellOrder() {
+        return Comparator.comparingLong(FarFieldCell::distanceSquared)
+                .thenComparingInt(cell -> cell.key().spanSections())
+                .thenComparingInt(cell -> cell.key().originSectionX())
+                .thenComparingInt(cell -> cell.key().originSectionZ());
+    }
+
+    private static Comparator<SectionKey> stableSectionOrder() {
+        return Comparator.comparingInt(SectionKey::x)
+                .thenComparingInt(SectionKey::y)
+                .thenComparingInt(SectionKey::z);
+    }
+
+    private static long sectionDistanceSquared(SectionKey key, RendererViewState viewState) {
+        long deltaX = (long) key.x() - viewState.cameraSectionX();
+        long deltaY = (long) key.y() - viewState.cameraSectionY();
+        long deltaZ = (long) key.z() - viewState.cameraSectionZ();
+        return saturatedSquareSum(deltaX, deltaY, deltaZ);
+    }
+
+    private static long saturatedSquareSum(long first, long second, long third) {
+        try {
+            long firstSquare = Math.multiplyExact(first, first);
+            long secondSquare = Math.multiplyExact(second, second);
+            long thirdSquare = Math.multiplyExact(third, third);
+            return Math.addExact(Math.addExact(firstSquare, secondSquare), thirdSquare);
+        } catch (ArithmeticException ignored) {
+            return Long.MAX_VALUE;
+        }
+    }
+
+    record Admission(
+            List<SectionKey> baseSections,
+            List<FarFieldCell> farFieldCells,
+            int visibleResidentSections,
+            int uncoveredSections
+    ) {
+        Admission {
+            baseSections = List.copyOf(baseSections);
+            farFieldCells = List.copyOf(farFieldCells);
+            if (visibleResidentSections < 0 || uncoveredSections < 0 || uncoveredSections > visibleResidentSections) {
+                throw new IllegalArgumentException("invalid admission coverage counts");
+            }
+            Set<SectionKey> coveredSections = new HashSet<>(baseSections);
+            if (coveredSections.size() != baseSections.size()) {
+                throw new IllegalArgumentException("base admission must not contain duplicate sections");
+            }
+            for (FarFieldCell cell : farFieldCells) {
+                for (SectionKey sourceSection : cell.sourceSections()) {
+                    if (!coveredSections.add(sourceSection)) {
+                        throw new IllegalArgumentException("section admitted to multiple Base/FarField layers");
+                    }
+                }
+            }
+            if (coveredSections.size() + uncoveredSections != visibleResidentSections) {
+                throw new IllegalArgumentException("admission coverage must equal visible resident section count");
+            }
+        }
+
+        static Admission empty() {
+            return new Admission(List.of(), List.of(), 0, 0);
+        }
+
+        int coveredSections() {
+            return visibleResidentSections - uncoveredSections;
+        }
+    }
+
+    record FarFieldCell(FarFieldCellKey key, List<SectionKey> sourceSections, long distanceSquared) {
+        FarFieldCell {
+            key = Objects.requireNonNull(key, "key");
+            sourceSections = List.copyOf(sourceSections);
+            if (sourceSections.isEmpty()) {
+                throw new IllegalArgumentException("far-field cell must contain source sections");
+            }
+            if (distanceSquared < 0L) {
+                throw new IllegalArgumentException("distanceSquared must not be negative");
+            }
+            for (SectionKey sourceSection : sourceSections) {
+                if (!key.contains(sourceSection)) {
+                    throw new IllegalArgumentException("far-field source section lies outside its cell");
+                }
+            }
+        }
+    }
+
+    record FarFieldCellKey(int originSectionX, int originSectionZ, int spanSections) {
+        FarFieldCellKey {
+            if (spanSections <= 0 || (spanSections & (spanSections - 1)) != 0) {
+                throw new IllegalArgumentException("far-field span must be a positive power of two");
+            }
+            if (Math.floorMod(originSectionX, spanSections) != 0
+                    || Math.floorMod(originSectionZ, spanSections) != 0) {
+                throw new IllegalArgumentException("far-field origin must align to its span");
+            }
+        }
+
+        boolean contains(SectionKey key) {
+            Objects.requireNonNull(key, "key");
+            return key.x() >= originSectionX
+                    && key.x() < (long) originSectionX + spanSections
+                    && key.z() >= originSectionZ
+                    && key.z() < (long) originSectionZ + spanSections;
+        }
+    }
+
+    private static final class FarFieldCellBuilder {
+        private final FarFieldCellKey key;
+        private final List<SectionKey> sourceSections = new ArrayList<>();
+        private long distanceSquared = Long.MAX_VALUE;
+
+        private FarFieldCellBuilder(FarFieldCellKey key) {
+            this.key = Objects.requireNonNull(key, "key");
+        }
+
+        private void add(SectionKey sourceSection, long sourceDistanceSquared) {
+            sourceSections.add(Objects.requireNonNull(sourceSection, "sourceSection"));
+            distanceSquared = Math.min(distanceSquared, sourceDistanceSquared);
+        }
+
+        private FarFieldCell build() {
+            sourceSections.sort(stableSectionOrder());
+            return new FarFieldCell(key, sourceSections, distanceSquared);
+        }
+    }
+}

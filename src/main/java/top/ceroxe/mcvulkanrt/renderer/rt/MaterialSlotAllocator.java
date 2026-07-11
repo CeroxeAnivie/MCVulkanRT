@@ -1,12 +1,13 @@
 package top.ceroxe.mcvulkanrt.renderer.rt;
 
-import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
-
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Stable section-material allocator for TLAS custom indices and sparse face records.
@@ -23,11 +24,11 @@ import java.util.Objects;
  * ranges are coalesced and reused, and hot slot capacity is remembered even when
  * a tail slot is trimmed and recreated later.</p>
  */
-final class MaterialSlotAllocator {
+final class MaterialSlotAllocator<K> {
     static final int DEFAULT_FACE_CAPACITY = 128;
     static final int FACE_ALIGNMENT = 64;
 
-    private final Map<SectionKey, Integer> sectionSlots = new HashMap<>();
+    private final Map<K, Integer> sectionSlots = new HashMap<>();
     private final List<RtSceneMaterialTable.SectionMaterial> sectionMaterials = new ArrayList<>();
     private final List<Integer> firstFaces = new ArrayList<>();
     private final List<Integer> faceCapacities = new ArrayList<>();
@@ -36,9 +37,10 @@ final class MaterialSlotAllocator {
     private final List<Integer> freeSlotStack = new ArrayList<>();
     private final List<Integer> retiredSlotPreferredCapacities = new ArrayList<>();
     private final FaceRangeAllocator faceRanges = new FaceRangeAllocator();
+    private final BitSet dirtySlots = new BitSet();
     private long reusedSlotAllocations;
 
-    int update(SectionKey key, RtSceneMaterialTable.SectionMaterial material) {
+    int update(K key, RtSceneMaterialTable.SectionMaterial material) {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(material, "material");
         int requiredFaces = material.faceCount();
@@ -53,6 +55,7 @@ final class MaterialSlotAllocator {
         }
 
         FaceRange currentRange = range(slot);
+        boolean changed = !material.equals(sectionMaterials.get(slot));
         if (requiredFaces > currentRange.capacity()) {
             FaceRange grownRange = faceRanges.grow(
                     currentRange,
@@ -60,12 +63,16 @@ final class MaterialSlotAllocator {
             );
             setRange(slot, grownRange);
             preferredFaceCapacities.set(slot, grownRange.capacity());
+            changed = true;
         }
         sectionMaterials.set(slot, material);
+        if (changed) {
+            dirtySlots.set(slot);
+        }
         return slot;
     }
 
-    boolean release(SectionKey key) {
+    boolean release(K key) {
         Integer slot = sectionSlots.remove(Objects.requireNonNull(key, "key"));
         if (slot == null) {
             return false;
@@ -80,6 +87,7 @@ final class MaterialSlotAllocator {
         FaceRange tombstoneRange = faceRanges.allocateTombstone();
         sectionMaterials.set(slot, RtSceneMaterialTable.tombstoneSectionMaterial());
         setRange(slot, tombstoneRange);
+        dirtySlots.set(slot);
         freeSlots.set(slot, true);
         freeSlotStack.add(slot);
         trimTrailingFreeSlots();
@@ -96,9 +104,10 @@ final class MaterialSlotAllocator {
         freeSlotStack.clear();
         retiredSlotPreferredCapacities.clear();
         faceRanges.clear();
+        dirtySlots.clear();
     }
 
-    Integer slotFor(SectionKey key) {
+    Integer slotFor(K key) {
         return sectionSlots.get(Objects.requireNonNull(key, "key"));
     }
 
@@ -111,6 +120,23 @@ final class MaterialSlotAllocator {
         for (int index = 0; index < firstFaces.size(); index++) {
             result[index] = firstFaces.get(index);
         }
+        return result;
+    }
+
+    int firstFace(int slot) {
+        if (slot < 0 || slot >= firstFaces.size()) {
+            throw new IllegalArgumentException("material slot outside allocator range: " + slot);
+        }
+        return firstFaces.get(slot);
+    }
+
+    int[] consumeDirtySlots() {
+        int[] result = new int[dirtySlots.cardinality()];
+        int output = 0;
+        for (int slot = dirtySlots.nextSetBit(0); slot >= 0; slot = dirtySlots.nextSetBit(slot + 1)) {
+            result[output++] = slot;
+        }
+        dirtySlots.clear();
         return result;
     }
 
@@ -154,6 +180,49 @@ final class MaterialSlotAllocator {
         return faceRanges.tailExtendedRangeAllocations();
     }
 
+    void assertInvariants() {
+        int slotCount = sectionMaterials.size();
+        if (firstFaces.size() != slotCount
+                || faceCapacities.size() != slotCount
+                || preferredFaceCapacities.size() != slotCount
+                || freeSlots.size() != slotCount) {
+            throw new IllegalStateException("material slot parallel arrays have diverged");
+        }
+        if (sectionSlots.size() + freeSlotStack.size() != slotCount) {
+            throw new IllegalStateException("active and free material slot counts do not cover the slot table");
+        }
+
+        Set<Integer> mappedSlots = new HashSet<>();
+        for (Map.Entry<K, Integer> entry : sectionSlots.entrySet()) {
+            int slot = entry.getValue();
+            if (slot < 0 || slot >= slotCount || freeSlots.get(slot) || !mappedSlots.add(slot)) {
+                throw new IllegalStateException("invalid or multiply mapped material slot for " + entry.getKey()
+                        + ": " + slot);
+            }
+        }
+
+        Set<Integer> stackedFreeSlots = new HashSet<>();
+        for (int slot : freeSlotStack) {
+            if (slot < 0 || slot >= slotCount || !freeSlots.get(slot) || !stackedFreeSlots.add(slot)) {
+                throw new IllegalStateException("invalid or duplicate material free-slot entry: " + slot);
+            }
+        }
+
+        ArrayList<FaceRange> allocatedRanges = new ArrayList<>(slotCount);
+        for (int slot = 0; slot < slotCount; slot++) {
+            boolean free = freeSlots.get(slot);
+            if (free != stackedFreeSlots.contains(slot) || free == mappedSlots.contains(slot)) {
+                throw new IllegalStateException("material slot ownership mismatch at slot " + slot);
+            }
+            if (preferredFaceCapacities.get(slot) < DEFAULT_FACE_CAPACITY) {
+                throw new IllegalStateException("material slot preferred capacity fell below the default at slot "
+                        + slot);
+            }
+            allocatedRanges.add(range(slot));
+        }
+        faceRanges.assertInvariants(allocatedRanges);
+    }
+
     static int grownFaceCapacity(int currentCapacity, int requiredFaces) {
         if (currentCapacity <= 0) {
             throw new IllegalArgumentException("current material slot capacity must be positive");
@@ -173,19 +242,23 @@ final class MaterialSlotAllocator {
         return (int) aligned;
     }
 
-    private int allocateSlot(SectionKey key, int requiredFaces) {
+    private int allocateSlot(K key, int requiredFaces) {
         int slot;
         FaceRange allocatedRange;
         if (freeSlotStack.isEmpty()) {
             int minimumCapacity = DEFAULT_FACE_CAPACITY;
-            if (!retiredSlotPreferredCapacities.isEmpty()) {
+            boolean restoresRetiredCapacity = !retiredSlotPreferredCapacities.isEmpty();
+            if (restoresRetiredCapacity) {
                 minimumCapacity = Math.max(
                         minimumCapacity,
-                        retiredSlotPreferredCapacities.remove(retiredSlotPreferredCapacities.size() - 1)
+                        retiredSlotPreferredCapacities.get(retiredSlotPreferredCapacities.size() - 1)
                 );
             }
             int initialCapacity = grownFaceCapacity(minimumCapacity, requiredFaces);
             allocatedRange = faceRanges.allocate(initialCapacity);
+            if (restoresRetiredCapacity) {
+                retiredSlotPreferredCapacities.remove(retiredSlotPreferredCapacities.size() - 1);
+            }
             slot = sectionMaterials.size();
             sectionMaterials.add(RtSceneMaterialTable.tombstoneSectionMaterial());
             firstFaces.add(allocatedRange.firstFace());
@@ -193,14 +266,23 @@ final class MaterialSlotAllocator {
             preferredFaceCapacities.add(allocatedRange.capacity());
             freeSlots.add(false);
         } else {
-            slot = freeSlotStack.remove(freeSlotStack.size() - 1);
+            int freeStackIndex = freeSlotStack.size() - 1;
+            slot = freeSlotStack.get(freeStackIndex);
             if (!freeSlots.get(slot)) {
                 throw new IllegalStateException("material free-slot stack referenced an active slot: " + slot);
             }
-            faceRanges.release(range(slot));
             int minimumCapacity = Math.max(DEFAULT_FACE_CAPACITY, preferredFaceCapacities.get(slot));
             int initialCapacity = grownFaceCapacity(minimumCapacity, requiredFaces);
-            allocatedRange = faceRanges.allocate(initialCapacity);
+            FaceRange tombstoneRange = range(slot);
+            faceRanges.release(tombstoneRange);
+            try {
+                allocatedRange = faceRanges.allocate(initialCapacity);
+            } catch (RuntimeException failure) {
+                FaceRange restoredTombstone = faceRanges.allocateTombstone();
+                setRange(slot, restoredTombstone);
+                throw failure;
+            }
+            freeSlotStack.remove(freeStackIndex);
             sectionMaterials.set(slot, RtSceneMaterialTable.tombstoneSectionMaterial());
             setRange(slot, allocatedRange);
             preferredFaceCapacities.set(slot, allocatedRange.capacity());
@@ -334,8 +416,9 @@ final class MaterialSlotAllocator {
                     return grown;
                 }
                 if (adjacent.endExclusive() == faceCapacity) {
+                    int grownFaceCapacity = checkedIntAdd(faceCapacity, extraCapacity - adjacent.capacity());
                     freeRanges.remove(adjacentIndex);
-                    faceCapacity = checkedIntAdd(faceCapacity, extraCapacity - adjacent.capacity());
+                    faceCapacity = grownFaceCapacity;
                     FaceRange grown = new FaceRange(current.firstFace(), requiredCapacity);
                     allocatedRanges.put(grown.firstFace(), grown.capacity());
                     reusedRangeAllocations++;
@@ -363,6 +446,43 @@ final class MaterialSlotAllocator {
             freeRanges.clear();
             allocatedRanges.clear();
             faceCapacity = 0;
+        }
+
+        void assertInvariants(List<FaceRange> expectedAllocatedRanges) {
+            Objects.requireNonNull(expectedAllocatedRanges, "expectedAllocatedRanges");
+            Map<Integer, Integer> expected = new HashMap<>();
+            for (FaceRange range : expectedAllocatedRanges) {
+                Integer previous = expected.put(range.firstFace(), range.capacity());
+                if (previous != null) {
+                    throw new IllegalStateException("material face ranges overlap at " + range.firstFace());
+                }
+            }
+            if (!allocatedRanges.equals(expected)) {
+                throw new IllegalStateException("material face allocation registry diverged from slot ranges");
+            }
+
+            ArrayList<FaceRange> allRanges = new ArrayList<>(expectedAllocatedRanges.size() + freeRanges.size());
+            allRanges.addAll(expectedAllocatedRanges);
+            int previousFreeEnd = -1;
+            for (FaceRange freeRange : freeRanges) {
+                if (previousFreeEnd >= freeRange.firstFace()) {
+                    throw new IllegalStateException("material free ranges are unsorted, overlapping, or uncoalesced");
+                }
+                previousFreeEnd = freeRange.endExclusive();
+                allRanges.add(freeRange);
+            }
+            allRanges.sort(java.util.Comparator.comparingInt(FaceRange::firstFace));
+            int cursor = 0;
+            for (FaceRange range : allRanges) {
+                if (range.firstFace() != cursor) {
+                    throw new IllegalStateException("material face address space contains a gap or overlap at "
+                            + cursor);
+                }
+                cursor = range.endExclusive();
+            }
+            if (cursor != faceCapacity) {
+                throw new IllegalStateException("material face address space does not cover face capacity");
+            }
         }
 
         int faceCapacity() {
@@ -406,8 +526,9 @@ final class MaterialSlotAllocator {
 
         private FaceRange appendRange(int capacity) {
             FaceRange range = new FaceRange(faceCapacity, capacity);
-            faceCapacity = checkedIntAdd(faceCapacity, capacity);
+            int grownFaceCapacity = checkedIntAdd(faceCapacity, capacity);
             rememberAllocated(range);
+            faceCapacity = grownFaceCapacity;
             return range;
         }
 

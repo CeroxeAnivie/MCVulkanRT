@@ -18,6 +18,10 @@ public record SectionVoxelSnapshot(
         byte[] fluidFlowX,
         byte[] fluidFlowZ,
         int[] mapColors,
+        int[] blockTintLayer0Colors,
+        int[] blockTintLayer1Colors,
+        int[] blockTintLayer2Colors,
+        int[] blockTintLayer3Colors,
         int[] fluidMapColors,
         byte[] lightEmissions,
         byte[] materialFlags,
@@ -39,6 +43,8 @@ public record SectionVoxelSnapshot(
     public static final int MAP_COLOR_RGB_MASK = 0x00FF_FFFF;
     public static final int PACKED_LIGHT_SHIFT = 24;
     public static final int PACKED_LIGHT_MASK = 0xFF00_0000;
+    public static final int NO_BLOCK_TINT_LAYER_COLOR = -1;
+    public static final int CAPTURED_BLOCK_TINT_LAYER_COUNT = 4;
 
     public SectionVoxelSnapshot {
         key = Objects.requireNonNull(key, "key");
@@ -49,6 +55,10 @@ public record SectionVoxelSnapshot(
         fluidFlowX = copyByteArray(fluidFlowX, "fluidFlowX");
         fluidFlowZ = copyByteArray(fluidFlowZ, "fluidFlowZ");
         mapColors = copyIntArray(mapColors, "mapColors");
+        blockTintLayer0Colors = copyBlockTintLayerArray(blockTintLayer0Colors, "blockTintLayer0Colors");
+        blockTintLayer1Colors = copyBlockTintLayerArray(blockTintLayer1Colors, "blockTintLayer1Colors");
+        blockTintLayer2Colors = copyBlockTintLayerArray(blockTintLayer2Colors, "blockTintLayer2Colors");
+        blockTintLayer3Colors = copyBlockTintLayerArray(blockTintLayer3Colors, "blockTintLayer3Colors");
         fluidMapColors = copyIntArray(fluidMapColors, "fluidMapColors");
         lightEmissions = copyByteArray(lightEmissions, "lightEmissions");
         materialFlags = copyByteArray(materialFlags, "materialFlags");
@@ -77,6 +87,10 @@ public record SectionVoxelSnapshot(
                 defaultFluidFlow(),
                 defaultFluidFlow(),
                 mapColors,
+                defaultBlockTintLayerColors(),
+                defaultBlockTintLayerColors(),
+                defaultBlockTintLayerColors(),
+                defaultBlockTintLayerColors(),
                 fluidMapColors,
                 lightEmissions,
                 materialFlags,
@@ -109,6 +123,10 @@ public record SectionVoxelSnapshot(
                 defaultFluidFlow(),
                 defaultFluidFlow(),
                 mapColors,
+                defaultBlockTintLayerColors(),
+                defaultBlockTintLayerColors(),
+                defaultBlockTintLayerColors(),
+                defaultBlockTintLayerColors(),
                 fluidMapColors,
                 lightEmissions,
                 materialFlags,
@@ -138,6 +156,10 @@ public record SectionVoxelSnapshot(
                 defaultFluidFlow(),
                 defaultFluidFlow(),
                 mapColors,
+                defaultBlockTintLayerColors(),
+                defaultBlockTintLayerColors(),
+                defaultBlockTintLayerColors(),
+                defaultBlockTintLayerColors(),
                 defaultFluidMapColors(mapColors, fluidAmounts),
                 lightEmissions,
                 materialFlags,
@@ -166,6 +188,10 @@ public record SectionVoxelSnapshot(
                 defaultFluidFlow(),
                 defaultFluidFlow(),
                 mapColors,
+                defaultBlockTintLayerColors(),
+                defaultBlockTintLayerColors(),
+                defaultBlockTintLayerColors(),
+                defaultBlockTintLayerColors(),
                 defaultFluidMapColors(mapColors, fluidAmounts),
                 lightEmissions,
                 materialFlags,
@@ -191,6 +217,10 @@ public record SectionVoxelSnapshot(
                 defaultFluidFlow(),
                 defaultFluidFlow(),
                 defaultMapColors(),
+                defaultBlockTintLayerColors(),
+                defaultBlockTintLayerColors(),
+                defaultBlockTintLayerColors(),
+                defaultBlockTintLayerColors(),
                 defaultMapColors(),
                 defaultLightEmissions(),
                 defaultMaterialFlags(blockStateIds, fluidAmounts),
@@ -220,6 +250,16 @@ public record SectionVoxelSnapshot(
 
     public static int packedLight(int packedMapColorAndLight) {
         return (packedMapColorAndLight >>> PACKED_LIGHT_SHIFT) & 0xFF;
+    }
+
+    public static int replaceMapColorRgb(int packedMapColorAndLight, int mapColorRgb) {
+        return (packedMapColorAndLight & PACKED_LIGHT_MASK)
+                | (mapColorRgb & MAP_COLOR_RGB_MASK);
+    }
+
+    public static int packMapColorWithPackedLight(int mapColorRgb, int packedLight) {
+        return (mapColorRgb & MAP_COLOR_RGB_MASK)
+                | ((packedLight & 0xFF) << PACKED_LIGHT_SHIFT);
     }
 
     public int blockStateIdAt(int x, int y, int z) {
@@ -252,6 +292,10 @@ public record SectionVoxelSnapshot(
 
     public int fluidMapColorAt(int x, int y, int z) {
         return fluidMapColorAtLinearIndex(localBlockIndex(x, y, z));
+    }
+
+    public int blockTintLayerColorAt(int x, int y, int z, int tintLayer) {
+        return blockTintLayerColorAtLinearIndex(localBlockIndex(x, y, z), tintLayer);
     }
 
     public int lightEmissionAt(int x, int y, int z) {
@@ -306,6 +350,17 @@ public record SectionVoxelSnapshot(
         return fluidMapColors[index];
     }
 
+    public int blockTintLayerColorAtLinearIndex(int index, int tintLayer) {
+        checkLinearIndex(index);
+        return switch (tintLayer) {
+            case 0 -> blockTintLayer0Colors[index];
+            case 1 -> blockTintLayer1Colors[index];
+            case 2 -> blockTintLayer2Colors[index];
+            case 3 -> blockTintLayer3Colors[index];
+            default -> NO_BLOCK_TINT_LAYER_COLOR;
+        };
+    }
+
     public int lightEmissionAtLinearIndex(int index) {
         checkLinearIndex(index);
         return Byte.toUnsignedInt(lightEmissions[index]);
@@ -323,6 +378,44 @@ public record SectionVoxelSnapshot(
 
     public boolean visibleRenderShapeAtLinearIndex(int index) {
         return (materialFlagsAtLinearIndex(index) & FLAG_RENDER_SHAPE_VISIBLE) != 0;
+    }
+
+    public boolean hasSameVoxelContent(SectionVoxelSnapshot other) {
+        if (other == null) {
+            return false;
+        }
+        return hasOnlyAir == other.hasOnlyAir
+                && hasFluid == other.hasFluid
+                && Arrays.equals(blockStateIds, other.blockStateIds)
+                && Arrays.equals(fluidBlockStateIds, other.fluidBlockStateIds)
+                && Arrays.equals(fluidTypeIds, other.fluidTypeIds)
+                && Arrays.equals(fluidAmounts, other.fluidAmounts)
+                && Arrays.equals(fluidFlowX, other.fluidFlowX)
+                && Arrays.equals(fluidFlowZ, other.fluidFlowZ)
+                && Arrays.equals(mapColors, other.mapColors)
+                && Arrays.equals(blockTintLayer0Colors, other.blockTintLayer0Colors)
+                && Arrays.equals(blockTintLayer1Colors, other.blockTintLayer1Colors)
+                && Arrays.equals(blockTintLayer2Colors, other.blockTintLayer2Colors)
+                && Arrays.equals(blockTintLayer3Colors, other.blockTintLayer3Colors)
+                && Arrays.equals(fluidMapColors, other.fluidMapColors)
+                && Arrays.equals(lightEmissions, other.lightEmissions)
+                && Arrays.equals(materialFlags, other.materialFlags)
+                && Arrays.equals(shadeBrightnesses, other.shadeBrightnesses);
+    }
+
+    public boolean hasSameGeometryContent(SectionVoxelSnapshot other) {
+        if (other == null) {
+            return false;
+        }
+        return hasOnlyAir == other.hasOnlyAir
+                && hasFluid == other.hasFluid
+                && Arrays.equals(blockStateIds, other.blockStateIds)
+                && Arrays.equals(fluidBlockStateIds, other.fluidBlockStateIds)
+                && Arrays.equals(fluidTypeIds, other.fluidTypeIds)
+                && Arrays.equals(fluidAmounts, other.fluidAmounts)
+                && Arrays.equals(fluidFlowX, other.fluidFlowX)
+                && Arrays.equals(fluidFlowZ, other.fluidFlowZ)
+                && Arrays.equals(materialFlags, other.materialFlags);
     }
 
     @Override
@@ -361,6 +454,26 @@ public record SectionVoxelSnapshot(
     }
 
     @Override
+    public int[] blockTintLayer0Colors() {
+        return Arrays.copyOf(blockTintLayer0Colors, blockTintLayer0Colors.length);
+    }
+
+    @Override
+    public int[] blockTintLayer1Colors() {
+        return Arrays.copyOf(blockTintLayer1Colors, blockTintLayer1Colors.length);
+    }
+
+    @Override
+    public int[] blockTintLayer2Colors() {
+        return Arrays.copyOf(blockTintLayer2Colors, blockTintLayer2Colors.length);
+    }
+
+    @Override
+    public int[] blockTintLayer3Colors() {
+        return Arrays.copyOf(blockTintLayer3Colors, blockTintLayer3Colors.length);
+    }
+
+    @Override
     public int[] fluidMapColors() {
         return Arrays.copyOf(fluidMapColors, fluidMapColors.length);
     }
@@ -388,6 +501,17 @@ public record SectionVoxelSnapshot(
         return Arrays.copyOf(source, source.length);
     }
 
+    private static int[] copyBlockTintLayerArray(int[] source, String name) {
+        int[] copy = copyIntArray(source, name);
+        for (int index = 0; index < copy.length; index++) {
+            int color = copy[index];
+            if (color != NO_BLOCK_TINT_LAYER_COLOR) {
+                copy[index] = color & MAP_COLOR_RGB_MASK;
+            }
+        }
+        return copy;
+    }
+
     private static byte[] copyByteArray(byte[] source, String name) {
         Objects.requireNonNull(source, name);
         if (source.length != BLOCKS_PER_SECTION) {
@@ -398,6 +522,12 @@ public record SectionVoxelSnapshot(
 
     private static int[] defaultMapColors() {
         return new int[BLOCKS_PER_SECTION];
+    }
+
+    public static int[] defaultBlockTintLayerColors() {
+        int[] colors = new int[BLOCKS_PER_SECTION];
+        Arrays.fill(colors, NO_BLOCK_TINT_LAYER_COLOR);
+        return colors;
     }
 
     private static byte[] defaultFluidFlow() {

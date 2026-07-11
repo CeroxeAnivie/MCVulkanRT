@@ -2,12 +2,14 @@ package top.ceroxe.mcvulkanrt.renderer;
 
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.diagnostics.HardwarePressureMonitor;
+import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -108,12 +110,11 @@ public final class RendererTelemetry {
         this.slowFrameLogInterval = slowFrameLogInterval;
     }
 
-    public FrameIntervalSample onFrameStart(boolean tick) {
+    public void onFrameStart(boolean tick) {
         long now = System.nanoTime();
         long previousStart = lastFrameStartNanos.getAndSet(now);
-        FrameIntervalSample frameInterval = null;
         if (previousStart != 0L) {
-            frameInterval = recordFrameInterval(now - previousStart);
+            recordFrameInterval(now - previousStart);
         }
         long frame = framesStarted.incrementAndGet();
         if (shouldLog(frame, frameLogInterval)) {
@@ -125,7 +126,6 @@ public final class RendererTelemetry {
                     sceneDatabase.summary()
             );
         }
-        return frameInterval;
     }
 
     public void onFrameEnd() {
@@ -299,6 +299,14 @@ public final class RendererTelemetry {
         }
     }
 
+    public void onVisibleSectionKeys(Set<SectionKey> visibleSectionKeys) {
+        sceneDatabase.updateResidentSectionPins(visibleSectionKeys);
+    }
+
+    public void onResidentChunkKeys(Set<ChunkKey> residentChunkKeys) {
+        sceneDatabase.updateResidentChunkPins(residentChunkKeys);
+    }
+
     public void onChunkPacketReplacement(int chunkX, int chunkZ) {
         sceneDatabase.markChunkPacketReplacement(chunkX, chunkZ);
         long count = chunkPacketReplacementEvents.incrementAndGet();
@@ -319,6 +327,20 @@ public final class RendererTelemetry {
         if (shouldLog(Math.max(1L, count), worldEventLogInterval)) {
             MCVulkanRT.LOGGER.info(
                     "chunk snapshot replacement chunk=({}, {}), sections={}, scene={}",
+                    snapshot.chunkKey().x(),
+                    snapshot.chunkKey().z(),
+                    snapshot.sectionCount(),
+                    sceneDatabase.summary()
+            );
+        }
+    }
+
+    public void onStreamingChunkSnapshotReplacement(ChunkSnapshot snapshot) {
+        sceneDatabase.replaceStreamingChunkSnapshot(snapshot);
+        long count = chunkPacketReplacementEvents.get();
+        if (shouldLog(Math.max(1L, count), worldEventLogInterval)) {
+            MCVulkanRT.LOGGER.info(
+                    "streaming chunk snapshot replacement chunk=({}, {}), sections={}, scene={}",
                     snapshot.chunkKey().x(),
                     snapshot.chunkKey().z(),
                     snapshot.sectionCount(),
@@ -375,34 +397,35 @@ public final class RendererTelemetry {
         );
     }
 
+    public long slowFrameCount() {
+        return slowFrameIntervals.get();
+    }
+
     public HardwarePressureMonitor.Snapshot hardwarePressureSnapshot() {
         hardwarePressureMonitor.requestSample();
         return hardwarePressureMonitor.snapshot();
     }
 
-    private FrameIntervalSample recordFrameInterval(long intervalNanos) {
+    private void recordFrameInterval(long intervalNanos) {
         if (intervalNanos <= 0L) {
-            return null;
+            return;
         }
         lastFrameIntervalNanos.set(intervalNanos);
         totalFrameIntervalNanos.addAndGet(intervalNanos);
-        long sampledIntervals = sampledFrameIntervals.incrementAndGet();
-        long maxNanos = maxFrameIntervalNanos.accumulateAndGet(intervalNanos, Math::max);
+        sampledFrameIntervals.incrementAndGet();
+        maxFrameIntervalNanos.accumulateAndGet(intervalNanos, Math::max);
         boolean slowFrame = intervalNanos >= slowFrameNanos;
-        long slowFrames = slowFrame ? slowFrameIntervals.incrementAndGet() : slowFrameIntervals.get();
-        boolean shouldLogSlowFrame = slowFrame && shouldLog(slowFrames, slowFrameLogInterval);
-        return new FrameIntervalSample(
-                intervalNanos,
-                nanosToMicros(intervalNanos),
-                nanosToMillis(intervalNanos),
-                fpsString(intervalNanos),
-                sampledIntervals,
-                slowFrame,
-                slowFrames,
-                shouldLogSlowFrame,
-                nanosToMicros(maxNanos),
-                fpsString(maxNanos)
-        );
+        if (slowFrame) {
+            long slowFrames = slowFrameIntervals.incrementAndGet();
+            if (shouldLog(slowFrames, slowFrameLogInterval)) {
+                MCVulkanRT.LOGGER.warn(
+                        "slow renderer frame: count={}, intervalMillis={}, {}",
+                        slowFrames,
+                        nanosToMillis(intervalNanos),
+                        frameRateSummary()
+                );
+            }
+        }
     }
 
     private String frameRateSummary() {

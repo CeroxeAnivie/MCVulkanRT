@@ -4,6 +4,7 @@ import com.mojang.blaze3d.platform.NativeImage;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.metadata.animation.AnimationFrame;
 import net.minecraft.client.resources.metadata.animation.AnimationMetadataSection;
+import net.minecraft.client.resources.metadata.animation.FrameSize;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
 import net.minecraft.client.renderer.block.FluidModel;
@@ -332,6 +333,43 @@ public final class RtTextureCatalog {
         }
     }
 
+    static TestTextureScope installLoadedAnimatedTestTexturesForSelfTest(List<TestAnimatedTexture> testTextures) {
+        Objects.requireNonNull(testTextures, "testTextures");
+        synchronized (LOCK) {
+            Map<String, Integer> previousTextureIds = new HashMap<>(TEXTURE_IDS);
+            List<TextureEntry> previousTextures = new ArrayList<>(TEXTURES);
+            Map<ModelFaceKey, FaceTexture> previousFaceTextureCache = new LinkedHashMap<>(FACE_TEXTURE_CACHE);
+            Map<Integer, ModelQuads> previousModelQuadCache = new LinkedHashMap<>(MODEL_QUAD_CACHE);
+            long previousRevision = revision;
+            long previousAnimationTicks = animationTicks;
+            for (TestAnimatedTexture texture : testTextures) {
+                TestAnimatedTexture checked = Objects.requireNonNull(texture, "test loaded animated texture");
+                if (TEXTURE_IDS.containsKey(checked.name())) {
+                    throw new IllegalArgumentException("test texture name already exists: " + checked.name());
+                }
+                TextureAnimation animation = testAnimation(checked);
+                addTextureEntryLocked(new TextureEntry(
+                        checked.name(),
+                        checked.width(),
+                        checked.height(),
+                        animation.currentFramePixels(),
+                        animation.hasTransparentTexels(),
+                        animation
+                ));
+            }
+            FACE_TEXTURE_CACHE.clear();
+            MODEL_QUAD_CACHE.clear();
+            return new TestTextureScope(
+                    previousTextureIds,
+                    previousTextures,
+                    previousFaceTextureCache,
+                    previousModelQuadCache,
+                    previousRevision,
+                    previousAnimationTicks
+            );
+        }
+    }
+
     private static FaceTexture resolveFaceTextureUncached(int blockStateId, FaceDirection direction) {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft == null || minecraft.getModelManager() == null) {
@@ -450,6 +488,7 @@ public final class RtTextureCatalog {
                 orderedUvs[2],
                 orderedUvs[3],
                 vertexOrderTexture.tinted(),
+                vertexOrderTexture.tintIndex(),
                 vertexOrderTexture.alphaCutout(),
                 vertexOrderTexture.shade()
         );
@@ -467,17 +506,78 @@ public final class RtTextureCatalog {
     private static FaceTexture faceTextureFromQuadVertexOrder(BakedQuad quad) {
         TextureAtlasSprite sprite = quad.materialInfo().sprite();
         int textureId = registerSprite(sprite);
-        boolean hasTransparentTexels = textureHasTransparentTexels(textureId);
+        int uv0 = packLocalUv(quad.packedUV(0), sprite);
+        int uv1 = packLocalUv(quad.packedUV(1), sprite);
+        int uv2 = packLocalUv(quad.packedUV(2), sprite);
+        int uv3 = packLocalUv(quad.packedUV(3), sprite);
         return new FaceTexture(
                 textureId,
-                packLocalUv(quad.packedUV(0), sprite),
-                packLocalUv(quad.packedUV(1), sprite),
-                packLocalUv(quad.packedUV(2), sprite),
-                packLocalUv(quad.packedUV(3), sprite),
+                uv0,
+                uv1,
+                uv2,
+                uv3,
                 quad.materialInfo().isTinted(),
-                materialAlphaCutout(quad.materialInfo(), hasTransparentTexels),
+                quad.materialInfo().tintIndex(),
+                materialAlphaCutout(quad.materialInfo(), textureId, uv0, uv1, uv2, uv3),
                 quad.materialInfo().shade()
         );
+    }
+
+    public static DynamicMeshFaceData dynamicMeshFaceData(BakedQuad quad) {
+        Objects.requireNonNull(quad, "quad");
+        FaceTexture texture = faceTextureFromQuadVertexOrder(quad);
+        BakedQuad.MaterialInfo material = quad.materialInfo();
+        return new DynamicMeshFaceData(
+                directionFromQuad(quad).ordinal(),
+                texture.textureId(),
+                texture.uv0(),
+                texture.uv1(),
+                texture.uv2(),
+                texture.uv3(),
+                material.isTinted(),
+                texture.alphaCutout(),
+                material.layer().translucent(),
+                texture.shade(),
+                Math.max(0, Math.min(15, material.lightEmission()))
+        );
+    }
+
+    public static float[] dynamicMeshQuadPositions(BakedQuad quad) {
+        return normalizedQuadPositions(Objects.requireNonNull(quad, "quad"));
+    }
+
+    public record DynamicMeshFaceData(
+            int directionOrdinal,
+            int textureId,
+            int uv0,
+            int uv1,
+            int uv2,
+            int uv3,
+            boolean tinted,
+            boolean alphaCutout,
+            boolean translucent,
+            boolean shade,
+            int lightEmission
+    ) {
+        public DynamicMeshFaceData {
+            if (directionOrdinal < 0 || directionOrdinal >= FaceDirection.values().length) {
+                throw new IllegalArgumentException("dynamic mesh face direction outside enum range");
+            }
+            if (textureId < 0) {
+                throw new IllegalArgumentException("dynamic mesh texture id must not be negative");
+            }
+            if (lightEmission < 0 || lightEmission > 15) {
+                throw new IllegalArgumentException("dynamic mesh light emission must be in [0, 15]");
+            }
+        }
+    }
+
+    public record RegisteredTexture(int textureId, boolean hasTransparentTexels) {
+        public RegisteredTexture {
+            if (textureId < 0) {
+                throw new IllegalArgumentException("registered texture id must not be negative");
+            }
+        }
     }
 
     private static boolean isSimpleCubeModel(
@@ -639,15 +739,19 @@ public final class RtTextureCatalog {
 
     private static FaceTexture faceTextureFromSprite(TextureAtlasSprite sprite, boolean tinted, ChunkSectionLayer layer) {
         int textureId = registerSprite(sprite);
-        boolean hasTransparentTexels = textureHasTransparentTexels(textureId);
+        int uv0 = packUv16(0.0F, 0.0F);
+        int uv1 = packUv16(1.0F, 0.0F);
+        int uv2 = packUv16(1.0F, 1.0F);
+        int uv3 = packUv16(0.0F, 1.0F);
         return new FaceTexture(
                 textureId,
-                packUv16(0.0F, 0.0F),
-                packUv16(1.0F, 0.0F),
-                packUv16(1.0F, 1.0F),
-                packUv16(0.0F, 1.0F),
+                uv0,
+                uv1,
+                uv2,
+                uv3,
                 tinted,
-                materialAlphaCutout(layer, hasTransparentTexels),
+                tinted ? 0 : -1,
+                materialAlphaCutout(layer, textureRegionHasAlphaCutoutTexels(textureId, uv0, uv1, uv2, uv3)),
                 true
         );
     }
@@ -671,7 +775,30 @@ public final class RtTextureCatalog {
             if (existing != null) {
                 return existing;
             }
-            return addTextureLocked(loaded.name(), loaded.width(), loaded.height(), loaded.pixels());
+            return addTextureEntryLocked(loaded);
+        }
+    }
+
+    public static RegisteredTexture registerDynamicTexture(TextureAtlasSprite sprite) {
+        int textureId = registerSprite(Objects.requireNonNull(sprite, "sprite"));
+        return new RegisteredTexture(textureId, textureHasTransparentTexels(textureId));
+    }
+
+    public static RegisteredTexture registerDynamicTexture(Identifier textureResource) {
+        Objects.requireNonNull(textureResource, "textureResource");
+        String textureName = textureResource.toString();
+        synchronized (LOCK) {
+            Integer existing = TEXTURE_IDS.get(textureName);
+            if (existing != null) {
+                return new RegisteredTexture(existing, TEXTURES.get(existing).hasTransparentTexels());
+            }
+        }
+
+        TextureEntry loaded = loadTextureEntry(textureName, textureResource);
+        synchronized (LOCK) {
+            Integer existing = TEXTURE_IDS.get(textureName);
+            int textureId = existing == null ? addTextureEntryLocked(loaded) : existing;
+            return new RegisteredTexture(textureId, TEXTURES.get(textureId).hasTransparentTexels());
         }
     }
 
@@ -727,21 +854,87 @@ public final class RtTextureCatalog {
         }
     }
 
+    private static TextureEntry loadTextureEntry(String textureName, Identifier textureResource) {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft == null || minecraft.getResourceManager() == null) {
+            return missingTextureEntry(textureName);
+        }
+        Optional<Resource> resource = minecraft.getResourceManager().getResource(textureResource);
+        if (resource.isEmpty()) {
+            MCVulkanRT.LOGGER.warn("vanilla texture resource is not available for RT material: {}", textureResource);
+            return missingTextureEntry(textureName);
+        }
+
+        try (InputStream stream = resource.get().open(); NativeImage image = NativeImage.read(stream)) {
+            Optional<AnimationMetadataSection> metadata = animationMetadata(resource.get(), textureResource);
+            FrameSize frameSize = metadata
+                    .map(value -> value.calculateFrameSize(image.getWidth(), image.getHeight()))
+                    .orElseGet(() -> new FrameSize(image.getWidth(), image.getHeight()));
+            int frameWidth = frameSize.width();
+            int frameHeight = frameSize.height();
+            if (frameWidth <= 0 || frameHeight <= 0
+                    || image.getWidth() % frameWidth != 0
+                    || image.getHeight() % frameHeight != 0) {
+                throw new IllegalStateException("texture animation frame does not divide PNG bounds: frame="
+                        + frameWidth + "x" + frameHeight
+                        + ", image=" + image.getWidth() + "x" + image.getHeight());
+            }
+            int[] sourceArgb = image.getPixels();
+            TextureAnimation animation = createTextureAnimation(
+                    textureName,
+                    frameWidth,
+                    frameHeight,
+                    image.getWidth(),
+                    image.getHeight(),
+                    sourceArgb,
+                    metadata,
+                    metadata.isPresent()
+            );
+            int frameRowSize = image.getWidth() / frameWidth;
+            int[] pixels = animation == null
+                    ? copyFramePixels(
+                    sourceArgb,
+                    image.getWidth(),
+                    image.getHeight(),
+                    frameWidth,
+                    frameHeight,
+                    0,
+                    frameRowSize
+            )
+                    : animation.currentFramePixels();
+            boolean hasTransparentTexels = animation == null
+                    ? hasTransparentTexels(pixels)
+                    : animation.hasTransparentTexels();
+            return new TextureEntry(
+                    textureName,
+                    frameWidth,
+                    frameHeight,
+                    pixels,
+                    hasTransparentTexels,
+                    animation
+            );
+        } catch (IOException | RuntimeException | LinkageError ex) {
+            MCVulkanRT.LOGGER.warn("failed to load vanilla texture pixels for RT material: {}", textureResource, ex);
+            return missingTextureEntry(textureName);
+        }
+    }
+
     private static int addTextureLocked(String name, int width, int height, int[] pixels) {
         return addTextureLocked(name, width, height, pixels, null);
     }
 
     private static int addTextureLocked(String name, int width, int height, int[] pixels, TextureAnimation animation) {
-        if (width <= 0 || height <= 0) {
-            throw new IllegalArgumentException("texture dimensions must be positive");
-        }
-        if (pixels.length != Math.multiplyExact(width, height)) {
-            throw new IllegalArgumentException("texture pixel count does not match dimensions");
+        return addTextureEntryLocked(new TextureEntry(name, width, height, pixels, animation));
+    }
+
+    private static int addTextureEntryLocked(TextureEntry texture) {
+        texture = Objects.requireNonNull(texture, "texture");
+        if (TEXTURE_IDS.containsKey(texture.name())) {
+            throw new IllegalArgumentException("texture name already exists: " + texture.name());
         }
         int textureId = TEXTURES.size();
-        boolean hasTransparentTexels = animation == null ? hasTransparentTexels(pixels) : animation.hasTransparentTexels();
-        TEXTURES.add(new TextureEntry(name, width, height, pixels, hasTransparentTexels, animation));
-        TEXTURE_IDS.put(name, textureId);
+        TEXTURES.add(texture);
+        TEXTURE_IDS.put(texture.name(), textureId);
         revision++;
         return textureId;
     }
@@ -764,8 +957,19 @@ public final class RtTextureCatalog {
         }
     }
 
-    private static boolean materialAlphaCutout(BakedQuad.MaterialInfo materialInfo, boolean hasTransparentTexels) {
-        return materialInfo != null && materialAlphaCutout(materialInfo.layer(), hasTransparentTexels);
+    private static boolean materialAlphaCutout(
+            BakedQuad.MaterialInfo materialInfo,
+            int textureId,
+            int uv0,
+            int uv1,
+            int uv2,
+            int uv3
+    ) {
+        return materialInfo != null
+                && materialAlphaCutout(
+                materialInfo.layer(),
+                textureRegionHasAlphaCutoutTexels(textureId, uv0, uv1, uv2, uv3)
+        );
     }
 
     static boolean materialAlphaCutout(ChunkSectionLayer layer, boolean hasTransparentTexels) {
@@ -774,6 +978,14 @@ public final class RtTextureCatalog {
         }
         String layerName = layer.name();
         return "CUTOUT".equals(layerName) || "CUTOUT_MIPPED".equals(layerName);
+    }
+
+    static boolean textureRegionHasAlphaCutoutTexels(int textureId, int uv0, int uv1, int uv2, int uv3) {
+        synchronized (LOCK) {
+            return textureId >= 0
+                    && textureId < TEXTURES.size()
+                    && TEXTURES.get(textureId).regionHasAlphaCutoutTexels(uv0, uv1, uv2, uv3);
+        }
     }
 
     private static boolean hasTransparentTexels(int[] pixels) {
@@ -802,8 +1014,28 @@ public final class RtTextureCatalog {
             int[] sourceArgb,
             Optional<AnimationMetadataSection> metadata
     ) {
-        int frameWidth = contents.width();
-        int frameHeight = contents.height();
+        return createTextureAnimation(
+                textureName,
+                contents.width(),
+                contents.height(),
+                imageWidth,
+                imageHeight,
+                sourceArgb,
+                metadata,
+                contents.isAnimated() || metadata.isPresent()
+        );
+    }
+
+    private static TextureAnimation createTextureAnimation(
+            String textureName,
+            int frameWidth,
+            int frameHeight,
+            int imageWidth,
+            int imageHeight,
+            int[] sourceArgb,
+            Optional<AnimationMetadataSection> metadata,
+            boolean animationDeclared
+    ) {
         if (frameWidth <= 0 || frameHeight <= 0
                 || imageWidth < frameWidth
                 || imageHeight < frameHeight
@@ -813,7 +1045,7 @@ public final class RtTextureCatalog {
         }
         int frameRowSize = imageWidth / frameWidth;
         int frameCapacity = Math.multiplyExact(frameRowSize, imageHeight / frameHeight);
-        if (frameCapacity <= 1 || (!contents.isAnimated() && metadata.isEmpty())) {
+        if (frameCapacity <= 1 || !animationDeclared) {
             return null;
         }
 
@@ -944,6 +1176,14 @@ public final class RtTextureCatalog {
         return packedU | (packedV << 16);
     }
 
+    private static float unpackUv16U(int packedUv) {
+        return (packedUv & 0xFFFF) / 65535.0F;
+    }
+
+    private static float unpackUv16V(int packedUv) {
+        return ((packedUv >>> 16) & 0xFFFF) / 65535.0F;
+    }
+
     private static float clamp01(float value) {
         if (!Float.isFinite(value)) {
             return 0.0F;
@@ -1061,6 +1301,17 @@ public final class RtTextureCatalog {
             }
         }
 
+        private TextureEntry(String name, int width, int height, int[] pixels, TextureAnimation animation) {
+            this(
+                    name,
+                    width,
+                    height,
+                    pixels,
+                    animation == null ? RtTextureCatalog.hasTransparentTexels(pixels) : animation.hasTransparentTexels(),
+                    animation
+            );
+        }
+
         @Override
         public int[] pixels() {
             return Arrays.copyOf(pixels, pixels.length);
@@ -1071,6 +1322,52 @@ public final class RtTextureCatalog {
                     animation == null ? RtTextureCatalog.hasTransparentTexels(replacementPixels) : hasTransparentTexels;
             return new TextureEntry(name, width, height, replacementPixels, replacementHasTransparentTexels, animation);
         }
+
+        private boolean regionHasAlphaCutoutTexels(int uv0, int uv1, int uv2, int uv3) {
+            if (!hasTransparentTexels) {
+                return false;
+            }
+            TextureRegion region = TextureRegion.fromPackedUvs(width, height, uv0, uv1, uv2, uv3);
+            if (animation != null) {
+                return animation.regionHasAlphaCutoutTexels(region);
+            }
+            return RtTextureCatalog.regionHasAlphaCutoutTexels(pixels, width, region);
+        }
+    }
+
+    private record TextureRegion(int x0, int y0, int x1, int y1) {
+        private TextureRegion {
+            if (x0 < 0 || y0 < 0 || x1 <= x0 || y1 <= y0) {
+                throw new IllegalArgumentException("texture region must be non-empty and positive");
+            }
+        }
+
+        private static TextureRegion fromPackedUvs(int width, int height, int uv0, int uv1, int uv2, int uv3) {
+            if (width <= 0 || height <= 0) {
+                throw new IllegalArgumentException("texture dimensions must be positive");
+            }
+            float minU = Math.min(Math.min(unpackUv16U(uv0), unpackUv16U(uv1)), Math.min(unpackUv16U(uv2), unpackUv16U(uv3)));
+            float minV = Math.min(Math.min(unpackUv16V(uv0), unpackUv16V(uv1)), Math.min(unpackUv16V(uv2), unpackUv16V(uv3)));
+            float maxU = Math.max(Math.max(unpackUv16U(uv0), unpackUv16U(uv1)), Math.max(unpackUv16U(uv2), unpackUv16U(uv3)));
+            float maxV = Math.max(Math.max(unpackUv16V(uv0), unpackUv16V(uv1)), Math.max(unpackUv16V(uv2), unpackUv16V(uv3)));
+            int x0 = Math.max(0, Math.min(width - 1, (int) Math.floor(minU * width)));
+            int y0 = Math.max(0, Math.min(height - 1, (int) Math.floor(minV * height)));
+            int x1 = Math.max(x0 + 1, Math.min(width, (int) Math.ceil(maxU * width)));
+            int y1 = Math.max(y0 + 1, Math.min(height, (int) Math.ceil(maxV * height)));
+            return new TextureRegion(x0, y0, x1, y1);
+        }
+    }
+
+    private static boolean regionHasAlphaCutoutTexels(int[] pixels, int width, TextureRegion region) {
+        for (int y = region.y0(); y < region.y1(); y++) {
+            int row = y * width;
+            for (int x = region.x0(); x < region.x1(); x++) {
+                if (((pixels[row + x] >>> 24) & 0xFF) == 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static final class TextureAnimation {
@@ -1129,6 +1426,18 @@ public final class RtTextureCatalog {
             return currentFramePixels();
         }
 
+        private boolean regionHasAlphaCutoutTexels(TextureRegion region) {
+            if (!hasTransparentTexels) {
+                return false;
+            }
+            for (FrameTiming frame : frames) {
+                if (RtTextureCatalog.regionHasAlphaCutoutTexels(framePixels[frame.index()], frameWidth, region)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         private record FrameTiming(int index, int durationTicks) {
             private FrameTiming {
                 if (index < 0) {
@@ -1141,7 +1450,19 @@ public final class RtTextureCatalog {
         }
     }
 
-    record FaceTexture(int textureId, int uv0, int uv1, int uv2, int uv3, boolean tinted, boolean alphaCutout, boolean shade) {
+    record FaceTexture(int textureId, int uv0, int uv1, int uv2, int uv3, boolean tinted, int tintIndex, boolean alphaCutout, boolean shade) {
+        FaceTexture(int textureId, int uv0, int uv1, int uv2, int uv3, boolean tinted, boolean alphaCutout, boolean shade) {
+            this(textureId, uv0, uv1, uv2, uv3, tinted, tinted ? 0 : -1, alphaCutout, shade);
+        }
+
+        FaceTexture {
+            if (!tinted) {
+                tintIndex = -1;
+            } else if (tintIndex < 0) {
+                tintIndex = 0;
+            }
+        }
+
         static FaceTexture missing() {
             return new FaceTexture(
                     MISSING_TEXTURE_ID,
@@ -1150,6 +1471,7 @@ public final class RtTextureCatalog {
                     packUv16(1.0F, 1.0F),
                     packUv16(0.0F, 1.0F),
                     false,
+                    -1,
                     false,
                     true
             );

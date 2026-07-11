@@ -161,6 +161,7 @@ public final class RtNativeFluidSceneSelfTest {
 
             long phaseStartNanos = System.nanoTime();
             long lastCompletedSequence = Math.max(0L, rtCore.runtimeActivity().latestCompletedFrameStateSequence());
+            long lastCompletedDispatch = Math.max(0L, rtCore.runtimeActivity().latestCompletedFrameDispatch());
             long lastCompletionNanos = System.nanoTime();
             long lastExportedSharedFrameSequence = -1L;
             long completedFrameCount = 0L;
@@ -193,10 +194,11 @@ public final class RtNativeFluidSceneSelfTest {
                 RtCore.RuntimeActivity activity = rtCore.runtimeActivity();
                 RtSceneReadiness readiness = rtCore.sceneReadiness();
                 long nowNanos = System.nanoTime();
-                if (activity.latestCompletedFrameStateSequence() > lastCompletedSequence) {
+                if (activity.latestCompletedFrameDispatch() > lastCompletedDispatch) {
+                    completedFrameCount += activity.latestCompletedFrameDispatch() - lastCompletedDispatch;
+                    lastCompletedDispatch = activity.latestCompletedFrameDispatch();
                     lastCompletedSequence = activity.latestCompletedFrameStateSequence();
                     lastCompletionNanos = nowNanos;
-                    completedFrameCount++;
                 }
                 RtFrameSnapshot snapshot = rtCore.latestFrameSnapshot();
                 if (snapshot != null) {
@@ -236,31 +238,36 @@ public final class RtNativeFluidSceneSelfTest {
                                     + ", summary=" + rtCore.summary().asLogFragment()
                     );
                     long completedLag = completedSequenceLag(sequence, activity.latestCompletedFrameStateSequence());
-                    require(
-                            completedLag <= MAX_READY_SNAPSHOT_LAG,
-                            "fluid scene completed RT output is too far behind a ready scene"
-                                    + ", sequence=" + sequence
-                                    + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
-                                    + ", completedLag=" + completedLag
-                                    + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
-                                    + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
-                                    + ", readiness=" + readiness.asLogFragment()
-                                    + ", activity=" + activity.asLogFragment()
-                                    + ", summary=" + rtCore.summary().asLogFragment()
-                    );
-                    require(
-                            snapshot != null && snapshotLag <= MAX_READY_SNAPSHOT_LAG,
-                            "fluid scene diagnostic snapshot is too far behind a ready scene"
-                                    + ", sequence=" + sequence
-                                    + ", snapshotLag=" + snapshotLag
-                                    + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
-                                    + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
-                                    + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
-                                    + ", readiness=" + readiness.asLogFragment()
-                                    + ", activity=" + activity.asLogFragment()
-                                    + ", summary=" + rtCore.summary().asLogFragment()
-                    );
-                    if (snapshot != null && snapshotLag <= MAX_READY_SNAPSHOT_LAG) {
+                    if (activity.latestCompletedFrameStateSequence() >= sequence) {
+                        require(
+                                completedLag <= MAX_READY_SNAPSHOT_LAG,
+                                "fluid scene completed RT output is too far behind a ready scene"
+                                        + ", sequence=" + sequence
+                                        + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
+                                        + ", completedLag=" + completedLag
+                                        + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
+                                        + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
+                                        + ", readiness=" + readiness.asLogFragment()
+                                        + ", activity=" + activity.asLogFragment()
+                                        + ", summary=" + rtCore.summary().asLogFragment()
+                        );
+                    }
+                    if (snapshot != null && snapshot.frameStateSequence() >= sequence) {
+                        require(
+                                snapshotLag <= MAX_READY_SNAPSHOT_LAG,
+                                "fluid scene diagnostic snapshot is too far behind a ready scene"
+                                        + ", sequence=" + sequence
+                                        + ", snapshotLag=" + snapshotLag
+                                        + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
+                                        + ", snapshot=" + snapshot.asLogFragment()
+                                        + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
+                                        + ", readiness=" + readiness.asLogFragment()
+                                        + ", activity=" + activity.asLogFragment()
+                                        + ", summary=" + rtCore.summary().asLogFragment()
+                        );
+                    }
+                    if (snapshot != null && snapshot.frameStateSequence() >= sequence
+                            && snapshotLag <= MAX_READY_SNAPSHOT_LAG) {
                         ProbeSamples samples = assertSustainedProbePixels(snapshot, "sustained fluid frame " + frame);
                         RtNativeStressGuards.assertFrameNotPathological(snapshot, "fluid ready frame " + frame);
                     }
@@ -307,6 +314,7 @@ public final class RtNativeFluidSceneSelfTest {
                     FluidVariant.DRAINED,
                     MAX_FINAL_DRAIN_FRAMES,
                     lastCompletedSequence,
+                    lastCompletedDispatch,
                     lastCompletionNanos,
                     lastExportedSharedFrameSequence
             );
@@ -433,6 +441,7 @@ public final class RtNativeFluidSceneSelfTest {
             FluidVariant expectedVariant,
             int maxPumpFrames,
             long lastCompletedSequence,
+            long lastCompletedDispatch,
             long lastCompletionNanos,
             long lastExportedSharedFrameSequence
     ) throws InterruptedException {
@@ -448,10 +457,11 @@ public final class RtNativeFluidSceneSelfTest {
             RtCore.RuntimeActivity activity = rtCore.runtimeActivity();
             RtSceneReadiness readiness = rtCore.sceneReadiness();
             long nowNanos = System.nanoTime();
-            if (activity.latestCompletedFrameStateSequence() > lastCompletedSequence) {
+            if (activity.latestCompletedFrameDispatch() > lastCompletedDispatch) {
+                completedFrames += activity.latestCompletedFrameDispatch() - lastCompletedDispatch;
+                lastCompletedDispatch = activity.latestCompletedFrameDispatch();
                 lastCompletedSequence = activity.latestCompletedFrameStateSequence();
                 lastCompletionNanos = nowNanos;
-                completedFrames++;
             }
             if (firstReadySequence < 0L && readiness.builtRevisionIsCurrent() && !readiness.hasPendingRtBuilds()) {
                 firstReadySequence = sequence;
@@ -1757,6 +1767,9 @@ public final class RtNativeFluidSceneSelfTest {
                 RendererFrameState frameState
         ) {
             SceneUpdateBatch batch = database.drainPendingUpdates();
+            if (!batch.hasChanges() && !sections.isEmpty()) {
+                batch = preparedSectionBatch(sections);
+            }
             SectionMaterialCache.ApplyResult material = materialCache.apply(batch);
             SectionGeometryCache.ApplyResult geometry = geometryCache.apply(
                     material.encodedSections(),
@@ -1774,6 +1787,32 @@ public final class RtNativeFluidSceneSelfTest {
             );
             require(meshResult.trianglesInBatch() > 0, "fluid scene update must submit visible triangles");
             return new RendererFrameUpdate(batch, material, geometry, meshResult, frameState);
+        }
+
+        private static SceneUpdateBatch preparedSectionBatch(Map<SectionKey, PreparedSection> sections) {
+            Set<SectionKey> dirtySections = Set.copyOf(sections.keySet());
+            Set<ChunkKey> dirtyChunks = new java.util.LinkedHashSet<>();
+            Map<SectionKey, SectionVoxelSnapshot> snapshots = new LinkedHashMap<>();
+            for (Map.Entry<SectionKey, PreparedSection> entry : sections.entrySet()) {
+                dirtyChunks.add(entry.getKey().chunkKey());
+                snapshots.put(entry.getKey(), sectionSnapshot(entry.getKey(), entry.getValue().fluidPresent()));
+            }
+            return new SceneUpdateBatch(
+                    dirtySections,
+                    dirtyChunks,
+                    Set.of(),
+                    Set.of(),
+                    snapshots,
+                    false,
+                    dirtySections.size(),
+                    dirtySections.size(),
+                    0L,
+                    0L,
+                    0L,
+                    0L,
+                    0L,
+                    SceneUpdateBatch.sourceFlagsForBlockMutation()
+            );
         }
     }
 

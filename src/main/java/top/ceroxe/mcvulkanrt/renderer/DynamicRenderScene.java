@@ -19,13 +19,17 @@ public record DynamicRenderScene(
         List<Beam> beams,
         List<CelestialBody> celestialBodies,
         List<SceneLight> lights,
+        List<WeatherColumn> weatherColumns,
+        EnvironmentState environmentState,
         VanillaLightmapState lightmapState
 ) {
     public static final int MAX_GPU_CELESTIAL_BODIES = 8;
     public static final int MAX_GPU_PRIMITIVES = 64;
+    public static final int MAX_TLAS_MODEL_PRIMITIVES = 16_384;
     public static final int MAX_GPU_PARTICLES = 256;
     public static final int MAX_GPU_BEAMS = 32;
     public static final int MAX_GPU_LIGHTS = 64;
+    public static final int MAX_GPU_WEATHER_COLUMNS = 256;
 
     private static final DynamicRenderScene EMPTY = new DynamicRenderScene(
             0L,
@@ -34,6 +38,8 @@ public record DynamicRenderScene(
             List.of(),
             List.of(),
             List.of(),
+            List.of(),
+            EnvironmentState.unknown(),
             VanillaLightmapState.unknown()
     );
 
@@ -46,8 +52,18 @@ public record DynamicRenderScene(
         beams = List.copyOf(beams == null ? List.of() : beams);
         celestialBodies = List.copyOf(celestialBodies == null ? List.of() : celestialBodies);
         lights = List.copyOf(lights == null ? List.of() : lights);
+        weatherColumns = List.copyOf(weatherColumns == null ? List.of() : weatherColumns);
+        environmentState = environmentState == null ? EnvironmentState.unknown() : environmentState;
         lightmapState = lightmapState == null ? VanillaLightmapState.unknown() : lightmapState;
-        if (revision == 0L && totalElements(primitives, particles, beams, celestialBodies, lights) > 0) {
+        if (revision == 0L && totalElements(
+                primitives,
+                particles,
+                beams,
+                celestialBodies,
+                lights,
+                weatherColumns,
+                environmentState
+        ) > 0) {
             throw new IllegalArgumentException("non-empty dynamic scene requires a positive revision");
         }
     }
@@ -67,6 +83,53 @@ public record DynamicRenderScene(
                 beams,
                 celestialBodies,
                 lights,
+                List.of(),
+                EnvironmentState.unknown(),
+                VanillaLightmapState.unknown()
+        );
+    }
+
+    public DynamicRenderScene(
+            long revision,
+            List<DynamicPrimitive> primitives,
+            List<BillboardParticle> particles,
+            List<Beam> beams,
+            List<CelestialBody> celestialBodies,
+            List<SceneLight> lights,
+            VanillaLightmapState lightmapState
+    ) {
+        this(
+                revision,
+                primitives,
+                particles,
+                beams,
+                celestialBodies,
+                lights,
+                List.of(),
+                EnvironmentState.unknown(),
+                lightmapState
+        );
+    }
+
+    public DynamicRenderScene(
+            long revision,
+            List<DynamicPrimitive> primitives,
+            List<BillboardParticle> particles,
+            List<Beam> beams,
+            List<CelestialBody> celestialBodies,
+            List<SceneLight> lights,
+            List<WeatherColumn> weatherColumns,
+            EnvironmentState environmentState
+    ) {
+        this(
+                revision,
+                primitives,
+                particles,
+                beams,
+                celestialBodies,
+                lights,
+                weatherColumns,
+                environmentState,
                 VanillaLightmapState.unknown()
         );
     }
@@ -79,24 +142,60 @@ public record DynamicRenderScene(
         return totalElements() > 0;
     }
 
+    public boolean hasTlasGeometryContent() {
+        for (DynamicPrimitive primitive : primitives) {
+            if (primitive.usesTlasGeometry()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public boolean hasSceneUpdate() {
         return revision > 0L || hasRenderContent() || lightmapState.known();
     }
 
+    public boolean hasSameRenderPayload(DynamicRenderScene other) {
+        if (other == null) {
+            return false;
+        }
+        return primitives.equals(other.primitives)
+                && particles.equals(other.particles)
+                && beams.equals(other.beams)
+                && celestialBodies.equals(other.celestialBodies)
+                && lights.equals(other.lights)
+                && weatherColumns.equals(other.weatherColumns)
+                && environmentRenderPayloadEquals(environmentState, other.environmentState)
+                && lightmapRenderPayloadEquals(lightmapState, other.lightmapState);
+    }
+
     public int totalElements() {
-        return totalElements(primitives, particles, beams, celestialBodies, lights);
+        return totalElements(primitives, particles, beams, celestialBodies, lights, weatherColumns, environmentState);
     }
 
     public String asLogFragment() {
         return "dynamicScene{revision=" + revision
                 + ", primitives=" + primitives.size()
+                + ", tlasGeometryPrimitives=" + tlasGeometryPrimitiveCount()
                 + ", particles=" + particles.size()
                 + ", beams=" + beams.size()
                 + ", celestialBodies=" + celestialBodies.size()
                 + ", lights=" + lights.size()
+                + ", weatherColumns=" + weatherColumns.size()
+                + ", environment=" + environmentState.asLogFragment()
                 + ", totalElements=" + totalElements()
                 + ", " + lightmapState.asLogFragment()
                 + "}";
+    }
+
+    private int tlasGeometryPrimitiveCount() {
+        int count = 0;
+        for (DynamicPrimitive primitive : primitives) {
+            if (primitive.usesTlasGeometry()) {
+                count++;
+            }
+        }
+        return count;
     }
 
     public DynamicRenderScene withLightmapState(VanillaLightmapState nextLightmapState) {
@@ -112,6 +211,8 @@ public record DynamicRenderScene(
                 beams,
                 celestialBodies,
                 lights,
+                weatherColumns,
+                environmentState,
                 effectiveLightmapState
         );
     }
@@ -121,13 +222,87 @@ public record DynamicRenderScene(
             List<?> particles,
             List<?> beams,
             List<?> celestialBodies,
-            List<?> lights
+            List<?> lights,
+            List<?> weatherColumns,
+            EnvironmentState environmentState
     ) {
         return primitives.size()
                 + particles.size()
                 + beams.size()
                 + celestialBodies.size()
-                + lights.size();
+                + lights.size()
+                + weatherColumns.size()
+                + (environmentState != null && environmentState.hasRenderContent() ? 1 : 0);
+    }
+
+    private static boolean environmentRenderPayloadEquals(
+            EnvironmentState left,
+            EnvironmentState right
+    ) {
+        if (left == right) {
+            return true;
+        }
+        if (left == null || right == null) {
+            return false;
+        }
+        /*
+         * This predicate is the CPU-side contract for visible dynamic-scene
+         * uploads.  Minecraft weather UVs, procedural RT clouds and fog
+         * modulation all consume the environment clock from the dynamic SSBO, so
+         * the clock is render payload even when terrain and TLAS are unchanged.
+         * Keeping it here still preserves the UE-style split: only the bounded
+         * frame constants/columns upload, never section geometry or world TLAS.
+         */
+        return left.fogKnown() == right.fogKnown()
+                && Float.compare(left.fogRed(), right.fogRed()) == 0
+                && Float.compare(left.fogGreen(), right.fogGreen()) == 0
+                && Float.compare(left.fogBlue(), right.fogBlue()) == 0
+                && Float.compare(left.fogAlpha(), right.fogAlpha()) == 0
+                && Float.compare(left.environmentalStart(), right.environmentalStart()) == 0
+                && Float.compare(left.environmentalEnd(), right.environmentalEnd()) == 0
+                && Float.compare(left.renderDistanceStart(), right.renderDistanceStart()) == 0
+                && Float.compare(left.renderDistanceEnd(), right.renderDistanceEnd()) == 0
+                && Float.compare(left.skyEnd(), right.skyEnd()) == 0
+                && Float.compare(left.cloudEnd(), right.cloudEnd()) == 0
+                && left.cloudKnown() == right.cloudKnown()
+                && left.cloudRgba8() == right.cloudRgba8()
+                && Float.compare(left.cloudHeight(), right.cloudHeight()) == 0
+                && left.cloudRange() == right.cloudRange()
+                && left.cloudStatus() == right.cloudStatus()
+                && left.gameTime() == right.gameTime()
+                && Float.compare(left.partialTicks(), right.partialTicks()) == 0
+                && left.skyVisible() == right.skyVisible();
+    }
+
+    private static boolean lightmapRenderPayloadEquals(
+            VanillaLightmapState left,
+            VanillaLightmapState right
+    ) {
+        if (left == right) {
+            return true;
+        }
+        if (left == null || right == null) {
+            return false;
+        }
+        return left.known() == right.known()
+                && Float.compare(left.skyFactor(), right.skyFactor()) == 0
+                && Float.compare(left.blockFactor(), right.blockFactor()) == 0
+                && Float.compare(left.nightVisionFactor(), right.nightVisionFactor()) == 0
+                && Float.compare(left.darknessScale(), right.darknessScale()) == 0
+                && Float.compare(left.bossOverlayWorldDarkeningFactor(), right.bossOverlayWorldDarkeningFactor()) == 0
+                && Float.compare(left.brightnessFactor(), right.brightnessFactor()) == 0
+                && Float.compare(left.blockLightTintRed(), right.blockLightTintRed()) == 0
+                && Float.compare(left.blockLightTintGreen(), right.blockLightTintGreen()) == 0
+                && Float.compare(left.blockLightTintBlue(), right.blockLightTintBlue()) == 0
+                && Float.compare(left.skyLightColorRed(), right.skyLightColorRed()) == 0
+                && Float.compare(left.skyLightColorGreen(), right.skyLightColorGreen()) == 0
+                && Float.compare(left.skyLightColorBlue(), right.skyLightColorBlue()) == 0
+                && Float.compare(left.ambientColorRed(), right.ambientColorRed()) == 0
+                && Float.compare(left.ambientColorGreen(), right.ambientColorGreen()) == 0
+                && Float.compare(left.ambientColorBlue(), right.ambientColorBlue()) == 0
+                && Float.compare(left.nightVisionColorRed(), right.nightVisionColorRed()) == 0
+                && Float.compare(left.nightVisionColorGreen(), right.nightVisionColorGreen()) == 0
+                && Float.compare(left.nightVisionColorBlue(), right.nightVisionColorBlue()) == 0;
     }
 
     public enum PrimitiveKind {
@@ -149,6 +324,11 @@ public record DynamicRenderScene(
         CUTOUT_BILLBOARD,
         TRANSLUCENT_BILLBOARD,
         ADDITIVE_BILLBOARD
+    }
+
+    public enum WeatherKind {
+        RAIN,
+        SNOW
     }
 
     public enum BeamKind {
@@ -184,12 +364,15 @@ public record DynamicRenderScene(
             float yaw,
             float pitch,
             float roll,
-            float radius,
+            float radiusX,
+            float radiusY,
+            float radiusZ,
             int materialKey,
             int textureKey,
             int packedLight,
             boolean castsShadow,
-            String debugName
+            String debugName,
+            DynamicMeshInstance meshInstance
     ) {
         public DynamicPrimitive {
             requireNonNegative(id, "id");
@@ -199,10 +382,99 @@ public record DynamicRenderScene(
             requireFinite(yaw, "yaw");
             requireFinite(pitch, "pitch");
             requireFinite(roll, "roll");
-            requirePositive(radius, "radius");
+            requirePositive(radiusX, "radiusX");
+            requirePositive(radiusY, "radiusY");
+            requirePositive(radiusZ, "radiusZ");
             kind = kind == null ? PrimitiveKind.ENTITY : kind;
             geometryKind = geometryKind == null ? PrimitiveGeometryKind.MODEL : geometryKind;
             debugName = sanitizeDebugName(debugName);
+            if (meshInstance != null && geometryKind != PrimitiveGeometryKind.MODEL) {
+                throw new IllegalArgumentException("dynamic mesh instances must use MODEL geometry");
+            }
+        }
+
+        public DynamicPrimitive(
+                long id,
+                PrimitiveKind kind,
+                PrimitiveGeometryKind geometryKind,
+                double x,
+                double y,
+                double z,
+                float yaw,
+                float pitch,
+                float roll,
+                float radiusX,
+                float radiusY,
+                float radiusZ,
+                int materialKey,
+                int textureKey,
+                int packedLight,
+                boolean castsShadow,
+                String debugName
+        ) {
+            this(
+                    id,
+                    kind,
+                    geometryKind,
+                    x,
+                    y,
+                    z,
+                    yaw,
+                    pitch,
+                    roll,
+                    radiusX,
+                    radiusY,
+                    radiusZ,
+                    materialKey,
+                    textureKey,
+                    packedLight,
+                    castsShadow,
+                    debugName,
+                    null
+            );
+        }
+
+        public DynamicPrimitive(
+                long id,
+                PrimitiveKind kind,
+                PrimitiveGeometryKind geometryKind,
+                double x,
+                double y,
+                double z,
+                float yaw,
+                float pitch,
+                float roll,
+                float radius,
+                int materialKey,
+                int textureKey,
+                int packedLight,
+                boolean castsShadow,
+                String debugName
+        ) {
+            this(
+                    id,
+                    kind,
+                    geometryKind,
+                    x,
+                    y,
+                    z,
+                    yaw,
+                    pitch,
+                    roll,
+                    radius,
+                    radius,
+                    radius,
+                    materialKey,
+                    textureKey,
+                    packedLight,
+                    castsShadow,
+                    debugName,
+                    null
+            );
+        }
+
+        public float radius() {
+            return Math.max(radiusX, Math.max(radiusY, radiusZ));
         }
 
         /**
@@ -245,6 +517,33 @@ public record DynamicRenderScene(
                 throw new IllegalArgumentException("ageFraction must be in [0, 1]");
             }
             kind = kind == null ? ParticleKind.TRANSLUCENT_BILLBOARD : kind;
+        }
+    }
+
+    public record WeatherColumn(
+            WeatherKind kind,
+            double x,
+            double z,
+            float bottomY,
+            float topY,
+            float uOffset,
+            float vOffset,
+            int lightCoords,
+            float alpha
+    ) {
+        public WeatherColumn {
+            kind = kind == null ? WeatherKind.RAIN : kind;
+            requireFinite(x, "x");
+            requireFinite(z, "z");
+            requireFinite(bottomY, "bottomY");
+            requireFinite(topY, "topY");
+            requireFinite(uOffset, "uOffset");
+            requireFinite(vOffset, "vOffset");
+            requireFinite(alpha, "alpha");
+            if (topY <= bottomY) {
+                throw new IllegalArgumentException("weather column topY must be greater than bottomY");
+            }
+            alpha = clamp01(alpha);
         }
     }
 
@@ -334,6 +633,87 @@ public record DynamicRenderScene(
         }
     }
 
+    public record EnvironmentState(
+            boolean fogKnown,
+            float fogRed,
+            float fogGreen,
+            float fogBlue,
+            float fogAlpha,
+            float environmentalStart,
+            float environmentalEnd,
+            float renderDistanceStart,
+            float renderDistanceEnd,
+            float skyEnd,
+            float cloudEnd,
+            boolean cloudKnown,
+            int cloudRgba8,
+            float cloudHeight,
+            int cloudRange,
+            int cloudStatus,
+            long gameTime,
+            float partialTicks,
+            boolean skyVisible
+    ) {
+        private static final EnvironmentState UNKNOWN = new EnvironmentState(
+                false,
+                0.0F,
+                0.0F,
+                0.0F,
+                0.0F,
+                0.0F,
+                0.0F,
+                0.0F,
+                0.0F,
+                0.0F,
+                0.0F,
+                false,
+                0,
+                0.0F,
+                0,
+                0,
+                0L,
+                0.0F,
+                false
+        );
+
+        public EnvironmentState {
+            fogRed = clampColor(fogRed, "fogRed");
+            fogGreen = clampColor(fogGreen, "fogGreen");
+            fogBlue = clampColor(fogBlue, "fogBlue");
+            fogAlpha = clamp01Finite(fogAlpha, "fogAlpha");
+            environmentalStart = finiteDistance(environmentalStart, "environmentalStart");
+            environmentalEnd = finiteDistance(environmentalEnd, "environmentalEnd");
+            renderDistanceStart = finiteDistance(renderDistanceStart, "renderDistanceStart");
+            renderDistanceEnd = finiteDistance(renderDistanceEnd, "renderDistanceEnd");
+            skyEnd = finiteDistance(skyEnd, "skyEnd");
+            cloudEnd = finiteDistance(cloudEnd, "cloudEnd");
+            requireFinite(cloudHeight, "cloudHeight");
+            cloudRange = Math.max(0, cloudRange);
+            cloudStatus = Math.max(0, cloudStatus);
+            if (gameTime < 0L) {
+                gameTime = 0L;
+            }
+            partialTicks = clamp01Finite(partialTicks, "partialTicks");
+        }
+
+        public static EnvironmentState unknown() {
+            return UNKNOWN;
+        }
+
+        public boolean hasRenderContent() {
+            return fogKnown || cloudKnown || skyVisible;
+        }
+
+        public String asLogFragment() {
+            return "{fogKnown=" + fogKnown
+                    + ", cloudKnown=" + cloudKnown
+                    + ", cloudStatus=" + cloudStatus
+                    + ", cloudRange=" + cloudRange
+                    + ", skyVisible=" + skyVisible
+                    + "}";
+        }
+    }
+
     private static void requireNonNegative(long value, String name) {
         if (value < 0L) {
             throw new IllegalArgumentException(name + " must not be negative");
@@ -357,6 +737,25 @@ public record DynamicRenderScene(
         if (!Float.isFinite(value)) {
             throw new IllegalArgumentException(name + " must be finite");
         }
+    }
+
+    private static float finiteDistance(float value, String name) {
+        requireFinite(value, name);
+        return Math.max(0.0F, Math.min(value, 1_048_576.0F));
+    }
+
+    private static float clampColor(float value, String name) {
+        requireFinite(value, name);
+        return Math.max(0.0F, Math.min(value, 4.0F));
+    }
+
+    private static float clamp01Finite(float value, String name) {
+        requireFinite(value, name);
+        return clamp01(value);
+    }
+
+    private static float clamp01(float value) {
+        return Math.max(0.0F, Math.min(1.0F, value));
     }
 
     private static void requireUnitVector(float x, float y, float z, String name) {

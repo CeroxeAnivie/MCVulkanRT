@@ -21,6 +21,10 @@ public record SectionEncodedSnapshot(
         byte[] fluidFlowXPalette,
         byte[] fluidFlowZPalette,
         int[] mapColorPalette,
+        int[] blockTintLayer0Palette,
+        int[] blockTintLayer1Palette,
+        int[] blockTintLayer2Palette,
+        int[] blockTintLayer3Palette,
         int[] fluidMapColorPalette,
         byte[] lightEmissionPalette,
         byte[] materialFlagPalette,
@@ -39,6 +43,10 @@ public record SectionEncodedSnapshot(
         fluidFlowXPalette = copyByteArray(fluidFlowXPalette, "fluidFlowXPalette", blockStatePalette.length);
         fluidFlowZPalette = copyByteArray(fluidFlowZPalette, "fluidFlowZPalette", blockStatePalette.length);
         mapColorPalette = copyIntArray(mapColorPalette, "mapColorPalette", blockStatePalette.length);
+        blockTintLayer0Palette = copyBlockTintLayerArray(blockTintLayer0Palette, "blockTintLayer0Palette", blockStatePalette.length);
+        blockTintLayer1Palette = copyBlockTintLayerArray(blockTintLayer1Palette, "blockTintLayer1Palette", blockStatePalette.length);
+        blockTintLayer2Palette = copyBlockTintLayerArray(blockTintLayer2Palette, "blockTintLayer2Palette", blockStatePalette.length);
+        blockTintLayer3Palette = copyBlockTintLayerArray(blockTintLayer3Palette, "blockTintLayer3Palette", blockStatePalette.length);
         fluidMapColorPalette = copyIntArray(fluidMapColorPalette, "fluidMapColorPalette", blockStatePalette.length);
         lightEmissionPalette = copyByteArray(lightEmissionPalette, "lightEmissionPalette", blockStatePalette.length);
         materialFlagPalette = copyByteArray(materialFlagPalette, "materialFlagPalette", blockStatePalette.length);
@@ -69,6 +77,10 @@ public record SectionEncodedSnapshot(
                 new byte[blockStatePalette.length],
                 new byte[blockStatePalette.length],
                 new int[blockStatePalette.length],
+                defaultBlockTintLayerPalette(blockStatePalette.length),
+                defaultBlockTintLayerPalette(blockStatePalette.length),
+                defaultBlockTintLayerPalette(blockStatePalette.length),
+                defaultBlockTintLayerPalette(blockStatePalette.length),
                 new int[blockStatePalette.length],
                 new byte[blockStatePalette.length],
                 defaultMaterialFlags(blockStatePalette, fluidAmountPalette),
@@ -98,6 +110,10 @@ public record SectionEncodedSnapshot(
                     snapshot.fluidFlowXAtLinearIndex(index),
                     snapshot.fluidFlowZAtLinearIndex(index),
                     snapshot.mapColorAtLinearIndex(index),
+                    snapshot.blockTintLayerColorAtLinearIndex(index, 0),
+                    snapshot.blockTintLayerColorAtLinearIndex(index, 1),
+                    snapshot.blockTintLayerColorAtLinearIndex(index, 2),
+                    snapshot.blockTintLayerColorAtLinearIndex(index, 3),
                     snapshot.fluidMapColorAtLinearIndex(index),
                     snapshot.lightEmissionAtLinearIndex(index),
                     snapshot.materialFlagsAtLinearIndex(index),
@@ -126,6 +142,10 @@ public record SectionEncodedSnapshot(
         byte[] fluidFlowXPalette = new byte[palette.size()];
         byte[] fluidFlowZPalette = new byte[palette.size()];
         int[] mapColorPalette = new int[palette.size()];
+        int[] blockTintLayer0Palette = new int[palette.size()];
+        int[] blockTintLayer1Palette = new int[palette.size()];
+        int[] blockTintLayer2Palette = new int[palette.size()];
+        int[] blockTintLayer3Palette = new int[palette.size()];
         int[] fluidMapColorPalette = new int[palette.size()];
         byte[] lightEmissionPalette = new byte[palette.size()];
         byte[] materialFlagPalette = new byte[palette.size()];
@@ -139,6 +159,10 @@ public record SectionEncodedSnapshot(
             fluidFlowXPalette[paletteIndex] = (byte) entry.getKey().fluidFlowX();
             fluidFlowZPalette[paletteIndex] = (byte) entry.getKey().fluidFlowZ();
             mapColorPalette[paletteIndex] = entry.getKey().mapColor();
+            blockTintLayer0Palette[paletteIndex] = entry.getKey().blockTintLayer0Color();
+            blockTintLayer1Palette[paletteIndex] = entry.getKey().blockTintLayer1Color();
+            blockTintLayer2Palette[paletteIndex] = entry.getKey().blockTintLayer2Color();
+            blockTintLayer3Palette[paletteIndex] = entry.getKey().blockTintLayer3Color();
             fluidMapColorPalette[paletteIndex] = entry.getKey().fluidMapColor();
             lightEmissionPalette[paletteIndex] = (byte) entry.getKey().lightEmission();
             materialFlagPalette[paletteIndex] = (byte) entry.getKey().materialFlags();
@@ -154,6 +178,10 @@ public record SectionEncodedSnapshot(
                 fluidFlowXPalette,
                 fluidFlowZPalette,
                 mapColorPalette,
+                blockTintLayer0Palette,
+                blockTintLayer1Palette,
+                blockTintLayer2Palette,
+                blockTintLayer3Palette,
                 fluidMapColorPalette,
                 lightEmissionPalette,
                 materialFlagPalette,
@@ -213,6 +241,17 @@ public record SectionEncodedSnapshot(
         return fluidMapColorPalette[paletteIndex];
     }
 
+    public int blockTintLayerColorAt(int x, int y, int z, int tintLayer) {
+        int paletteIndex = paletteIndexAtLinearIndex(SectionVoxelSnapshot.localBlockIndex(x, y, z));
+        return switch (tintLayer) {
+            case 0 -> blockTintLayer0Palette[paletteIndex];
+            case 1 -> blockTintLayer1Palette[paletteIndex];
+            case 2 -> blockTintLayer2Palette[paletteIndex];
+            case 3 -> blockTintLayer3Palette[paletteIndex];
+            default -> SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR;
+        };
+    }
+
     public int lightEmissionAt(int x, int y, int z) {
         int paletteIndex = paletteIndexAtLinearIndex(SectionVoxelSnapshot.localBlockIndex(x, y, z));
         return Byte.toUnsignedInt(lightEmissionPalette[paletteIndex]);
@@ -236,6 +275,10 @@ public record SectionEncodedSnapshot(
                 + fluidFlowXPalette.length
                 + fluidFlowZPalette.length
                 + Integer.BYTES * mapColorPalette.length
+                + Integer.BYTES * blockTintLayer0Palette.length
+                + Integer.BYTES * blockTintLayer1Palette.length
+                + Integer.BYTES * blockTintLayer2Palette.length
+                + Integer.BYTES * blockTintLayer3Palette.length
                 + Integer.BYTES * fluidMapColorPalette.length
                 + lightEmissionPalette.length
                 + materialFlagPalette.length
@@ -277,6 +320,26 @@ public record SectionEncodedSnapshot(
     @Override
     public int[] mapColorPalette() {
         return Arrays.copyOf(mapColorPalette, mapColorPalette.length);
+    }
+
+    @Override
+    public int[] blockTintLayer0Palette() {
+        return Arrays.copyOf(blockTintLayer0Palette, blockTintLayer0Palette.length);
+    }
+
+    @Override
+    public int[] blockTintLayer1Palette() {
+        return Arrays.copyOf(blockTintLayer1Palette, blockTintLayer1Palette.length);
+    }
+
+    @Override
+    public int[] blockTintLayer2Palette() {
+        return Arrays.copyOf(blockTintLayer2Palette, blockTintLayer2Palette.length);
+    }
+
+    @Override
+    public int[] blockTintLayer3Palette() {
+        return Arrays.copyOf(blockTintLayer3Palette, blockTintLayer3Palette.length);
     }
 
     @Override
@@ -351,6 +414,17 @@ public record SectionEncodedSnapshot(
         return Arrays.copyOf(source, source.length);
     }
 
+    private static int[] copyBlockTintLayerArray(int[] source, String name, int expectedLength) {
+        int[] copy = copyIntArray(source, name, expectedLength);
+        for (int index = 0; index < copy.length; index++) {
+            int color = copy[index];
+            if (color != SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR) {
+                copy[index] = color & SectionVoxelSnapshot.MAP_COLOR_RGB_MASK;
+            }
+        }
+        return copy;
+    }
+
     private static byte[] copyByteArray(byte[] source, String name, int expectedLength) {
         Objects.requireNonNull(source, name);
         if (source.length != expectedLength) {
@@ -380,6 +454,12 @@ public record SectionEncodedSnapshot(
         byte[] shadeBrightnessPalette = new byte[paletteSize];
         Arrays.fill(shadeBrightnessPalette, (byte) 255);
         return shadeBrightnessPalette;
+    }
+
+    private static int[] defaultBlockTintLayerPalette(int paletteSize) {
+        int[] colors = new int[paletteSize];
+        Arrays.fill(colors, SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR);
+        return colors;
     }
 
     private static int[] defaultFluidBlockStatePalette(int[] blockStatePalette, byte[] fluidAmountPalette) {
@@ -420,6 +500,10 @@ public record SectionEncodedSnapshot(
             int fluidFlowX,
             int fluidFlowZ,
             int mapColor,
+            int blockTintLayer0Color,
+            int blockTintLayer1Color,
+            int blockTintLayer2Color,
+            int blockTintLayer3Color,
             int fluidMapColor,
             int lightEmission,
             int materialFlags,
@@ -438,6 +522,10 @@ public record SectionEncodedSnapshot(
             if (fluidFlowZ < Byte.MIN_VALUE || fluidFlowZ > Byte.MAX_VALUE) {
                 throw new IllegalArgumentException("fluidFlowZ must be signed byte compatible: " + fluidFlowZ);
             }
+            validateBlockTintLayerColor(blockTintLayer0Color, "blockTintLayer0Color");
+            validateBlockTintLayerColor(blockTintLayer1Color, "blockTintLayer1Color");
+            validateBlockTintLayerColor(blockTintLayer2Color, "blockTintLayer2Color");
+            validateBlockTintLayerColor(blockTintLayer3Color, "blockTintLayer3Color");
             if (lightEmission < 0 || lightEmission > 255) {
                 throw new IllegalArgumentException("lightEmission must be unsigned byte compatible: " + lightEmission);
             }
@@ -446,6 +534,13 @@ public record SectionEncodedSnapshot(
             }
             if (shadeBrightness < 0 || shadeBrightness > 255) {
                 throw new IllegalArgumentException("shadeBrightness must be unsigned byte compatible: " + shadeBrightness);
+            }
+        }
+
+        private static void validateBlockTintLayerColor(int color, String name) {
+            if (color != SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR
+                    && (color & ~SectionVoxelSnapshot.MAP_COLOR_RGB_MASK) != 0) {
+                throw new IllegalArgumentException(name + " must be RGB24 or NO_BLOCK_TINT_LAYER_COLOR: " + color);
             }
         }
     }

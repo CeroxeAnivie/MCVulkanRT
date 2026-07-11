@@ -1,7 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
 import java.util.LinkedHashMap;
-import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -11,7 +11,7 @@ public final class SectionMeshCache {
     private final SectionMeshBuilder builder;
     private final SceneCacheBudget budget;
     private final Map<SectionKey, SectionTriangleMesh> sections = new LinkedHashMap<>(16, 0.75f, true);
-    private final Set<SectionKey> knownRenderableSections = new HashSet<>();
+    private final Set<SectionKey> knownRenderableSections = new LinkedHashSet<>();
     private long appliedBatches;
     private long builtSections;
     private long removedSections;
@@ -21,6 +21,7 @@ public final class SectionMeshCache {
     private long cachedEstimatedBytes;
     private long peakCachedEstimatedBytes;
     private long fullResyncClears;
+    private long knownRenderableRevision;
 
     public SectionMeshCache() {
         this(new SectionMeshBuilder(), SceneCacheBudget.DEFAULT);
@@ -66,6 +67,7 @@ public final class SectionMeshCache {
         synchronized (lock) {
             if (fullResyncRequested) {
                 sections.clear();
+                knownRenderableRevision++;
                 knownRenderableSections.clear();
                 cachedEstimatedBytes = 0L;
                 fullResyncClears++;
@@ -121,12 +123,34 @@ public final class SectionMeshCache {
         }
     }
 
+    public long knownRenderableSectionRevision() {
+        synchronized (lock) {
+            return knownRenderableRevision;
+        }
+    }
+
+    public RenderableSectionsSnapshot snapshotKnownRenderableSections() {
+        synchronized (lock) {
+            return new RenderableSectionsSnapshot(knownRenderableRevision, knownRenderableSections);
+        }
+    }
+
     public BackfillBatch snapshotRenderableBackfill(
             Set<SectionKey> excludedSectionKeys,
             int maxSections,
             long maxEstimatedBytes
     ) {
+        return snapshotRenderableBackfill(excludedSectionKeys, Set.of(), maxSections, maxEstimatedBytes);
+    }
+
+    public BackfillBatch snapshotRenderableBackfill(
+            Set<SectionKey> excludedSectionKeys,
+            Set<SectionKey> eligibleSectionKeys,
+            int maxSections,
+            long maxEstimatedBytes
+    ) {
         Objects.requireNonNull(excludedSectionKeys, "excludedSectionKeys");
+        Objects.requireNonNull(eligibleSectionKeys, "eligibleSectionKeys");
         if (maxSections <= 0) {
             throw new IllegalArgumentException("maxSections must be positive");
         }
@@ -135,17 +159,27 @@ public final class SectionMeshCache {
         }
 
         Set<SectionKey> excluded = Set.copyOf(excludedSectionKeys);
+        Set<SectionKey> eligible = Set.copyOf(eligibleSectionKeys);
         synchronized (lock) {
             Map<SectionKey, SectionTriangleMesh> selected = new LinkedHashMap<>();
             int trianglesInBatch = 0;
             long estimatedBytesInBatch = 0L;
-            for (Map.Entry<SectionKey, SectionTriangleMesh> entry : sections.entrySet()) {
-                if (excluded.contains(entry.getKey())) {
+            /*
+             * RT backfill only needs renderable meshes. Iterating the full LRU
+             * map repeatedly makes stable worlds pay for empty and stale staging
+             * entries every frame. Keep the authority in the mesh map, but drive
+             * the scan from the compact renderable-key set.
+             */
+            for (SectionKey key : knownRenderableSections) {
+                if (excluded.contains(key)) {
+                    continue;
+                }
+                if (!eligible.isEmpty() && !eligible.contains(key)) {
                     continue;
                 }
 
-                SectionTriangleMesh mesh = entry.getValue();
-                if (mesh.triangleCount() <= 0) {
+                SectionTriangleMesh mesh = sections.get(key);
+                if (mesh == null || mesh.triangleCount() <= 0) {
                     continue;
                 }
 
@@ -156,7 +190,7 @@ public final class SectionMeshCache {
                     break;
                 }
 
-                selected.put(entry.getKey(), mesh);
+                selected.put(key, mesh);
                 trianglesInBatch += mesh.triangleCount();
                 estimatedBytesInBatch += meshBytes;
                 if (selected.size() >= maxSections || estimatedBytesInBatch >= maxEstimatedBytes) {
@@ -178,10 +212,15 @@ public final class SectionMeshCache {
         if (previous != null) {
             cachedEstimatedBytes -= previous.estimatedBytes();
         }
-        if (mesh.triangleCount() > 0) {
+        boolean wasRenderable = knownRenderableSections.contains(key);
+        boolean isRenderable = mesh.triangleCount() > 0;
+        if (isRenderable) {
             knownRenderableSections.add(key);
         } else {
             knownRenderableSections.remove(key);
+        }
+        if (wasRenderable != isRenderable) {
+            knownRenderableRevision++;
         }
         cachedEstimatedBytes += mesh.estimatedBytes();
         peakCachedEstimatedBytes = Math.max(peakCachedEstimatedBytes, cachedEstimatedBytes);
@@ -195,7 +234,9 @@ public final class SectionMeshCache {
                 cachedEstimatedBytes -= removed.estimatedBytes();
                 removedInBatch++;
             }
-            knownRenderableSections.remove(key);
+            if (knownRenderableSections.remove(key)) {
+                knownRenderableRevision++;
+            }
         }
         return removedInBatch;
     }
@@ -283,6 +324,15 @@ public final class SectionMeshCache {
 
         public boolean isEmpty() {
             return meshes.isEmpty();
+        }
+    }
+
+    public record RenderableSectionsSnapshot(long revision, Set<SectionKey> sectionKeys) {
+        public RenderableSectionsSnapshot {
+            if (revision < 0L) {
+                throw new IllegalArgumentException("renderable section revision must not be negative");
+            }
+            sectionKeys = Set.copyOf(sectionKeys);
         }
     }
 

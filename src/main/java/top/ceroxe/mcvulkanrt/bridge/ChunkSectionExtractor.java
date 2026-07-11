@@ -4,6 +4,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.color.block.BlockColors;
 import net.minecraft.client.color.block.BlockTintSource;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
+import net.minecraft.client.renderer.block.FluidModel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.level.ChunkPos;
@@ -112,6 +113,10 @@ public final class ChunkSectionExtractor {
             byte[] fluidFlowX = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
             byte[] fluidFlowZ = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
             int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+            int[] blockTintLayer0Colors = SectionVoxelSnapshot.defaultBlockTintLayerColors();
+            int[] blockTintLayer1Colors = SectionVoxelSnapshot.defaultBlockTintLayerColors();
+            int[] blockTintLayer2Colors = SectionVoxelSnapshot.defaultBlockTintLayerColors();
+            int[] blockTintLayer3Colors = SectionVoxelSnapshot.defaultBlockTintLayerColors();
             int[] fluidMapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
             byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
             byte[] materialFlags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
@@ -133,6 +138,10 @@ public final class ChunkSectionExtractor {
                         blockStateIds[index] = facts.blockStateId();
                         blockPos.set((key.x() << 4) + x, (key.y() << 4) + y, (key.z() << 4) + z);
                         mapColors[index] = extractTintMapColorAndLight(state, level, blockPos);
+                        blockTintLayer0Colors[index] = extractBlockTintLayerColor(state, level, blockPos, 0);
+                        blockTintLayer1Colors[index] = extractBlockTintLayerColor(state, level, blockPos, 1);
+                        blockTintLayer2Colors[index] = extractBlockTintLayerColor(state, level, blockPos, 2);
+                        blockTintLayer3Colors[index] = extractBlockTintLayerColor(state, level, blockPos, 3);
                         lightEmissions[index] = facts.lightEmission();
                         shadeBrightnesses[index] = packShadeBrightness(state, level, blockPos);
 
@@ -145,7 +154,13 @@ public final class ChunkSectionExtractor {
                                 BlockState fluidBlockState = fluid.createLegacyBlock();
                                 fluidBlockStateIds[index] = Block.getId(fluidBlockState);
                                 fluidTypeIds[index] = fluidTypeFamilyIds.computeIfAbsent(fluid.getType(), ChunkSectionExtractor::fluidTypeFamilyId);
-                                fluidMapColors[index] = extractTintMapColorAndLight(fluidBlockState, level, blockPos);
+                                fluidMapColors[index] = extractFluidTintMapColorAndLight(
+                                        fluid,
+                                        state,
+                                        fluidBlockState,
+                                        level,
+                                        blockPos
+                                );
                                 Vec3 flow = fluid.getFlow(level, blockPos);
                                 fluidFlowX[index] = quantizeFluidFlow(flow == null ? 0.0D : flow.x);
                                 fluidFlowZ[index] = quantizeFluidFlow(flow == null ? 0.0D : flow.z);
@@ -165,6 +180,10 @@ public final class ChunkSectionExtractor {
                     fluidFlowX,
                     fluidFlowZ,
                     mapColors,
+                    blockTintLayer0Colors,
+                    blockTintLayer1Colors,
+                    blockTintLayer2Colors,
+                    blockTintLayer3Colors,
                     fluidMapColors,
                     lightEmissions,
                     materialFlags,
@@ -211,7 +230,20 @@ public final class ChunkSectionExtractor {
             }
         }
         int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        fillSingletonTintMapColorAndLight(state, level, key, mapColors);
+        int[] blockTintLayer0Colors = SectionVoxelSnapshot.defaultBlockTintLayerColors();
+        int[] blockTintLayer1Colors = SectionVoxelSnapshot.defaultBlockTintLayerColors();
+        int[] blockTintLayer2Colors = SectionVoxelSnapshot.defaultBlockTintLayerColors();
+        int[] blockTintLayer3Colors = SectionVoxelSnapshot.defaultBlockTintLayerColors();
+        fillSingletonBlockTintColors(
+                state,
+                level,
+                key,
+                mapColors,
+                blockTintLayer0Colors,
+                blockTintLayer1Colors,
+                blockTintLayer2Colors,
+                blockTintLayer3Colors
+        );
         int[] fluidMapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         if (hasFluid) {
             fillSingletonFluidTintMapColorAndLight(state, level, key, fluidMapColors);
@@ -231,6 +263,10 @@ public final class ChunkSectionExtractor {
                 fluidFlowX,
                 fluidFlowZ,
                 mapColors,
+                blockTintLayer0Colors,
+                blockTintLayer1Colors,
+                blockTintLayer2Colors,
+                blockTintLayer3Colors,
                 fluidMapColors,
                 lightEmissions,
                 materialFlags,
@@ -249,7 +285,7 @@ public final class ChunkSectionExtractor {
     }
 
     private static int extractTintOrMapColor(BlockState state, Level level, BlockPos pos) {
-        int tint = extractBlockTintColor(state, level, pos);
+        int tint = extractBlockTintLayerColor(state, level, pos, 0);
         if (tint != SectionVoxelSnapshot.NO_MAP_COLOR) {
             return tint;
         }
@@ -264,22 +300,62 @@ public final class ChunkSectionExtractor {
         );
     }
 
-    private static void fillSingletonTintMapColorAndLight(
+    private static int extractFluidTintMapColorAndLight(
+            FluidState fluidState,
+            BlockState hostBlockState,
+            BlockState fluidBlockState,
+            Level level,
+            BlockPos pos
+    ) {
+        return SectionVoxelSnapshot.packMapColorAndLight(
+                extractFluidTintOrMapColor(fluidState, hostBlockState, fluidBlockState, level, pos),
+                extractLight(level, LightLayer.SKY, pos),
+                extractLight(level, LightLayer.BLOCK, pos)
+        );
+    }
+
+    private static int extractFluidTintOrMapColor(
+            FluidState fluidState,
+            BlockState hostBlockState,
+            BlockState fluidBlockState,
+            Level level,
+            BlockPos pos
+    ) {
+        int tint = extractFluidTintColor(fluidState, hostBlockState, level, pos);
+        if (tint != SectionVoxelSnapshot.NO_MAP_COLOR) {
+            return tint;
+        }
+        return extractTintOrMapColor(fluidBlockState, level, pos);
+    }
+
+    private static void fillSingletonBlockTintColors(
             BlockState state,
             Level level,
             SectionKey key,
-            int[] target
+            int[] mapColors,
+            int[] blockTintLayer0Colors,
+            int[] blockTintLayer1Colors,
+            int[] blockTintLayer2Colors,
+            int[] blockTintLayer3Colors
     ) {
-        if (target.length != SectionVoxelSnapshot.BLOCKS_PER_SECTION) {
-            throw new IllegalArgumentException("singleton map color target length must match section size");
+        if (mapColors.length != SectionVoxelSnapshot.BLOCKS_PER_SECTION
+                || blockTintLayer0Colors.length != SectionVoxelSnapshot.BLOCKS_PER_SECTION
+                || blockTintLayer1Colors.length != SectionVoxelSnapshot.BLOCKS_PER_SECTION
+                || blockTintLayer2Colors.length != SectionVoxelSnapshot.BLOCKS_PER_SECTION
+                || blockTintLayer3Colors.length != SectionVoxelSnapshot.BLOCKS_PER_SECTION) {
+            throw new IllegalArgumentException("singleton block tint targets must match section size");
         }
         BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
         for (int y = 0; y < SectionVoxelSnapshot.SECTION_SIZE; y++) {
             for (int z = 0; z < SectionVoxelSnapshot.SECTION_SIZE; z++) {
                 for (int x = 0; x < SectionVoxelSnapshot.SECTION_SIZE; x++) {
                     blockPos.set((key.x() << 4) + x, (key.y() << 4) + y, (key.z() << 4) + z);
-                    target[SectionVoxelSnapshot.localBlockIndex(x, y, z)] =
-                            extractTintMapColorAndLight(state, level, blockPos);
+                    int index = SectionVoxelSnapshot.localBlockIndex(x, y, z);
+                    mapColors[index] = extractTintMapColorAndLight(state, level, blockPos);
+                    blockTintLayer0Colors[index] = extractBlockTintLayerColor(state, level, blockPos, 0);
+                    blockTintLayer1Colors[index] = extractBlockTintLayerColor(state, level, blockPos, 1);
+                    blockTintLayer2Colors[index] = extractBlockTintLayerColor(state, level, blockPos, 2);
+                    blockTintLayer3Colors[index] = extractBlockTintLayerColor(state, level, blockPos, 3);
                 }
             }
         }
@@ -305,7 +381,7 @@ public final class ChunkSectionExtractor {
                 for (int x = 0; x < SectionVoxelSnapshot.SECTION_SIZE; x++) {
                     blockPos.set((key.x() << 4) + x, (key.y() << 4) + y, (key.z() << 4) + z);
                     target[SectionVoxelSnapshot.localBlockIndex(x, y, z)] =
-                            extractTintMapColorAndLight(fluidBlockState, level, blockPos);
+                            extractFluidTintMapColorAndLight(fluid, state, fluidBlockState, level, blockPos);
                 }
             }
         }
@@ -393,31 +469,78 @@ public final class ChunkSectionExtractor {
         }
     }
 
-    private static int extractBlockTintColor(BlockState state, Level level, BlockPos pos) {
+    private static int extractBlockTintLayerColor(BlockState state, Level level, BlockPos pos, int tintLayer) {
+        if (tintLayer < 0) {
+            return SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR;
+        }
         try {
             Minecraft minecraft = Minecraft.getInstance();
             if (minecraft == null) {
-                return SectionVoxelSnapshot.NO_MAP_COLOR;
+                return missingBlockTintLayerColor(tintLayer);
             }
             BlockColors blockColors = minecraft.getBlockColors();
             if (blockColors == null) {
-                return SectionVoxelSnapshot.NO_MAP_COLOR;
+                return missingBlockTintLayerColor(tintLayer);
             }
             /*
-             * Minecraft 26.2 stores per-block tint providers as BlockTintSource
-             * lists. The current RT material table still has one tint color per
-             * block-state sample, not a per-quad tint index, so tint index 0 is the
-             * least-wrong bridge until the material table is widened. Crucially this
-             * uses the same BlockTintSource path as vanilla instead of multiplying
-             * foliage/cutout quads by unrelated MapColor values.
+             * Vanilla applies BakedQuad.MaterialInfo.tintIndex per quad. Capture the
+             * common tint layers as renderer-owned RGB values here so the async mesh
+             * path can select the right layer without reaching back into Minecraft.
              */
-            BlockTintSource tintSource = blockColors.getTintSource(state, 0);
+            BlockTintSource tintSource = blockColors.getTintSource(state, tintLayer);
             if (tintSource == null) {
-                return SectionVoxelSnapshot.NO_MAP_COLOR;
+                return missingBlockTintLayerColor(tintLayer);
             }
             int color = level instanceof BlockAndTintGetter tintGetter
                     ? tintSource.colorInWorld(state, tintGetter, pos)
                     : tintSource.color(state);
+            if (color == -1) {
+                return missingBlockTintLayerColor(tintLayer);
+            }
+            return color & 0x00FF_FFFF;
+        } catch (RuntimeException | LinkageError ex) {
+            return missingBlockTintLayerColor(tintLayer);
+        }
+    }
+
+    private static int missingBlockTintLayerColor(int tintLayer) {
+        return tintLayer == 0
+                ? SectionVoxelSnapshot.NO_MAP_COLOR
+                : SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR;
+    }
+
+    private static int extractFluidTintColor(
+            FluidState fluidState,
+            BlockState hostBlockState,
+            Level level,
+            BlockPos pos
+    ) {
+        try {
+            if (fluidState == null || fluidState.isEmpty()) {
+                return SectionVoxelSnapshot.NO_MAP_COLOR;
+            }
+            Minecraft minecraft = Minecraft.getInstance();
+            if (minecraft == null
+                    || minecraft.getModelManager() == null
+                    || minecraft.getModelManager().getFluidStateModelSet() == null) {
+                return SectionVoxelSnapshot.NO_MAP_COLOR;
+            }
+            FluidModel model = minecraft.getModelManager().getFluidStateModelSet().get(fluidState);
+            if (model == null || model.tintSource() == null) {
+                return SectionVoxelSnapshot.NO_MAP_COLOR;
+            }
+            /*
+             * Vanilla FluidRenderer does not ask the water block's terrain-particle
+             * tint for surface quads. It samples the FluidModel tint source. Keeping
+             * that distinction here prevents water, bubble columns, and modded
+             * fluids from falling back to gray sprites or unrelated block map colors.
+             */
+            int color = level instanceof BlockAndTintGetter tintGetter
+                    ? model.tintSource().colorInWorld(hostBlockState, tintGetter, pos)
+                    : model.tintSource().color(hostBlockState);
+            if (color == -1) {
+                return SectionVoxelSnapshot.NO_MAP_COLOR;
+            }
             return color & 0x00FF_FFFF;
         } catch (RuntimeException | LinkageError ex) {
             return SectionVoxelSnapshot.NO_MAP_COLOR;

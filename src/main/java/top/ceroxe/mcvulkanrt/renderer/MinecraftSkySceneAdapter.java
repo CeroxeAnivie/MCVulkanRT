@@ -14,8 +14,9 @@ import java.util.List;
  * the renderer boundary.</p>
  */
 public final class MinecraftSkySceneAdapter {
-    private static final float SUN_ANGULAR_RADIUS = 0.085F;
-    private static final float MOON_ANGULAR_RADIUS = 0.065F;
+    private static final float SKY_CELESTIAL_HEIGHT = 100.0F;
+    private static final float SUN_ANGULAR_RADIUS = angularRadiusAtVanillaSkyHeight(30.0F);
+    private static final float MOON_ANGULAR_RADIUS = angularRadiusAtVanillaSkyHeight(20.0F);
     private static final float END_SKY_ANGULAR_RADIUS = 1.0F;
     private static final int SUN_RGBA8 = rgba8(255, 242, 204, 255);
     private static final int MOON_RGBA8 = rgba8(205, 214, 255, 255);
@@ -165,6 +166,10 @@ public final class MinecraftSkySceneAdapter {
 
     private static int clampMoonPhaseIndex(int moonPhaseIndex) {
         return Math.max(0, Math.min(7, moonPhaseIndex));
+    }
+
+    private static float angularRadiusAtVanillaSkyHeight(float vanillaQuadHalfSize) {
+        return (float) Math.atan(vanillaQuadHalfSize / SKY_CELESTIAL_HEIGHT);
     }
 
     private static float clampFinite(float value, float min, float max) {

@@ -192,14 +192,14 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
 
             String summary = rtCore.summary().asLogFragment();
             require(
-                    sumSummaryLong(summary, "submittedBuilds") >= dynamicUpdates,
-                    "dynamic BLAS path did not submit each dynamic replacement"
+                    sumSummaryLong(summary, "submittedBuilds") == 1L,
+                    "legacy MODEL replacements must reuse one stable procedural BLAS"
                             + ", dynamicUpdates=" + dynamicUpdates
                             + ", summary=" + summary
             );
             require(
-                    sumSummaryLong(summary, "completedBuilds") > 0L,
-                    "dynamic BLAS path did not complete any builds under stress; summary=" + summary
+                    sumSummaryLong(summary, "completedBuilds") == 1L,
+                    "stable procedural BLAS must complete exactly once under replacement stress; summary=" + summary
             );
             require(
                     sumSummaryLong(summary, "clears") > 0L,

@@ -1,8 +1,12 @@
 package top.ceroxe.mcvulkanrt.renderer.rt;
 
+import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAsset;
+import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAssetIdAllocator;
+import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
 import top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.VanillaQuadLighting;
 
 import java.util.ArrayList;
@@ -23,7 +27,12 @@ final class RtDynamicTriangleMesh {
     private static final int VERTICES_PER_FACE = 4;
     private static final int INDICES_PER_FACE = 6;
     private static final int INTS_PER_FACE_RECORD = 12;
+    private static final int TEXTURE_INFO_TEXTURE_ID_MASK = 0x3FFF_FFFF;
+    private static final int TEXTURE_INFO_ALPHA_CUTOUT_BIT = 0x4000_0000;
+    private static final int TEXTURE_INFO_TINT_BIT = 0x8000_0000;
+    private static final DynamicMeshAsset LEGACY_MODEL_CUBE = createLegacyModelCube();
 
+    private final long assetId;
     private final long revision;
     private final float[] vertexPositions;
     private final int[] indices;
@@ -31,15 +40,20 @@ final class RtDynamicTriangleMesh {
     private final int primitiveCount;
 
     private RtDynamicTriangleMesh(
+            long assetId,
             long revision,
             float[] vertexPositions,
             int[] indices,
             RtSceneMaterialTable.SectionMaterial material,
             int primitiveCount
     ) {
+        if (assetId < 0L) {
+            throw new IllegalArgumentException("dynamic mesh asset id must not be negative");
+        }
         if (revision <= 0L) {
             throw new IllegalArgumentException("dynamic mesh revision must be positive");
         }
+        this.assetId = assetId;
         this.revision = revision;
         this.vertexPositions = Objects.requireNonNull(vertexPositions, "vertexPositions").clone();
         this.indices = Objects.requireNonNull(indices, "indices").clone();
@@ -72,7 +86,7 @@ final class RtDynamicTriangleMesh {
         }
         int tlasPrimitiveCount = 0;
         for (DynamicRenderScene.DynamicPrimitive primitive : scene.primitives()) {
-            if (primitive.usesTlasGeometry()) {
+            if (primitive.usesTlasGeometry() && primitive.meshInstance() == null) {
                 tlasPrimitiveCount++;
             }
         }
@@ -82,11 +96,143 @@ final class RtDynamicTriangleMesh {
 
         MeshBuilder builder = new MeshBuilder(scene.revision(), tlasPrimitiveCount);
         for (DynamicRenderScene.DynamicPrimitive primitive : scene.primitives()) {
-            if (primitive.usesTlasGeometry()) {
+            if (primitive.usesTlasGeometry() && primitive.meshInstance() == null) {
                 builder.addPrimitive(primitive);
             }
         }
         return builder.build();
+    }
+
+    static RtDynamicTriangleMesh fromAsset(DynamicMeshAsset asset) {
+        Objects.requireNonNull(asset, "asset");
+        DynamicMeshInstance instance = new DynamicMeshInstance(
+                asset,
+                DynamicMeshInstance.AffineTransform.identity(),
+                defaultFaceMaterials(asset.faceCount())
+        );
+        return new RtDynamicTriangleMesh(
+                asset.id(),
+                asset.revision(),
+                asset.vertexPositions(),
+                asset.indices(),
+                materialFor(asset, instance, 0x00F000F0, asset.id()),
+                1
+        );
+    }
+
+    static DynamicRenderScene.DynamicPrimitive promoteLegacyModelPrimitive(
+            DynamicRenderScene.DynamicPrimitive primitive
+    ) {
+        Objects.requireNonNull(primitive, "primitive");
+        if (!primitive.usesTlasGeometry() || primitive.meshInstance() != null) {
+            return primitive;
+        }
+        float sideLength = Math.max(primitive.radius(), 0.05F);
+        DynamicMeshInstance.AffineTransform transform = new DynamicMeshInstance.AffineTransform(
+                sideLength, 0.0F, 0.0F, finiteFloat(primitive.x(), "primitive.x"),
+                0.0F, sideLength, 0.0F, finiteFloat(primitive.y(), "primitive.y"),
+                0.0F, 0.0F, sideLength, finiteFloat(primitive.z(), "primitive.z")
+        );
+        int rgb24 = primitiveMapColor(primitive);
+        int tintRgba8 = ((rgb24 >>> 16) & 0xFF)
+                | (rgb24 & 0x00FF00)
+                | ((rgb24 & 0xFF) << 16)
+                | 0xFF00_0000;
+        DynamicMeshInstance.FaceMaterial faceMaterial = new DynamicMeshInstance.FaceMaterial(
+                Math.max(0, primitive.textureKey()),
+                RtTextureCatalog.packUv16(0.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 1.0F),
+                RtTextureCatalog.packUv16(0.0F, 1.0F),
+                tintRgba8,
+                true,
+                false,
+                false,
+                0,
+                0
+        );
+        DynamicMeshInstance meshInstance = new DynamicMeshInstance(
+                LEGACY_MODEL_CUBE,
+                transform,
+                java.util.Collections.nCopies(LEGACY_MODEL_CUBE.faceCount(), faceMaterial)
+        );
+        return new DynamicRenderScene.DynamicPrimitive(
+                primitive.id(),
+                primitive.kind(),
+                primitive.geometryKind(),
+                primitive.x(),
+                primitive.y(),
+                primitive.z(),
+                primitive.yaw(),
+                primitive.pitch(),
+                primitive.roll(),
+                primitive.radiusX(),
+                primitive.radiusY(),
+                primitive.radiusZ(),
+                primitive.materialKey(),
+                primitive.textureKey(),
+                primitive.packedLight(),
+                primitive.castsShadow(),
+                primitive.debugName(),
+                meshInstance
+        );
+    }
+
+    private static DynamicMeshAsset createLegacyModelCube() {
+        float negative = -0.5F;
+        float positive = 0.5F;
+        float[] vertices = {
+                negative, negative, negative, negative, negative, positive,
+                negative, positive, positive, negative, positive, negative,
+                positive, negative, positive, positive, negative, negative,
+                positive, positive, negative, positive, positive, positive,
+                negative, negative, negative, positive, negative, negative,
+                positive, negative, positive, negative, negative, positive,
+                negative, positive, positive, positive, positive, positive,
+                positive, positive, negative, negative, positive, negative,
+                positive, negative, negative, negative, negative, negative,
+                negative, positive, negative, positive, positive, negative,
+                negative, negative, positive, positive, negative, positive,
+                positive, positive, positive, negative, positive, positive
+        };
+        int[] indices = new int[6 * INDICES_PER_FACE];
+        for (int faceIndex = 0; faceIndex < 6; faceIndex++) {
+            int vertexBase = faceIndex * VERTICES_PER_FACE;
+            int indexBase = faceIndex * INDICES_PER_FACE;
+            indices[indexBase] = vertexBase;
+            indices[indexBase + 1] = vertexBase + 1;
+            indices[indexBase + 2] = vertexBase + 2;
+            indices[indexBase + 3] = vertexBase;
+            indices[indexBase + 4] = vertexBase + 2;
+            indices[indexBase + 5] = vertexBase + 3;
+        }
+        return new DynamicMeshAsset(
+                DynamicMeshAssetIdAllocator.next(DynamicMeshAssetIdAllocator.Domain.PROCEDURAL_MODEL),
+                1L,
+                vertices,
+                indices,
+                List.of(
+                        new DynamicMeshAsset.Face(FaceDirection.NEGATIVE_X.ordinal(), true),
+                        new DynamicMeshAsset.Face(FaceDirection.POSITIVE_X.ordinal(), true),
+                        new DynamicMeshAsset.Face(FaceDirection.NEGATIVE_Y.ordinal(), true),
+                        new DynamicMeshAsset.Face(FaceDirection.POSITIVE_Y.ordinal(), true),
+                        new DynamicMeshAsset.Face(FaceDirection.NEGATIVE_Z.ordinal(), true),
+                        new DynamicMeshAsset.Face(FaceDirection.POSITIVE_Z.ordinal(), true)
+                )
+        );
+    }
+
+    static RtSceneMaterialTable.SectionMaterial materialFor(DynamicRenderScene.DynamicPrimitive primitive) {
+        Objects.requireNonNull(primitive, "primitive");
+        DynamicMeshInstance instance = Objects.requireNonNull(
+                primitive.meshInstance(),
+                "primitive.meshInstance"
+        );
+        return materialFor(instance.asset(), instance, primitive.packedLight(), primitive.id());
+    }
+
+    long assetId() {
+        return assetId;
     }
 
     long revision() {
@@ -145,16 +291,22 @@ final class RtDynamicTriangleMesh {
             float centerY = finiteFloat(primitive.y(), "primitive.y");
             float centerZ = finiteFloat(primitive.z(), "primitive.z");
             int rgb24 = primitiveMapColor(primitive);
+            int packedMapColorAndLight = SectionVoxelSnapshot.packMapColorAndLight(
+                    rgb24,
+                    minecraftSkyLight(primitive.packedLight()),
+                    minecraftBlockLight(primitive.packedLight())
+            );
             int blockStateId = primitiveBlockStateId(primitive);
             int textureId = Math.max(0, primitive.textureKey());
-            int lightEmission = Math.max(0, Math.min(15, (primitive.packedLight() >>> 20) & 0xF));
+            int materialFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                    | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
 
             addFace(
                     FaceDirection.NEGATIVE_X,
                     blockStateId,
-                    rgb24,
+                    packedMapColorAndLight,
                     textureId,
-                    lightEmission,
+                    materialFlags,
                     centerX - halfExtent, centerY - halfExtent, centerZ - halfExtent,
                     centerX - halfExtent, centerY - halfExtent, centerZ + halfExtent,
                     centerX - halfExtent, centerY + halfExtent, centerZ + halfExtent,
@@ -163,9 +315,9 @@ final class RtDynamicTriangleMesh {
             addFace(
                     FaceDirection.POSITIVE_X,
                     blockStateId,
-                    rgb24,
+                    packedMapColorAndLight,
                     textureId,
-                    lightEmission,
+                    materialFlags,
                     centerX + halfExtent, centerY - halfExtent, centerZ + halfExtent,
                     centerX + halfExtent, centerY - halfExtent, centerZ - halfExtent,
                     centerX + halfExtent, centerY + halfExtent, centerZ - halfExtent,
@@ -174,9 +326,9 @@ final class RtDynamicTriangleMesh {
             addFace(
                     FaceDirection.NEGATIVE_Y,
                     blockStateId,
-                    rgb24,
+                    packedMapColorAndLight,
                     textureId,
-                    lightEmission,
+                    materialFlags,
                     centerX - halfExtent, centerY - halfExtent, centerZ - halfExtent,
                     centerX + halfExtent, centerY - halfExtent, centerZ - halfExtent,
                     centerX + halfExtent, centerY - halfExtent, centerZ + halfExtent,
@@ -185,9 +337,9 @@ final class RtDynamicTriangleMesh {
             addFace(
                     FaceDirection.POSITIVE_Y,
                     blockStateId,
-                    rgb24,
+                    packedMapColorAndLight,
                     textureId,
-                    lightEmission,
+                    materialFlags,
                     centerX - halfExtent, centerY + halfExtent, centerZ + halfExtent,
                     centerX + halfExtent, centerY + halfExtent, centerZ + halfExtent,
                     centerX + halfExtent, centerY + halfExtent, centerZ - halfExtent,
@@ -196,9 +348,9 @@ final class RtDynamicTriangleMesh {
             addFace(
                     FaceDirection.NEGATIVE_Z,
                     blockStateId,
-                    rgb24,
+                    packedMapColorAndLight,
                     textureId,
-                    lightEmission,
+                    materialFlags,
                     centerX + halfExtent, centerY - halfExtent, centerZ - halfExtent,
                     centerX - halfExtent, centerY - halfExtent, centerZ - halfExtent,
                     centerX - halfExtent, centerY + halfExtent, centerZ - halfExtent,
@@ -207,9 +359,9 @@ final class RtDynamicTriangleMesh {
             addFace(
                     FaceDirection.POSITIVE_Z,
                     blockStateId,
-                    rgb24,
+                    packedMapColorAndLight,
                     textureId,
-                    lightEmission,
+                    materialFlags,
                     centerX - halfExtent, centerY - halfExtent, centerZ + halfExtent,
                     centerX + halfExtent, centerY - halfExtent, centerZ + halfExtent,
                     centerX + halfExtent, centerY + halfExtent, centerZ + halfExtent,
@@ -220,9 +372,9 @@ final class RtDynamicTriangleMesh {
         private void addFace(
                 FaceDirection direction,
                 int blockStateId,
-                int rgb24,
+                int packedMapColorAndLight,
                 int textureId,
-                int lightEmission,
+                int materialFlags,
                 float x0,
                 float y0,
                 float z0,
@@ -249,19 +401,20 @@ final class RtDynamicTriangleMesh {
             indices.add(vertexBase + 3);
 
             faceRecords.add(blockStateId);
-            faceRecords.add(packFaceMetadata(0, direction.ordinal(), lightEmission, 1));
-            faceRecords.add(rgb24 & 0x00FF_FFFF);
+            /*
+             * Dynamic MODEL faces are already sampled against Minecraft light
+             * coordinates at the render boundary. Sky light is not emission:
+             * storing it as lightEmission made TLAS-promoted models glow and
+             * skipped the closest-hit path that applies vanilla lightmaps.
+             */
+            faceRecords.add(packFaceMetadata(0, direction.ordinal(), 0, materialFlags));
+            faceRecords.add(packedMapColorAndLight);
             faceRecords.add(packTextureInfo(textureId, false));
             faceRecords.add(RtTextureCatalog.packUv16(0.0F, 0.0F));
             faceRecords.add(RtTextureCatalog.packUv16(1.0F, 0.0F));
             faceRecords.add(RtTextureCatalog.packUv16(1.0F, 1.0F));
             faceRecords.add(RtTextureCatalog.packUv16(0.0F, 1.0F));
-            int smoothLight = VanillaQuadLighting.SMOOTH_LIGHT_MAX;
-            int vertexLighting = VanillaQuadLighting.packVertex(
-                    smoothLight,
-                    smoothLight,
-                    VanillaQuadLighting.cardinalShade(direction)
-            );
+            int vertexLighting = VanillaQuadLighting.packFlatVertex(packedMapColorAndLight, direction);
             faceRecords.add(vertexLighting);
             faceRecords.add(vertexLighting);
             faceRecords.add(vertexLighting);
@@ -288,6 +441,7 @@ final class RtDynamicTriangleMesh {
                 packedFaceRecords[index] = faceRecords.get(index);
             }
             return new RtDynamicTriangleMesh(
+                    0L,
                     revision,
                     packedVertices,
                     packedIndices,
@@ -324,6 +478,76 @@ final class RtDynamicTriangleMesh {
         return (red << 16) | (green << 8) | blue;
     }
 
+    private static RtSceneMaterialTable.SectionMaterial materialFor(
+            DynamicMeshAsset asset,
+            DynamicMeshInstance instance,
+            int packedLight,
+            long primitiveId
+    ) {
+        int[] faceRecords = new int[Math.multiplyExact(asset.faceCount(), INTS_PER_FACE_RECORD)];
+        for (int faceIndex = 0; faceIndex < asset.faceCount(); faceIndex++) {
+            DynamicMeshAsset.Face face = asset.faces().get(faceIndex);
+            DynamicMeshInstance.FaceMaterial material = instance.faceMaterial(faceIndex);
+            int recordOffset = faceIndex * INTS_PER_FACE_RECORD;
+            FaceDirection direction = FaceDirection.values()[face.directionOrdinal()];
+            boolean tinted = material.tinted();
+            int tintRgba8 = tinted ? material.tintRgba8() : 0xFFFF_FFFF;
+            int rgb24 = rgbaToRgb24(tintRgba8);
+            int packedMapColorAndLight = SectionVoxelSnapshot.packMapColorAndLight(
+                    rgb24,
+                    minecraftSkyLight(packedLight),
+                    minecraftBlockLight(packedLight)
+            );
+            int materialFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                    | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+            if (material.translucent()) {
+                materialFlags |= SectionVoxelSnapshot.FLAG_VANILLA_AO_TRANSLUCENT;
+            }
+            long idFold = primitiveId ^ (primitiveId >>> 32);
+            faceRecords[recordOffset] = 0x0200_0000 | ((int) idFold & 0x00FF_FFFF);
+            faceRecords[recordOffset + 1] = packFaceMetadata(
+                    0,
+                    direction.ordinal(),
+                    material.lightEmission(),
+                    materialFlags
+            );
+            faceRecords[recordOffset + 2] = packedMapColorAndLight;
+            faceRecords[recordOffset + 3] = packTextureInfo(
+                    material.textureId(),
+                    tinted,
+                    material.alphaCutout()
+            );
+            faceRecords[recordOffset + 4] = material.uv0();
+            faceRecords[recordOffset + 5] = material.uv1();
+            faceRecords[recordOffset + 6] = material.uv2();
+            faceRecords[recordOffset + 7] = material.uv3();
+            FaceDirection lightingDirection = face.shade() ? direction : FaceDirection.POSITIVE_Y;
+            int vertexLighting = VanillaQuadLighting.packFlatVertex(packedMapColorAndLight, lightingDirection);
+            faceRecords[recordOffset + 8] = vertexLighting;
+            faceRecords[recordOffset + 9] = vertexLighting;
+            faceRecords[recordOffset + 10] = vertexLighting;
+            faceRecords[recordOffset + 11] = vertexLighting;
+        }
+        return new RtSceneMaterialTable.SectionMaterial(faceRecords);
+    }
+
+    private static List<DynamicMeshInstance.FaceMaterial> defaultFaceMaterials(int faceCount) {
+        DynamicMeshInstance.FaceMaterial material = new DynamicMeshInstance.FaceMaterial(
+                0,
+                RtTextureCatalog.packUv16(0.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 1.0F),
+                RtTextureCatalog.packUv16(0.0F, 1.0F),
+                0xFFFF_FFFF,
+                false,
+                false,
+                false,
+                0,
+                0
+        );
+        return java.util.Collections.nCopies(faceCount, material);
+    }
+
     private static int packFaceMetadata(int fluidAmount, int faceDirection, int lightEmission, int materialFlags) {
         return (fluidAmount & 0xFF)
                 | ((faceDirection & 0xFF) << 8)
@@ -332,10 +556,36 @@ final class RtDynamicTriangleMesh {
     }
 
     private static int packTextureInfo(int textureId, boolean tinted) {
-        if (textureId < 0 || (textureId & 0x8000_0000) != 0) {
+        return packTextureInfo(textureId, tinted, false);
+    }
+
+    private static int packTextureInfo(int textureId, boolean tinted, boolean alphaCutout) {
+        if (textureId < 0 || (textureId & ~TEXTURE_INFO_TEXTURE_ID_MASK) != 0) {
             throw new IllegalArgumentException("invalid dynamic texture id: " + textureId);
         }
-        return textureId | (tinted ? 0x8000_0000 : 0);
+        int flags = 0;
+        if (alphaCutout) {
+            flags |= TEXTURE_INFO_ALPHA_CUTOUT_BIT;
+        }
+        if (tinted) {
+            flags |= TEXTURE_INFO_TINT_BIT;
+        }
+        return textureId | flags;
+    }
+
+    private static int rgbaToRgb24(int rgba8) {
+        int red = rgba8 & 0xFF;
+        int green = (rgba8 >>> 8) & 0xFF;
+        int blue = (rgba8 >>> 16) & 0xFF;
+        return (red << 16) | (green << 8) | blue;
+    }
+
+    private static int minecraftBlockLight(int packedLightCoords) {
+        return (packedLightCoords >>> 4) & 0x0F;
+    }
+
+    private static int minecraftSkyLight(int packedLightCoords) {
+        return (packedLightCoords >>> 20) & 0x0F;
     }
 
     private static float finiteFloat(double value, String name) {

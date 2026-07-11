@@ -3,6 +3,7 @@ package top.ceroxe.mcvulkanrt.renderer.scene;
 import java.util.HashSet;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -19,14 +20,22 @@ public final class SceneDatabase {
     private static final long MAX_SECTION_RANGE_EXPANSION = 4096L;
     private static final String REBUILD_ON_RENDER_DIRTY_PROPERTY =
             "mcvulkanrt.scene.rebuildOnRenderDirty.enabled";
+    public static final int DEFAULT_MAX_RESIDENT_SECTION_SNAPSHOTS =
+            SceneCacheBudget.DEFAULT.maxRtCachedMeshSections();
+    private static final String MAX_RESIDENT_SECTION_SNAPSHOTS_PROPERTY =
+            "mcvulkanrt.scene.maxResidentSectionSnapshots";
 
     private final Object lock = new Object();
     private final Set<SectionKey> dirtySections = new HashSet<>();
     private final Set<ChunkKey> dirtyChunks = new HashSet<>();
     private final Set<SectionKey> removedSections = new HashSet<>();
     private final Set<ChunkKey> unloadedChunks = new HashSet<>();
-    private final Map<SectionKey, SectionVoxelSnapshot> sectionSnapshots = new HashMap<>();
+    private final Map<SectionKey, SectionVoxelSnapshot> sectionSnapshots =
+            new LinkedHashMap<>(16, 0.75f, true);
     private final Map<SectionKey, Integer> sectionSourceFlags = new HashMap<>();
+    private final int maxResidentSectionSnapshots;
+    private Set<ChunkKey> visibleResidentChunks = Set.of();
+    private Set<ChunkKey> streamingResidentChunks = Set.of();
     private long sectionDirtyMarks;
     private long blockMutationMarks;
     private long chunkPacketReplacementMarks;
@@ -36,6 +45,34 @@ public final class SceneDatabase {
     private long fullResyncRequests;
     private boolean fullResyncRequested;
     private int pendingSourceFlags;
+
+    public SceneDatabase() {
+        this(configuredResidentSectionCapacity());
+    }
+
+    public static int configuredResidentSectionCapacity() {
+        return positiveIntProperty(
+                MAX_RESIDENT_SECTION_SNAPSHOTS_PROPERTY,
+                DEFAULT_MAX_RESIDENT_SECTION_SNAPSHOTS
+        );
+    }
+
+    SceneDatabase(int maxResidentSectionSnapshots) {
+        if (maxResidentSectionSnapshots <= 0) {
+            throw new IllegalArgumentException("maxResidentSectionSnapshots must be positive");
+        }
+        this.maxResidentSectionSnapshots = maxResidentSectionSnapshots;
+    }
+
+    public boolean hasPendingUpdates() {
+        synchronized (lock) {
+            return fullResyncRequested
+                    || !dirtySections.isEmpty()
+                    || !dirtyChunks.isEmpty()
+                    || !removedSections.isEmpty()
+                    || !unloadedChunks.isEmpty();
+        }
+    }
 
     public void markSectionDirty(int sectionX, int sectionY, int sectionZ) {
         synchronized (lock) {
@@ -162,20 +199,46 @@ public final class SceneDatabase {
     public void replaceChunkSnapshot(ChunkSnapshot snapshot) {
         synchronized (lock) {
             ChunkKey chunkKey = snapshot.chunkKey();
-            dirtyChunks.add(chunkKey);
             unloadedChunks.remove(chunkKey);
             Set<SectionKey> incomingSections = new HashSet<>();
+            boolean changed = false;
             for (SectionVoxelSnapshot section : snapshot.sections()) {
                 incomingSections.add(section.key());
-                replaceSectionSnapshotLocked(section, SceneUpdateBatch.sourceFlagsForChunkStreaming());
+                changed |= replaceSectionSnapshotLocked(section, SceneUpdateBatch.sourceFlagsForChunkStreaming());
             }
-            sectionSnapshotRemovals += removeStaleChunkSectionsLocked(
+            int removed = removeStaleChunkSectionsLocked(
                     chunkKey,
                     incomingSections,
                     SceneUpdateBatch.sourceFlagsForChunkStreaming()
             );
+            sectionSnapshotRemovals += removed;
+            if (changed || removed > 0) {
+                dirtyChunks.add(chunkKey);
+            }
             chunkSnapshotReplacements++;
-            pendingSourceFlags |= SceneUpdateBatch.sourceFlagsForChunkStreaming();
+        }
+    }
+
+    public void replaceStreamingChunkSnapshot(ChunkSnapshot snapshot) {
+        synchronized (lock) {
+            ChunkKey chunkKey = snapshot.chunkKey();
+            unloadedChunks.remove(chunkKey);
+            Set<SectionKey> incomingSections = new HashSet<>();
+            boolean changed = false;
+            for (SectionVoxelSnapshot section : snapshot.sections()) {
+                incomingSections.add(section.key());
+                changed |= replaceSectionSnapshotLocked(section, SceneUpdateBatch.sourceFlagsForChunkStreaming());
+            }
+            int removed = removeStaleChunkSectionsLocked(
+                    chunkKey,
+                    incomingSections,
+                    SceneUpdateBatch.sourceFlagsForChunkStreaming()
+            );
+            sectionSnapshotRemovals += removed;
+            if (changed || removed > 0) {
+                dirtyChunks.add(chunkKey);
+            }
+            chunkSnapshotReplacements++;
         }
     }
 
@@ -205,6 +268,47 @@ public final class SceneDatabase {
     public SceneUpdateBatch snapshotPendingUpdates() {
         synchronized (lock) {
             return batchLocked();
+        }
+    }
+
+    public Set<SectionKey> snapshotPendingSectionKeys() {
+        synchronized (lock) {
+            Set<SectionKey> pendingKeys = new HashSet<>(dirtySections);
+            pendingKeys.addAll(removedSections);
+            return Set.copyOf(pendingKeys);
+        }
+    }
+
+    public void updateResidentSectionPins(Set<SectionKey> visibleSectionKeys) {
+        Objects.requireNonNull(visibleSectionKeys, "visibleSectionKeys");
+        synchronized (lock) {
+            Set<ChunkKey> visibleChunkKeys = new HashSet<>();
+            for (SectionKey visibleSectionKey : visibleSectionKeys) {
+                visibleChunkKeys.add(visibleSectionKey.chunkKey());
+            }
+            visibleResidentChunks = Set.copyOf(visibleChunkKeys);
+            evictNonResidentSourcesLocked();
+        }
+    }
+
+    public void updateResidentChunkPins(Set<ChunkKey> residentChunkKeys) {
+        Objects.requireNonNull(residentChunkKeys, "residentChunkKeys");
+        synchronized (lock) {
+            streamingResidentChunks = Set.copyOf(residentChunkKeys);
+            evictNonResidentSourcesLocked();
+        }
+    }
+
+    int residentSectionCount() {
+        synchronized (lock) {
+            return sectionSnapshots.size();
+        }
+    }
+
+    boolean hasResidentSection(SectionKey key) {
+        Objects.requireNonNull(key, "key");
+        synchronized (lock) {
+            return sectionSnapshots.containsKey(key);
         }
     }
 
@@ -256,6 +360,8 @@ public final class SceneDatabase {
             unloadedChunks.clear();
             sectionSnapshots.clear();
             sectionSourceFlags.clear();
+            visibleResidentChunks = Set.of();
+            streamingResidentChunks = Set.of();
             fullResyncRequested = false;
             pendingSourceFlags = 0;
         }
@@ -278,19 +384,60 @@ public final class SceneDatabase {
         mergeSectionSourceFlags(key, sourceFlags);
     }
 
-    private void replaceSectionSnapshotLocked(SectionVoxelSnapshot snapshot, int sourceFlags) {
+    private boolean replaceSectionSnapshotLocked(SectionVoxelSnapshot snapshot, int sourceFlags) {
         SectionKey key = snapshot.key();
         ChunkKey chunkKey = key.chunkKey();
-        pendingSourceFlags |= sourceFlags;
         if (unloadedChunks.contains(chunkKey)) {
-            return;
+            return false;
         }
+        SectionVoxelSnapshot previous = sectionSnapshots.get(key);
+        if (previous != null && previous.hasSameVoxelContent(snapshot)) {
+            return false;
+        }
+        int effectiveSourceFlags = sourceFlags;
+        boolean materialOnly = previous != null && previous.hasSameGeometryContent(snapshot);
+        if (materialOnly) {
+            effectiveSourceFlags = SceneUpdateBatch.sourceFlagsForMaterialOnly(sourceFlags);
+        }
+        pendingSourceFlags |= effectiveSourceFlags;
         sectionSnapshots.put(key, snapshot);
         dirtySections.add(key);
         dirtyChunks.add(chunkKey);
         removedSections.remove(key);
-        mergeSectionSourceFlags(key, sourceFlags);
-        markExistingNeighborSectionsDirtyLocked(key, sourceFlags);
+        mergeSectionSourceFlags(key, effectiveSourceFlags);
+        if (!materialOnly) {
+            markExistingNeighborSectionsDirtyLocked(key, sourceFlags);
+        }
+        evictNonResidentSourcesLocked();
+        return true;
+    }
+
+    private void evictNonResidentSourcesLocked() {
+        while (sectionSnapshots.size() > maxResidentSectionSnapshots) {
+            boolean evicted = false;
+            Iterator<Map.Entry<SectionKey, SectionVoxelSnapshot>> iterator = sectionSnapshots.entrySet().iterator();
+            while (iterator.hasNext()) {
+                SectionKey key = iterator.next().getKey();
+                if (visibleResidentChunks.contains(key.chunkKey())
+                        || streamingResidentChunks.contains(key.chunkKey())) {
+                    continue;
+                }
+                iterator.remove();
+                dirtySections.remove(key);
+                sectionSourceFlags.remove(key);
+                if (!unloadedChunks.contains(key.chunkKey())) {
+                    removedSections.add(key);
+                    dirtyChunks.add(key.chunkKey());
+                    pendingSourceFlags |= SceneUpdateBatch.sourceFlagsForChunkStreaming();
+                    sectionSnapshotRemovals++;
+                }
+                evicted = true;
+                break;
+            }
+            if (!evicted) {
+                return;
+            }
+        }
     }
 
     private void removeSectionSnapshotLocked(SectionKey key, int sourceFlags) {
@@ -431,7 +578,8 @@ public final class SceneDatabase {
                 | SceneUpdateBatch.SOURCE_BLOCK_MUTATION
                 | SceneUpdateBatch.SOURCE_CHUNK_STREAMING
                 | SceneUpdateBatch.SOURCE_SECTION_REMOVAL
-                | SceneUpdateBatch.SOURCE_FULL_RESYNC);
+                | SceneUpdateBatch.SOURCE_FULL_RESYNC
+                | SceneUpdateBatch.SOURCE_MATERIAL_ONLY);
     }
 
     private static Map<FaceDirection, SectionVoxelSnapshot> faceNeighbors(SectionNeighborhood neighborhood) {
@@ -487,5 +635,18 @@ public final class SceneDatabase {
 
     private static boolean rebuildOnRenderDirtyEnabled() {
         return Boolean.getBoolean(REBUILD_ON_RENDER_DIRTY_PROPERTY);
+    }
+
+    private static int positiveIntProperty(String name, int defaultValue) {
+        String value = System.getProperty(name);
+        if (value == null || value.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            int parsed = Integer.parseInt(value);
+            return parsed > 0 ? parsed : defaultValue;
+        } catch (NumberFormatException ignored) {
+            return defaultValue;
+        }
     }
 }

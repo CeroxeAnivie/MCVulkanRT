@@ -84,7 +84,11 @@ public final class SectionMeshBuilder {
             faceBlockStateIds[faceIndex] = face.blockStateId();
             faceFluidAmounts[faceIndex] = (byte) face.fluidAmount();
             faceDirections[faceIndex] = (byte) emission.direction().ordinal();
-            faceMapColors[faceIndex] = face.mapColor();
+            int tintColor = tintColorForTexture(face, texture);
+            boolean applyTint = texture.tinted() && tintColor != SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR;
+            faceMapColors[faceIndex] = applyTint
+                    ? SectionVoxelSnapshot.replaceMapColorRgb(face.mapColor(), tintColor)
+                    : face.mapColor();
             faceVertexLighting0[faceIndex] = faceVertexLighting(face.vertexLighting0(), emission.direction(), texture);
             faceVertexLighting1[faceIndex] = faceVertexLighting(face.vertexLighting1(), emission.direction(), texture);
             faceVertexLighting2[faceIndex] = faceVertexLighting(face.vertexLighting2(), emission.direction(), texture);
@@ -97,7 +101,7 @@ public final class SectionMeshBuilder {
             faceUv1[faceIndex] = uvTexture.uv1();
             faceUv2[faceIndex] = uvTexture.uv2();
             faceUv3[faceIndex] = uvTexture.uv3();
-            faceTintFlags[faceIndex] = (byte) (texture.tinted() ? 1 : 0);
+            faceTintFlags[faceIndex] = (byte) (applyTint ? 1 : 0);
             faceAlphaCutoutFlags[faceIndex] = (byte) (texture.alphaCutout() ? 1 : 0);
         }
 
@@ -228,9 +232,29 @@ public final class SectionMeshBuilder {
                 texture.uv2(),
                 texture.uv3(),
                 true,
+                0,
                 texture.alphaCutout(),
                 texture.shade()
         );
+    }
+
+    private static int tintColorForTexture(SectionFace face, RtTextureCatalog.FaceTexture texture) {
+        if (!texture.tinted()) {
+            return SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR;
+        }
+        if ((face.materialFlags() & SectionVoxelSnapshot.FLAG_LIQUID) != 0 && face.fluidAmount() > 0) {
+            int fluidTint = SectionVoxelSnapshot.mapColorRgb(face.mapColor());
+            return fluidTint == SectionVoxelSnapshot.NO_MAP_COLOR
+                    ? SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR
+                    : fluidTint;
+        }
+        return switch (texture.tintIndex()) {
+            case 0 -> face.blockTintLayer0Color();
+            case 1 -> face.blockTintLayer1Color();
+            case 2 -> face.blockTintLayer2Color();
+            case 3 -> face.blockTintLayer3Color();
+            default -> SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR;
+        };
     }
 
     private static RtTextureCatalog.FaceTexture fluidUvTexture(
@@ -262,6 +286,7 @@ public final class SectionMeshBuilder {
                     RtTextureCatalog.packUv16(1.0F, 0.0F),
                     RtTextureCatalog.packUv16(0.0F, 0.0F),
                     texture.tinted(),
+                    texture.tintIndex(),
                     texture.alphaCutout(),
                     texture.shade()
             );
@@ -293,6 +318,7 @@ public final class SectionMeshBuilder {
                 vanillaU11,
                 vanillaU00,
                 texture.tinted(),
+                texture.tintIndex(),
                 texture.alphaCutout(),
                 texture.shade()
         );
@@ -311,6 +337,7 @@ public final class SectionMeshBuilder {
                 RtTextureCatalog.packUv16(0.0F, v2),
                 RtTextureCatalog.packUv16(0.5F, v3),
                 texture.tinted(),
+                texture.tintIndex(),
                 texture.alphaCutout(),
                 texture.shade()
         );

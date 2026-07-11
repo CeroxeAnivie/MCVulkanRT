@@ -12,8 +12,10 @@ public final class RtTextureCatalogSelfTest {
         reordersQuadUvsToGeneratedFaceVertexOrder();
         acceptsSixteenUnitModelCoordinates();
         keepsTranslucentLayersOutOfAlphaCutoutAnyHit();
+        computesAlphaCutoutFromQuadUvRegion();
         updatesScopedTexturePixelsAndRevision();
         advancesAnimatedTexturePixelsOnCatalogTicks();
+        preservesLoadedAnimatedTextureMetadataDuringRegistration();
         rejectsMalformedUvReorderInputs();
         System.out.println("RtTextureCatalogSelfTest passed");
     }
@@ -109,6 +111,104 @@ public final class RtTextureCatalogSelfTest {
         );
     }
 
+    private static void computesAlphaCutoutFromQuadUvRegion() {
+        try (RtTextureCatalog.TestTextureScope scope = RtTextureCatalog.installTestTexturesForSelfTest(List.of(
+                new RtTextureCatalog.TestTexture(
+                        "mcvulkanrt:selftest/region_cutout",
+                        4,
+                        4,
+                        new int[]{
+                                rgba8(255, 0, 0, 255), rgba8(255, 0, 0, 255), rgba8(255, 0, 0, 255), rgba8(0, 0, 0, 0),
+                                rgba8(255, 0, 0, 255), rgba8(255, 0, 0, 255), rgba8(255, 0, 0, 255), rgba8(0, 0, 0, 0),
+                                rgba8(255, 0, 0, 255), rgba8(255, 0, 0, 255), rgba8(255, 0, 0, 255), rgba8(0, 0, 0, 0),
+                                rgba8(255, 0, 0, 255), rgba8(255, 0, 0, 255), rgba8(255, 0, 0, 255), rgba8(0, 0, 0, 0)
+                        }
+                )
+        ))) {
+            int textureId = scope.textureId("mcvulkanrt:selftest/region_cutout");
+            int opaque0 = RtTextureCatalog.packUv16(0.0F, 0.0F);
+            int opaque1 = RtTextureCatalog.packUv16(0.5F, 0.0F);
+            int opaque2 = RtTextureCatalog.packUv16(0.5F, 1.0F);
+            int opaque3 = RtTextureCatalog.packUv16(0.0F, 1.0F);
+            int cutout0 = RtTextureCatalog.packUv16(0.75F, 0.0F);
+            int cutout1 = RtTextureCatalog.packUv16(1.0F, 0.0F);
+            int cutout2 = RtTextureCatalog.packUv16(1.0F, 1.0F);
+            int cutout3 = RtTextureCatalog.packUv16(0.75F, 1.0F);
+
+            require(
+                    !RtTextureCatalog.textureRegionHasAlphaCutoutTexels(textureId, opaque0, opaque1, opaque2, opaque3),
+                    "opaque UV island must not inherit alpha-cutout from unused transparent texels"
+            );
+            require(
+                    RtTextureCatalog.textureRegionHasAlphaCutoutTexels(textureId, cutout0, cutout1, cutout2, cutout3),
+                    "UV island covering alpha-zero texels must be marked alpha-cutout"
+            );
+            require(
+                    RtTextureCatalog.materialAlphaCutout(ChunkSectionLayer.CUTOUT,
+                            RtTextureCatalog.textureRegionHasAlphaCutoutTexels(textureId, cutout0, cutout1, cutout2, cutout3)),
+                    "CUTOUT layer must consume region-level alpha-zero texels"
+            );
+            require(
+                    !RtTextureCatalog.materialAlphaCutout(ChunkSectionLayer.TRANSLUCENT,
+                            RtTextureCatalog.textureRegionHasAlphaCutoutTexels(textureId, cutout0, cutout1, cutout2, cutout3)),
+                    "TRANSLUCENT layer must stay out of masked any-hit even when a region has alpha-zero texels"
+            );
+        }
+
+        try (RtTextureCatalog.TestTextureScope scope = RtTextureCatalog.installTestTexturesForSelfTest(List.of(
+                new RtTextureCatalog.TestTexture(
+                        "mcvulkanrt:selftest/region_translucent",
+                        2,
+                        2,
+                        new int[]{
+                                rgba8(80, 120, 255, 128), rgba8(80, 120, 255, 128),
+                                rgba8(80, 120, 255, 128), rgba8(80, 120, 255, 128)
+                        }
+                )
+        ))) {
+            int textureId = scope.textureId("mcvulkanrt:selftest/region_translucent");
+            int uv0 = RtTextureCatalog.packUv16(0.0F, 0.0F);
+            int uv1 = RtTextureCatalog.packUv16(1.0F, 0.0F);
+            int uv2 = RtTextureCatalog.packUv16(1.0F, 1.0F);
+            int uv3 = RtTextureCatalog.packUv16(0.0F, 1.0F);
+
+            require(
+                    !RtTextureCatalog.textureRegionHasAlphaCutoutTexels(textureId, uv0, uv1, uv2, uv3),
+                    "translucent but non-zero alpha texels must not become alpha-cutout"
+            );
+        }
+
+        try (RtTextureCatalog.TestTextureScope scope = RtTextureCatalog.installAnimatedTestTexturesForSelfTest(List.of(
+                new RtTextureCatalog.TestAnimatedTexture(
+                        "mcvulkanrt:selftest/animated_region_cutout",
+                        2,
+                        2,
+                        List.of(
+                                new int[]{
+                                        rgba8(60, 180, 80, 255), rgba8(60, 180, 80, 255),
+                                        rgba8(60, 180, 80, 255), rgba8(60, 180, 80, 255)
+                                },
+                                new int[]{
+                                        rgba8(60, 180, 80, 255), rgba8(0, 0, 0, 0),
+                                        rgba8(60, 180, 80, 255), rgba8(60, 180, 80, 255)
+                                }
+                        ),
+                        1
+                )
+        ))) {
+            int textureId = scope.textureId("mcvulkanrt:selftest/animated_region_cutout");
+            int uv0 = RtTextureCatalog.packUv16(0.5F, 0.0F);
+            int uv1 = RtTextureCatalog.packUv16(1.0F, 0.0F);
+            int uv2 = RtTextureCatalog.packUv16(1.0F, 0.5F);
+            int uv3 = RtTextureCatalog.packUv16(0.5F, 0.5F);
+
+            require(
+                    RtTextureCatalog.textureRegionHasAlphaCutoutTexels(textureId, uv0, uv1, uv2, uv3),
+                    "animated cutout regions must account for alpha-zero texels in any authored frame"
+            );
+        }
+    }
+
     private static ChunkSectionLayer optionalLayer(String name) {
         try {
             return Enum.valueOf(ChunkSectionLayer.class, name);
@@ -160,6 +260,36 @@ public final class RtTextureCatalogSelfTest {
             require(after.revision() > before.revision(), "animated texture tick must advance catalog revision");
             require(texturePixel(after, textureId, 0) == rgba8(255, 224, 32, 255),
                     "animated texture tick must publish the next frame into the RT snapshot");
+        }
+    }
+
+    private static void preservesLoadedAnimatedTextureMetadataDuringRegistration() {
+        try (RtTextureCatalog.TestTextureScope scope =
+                     RtTextureCatalog.installLoadedAnimatedTestTexturesForSelfTest(List.of(
+                             new RtTextureCatalog.TestAnimatedTexture(
+                                     "mcvulkanrt:selftest/loaded_animated_water",
+                                     1,
+                                     1,
+                                     List.of(
+                                             new int[]{rgba8(20, 72, 180, 192)},
+                                             new int[]{rgba8(32, 96, 220, 192)}
+                                     ),
+                                     1
+                             )
+                     ))) {
+            int textureId = scope.textureId("mcvulkanrt:selftest/loaded_animated_water");
+            RtTextureCatalog.Snapshot before = RtTextureCatalog.snapshot();
+            RtTextureCatalog.AnimationUpdate update = RtTextureCatalog.advanceAnimations();
+            RtTextureCatalog.Snapshot after = RtTextureCatalog.snapshot();
+
+            require(update.animatedTextures() == 1,
+                    "loaded vanilla-style texture registration must preserve animation metadata");
+            require(update.changedTextures() == 1,
+                    "loaded vanilla-style animated texture should advance on catalog ticks");
+            require(after.revision() > before.revision(),
+                    "loaded vanilla-style animated texture must advance the material catalog revision");
+            require(texturePixel(after, textureId, 0) == rgba8(32, 96, 220, 192),
+                    "loaded vanilla-style animated texture must publish its next frame");
         }
     }
 

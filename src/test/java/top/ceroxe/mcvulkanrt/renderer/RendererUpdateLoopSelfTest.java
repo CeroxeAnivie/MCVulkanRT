@@ -27,6 +27,9 @@ public final class RendererUpdateLoopSelfTest {
         drainsDynamicOnlySceneWithoutTerrainResults();
         rejectsMismatchedExplicitCommitPlans();
         drainsCollectedDynamicFactsWithoutTerrainResults();
+        drainsCollectedWeatherAndEnvironmentWithoutTerrainResults();
+        drainsFrameScopedSkyWeatherAndFogTogether();
+        publishesCollectedEnvironmentClockChurnWithoutWorldTlasWork();
         drainsFrameScopedDynamicClearWithoutRetainingOldFacts();
         directDynamicSceneDiscardsOlderCollectedFacts();
         offloadsLargeChunkSnapshotBatches();
@@ -35,6 +38,7 @@ public final class RendererUpdateLoopSelfTest {
         keepsBackpressuredRequeuesEligibleForFairDrain();
         preservesBatchSourceAcrossPendingWorkSplitsAndRequeues();
         keepsPumpingPendingWorkOnEmptySceneFrames();
+        drainsMaterialOnlySectionUpdatesWithoutMeshRebuild();
         pausesSubmissionsWhenCpuPipelineIsBackpressured();
         countsQueuedCpuWorkAsBackpressure();
         drainsCompletedBuildsWithinFrameBudget();
@@ -89,6 +93,10 @@ public final class RendererUpdateLoopSelfTest {
             require(update.frameState().equals(frameState), "dynamic-only update should carry frame state");
             require(update.commitPlan().dynamicSceneUpdate(),
                     "dynamic-only update should publish dynamic scene work in the RT commit plan");
+            require(update.commitPlan().dynamicTlasGeometryContent(),
+                    "MODEL dynamic primitives should be visible as TLAS geometry content");
+            require(update.commitPlan().hasWorldTlasWork(),
+                    "MODEL dynamic primitives should publish world TLAS work");
             require(!update.commitPlan().hasTerrainWork(),
                     "dynamic-only update must not publish terrain work in the RT commit plan");
             require(loop.lastChangedUpdate().equals(update), "last changed update should track dynamic-only frames");
@@ -100,6 +108,29 @@ public final class RendererUpdateLoopSelfTest {
             RendererFrameUpdate empty = loop.drainFrameUpdates();
             require(!empty.hasChanges(), "dynamic scene should be consumed once");
             require(empty.dynamicScene().equals(DynamicRenderScene.empty()), "empty update should not retain old dynamic content");
+        }
+    }
+
+    private static void drainsMaterialOnlySectionUpdatesWithoutMeshRebuild() {
+        SceneDatabase database = new SceneDatabase();
+        SectionKey key = new SectionKey(21, 0, 22);
+        try (RendererUpdateLoop loop = updateLoop(database, 1, 1)) {
+            database.replaceChunkSnapshot(new ChunkSnapshot(key.chunkKey(), 0, List.of(filledSection(key, 55))));
+            drainUntil(loop, update -> update.hasChanges()
+                    && update.meshResult().builtInBatch() == 1, "initial terrain section should build mesh once");
+
+            database.replaceChunkSnapshot(new ChunkSnapshot(key.chunkKey(), 0, List.of(recoloredSection(key, 55, 0x336699))));
+            RendererFrameUpdate materialOnly = drainUntil(loop, update -> update.hasChanges()
+                    && update.materialResult().encodedInBatch() == 1, "material-only section update should drain");
+
+            require(materialOnly.materialResult().encodedInBatch() == 1,
+                    "material-only update should refresh section material payload");
+            require(materialOnly.geometryResult().builtInBatch() == 0,
+                    "material-only update must not rebuild section geometry");
+            require(materialOnly.meshResult().builtInBatch() == 0,
+                    "material-only update must not rebuild mesh or BLAS input");
+            require(materialOnly.batch().hasMaterialOnlySourceForSection(key),
+                    "material-only update should carry explicit diagnostics source");
         }
     }
 
@@ -126,9 +157,11 @@ public final class RendererUpdateLoopSelfTest {
                 Set.of(),
                 Map.of(),
                 Set.of(),
+                Map.of(),
                 0,
                 0L,
                 0L,
+                false,
                 false,
                 false
         );
@@ -176,10 +209,161 @@ public final class RendererUpdateLoopSelfTest {
             require(update.dynamicScene().primitives().size() == 1, "collected primitive should drain into scene");
             require(update.dynamicScene().primitives().get(0).kind() == DynamicRenderScene.PrimitiveKind.DROPPED_ITEM,
                     "collected primitive kind should survive the update loop");
+            require(!update.commitPlan().dynamicTlasGeometryContent(),
+                    "IMPOSTOR primitives must stay on the analytic SSBO path");
+            require(!update.commitPlan().hasWorldTlasWork(),
+                    "analytic dynamic primitives must not force world TLAS work");
             require(loop.summary().contains("submittedDynamicFacts=1"),
                     "summary should count submitted dynamic facts");
             require(loop.summary().contains("dynamicCollector{revision=1"),
                     "summary should include collector drain status");
+        }
+    }
+
+    private static void drainsCollectedWeatherAndEnvironmentWithoutTerrainResults() {
+        SceneDatabase database = new SceneDatabase();
+        try (RendererUpdateLoop loop = updateLoop(database, 1, 1)) {
+            RendererFrameState frameState = frameState(29L, 1280, 720);
+            loop.updateFrameState(frameState);
+            loop.submitDynamicEnvironmentState(new DynamicRenderScene.EnvironmentState(
+                    true,
+                    0.2F,
+                    0.3F,
+                    0.4F,
+                    1.0F,
+                    8.0F,
+                    96.0F,
+                    112.0F,
+                    128.0F,
+                    160.0F,
+                    192.0F,
+                    true,
+                    0xCC8899AA,
+                    128.0F,
+                    12,
+                    2,
+                    3000L,
+                    0.25F,
+                    true
+            ));
+            loop.submitDynamicWeatherColumn(new DynamicRenderScene.WeatherColumn(
+                    DynamicRenderScene.WeatherKind.RAIN,
+                    0.0D,
+                    1.0D,
+                    62.0F,
+                    72.0F,
+                    0.0F,
+                    0.5F,
+                    0x00F000F0,
+                    0.8F
+            ));
+
+            RendererFrameUpdate update = loop.drainFrameUpdates();
+            require(update.hasChanges(), "weather/environment facts should produce a changed frame");
+            require(!update.hasTerrainChanges(), "weather/environment facts must not report terrain changes");
+            require(update.dynamicScene().weatherColumns().size() == 1, "weather column should drain into dynamic scene");
+            require(update.dynamicScene().environmentState().fogKnown(), "environment fog should drain into dynamic scene");
+            require(update.commitPlan().dynamicSceneUpdate(),
+                    "weather/environment update should publish dynamic scene work in the RT commit plan");
+            require(!update.commitPlan().dynamicTlasGeometryContent(),
+                    "weather/environment facts must not be promoted to TLAS geometry content");
+            require(!update.commitPlan().hasWorldTlasWork(),
+                    "weather/environment SSBO updates must not force world TLAS work");
+        }
+    }
+
+    private static void drainsFrameScopedSkyWeatherAndFogTogether() {
+        SceneDatabase database = new SceneDatabase();
+        try (RendererUpdateLoop loop = updateLoop(database, 1, 1)) {
+            RendererFrameState frameState = frameState(39L, 1920, 1080);
+            loop.updateFrameState(frameState);
+            loop.beginDynamicFrameCollection();
+            loop.submitDynamicCelestialBody(new DynamicRenderScene.CelestialBody(
+                    DynamicRenderScene.CelestialKind.SUN,
+                    0.0F,
+                    1.0F,
+                    0.0F,
+                    0.14F,
+                    0xFFFFF2CC,
+                    0,
+                    1.0F
+            ));
+            loop.submitDynamicLight(new DynamicRenderScene.SceneLight(
+                    0x5A5A5A5A5A5A5A5AL,
+                    DynamicRenderScene.LightKind.SKY,
+                    0.0D,
+                    0.0D,
+                    0.0D,
+                    0.0F,
+                    1.0F,
+                    0.0F,
+                    1.0F,
+                    1.0F,
+                    0xBBD7FF,
+                    false
+            ));
+            loop.submitDynamicEnvironmentState(environmentState(4096L, 0.5F, 0.85F));
+            loop.submitDynamicWeatherColumn(weatherColumn(0.9F));
+            loop.endDynamicFrameCollection();
+
+            RendererFrameUpdate update = loop.drainFrameUpdates();
+            require(update.hasDynamicSceneUpdate(), "frame-scoped sky/weather/fog must publish RT dynamic work");
+            require(update.dynamicScene().celestialBodies().size() == 1,
+                    "sun/moon facts must survive LevelRenderer frame collection");
+            require(update.dynamicScene().lights().size() == 1,
+                    "sky light must survive LevelRenderer frame collection");
+            require(update.dynamicScene().weatherColumns().size() == 1,
+                    "rain/snow columns must survive LevelRenderer frame collection");
+            require(update.dynamicScene().environmentState().fogKnown(),
+                    "fog state must survive LevelRenderer frame collection");
+            require(update.dynamicScene().environmentState().cloudKnown(),
+                    "cloud state must survive LevelRenderer frame collection");
+            require(!update.commitPlan().hasWorldTlasWork(),
+                    "sky/weather/fog frame facts must remain dynamic SSBO work, not terrain/TLAS churn");
+        }
+    }
+
+    private static void publishesCollectedEnvironmentClockChurnWithoutWorldTlasWork() {
+        SceneDatabase database = new SceneDatabase();
+        try (RendererUpdateLoop loop = updateLoop(database, 1, 1)) {
+            RendererFrameState frameState = frameState(30L, 1280, 720);
+            loop.updateFrameState(frameState);
+            loop.beginDynamicFrameCollection();
+            loop.submitDynamicEnvironmentState(environmentState(1000L, 0.1F, 1.0F));
+            loop.submitDynamicWeatherColumn(weatherColumn(0.75F));
+            loop.endDynamicFrameCollection();
+
+            RendererFrameUpdate first = loop.drainFrameUpdates();
+            require(first.hasDynamicSceneUpdate(), "first collected weather/environment frame should publish RT work");
+            require(!first.commitPlan().hasWorldTlasWork(),
+                    "MC weather/environment churn must not enter the world TLAS path");
+
+            loop.updateFrameState(frameState(31L, 1280, 720));
+            loop.beginDynamicFrameCollection();
+            loop.submitDynamicEnvironmentState(environmentState(1001L, 0.9F, 1.0F));
+            loop.submitDynamicWeatherColumn(weatherColumn(0.75F));
+            loop.endDynamicFrameCollection();
+
+            RendererFrameUpdate repeated = loop.drainFrameUpdates();
+            require(repeated.hasDynamicSceneUpdate(),
+                    "environment gameTime/partialTicks churn should keep animated cloud/fog SSBO data live");
+            require(!repeated.commitPlan().hasWorldTlasWork(),
+                    "environment clock animation must not enter the world TLAS path");
+            require(repeated.dynamicScene().revision() == first.dynamicScene().revision() + 1L,
+                    "environment clock animation should advance dynamic scene revisions without gaps");
+
+            loop.updateFrameState(frameState(32L, 1280, 720));
+            loop.beginDynamicFrameCollection();
+            loop.submitDynamicEnvironmentState(environmentState(1002L, 0.2F, 1.0F));
+            loop.submitDynamicWeatherColumn(weatherColumn(0.55F));
+            loop.endDynamicFrameCollection();
+
+            RendererFrameUpdate changed = loop.drainFrameUpdates();
+            require(changed.hasDynamicSceneUpdate(), "visible weather payload changes must still reach RT");
+            require(!changed.commitPlan().hasWorldTlasWork(),
+                    "visible weather payload changes must remain a dynamic SSBO update");
+            require(changed.dynamicScene().revision() == repeated.dynamicScene().revision() + 1L,
+                    "weather alpha changes should advance after animated environment frames");
         }
     }
 
@@ -845,6 +1029,36 @@ public final class RendererUpdateLoopSelfTest {
         return new SectionVoxelSnapshot(key, ids, fluids, false, false);
     }
 
+    private static SectionVoxelSnapshot recoloredSection(SectionKey key, int blockStateId, int rgb) {
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidBlockStateIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidMapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] flags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] shadeBrightnesses = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        java.util.Arrays.fill(ids, blockStateId);
+        java.util.Arrays.fill(mapColors, SectionVoxelSnapshot.packMapColorAndLight(rgb, 15, 0));
+        java.util.Arrays.fill(flags, (byte) (SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                | SectionVoxelSnapshot.FLAG_OCCLUDES_NEIGHBORS
+                | SectionVoxelSnapshot.FLAG_FLUID_HEIGHT_SOLID));
+        java.util.Arrays.fill(shadeBrightnesses, (byte) 255);
+        return new SectionVoxelSnapshot(
+                key,
+                ids,
+                fluidBlockStateIds,
+                fluids,
+                mapColors,
+                fluidMapColors,
+                lightEmissions,
+                flags,
+                shadeBrightnesses,
+                false,
+                false
+        );
+    }
+
     private static DynamicRenderScene representativeDynamicScene(long revision) {
         return new DynamicRenderScene(
                 revision,
@@ -880,6 +1094,48 @@ public final class RendererUpdateLoopSelfTest {
                 List.of(),
                 List.of(),
                 List.of()
+        );
+    }
+
+    private static DynamicRenderScene.EnvironmentState environmentState(
+            long gameTime,
+            float partialTicks,
+            float fogAlpha
+    ) {
+        return new DynamicRenderScene.EnvironmentState(
+                true,
+                0.2F,
+                0.3F,
+                0.4F,
+                fogAlpha,
+                8.0F,
+                96.0F,
+                112.0F,
+                128.0F,
+                160.0F,
+                192.0F,
+                true,
+                0xCC8899AA,
+                128.0F,
+                12,
+                2,
+                gameTime,
+                partialTicks,
+                true
+        );
+    }
+
+    private static DynamicRenderScene.WeatherColumn weatherColumn(float alpha) {
+        return new DynamicRenderScene.WeatherColumn(
+                DynamicRenderScene.WeatherKind.RAIN,
+                0.0D,
+                1.0D,
+                62.0F,
+                72.0F,
+                0.0F,
+                0.5F,
+                0x00F000F0,
+                alpha
         );
     }
 

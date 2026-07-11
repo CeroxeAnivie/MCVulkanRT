@@ -3,6 +3,7 @@ package top.ceroxe.mcvulkanrt.renderer;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -25,14 +26,17 @@ public final class DynamicRenderSceneCollector {
     private final LinkedHashMap<Long, DynamicRenderScene.DynamicPrimitive> primitives = new LinkedHashMap<>();
     private final LinkedHashMap<Long, DynamicRenderScene.BillboardParticle> particles = new LinkedHashMap<>();
     private final LinkedHashMap<Long, DynamicRenderScene.Beam> beams = new LinkedHashMap<>();
+    private final ArrayList<DynamicRenderScene.WeatherColumn> weatherColumns = new ArrayList<>();
     private final EnumMap<DynamicRenderScene.CelestialKind, DynamicRenderScene.CelestialBody> celestialBodies =
             new EnumMap<>(DynamicRenderScene.CelestialKind.class);
     private final LinkedHashMap<Long, DynamicRenderScene.SceneLight> lights = new LinkedHashMap<>();
+    private DynamicRenderScene.EnvironmentState environmentState = DynamicRenderScene.EnvironmentState.unknown();
     private long nextRevision = 1L;
     private boolean dirty;
     private boolean clearRequested;
     private boolean frameCollectionActive;
     private boolean lastDrainedHadRenderContent;
+    private DynamicRenderScene lastDrainedScene = DynamicRenderScene.empty();
     private Summary lastDrainSummary = Summary.empty();
 
     public DynamicRenderSceneCollector() {
@@ -61,6 +65,12 @@ public final class DynamicRenderSceneCollector {
         beams.put(fact.id(), fact);
     }
 
+    public synchronized void submitWeatherColumn(DynamicRenderScene.WeatherColumn column) {
+        DynamicRenderScene.WeatherColumn fact = Objects.requireNonNull(column, "column");
+        beginContentUpdate();
+        weatherColumns.add(fact);
+    }
+
     public synchronized void submitCelestialBody(DynamicRenderScene.CelestialBody body) {
         DynamicRenderScene.CelestialBody fact = Objects.requireNonNull(body, "body");
         beginContentUpdate();
@@ -73,6 +83,15 @@ public final class DynamicRenderSceneCollector {
         lights.put(fact.id(), fact);
     }
 
+    public synchronized void submitEnvironmentState(DynamicRenderScene.EnvironmentState state) {
+        DynamicRenderScene.EnvironmentState fact = Objects.requireNonNull(state, "state");
+        if (!fact.hasRenderContent()) {
+            return;
+        }
+        beginContentUpdate();
+        environmentState = fact;
+    }
+
     public synchronized void beginFrameCollection() {
         /*
          * Minecraft 26.2 extracts and submits non-terrain render state as a
@@ -81,12 +100,23 @@ public final class DynamicRenderSceneCollector {
          * gathered for that view. Once a hook site opts into this mode, stale
          * facts from an older frame must not survive merely because the new frame
          * contains no entities, particles, beams, or sky facts.
+         *
+         * LevelExtractor owns the normal begin hook, while LevelRenderer owns the
+         * final frame facts and replacement decision. The renderer hook must be a
+         * safe fallback when extraction injection is unavailable, so a repeated
+         * begin in the same frame is intentionally idempotent instead of clearing
+         * entity and particle facts already extracted for that frame.
          */
+        if (frameCollectionActive) {
+            return;
+        }
         primitives.clear();
         particles.clear();
         beams.clear();
+        weatherColumns.clear();
         celestialBodies.clear();
         lights.clear();
+        environmentState = DynamicRenderScene.EnvironmentState.unknown();
         clearRequested = false;
         dirty = false;
         frameCollectionActive = true;
@@ -111,10 +141,27 @@ public final class DynamicRenderSceneCollector {
         primitives.clear();
         particles.clear();
         beams.clear();
+        weatherColumns.clear();
         celestialBodies.clear();
         lights.clear();
+        environmentState = DynamicRenderScene.EnvironmentState.unknown();
         clearRequested = true;
         dirty = true;
+    }
+
+    public synchronized boolean requiresImmediateDrain() {
+        if (!dirty) {
+            return false;
+        }
+        if (clearRequested) {
+            return true;
+        }
+        for (DynamicRenderScene.DynamicPrimitive primitive : primitives.values()) {
+            if (primitive.usesTlasGeometry()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public synchronized DynamicRenderScene drain(RendererFrameState frameState) {
@@ -123,23 +170,81 @@ public final class DynamicRenderSceneCollector {
             return DynamicRenderScene.empty();
         }
 
-        long revision = nextRevision();
         if (clearRequested || totalPendingElements() == 0) {
+            long revision = nextRevision();
+            DynamicRenderScene clearScene = new DynamicRenderScene(
+                    revision,
+                    List.of(),
+                    List.of(),
+                    List.of(),
+                    List.of(),
+                    List.of(),
+                    List.of(),
+                    DynamicRenderScene.EnvironmentState.unknown()
+            );
             clearRequested = false;
             dirty = false;
             lastDrainedHadRenderContent = false;
-            lastDrainSummary = new Summary(revision, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, true);
-            return new DynamicRenderScene(revision, List.of(), List.of(), List.of(), List.of(), List.of());
+            lastDrainedScene = clearScene;
+            lastDrainSummary = new Summary(
+                    revision,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    true
+            );
+            return clearScene;
         }
 
         RendererFrameState effectiveFrameState =
                 frameState == null ? RendererFrameState.unavailable() : frameState;
-        List<DynamicRenderScene.DynamicPrimitive> selectedPrimitives = selectNearest(
-                primitives.values(),
-                limits.maxPrimitives(),
+        ArrayList<DynamicRenderScene.DynamicPrimitive> analyticCandidates = new ArrayList<>();
+        ArrayList<DynamicRenderScene.DynamicPrimitive> tlasCandidates = new ArrayList<>();
+        for (DynamicRenderScene.DynamicPrimitive primitive : primitives.values()) {
+            (primitive.usesTlasGeometry() ? tlasCandidates : analyticCandidates).add(primitive);
+        }
+        List<DynamicRenderScene.DynamicPrimitive> selectedAnalyticPrimitives = selectNearest(
+                analyticCandidates,
+                limits.maxAnalyticPrimitives(),
                 effectiveFrameState,
                 DynamicRenderSceneCollector::primitivePriorityPoint
         );
+        List<DynamicRenderScene.DynamicPrimitive> selectedTlasPrimitives = selectNearest(
+                tlasCandidates,
+                limits.maxTlasPrimitives(),
+                effectiveFrameState,
+                DynamicRenderSceneCollector::primitivePriorityPoint
+        );
+        HashSet<Long> selectedPrimitiveIds = new HashSet<>(
+                selectedAnalyticPrimitives.size() + selectedTlasPrimitives.size()
+        );
+        for (DynamicRenderScene.DynamicPrimitive primitive : selectedAnalyticPrimitives) {
+            selectedPrimitiveIds.add(primitive.id());
+        }
+        for (DynamicRenderScene.DynamicPrimitive primitive : selectedTlasPrimitives) {
+            selectedPrimitiveIds.add(primitive.id());
+        }
+        ArrayList<DynamicRenderScene.DynamicPrimitive> selectedPrimitives =
+                new ArrayList<>(selectedPrimitiveIds.size());
+        for (DynamicRenderScene.DynamicPrimitive primitive : primitives.values()) {
+            if (selectedPrimitiveIds.contains(primitive.id())) {
+                selectedPrimitives.add(primitive);
+            }
+        }
         List<DynamicRenderScene.BillboardParticle> selectedParticles = selectNearest(
                 particles.values(),
                 limits.maxParticles(),
@@ -152,6 +257,12 @@ public final class DynamicRenderSceneCollector {
                 effectiveFrameState,
                 DynamicRenderSceneCollector::beamPriorityPoint
         );
+        List<DynamicRenderScene.WeatherColumn> selectedWeatherColumns = selectNearest(
+                weatherColumns,
+                limits.maxWeatherColumns(),
+                effectiveFrameState,
+                DynamicRenderSceneCollector::weatherPriorityPoint
+        );
         List<DynamicRenderScene.CelestialBody> selectedCelestialBodies =
                 firstValues(celestialBodies.values(), limits.maxCelestialBodies());
         List<DynamicRenderScene.SceneLight> selectedLights = selectNearest(
@@ -160,31 +271,82 @@ public final class DynamicRenderSceneCollector {
                 effectiveFrameState,
                 DynamicRenderSceneCollector::lightPriorityPoint
         );
+        DynamicRenderScene.EnvironmentState selectedEnvironmentState = environmentState;
 
-        lastDrainSummary = new Summary(
-                revision,
-                selectedPrimitives.size(),
-                selectedParticles.size(),
-                selectedBeams.size(),
-                selectedCelestialBodies.size(),
-                selectedLights.size(),
-                Math.max(0, primitives.size() - selectedPrimitives.size()),
-                Math.max(0, particles.size() - selectedParticles.size()),
-                Math.max(0, beams.size() - selectedBeams.size()),
-                Math.max(0, celestialBodies.size() - selectedCelestialBodies.size()),
-                Math.max(0, lights.size() - selectedLights.size()),
-                false
-        );
-        clearPending();
         DynamicRenderScene scene = new DynamicRenderScene(
-                revision,
+                peekNextRevision(),
                 selectedPrimitives,
                 selectedParticles,
                 selectedBeams,
                 selectedCelestialBodies,
-                selectedLights
+                selectedLights,
+                selectedWeatherColumns,
+                selectedEnvironmentState
         );
+        Summary summary = new Summary(
+                scene.hasSameRenderPayload(lastDrainedScene) ? 0L : scene.revision(),
+                selectedPrimitives.size(),
+                selectedAnalyticPrimitives.size(),
+                selectedTlasPrimitives.size(),
+                selectedParticles.size(),
+                selectedBeams.size(),
+                selectedCelestialBodies.size(),
+                selectedLights.size(),
+                selectedWeatherColumns.size(),
+                environmentState.hasRenderContent() ? 1 : 0,
+                Math.max(0, primitives.size() - selectedPrimitives.size()),
+                Math.max(0, analyticCandidates.size() - selectedAnalyticPrimitives.size()),
+                Math.max(0, tlasCandidates.size() - selectedTlasPrimitives.size()),
+                Math.max(0, particles.size() - selectedParticles.size()),
+                Math.max(0, beams.size() - selectedBeams.size()),
+                Math.max(0, celestialBodies.size() - selectedCelestialBodies.size()),
+                Math.max(0, lights.size() - selectedLights.size()),
+                Math.max(0, weatherColumns.size() - selectedWeatherColumns.size()),
+                false
+        );
+        if (scene.hasSameRenderPayload(lastDrainedScene)) {
+            clearPending();
+            lastDrainSummary = summary;
+            return DynamicRenderScene.empty();
+        }
+        long committedRevision = nextRevision();
+        if (committedRevision != scene.revision()) {
+            scene = new DynamicRenderScene(
+                    committedRevision,
+                    selectedPrimitives,
+                    selectedParticles,
+                    selectedBeams,
+                    selectedCelestialBodies,
+                    selectedLights,
+                    selectedWeatherColumns,
+                    selectedEnvironmentState
+            );
+            summary = new Summary(
+                    committedRevision,
+                    selectedPrimitives.size(),
+                    selectedAnalyticPrimitives.size(),
+                    selectedTlasPrimitives.size(),
+                    selectedParticles.size(),
+                    selectedBeams.size(),
+                    selectedCelestialBodies.size(),
+                    selectedLights.size(),
+                    selectedWeatherColumns.size(),
+                    environmentState.hasRenderContent() ? 1 : 0,
+                    Math.max(0, primitives.size() - selectedPrimitives.size()),
+                    Math.max(0, analyticCandidates.size() - selectedAnalyticPrimitives.size()),
+                    Math.max(0, tlasCandidates.size() - selectedTlasPrimitives.size()),
+                    Math.max(0, particles.size() - selectedParticles.size()),
+                    Math.max(0, beams.size() - selectedBeams.size()),
+                    Math.max(0, celestialBodies.size() - selectedCelestialBodies.size()),
+                    Math.max(0, lights.size() - selectedLights.size()),
+                    Math.max(0, weatherColumns.size() - selectedWeatherColumns.size()),
+                    false
+            );
+        }
+        clearPending();
+        lastDrainSummary = summary;
         lastDrainedHadRenderContent = scene.hasRenderContent();
+        lastDrainedScene = scene;
         return scene;
     }
 
@@ -200,6 +362,7 @@ public final class DynamicRenderSceneCollector {
         clearPending();
         nextRevision = 1L;
         lastDrainedHadRenderContent = false;
+        lastDrainedScene = DynamicRenderScene.empty();
         lastDrainSummary = Summary.empty();
     }
 
@@ -219,8 +382,10 @@ public final class DynamicRenderSceneCollector {
         primitives.clear();
         particles.clear();
         beams.clear();
+        weatherColumns.clear();
         celestialBodies.clear();
         lights.clear();
+        environmentState = DynamicRenderScene.EnvironmentState.unknown();
         clearRequested = false;
         dirty = false;
         frameCollectionActive = false;
@@ -231,7 +396,13 @@ public final class DynamicRenderSceneCollector {
     }
 
     private int totalPendingElements() {
-        return primitives.size() + particles.size() + beams.size() + celestialBodies.size() + lights.size();
+        return primitives.size()
+                + particles.size()
+                + beams.size()
+                + celestialBodies.size()
+                + lights.size()
+                + weatherColumns.size()
+                + (environmentState.hasRenderContent() ? 1 : 0);
     }
 
     private long nextRevision() {
@@ -239,6 +410,10 @@ public final class DynamicRenderSceneCollector {
             nextRevision = 1L;
         }
         return nextRevision++;
+    }
+
+    private long peekNextRevision() {
+        return nextRevision == Long.MAX_VALUE ? 1L : nextRevision;
     }
 
     private static <T> List<T> selectNearest(
@@ -294,6 +469,14 @@ public final class DynamicRenderSceneCollector {
         );
     }
 
+    private static PriorityPoint weatherPriorityPoint(DynamicRenderScene.WeatherColumn column) {
+        return new PriorityPoint(
+                column.x() + 0.5D,
+                (column.bottomY() + column.topY()) * 0.5D,
+                column.z() + 0.5D
+        );
+    }
+
     private static PriorityPoint lightPriorityPoint(DynamicRenderScene.SceneLight light) {
         return new PriorityPoint(light.x(), light.y(), light.z());
     }
@@ -313,27 +496,33 @@ public final class DynamicRenderSceneCollector {
     }
 
     public record Limits(
-            int maxPrimitives,
+            int maxAnalyticPrimitives,
+            int maxTlasPrimitives,
             int maxParticles,
             int maxBeams,
             int maxCelestialBodies,
-            int maxLights
+            int maxLights,
+            int maxWeatherColumns
     ) {
         public Limits {
-            requirePositive(maxPrimitives, "maxPrimitives");
+            requirePositive(maxAnalyticPrimitives, "maxAnalyticPrimitives");
+            requirePositive(maxTlasPrimitives, "maxTlasPrimitives");
             requirePositive(maxParticles, "maxParticles");
             requirePositive(maxBeams, "maxBeams");
             requirePositive(maxCelestialBodies, "maxCelestialBodies");
             requirePositive(maxLights, "maxLights");
+            requirePositive(maxWeatherColumns, "maxWeatherColumns");
         }
 
         public static Limits gpuDefault() {
             return new Limits(
                     DynamicRenderScene.MAX_GPU_PRIMITIVES,
+                    DynamicRenderScene.MAX_TLAS_MODEL_PRIMITIVES,
                     DynamicRenderScene.MAX_GPU_PARTICLES,
                     DynamicRenderScene.MAX_GPU_BEAMS,
                     DynamicRenderScene.MAX_GPU_CELESTIAL_BODIES,
-                    DynamicRenderScene.MAX_GPU_LIGHTS
+                    DynamicRenderScene.MAX_GPU_LIGHTS,
+                    DynamicRenderScene.MAX_GPU_WEATHER_COLUMNS
             );
         }
 
@@ -347,15 +536,22 @@ public final class DynamicRenderSceneCollector {
     public record Summary(
             long revision,
             int primitives,
+            int analyticPrimitives,
+            int tlasPrimitives,
             int particles,
             int beams,
             int celestialBodies,
             int lights,
+            int weatherColumns,
+            int environmentStates,
             int droppedPrimitives,
+            int droppedAnalyticPrimitives,
+            int droppedTlasPrimitives,
             int droppedParticles,
             int droppedBeams,
             int droppedCelestialBodies,
             int droppedLights,
+            int droppedWeatherColumns,
             boolean clear
     ) {
         public Summary {
@@ -363,37 +559,62 @@ public final class DynamicRenderSceneCollector {
                 throw new IllegalArgumentException("revision must not be negative");
             }
             requireNonNegative(primitives, "primitives");
+            requireNonNegative(analyticPrimitives, "analyticPrimitives");
+            requireNonNegative(tlasPrimitives, "tlasPrimitives");
             requireNonNegative(particles, "particles");
             requireNonNegative(beams, "beams");
             requireNonNegative(celestialBodies, "celestialBodies");
             requireNonNegative(lights, "lights");
+            requireNonNegative(weatherColumns, "weatherColumns");
+            requireNonNegative(environmentStates, "environmentStates");
             requireNonNegative(droppedPrimitives, "droppedPrimitives");
+            requireNonNegative(droppedAnalyticPrimitives, "droppedAnalyticPrimitives");
+            requireNonNegative(droppedTlasPrimitives, "droppedTlasPrimitives");
             requireNonNegative(droppedParticles, "droppedParticles");
             requireNonNegative(droppedBeams, "droppedBeams");
             requireNonNegative(droppedCelestialBodies, "droppedCelestialBodies");
             requireNonNegative(droppedLights, "droppedLights");
+            requireNonNegative(droppedWeatherColumns, "droppedWeatherColumns");
+            if ((long) analyticPrimitives + tlasPrimitives != primitives) {
+                throw new IllegalArgumentException("primitive split must equal total primitives");
+            }
+            if ((long) droppedAnalyticPrimitives + droppedTlasPrimitives != droppedPrimitives) {
+                throw new IllegalArgumentException("dropped primitive split must equal total dropped primitives");
+            }
         }
 
         public static Summary empty() {
-            return new Summary(0L, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false);
+            return new Summary(0L, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false);
         }
 
         public int droppedElements() {
-            return droppedPrimitives + droppedParticles + droppedBeams + droppedCelestialBodies + droppedLights;
+            return droppedPrimitives
+                    + droppedParticles
+                    + droppedBeams
+                    + droppedCelestialBodies
+                    + droppedLights
+                    + droppedWeatherColumns;
         }
 
         public String asLogFragment() {
             return "dynamicCollector{revision=" + revision
                     + ", primitives=" + primitives
+                    + ", analyticPrimitives=" + analyticPrimitives
+                    + ", tlasPrimitives=" + tlasPrimitives
                     + ", particles=" + particles
                     + ", beams=" + beams
                     + ", celestialBodies=" + celestialBodies
                     + ", lights=" + lights
+                    + ", weatherColumns=" + weatherColumns
+                    + ", environmentStates=" + environmentStates
                     + ", droppedPrimitives=" + droppedPrimitives
+                    + ", droppedAnalyticPrimitives=" + droppedAnalyticPrimitives
+                    + ", droppedTlasPrimitives=" + droppedTlasPrimitives
                     + ", droppedParticles=" + droppedParticles
                     + ", droppedBeams=" + droppedBeams
                     + ", droppedCelestialBodies=" + droppedCelestialBodies
                     + ", droppedLights=" + droppedLights
+                    + ", droppedWeatherColumns=" + droppedWeatherColumns
                     + ", droppedElements=" + droppedElements()
                     + ", clear=" + clear
                     + "}";

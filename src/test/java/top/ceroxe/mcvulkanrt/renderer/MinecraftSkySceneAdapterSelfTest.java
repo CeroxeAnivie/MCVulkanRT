@@ -34,11 +34,15 @@ public final class MinecraftSkySceneAdapterSelfTest {
         requireClose(sun.directionX(), 0.0F, "sun x should include vanilla Y(-90) base rotation");
         requireClose(sun.directionY(), 1.0F, "sun y should match zero sun angle");
         requireClose(sun.directionZ(), 0.0F, "sun z should stay on vanilla sky rotation plane");
+        requireClose(sun.angularRadius(), (float) Math.atan(30.0F / 100.0F),
+                "sun angular radius should match vanilla 30-at-100 sky quad scale");
 
         DynamicRenderScene.CelestialBody moon = requireBody(facts, DynamicRenderScene.CelestialKind.MOON);
         requireClose(moon.directionX(), -1.0F, "moon x should be rotated by vanilla Y(-90) then X angle");
         requireClose(moon.directionY(), 0.0F, "moon y should match quarter-turn angle");
         requireClose(moon.directionZ(), 0.0F, "moon z should stay on vanilla sky rotation plane");
+        requireClose(moon.angularRadius(), (float) Math.atan(20.0F / 100.0F),
+                "moon angular radius should match vanilla 20-at-100 sky quad scale");
         require(moon.textureKey() == 6, "moon texture key must come from MoonPhase.index(), not angle inference");
 
         DynamicRenderScene.CelestialBody stars = requireBody(facts, DynamicRenderScene.CelestialKind.STARS);

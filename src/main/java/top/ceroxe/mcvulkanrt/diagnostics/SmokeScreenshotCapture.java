@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -27,6 +28,9 @@ public final class SmokeScreenshotCapture {
     public static final String FILENAME_PROPERTY = "mcvulkanrt.smokeScreenshot.filename";
     public static final String MIN_WORLD_FRAMES_PROPERTY = "mcvulkanrt.smokeScreenshot.minWorldFrames";
     public static final String MAX_WAIT_WORLD_FRAMES_PROPERTY = "mcvulkanrt.smokeScreenshot.maxWaitWorldFrames";
+    public static final String CAPTURE_COUNT_PROPERTY = "mcvulkanrt.smokeScreenshot.captureCount";
+    public static final String CAPTURE_INTERVAL_MILLIS_PROPERTY =
+            "mcvulkanrt.smokeScreenshot.captureIntervalMillis";
     public static final String REQUIRE_RT_SHARED_FRESHNESS_PROPERTY =
             "mcvulkanrt.smokeScreenshot.requireRtSharedFreshness";
     public static final String MAX_RT_SHARED_LAG_PROPERTY = "mcvulkanrt.smokeScreenshot.maxRtSharedLag";
@@ -34,19 +38,30 @@ public final class SmokeScreenshotCapture {
     private static final String DEFAULT_FILENAME = "mcvulkanrt-smoke.png";
     private static final int DEFAULT_MIN_WORLD_FRAMES = 90;
     private static final int DEFAULT_MAX_WAIT_WORLD_FRAMES = 600;
+    private static final int DEFAULT_CAPTURE_COUNT = 1;
+    private static final int DEFAULT_CAPTURE_INTERVAL_MILLIS = 1_000;
 
     private static final AtomicLong worldFrames = new AtomicLong();
     private static final AtomicBoolean requested = new AtomicBoolean();
+    private static final AtomicBoolean captureInFlight = new AtomicBoolean();
+    private static final AtomicInteger completedCaptures = new AtomicInteger();
+    private static final AtomicLong lastCaptureNanos = new AtomicLong();
     private static final AtomicBoolean failureLogged = new AtomicBoolean();
 
     private SmokeScreenshotCapture() {
     }
 
     public static void afterRenderFrame(Minecraft minecraft) {
-        if (!Boolean.getBoolean(ENABLED_PROPERTY) || requested.get()) {
+        if (!Boolean.getBoolean(ENABLED_PROPERTY) || requested.get() || captureInFlight.get()) {
             return;
         }
         if (!worldReady(minecraft)) {
+            if (completedCaptures.get() == 0) {
+                worldFrames.set(0L);
+            }
+            return;
+        }
+        if (!SmokeCameraPoseController.dynamicTrajectoryReady()) {
             worldFrames.set(0L);
             return;
         }
@@ -54,21 +69,34 @@ public final class SmokeScreenshotCapture {
         long frames = worldFrames.incrementAndGet();
         boolean renderedAllSections = renderedAllSections(minecraft);
         RtSharedFreshness rtSharedFreshness = rtSharedFreshness();
-        if (!captureWindowReached(frames, renderedAllSections, rtSharedFreshness.ready())) {
+        int captureCount = positiveIntProperty(CAPTURE_COUNT_PROPERTY, DEFAULT_CAPTURE_COUNT);
+        int captureIndex = completedCaptures.get() + 1;
+        if (!captureWindowReached(
+                frames,
+                renderedAllSections,
+                rtSharedFreshness.ready(),
+                captureIndex,
+                lastCaptureNanos.get(),
+                System.nanoTime(),
+                positiveIntProperty(CAPTURE_INTERVAL_MILLIS_PROPERTY, DEFAULT_CAPTURE_INTERVAL_MILLIS)
+        )) {
             return;
         }
         RenderTarget target = minecraft.gameRenderer.mainRenderTarget();
         if (target == null || target.width <= 0 || target.height <= 0) {
             return;
         }
-        if (!requested.compareAndSet(false, true)) {
+        if (!captureInFlight.compareAndSet(false, true)) {
             return;
         }
 
-        Path screenshotPath = screenshotPath(minecraft);
+        Path screenshotPath = screenshotPath(minecraft, captureIndex, captureCount);
         MCVulkanRT.LOGGER.info(
-                "mcvulkanrt smoke screenshot requested: path={}, worldFrames={}, renderedAllSections={}, {}, screen=none, overlay=none, target={}x{}",
+                "mcvulkanrt smoke screenshot requested: path={}, capture={}/{}, worldFrames={}, "
+                        + "renderedAllSections={}, {}, screen=none, overlay=none, target={}x{}",
                 screenshotPath,
+                captureIndex,
+                captureCount,
                 frames,
                 renderedAllSections,
                 rtSharedFreshness.asLogFragment(),
@@ -76,8 +104,12 @@ public final class SmokeScreenshotCapture {
                 target.height
         );
         try {
-            Screenshot.takeScreenshot(target, image -> writeScreenshot(screenshotPath, image));
+            Screenshot.takeScreenshot(
+                    target,
+                    image -> writeScreenshot(screenshotPath, image, captureIndex, captureCount)
+            );
         } catch (RuntimeException | LinkageError ex) {
+            captureInFlight.set(false);
             if (failureLogged.compareAndSet(false, true)) {
                 MCVulkanRT.LOGGER.warn("mcvulkanrt smoke screenshot capture failed: path={}", screenshotPath, ex);
             }
@@ -109,12 +141,24 @@ public final class SmokeScreenshotCapture {
                 && minecraft.gui.overlay() == null;
     }
 
-    private static boolean captureWindowReached(long frames, boolean renderedAllSections, boolean rtSharedFresh) {
-        int minFrames = positiveIntProperty(MIN_WORLD_FRAMES_PROPERTY, DEFAULT_MIN_WORLD_FRAMES);
-        if (frames < minFrames) {
+    private static boolean captureWindowReached(
+            long frames,
+            boolean renderedAllSections,
+            boolean rtSharedFresh,
+            int captureIndex,
+            long lastCaptureNanos,
+            long nowNanos,
+            int captureIntervalMillis
+    ) {
+        if (!rtSharedFresh) {
             return false;
         }
-        if (!rtSharedFresh) {
+        if (captureIndex > 1) {
+            long intervalNanos = captureIntervalMillis * 1_000_000L;
+            return lastCaptureNanos > 0L && nowNanos - lastCaptureNanos >= intervalNanos;
+        }
+        int minFrames = positiveIntProperty(MIN_WORLD_FRAMES_PROPERTY, DEFAULT_MIN_WORLD_FRAMES);
+        if (frames < minFrames) {
             return false;
         }
         int maxWaitFrames = positiveIntProperty(MAX_WAIT_WORLD_FRAMES_PROPERTY, DEFAULT_MAX_WAIT_WORLD_FRAMES);
@@ -197,28 +241,59 @@ public final class SmokeScreenshotCapture {
         return minecraft.levelRenderer != null && minecraft.levelRenderer.hasRenderedAllSections();
     }
 
-    private static Path screenshotPath(Minecraft minecraft) {
+    private static Path screenshotPath(Minecraft minecraft, int captureIndex, int captureCount) {
         return minecraft.gameDirectory.toPath()
                 .resolve(Screenshot.SCREENSHOT_DIR)
-                .resolve(screenshotFilename())
+                .resolve(sequenceScreenshotFilename(screenshotFilename(), captureIndex, captureCount))
                 .toAbsolutePath()
                 .normalize();
     }
 
-    private static void writeScreenshot(Path screenshotPath, NativeImage image) {
+    static String sequenceScreenshotFilename(String filename, int captureIndex, int captureCount) {
+        Objects.requireNonNull(filename, "filename");
+        if (captureCount <= 0 || captureIndex <= 0 || captureIndex > captureCount) {
+            throw new IllegalArgumentException("invalid smoke screenshot sequence index");
+        }
+        if (captureCount == 1 || captureIndex == captureCount) {
+            return filename;
+        }
+        int extensionIndex = filename.toLowerCase(Locale.ROOT).lastIndexOf(".png");
+        String stem = extensionIndex >= 0 ? filename.substring(0, extensionIndex) : filename;
+        return String.format(Locale.ROOT, "%s-%02d-of-%02d.png", stem, captureIndex, captureCount);
+    }
+
+    private static void writeScreenshot(Path screenshotPath, NativeImage image, int captureIndex, int captureCount) {
         try (image) {
             Files.createDirectories(screenshotPath.getParent());
             image.writeToFile(screenshotPath);
-            MCVulkanRT.LOGGER.info(
-                    "mcvulkanrt smoke screenshot saved: path={}, size={}x{}",
-                    screenshotPath,
-                    image.getWidth(),
-                    image.getHeight()
-            );
+            completedCaptures.set(captureIndex);
+            lastCaptureNanos.set(System.nanoTime());
+            if (captureIndex == captureCount) {
+                requested.set(true);
+                MCVulkanRT.LOGGER.info(
+                        "mcvulkanrt smoke screenshot saved: path={}, capture={}/{}, size={}x{}",
+                        screenshotPath,
+                        captureIndex,
+                        captureCount,
+                        image.getWidth(),
+                        image.getHeight()
+                );
+            } else {
+                MCVulkanRT.LOGGER.info(
+                        "mcvulkanrt smoke screenshot sample saved: path={}, capture={}/{}, size={}x{}",
+                        screenshotPath,
+                        captureIndex,
+                        captureCount,
+                        image.getWidth(),
+                        image.getHeight()
+                );
+            }
         } catch (IOException | RuntimeException ex) {
             if (failureLogged.compareAndSet(false, true)) {
                 MCVulkanRT.LOGGER.warn("mcvulkanrt smoke screenshot write failed: path={}", screenshotPath, ex);
             }
+        } finally {
+            captureInFlight.set(false);
         }
     }
 

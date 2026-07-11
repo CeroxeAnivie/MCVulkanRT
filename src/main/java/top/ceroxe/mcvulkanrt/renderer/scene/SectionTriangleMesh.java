@@ -235,6 +235,99 @@ public record SectionTriangleMesh(
         return false;
     }
 
+    public int alphaCutoutFaceCount() {
+        int count = 0;
+        for (byte flag : faceAlphaCutoutFlags) {
+            if (flag != 0) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    public boolean hasSameBaseGeometry(SectionTriangleMesh other) {
+        Objects.requireNonNull(other, "other");
+        return faceCount() == other.faceCount()
+                && triangleCount() == other.triangleCount()
+                && vertexCount() == other.vertexCount()
+                && Arrays.equals(vertexPositions, other.vertexPositions)
+                && Arrays.equals(indices, other.indices)
+                && Arrays.equals(faceAlphaCutoutFlags, other.faceAlphaCutoutFlags);
+    }
+
+    public boolean hasSameProxyGeometry(SectionTriangleMesh other) {
+        Objects.requireNonNull(other, "other");
+        return hasSameBaseGeometry(other)
+                && Arrays.equals(faceDirections, other.faceDirections);
+    }
+
+    public int faceBlockStateId(int faceIndex) {
+        validateFaceIndex(faceIndex);
+        return faceBlockStateIds[faceIndex];
+    }
+
+    public int faceFluidAmount(int faceIndex) {
+        validateFaceIndex(faceIndex);
+        return Byte.toUnsignedInt(faceFluidAmounts[faceIndex]);
+    }
+
+    public int faceDirectionOrdinal(int faceIndex) {
+        validateFaceIndex(faceIndex);
+        return Byte.toUnsignedInt(faceDirections[faceIndex]);
+    }
+
+    public int faceMapColor(int faceIndex) {
+        validateFaceIndex(faceIndex);
+        return faceMapColors[faceIndex];
+    }
+
+    public int faceVertexLighting(int faceIndex, int vertexIndex) {
+        validateFaceIndex(faceIndex);
+        return switch (vertexIndex) {
+            case 0 -> faceVertexLighting0[faceIndex];
+            case 1 -> faceVertexLighting1[faceIndex];
+            case 2 -> faceVertexLighting2[faceIndex];
+            case 3 -> faceVertexLighting3[faceIndex];
+            default -> throw new IllegalArgumentException("vertexIndex outside quad range: " + vertexIndex);
+        };
+    }
+
+    public int faceLightEmission(int faceIndex) {
+        validateFaceIndex(faceIndex);
+        return Byte.toUnsignedInt(faceLightEmissions[faceIndex]);
+    }
+
+    public int faceMaterialFlagBits(int faceIndex) {
+        validateFaceIndex(faceIndex);
+        return Byte.toUnsignedInt(faceMaterialFlags[faceIndex]);
+    }
+
+    public int faceTextureId(int faceIndex) {
+        validateFaceIndex(faceIndex);
+        return faceTextureIds[faceIndex];
+    }
+
+    public int faceUv(int faceIndex, int vertexIndex) {
+        validateFaceIndex(faceIndex);
+        return switch (vertexIndex) {
+            case 0 -> faceUv0[faceIndex];
+            case 1 -> faceUv1[faceIndex];
+            case 2 -> faceUv2[faceIndex];
+            case 3 -> faceUv3[faceIndex];
+            default -> throw new IllegalArgumentException("vertexIndex outside quad range: " + vertexIndex);
+        };
+    }
+
+    public boolean faceTinted(int faceIndex) {
+        validateFaceIndex(faceIndex);
+        return faceTintFlags[faceIndex] != 0;
+    }
+
+    public boolean faceAlphaCutout(int faceIndex) {
+        validateFaceIndex(faceIndex);
+        return faceAlphaCutoutFlags[faceIndex] != 0;
+    }
+
     public List<SectionTriangleMesh> splitByAlphaCutout() {
         int alphaFaces = 0;
         for (byte flag : faceAlphaCutoutFlags) {
@@ -496,6 +589,12 @@ public record SectionTriangleMesh(
             if (textureId < 0) {
                 throw new IllegalArgumentException("face texture id must not be negative: " + textureId);
             }
+        }
+    }
+
+    private void validateFaceIndex(int faceIndex) {
+        if (faceIndex < 0 || faceIndex >= faceCount()) {
+            throw new IllegalArgumentException("faceIndex outside mesh range: " + faceIndex);
         }
     }
 

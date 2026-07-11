@@ -47,10 +47,13 @@ public final class RtNativeGpuThroughputSelfTest {
     private static final int WARMUP_VALID_FRAMES = intProperty("mcvulkanrt.rt.gpuThroughput.warmupFrames", 240);
     private static final int MEASURED_VALID_FRAMES = intProperty("mcvulkanrt.rt.gpuThroughput.measuredFrames", 1800);
     private static final int MAX_INITIAL_PUMP_FRAMES = intProperty("mcvulkanrt.rt.gpuThroughput.maxInitialPumpFrames", 2400);
-    private static final int MAX_DRAIN_PUMP_FRAMES = intProperty("mcvulkanrt.rt.gpuThroughput.maxDrainPumpFrames", 12000);
-    private static final double MIN_COMPLETED_FPS = doubleProperty("mcvulkanrt.rt.gpuThroughput.minCompletedFps", 1000.0D);
     private static final int MIN_GPU_ONLY_COMPLETED_FRAMES =
             intProperty("mcvulkanrt.rt.gpuThroughput.minGpuOnlyCompletedFrames", 512);
+    private static final int MAX_DRAIN_PUMP_FRAMES = intProperty(
+            "mcvulkanrt.rt.gpuThroughput.maxDrainPumpFrames",
+            Math.max(12_000, MIN_GPU_ONLY_COMPLETED_FRAMES * 64)
+    );
+    private static final double MIN_COMPLETED_FPS = doubleProperty("mcvulkanrt.rt.gpuThroughput.minCompletedFps", 1000.0D);
     private static final int MC_PRESSURE_MUTATION_PERIOD_FRAMES =
             intProperty("mcvulkanrt.rt.gpuThroughput.mcMutationPeriodFrames", 8);
     private static final int MC_PRESSURE_MUTATION_SECTIONS =
@@ -648,25 +651,29 @@ public final class RtNativeGpuThroughputSelfTest {
             long sequenceBase,
             String label
     ) {
-        long strictReadyMinimumSequence = -1L;
+        long strictReadyMinimumDispatch = -1L;
         for (int frame = 0; frame < MAX_DRAIN_PUMP_FRAMES; frame++) {
             long sequence = sequenceBase + frame;
-            rtCore.acceptFrameUpdate(emptyUpdate(sequence));
+            boolean needsPostReadyDispatch = strictReadyMinimumDispatch < 0L
+                    || rtCore.runtimeActivity().frameDispatches() < strictReadyMinimumDispatch;
+            rtCore.acceptFrameUpdate(needsPostReadyDispatch
+                    ? emptyUpdate(sequence)
+                    : unavailableEmptyUpdate(sequence));
             RtSceneReadiness readiness = rtCore.sceneReadiness();
             RtCore.RuntimeActivity activity = rtCore.runtimeActivity();
             if (RtSceneReadiness.READY_REASON.equals(readiness.frameDispatchBlockReason(throughputBacklog()))
-                    && strictReadyMinimumSequence < 0L) {
-                strictReadyMinimumSequence = sequence;
+                    && strictReadyMinimumDispatch < 0L) {
+                strictReadyMinimumDispatch = activity.frameDispatches() + 1L;
             }
-            if (strictReadyMinimumSequence >= 0L
+            if (strictReadyMinimumDispatch >= 0L
                     && !activity.pendingFrame()
-                    && activity.latestCompletedFrameStateSequence() >= strictReadyMinimumSequence) {
+                    && activity.latestCompletedFrameDispatch() >= strictReadyMinimumDispatch) {
                 return;
             }
             requireReady(rtCore, label);
         }
         throw new AssertionError(label + " did not drain GPU scene and frame work"
-                + ", strictReadyMinimumSequence=" + strictReadyMinimumSequence
+                + ", strictReadyMinimumDispatch=" + strictReadyMinimumDispatch
                 + ", activity=" + rtCore.runtimeActivity().asLogFragment()
                 + ", readiness=" + rtCore.sceneReadiness().asLogFragment()
                 + ", summary=" + rtCore.summary().asLogFragment());
@@ -815,6 +822,7 @@ public final class RtNativeGpuThroughputSelfTest {
         set(previous, "mcvulkanrt.rt.output.dispatchInterval", "1");
         set(previous, "mcvulkanrt.rt.output.externalSemaphore.enabled", "false");
         set(previous, "mcvulkanrt.rt.output.frameResourceRingSize", "24");
+        set(previous, "mcvulkanrt.rt.output.maxPendingFrames", "24");
         set(previous, "mcvulkanrt.rt.output.width", Integer.toString(OUTPUT_WIDTH));
         set(previous, "mcvulkanrt.rt.output.height", Integer.toString(OUTPUT_HEIGHT));
         set(previous, "mcvulkanrt.rt.output.maxPixels", Integer.toString(OUTPUT_WIDTH * OUTPUT_HEIGHT));

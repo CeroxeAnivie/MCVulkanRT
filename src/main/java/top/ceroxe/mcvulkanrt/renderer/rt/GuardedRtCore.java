@@ -4,8 +4,11 @@ import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameCommitPlan;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
+import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -29,6 +32,8 @@ public final class GuardedRtCore implements RtCore {
             new AtomicReference<>(RuntimeActivity.unavailable());
     private final AtomicReference<RtSceneReadiness> sceneReadiness =
             new AtomicReference<>(RtSceneReadiness.unavailable());
+    private final AtomicReference<RendererViewState> latestViewState =
+            new AtomicReference<>(RendererViewState.allResident());
     private final AtomicLong acceptedCapabilities = new AtomicLong();
     private final AtomicLong acceptedFrameUpdates = new AtomicLong();
     private final AtomicLong observedMeshSections = new AtomicLong();
@@ -70,6 +75,7 @@ public final class GuardedRtCore implements RtCore {
 
         try {
             NativeBackend openedBackend = nativeBackendFactory.open(capability, resourceScope);
+            openedBackend.acceptViewState(latestViewState.get());
             nativeBackend.set(Objects.requireNonNull(openedBackend, "openedBackend"));
             backendSummary.set(openedBackend.summary());
             sceneReadiness.set(openedBackend.sceneReadiness());
@@ -85,6 +91,22 @@ public final class GuardedRtCore implements RtCore {
                     ex
             );
             state.compareAndSet(State.INITIALIZING_BACKEND, State.DISABLED_BACKEND_FAILURE);
+        }
+    }
+
+    @Override
+    public void acceptViewState(RendererViewState viewState) {
+        RendererViewState immutableView = Objects.requireNonNull(viewState, "viewState");
+        latestViewState.set(immutableView);
+        if (state.get() != State.READY_FOR_SCENE_UPDATES) {
+            return;
+        }
+        try {
+            nativeBackend.get().acceptViewState(immutableView);
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            backendSummary.set("nativeBackendViewFailure="
+                    + ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""));
+            throw ex;
         }
     }
 
@@ -176,6 +198,34 @@ public final class GuardedRtCore implements RtCore {
     }
 
     @Override
+    public Set<SectionKey> latestSharedFrameSectionKeys() {
+        if (state.get() != State.READY_FOR_SCENE_UPDATES) {
+            return Set.of();
+        }
+        try {
+            return nativeBackend.get().latestSharedFrameSectionKeys();
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            backendSummary.set("nativeBackendSharedFrameSectionKeysFailure="
+                    + ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""));
+            return Set.of();
+        }
+    }
+
+    @Override
+    public SharedFrameState latestSharedFrameState() {
+        if (state.get() != State.READY_FOR_SCENE_UPDATES) {
+            return SharedFrameState.unavailable();
+        }
+        try {
+            return nativeBackend.get().latestSharedFrameState();
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            backendSummary.set("nativeBackendSharedFrameStateFailure="
+                    + ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""));
+            return SharedFrameState.unavailable();
+        }
+    }
+
+    @Override
     public SharedFrameImage exportLatestSharedFrameImage() {
         if (state.get() != State.READY_FOR_SCENE_UPDATES) {
             return null;
@@ -186,6 +236,43 @@ public final class GuardedRtCore implements RtCore {
             backendSummary.set("nativeBackendSharedFrameExportFailure="
                     + ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""));
             return null;
+        }
+    }
+
+    @Override
+    public SharedFrameImage exportSharedFrameImage(long requiredFrameStateSequence) {
+        if (requiredFrameStateSequence < 0L) {
+            throw new IllegalArgumentException("requiredFrameStateSequence must not be negative");
+        }
+        if (state.get() != State.READY_FOR_SCENE_UPDATES) {
+            return null;
+        }
+        try {
+            return nativeBackend.get().exportSharedFrameImage(requiredFrameStateSequence);
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            backendSummary.set("nativeBackendSharedFrameExportFailure="
+                    + ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""));
+            return null;
+        }
+    }
+
+    @Override
+    public boolean acknowledgeSharedFramePresented(long frameStateSequence, long vulkanImage) {
+        if (frameStateSequence < 0L) {
+            throw new IllegalArgumentException("frameStateSequence must not be negative");
+        }
+        if (vulkanImage == 0L) {
+            throw new IllegalArgumentException("vulkanImage must not be null");
+        }
+        if (state.get() != State.READY_FOR_SCENE_UPDATES) {
+            return false;
+        }
+        try {
+            return nativeBackend.get().acknowledgeSharedFramePresented(frameStateSequence, vulkanImage);
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            backendSummary.set("nativeBackendSharedFramePresentationAckFailure="
+                    + ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""));
+            return false;
         }
     }
 
@@ -287,6 +374,10 @@ public final class GuardedRtCore implements RtCore {
     }
 
     interface NativeBackend {
+        default void acceptViewState(RendererViewState viewState) {
+            Objects.requireNonNull(viewState, "viewState");
+        }
+
         void acceptFrameUpdate(RendererFrameUpdate update);
 
         default RtFrameSnapshot latestFrameSnapshot() {
@@ -297,8 +388,42 @@ public final class GuardedRtCore implements RtCore {
             return -1L;
         }
 
+        default Set<SectionKey> latestSharedFrameSectionKeys() {
+            return Set.of();
+        }
+
+        default SharedFrameState latestSharedFrameState() {
+            long sequence = latestSharedFrameSequence();
+            return sequence < 0L ? SharedFrameState.unavailable() : new SharedFrameState(
+                    sequence,
+                    latestSharedFrameSectionKeys()
+            );
+        }
+
         default SharedFrameImage exportLatestSharedFrameImage() {
             return null;
+        }
+
+        default SharedFrameImage exportSharedFrameImage(long requiredFrameStateSequence) {
+            if (requiredFrameStateSequence < 0L) {
+                throw new IllegalArgumentException("requiredFrameStateSequence must not be negative");
+            }
+            SharedFrameImage image = exportLatestSharedFrameImage();
+            if (image == null || image.frameStateSequence() == requiredFrameStateSequence) {
+                return image;
+            }
+            image.close();
+            return null;
+        }
+
+        default boolean acknowledgeSharedFramePresented(long frameStateSequence, long vulkanImage) {
+            if (frameStateSequence < 0L) {
+                throw new IllegalArgumentException("frameStateSequence must not be negative");
+            }
+            if (vulkanImage == 0L) {
+                throw new IllegalArgumentException("vulkanImage must not be null");
+            }
+            return false;
         }
 
         default RuntimeActivity runtimeActivity() {

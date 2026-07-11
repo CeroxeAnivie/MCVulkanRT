@@ -3,6 +3,7 @@ package top.ceroxe.mcvulkanrt.renderer.rt;
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
+import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
@@ -22,6 +23,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -979,6 +981,9 @@ public final class RtNativeMicroSceneSelfTest {
                 database.replaceBlockMutationSectionSnapshot(filledSection(mesh.key(), BLOCK_STATE_ID));
             }
             SceneUpdateBatch batch = database.drainPendingUpdates();
+            if (!batch.hasChanges()) {
+                batch = preparedMeshBatch(meshes);
+            }
             SectionMaterialCache.ApplyResult material = materialCache.apply(batch);
             SectionGeometryCache.ApplyResult geometry = geometryCache.apply(
                     material.encodedSections(),
@@ -992,6 +997,32 @@ public final class RtNativeMicroSceneSelfTest {
             );
             require(meshResult.trianglesInBatch() > 0, "dynamic micro-scene must submit visible section triangles");
             return new RendererFrameUpdate(batch, material, geometry, meshResult, frameState);
+        }
+
+        private static SceneUpdateBatch preparedMeshBatch(Map<SectionKey, SectionTriangleMesh> meshes) {
+            Set<SectionKey> dirtySections = Set.copyOf(meshes.keySet());
+            Set<ChunkKey> dirtyChunks = new LinkedHashSet<>();
+            Map<SectionKey, SectionVoxelSnapshot> snapshots = new LinkedHashMap<>();
+            for (SectionKey key : dirtySections) {
+                dirtyChunks.add(key.chunkKey());
+                snapshots.put(key, filledSection(key, BLOCK_STATE_ID));
+            }
+            return new SceneUpdateBatch(
+                    dirtySections,
+                    dirtyChunks,
+                    Set.of(),
+                    Set.of(),
+                    snapshots,
+                    false,
+                    dirtySections.size(),
+                    dirtySections.size(),
+                    0L,
+                    0L,
+                    0L,
+                    0L,
+                    0L,
+                    SceneUpdateBatch.sourceFlagsForBlockMutation()
+            );
         }
 
         private RendererFrameUpdate removePreparedMesh(

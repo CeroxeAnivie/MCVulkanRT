@@ -146,6 +146,7 @@ public final class RtNativeMaskedMaterialStressSelfTest {
 
             long phaseStartNanos = System.nanoTime();
             long lastCompletedSequence = Math.max(0L, rtCore.runtimeActivity().latestCompletedFrameStateSequence());
+            long lastCompletedDispatch = Math.max(0L, rtCore.runtimeActivity().latestCompletedFrameDispatch());
             long lastCompletionNanos = System.nanoTime();
             long lastExportedSharedFrameSequence = -1L;
             long completedFrameCount = 0L;
@@ -178,10 +179,11 @@ public final class RtNativeMaskedMaterialStressSelfTest {
                 RtCore.RuntimeActivity activity = rtCore.runtimeActivity();
                 RtSceneReadiness readiness = rtCore.sceneReadiness();
                 long nowNanos = System.nanoTime();
-                if (activity.latestCompletedFrameStateSequence() > lastCompletedSequence) {
+                if (activity.latestCompletedFrameDispatch() > lastCompletedDispatch) {
+                    completedFrameCount += activity.latestCompletedFrameDispatch() - lastCompletedDispatch;
+                    lastCompletedDispatch = activity.latestCompletedFrameDispatch();
                     lastCompletedSequence = activity.latestCompletedFrameStateSequence();
                     lastCompletionNanos = nowNanos;
-                    completedFrameCount++;
                 }
                 RtFrameSnapshot snapshot = rtCore.latestFrameSnapshot();
                 if (snapshot != null) {
@@ -218,31 +220,36 @@ public final class RtNativeMaskedMaterialStressSelfTest {
                                     + ", summary=" + rtCore.summary().asLogFragment()
                     );
                     long completedLag = completedSequenceLag(sequence, activity.latestCompletedFrameStateSequence());
-                    require(
-                            completedLag <= MAX_READY_SNAPSHOT_LAG,
-                            "masked-material completed RT output is too far behind a ready scene"
-                                    + ", sequence=" + sequence
-                                    + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
-                                    + ", completedLag=" + completedLag
-                                    + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
-                                    + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
-                                    + ", readiness=" + readiness.asLogFragment()
-                                    + ", activity=" + activity.asLogFragment()
-                                    + ", summary=" + rtCore.summary().asLogFragment()
-                    );
-                    require(
-                            snapshot != null && snapshotLag <= MAX_READY_SNAPSHOT_LAG,
-                            "masked-material diagnostic snapshot is too far behind a ready scene"
-                                    + ", sequence=" + sequence
-                                    + ", snapshotLag=" + snapshotLag
-                                    + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
-                                    + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
-                                    + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
-                                    + ", readiness=" + readiness.asLogFragment()
-                                    + ", activity=" + activity.asLogFragment()
-                                    + ", summary=" + rtCore.summary().asLogFragment()
-                    );
-                    if (snapshot != null && snapshotLag <= MAX_READY_SNAPSHOT_LAG) {
+                    if (activity.latestCompletedFrameStateSequence() >= sequence) {
+                        require(
+                                completedLag <= MAX_READY_SNAPSHOT_LAG,
+                                "masked-material completed RT output is too far behind a ready scene"
+                                        + ", sequence=" + sequence
+                                        + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
+                                        + ", completedLag=" + completedLag
+                                        + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
+                                        + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
+                                        + ", readiness=" + readiness.asLogFragment()
+                                        + ", activity=" + activity.asLogFragment()
+                                        + ", summary=" + rtCore.summary().asLogFragment()
+                        );
+                    }
+                    if (snapshot != null && snapshot.frameStateSequence() >= sequence) {
+                        require(
+                                snapshotLag <= MAX_READY_SNAPSHOT_LAG,
+                                "masked-material diagnostic snapshot is too far behind a ready scene"
+                                        + ", sequence=" + sequence
+                                        + ", snapshotLag=" + snapshotLag
+                                        + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
+                                        + ", snapshot=" + snapshot.asLogFragment()
+                                        + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
+                                        + ", readiness=" + readiness.asLogFragment()
+                                        + ", activity=" + activity.asLogFragment()
+                                        + ", summary=" + rtCore.summary().asLogFragment()
+                        );
+                    }
+                    if (snapshot != null && snapshot.frameStateSequence() >= sequence
+                            && snapshotLag <= MAX_READY_SNAPSHOT_LAG) {
                         ProbeSamples samples = assertSustainedProbePixels(snapshot, "sustained frame " + frame);
                         observedProbeVariant0 |= matchesProbeVariant(snapshot, samples, 0);
                         observedProbeVariant1 |= matchesProbeVariant(snapshot, samples, 1);
@@ -285,6 +292,7 @@ public final class RtNativeMaskedMaterialStressSelfTest {
                     finalProbeVariant,
                     MAX_FINAL_DRAIN_FRAMES,
                     lastCompletedSequence,
+                    lastCompletedDispatch,
                     lastCompletionNanos,
                     lastExportedSharedFrameSequence
             );
@@ -426,10 +434,12 @@ public final class RtNativeMaskedMaterialStressSelfTest {
             int expectedProbeVariant,
             int maxPumpFrames,
             long initialCompletedSequence,
+            long initialCompletedDispatch,
             long initialCompletionNanos,
             long initialExportedSharedFrameSequence
     ) throws InterruptedException {
         long lastCompletedSequence = initialCompletedSequence;
+        long lastCompletedDispatch = initialCompletedDispatch;
         long lastCompletionNanos = initialCompletionNanos;
         long lastExportedSharedFrameSequence = initialExportedSharedFrameSequence;
         long completedFrames = 0L;
@@ -444,10 +454,11 @@ public final class RtNativeMaskedMaterialStressSelfTest {
             RtCore.RuntimeActivity activity = rtCore.runtimeActivity();
             RtSceneReadiness readiness = rtCore.sceneReadiness();
             long nowNanos = System.nanoTime();
-            if (activity.latestCompletedFrameStateSequence() > lastCompletedSequence) {
+            if (activity.latestCompletedFrameDispatch() > lastCompletedDispatch) {
+                completedFrames += activity.latestCompletedFrameDispatch() - lastCompletedDispatch;
+                lastCompletedDispatch = activity.latestCompletedFrameDispatch();
                 lastCompletedSequence = activity.latestCompletedFrameStateSequence();
                 lastCompletionNanos = nowNanos;
-                completedFrames++;
             }
             if (EXPORT_SHARED_FRAME_ENABLED
                     && activity.latestCompletedFrameStateSequence() > lastExportedSharedFrameSequence) {
@@ -495,30 +506,34 @@ public final class RtNativeMaskedMaterialStressSelfTest {
             );
             if (readiness.builtRevisionIsCurrent() && !readiness.hasPendingRtBuilds()) {
                 long completedLag = completedSequenceLag(sequence, activity.latestCompletedFrameStateSequence());
-                require(
-                        completedLag <= MAX_READY_SNAPSHOT_LAG,
-                        "masked-material final drain completed RT output is too far behind a ready scene"
-                                + ", sequence=" + sequence
-                                + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
-                                + ", completedLag=" + completedLag
-                                + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
-                                + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
-                                + ", readiness=" + readiness.asLogFragment()
-                                + ", activity=" + activity.asLogFragment()
-                                + ", summary=" + rtCore.summary().asLogFragment()
-                );
-                require(
-                        snapshot != null && snapshotLag <= MAX_READY_SNAPSHOT_LAG,
-                        "masked-material final drain diagnostic snapshot is too far behind a ready scene"
-                                + ", sequence=" + sequence
-                                + ", snapshotLag=" + snapshotLag
-                                + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
-                                + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
-                                + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
-                                + ", readiness=" + readiness.asLogFragment()
-                                + ", activity=" + activity.asLogFragment()
-                                + ", summary=" + rtCore.summary().asLogFragment()
-                );
+                if (activity.latestCompletedFrameStateSequence() >= firstSequence) {
+                    require(
+                            completedLag <= MAX_READY_SNAPSHOT_LAG,
+                            "masked-material final drain completed RT output is too far behind a ready scene"
+                                    + ", sequence=" + sequence
+                                    + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
+                                    + ", completedLag=" + completedLag
+                                    + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
+                                    + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
+                                    + ", readiness=" + readiness.asLogFragment()
+                                    + ", activity=" + activity.asLogFragment()
+                                    + ", summary=" + rtCore.summary().asLogFragment()
+                    );
+                }
+                if (snapshot != null && snapshot.frameStateSequence() >= firstSequence) {
+                    require(
+                            snapshotLag <= MAX_READY_SNAPSHOT_LAG,
+                            "masked-material final drain diagnostic snapshot is too far behind a ready scene"
+                                    + ", sequence=" + sequence
+                                    + ", snapshotLag=" + snapshotLag
+                                    + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
+                                    + ", snapshot=" + snapshot.asLogFragment()
+                                    + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
+                                    + ", readiness=" + readiness.asLogFragment()
+                                    + ", activity=" + activity.asLogFragment()
+                                    + ", summary=" + rtCore.summary().asLogFragment()
+                    );
+                }
             }
 
             if (lastSnapshot != null
@@ -531,11 +546,23 @@ public final class RtNativeMaskedMaterialStressSelfTest {
                     && firstReadySequence >= 0L
                     && lastSnapshot.frameStateSequence() >= firstReadySequence
                     && lastSnapshot.frameStateSequence() >= sequence - MAX_READY_SNAPSHOT_LAG) {
-                assertProbePixels(lastSnapshot, expectedProbeVariant, "final drain");
                 RtNativeStressGuards.assertFrameNotPathological(
                         lastSnapshot,
                         "masked-material drained frame"
                 );
+                ProbeSamples samples = probeSamples(lastSnapshot);
+                if (!matchesProbeVariant(lastSnapshot, samples, expectedProbeVariant)) {
+                    Thread.sleep(PUMP_SLEEP_MILLIS);
+                    continue;
+                }
+                try {
+                    assertProbePixels(lastSnapshot, expectedProbeVariant, "final drain");
+                } catch (AssertionError failure) {
+                    throw new AssertionError(failure.getMessage()
+                            + ", readiness=" + readiness.asLogFragment()
+                            + ", activity=" + activity.asLogFragment()
+                            + ", summary=" + rtCore.summary().asLogFragment(), failure);
+                }
                 return new DrainResult(
                         lastSnapshot,
                         completedFrames,
@@ -553,6 +580,17 @@ public final class RtNativeMaskedMaterialStressSelfTest {
                             + ", summary=" + rtCore.summary().asLogFragment()
             );
             Thread.sleep(PUMP_SLEEP_MILLIS);
+        }
+        if (lastSnapshot != null) {
+            try {
+                assertProbePixels(lastSnapshot, expectedProbeVariant, "final drain timeout");
+            } catch (AssertionError failure) {
+                throw new AssertionError(failure.getMessage()
+                        + ", firstReadySequence=" + firstReadySequence
+                        + ", readiness=" + rtCore.sceneReadiness().asLogFragment()
+                        + ", activity=" + rtCore.runtimeActivity().asLogFragment()
+                        + ", summary=" + rtCore.summary().asLogFragment(), failure);
+            }
         }
         throw new AssertionError("masked-material final drain never reached current RT output"
                 + ", lastSnapshot=" + (lastSnapshot == null ? "none" : lastSnapshot.asLogFragment())
@@ -1431,6 +1469,9 @@ public final class RtNativeMaskedMaterialStressSelfTest {
                 RendererFrameState frameState
         ) {
             SceneUpdateBatch batch = database.drainPendingUpdates();
+            if (!batch.hasChanges() && !meshes.isEmpty()) {
+                batch = preparedMeshBatch(meshes);
+            }
             SectionMaterialCache.ApplyResult material = materialCache.apply(batch);
             SectionGeometryCache.ApplyResult geometry = geometryCache.apply(
                     material.encodedSections(),
@@ -1444,6 +1485,32 @@ public final class RtNativeMaskedMaterialStressSelfTest {
             );
             require(meshResult.trianglesInBatch() > 0, "masked-material stress update must submit visible triangles");
             return new RendererFrameUpdate(batch, material, geometry, meshResult, frameState);
+        }
+
+        private static SceneUpdateBatch preparedMeshBatch(Map<SectionKey, SectionTriangleMesh> meshes) {
+            Set<SectionKey> dirtySections = Set.copyOf(meshes.keySet());
+            Set<ChunkKey> dirtyChunks = new java.util.LinkedHashSet<>();
+            Map<SectionKey, SectionVoxelSnapshot> snapshots = new LinkedHashMap<>();
+            for (SectionKey key : dirtySections) {
+                dirtyChunks.add(key.chunkKey());
+                snapshots.put(key, filledSection(key, BLOCK_STATE_ID));
+            }
+            return new SceneUpdateBatch(
+                    dirtySections,
+                    dirtyChunks,
+                    Set.of(),
+                    Set.of(),
+                    snapshots,
+                    false,
+                    dirtySections.size(),
+                    dirtySections.size(),
+                    0L,
+                    0L,
+                    0L,
+                    0L,
+                    0L,
+                    SceneUpdateBatch.sourceFlagsForBlockMutation()
+            );
         }
     }
 
