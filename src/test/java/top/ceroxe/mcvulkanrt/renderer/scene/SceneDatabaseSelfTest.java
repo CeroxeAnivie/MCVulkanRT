@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
+import net.minecraft.world.phys.shapes.Shapes;
+
 public final class SceneDatabaseSelfTest {
     private SceneDatabaseSelfTest() {
     }
@@ -13,15 +15,19 @@ public final class SceneDatabaseSelfTest {
         renderDirtyCompatibilityModeCanRebuildScene();
         repeatedKeysCanBeMarkedAfterDrain();
         drainsChunkSnapshotsWithDirtyBatch();
+        identicalChunkSnapshotsDoNotDirtySceneAgain();
         unloadsChunkSnapshotsWithRemovalBatch();
         replacesChunkSnapshotAndRemovesStaleSections();
+        replacesStreamingChunkSnapshotAndRemovesStaleSections();
         omittedChunkSnapshotSectionsRemoveStaleSections();
+        evictsNonVisibleResidentSourcesWithinBudget();
         replacesSingleBlockMutationSectionSnapshot();
         removesSingleBlockMutationSectionSnapshotWhenItTurnsEmpty();
         protectsSectionVoxelSnapshotImmutability();
         protectsSectionSnapshotAccessorImmutability();
         encodesSectionSnapshotsAsPaletteRle();
         protectsEncodedSnapshotAccessorImmutability();
+        preservesCapturedBlockTintLayersThroughEncoding();
         reportsMaterialFactsForEncodedSections();
         appliesSceneBatchesToMaterialCache();
         tracksMaterialCacheBudgetPressure();
@@ -35,12 +41,15 @@ public final class SceneDatabaseSelfTest {
         separatesWaterloggedBlockFacesFromFluidFaces();
         usesDedicatedFluidTintForWaterloggedFluidFaces();
         usesFluidRendererMaxLightForLiquidFaces();
+        usesVanillaFluidFaceOcclusionAgainstSolidBlocks();
+        keepsVanillaFluidFacesAgainstShapeEmptyNeighbors();
         emitsDynamicFluidSurfaceHeights();
         samplesVanillaEmptyNonFluidNeighborsForFluidCornerHeights();
         excludesVanillaSolidNeighborsFromFluidCornerHeights();
         ignoresDiagonalOnlyFluidForVanillaCornerHeights();
         samplesCrossSectionFluidCornerHeightsFromCompleteNeighborhood();
         marksNeighborSectionsDirtyWhenBoundaryDependenciesChange();
+        identicalBoundarySnapshotsDoNotRedirtyNeighbors();
         marksDiagonalNeighborSectionsDirtyForCornerDependencies();
         buildsSnapshotGeometryEquivalentToEncodedGeometry();
         preservesRendererMaterialFactsThroughMeshing();
@@ -53,6 +62,8 @@ public final class SceneDatabaseSelfTest {
         buildsTriangleMeshFromSectionGeometry();
         keepsBakedModelLightingDirectionsWhenCubeFacesAreCulled();
         emitsBakedModelQuadsWithPerDirectionLightingAndVanillaCull();
+        emitsBakedModelQuadsWithVanillaPerQuadTintLayers();
+        emitsBakedFlatCutoutQuadsAsMaskedGeometry();
         resolvesLiquidFacesThroughFluidTextureResolver();
         resolvesFlowingFluidTopFacesAsFlowingMaterials();
         reordersStillFluidTopUvsToVanillaVertexOrder();
@@ -193,6 +204,27 @@ public final class SceneDatabaseSelfTest {
         require(batch.totalChunkSnapshotReplacements() == 1L, "chunk snapshot total mismatch");
     }
 
+    private static void identicalChunkSnapshotsDoNotDirtySceneAgain() {
+        SceneDatabase database = new SceneDatabase();
+        ChunkKey chunkKey = new ChunkKey(8, 9);
+        SectionKey sectionKey = new SectionKey(8, -4, 9);
+        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, -4, java.util.List.of(filledSection(sectionKey, 42))));
+        database.drainPendingUpdates();
+
+        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, -4, java.util.List.of(filledSection(sectionKey, 42))));
+        SceneUpdateBatch unchanged = database.drainPendingUpdates();
+        require(!unchanged.hasChanges(), "identical chunk snapshot should not rebuild scene");
+        require(unchanged.sectionSnapshotCount() == 0, "identical chunk snapshot should not re-emit section payload");
+        require(unchanged.totalChunkSnapshotReplacements() == 2L,
+                "identical chunk snapshot should still be counted for diagnostics");
+
+        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, -4, java.util.List.of(filledSection(sectionKey, 43))));
+        SceneUpdateBatch changed = database.drainPendingUpdates();
+        require(changed.dirtySections().contains(sectionKey), "changed chunk snapshot should dirty its section");
+        require(changed.sectionSnapshots().get(sectionKey).blockStateIdAt(0, 0, 0) == 43,
+                "changed chunk snapshot should emit latest section payload");
+    }
+
     private static void unloadsChunkSnapshotsWithRemovalBatch() {
         SceneDatabase database = new SceneDatabase();
         ChunkKey chunkKey = new ChunkKey(8, 9);
@@ -236,6 +268,25 @@ public final class SceneDatabaseSelfTest {
         require(batch.totalSectionSnapshotRemovals() == 1L, "stale replacement removal total mismatch");
     }
 
+    private static void replacesStreamingChunkSnapshotAndRemovesStaleSections() {
+        SceneDatabase database = new SceneDatabase();
+        ChunkKey chunkKey = new ChunkKey(5, 6);
+        SectionKey stale = new SectionKey(5, 0, 6);
+        SectionKey retained = new SectionKey(5, 1, 6);
+        database.replaceStreamingChunkSnapshot(new ChunkSnapshot(chunkKey, 0,
+                java.util.List.of(filledSection(stale, 11), filledSection(retained, 12))));
+        database.drainPendingUpdates();
+
+        database.replaceStreamingChunkSnapshot(new ChunkSnapshot(chunkKey, 1,
+                java.util.List.of(filledSection(retained, 13))));
+        SceneUpdateBatch batch = database.drainPendingUpdates();
+        require(batch.removedSections().contains(stale), "streaming replacement should emit stale section removal");
+        require(!batch.removedSections().contains(retained), "streaming replacement must not remove incoming section");
+        require(batch.sectionSnapshots().get(retained).blockStateIdAt(0, 0, 0) == 13,
+                "streaming replacement should keep latest incoming section snapshot");
+        require(batch.totalSectionSnapshotRemovals() == 1L, "streaming stale replacement removal total mismatch");
+    }
+
     private static void omittedChunkSnapshotSectionsRemoveStaleSections() {
         SceneDatabase database = new SceneDatabase();
         ChunkKey chunkKey = new ChunkKey(15, 16);
@@ -252,6 +303,32 @@ public final class SceneDatabaseSelfTest {
                 "empty replacement snapshot should not emit a synthetic air section");
         require(batch.totalSectionSnapshotRemovals() == 1L,
                 "omitted replacement removal total mismatch");
+    }
+
+    private static void evictsNonVisibleResidentSourcesWithinBudget() {
+        SceneDatabase database = new SceneDatabase(3);
+        SectionKey pinned = new SectionKey(11, 4, 12);
+        SectionKey pinnedVerticalSibling = new SectionKey(11, 11, 12);
+        SectionKey evicted = new SectionKey(13, 4, 14);
+        SectionKey newest = new SectionKey(15, 4, 16);
+
+        database.replaceRenderDirtySectionSnapshot(filledSection(pinned, 91));
+        database.replaceRenderDirtySectionSnapshot(filledSection(pinnedVerticalSibling, 94));
+        database.replaceRenderDirtySectionSnapshot(filledSection(evicted, 92));
+        database.drainPendingUpdates();
+        database.updateResidentSectionPins(java.util.Set.of(pinned));
+        database.updateResidentChunkPins(java.util.Set.of(pinned.chunkKey()));
+        database.replaceRenderDirtySectionSnapshot(filledSection(newest, 93));
+
+        SceneUpdateBatch batch = database.drainPendingUpdates();
+        require(database.residentSectionCount() == 3, "resident source cache must enforce its section budget");
+        require(database.hasResidentSection(pinned), "current visible source must remain pinned during eviction");
+        require(database.hasResidentSection(pinnedVerticalSibling),
+                "vertical source data in a visible chunk column must remain pinned for camera flight");
+        require(database.hasResidentSection(newest), "newly submitted source must remain resident");
+        require(!database.hasResidentSection(evicted), "non-visible source must be evicted before it can grow unbounded");
+        require(batch.removedSections().contains(evicted),
+                "source eviction must produce an explicit renderer removal for matching CPU/GPU residency");
     }
 
     private static void replacesSingleBlockMutationSectionSnapshot() {
@@ -339,6 +416,63 @@ public final class SceneDatabaseSelfTest {
         require(encoded.blockStateIdAt(0, 0, 0) == 31, "encoded palette accessor must not expose internal array");
         require(encoded.runLengths()[0] == SectionVoxelSnapshot.BLOCKS_PER_SECTION,
                 "encoded run accessor must not expose internal array");
+    }
+
+    private static void preservesCapturedBlockTintLayersThroughEncoding() {
+        SectionKey key = new SectionKey(0, 0, 0);
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidTypes = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluidFlowX = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluidFlowZ = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] tint0 = SectionVoxelSnapshot.defaultBlockTintLayerColors();
+        int[] tint1 = SectionVoxelSnapshot.defaultBlockTintLayerColors();
+        int[] tint2 = SectionVoxelSnapshot.defaultBlockTintLayerColors();
+        int[] tint3 = SectionVoxelSnapshot.defaultBlockTintLayerColors();
+        int[] fluidMapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] flags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] shadeBrightnesses = fullShadeBrightnesses();
+        int index = SectionVoxelSnapshot.localBlockIndex(4, 5, 6);
+        ids[index] = 91;
+        flags[index] = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE;
+        mapColors[index] = SectionVoxelSnapshot.packMapColorAndLight(0x445566, 14, 3);
+        tint0[index] = SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR;
+        tint1[index] = 0x123456;
+        tint2[index] = 0x000000;
+        tint3[index] = 0xFEDCBA;
+
+        SectionEncodedSnapshot encoded = SectionEncodedSnapshot.encode(new SectionVoxelSnapshot(
+                key,
+                ids,
+                fluidIds,
+                fluidTypes,
+                fluids,
+                fluidFlowX,
+                fluidFlowZ,
+                mapColors,
+                tint0,
+                tint1,
+                tint2,
+                tint3,
+                fluidMapColors,
+                lightEmissions,
+                flags,
+                shadeBrightnesses,
+                false,
+                false
+        ));
+
+        require(encoded.blockTintLayerColorAt(4, 5, 6, 0) == SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
+                "encoded snapshot must preserve vanilla blank tint layer 0");
+        require(encoded.blockTintLayerColorAt(4, 5, 6, 1) == 0x123456,
+                "encoded snapshot must preserve tint layer 1");
+        require(encoded.blockTintLayerColorAt(4, 5, 6, 2) == 0x000000,
+                "encoded snapshot must preserve black as a valid tint layer");
+        require(encoded.blockTintLayerColorAt(4, 5, 6, 3) == 0xFEDCBA,
+                "encoded snapshot must preserve tint layer 3");
     }
 
     private static void reportsMaterialFactsForEncodedSections() {
@@ -795,6 +929,125 @@ public final class SceneDatabaseSelfTest {
                 "fluid faces must carry flat FluidRenderer lighting instead of block AO corner lighting");
     }
 
+    private static void usesVanillaFluidFaceOcclusionAgainstSolidBlocks() {
+        SectionKey key = new SectionKey(4, 0, 10);
+        int waterBlockStateId = 91;
+        int stoneBlockStateId = 1;
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidMapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] flags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] shadeBrightnesses = fullShadeBrightnesses();
+        int water = SectionVoxelSnapshot.localBlockIndex(8, 7, 8);
+        int above = SectionVoxelSnapshot.localBlockIndex(8, 8, 8);
+        int below = SectionVoxelSnapshot.localBlockIndex(8, 6, 8);
+
+        ids[water] = waterBlockStateId;
+        fluidIds[water] = waterBlockStateId;
+        fluids[water] = 8;
+        fluidMapColors[water] = SectionVoxelSnapshot.packMapColorAndLight(0x2F69D9, 15, 0);
+        flags[water] = SectionVoxelSnapshot.FLAG_LIQUID
+                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+        ids[above] = stoneBlockStateId;
+        ids[below] = stoneBlockStateId;
+        flags[above] = (byte) (SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                | SectionVoxelSnapshot.FLAG_OCCLUDES_NEIGHBORS
+                | SectionVoxelSnapshot.FLAG_FLUID_HEIGHT_SOLID
+                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN);
+        flags[below] = flags[above];
+
+        SectionGeometrySnapshot geometry = new SectionMesher(
+                VoxelMaterialClassifier.DEFAULT_CONSERVATIVE,
+                ignored -> false,
+                (blockStateId, ignoredDirection) -> blockStateId == stoneBlockStateId ? Shapes.block() : Shapes.empty()
+        ).build(new SectionVoxelSnapshot(
+                key,
+                ids,
+                fluidIds,
+                fluids,
+                mapColors,
+                fluidMapColors,
+                lightEmissions,
+                flags,
+                shadeBrightnesses,
+                false,
+                true
+        ), 3, 3);
+
+        require(geometry.faces().stream().anyMatch(face ->
+                        face.x() == 8
+                                && face.y() == 7
+                                && face.z() == 8
+                                && face.direction() == FaceDirection.POSITIVE_Y
+                                && face.fluidAmount() == 8),
+                "vanilla FluidRenderer keeps partial-height water top faces under a full solid block");
+        require(geometry.faces().stream().noneMatch(face ->
+                        face.x() == 8
+                                && face.y() == 7
+                                && face.z() == 8
+                                && face.direction() == FaceDirection.NEGATIVE_Y
+                                && face.fluidAmount() == 8),
+                "vanilla FluidRenderer culls liquid bottom faces against a full solid block");
+    }
+
+    private static void keepsVanillaFluidFacesAgainstShapeEmptyNeighbors() {
+        SectionKey key = new SectionKey(4, 0, 11);
+        int waterBlockStateId = 91;
+        int glassBlockStateId = 20;
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] fluidMapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] flags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] shadeBrightnesses = fullShadeBrightnesses();
+        int water = SectionVoxelSnapshot.localBlockIndex(8, 7, 8);
+        int glass = SectionVoxelSnapshot.localBlockIndex(9, 7, 8);
+
+        ids[water] = waterBlockStateId;
+        fluidIds[water] = waterBlockStateId;
+        fluids[water] = 8;
+        fluidMapColors[water] = SectionVoxelSnapshot.packMapColorAndLight(0x2F69D9, 15, 0);
+        flags[water] = SectionVoxelSnapshot.FLAG_LIQUID
+                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+        ids[glass] = glassBlockStateId;
+        flags[glass] = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+
+        SectionGeometrySnapshot geometry = new SectionMesher(
+                VoxelMaterialClassifier.DEFAULT_CONSERVATIVE,
+                ignored -> false,
+                (blockStateId, ignoredDirection) -> blockStateId == glassBlockStateId ? Shapes.empty() : null
+        ).build(new SectionVoxelSnapshot(
+                key,
+                ids,
+                fluidIds,
+                fluids,
+                mapColors,
+                fluidMapColors,
+                lightEmissions,
+                flags,
+                shadeBrightnesses,
+                false,
+                true
+        ), 3, 3);
+
+        geometry.faces().stream()
+                .filter(face -> face.x() == 8 && face.y() == 7 && face.z() == 8)
+                .filter(face -> face.direction() == FaceDirection.POSITIVE_X)
+                .filter(face -> face.fluidAmount() == 8)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("water side face against glass neighbor missing"));
+    }
+
     private static void emitsDynamicFluidSurfaceHeights() {
         SectionKey key = new SectionKey(5, 0, 8);
         int waterBlockStateId = 91;
@@ -1102,6 +1355,23 @@ public final class SceneDatabaseSelfTest {
                 "unloading an adjacent section must rebuild the surviving neighbor boundary");
         require(!database.snapshotNeighborSections(left).containsKey(FaceDirection.POSITIVE_X),
                 "unloaded neighbor must disappear from boundary meshing input");
+    }
+
+    private static void identicalBoundarySnapshotsDoNotRedirtyNeighbors() {
+        SceneDatabase database = new SceneDatabase();
+        SectionKey left = new SectionKey(30, 0, 31);
+        SectionKey right = new SectionKey(31, 0, 31);
+        database.replaceChunkSnapshot(new ChunkSnapshot(left.chunkKey(), 0, java.util.List.of(filledSection(left, 11))));
+        database.replaceChunkSnapshot(new ChunkSnapshot(right.chunkKey(), 0, java.util.List.of(filledSection(right, 12))));
+        database.drainPendingUpdates();
+
+        database.replaceChunkSnapshot(new ChunkSnapshot(left.chunkKey(), 0, java.util.List.of(filledSection(left, 11))));
+        SceneUpdateBatch unchanged = database.drainPendingUpdates();
+        require(!unchanged.dirtySections().contains(left),
+                "identical boundary replacement must not dirty its section");
+        require(!unchanged.dirtySections().contains(right),
+                "identical boundary replacement must not redirty existing neighbor section");
+        require(!unchanged.hasChanges(), "identical boundary replacement should be scene-stable");
     }
 
     private static void marksDiagonalNeighborSectionsDirtyForCornerDependencies() {
@@ -1508,6 +1778,169 @@ public final class SceneDatabaseSelfTest {
                 "directional baked quad must use its own direction lighting, not the first block face");
         require(mesh.faceVertexLighting0()[1] == positiveYLight,
                 "unculled baked quad must prefer its geometric direction lighting");
+    }
+
+    private static void emitsBakedModelQuadsWithVanillaPerQuadTintLayers() {
+        int blockStateId = 78;
+        RtTextureCatalog.FaceTexture blankLayerTexture = new RtTextureCatalog.FaceTexture(
+                11,
+                RtTextureCatalog.packUv16(0.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 1.0F),
+                RtTextureCatalog.packUv16(0.0F, 1.0F),
+                true,
+                0,
+                true,
+                true
+        );
+        RtTextureCatalog.FaceTexture grassLayerTexture = new RtTextureCatalog.FaceTexture(
+                12,
+                RtTextureCatalog.packUv16(0.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 1.0F),
+                RtTextureCatalog.packUv16(0.0F, 1.0F),
+                true,
+                1,
+                true,
+                true
+        );
+        RtTextureCatalog.FaceTexture blackLayerTexture = new RtTextureCatalog.FaceTexture(
+                13,
+                RtTextureCatalog.packUv16(0.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 1.0F),
+                RtTextureCatalog.packUv16(0.0F, 1.0F),
+                true,
+                2,
+                true,
+                true
+        );
+        RtTextureCatalog.ModelQuads model = new RtTextureCatalog.ModelQuads(
+                false,
+                java.util.List.of(
+                        new RtTextureCatalog.ModelQuad(testQuadPositions(), FaceDirection.POSITIVE_Y, blankLayerTexture, false),
+                        new RtTextureCatalog.ModelQuad(testQuadPositions(), FaceDirection.POSITIVE_Y, grassLayerTexture, false),
+                        new RtTextureCatalog.ModelQuad(testQuadPositions(), FaceDirection.POSITIVE_Y, blackLayerTexture, false)
+                )
+        );
+        int baseMapColor = SectionVoxelSnapshot.packMapColorAndLight(0xAA8844, 15, 2);
+        int vertexLighting = VanillaQuadLighting.packFlatVertex(baseMapColor, FaceDirection.POSITIVE_Y);
+        SectionFace sourceFace = new SectionFace(
+                1,
+                1,
+                1,
+                FaceDirection.POSITIVE_Y,
+                blockStateId,
+                0,
+                baseMapColor,
+                SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
+                0x44AA22,
+                0x000000,
+                SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
+                0,
+                SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN,
+                true,
+                vertexLighting,
+                vertexLighting,
+                vertexLighting,
+                vertexLighting
+        );
+
+        SectionTriangleMesh mesh = new SectionMeshBuilder(
+                ignored -> model,
+                (ignoredBlockStateId, ignoredDirection) -> RtTextureCatalog.FaceTexture.missing()
+        ).build(new SectionGeometrySnapshot(
+                new SectionKey(0, 0, 0),
+                java.util.List.of(sourceFace),
+                1,
+                1
+        ));
+
+        require(mesh.faceCount() == 3, "multi-tint baked model should emit all authored quads");
+        require(mesh.faceTintFlags()[0] == 0,
+                "vanilla blank tint layer must not multiply the first baked quad by fallback map color");
+        require(SectionVoxelSnapshot.mapColorRgb(mesh.faceMapColors()[0]) == 0xAA8844,
+                "blank tint layer should keep fallback map RGB for non-tinted shader paths");
+        require(mesh.faceTintFlags()[1] == 1,
+                "tint layer 1 baked quad must be marked tinted");
+        require(SectionVoxelSnapshot.mapColorRgb(mesh.faceMapColors()[1]) == 0x44AA22,
+                "tint layer 1 baked quad must use captured vanilla tint RGB");
+        require(mesh.faceTintFlags()[2] == 1,
+                "black tint layer is a valid vanilla tint and must not be dropped as missing");
+        require(SectionVoxelSnapshot.mapColorRgb(mesh.faceMapColors()[2]) == 0x000000,
+                "black tint layer baked quad must preserve black RGB");
+    }
+
+    private static void emitsBakedFlatCutoutQuadsAsMaskedGeometry() {
+        int blockStateId = 79;
+        RtTextureCatalog.FaceTexture cutoutTexture = new RtTextureCatalog.FaceTexture(
+                14,
+                RtTextureCatalog.packUv16(0.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 1.0F),
+                RtTextureCatalog.packUv16(0.0F, 1.0F),
+                true,
+                0,
+                true,
+                true
+        );
+        RtTextureCatalog.ModelQuads flatModel = new RtTextureCatalog.ModelQuads(
+                false,
+                java.util.List.of(new RtTextureCatalog.ModelQuad(
+                        new float[]{
+                                0.0F, 0.01F, 0.0F,
+                                1.0F, 0.01F, 0.0F,
+                                1.0F, 0.01F, 1.0F,
+                                0.0F, 0.01F, 1.0F
+                        },
+                        FaceDirection.POSITIVE_Y,
+                        cutoutTexture,
+                        false
+                ))
+        );
+        int baseMapColor = SectionVoxelSnapshot.packMapColorAndLight(0x6B4A22, 15, 0);
+        int vertexLighting = VanillaQuadLighting.packFlatVertex(baseMapColor, FaceDirection.POSITIVE_Y);
+        SectionFace sourceFace = new SectionFace(
+                4,
+                5,
+                6,
+                FaceDirection.POSITIVE_Y,
+                blockStateId,
+                0,
+                baseMapColor,
+                0x8A5A2B,
+                SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
+                SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
+                SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
+                0,
+                SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN,
+                true,
+                vertexLighting,
+                vertexLighting,
+                vertexLighting,
+                vertexLighting
+        );
+
+        SectionTriangleMesh mesh = new SectionMeshBuilder(
+                ignored -> flatModel,
+                (ignoredBlockStateId, ignoredDirection) -> RtTextureCatalog.FaceTexture.missing()
+        ).build(new SectionGeometrySnapshot(
+                new SectionKey(0, 0, 0),
+                java.util.List.of(sourceFace),
+                1,
+                1
+        ));
+
+        require(mesh.faceCount() == 1, "flat cutout baked model should emit its authored quad");
+        require(mesh.faceAlphaCutoutFlags()[0] == 1,
+                "leaf-litter style alpha-zero baked quads must remain in masked geometry");
+        require(mesh.faceTintFlags()[0] == 1,
+                "flat cutout baked quads must still consume their vanilla tint layer");
+        require(SectionVoxelSnapshot.mapColorRgb(mesh.faceMapColors()[0]) == 0x8A5A2B,
+                "flat cutout baked quads must preserve captured vanilla tint RGB");
+        java.util.List<SectionTriangleMesh> split = mesh.splitByAlphaCutout();
+        require(split.size() == 1 && split.get(0).faceAlphaCutoutFlags()[0] == 1,
+                "all-cutout flat foliage should stay masked after BLAS split preparation");
     }
 
     private static void tintsNonEmissiveLiquidParticleFallbacks() {

@@ -1,11 +1,13 @@
 package top.ceroxe.mcvulkanrt.diagnostics;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.CameraType;
 import net.minecraft.client.player.LocalPlayer;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Smoke-only camera stabilizer.
@@ -20,13 +22,26 @@ public final class SmokeCameraPoseController {
     public static final String ENABLED_PROPERTY = "mcvulkanrt.smokeCameraPose.enabled";
     public static final String PITCH_PROPERTY = "mcvulkanrt.smokeCameraPose.pitch";
     public static final String YAW_PROPERTY = "mcvulkanrt.smokeCameraPose.yaw";
+    public static final String THIRD_PERSON_PROPERTY = "mcvulkanrt.smokeCameraPose.thirdPerson";
+    public static final String ROTATE_PROPERTY = "mcvulkanrt.smokeCameraPose.rotate";
+    public static final String YAW_DEGREES_PER_SECOND_PROPERTY =
+            "mcvulkanrt.smokeCameraPose.yawDegreesPerSecond";
+    public static final String FLIGHT_ALTITUDE_PROPERTY = "mcvulkanrt.smokeCameraPose.flightAltitude";
+    public static final String FLIGHT_ASCENT_BLOCKS_PER_SECOND_PROPERTY =
+            "mcvulkanrt.smokeCameraPose.flightAscentBlocksPerSecond";
     public static final String RELEASE_AFTER_SCREENSHOT_PROPERTY =
             "mcvulkanrt.smokeCameraPose.releaseAfterScreenshot";
 
     private static final float DEFAULT_PITCH = 60.0F;
     private static final float DEFAULT_YAW = 0.0F;
+    private static final float DEFAULT_YAW_DEGREES_PER_SECOND = 90.0F;
+    private static final float DEFAULT_FLIGHT_ALTITUDE = 192.0F;
+    private static final float DEFAULT_FLIGHT_ASCENT_BLOCKS_PER_SECOND = 20.0F;
     private static final AtomicBoolean logged = new AtomicBoolean();
     private static final AtomicBoolean releaseLogged = new AtomicBoolean();
+    private static final AtomicBoolean flightConfigured = new AtomicBoolean();
+    private static final AtomicBoolean flightAltitudeReached = new AtomicBoolean();
+    private static final AtomicLong rotationStartNanos = new AtomicLong();
 
     private SmokeCameraPoseController() {
     }
@@ -48,9 +63,27 @@ public final class SmokeCameraPoseController {
         if (player == null || minecraft.level == null) {
             return;
         }
+        if (Boolean.getBoolean(THIRD_PERSON_PROPERTY)) {
+            minecraft.options.setCameraType(CameraType.THIRD_PERSON_BACK);
+        }
 
         float pitch = clampedFloatProperty(PITCH_PROPERTY, DEFAULT_PITCH, -90.0F, 90.0F);
-        float yaw = normalizedYaw(floatProperty(YAW_PROPERTY, DEFAULT_YAW));
+        float initialYaw = normalizedYaw(floatProperty(YAW_PROPERTY, DEFAULT_YAW));
+        boolean rotate = Boolean.getBoolean(ROTATE_PROPERTY);
+        if (rotate) {
+            configureFlight(player);
+            advanceFlight(player);
+        }
+        float yaw = rotate
+                ? rotatingYaw(
+                        initialYaw,
+                        positiveFloatProperty(
+                                YAW_DEGREES_PER_SECOND_PROPERTY,
+                                DEFAULT_YAW_DEGREES_PER_SECOND
+                        ),
+                        elapsedRotationNanos(System.nanoTime())
+                )
+                : initialYaw;
         player.setXRot(pitch);
         player.xRotO = pitch;
         player.setYRot(yaw);
@@ -60,14 +93,118 @@ public final class SmokeCameraPoseController {
 
         if (logged.compareAndSet(false, true)) {
             MCVulkanRT.LOGGER.info(
-                    "mcvulkanrt smoke camera pose applied: pitch={}, yaw={}, player=({}, {}, {})",
+                    "mcvulkanrt smoke camera pose applied: pitch={}, yaw={}, rotate={}, yawDegreesPerSecond={}, "
+                            + "flightAltitude={}, thirdPerson={}, player=({}, {}, {})",
                     format(pitch),
                     format(yaw),
+                    rotate,
+                    format(positiveFloatProperty(
+                            YAW_DEGREES_PER_SECOND_PROPERTY,
+                            DEFAULT_YAW_DEGREES_PER_SECOND
+                    )),
+                    format(clampedFloatProperty(
+                            FLIGHT_ALTITUDE_PROPERTY,
+                            DEFAULT_FLIGHT_ALTITUDE,
+                            -20_000_000.0F,
+                            20_000_000.0F
+                    )),
+                    minecraft.options.getCameraType() == CameraType.THIRD_PERSON_BACK,
                     format(player.getX()),
                     format(player.getY()),
                     format(player.getZ())
             );
         }
+    }
+
+    private static void configureFlight(LocalPlayer player) {
+        if (!flightConfigured.compareAndSet(false, true)) {
+            return;
+        }
+        player.getAbilities().flying = true;
+        player.onUpdateAbilities();
+        MCVulkanRT.LOGGER.info(
+                "mcvulkanrt smoke camera flight started: targetAltitude={}, ascentBlocksPerSecond={}, sourceY={}",
+                format(flightAltitude()),
+                format(flightAscentBlocksPerSecond()),
+                format(player.getY())
+        );
+    }
+
+    private static void advanceFlight(LocalPlayer player) {
+        float targetAltitude = flightAltitude();
+        double verticalVelocity = flightVerticalVelocity(
+                player.getY(),
+                targetAltitude,
+                flightAscentBlocksPerSecond()
+        );
+        if (verticalVelocity == 0.0D) {
+            player.setDeltaMovement(player.getDeltaMovement().x, 0.0D, player.getDeltaMovement().z);
+            if (flightAltitudeReached.compareAndSet(false, true)) {
+                MCVulkanRT.LOGGER.info(
+                        "mcvulkanrt smoke camera flight altitude reached: targetAltitude={}, playerY={}",
+                        format(targetAltitude),
+                        format(player.getY())
+                );
+            }
+            return;
+        }
+        player.setDeltaMovement(
+                player.getDeltaMovement().x,
+                verticalVelocity,
+                player.getDeltaMovement().z
+        );
+    }
+
+    static double flightVerticalVelocity(double currentY, double targetY, float ascentBlocksPerSecond) {
+        if (!Double.isFinite(currentY) || !Double.isFinite(targetY)
+                || !Float.isFinite(ascentBlocksPerSecond) || ascentBlocksPerSecond <= 0.0F) {
+            throw new IllegalArgumentException("flight inputs must be finite and ascent speed must be positive");
+        }
+        double remaining = targetY - currentY;
+        if (remaining <= 0.5D) {
+            return 0.0D;
+        }
+        return Math.min(remaining, ascentBlocksPerSecond / 20.0D);
+    }
+
+    static boolean dynamicTrajectoryReady() {
+        return !Boolean.getBoolean(ROTATE_PROPERTY) || flightAltitudeReached.get();
+    }
+
+    private static float flightAltitude() {
+        return clampedFloatProperty(
+                FLIGHT_ALTITUDE_PROPERTY,
+                DEFAULT_FLIGHT_ALTITUDE,
+                -20_000_000.0F,
+                20_000_000.0F
+        );
+    }
+
+    private static float flightAscentBlocksPerSecond() {
+        return positiveFloatProperty(
+                FLIGHT_ASCENT_BLOCKS_PER_SECOND_PROPERTY,
+                DEFAULT_FLIGHT_ASCENT_BLOCKS_PER_SECOND
+        );
+    }
+
+    private static long elapsedRotationNanos(long nowNanos) {
+        long startNanos = rotationStartNanos.get();
+        if (startNanos == 0L && rotationStartNanos.compareAndSet(0L, nowNanos)) {
+            return 0L;
+        }
+        startNanos = rotationStartNanos.get();
+        return Math.max(0L, nowNanos - startNanos);
+    }
+
+    static float rotatingYaw(float initialYaw, float degreesPerSecond, long elapsedNanos) {
+        if (!Float.isFinite(initialYaw) || !Float.isFinite(degreesPerSecond) || degreesPerSecond <= 0.0F) {
+            throw new IllegalArgumentException("rotation inputs must be finite and speed must be positive");
+        }
+        if (elapsedNanos < 0L) {
+            throw new IllegalArgumentException("elapsedNanos must not be negative");
+        }
+        double elapsedSeconds = elapsedNanos / 1_000_000_000.0D;
+        return normalizedYaw((float) (initialYaw + degreesPerSecond * elapsedSeconds));
     }
 
     static boolean shouldApplyPose(
@@ -108,6 +245,11 @@ public final class SmokeCameraPoseController {
         } catch (NumberFormatException ignored) {
             return defaultValue;
         }
+    }
+
+    private static float positiveFloatProperty(String property, float defaultValue) {
+        float value = floatProperty(property, defaultValue);
+        return value > 0.0F ? value : defaultValue;
     }
 
     private static float normalizedYaw(float yaw) {

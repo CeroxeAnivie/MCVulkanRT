@@ -50,6 +50,14 @@ layout(set = 0, binding = 7, std430) readonly buffer DynamicSceneBuffer
     uvec4 beamColorKind[32];
     vec4 localLightPositionRadius[64];
     uvec4 localLightColorKindIntensity[64];
+    vec4 fogColorFlags;
+    vec4 fogDistances0;
+    vec4 fogDistances1;
+    uvec4 environmentInfo;
+    vec4 environmentTime;
+    vec4 weatherColumnBounds[256];
+    vec4 weatherColumnData[256];
+    uvec4 weatherColumnMeta[256];
 } dynamicScene;
 
 const uint BOOTSTRAP_SENTINEL_DIRECTION = 255u;
@@ -301,11 +309,31 @@ vec4 sampleTextureNearest(uint textureId, vec2 uv)
     uint pixelOffset = textureRecord.x;
     uint width = max(textureRecord.y, 1u);
     uint height = max(textureRecord.z, 1u);
-    vec2 clampedUv = clamp(uv, vec2(0.0), vec2(1.0));
+    /*
+     * Face records store sprite-local UVs in the same half-open [0, 1) domain
+     * Minecraft's atlas sampler effectively uses for texel centers. Pulling an
+     * exact 1.0 edge back by one ulp keeps full-quad water/leaf UVs from
+     * collapsing onto the final texel column while preserving wrapped sprite
+     * endpoints authored by vanilla model baking.
+     */
+    vec2 clampedUv = clamp(uv, vec2(0.0), vec2(0.99999994));
     uint x = min(uint(floor(clampedUv.x * float(width))), width - 1u);
     uint y = min(uint(floor(clampedUv.y * float(height))), height - 1u);
     uint packed = texturePixels.pixels[pixelOffset + y * width + x];
     return vec4(unpackRgba8(packed), unpackAlpha8(packed));
+}
+
+float liquidTextureDetail(vec3 textureColor)
+{
+    /*
+     * Vanilla fluid geometry submits the resolved fluid tint as vertex color and
+     * lets still/flowing sprites provide surface detail. Water sprites in modern
+     * resource packs are often neutral gray-blue, so multiplying tint by raw RGB
+     * can visibly desaturate the biome color. Keep the captured Minecraft tint as
+     * the material chroma and use texture luminance only as a bounded ripple term.
+     */
+    float luminance = dot(textureColor, vec3(0.2126, 0.7152, 0.0722));
+    return clamp(mix(0.75, 1.25, luminance), 0.65, 1.35);
 }
 
 vec3 shadeWithVanillaLightmap(
@@ -356,14 +384,13 @@ void main()
         vec4 texel = sampleTextureNearest(textureId, primitiveUv(gl_PrimitiveID, faceUv));
         textureAlpha = texel.a;
         baseColor = texel.rgb;
-        if (tinted && mapRgb != 0u) {
+        if (tinted) {
             baseColor *= unpackMapColor(face.z);
         }
     }
-    if (liquid && textureId != 0u && mapRgb != 0u) {
+    if (liquid && textureId != 0u && mapRgb != 0u && lightEmission == 0u) {
         vec3 liquidTint = unpackMapColor(face.z);
-        float detailWeight = clamp(textureAlpha, 0.35, 0.85);
-        baseColor = mix(liquidTint, baseColor, detailWeight);
+        baseColor = liquidTint * liquidTextureDetail(baseColor);
     }
     float emissive = clamp(float(lightEmission) / 15.0, 0.0, 1.0);
     payload = vec4(

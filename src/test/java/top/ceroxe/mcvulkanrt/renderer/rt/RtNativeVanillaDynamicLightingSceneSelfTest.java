@@ -176,6 +176,9 @@ public final class RtNativeVanillaDynamicLightingSceneSelfTest {
                     observedLightingStateChanges++;
                     lastLightingSignature = lightingSignature;
                 }
+                assertNoDominantColor(snapshot, RED_SAMPLE_X, SAMPLE_Y, "dynamic low-light terrain");
+                assertNoDominantColor(snapshot, GREEN_SAMPLE_X, SAMPLE_Y, "dynamic sky-light terrain");
+                assertNoDominantColor(snapshot, BLUE_SAMPLE_X, SAMPLE_Y, "dynamic block-light terrain");
                 require(
                         rtCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES,
                         "RT core failed during vanilla dynamic lighting scene: state=" + rtCore.state()
@@ -434,20 +437,7 @@ public final class RtNativeVanillaDynamicLightingSceneSelfTest {
                 revision,
                 List.of(),
                 List.of(),
-                List.of(new DynamicRenderScene.Beam(
-                        9001L,
-                        DynamicRenderScene.BeamKind.BEACON,
-                        anchors.blue().x(),
-                        anchors.blue().y() - 1.6D,
-                        TERRAIN_Z + 1.2D,
-                        anchors.blue().x(),
-                        anchors.blue().y() + 1.6D,
-                        TERRAIN_Z + 1.2D,
-                        0.12F,
-                        rgba8(88, 132, 255, 180),
-                        0,
-                        true
-                )),
+                List.of(),
                 List.of(new DynamicRenderScene.CelestialBody(
                         DynamicRenderScene.CelestialKind.SUN,
                         0.0F,

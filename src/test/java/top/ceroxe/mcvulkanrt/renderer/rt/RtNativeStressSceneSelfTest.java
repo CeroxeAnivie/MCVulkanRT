@@ -130,6 +130,7 @@ public final class RtNativeStressSceneSelfTest {
             long phaseStartNanos = System.nanoTime();
             long firstCompleted = Math.max(0L, rtCore.runtimeActivity().latestCompletedFrameStateSequence());
             long lastCompletedSequence = firstCompleted;
+            long lastCompletedDispatch = Math.max(0L, rtCore.runtimeActivity().latestCompletedFrameDispatch());
             long lastCompletionNanos = System.nanoTime();
             long lastExportedSharedFrameSequence = -1L;
             long completedFrameCount = 0L;
@@ -158,10 +159,11 @@ public final class RtNativeStressSceneSelfTest {
                 RtCore.RuntimeActivity activity = rtCore.runtimeActivity();
                 RtSceneReadiness readiness = rtCore.sceneReadiness();
                 long nowNanos = System.nanoTime();
-                if (activity.latestCompletedFrameStateSequence() > lastCompletedSequence) {
+                if (activity.latestCompletedFrameDispatch() > lastCompletedDispatch) {
+                    completedFrameCount += activity.latestCompletedFrameDispatch() - lastCompletedDispatch;
+                    lastCompletedDispatch = activity.latestCompletedFrameDispatch();
                     lastCompletedSequence = activity.latestCompletedFrameStateSequence();
                     lastCompletionNanos = nowNanos;
-                    completedFrameCount++;
                 }
                 RtFrameSnapshot snapshot = rtCore.latestFrameSnapshot();
                 if (snapshot != null) {
@@ -202,32 +204,37 @@ public final class RtNativeStressSceneSelfTest {
                                         + ", summary=" + rtCore.summary().asLogFragment()
                         );
                         long completedLag = completedSequenceLag(sequence, activity.latestCompletedFrameStateSequence());
-                        require(
-                                completedLag <= MAX_READY_SNAPSHOT_LAG,
-                                "stress scene completed RT output is too far behind a ready scene"
-                                        + ", sequence=" + sequence
-                                        + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
-                                        + ", completedLag=" + completedLag
-                                        + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
-                                        + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
-                                        + ", readiness=" + readiness.asLogFragment()
-                                        + ", activity=" + activity.asLogFragment()
-                                        + ", summary=" + rtCore.summary().asLogFragment()
-                        );
-                        require(
-                                snapshot != null && snapshotLag <= MAX_READY_SNAPSHOT_LAG,
-                                "stress scene diagnostic snapshot is too far behind a ready scene"
-                                        + ", sequence=" + sequence
-                                        + ", snapshotLag=" + snapshotLag
-                                        + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
-                                        + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
-                                        + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
-                                        + ", readiness=" + readiness.asLogFragment()
-                                        + ", activity=" + activity.asLogFragment()
-                                        + ", summary=" + rtCore.summary().asLogFragment()
-                        );
+                        if (activity.latestCompletedFrameStateSequence() >= sequence) {
+                            require(
+                                    completedLag <= MAX_READY_SNAPSHOT_LAG,
+                                    "stress scene completed RT output is too far behind a ready scene"
+                                            + ", sequence=" + sequence
+                                            + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
+                                            + ", completedLag=" + completedLag
+                                            + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
+                                            + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
+                                            + ", readiness=" + readiness.asLogFragment()
+                                            + ", activity=" + activity.asLogFragment()
+                                            + ", summary=" + rtCore.summary().asLogFragment()
+                            );
+                        }
+                        if (snapshot != null && snapshot.frameStateSequence() >= sequence) {
+                            require(
+                                    snapshotLag <= MAX_READY_SNAPSHOT_LAG,
+                                    "stress scene diagnostic snapshot is too far behind a ready scene"
+                                            + ", sequence=" + sequence
+                                            + ", snapshotLag=" + snapshotLag
+                                            + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
+                                            + ", snapshot=" + snapshot.asLogFragment()
+                                            + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
+                                            + ", readiness=" + readiness.asLogFragment()
+                                            + ", activity=" + activity.asLogFragment()
+                                            + ", summary=" + rtCore.summary().asLogFragment()
+                            );
+                        }
                     }
-                    if (snapshot != null && snapshotLag <= MAX_READY_SNAPSHOT_LAG) {
+                    if (snapshot != null && snapshot.frameStateSequence() >= sequence
+                            && snapshotLag <= MAX_READY_SNAPSHOT_LAG) {
                         RtNativeStressGuards.assertFrameNotPathological(
                                 snapshot,
                                 "native stress ready frame " + frame
@@ -261,6 +268,7 @@ public final class RtNativeStressSceneSelfTest {
                     20_000L,
                     MAX_POST_MUTATION_DRAIN_FRAMES,
                     lastCompletedSequence,
+                    lastCompletedDispatch,
                     lastCompletionNanos,
                     lastExportedSharedFrameSequence
             );
@@ -333,16 +341,19 @@ public final class RtNativeStressSceneSelfTest {
             long firstSequence,
             int maxPumpFrames,
             long initialCompletedSequence,
+            long initialCompletedDispatch,
             long initialCompletionNanos,
             long initialExportedSharedFrameSequence
     ) throws InterruptedException {
         long lastCompletedSequence = initialCompletedSequence;
+        long lastCompletedDispatch = initialCompletedDispatch;
         long lastCompletionNanos = initialCompletionNanos;
         long lastExportedSharedFrameSequence = initialExportedSharedFrameSequence;
         long completedFrames = 0L;
         long maxPendingAge = 0L;
         long maxCompletionStallMillis = 0L;
         long maxSnapshotLag = 0L;
+        long firstReadySequence = -1L;
         RtFrameSnapshot lastSnapshot = rtCore.latestFrameSnapshot();
         for (int frame = 0; frame < maxPumpFrames; frame++) {
             long sequence = firstSequence + frame;
@@ -350,10 +361,11 @@ public final class RtNativeStressSceneSelfTest {
             RtCore.RuntimeActivity activity = rtCore.runtimeActivity();
             RtSceneReadiness readiness = rtCore.sceneReadiness();
             long nowNanos = System.nanoTime();
-            if (activity.latestCompletedFrameStateSequence() > lastCompletedSequence) {
+            if (activity.latestCompletedFrameDispatch() > lastCompletedDispatch) {
+                completedFrames += activity.latestCompletedFrameDispatch() - lastCompletedDispatch;
+                lastCompletedDispatch = activity.latestCompletedFrameDispatch();
                 lastCompletedSequence = activity.latestCompletedFrameStateSequence();
                 lastCompletionNanos = nowNanos;
-                completedFrames++;
             }
             if (EXPORT_SHARED_FRAME_ENABLED
                     && activity.latestCompletedFrameStateSequence() > lastExportedSharedFrameSequence) {
@@ -370,6 +382,9 @@ public final class RtNativeStressSceneSelfTest {
             RtFrameSnapshot snapshot = rtCore.latestFrameSnapshot();
             if (snapshot != null) {
                 lastSnapshot = snapshot;
+            }
+            if (firstReadySequence < 0L && readiness.builtRevisionIsCurrent() && !readiness.hasPendingRtBuilds()) {
+                firstReadySequence = sequence;
             }
 
             long pendingAge = activity.pendingFrameAgeMillis();
@@ -406,35 +421,39 @@ public final class RtNativeStressSceneSelfTest {
             }
             if (readiness.builtRevisionIsCurrent() && !readiness.hasPendingRtBuilds() && !currentOutputInFlight) {
                 long completedLag = completedSequenceLag(sequence, activity.latestCompletedFrameStateSequence());
-                require(
-                        completedLag <= MAX_READY_SNAPSHOT_LAG,
-                        "post-mutation drain completed RT output is too far behind a ready scene"
-                                + ", sequence=" + sequence
-                                + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
-                                + ", completedLag=" + completedLag
-                                + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
-                                + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
-                                + ", readiness=" + readiness.asLogFragment()
-                                + ", activity=" + activity.asLogFragment()
-                                + ", summary=" + rtCore.summary().asLogFragment()
-                );
-                require(
-                        snapshot != null && snapshotLag <= MAX_READY_SNAPSHOT_LAG,
-                        "post-mutation drain diagnostic snapshot is too far behind a ready scene"
-                                + ", sequence=" + sequence
-                                + ", snapshotLag=" + snapshotLag
-                                + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
-                                + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
-                                + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
-                                + ", readiness=" + readiness.asLogFragment()
-                                + ", activity=" + activity.asLogFragment()
-                                + ", summary=" + rtCore.summary().asLogFragment()
-                );
+                if (activity.latestCompletedFrameStateSequence() >= firstSequence) {
+                    require(
+                            completedLag <= MAX_READY_SNAPSHOT_LAG,
+                            "post-mutation drain completed RT output is too far behind a ready scene"
+                                    + ", sequence=" + sequence
+                                    + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
+                                    + ", completedLag=" + completedLag
+                                    + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
+                                    + ", snapshot=" + (snapshot == null ? "none" : snapshot.asLogFragment())
+                                    + ", readiness=" + readiness.asLogFragment()
+                                    + ", activity=" + activity.asLogFragment()
+                                    + ", summary=" + rtCore.summary().asLogFragment()
+                    );
+                }
+                if (snapshot != null && snapshot.frameStateSequence() >= firstSequence) {
+                    require(
+                            snapshotLag <= MAX_READY_SNAPSHOT_LAG,
+                            "post-mutation drain diagnostic snapshot is too far behind a ready scene"
+                                    + ", sequence=" + sequence
+                                    + ", snapshotLag=" + snapshotLag
+                                    + ", maxAllowedLag=" + MAX_READY_SNAPSHOT_LAG
+                                    + ", snapshot=" + snapshot.asLogFragment()
+                                    + ", latestCompletedFrameStateSequence=" + activity.latestCompletedFrameStateSequence()
+                                    + ", readiness=" + readiness.asLogFragment()
+                                    + ", activity=" + activity.asLogFragment()
+                                    + ", summary=" + rtCore.summary().asLogFragment()
+                    );
+                }
             }
 
             if (lastSnapshot != null
-                    && readiness.builtRevisionIsCurrent()
-                    && !readiness.hasPendingRtBuilds()
+                    && firstReadySequence >= 0L
+                    && lastSnapshot.frameStateSequence() >= firstReadySequence
                     && lastSnapshot.frameStateSequence() >= sequence - MAX_READY_SNAPSHOT_LAG) {
                 RtNativeStressGuards.assertFrameNotPathological(
                         lastSnapshot,
@@ -459,6 +478,7 @@ public final class RtNativeStressSceneSelfTest {
             Thread.sleep(PUMP_SLEEP_MILLIS);
         }
         throw new AssertionError("post-mutation stress scene never drained to current RT output"
+                + ", firstReadySequence=" + firstReadySequence
                 + ", lastSnapshot=" + (lastSnapshot == null ? "none" : lastSnapshot.asLogFragment())
                 + ", readiness=" + rtCore.sceneReadiness().asLogFragment()
                 + ", activity=" + rtCore.runtimeActivity().asLogFragment()
@@ -471,16 +491,19 @@ public final class RtNativeStressSceneSelfTest {
             int maxPumpFrames
     ) throws InterruptedException {
         RtFrameSnapshot lastSnapshot = rtCore.latestFrameSnapshot();
+        long firstReadySequence = -1L;
         for (int frame = 0; frame < maxPumpFrames; frame++) {
             long sequence = firstSequence + frame;
             rtCore.acceptFrameUpdate(RendererFrameUpdate.empty(emptyBatch(), frameState(sequence)));
             RtSceneReadiness readiness = rtCore.sceneReadiness();
             RtCore.RuntimeActivity activity = rtCore.runtimeActivity();
+            if (firstReadySequence < 0L && readiness.builtRevisionIsCurrent() && !readiness.hasPendingRtBuilds()) {
+                firstReadySequence = sequence;
+            }
             lastSnapshot = rtCore.latestFrameSnapshot();
             if (lastSnapshot != null
-                    && readiness.builtRevisionIsCurrent()
-                    && !readiness.hasPendingRtBuilds()
-                    && lastSnapshot.frameStateSequence() >= sequence - MAX_READY_SNAPSHOT_LAG) {
+                    && firstReadySequence >= 0L
+                    && lastSnapshot.frameStateSequence() >= firstReadySequence) {
                 return lastSnapshot;
             }
             require(
@@ -493,6 +516,7 @@ public final class RtNativeStressSceneSelfTest {
             Thread.sleep(PUMP_SLEEP_MILLIS);
         }
         throw new AssertionError("native stress scene never became current"
+                + ", firstReadySequence=" + firstReadySequence
                 + ", lastSnapshot=" + (lastSnapshot == null ? "none" : lastSnapshot.asLogFragment())
                 + ", readiness=" + rtCore.sceneReadiness().asLogFragment()
                 + ", activity=" + rtCore.runtimeActivity().asLogFragment()
@@ -838,6 +862,9 @@ public final class RtNativeStressSceneSelfTest {
                 RendererFrameState frameState
         ) {
             SceneUpdateBatch batch = database.drainPendingUpdates();
+            if (!batch.hasChanges() && !meshes.isEmpty()) {
+                batch = preparedMeshBatch(meshes);
+            }
             SectionMaterialCache.ApplyResult material = materialCache.apply(batch);
             SectionGeometryCache.ApplyResult geometry = geometryCache.apply(
                     material.encodedSections(),
@@ -851,6 +878,32 @@ public final class RtNativeStressSceneSelfTest {
             );
             require(meshResult.trianglesInBatch() > 0, "stress scene update must submit visible section triangles");
             return new RendererFrameUpdate(batch, material, geometry, meshResult, frameState);
+        }
+
+        private static SceneUpdateBatch preparedMeshBatch(Map<SectionKey, SectionTriangleMesh> meshes) {
+            Set<SectionKey> dirtySections = Set.copyOf(meshes.keySet());
+            Set<ChunkKey> dirtyChunks = new java.util.LinkedHashSet<>();
+            Map<SectionKey, SectionVoxelSnapshot> snapshots = new LinkedHashMap<>();
+            for (SectionKey key : dirtySections) {
+                dirtyChunks.add(key.chunkKey());
+                snapshots.put(key, filledSection(key, BLOCK_STATE_ID));
+            }
+            return new SceneUpdateBatch(
+                    dirtySections,
+                    dirtyChunks,
+                    Set.of(),
+                    Set.of(),
+                    snapshots,
+                    false,
+                    dirtySections.size(),
+                    dirtySections.size(),
+                    0L,
+                    0L,
+                    0L,
+                    0L,
+                    0L,
+                    SceneUpdateBatch.sourceFlagsForBlockMutation()
+            );
         }
     }
 

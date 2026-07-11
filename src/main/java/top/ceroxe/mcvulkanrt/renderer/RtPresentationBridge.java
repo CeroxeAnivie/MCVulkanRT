@@ -39,6 +39,8 @@ public final class RtPresentationBridge implements AutoCloseable {
     public static final String ENABLED_PROPERTY = "mcvulkanrt.presentation.enabled";
     public static final String GPU_SHARED_ENABLED_PROPERTY = "mcvulkanrt.presentation.gpuShared.enabled";
     public static final String VERTICAL_FLIP_PROPERTY = "mcvulkanrt.presentation.verticalFlip";
+    public static final String SHARED_BLIT_ERROR_CHECKS_ENABLED_PROPERTY =
+            "mcvulkanrt.presentation.sharedBlitErrorChecks.enabled";
     public static final long MAX_SHARED_FRAME_SEQUENCE_LAG = 12L;
     private static final int MAX_SHARED_IMPORT_CACHE_ENTRIES = 32;
 
@@ -110,6 +112,21 @@ public final class RtPresentationBridge implements AutoCloseable {
     private final StageTiming sharedSemaphoreWaitTiming = new StageTiming("sharedWait");
     private final StageTiming sharedBlitTiming = new StageTiming("sharedBlit");
 
+    public boolean hasPresentedFrame() {
+        return blits > 0L;
+    }
+
+    public long blitCount() {
+        return blits;
+    }
+
+    public long failureCount() {
+        return failures
+                + sharedFailures
+                + sharedRejectedStaleFrames
+                + sharedRejectedMissingSemaphores;
+    }
+
     public boolean present(RenderTarget mainTarget, RtFrameSnapshot snapshot) {
         return present(mainTarget, snapshot, null);
     }
@@ -123,6 +140,40 @@ public final class RtPresentationBridge implements AutoCloseable {
             RtFrameSnapshot snapshot,
             RtCore rtCore,
             long expectedFrameStateSequence
+    ) {
+        return present(mainTarget, snapshot, rtCore, expectedFrameStateSequence, false);
+    }
+
+    /**
+     * Presents a completed shared image once the renderer-owned foreground epoch
+     * has proved its section coverage. CPU frame counters are scheduling facts,
+     * not GPU front-buffer ownership; a compatible epoch therefore supersedes
+     * the arbitrary CPU sequence lag check for this one presentation attempt.
+     */
+    public boolean present(
+            RenderTarget mainTarget,
+            RtFrameSnapshot snapshot,
+            RtCore rtCore,
+            long expectedFrameStateSequence,
+            boolean foregroundEpochCompatible
+    ) {
+        return present(
+                mainTarget,
+                snapshot,
+                rtCore,
+                expectedFrameStateSequence,
+                foregroundEpochCompatible,
+                -1L
+        );
+    }
+
+    public boolean present(
+            RenderTarget mainTarget,
+            RtFrameSnapshot snapshot,
+            RtCore rtCore,
+            long expectedFrameStateSequence,
+            boolean foregroundEpochCompatible,
+            long requiredSharedFrameSequence
     ) {
         long presentStart = System.nanoTime();
         calls++;
@@ -139,7 +190,14 @@ public final class RtPresentationBridge implements AutoCloseable {
                 skippedMissingTarget++;
                 return false;
             }
-            if (tryPresentShared(mainTarget, snapshot, rtCore, expectedFrameStateSequence)) {
+            if (tryPresentShared(
+                    mainTarget,
+                    snapshot,
+                    rtCore,
+                    expectedFrameStateSequence,
+                    foregroundEpochCompatible,
+                    requiredSharedFrameSequence
+            )) {
                 return true;
             }
             if (snapshot == null) {
@@ -161,6 +219,7 @@ public final class RtPresentationBridge implements AutoCloseable {
             recordBlitTelemetry(System.nanoTime() - blitStart);
             blits++;
             lastPresentedUploadSequence = snapshot.frameStateSequence();
+            recordCommittedFrontBuffer();
             recordPresentedFrame();
             return true;
         } catch (RuntimeException | LinkageError ex) {
@@ -441,7 +500,9 @@ public final class RtPresentationBridge implements AutoCloseable {
             RenderTarget mainTarget,
             RtFrameSnapshot snapshot,
             RtCore rtCore,
-            long expectedFrameStateSequence
+            long expectedFrameStateSequence,
+            boolean foregroundEpochCompatible,
+            long requiredSharedFrameSequence
     ) {
         if (!gpuSharedEnabled()) {
             sharedSkippedDisabled++;
@@ -456,7 +517,7 @@ public final class RtPresentationBridge implements AutoCloseable {
 
         long sharedStart = System.nanoTime();
         try {
-            if (tryPresentCachedSharedFrame(
+            if (!foregroundEpochCompatible && tryPresentCachedSharedFrame(
                     mainTarget,
                     rtCore,
                     snapshot == null ? expectedFrameStateSequence : snapshot.frameStateSequence(),
@@ -468,7 +529,9 @@ public final class RtPresentationBridge implements AutoCloseable {
             RtCore.SharedFrameImage sharedImage;
             long exportStart = System.nanoTime();
             try {
-                sharedImage = rtCore.exportLatestSharedFrameImage();
+                sharedImage = requiredSharedFrameSequence >= 0L
+                        ? rtCore.exportSharedFrameImage(requiredSharedFrameSequence)
+                        : rtCore.exportLatestSharedFrameImage();
             } finally {
                 sharedExportTiming.record(System.nanoTime() - exportStart);
             }
@@ -476,7 +539,11 @@ public final class RtPresentationBridge implements AutoCloseable {
                 sharedSkippedUnavailable++;
                 return false;
             }
-            if (!sharedFramePresentable(sharedImage.frameStateSequence(), expectedFrameStateSequence)) {
+            if (!sharedFramePresentable(
+                    sharedImage.frameStateSequence(),
+                    expectedFrameStateSequence,
+                    foregroundEpochCompatible
+            )) {
                 try (sharedImage) {
                     sharedRejectedStaleFrames++;
                     lastSharedFailure =
@@ -484,7 +551,9 @@ public final class RtPresentationBridge implements AutoCloseable {
                     return false;
                 }
             }
-            recordSharedLagIfNeeded(sharedImage.frameStateSequence(), expectedFrameStateSequence);
+            if (!foregroundEpochCompatible) {
+                recordSharedLagIfNeeded(sharedImage.frameStateSequence(), expectedFrameStateSequence);
+            }
             if (snapshot != null && sharedImage.frameStateSequence() != snapshot.frameStateSequence()) {
                 try (sharedImage) {
                     sharedSkippedUnavailable++;
@@ -499,7 +568,13 @@ public final class RtPresentationBridge implements AutoCloseable {
                     lastSharedFailure = "mainOpenGlTextureUnavailable";
                     return false;
                 }
-                return importAndBlitSharedImage(sharedImage, checkedGlTextureName(mainColorTexture), mainTarget.width, mainTarget.height);
+                return importAndBlitSharedImage(
+                        sharedImage,
+                        checkedGlTextureName(mainColorTexture),
+                        mainTarget.width,
+                        mainTarget.height,
+                        rtCore
+                );
             }
         } catch (RuntimeException | LinkageError ex) {
             sharedFailures++;
@@ -514,8 +589,10 @@ public final class RtPresentationBridge implements AutoCloseable {
             RtCore.SharedFrameImage sharedImage,
             int mainColorTexture,
             int mainWidth,
-            int mainHeight
+            int mainHeight,
+            RtCore rtCore
     ) {
+        Objects.requireNonNull(rtCore, "rtCore");
         if (GL.getCapabilities() == null
                 || !GL.getCapabilities().GL_EXT_memory_object
                 || !GL.getCapabilities().GL_EXT_memory_object_win32) {
@@ -569,13 +646,26 @@ public final class RtPresentationBridge implements AutoCloseable {
                 mainHeight
         );
         recordSharedBlitTelemetry(System.nanoTime() - blitStart);
-        int blitError = GL11C.glGetError();
-        if (blitError != GL11C.GL_NO_ERROR) {
-            return failShared("glBlitNamedFramebufferFailed", blitError);
+        if (shouldCheckSharedBlitError(sharedBlits + 1L)) {
+            int blitError = GL11C.glGetError();
+            if (blitError != GL11C.GL_NO_ERROR) {
+                return failShared("glBlitNamedFramebufferFailed", blitError);
+            }
+        }
+        if (!rtCore.acknowledgeSharedFramePresented(
+                sharedImage.frameStateSequence(),
+                sharedImage.vulkanImage()
+        )) {
+            sharedFailures++;
+            lastSharedFailure = "sharedFramePresentationAcknowledgementRejected:seq="
+                    + sharedImage.frameStateSequence()
+                    + ", image=0x" + Long.toHexString(sharedImage.vulkanImage());
+            return false;
         }
         sharedBlits++;
         blits++;
         lastSharedSequence = sharedImage.frameStateSequence();
+        recordCommittedFrontBuffer();
         recordPresentedFrame();
         if (sharedBlits <= 4L || sharedBlits % 128L == 0L) {
             MCVulkanRT.LOGGER.info("rt gpu shared presentation frame ready: {}", summary().asLogFragment());
@@ -632,9 +722,11 @@ public final class RtPresentationBridge implements AutoCloseable {
                     mainTarget.height
             );
             recordSharedBlitTelemetry(System.nanoTime() - blitStart);
-            int blitError = GL11C.glGetError();
-            if (blitError != GL11C.GL_NO_ERROR) {
-                return failShared("cachedSharedBlitFailed", blitError);
+            if (shouldCheckSharedBlitError(sharedBlits + 1L)) {
+                int blitError = GL11C.glGetError();
+                if (blitError != GL11C.GL_NO_ERROR) {
+                    return failShared("cachedSharedBlitFailed", blitError);
+                }
             }
             sharedCachedBlits++;
             sharedBlits++;
@@ -965,6 +1057,14 @@ public final class RtPresentationBridge implements AutoCloseable {
         return failShared("sharedFrameSemaphoreWaitFailed:" + reason, glError);
     }
 
+    static boolean shouldCheckSharedBlitError(long nextSharedBlit) {
+        if (nextSharedBlit <= 0L) {
+            throw new IllegalArgumentException("nextSharedBlit must be positive");
+        }
+        return booleanProperty(SHARED_BLIT_ERROR_CHECKS_ENABLED_PROPERTY, false)
+                && (nextSharedBlit <= 4L || nextSharedBlit % 128L == 0L);
+    }
+
     private static int checkedGlTextureName(long handle) {
         if (handle <= 0L || handle > Integer.MAX_VALUE) {
             throw new IllegalArgumentException("OpenGL texture name is outside int range: " + handle);
@@ -976,6 +1076,14 @@ public final class RtPresentationBridge implements AutoCloseable {
         for (int guard = 0; guard < 16 && GL11C.glGetError() != GL11C.GL_NO_ERROR; guard++) {
             // Drain stale context errors so shared presentation reports only its own calls.
         }
+    }
+
+    private static boolean booleanProperty(String property, boolean defaultValue) {
+        String value = System.getProperty(property);
+        if (value == null || value.isBlank()) {
+            return defaultValue;
+        }
+        return !"false".equalsIgnoreCase(value.trim());
     }
 
     private void ensureUploadBuffer(int requiredBytes) {
@@ -1068,12 +1176,27 @@ public final class RtPresentationBridge implements AutoCloseable {
         lastPresentedNanos = now;
     }
 
+    private void recordCommittedFrontBuffer() {
+        lastSharedLag = "";
+    }
+
     private void recordVisualHoldStaleness(long frameStateSequence, long expectedFrameStateSequence) {
-        if (sharedFrameFreshEnough(frameStateSequence, expectedFrameStateSequence)) {
+        if (!visualHoldExpired(frameStateSequence, expectedFrameStateSequence)) {
             return;
         }
         visualHeldStaleBlits++;
         lastSharedLag = staleVisualHoldFrameReason(frameStateSequence, expectedFrameStateSequence);
+    }
+
+    static boolean visualHoldExpired(long frameStateSequence, long expectedFrameStateSequence) {
+        /*
+         * A committed front buffer is protected by GPU completion and import
+         * ownership, so wall-clock age cannot prove that its scene contents are
+         * obsolete. Diagnose staleness from renderer revisions instead: this is
+         * deterministic under stalls and keeps the hold policy synchronized with
+         * the same bounded sequence fence used for newly acquired shared frames.
+         */
+        return !sharedFrameFreshEnough(frameStateSequence, expectedFrameStateSequence);
     }
 
     private long presentationFpsTenths() {
@@ -1454,6 +1577,18 @@ public final class RtPresentationBridge implements AutoCloseable {
          * render-thread path share one fail-closed freshness contract.
          */
         return sharedFrameFreshEnough(sharedFrameSequence, expectedFrameStateSequence);
+    }
+
+    static boolean sharedFramePresentable(
+            long sharedFrameSequence,
+            long expectedFrameStateSequence,
+        boolean foregroundEpochCompatible
+    ) {
+        if (foregroundEpochCompatible) {
+            return sharedFrameSequence >= 0L
+                    && (expectedFrameStateSequence < 0L || sharedFrameSequence <= expectedFrameStateSequence);
+        }
+        return sharedFramePresentable(sharedFrameSequence, expectedFrameStateSequence);
     }
 
     static String staleSharedFrameReason(long sharedFrameSequence, long expectedFrameStateSequence) {

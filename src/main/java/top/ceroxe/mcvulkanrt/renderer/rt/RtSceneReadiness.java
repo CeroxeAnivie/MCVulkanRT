@@ -167,7 +167,7 @@ public record RtSceneReadiness(
     public String frameProductionBlockReason(RendererUpdateLoop.BacklogSnapshot rendererBacklog) {
         Objects.requireNonNull(rendererBacklog, "rendererBacklog");
         String strictReason = frameDispatchBlockReason(rendererBacklog);
-        if (READY_REASON.equals(strictReason) || isStreamingFrameDispatchUseful(rendererBacklog)) {
+        if (READY_REASON.equals(strictReason) || isWorldTlasDispatchUseful()) {
             return READY_REASON;
         }
         return strictReason;

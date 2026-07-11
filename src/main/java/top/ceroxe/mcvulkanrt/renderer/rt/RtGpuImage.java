@@ -32,7 +32,9 @@ import java.util.Objects;
  */
 final class RtGpuImage implements AutoCloseable {
     private static final int EXTERNAL_WIN32_HANDLE_TYPE = VK11.VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
-    private static final int STORAGE_IMAGE_USAGE = VK10.VK_IMAGE_USAGE_STORAGE_BIT | VK10.VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    private static final int STORAGE_IMAGE_USAGE = VK10.VK_IMAGE_USAGE_STORAGE_BIT
+            | VK10.VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+            | VK10.VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 
     private final VkDevice device;
     private final long allocator;

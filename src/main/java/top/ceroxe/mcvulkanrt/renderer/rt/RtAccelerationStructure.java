@@ -19,6 +19,7 @@ import org.lwjgl.vulkan.VkMemoryBarrier;
 import org.lwjgl.vulkan.VkTransformMatrixKHR;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
+import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
 
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
@@ -163,12 +164,48 @@ final class RtAccelerationStructure implements AutoCloseable {
                     mesh.vertexPositions(),
                     mesh.indices(),
                     "dynamic BLAS revision " + mesh.revision(),
+                    null,
                     null
             );
             PreparedTriangleBlasBuild submittedBuild = preparedBuild;
             RtCommandContext.AsyncSubmission submission = commandContext.submitOneTimeAsync(submittedBuild::record);
             preparedBuild = null;
             return new DynamicBlasBuildSubmission(submission, submittedBuild, mesh, System.nanoTime());
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            closeSuppressing(ex, preparedBuild);
+            throw ex;
+        }
+    }
+
+    static FarFieldBlasBuildSubmission submitFarFieldBlasAsync(
+            VkDevice device,
+            long allocator,
+            RtCommandContext commandContext,
+            int scratchAlignmentBytes,
+            RtFarFieldProxyMeshBuilder.ProxyMesh mesh
+    ) {
+        Objects.requireNonNull(commandContext, "commandContext");
+        Objects.requireNonNull(mesh, "mesh");
+        if (mesh.triangleCount() <= 0) {
+            throw new IllegalArgumentException("far-field proxy mesh must contain at least one triangle");
+        }
+
+        PreparedTriangleBlasBuild preparedBuild = null;
+        try {
+            preparedBuild = prepareTriangleBlas(
+                    device,
+                    allocator,
+                    scratchAlignmentBytes,
+                    mesh.vertexPositions(),
+                    mesh.indices(),
+                    "far-field BLAS " + mesh.cellKey(),
+                    null,
+                    mesh
+            );
+            PreparedTriangleBlasBuild submittedBuild = preparedBuild;
+            RtCommandContext.AsyncSubmission submission = commandContext.submitOneTimeAsync(submittedBuild::record);
+            preparedBuild = null;
+            return new FarFieldBlasBuildSubmission(submission, submittedBuild, mesh, System.nanoTime());
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             closeSuppressing(ex, preparedBuild);
             throw ex;
@@ -271,6 +308,34 @@ final class RtAccelerationStructure implements AutoCloseable {
         }
     }
 
+    static WorldTlasBuildSubmission submitWorldTlasUpdateAsync(
+            VkDevice device,
+            long allocator,
+            RtCommandContext commandContext,
+            int scratchAlignmentBytes,
+            RtAccelerationStructure sourceTlas,
+            Collection<TlasInstance> instances
+    ) {
+        Objects.requireNonNull(commandContext, "commandContext");
+        Objects.requireNonNull(sourceTlas, "sourceTlas");
+        PreparedTlasBuild preparedBuild = prepareTlas(
+                device,
+                allocator,
+                scratchAlignmentBytes,
+                instances,
+                "world TLAS update",
+                sourceTlas,
+                true
+        );
+        try {
+            RtCommandContext.AsyncSubmission submission = commandContext.submitOneTimeAsync(preparedBuild::record);
+            return new WorldTlasBuildSubmission(submission, preparedBuild, System.nanoTime());
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            closeSuppressing(ex, preparedBuild);
+            throw ex;
+        }
+    }
+
     private static RtAccelerationStructure buildTriangleBlas(
             VkDevice device,
             long allocator,
@@ -287,6 +352,7 @@ final class RtAccelerationStructure implements AutoCloseable {
                 vertexPositions,
                 indices,
                 label,
+                null,
                 null
         );
         try (preparedBuild) {
@@ -302,7 +368,8 @@ final class RtAccelerationStructure implements AutoCloseable {
             float[] vertexPositions,
             int[] indices,
             String label,
-            SectionTriangleMesh mesh
+            SectionTriangleMesh mesh,
+            RtFarFieldProxyMeshBuilder.ProxyMesh farFieldProxyMesh
     ) {
         Objects.requireNonNull(device, "device");
         Objects.requireNonNull(vertexPositions, "vertexPositions");
@@ -323,7 +390,14 @@ final class RtAccelerationStructure implements AutoCloseable {
         RtGpuBuffer scratchBuffer = null;
         RtAccelerationStructure blas = null;
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            geometries.addAll(prepareTriangleGeometries(device, allocator, vertexPositions, indices, mesh));
+            geometries.addAll(prepareTriangleGeometries(
+                    device,
+                    allocator,
+                    vertexPositions,
+                    indices,
+                    mesh,
+                    farFieldProxyMesh
+            ));
             VkAccelerationStructureGeometryKHR.Buffer geometry = triangleGeometries(stack, geometries);
             VkAccelerationStructureBuildGeometryInfoKHR.Buffer buildInfoBuffer = VkAccelerationStructureBuildGeometryInfoKHR.calloc(1, stack);
             VkAccelerationStructureBuildGeometryInfoKHR buildInfo = buildInfoBuffer.get(0)
@@ -388,8 +462,30 @@ final class RtAccelerationStructure implements AutoCloseable {
             long allocator,
             float[] vertexPositions,
             int[] indices,
-            SectionTriangleMesh mesh
+            SectionTriangleMesh mesh,
+            RtFarFieldProxyMeshBuilder.ProxyMesh farFieldProxyMesh
     ) {
+        if (mesh != null && farFieldProxyMesh != null) {
+            throw new IllegalArgumentException("triangle BLAS cannot use section and far-field geometry together");
+        }
+        if (farFieldProxyMesh != null) {
+            List<PreparedTriangleGeometry> geometries = new ArrayList<>();
+            try {
+                for (RtFarFieldProxyMeshBuilder.GeometryPart geometryPart : farFieldProxyMesh.geometryParts()) {
+                    geometries.add(prepareTriangleGeometry(
+                            device,
+                            allocator,
+                            geometryPart.vertexPositions(),
+                            geometryPart.indices(),
+                            geometryPart.opaque()
+                    ));
+                }
+                return List.copyOf(geometries);
+            } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+                closeTriangleGeometriesSuppressing(ex, geometries);
+                throw ex;
+            }
+        }
         if (mesh == null) {
             return List.of(prepareTriangleGeometry(device, allocator, vertexPositions, indices, true));
         }
@@ -472,7 +568,8 @@ final class RtAccelerationStructure implements AutoCloseable {
                         mesh.vertexPositionsAsFloats(),
                         mesh.indices(),
                         "section BLAS " + mesh.key(),
-                        mesh
+                        mesh,
+                        null
                 ));
             }
             return preparedBuilds;
@@ -492,7 +589,7 @@ final class RtAccelerationStructure implements AutoCloseable {
         }
         recordAccelerationStructureInputUploadBarrier(commandBuffer, commandStack);
         for (PreparedTriangleBlasBuild preparedBuild : preparedBuilds) {
-            preparedBuild.recordBuild(commandBuffer, commandStack);
+            preparedBuild.recordBuild(commandBuffer);
         }
         recordAccelerationStructureBuildBarrier(commandBuffer, commandStack);
     }
@@ -689,7 +786,7 @@ final class RtAccelerationStructure implements AutoCloseable {
         private void record(VkCommandBuffer commandBuffer, MemoryStack stack) {
             recordUpload(commandBuffer);
             recordAccelerationStructureInputUploadBarrier(commandBuffer, stack);
-            recordBuild(commandBuffer, stack);
+            recordBuild(commandBuffer);
             recordAccelerationStructureBuildBarrier(commandBuffer, stack);
         }
 
@@ -702,35 +799,46 @@ final class RtAccelerationStructure implements AutoCloseable {
             }
         }
 
-        private void recordBuild(VkCommandBuffer commandBuffer, MemoryStack stack) {
+        private void recordBuild(VkCommandBuffer commandBuffer) {
             if (closed) {
                 throw new IllegalStateException("prepared BLAS build is already closed");
             }
-            VkAccelerationStructureGeometryKHR.Buffer geometry = triangleGeometries(stack, geometries);
-            VkAccelerationStructureBuildGeometryInfoKHR.Buffer buildInfoBuffer =
-                    VkAccelerationStructureBuildGeometryInfoKHR.calloc(1, stack);
-            buildInfoBuffer.get(0)
-                    .sType$Default()
-                    .type(KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR)
-                    .flags(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)
-                    .mode(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR)
-                    .geometryCount(geometry.remaining())
-                    .pGeometries(geometry)
-                    .dstAccelerationStructure(accelerationStructure.accelerationStructure)
-                    .scratchData(scratch -> scratch.deviceAddress(scratchAddress));
+            /*
+             * A section batch can contain hundreds of BLAS builds. Keeping every
+             * VkAccelerationStructureBuild* struct in the command context's
+             * outer MemoryStack frame makes stack usage grow with batch size and
+             * can exhaust LWJGL's native stack before the command buffer is even
+             * submitted. Vulkan copies the command parameters during command
+             * recording, so these transient structs only need to live through the
+             * vkCmdBuildAccelerationStructuresKHR call.
+             */
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                VkAccelerationStructureGeometryKHR.Buffer geometry = triangleGeometries(stack, geometries);
+                VkAccelerationStructureBuildGeometryInfoKHR.Buffer buildInfoBuffer =
+                        VkAccelerationStructureBuildGeometryInfoKHR.calloc(1, stack);
+                buildInfoBuffer.get(0)
+                        .sType$Default()
+                        .type(KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR)
+                        .flags(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)
+                        .mode(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR)
+                        .geometryCount(geometry.remaining())
+                        .pGeometries(geometry)
+                        .dstAccelerationStructure(accelerationStructure.accelerationStructure)
+                        .scratchData(scratch -> scratch.deviceAddress(scratchAddress));
 
-            VkAccelerationStructureBuildRangeInfoKHR.Buffer rangeInfo =
-                    VkAccelerationStructureBuildRangeInfoKHR.calloc(geometries.size(), stack);
-            PointerBuffer rangeInfoPointers = stack.mallocPointer(geometries.size());
-            for (int geometryIndex = 0; geometryIndex < geometries.size(); geometryIndex++) {
-                rangeInfo.get(geometryIndex)
-                        .primitiveCount(geometries.get(geometryIndex).primitiveCount())
-                        .primitiveOffset(0)
-                        .firstVertex(0)
-                        .transformOffset(0);
-                rangeInfoPointers.put(geometryIndex, rangeInfo.get(geometryIndex).address());
+                VkAccelerationStructureBuildRangeInfoKHR.Buffer rangeInfo =
+                        VkAccelerationStructureBuildRangeInfoKHR.calloc(geometries.size(), stack);
+                PointerBuffer rangeInfoPointers = stack.mallocPointer(geometries.size());
+                for (int geometryIndex = 0; geometryIndex < geometries.size(); geometryIndex++) {
+                    rangeInfo.get(geometryIndex)
+                            .primitiveCount(geometries.get(geometryIndex).primitiveCount())
+                            .primitiveOffset(0)
+                            .firstVertex(0)
+                            .transformOffset(0);
+                    rangeInfoPointers.put(geometryIndex, rangeInfo.get(geometryIndex).address());
+                }
+                KHRAccelerationStructure.vkCmdBuildAccelerationStructuresKHR(commandBuffer, buildInfoBuffer, rangeInfoPointers);
             }
-            KHRAccelerationStructure.vkCmdBuildAccelerationStructuresKHR(commandBuffer, buildInfoBuffer, rangeInfoPointers);
         }
 
         private SectionTriangleMesh mesh() {
@@ -771,6 +879,8 @@ final class RtAccelerationStructure implements AutoCloseable {
         private final RtAccelerationStructure accelerationStructure;
         private final long scratchAddress;
         private final List<TlasInstance> instances;
+        private final RtAccelerationStructure sourceTlas;
+        private final boolean update;
         private boolean accelerationStructureReleased;
         private boolean closed;
 
@@ -779,7 +889,9 @@ final class RtAccelerationStructure implements AutoCloseable {
                 RtGpuBuffer scratchBuffer,
                 RtAccelerationStructure accelerationStructure,
                 long scratchAddress,
-                List<TlasInstance> instances
+                List<TlasInstance> instances,
+                RtAccelerationStructure sourceTlas,
+                boolean update
         ) {
             this.instanceBuffer = Objects.requireNonNull(instanceBuffer, "instanceBuffer");
             this.scratchBuffer = Objects.requireNonNull(scratchBuffer, "scratchBuffer");
@@ -789,6 +901,8 @@ final class RtAccelerationStructure implements AutoCloseable {
             }
             this.scratchAddress = scratchAddress;
             this.instances = List.copyOf(instances);
+            this.sourceTlas = sourceTlas;
+            this.update = update;
             if (this.instances.isEmpty()) {
                 throw new IllegalArgumentException("prepared TLAS build must contain instances");
             }
@@ -798,28 +912,34 @@ final class RtAccelerationStructure implements AutoCloseable {
             if (closed) {
                 throw new IllegalStateException("prepared TLAS build is already closed");
             }
-            VkAccelerationStructureGeometryKHR.Buffer geometry = instanceGeometry(stack, instanceBuffer);
-            VkAccelerationStructureBuildGeometryInfoKHR.Buffer buildInfoBuffer =
-                    VkAccelerationStructureBuildGeometryInfoKHR.calloc(1, stack);
-            buildInfoBuffer.get(0)
-                    .sType$Default()
-                    .type(KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR)
-                    .flags(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)
-                    .mode(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR)
-                    .geometryCount(geometry.remaining())
-                    .pGeometries(geometry)
-                    .dstAccelerationStructure(accelerationStructure.accelerationStructure)
-                    .scratchData(scratch -> scratch.deviceAddress(scratchAddress));
+            try (MemoryStack buildStack = MemoryStack.stackPush()) {
+                VkAccelerationStructureGeometryKHR.Buffer geometry = instanceGeometry(buildStack, instanceBuffer);
+                VkAccelerationStructureBuildGeometryInfoKHR.Buffer buildInfoBuffer =
+                        VkAccelerationStructureBuildGeometryInfoKHR.calloc(1, buildStack);
+                buildInfoBuffer.get(0)
+                        .sType$Default()
+                        .type(KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR)
+                        .flags(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR
+                                | KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR)
+                        .mode(update
+                                ? KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR
+                                : KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR)
+                        .geometryCount(geometry.remaining())
+                        .pGeometries(geometry)
+                        .srcAccelerationStructure(sourceTlas == null ? 0L : sourceTlas.accelerationStructure)
+                        .dstAccelerationStructure(accelerationStructure.accelerationStructure)
+                        .scratchData(scratch -> scratch.deviceAddress(scratchAddress));
 
-            VkAccelerationStructureBuildRangeInfoKHR.Buffer rangeInfo =
-                    VkAccelerationStructureBuildRangeInfoKHR.calloc(1, stack);
-            rangeInfo.get(0)
-                    .primitiveCount(instances.size())
-                    .primitiveOffset(0)
-                    .firstVertex(0)
-                    .transformOffset(0);
-            PointerBuffer rangeInfoPointers = stack.pointers(rangeInfo.get(0).address());
-            recordTlasBuild(commandBuffer, stack, instanceBuffer, instances, buildInfoBuffer, rangeInfoPointers);
+                VkAccelerationStructureBuildRangeInfoKHR.Buffer rangeInfo =
+                        VkAccelerationStructureBuildRangeInfoKHR.calloc(1, buildStack);
+                rangeInfo.get(0)
+                        .primitiveCount(instances.size())
+                        .primitiveOffset(0)
+                        .firstVertex(0)
+                        .transformOffset(0);
+                PointerBuffer rangeInfoPointers = buildStack.pointers(rangeInfo.get(0).address());
+                recordTlasBuild(commandBuffer, stack, instanceBuffer, instances, buildInfoBuffer, rangeInfoPointers);
+            }
         }
 
         private int instanceCount() {
@@ -880,9 +1000,33 @@ final class RtAccelerationStructure implements AutoCloseable {
             Collection<TlasInstance> sourceInstances,
             String label
     ) {
+        return prepareTlas(
+                device,
+                allocator,
+                scratchAlignmentBytes,
+                sourceInstances,
+                label,
+                null,
+                false
+        );
+    }
+
+    private static PreparedTlasBuild prepareTlas(
+            VkDevice device,
+            long allocator,
+            int scratchAlignmentBytes,
+            Collection<TlasInstance> sourceInstances,
+            String label,
+            RtAccelerationStructure sourceTlas,
+            boolean update
+    ) {
         Objects.requireNonNull(device, "device");
         Objects.requireNonNull(sourceInstances, "sourceInstances");
         Objects.requireNonNull(label, "label");
+        if (update && (sourceTlas == null
+                || sourceTlas.type != KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR)) {
+            throw new IllegalArgumentException("TLAS update requires a live top-level source acceleration structure");
+        }
         if (allocator == 0L) {
             throw new IllegalArgumentException("allocator must not be null");
         }
@@ -912,7 +1056,8 @@ final class RtAccelerationStructure implements AutoCloseable {
             VkAccelerationStructureBuildGeometryInfoKHR buildInfo = buildInfoBuffer.get(0)
                     .sType$Default()
                     .type(KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR)
-                    .flags(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)
+                    .flags(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR
+                            | KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR)
                     .mode(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR)
                     .geometryCount(geometry.remaining())
                     .pGeometries(geometry);
@@ -937,19 +1082,22 @@ final class RtAccelerationStructure implements AutoCloseable {
                     buildSizes.buildScratchSize(),
                     scratchAlignmentBytes
             );
+            long requiredScratchBytes = update ? buildSizes.updateScratchSize() : buildSizes.buildScratchSize();
             scratchBuffer = RtGpuBuffer.createDeviceAddressBuffer(
                     device,
                     allocator,
-                    scratchBufferBytes(buildSizes.buildScratchSize(), scratchAlignmentBytes),
+                    scratchBufferBytes(requiredScratchBytes, scratchAlignmentBytes),
                     VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
             );
-            long scratchAddress = alignedScratchAddress(scratchBuffer, scratchAlignmentBytes, buildSizes.buildScratchSize());
+            long scratchAddress = alignedScratchAddress(scratchBuffer, scratchAlignmentBytes, requiredScratchBytes);
             PreparedTlasBuild preparedBuild = new PreparedTlasBuild(
                     instanceBuffer,
                     scratchBuffer,
                     tlas,
                     scratchAddress,
-                    instances
+                    instances,
+                    sourceTlas,
+                    update
             );
             instanceBuffer = null;
             scratchBuffer = null;
@@ -1259,12 +1407,7 @@ final class RtAccelerationStructure implements AutoCloseable {
     }
 
     private static void writeTlasInstance(VkAccelerationStructureInstanceKHR target, TlasInstance instance) {
-        writeTranslationTransform(
-                target.transform(),
-                instance.translateX(),
-                instance.translateY(),
-                instance.translateZ()
-        );
+        writeAffineTransform(target.transform(), instance.transform());
         target.instanceCustomIndex(instance.customIndex())
                 .mask(INSTANCE_MASK_ALL)
                 .instanceShaderBindingTableRecordOffset(0)
@@ -1272,21 +1415,13 @@ final class RtAccelerationStructure implements AutoCloseable {
                 .accelerationStructureReference(instance.blasDeviceAddress());
     }
 
-    private static void writeTranslationTransform(
+    private static void writeAffineTransform(
             VkTransformMatrixKHR transform,
-            float translateX,
-            float translateY,
-            float translateZ
+            DynamicMeshInstance.AffineTransform source
     ) {
         for (int index = 0; index < 12; index++) {
-            transform.matrix(index, 0.0f);
+            transform.matrix(index, source.value(index));
         }
-        transform.matrix(0, 1.0f);
-        transform.matrix(5, 1.0f);
-        transform.matrix(10, 1.0f);
-        transform.matrix(3, translateX);
-        transform.matrix(7, translateY);
-        transform.matrix(11, translateZ);
     }
 
     private static RtGpuBuffer createIndexBuffer(VkDevice device, long allocator, int[] indices) {
@@ -1554,6 +1689,70 @@ final class RtAccelerationStructure implements AutoCloseable {
         }
     }
 
+    static final class FarFieldBlasBuildSubmission implements AutoCloseable {
+        private final RtCommandContext.AsyncSubmission submission;
+        private final PreparedTriangleBlasBuild preparedBuild;
+        private final RtFarFieldProxyMeshBuilder.ProxyMesh mesh;
+        private final long submittedNanos;
+        private boolean closed;
+        private boolean resultReleased;
+
+        private FarFieldBlasBuildSubmission(
+                RtCommandContext.AsyncSubmission submission,
+                PreparedTriangleBlasBuild preparedBuild,
+                RtFarFieldProxyMeshBuilder.ProxyMesh mesh,
+                long submittedNanos
+        ) {
+            this.submission = Objects.requireNonNull(submission, "submission");
+            this.preparedBuild = Objects.requireNonNull(preparedBuild, "preparedBuild");
+            this.mesh = Objects.requireNonNull(mesh, "mesh");
+            this.submittedNanos = submittedNanos;
+        }
+
+        CompletedFarFieldBlasBuild completeIfReady() {
+            if (closed) {
+                throw new IllegalStateException("far-field BLAS build submission is already closed");
+            }
+            if (!submission.pollComplete()) {
+                return null;
+            }
+
+            RtAccelerationStructure blas = null;
+            try {
+                blas = preparedBuild.releaseAccelerationStructure();
+                resultReleased = true;
+                preparedBuild.close();
+                closed = true;
+                return new CompletedFarFieldBlasBuild(blas, mesh, System.nanoTime() - submittedNanos);
+            } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+                closeSuppressing(ex, blas);
+                closeSuppressing(ex, preparedBuild);
+                closed = true;
+                throw ex;
+            }
+        }
+
+        @Override
+        public void close() {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            RuntimeException failure = null;
+            try {
+                submission.close();
+            } catch (RuntimeException ex) {
+                failure = ex;
+            }
+            if (!resultReleased) {
+                failure = closeCollecting(failure, preparedBuild);
+            }
+            if (failure != null) {
+                throw failure;
+            }
+        }
+    }
+
     static final class DynamicBlasBuildSubmission implements AutoCloseable {
         private final RtCommandContext.AsyncSubmission submission;
         private final PreparedTriangleBlasBuild preparedBuild;
@@ -1737,23 +1936,63 @@ final class RtAccelerationStructure implements AutoCloseable {
         }
     }
 
+    record CompletedFarFieldBlasBuild(
+            RtAccelerationStructure accelerationStructure,
+            RtFarFieldProxyMeshBuilder.ProxyMesh mesh,
+            long elapsedNanos
+    ) {
+        CompletedFarFieldBlasBuild {
+            accelerationStructure = Objects.requireNonNull(accelerationStructure, "accelerationStructure");
+            mesh = Objects.requireNonNull(mesh, "mesh");
+            if (elapsedNanos < 0L) {
+                throw new IllegalArgumentException("completed far-field BLAS elapsed time must not be negative");
+            }
+        }
+    }
+
     record TlasInstance(
             long blasDeviceAddress,
-            float translateX,
-            float translateY,
-            float translateZ,
+            DynamicMeshInstance.AffineTransform transform,
             int customIndex
     ) {
         TlasInstance {
             if (blasDeviceAddress == 0L) {
                 throw new IllegalArgumentException("TLAS instance BLAS device address must not be null");
             }
-            if (!Float.isFinite(translateX) || !Float.isFinite(translateY) || !Float.isFinite(translateZ)) {
-                throw new IllegalArgumentException("TLAS instance transform must be finite");
-            }
+            transform = Objects.requireNonNull(transform, "transform");
             if (customIndex < 0 || customIndex > MAX_INSTANCE_CUSTOM_INDEX) {
                 throw new IllegalArgumentException("TLAS instance custom index outside 24-bit range: " + customIndex);
             }
+        }
+
+        TlasInstance(
+                long blasDeviceAddress,
+                float translateX,
+                float translateY,
+                float translateZ,
+                int customIndex
+        ) {
+            this(
+                    blasDeviceAddress,
+                    new DynamicMeshInstance.AffineTransform(
+                            1.0F, 0.0F, 0.0F, translateX,
+                            0.0F, 1.0F, 0.0F, translateY,
+                            0.0F, 0.0F, 1.0F, translateZ
+                    ),
+                    customIndex
+            );
+        }
+
+        float translateX() {
+            return transform.translateX();
+        }
+
+        float translateY() {
+            return transform.translateY();
+        }
+
+        float translateZ() {
+            return transform.translateZ();
         }
 
         static TlasInstance identity(long blasDeviceAddress) {

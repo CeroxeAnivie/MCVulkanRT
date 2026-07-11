@@ -11,7 +11,11 @@ public final class DynamicRenderSceneCollectorSelfTest {
         coalescesRepeatedMinecraftFactsByStableId();
         emitsExplicitPositiveRevisionClearScene();
         frameScopedCollectionClearsRetainedDynamicContent();
+        repeatedFrameBeginPreservesAlreadyExtractedFacts();
         clipsToGpuCapacityAndKeepsNearestFacts();
+        keepsTlasModelsBeyondAnalyticCapacity();
+        drainsWeatherAndEnvironmentAsFrameScopedRenderFacts();
+        publishesAnimatedEnvironmentClockAndCoalescesExactDuplicates();
         rejectsInvalidLimits();
         sustainsHighPressureMcLikeFactChurn();
         System.out.println("DynamicRenderSceneCollectorSelfTest passed: stressFrames=" + STRESS_FRAMES
@@ -79,6 +83,23 @@ public final class DynamicRenderSceneCollectorSelfTest {
                 "consecutive empty frame should not spam clear revisions");
     }
 
+    private static void repeatedFrameBeginPreservesAlreadyExtractedFacts() {
+        DynamicRenderSceneCollector collector = new DynamicRenderSceneCollector();
+        RendererFrameState frameState = frameState(5L, 0.0D, 64.0D, 0.0D);
+
+        collector.beginFrameCollection();
+        collector.submitPrimitive(primitive(17L, 2.0D, 65.0D, -4.0D, 0xFFFFFFFF, "extracted-entity"));
+        collector.beginFrameCollection();
+        collector.submitEnvironmentState(environmentState(6000L, 0.25F, 1.0F));
+        collector.endFrameCollection();
+
+        DynamicRenderScene scene = collector.drain(frameState);
+        require(scene.primitives().size() == 1,
+                "LevelRenderer fallback begin must preserve facts already captured by LevelExtractor");
+        require(scene.environmentState().hasRenderContent(),
+                "LevelRenderer fallback begin must still allow final frame environment facts");
+    }
+
     private static void clipsToGpuCapacityAndKeepsNearestFacts() {
         DynamicRenderSceneCollector collector = new DynamicRenderSceneCollector();
         RendererFrameState frameState = frameState(5L, 0.0D, 64.0D, 0.0D);
@@ -115,8 +136,162 @@ public final class DynamicRenderSceneCollectorSelfTest {
     }
 
     private static void rejectsInvalidLimits() {
-        RuntimeException invalid = expectFailure(() -> new DynamicRenderSceneCollector.Limits(0, 1, 1, 1, 1));
-        require(invalid.getMessage().contains("maxPrimitives"), "invalid limits should name the bad field");
+        RuntimeException invalid = expectFailure(() ->
+                new DynamicRenderSceneCollector.Limits(0, 1, 1, 1, 1, 1, 1));
+        require(invalid.getMessage().contains("maxAnalyticPrimitives"),
+                "invalid limits should name the bad field");
+    }
+
+    private static void keepsTlasModelsBeyondAnalyticCapacity() {
+        DynamicRenderSceneCollector collector = new DynamicRenderSceneCollector(
+                new DynamicRenderSceneCollector.Limits(4, 128, 8, 8, 4, 8, 8)
+        );
+        RendererFrameState frameState = frameState(6L, 0.0D, 64.0D, 0.0D);
+        for (int index = 0; index < 8; index++) {
+            collector.submitPrimitive(primitive(
+                    index,
+                    index,
+                    64.0D,
+                    0.0D,
+                    0xFFFF_FFFF,
+                    "analytic-" + index
+            ));
+        }
+        for (int index = 0; index < 96; index++) {
+            collector.submitPrimitive(modelPrimitive(
+                    1_000L + index,
+                    index * 0.25D,
+                    64.0D,
+                    -4.0D,
+                    "model-" + index
+            ));
+        }
+
+        DynamicRenderScene scene = collector.drain(frameState);
+        long analyticCount = scene.primitives().stream().filter(
+                DynamicRenderScene.DynamicPrimitive::usesAnalyticFastPath
+        ).count();
+        long tlasCount = scene.primitives().stream().filter(
+                DynamicRenderScene.DynamicPrimitive::usesTlasGeometry
+        ).count();
+        require(analyticCount == 4L, "analytic primitives must respect their SSBO limit");
+        require(tlasCount == 96L, "TLAS model primitives must use the independent model limit");
+        require(collector.lastDrainSummary().analyticPrimitives() == 4,
+                "summary must report selected analytic primitives");
+        require(collector.lastDrainSummary().tlasPrimitives() == 96,
+                "summary must report selected TLAS primitives");
+        require(collector.lastDrainSummary().droppedAnalyticPrimitives() == 4,
+                "summary must report only analytic overflow");
+        require(collector.lastDrainSummary().droppedTlasPrimitives() == 0,
+                "TLAS primitives must not be clipped by the analytic budget");
+    }
+
+    private static void drainsWeatherAndEnvironmentAsFrameScopedRenderFacts() {
+        DynamicRenderSceneCollector collector = new DynamicRenderSceneCollector();
+        RendererFrameState frameState = frameState(6L, 0.0D, 64.0D, 0.0D);
+
+        collector.beginFrameCollection();
+        collector.submitEnvironmentState(new DynamicRenderScene.EnvironmentState(
+                true,
+                0.25F,
+                0.35F,
+                0.45F,
+                1.0F,
+                16.0F,
+                96.0F,
+                112.0F,
+                128.0F,
+                160.0F,
+                192.0F,
+                true,
+                0xCC8899AA,
+                128.0F,
+                12,
+                2,
+                1234L,
+                0.5F,
+                true
+        ));
+        collector.submitWeatherColumn(new DynamicRenderScene.WeatherColumn(
+                DynamicRenderScene.WeatherKind.RAIN,
+                0,
+                1,
+                62.0F,
+                72.0F,
+                0.0F,
+                0.25F,
+                0x00F000F0,
+                0.75F
+        ));
+        collector.endFrameCollection();
+
+        DynamicRenderScene scene = collector.drain(frameState);
+        require(scene.hasRenderContent(), "weather and environment should make the dynamic scene renderable");
+        require(scene.weatherColumns().size() == 1, "weather column should drain as its own bounded stream");
+        require(scene.environmentState().fogKnown(), "fog state should survive collector drain");
+        require(scene.environmentState().cloudKnown(), "cloud state should survive collector drain");
+        require(collector.lastDrainSummary().weatherColumns() == 1, "summary should count weather columns");
+        require(collector.lastDrainSummary().environmentStates() == 1, "summary should count environment state");
+
+        collector.beginFrameCollection();
+        collector.endFrameCollection();
+        DynamicRenderScene clear = collector.drain(frameState);
+        require(clear.hasSceneUpdate() && !clear.hasRenderContent(),
+                "empty frame after weather should clear retained environment facts");
+    }
+
+    private static void publishesAnimatedEnvironmentClockAndCoalescesExactDuplicates() {
+        DynamicRenderSceneCollector collector = new DynamicRenderSceneCollector();
+        RendererFrameState frameState = frameState(7L, 0.0D, 64.0D, 0.0D);
+
+        collector.beginFrameCollection();
+        collector.submitEnvironmentState(environmentState(1200L, 0.1F, 1.0F));
+        submitWeatherGrid(collector, 0.75F);
+        collector.endFrameCollection();
+        DynamicRenderScene first = collector.drain(frameState);
+        require(first.hasSceneUpdate(), "first MC-like weather frame should publish dynamic content");
+        require(first.weatherColumns().size() == DynamicRenderScene.MAX_GPU_WEATHER_COLUMNS,
+                "first MC-like weather frame should fill the weather SSBO budget");
+
+        int duplicateFrames = 256;
+        long startNanos = System.nanoTime();
+        for (int frame = 0; frame < duplicateFrames; frame++) {
+            collector.beginFrameCollection();
+            collector.submitEnvironmentState(environmentState(1200L, 0.1F, 1.0F));
+            submitWeatherGrid(collector, 0.75F);
+            collector.endFrameCollection();
+            DynamicRenderScene repeated = collector.drain(frameState(8L + frame, 0.0D, 64.0D, 0.0D));
+            require(repeated.equals(DynamicRenderScene.empty()),
+                    "exact duplicate weather/environment payload must coalesce at frame " + frame);
+        }
+        long elapsedNanos = Math.max(1L, System.nanoTime() - startNanos);
+        long simulatedFps = (duplicateFrames * 1_000_000_000L) / elapsedNanos;
+        require(simulatedFps >= 1_000L,
+                "MC-like exact duplicate weather/environment collector gate below 1000 FPS: fps=" + simulatedFps);
+
+        int animatedFrames = 64;
+        long lastRevision = first.revision();
+        for (int frame = 0; frame < animatedFrames; frame++) {
+            collector.beginFrameCollection();
+            collector.submitEnvironmentState(environmentState(1201L + frame, (frame & 31) / 31.0F, 1.0F));
+            submitWeatherGrid(collector, 0.75F);
+            collector.endFrameCollection();
+            DynamicRenderScene animated = collector.drain(frameState(2048L + frame, 0.0D, 64.0D, 0.0D));
+            require(animated.hasSceneUpdate(),
+                    "environment clock must publish animated cloud/fog payload at frame " + frame);
+            require(animated.revision() == lastRevision + 1L,
+                    "animated environment revisions must advance without gaps");
+            lastRevision = animated.revision();
+        }
+
+        collector.beginFrameCollection();
+        collector.submitEnvironmentState(environmentState(4096L, 0.5F, 1.0F));
+        submitWeatherGrid(collector, 0.55F);
+        collector.endFrameCollection();
+        DynamicRenderScene changedWeather = collector.drain(frameState(9000L, 0.0D, 64.0D, 0.0D));
+        require(changedWeather.hasSceneUpdate(), "visible weather alpha change must still publish a dynamic update");
+        require(changedWeather.revision() == lastRevision + 1L,
+                "weather alpha change must advance after animated environment frames");
     }
 
     private static void sustainsHighPressureMcLikeFactChurn() {
@@ -194,6 +369,32 @@ public final class DynamicRenderSceneCollectorSelfTest {
                 rgba8,
                 0,
                 0x00F000F0,
+                true,
+                debugName
+        );
+    }
+
+    private static DynamicRenderScene.DynamicPrimitive modelPrimitive(
+            long id,
+            double x,
+            double y,
+            double z,
+            String debugName
+    ) {
+        return new DynamicRenderScene.DynamicPrimitive(
+                id,
+                DynamicRenderScene.PrimitiveKind.ENTITY,
+                DynamicRenderScene.PrimitiveGeometryKind.MODEL,
+                x,
+                y,
+                z,
+                0.0F,
+                0.0F,
+                0.0F,
+                0.25F,
+                0xFFFF_FFFF,
+                0,
+                0x00F0_00F0,
                 true,
                 debugName
         );
@@ -279,6 +480,52 @@ public final class DynamicRenderSceneCollectorSelfTest {
                 8.0F,
                 1.0F,
                 0xFFFFFF,
+                true
+        );
+    }
+
+    private static void submitWeatherGrid(DynamicRenderSceneCollector collector, float alpha) {
+        for (int z = 0; z < 16; z++) {
+            for (int x = 0; x < 16; x++) {
+                collector.submitWeatherColumn(new DynamicRenderScene.WeatherColumn(
+                        DynamicRenderScene.WeatherKind.RAIN,
+                        x - 8,
+                        z - 8,
+                        62.0F,
+                        86.0F,
+                        (x & 3) * 0.125F,
+                        (z & 3) * 0.125F,
+                        0x00F000F0,
+                        alpha
+                ));
+            }
+        }
+    }
+
+    private static DynamicRenderScene.EnvironmentState environmentState(
+            long gameTime,
+            float partialTicks,
+            float fogAlpha
+    ) {
+        return new DynamicRenderScene.EnvironmentState(
+                true,
+                0.25F,
+                0.35F,
+                0.45F,
+                fogAlpha,
+                16.0F,
+                96.0F,
+                112.0F,
+                128.0F,
+                160.0F,
+                192.0F,
+                true,
+                0xCC8899AA,
+                128.0F,
+                12,
+                2,
+                gameTime,
+                partialTicks,
                 true
         );
     }

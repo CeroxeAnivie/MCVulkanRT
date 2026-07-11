@@ -31,10 +31,12 @@ public record RendererFrameCommitPlan(
         Set<ChunkKey> unloadedChunks,
         Map<SectionKey, SectionTriangleMesh> sectionMeshes,
         Set<SectionKey> materialSections,
+        Map<SectionKey, Integer> sectionSourceFlags,
         int sourceFlags,
         long sectionTriangles,
         long sectionMeshBytes,
         boolean dynamicSceneUpdate,
+        boolean dynamicTlasGeometryContent,
         boolean dynamicRenderContent
 ) {
     public RendererFrameCommitPlan {
@@ -42,6 +44,7 @@ public record RendererFrameCommitPlan(
         unloadedChunks = stableChunkSet(unloadedChunks, "unloadedChunks");
         sectionMeshes = stableMeshMap(sectionMeshes);
         materialSections = stableSectionSet(materialSections, "materialSections");
+        sectionSourceFlags = stableSectionSourceFlags(sectionSourceFlags, sectionMeshes.keySet());
         sourceFlags = sanitizeSourceFlags(sourceFlags);
         if (sectionTriangles < 0L) {
             throw new IllegalArgumentException("sectionTriangles must not be negative");
@@ -64,6 +67,9 @@ public record RendererFrameCommitPlan(
         if (dynamicRenderContent && !dynamicSceneUpdate) {
             throw new IllegalArgumentException("dynamic render content requires a dynamic scene update");
         }
+        if (dynamicTlasGeometryContent && !dynamicSceneUpdate) {
+            throw new IllegalArgumentException("dynamic TLAS geometry requires a dynamic scene update");
+        }
     }
 
     public static RendererFrameCommitPlan from(
@@ -84,10 +90,12 @@ public record RendererFrameCommitPlan(
                     Set.of(),
                     Map.of(),
                     Set.of(),
+                    Map.of(),
                     0,
                     0L,
                     0L,
                     scene.hasSceneUpdate(),
+                    scene.hasTlasGeometryContent(),
                     scene.hasRenderContent()
             );
         }
@@ -101,10 +109,12 @@ public record RendererFrameCommitPlan(
                 batch.unloadedChunks(),
                 meshes,
                 materialResult.encodedSections().keySet(),
+                sourceFlagsForMeshes(batch, meshes.keySet()),
                 batch.batchSourceFlags(),
                 triangleCount(meshes),
                 meshByteCount(meshes),
                 scene.hasSceneUpdate(),
+                scene.hasTlasGeometryContent(),
                 scene.hasRenderContent()
         );
     }
@@ -130,7 +140,7 @@ public record RendererFrameCommitPlan(
     }
 
     public boolean hasWorldTlasWork() {
-        return hasSectionAccelerationWork() || dynamicSceneUpdate;
+        return hasSectionAccelerationWork() || dynamicTlasGeometryContent;
     }
 
     public int sectionMeshCount() {
@@ -163,9 +173,11 @@ public record RendererFrameCommitPlan(
                 + ", sectionMeshes=" + sectionMeshes.size()
                 + ", renderableSectionMeshes=" + renderableSectionMeshCount()
                 + ", materialSections=" + materialSections.size()
+                + ", sectionSourceFlags=" + sectionSourceFlags.size()
                 + ", sectionTriangles=" + sectionTriangles
                 + ", sectionMeshBytes=" + sectionMeshBytes
                 + ", dynamicSceneUpdate=" + dynamicSceneUpdate
+                + ", dynamicTlasGeometryContent=" + dynamicTlasGeometryContent
                 + ", dynamicRenderContent=" + dynamicRenderContent
                 + ", sourceFlags=" + sourceFlags
                 + "}";
@@ -216,6 +228,39 @@ public record RendererFrameCommitPlan(
                 throw new IllegalArgumentException("section mesh key must match mesh payload key");
             }
             stable.put(key, mesh);
+        }
+        return Collections.unmodifiableMap(stable);
+    }
+
+    private static Map<SectionKey, Integer> sourceFlagsForMeshes(
+            SceneUpdateBatch batch,
+            Set<SectionKey> meshKeys
+    ) {
+        LinkedHashMap<SectionKey, Integer> flags = new LinkedHashMap<>();
+        for (SectionKey key : meshKeys) {
+            int sourceFlags = batch.sourceFlagsForSection(key);
+            if (sourceFlags != 0) {
+                flags.put(key, sourceFlags);
+            }
+        }
+        return Collections.unmodifiableMap(flags);
+    }
+
+    private static Map<SectionKey, Integer> stableSectionSourceFlags(
+            Map<SectionKey, Integer> sourceFlags,
+            Set<SectionKey> meshKeys
+    ) {
+        Objects.requireNonNull(sourceFlags, "sectionSourceFlags");
+        LinkedHashMap<SectionKey, Integer> stable = new LinkedHashMap<>();
+        for (Map.Entry<SectionKey, Integer> entry : sourceFlags.entrySet()) {
+            SectionKey key = Objects.requireNonNull(entry.getKey(), "section source key");
+            if (!meshKeys.contains(key)) {
+                throw new IllegalArgumentException("section source flags require a matching section mesh");
+            }
+            int flags = sanitizeSourceFlags(Objects.requireNonNull(entry.getValue(), "section source flags"));
+            if (flags != 0) {
+                stable.put(key, flags);
+            }
         }
         return Collections.unmodifiableMap(stable);
     }

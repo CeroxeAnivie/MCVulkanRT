@@ -17,6 +17,10 @@ public record SectionFace(
         int blockStateId,
         int fluidAmount,
         int mapColor,
+        int blockTintLayer0Color,
+        int blockTintLayer1Color,
+        int blockTintLayer2Color,
+        int blockTintLayer3Color,
         int lightEmission,
         int materialFlags,
         boolean faceVisible,
@@ -46,6 +50,10 @@ public record SectionFace(
         if (materialFlags < 0 || materialFlags > 255) {
             throw new IllegalArgumentException("materialFlags must be unsigned byte compatible: " + materialFlags);
         }
+        blockTintLayer0Color = validateBlockTintLayerColor(blockTintLayer0Color, "blockTintLayer0Color");
+        blockTintLayer1Color = validateBlockTintLayerColor(blockTintLayer1Color, "blockTintLayer1Color");
+        blockTintLayer2Color = validateBlockTintLayerColor(blockTintLayer2Color, "blockTintLayer2Color");
+        blockTintLayer3Color = validateBlockTintLayerColor(blockTintLayer3Color, "blockTintLayer3Color");
         fluidHeight0 = validateFluidHeight(fluidHeight0);
         fluidHeight1 = validateFluidHeight(fluidHeight1);
         fluidHeight2 = validateFluidHeight(fluidHeight2);
@@ -78,6 +86,59 @@ public record SectionFace(
                 blockStateId,
                 fluidAmount,
                 mapColor,
+                SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
+                SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
+                SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
+                SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
+                lightEmission,
+                materialFlags,
+                faceVisible,
+                vertexLighting0,
+                vertexLighting1,
+                vertexLighting2,
+                vertexLighting3,
+                FLUID_HEIGHT_SCALE,
+                FLUID_HEIGHT_SCALE,
+                FLUID_HEIGHT_SCALE,
+                FLUID_HEIGHT_SCALE,
+                0,
+                0,
+                false
+        );
+    }
+
+    public SectionFace(
+            int x,
+            int y,
+            int z,
+            FaceDirection direction,
+            int blockStateId,
+            int fluidAmount,
+            int mapColor,
+            int blockTintLayer0Color,
+            int blockTintLayer1Color,
+            int blockTintLayer2Color,
+            int blockTintLayer3Color,
+            int lightEmission,
+            int materialFlags,
+            boolean faceVisible,
+            int vertexLighting0,
+            int vertexLighting1,
+            int vertexLighting2,
+            int vertexLighting3
+    ) {
+        this(
+                x,
+                y,
+                z,
+                direction,
+                blockStateId,
+                fluidAmount,
+                mapColor,
+                blockTintLayer0Color,
+                blockTintLayer1Color,
+                blockTintLayer2Color,
+                blockTintLayer3Color,
                 lightEmission,
                 materialFlags,
                 faceVisible,
@@ -118,6 +179,10 @@ public record SectionFace(
                 blockStateId,
                 fluidAmount,
                 mapColor,
+                SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
+                SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
+                SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
+                SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
                 lightEmission,
                 materialFlags,
                 true,
@@ -143,6 +208,47 @@ public record SectionFace(
             int blockStateId,
             int fluidAmount,
             int mapColor,
+            int blockTintLayer0Color,
+            int blockTintLayer1Color,
+            int blockTintLayer2Color,
+            int blockTintLayer3Color,
+            int lightEmission,
+            int materialFlags,
+            int vertexLighting0,
+            int vertexLighting1,
+            int vertexLighting2,
+            int vertexLighting3
+    ) {
+        this(
+                x,
+                y,
+                z,
+                direction,
+                blockStateId,
+                fluidAmount,
+                mapColor,
+                blockTintLayer0Color,
+                blockTintLayer1Color,
+                blockTintLayer2Color,
+                blockTintLayer3Color,
+                lightEmission,
+                materialFlags,
+                true,
+                vertexLighting0,
+                vertexLighting1,
+                vertexLighting2,
+                vertexLighting3
+        );
+    }
+
+    public SectionFace(
+            int x,
+            int y,
+            int z,
+            FaceDirection direction,
+            int blockStateId,
+            int fluidAmount,
+            int mapColor,
             int lightEmission,
             int materialFlags
     ) {
@@ -154,6 +260,10 @@ public record SectionFace(
                 blockStateId,
                 fluidAmount,
                 mapColor,
+                SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
+                SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
+                SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
+                SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
                 lightEmission,
                 materialFlags,
                 true,
@@ -203,6 +313,10 @@ public record SectionFace(
                 blockStateId,
                 fluidAmount,
                 mapColor,
+                blockTintLayer0Color,
+                blockTintLayer1Color,
+                blockTintLayer2Color,
+                blockTintLayer3Color,
                 lightEmission,
                 materialFlags,
                 faceVisible,
@@ -229,6 +343,10 @@ public record SectionFace(
                 blockStateId,
                 fluidAmount,
                 mapColor,
+                blockTintLayer0Color,
+                blockTintLayer1Color,
+                blockTintLayer2Color,
+                blockTintLayer3Color,
                 lightEmission,
                 materialFlags,
                 faceVisible,
@@ -255,6 +373,10 @@ public record SectionFace(
                 blockStateId,
                 fluidAmount,
                 mapColor,
+                blockTintLayer0Color,
+                blockTintLayer1Color,
+                blockTintLayer2Color,
+                blockTintLayer3Color,
                 lightEmission,
                 materialFlags,
                 faceVisible,
@@ -285,5 +407,12 @@ public record SectionFace(
             throw new IllegalArgumentException(name + " must be signed byte compatible: " + flow);
         }
         return flow;
+    }
+
+    private static int validateBlockTintLayerColor(int color, String name) {
+        if (color != SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR) {
+            return color & SectionVoxelSnapshot.MAP_COLOR_RGB_MASK;
+        }
+        return color;
     }
 }

@@ -19,11 +19,27 @@ public final class HookSignatureAudit {
                     "boolean"
             ),
             TargetMethod.of(
+                    "texture animation tick",
+                    "net.minecraft.client.Minecraft",
+                    "runTick",
+                    "void",
+                    "boolean"
+            ),
+            TargetMethod.of(
                     "game renderer level lifecycle",
                     "net.minecraft.client.renderer.GameRenderer",
                     "renderLevel",
                     "void",
                     "net.minecraft.client.DeltaTracker"
+            ),
+            TargetMethod.of(
+                    "level extractor sky fallback",
+                    "net.minecraft.client.renderer.extract.LevelExtractor",
+                    "extract",
+                    "void",
+                    "net.minecraft.client.DeltaTracker",
+                    "net.minecraft.client.Camera",
+                    "float"
             ),
             TargetMethod.of(
                     "level renderer main pass",
@@ -37,6 +53,15 @@ public final class HookSignatureAudit {
                     "org.joml.Matrix4fc",
                     "com.mojang.blaze3d.buffers.GpuBufferSlice",
                     "org.joml.Vector4f",
+                    "boolean"
+            ),
+            TargetMethod.of(
+                    "level renderer feature submission boundary",
+                    "net.minecraft.client.renderer.LevelRenderer",
+                    "submitFeatures",
+                    "void",
+                    "net.minecraft.client.renderer.state.level.LevelRenderState",
+                    "net.minecraft.client.renderer.SubmitNodeCollector",
                     "boolean"
             ),
             TargetMethod.of(
@@ -58,6 +83,42 @@ public final class HookSignatureAudit {
                     "net.minecraft.client.renderer.SubmitNodeCollector"
             ),
             TargetMethod.of(
+                    "block entity dispatcher extract",
+                    "net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher",
+                    "tryExtractRenderState",
+                    "net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState",
+                    "net.minecraft.world.level.block.entity.BlockEntity",
+                    "float",
+                    "net.minecraft.client.renderer.feature.ModelFeatureRenderer$CrumblingOverlay",
+                    "boolean"
+            ),
+            TargetMethod.of(
+                    "block entity dispatcher submit",
+                    "net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher",
+                    "submit",
+                    "void",
+                    "net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState",
+                    "com.mojang.blaze3d.vertex.PoseStack",
+                    "net.minecraft.client.renderer.SubmitNodeCollector",
+                    "net.minecraft.client.renderer.state.level.CameraRenderState"
+            ),
+            TargetMethod.of(
+                    "model submit collection",
+                    "net.minecraft.client.renderer.SubmitNodeCollection",
+                    "submitModel",
+                    "void",
+                    "net.minecraft.client.model.Model",
+                    "java.lang.Object",
+                    "com.mojang.blaze3d.vertex.PoseStack",
+                    "net.minecraft.client.renderer.rendertype.RenderType",
+                    "int",
+                    "int",
+                    "int",
+                    "net.minecraft.client.renderer.texture.TextureAtlasSprite",
+                    "int",
+                    "net.minecraft.client.renderer.feature.ModelFeatureRenderer$CrumblingOverlay"
+            ),
+            TargetMethod.of(
                     "particle engine extract",
                     "net.minecraft.client.particle.ParticleEngine",
                     "extract",
@@ -66,6 +127,27 @@ public final class HookSignatureAudit {
                     "net.minecraft.client.renderer.culling.Frustum",
                     "net.minecraft.client.Camera",
                     "float"
+            ),
+            TargetMethod.of(
+                    "quad particle state append",
+                    "net.minecraft.client.renderer.state.level.QuadParticleRenderState",
+                    "add",
+                    "void",
+                    "net.minecraft.client.particle.SingleQuadParticle$Layer",
+                    "float",
+                    "float",
+                    "float",
+                    "float",
+                    "float",
+                    "float",
+                    "float",
+                    "float",
+                    "float",
+                    "float",
+                    "float",
+                    "float",
+                    "int",
+                    "int"
             ),
             TargetMethod.of(
                     "entity dispatcher extract",

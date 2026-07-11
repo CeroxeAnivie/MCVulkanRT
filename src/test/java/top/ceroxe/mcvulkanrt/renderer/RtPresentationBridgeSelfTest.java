@@ -3,8 +3,12 @@ package top.ceroxe.mcvulkanrt.renderer;
 import top.ceroxe.mcvulkanrt.renderer.rt.RtFrameSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.rt.RtCore;
 import top.ceroxe.mcvulkanrt.renderer.rt.RtSceneReadiness;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 
 import java.nio.ByteBuffer;
+import java.util.List;
+import java.util.Set;
 
 public final class RtPresentationBridgeSelfTest {
     private RtPresentationBridgeSelfTest() {
@@ -23,20 +27,38 @@ public final class RtPresentationBridgeSelfTest {
         rtReplacementDefaultsToGpuSharedPresentation();
         reusesSharedImportsAcrossFrameSequences();
         detectsReusableCachedSharedFrames();
+        samplesSharedBlitErrorsOnlyForExplicitDiagnostics();
         detectsSafeHeldSharedFrontBuffers();
         detectsSafeHeldCpuReadbackFrames();
         detectsVisualOnlyHeldFramesWithoutWeakeningFreshness();
         renderReplacementKeepsGpuSharedPresentationOptIn();
         presentationGateRejectsIncompleteWorldScene();
+        foregroundEpochRequiresEverySharedSection();
+        foregroundEpochPrefersVanillaVisibleSectionsForHandoff();
+        foregroundEpochRebasesWhenViewRelevanceChanges();
+        foregroundEpochDoesNotSilentlyTruncateVisibleCoverage();
+        foregroundEpochIgnoresDistantStreamingGrowth();
+        foregroundEpochIgnoresLateLocalStreamingGrowth();
+        foregroundEpochUsesMinecraftRenderDistanceAndLocalPendingKeys();
+        foregroundEpochTracksBridgeBacklogLocally();
+        foregroundEpochRejectsStaleRemovalAndDynamicBuilds();
+        completedFrameUsesCommittedCoverageGeneration();
+        verifiedForegroundEpochTakesOverWithoutArtificialStabilityDelay();
         sceneReadinessControlsFrameDispatchEligibility();
         backfillSkipsStreamingGapsAlreadyCoveredByPendingRtBuilds();
         backfillTreatsDynamicPendingAsDynamicNotTerrainCredit();
         presentationGateAcceptsCaughtUpWorldScene();
         visualOutputGateKeepsRtDiagnosticsSeparateFromMainWorldReplacement();
         renderReplacementRejectsRejectedVisualDecisions();
-        renderReplacementAcceptsStableStreamingRtScene();
-        renderReplacementDefersOnlyBeforeFirstCommittedFrame();
+        renderReplacementRequiresStrictReadyRtScene();
+        renderReplacementRefreshesFreshSharedFrameDuringTransientGate();
+        renderReplacementNeverDefersToVanillaBeforeFirstCommittedFrame();
         renderReplacementFailClosedModeIsDefault();
+        minecraftFramePacingForcesImmediatePresentOnlyWhenSafe();
+        minecraftFramePacingHighFpsModeTracksSmokeLimitOverride();
+        minecraftFramePacingRequiresExplicitNativeSurfacePresentBypass();
+        minecraftRenderFrameTimingSummaryExposesPresentStages();
+        minecraftRenderFrameTimingSamplesWithoutPerFrameDiagnostics();
         pipelineStatusLogGateRatesInitialPeriodicSlowFramesAndFailures();
         frameEndTimingLogGateRateLimitsSlowFrames();
         postVanillaPresentationNeverCoversMainWorld();
@@ -282,6 +304,32 @@ public final class RtPresentationBridgeSelfTest {
                 !RtPresentationBridge.sharedFramePresentable(45L, 44L),
                 "front-buffer policy must still reject impossible future shared frames"
         );
+        require(
+                RtPresentationBridge.sharedFramePresentable(44L, 400L, true),
+                "a foreground-epoch-compatible GPU front buffer must not be rejected by unrelated CPU frame lag"
+        );
+        require(
+                !RtPresentationBridge.sharedFramePresentable(401L, 400L, true),
+                "foreground epoch compatibility must not admit an impossible future GPU frame"
+        );
+    }
+
+    private static void samplesSharedBlitErrorsOnlyForExplicitDiagnostics() {
+        String previous = System.getProperty(RtPresentationBridge.SHARED_BLIT_ERROR_CHECKS_ENABLED_PROPERTY);
+        try {
+            System.clearProperty(RtPresentationBridge.SHARED_BLIT_ERROR_CHECKS_ENABLED_PROPERTY);
+            require(!RtPresentationBridge.shouldCheckSharedBlitError(1L),
+                    "shipping shared presentation must not synchronize the GL driver after every blit");
+            System.setProperty(RtPresentationBridge.SHARED_BLIT_ERROR_CHECKS_ENABLED_PROPERTY, "true");
+            require(RtPresentationBridge.shouldCheckSharedBlitError(1L),
+                    "explicit GL diagnostics must validate initial shared blits");
+            require(!RtPresentationBridge.shouldCheckSharedBlitError(5L),
+                    "explicit GL diagnostics must not validate every high-FPS shared blit");
+            require(RtPresentationBridge.shouldCheckSharedBlitError(128L),
+                    "explicit GL diagnostics must retain periodic shared blit validation");
+        } finally {
+            restoreProperty(RtPresentationBridge.SHARED_BLIT_ERROR_CHECKS_ENABLED_PROPERTY, previous);
+        }
     }
 
     private static void detectsSafeHeldSharedFrontBuffers() {
@@ -378,6 +426,22 @@ public final class RtPresentationBridgeSelfTest {
         require(
                 RtPresentationBridge.reusableVisualHoldFrame(44L, 57L),
                 "visual hold may outlive the normal freshness fence while stale holds remain separately diagnosed"
+        );
+        require(
+                !RtPresentationBridge.visualHoldExpired(44L, 56L),
+                "a committed front buffer at the bounded renderer revision lag must remain valid"
+        );
+        require(
+                RtPresentationBridge.visualHoldExpired(44L, 57L),
+                "a committed front buffer must become stale beyond the bounded renderer revision lag"
+        );
+        require(
+                !RtPresentationBridge.visualHoldExpired(44L, 45L),
+                "a slow one-revision GPU handoff must not become stale because of wall-clock frame duration"
+        );
+        require(
+                RtPresentationBridge.visualHoldExpired(401L, 400L),
+                "future front buffers must remain invalid regardless of renderer throughput"
         );
     }
 
@@ -615,6 +679,25 @@ public final class RtPresentationBridgeSelfTest {
         );
         require("rtSceneCoverageGap".equals(evictedCoverageGap.reason()), "evicted coverage gap reason mismatch");
 
+        RtSceneReadiness partialWorldTlas =
+                new RtSceneReadiness(true, 4150, 4150, 0, 66, 0, 24, false, 27926L, 5567246L, 96L, 10325L, true);
+        RendererUpdateLoop.BacklogSnapshot partialWorldBacklog =
+                new RendererUpdateLoop.BacklogSnapshot(656, 0, 0, 32, 32, 32, 32, 512, 384, 4162, 4162, 0L);
+        RtScenePresentationGate.Decision partialWorldCandidate =
+                RtScenePresentationGate.evaluateVisualOutputCandidate(
+                        snapshot,
+                        partialWorldTlas,
+                        partialWorldBacklog
+                );
+        require(
+                !partialWorldCandidate.accepted(),
+                "visual candidate must reject partial world TLAS coverage instead of showing floating terrain islands"
+        );
+        require(
+                "rtSceneCoverageGap".equals(partialWorldCandidate.reason()),
+                "partial world TLAS candidate reason mismatch"
+        );
+
         RtSceneReadiness accountedStreamingScene =
                 new RtSceneReadiness(true, 5396, 96, 322172L, 17008800L, 5645L, 5646L, true);
         RendererUpdateLoop.BacklogSnapshot accountedStreamingBacklog =
@@ -703,6 +786,38 @@ public final class RtPresentationBridgeSelfTest {
                         .isFrameProductionEligible(RendererUpdateLoop.BacklogSnapshot.empty()),
                 "streaming TLAS with accounted coverage must keep producing fresh camera frames"
         );
+        RendererUpdateLoop.BacklogSnapshot growingStreamingBacklog =
+                new RendererUpdateLoop.BacklogSnapshot(32, 0, 0, 16, 4, 4, 4, 64, 64, 8, 128, 0L);
+        require(
+                new RtSceneReadiness(true, 8, 4, 4096L, 8000L, 10L, 11L, true)
+                        .isFrameProductionEligible(growingStreamingBacklog),
+                "streaming TLAS production must not stop while renderer backlog grows during MC world warmup"
+        );
+        RendererUpdateLoop.BacklogSnapshot coveredEpochBacklog =
+                new RendererUpdateLoop.BacklogSnapshot(0, 0, 0, 0, 4, 4, 4, 64, 64, 5140, 5140, 0L);
+        RtSceneReadiness coveredStreamingScene = new RtSceneReadiness(
+                true,
+                5140,
+                5140,
+                0,
+                5039,
+                0,
+                1,
+                false,
+                4682L,
+                6979656L,
+                12606L,
+                12708L,
+                true
+        );
+        require(
+                RendererCore.sharedSectionCoverage(coveredStreamingScene, coveredEpochBacklog) > 0.98F,
+                "structured TLAS section coverage diagnostic must preserve its exact ratio"
+        );
+        require(
+                !coveredStreamingScene.isFrameDispatchEligible(coveredEpochBacklog),
+                "global percentage coverage must never replace dispatch-time foreground key proof"
+        );
         require(
                 !RtSceneReadiness.unavailable().isWorldTlasDispatchUseful(),
                 "unavailable scene must not be useful for world TLAS dispatch"
@@ -760,6 +875,466 @@ public final class RtPresentationBridgeSelfTest {
                 expectFailure(() -> new RtSceneReadiness(false, 14, 6, 8, 6, 8, 0, false, 0L, 8000L, -1L, 10L, false))
                         instanceof IllegalArgumentException,
                 "unready world TLAS must reject non-empty built coverage"
+        );
+    }
+
+    private static void foregroundEpochRequiresEverySharedSection() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(31L, 8.0D, 72.0D, 8.0D);
+        SectionKey cameraSection = new SectionKey(0, 4, 0);
+        SectionKey neighborSection = new SectionKey(1, 4, 0);
+        RtScenePresentationGate.Decision incomplete = epoch.evaluateForTest(
+                frameState,
+                Set.of(cameraSection, neighborSection),
+                Set.of(cameraSection),
+                streamingSceneReadiness(false)
+        );
+        require(!incomplete.accepted(), "foreground epoch must reject a shared frame missing one camera-neighborhood key");
+        require(
+                RtForegroundSectionEpoch.MISSING_SHARED_SECTIONS_REASON.equals(incomplete.reason()),
+                "missing foreground section reason mismatch"
+        );
+        require(incomplete.foregroundCoverage() == 0.5F, "foreground epoch must report exact key coverage");
+
+        RtScenePresentationGate.Decision complete = epoch.evaluateForTest(
+                frameState,
+                Set.of(cameraSection, neighborSection),
+                Set.of(cameraSection, neighborSection),
+                streamingSceneReadiness(false)
+        );
+        require(complete.accepted(), "foreground epoch must accept after every frozen key reaches the shared frame");
+        require(RtForegroundSectionEpoch.READY_REASON.equals(complete.reason()), "foreground epoch ready reason mismatch");
+    }
+
+    private static void foregroundEpochPrefersVanillaVisibleSectionsForHandoff() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(311L, 8.0D, 72.0D, 8.0D);
+        SectionKey cameraSection = new SectionKey(0, 4, 0);
+        SectionKey visibleNeighbor = new SectionKey(1, 4, 0);
+        SectionKey hiddenStreamingSection = new SectionKey(-8, 4, 8);
+        epoch.observeVisibleSections(frameState, List.of(cameraSection, visibleNeighbor));
+
+        RtScenePresentationGate.Decision decision = epoch.evaluateForTest(
+                frameState,
+                Set.of(cameraSection, visibleNeighbor, hiddenStreamingSection),
+                Set.of(cameraSection, visibleNeighbor),
+                streamingSceneReadiness(false)
+        );
+        require(decision.accepted(), "visible vanilla sections must define the initial RT handoff epoch");
+        require(
+                epoch.frozenSectionKeys().equals(Set.of(cameraSection, visibleNeighbor)),
+                "off-camera streaming sections must not delay the initial RT handoff"
+        );
+    }
+
+    private static void foregroundEpochRebasesWhenViewRelevanceChanges() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(313L, 8.0D, 72.0D, 8.0D);
+        SectionKey cameraSection = new SectionKey(0, 4, 0);
+        SectionKey leftView = new SectionKey(-1, 4, 0);
+        SectionKey rightView = new SectionKey(1, 4, 0);
+        Set<SectionKey> renderable = Set.of(cameraSection, leftView, rightView);
+
+        epoch.observeVisibleSections(frameState, List.of(cameraSection, leftView));
+        require(
+                epoch.evaluateForTest(
+                        frameState,
+                        renderable,
+                        Set.of(cameraSection, leftView),
+                        streamingSceneReadiness(false)
+                ).accepted(),
+                "the initial authoritative view should establish a complete foreground epoch"
+        );
+
+        epoch.observeVisibleSections(frameState, List.of(cameraSection, rightView));
+        RtScenePresentationGate.Decision staleView = epoch.evaluateForTest(
+                frameState,
+                renderable,
+                Set.of(cameraSection, leftView),
+                streamingSceneReadiness(false)
+        );
+        require(!staleView.accepted(), "an old-view shared frame must not satisfy the new view epoch");
+        require(
+                epoch.frozenSectionKeys().equals(Set.of(cameraSection, rightView)),
+                "view rotation must replace obsolete visible sections instead of accumulating them"
+        );
+
+        require(
+                epoch.evaluateForTest(
+                        frameState,
+                        renderable,
+                        Set.of(cameraSection, rightView),
+                        streamingSceneReadiness(false)
+                ).accepted(),
+                "the foreground epoch should recover as soon as the shared frame covers the new view"
+        );
+    }
+
+    private static void foregroundEpochDoesNotSilentlyTruncateVisibleCoverage() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(312L, 8.0D, 72.0D, 8.0D);
+        java.util.ArrayList<SectionKey> visibleSections = new java.util.ArrayList<>();
+        for (int sectionY = -80; sectionY < 80; sectionY++) {
+            visibleSections.add(new SectionKey(0, sectionY, 0));
+        }
+        epoch.observeVisibleSections(frameState, visibleSections);
+        Set<SectionKey> renderable = Set.copyOf(visibleSections);
+        Set<SectionKey> truncatedSharedFrame = Set.copyOf(visibleSections.subList(0, 128));
+
+        RtScenePresentationGate.Decision truncated = epoch.evaluateForTest(
+                frameState,
+                renderable,
+                truncatedSharedFrame,
+                streamingSceneReadiness(false)
+        );
+        require(!truncated.accepted(),
+                "foreground handoff must not accept a historical 128-section prefix of a larger visible set");
+        require(epoch.frozenSectionKeys().size() == visibleSections.size(),
+                "foreground epoch must preserve every renderable vanilla-visible section");
+
+        RtScenePresentationGate.Decision complete = epoch.evaluateForTest(
+                frameState,
+                renderable,
+                renderable,
+                streamingSceneReadiness(false)
+        );
+        require(complete.accepted(), "full visible RT coverage must complete the foreground handoff");
+    }
+
+    private static void foregroundEpochIgnoresDistantStreamingGrowth() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(32L, 8.0D, 72.0D, 8.0D);
+        SectionKey cameraSection = new SectionKey(0, 4, 0);
+        SectionKey neighborSection = new SectionKey(1, 4, 0);
+        Set<SectionKey> foreground = Set.of(cameraSection, neighborSection);
+        require(
+                epoch.evaluateForTest(frameState, foreground, foreground, streamingSceneReadiness(false)).accepted(),
+                "initial foreground epoch should be complete"
+        );
+
+        SectionKey distantStreamingSection = new SectionKey(64, 4, 64);
+        RtScenePresentationGate.Decision afterDistantGrowth = epoch.evaluateForTest(
+                frameState,
+                Set.of(cameraSection, neighborSection, distantStreamingSection),
+                foreground,
+                streamingSceneReadiness(false)
+        );
+        require(afterDistantGrowth.accepted(), "distant streaming must not enlarge an already-frozen foreground epoch");
+        require(
+                !epoch.frozenSectionKeys().contains(distantStreamingSection),
+                "distant streaming section must stay outside the active foreground epoch"
+        );
+    }
+
+    private static void foregroundEpochIgnoresLateLocalStreamingGrowth() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(320L, 8.0D, 72.0D, 8.0D);
+        SectionKey cameraSection = new SectionKey(0, 4, 0);
+        require(
+                epoch.evaluateForTest(
+                        frameState,
+                        Set.of(cameraSection),
+                        Set.of(),
+                        Set.of(cameraSection),
+                        streamingSceneReadiness(false),
+                        12
+                ).accepted(),
+                "initial foreground handoff should freeze the camera section"
+        );
+
+        SectionKey lateStreamingNeighbor = new SectionKey(1, 4, 0);
+        RtScenePresentationGate.Decision lateStreaming = epoch.evaluateForTest(
+                frameState,
+                Set.of(cameraSection, lateStreamingNeighbor),
+                Set.of(lateStreamingNeighbor),
+                Set.of(cameraSection),
+                streamingSceneReadiness(false),
+                12
+        );
+        require(lateStreaming.accepted(), "late local streaming must not enlarge the frozen handoff epoch");
+        require(
+                !epoch.frozenSectionKeys().contains(lateStreamingNeighbor),
+                "late local streaming section must remain outside the frozen handoff epoch"
+        );
+
+        RtScenePresentationGate.Decision frozenSectionRefresh = epoch.evaluateForTest(
+                frameState,
+                Set.of(cameraSection, lateStreamingNeighbor),
+                Set.of(cameraSection),
+                Set.of(cameraSection),
+                streamingSceneReadiness(false),
+                12
+        );
+        require(!frozenSectionRefresh.accepted(), "updates to a frozen foreground section must still block takeover");
+    }
+
+    private static void foregroundEpochRejectsStaleRemovalAndDynamicBuilds() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(33L, 8.0D, 72.0D, 8.0D);
+        SectionKey cameraSection = new SectionKey(0, 4, 0);
+        SectionKey removedNeighbor = new SectionKey(1, 4, 0);
+        Set<SectionKey> original = Set.of(cameraSection, removedNeighbor);
+        require(
+                epoch.evaluateForTest(frameState, original, original, streamingSceneReadiness(false)).accepted(),
+                "original foreground epoch should be complete"
+        );
+
+        RtScenePresentationGate.Decision staleRemoval = epoch.evaluateForTest(
+                frameState,
+                Set.of(cameraSection),
+                original,
+                streamingSceneReadiness(false)
+        );
+        require(!staleRemoval.accepted(), "shared frame retaining removed foreground geometry must be rejected");
+
+        RtScenePresentationGate.Decision removalCompleted = epoch.evaluateForTest(
+                frameState,
+                Set.of(cameraSection),
+                Set.of(cameraSection),
+                streamingSceneReadiness(false)
+        );
+        require(removalCompleted.accepted(), "new shared frame without removed geometry should complete the new epoch");
+
+        RtScenePresentationGate.Decision dynamicPending = epoch.evaluateForTest(
+                frameState,
+                Set.of(cameraSection),
+                Set.of(cameraSection),
+                streamingSceneReadiness(true)
+        );
+        require(!dynamicPending.accepted(), "pending dynamic BLAS must block foreground takeover");
+        require(
+                RtSceneReadiness.RT_DYNAMIC_BUILD_PENDING_REASON.equals(dynamicPending.reason()),
+                "pending dynamic BLAS reason mismatch"
+        );
+    }
+
+    private static void completedFrameUsesCommittedCoverageGeneration() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(330L, 8.0D, 72.0D, 8.0D);
+        SectionKey cameraSection = new SectionKey(0, 4, 0);
+        SectionKey committedNeighbor = new SectionKey(1, 4, 0);
+        Set<SectionKey> committedCoverage = Set.of(cameraSection, committedNeighbor);
+        RendererViewState lowView = RendererViewState.minecraft(
+                36L,
+                frameState,
+                List.copyOf(committedCoverage)
+        );
+        RtCore.SharedFrameState lowFrame = new RtCore.SharedFrameState(36L, committedCoverage, lowView);
+        require(
+                epoch.evaluateForTest(
+                        frameState,
+                        committedCoverage,
+                        committedCoverage,
+                        streamingSceneReadiness(false)
+                ).accepted(),
+                "initial shared frame must satisfy the handoff epoch"
+        );
+        epoch.commitPresentedFrameGenerationForTest(frameState, committedCoverage, lowFrame);
+
+        SectionKey futureStreamingSection = new SectionKey(0, 5, 0);
+        Set<SectionKey> expandedRenderable = Set.of(cameraSection, committedNeighbor, futureStreamingSection);
+        RtScenePresentationGate.Decision completedBeforeFutureStreaming = epoch.evaluateCompletedFrameForTest(
+                frameState,
+                expandedRenderable,
+                committedCoverage,
+                streamingSceneReadiness(false)
+        );
+        require(
+                completedBeforeFutureStreaming.accepted(),
+                "future streaming growth must not retroactively reject a completed shared frame"
+        );
+
+        RtScenePresentationGate.Decision droppedCommittedSection = epoch.evaluateCompletedFrameForTest(
+                frameState,
+                expandedRenderable,
+                Set.of(cameraSection, futureStreamingSection),
+                streamingSceneReadiness(false)
+        );
+        require(
+                !droppedCommittedSection.accepted(),
+                "a completed frame must not drop section coverage retained by the committed front"
+        );
+
+        Set<SectionKey> afterRemoval = Set.of(cameraSection, futureStreamingSection);
+        RtScenePresentationGate.Decision staleRemoval = epoch.evaluateCompletedFrameForTest(
+                frameState,
+                afterRemoval,
+                committedCoverage,
+                streamingSceneReadiness(false)
+        );
+        require(
+                !staleRemoval.accepted(),
+                "a completed frame retaining removed committed geometry must remain blocked"
+        );
+
+        RtScenePresentationGate.Decision removalCompleted = epoch.evaluateCompletedFrameForTest(
+                frameState,
+                afterRemoval,
+                afterRemoval,
+                streamingSceneReadiness(false)
+        );
+        require(removalCompleted.accepted(), "a completed removal generation must be presentable");
+        epoch.commitPresentedFrameForTest(frameState, afterRemoval, afterRemoval);
+        require(
+                epoch.committedFrontSectionKeys().equals(afterRemoval),
+                "successful presentation must atomically advance committed front coverage"
+        );
+
+        RendererFrameState highFrameState = foregroundFrameState(350L, 8.0D, 200.0D, 8.0D);
+        SectionKey highCameraSection = new SectionKey(0, 12, 0);
+        SectionKey highNeighbor = new SectionKey(1, 12, 0);
+        Set<SectionKey> highViewCoverage = Set.of(highCameraSection, highNeighbor);
+        Set<SectionKey> migratedRenderable = Set.of(cameraSection, highCameraSection, highNeighbor);
+        RendererViewState highView = RendererViewState.minecraft(
+                50L,
+                highFrameState,
+                List.copyOf(highViewCoverage)
+        );
+        RtCore.SharedFrameState incompleteHighFrame = new RtCore.SharedFrameState(
+                50L,
+                Set.of(highCameraSection),
+                highView
+        );
+        require(
+                !epoch.evaluateCompletedFrameGenerationForTest(
+                        highFrameState,
+                        migratedRenderable,
+                        incompleteHighFrame,
+                        streamingSceneReadiness(false)
+                ).accepted(),
+                "a newer view generation must cover every renderable section visible to that generation"
+        );
+
+        RtCore.SharedFrameState completeHighFrame = new RtCore.SharedFrameState(50L, highViewCoverage, highView);
+        require(
+                epoch.evaluateCompletedFrameGenerationForTest(
+                        highFrameState,
+                        migratedRenderable,
+                        completeHighFrame,
+                        streamingSceneReadiness(false)
+                ).accepted(),
+                "a complete newer view generation must replace obsolete low-altitude committed coverage"
+        );
+        epoch.commitPresentedFrameGenerationForTest(highFrameState, migratedRenderable, completeHighFrame);
+        require(
+                epoch.committedFrontSectionKeys().equals(highViewCoverage),
+                "committed coverage must move atomically to the newer authoritative view"
+        );
+        require(
+                !epoch.evaluateCompletedFrameGenerationForTest(
+                        highFrameState,
+                        migratedRenderable,
+                        lowFrame,
+                        streamingSceneReadiness(false)
+                ).accepted(),
+                "presentation must never regress to an older authoritative view generation"
+        );
+    }
+
+    private static void foregroundEpochUsesMinecraftRenderDistanceAndLocalPendingKeys() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(35L, 8.0D, 72.0D, 8.0D);
+        SectionKey cameraSection = new SectionKey(0, 4, 0);
+        SectionKey renderDistanceEdge = new SectionKey(12, 18, 0);
+        SectionKey outsideRenderDistance = new SectionKey(13, 4, 0);
+        Set<SectionKey> renderable = Set.of(cameraSection, renderDistanceEdge, outsideRenderDistance);
+        Set<SectionKey> shared = Set.of(cameraSection, renderDistanceEdge);
+
+        RtScenePresentationGate.Decision localPending = epoch.evaluateForTest(
+                frameState,
+                renderable,
+                Set.of(renderDistanceEdge),
+                shared,
+                streamingSceneReadiness(false),
+                12
+        );
+        require(!localPending.accepted(), "pending CPU work at Minecraft's render-distance edge must block takeover");
+        require(
+                RtForegroundSectionEpoch.PENDING_FOREGROUND_SECTIONS_REASON.equals(localPending.reason()),
+                "pending foreground section reason mismatch"
+        );
+
+        RtScenePresentationGate.Decision distantPending = epoch.evaluateForTest(
+                frameState,
+                renderable,
+                Set.of(outsideRenderDistance),
+                shared,
+                streamingSceneReadiness(false),
+                12
+        );
+        require(distantPending.accepted(), "pending terrain outside Minecraft's render distance must not block takeover");
+        require(
+                epoch.frozenSectionKeys().contains(renderDistanceEdge),
+                "all vertical sections at the horizontal render-distance edge must belong to the epoch"
+        );
+        require(
+                !epoch.frozenSectionKeys().contains(outsideRenderDistance),
+                "sections beyond Minecraft's render distance must remain outside the foreground epoch"
+        );
+    }
+
+    private static void foregroundEpochTracksBridgeBacklogLocally() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(36L, 8.0D, 72.0D, 8.0D);
+        SectionKey cameraSection = new SectionKey(0, 4, 0);
+        epoch.observeBridgeTerrainBacklog(
+                frameState,
+                12,
+                Set.of(new ChunkKey(4, 4)),
+                Set.of(new SectionKey(40, 4, 40))
+        );
+        RtScenePresentationGate.Decision localBridgePending = epoch.evaluateForTest(
+                frameState,
+                Set.of(cameraSection),
+                Set.of(),
+                Set.of(cameraSection),
+                streamingSceneReadiness(false),
+                12
+        );
+        require(!localBridgePending.accepted(), "pending bridge chunk inside render distance must block takeover");
+
+        epoch.observeBridgeTerrainBacklog(
+                frameState,
+                12,
+                Set.of(new ChunkKey(40, 40)),
+                Set.of(new SectionKey(40, 4, 40))
+        );
+        RtScenePresentationGate.Decision distantBridgePending = epoch.evaluateForTest(
+                frameState,
+                Set.of(cameraSection),
+                Set.of(),
+                Set.of(cameraSection),
+                streamingSceneReadiness(false),
+                12
+        );
+        require(distantBridgePending.accepted(), "bridge work outside render distance must not block foreground takeover");
+    }
+
+    private static void verifiedForegroundEpochTakesOverWithoutArtificialStabilityDelay() {
+        RendererCore.VisualStabilityTracker tracker = new RendererCore.VisualStabilityTracker(3);
+        RtScenePresentationGate.Decision verifiedEpoch = RtScenePresentationGate.Decision.accepted(
+                RtForegroundSectionEpoch.READY_REASON,
+                1.0F
+        );
+        RtSceneReadiness streamingReadiness = streamingSceneReadiness(false);
+        RendererCore.VisualStabilityTracker.Decision stability = tracker.evaluate(
+                34L,
+                verifiedEpoch,
+                streamingReadiness,
+                RendererUpdateLoop.BacklogSnapshot.empty(),
+                true
+        );
+        require(stability.accepted(), "dispatch-proven foreground epoch must not wait three redundant screen frames");
+        require(stability.stableFrames() == 3, "verified foreground epoch should atomically satisfy stability");
+
+        RtVisualOutputGate.Decision visualDecision = RendererCore.visualDecisionWithStability(
+                RtVisualOutputGate.Decision.accepted(verifiedEpoch.reason(), verifiedEpoch),
+                verifiedEpoch,
+                stability
+        );
+        require(
+                RendererCore.renderReplacementDecisionAllowsPresentation(visualDecision),
+                "verified foreground epoch must be eligible for immediate main-world replacement"
         );
     }
 
@@ -932,7 +1507,7 @@ public final class RtPresentationBridgeSelfTest {
         }
     }
 
-    private static void renderReplacementAcceptsStableStreamingRtScene() {
+    private static void renderReplacementRequiresStrictReadyRtScene() {
         RtScenePresentationGate.Decision streamingScene =
                 RtScenePresentationGate.Decision.accepted(
                         RtScenePresentationGate.STREAMING_READY_REASON,
@@ -953,14 +1528,14 @@ public final class RtPresentationBridgeSelfTest {
                 stableStreaming
         );
 
-        require(streamingDecision.accepted(), "stable covered streaming RT scene should be presentable");
+        require(streamingDecision.accepted(), "stable covered streaming RT scene may remain a visual candidate");
         require(
-                RendererCore.renderReplacementDecisionAllowsPresentation(streamingDecision),
-                "render replacement should consume a stable committed streaming RT scene"
+                !RendererCore.renderReplacementDecisionAllowsPresentation(streamingDecision),
+                "render replacement must not consume a streaming RT scene before strict world readiness"
         );
         require(
                 RtScenePresentationGate.STREAMING_READY_REASON.equals(streamingDecision.reason()),
-                "accepted streaming decision should preserve the committed scene reason"
+                "streaming candidate decision should preserve the committed scene reason"
         );
 
         RtScenePresentationGate.Decision rejectedScene =
@@ -981,21 +1556,133 @@ public final class RtPresentationBridgeSelfTest {
         );
     }
 
-    private static void renderReplacementDefersOnlyBeforeFirstCommittedFrame() {
-        require(
-                RendererCore.renderReplacementShouldDeferUntilFirstCommittedFrame(0L, false),
-                "render replacement must not fail-closed before the first committed RT frame exists"
+    private static void renderReplacementRefreshesFreshSharedFrameDuringTransientGate() {
+        RtScenePresentationGate.Decision strictReadyScene =
+                RtScenePresentationGate.Decision.accepted(
+                        RtSceneReadiness.READY_REASON,
+                        1.0F
+                );
+        RtVisualOutputGate.Decision acceptedStrictReadyCandidate =
+                RtVisualOutputGate.Decision.accepted(strictReadyScene.reason(), strictReadyScene);
+        RendererCore.VisualStabilityTracker.Decision strictFreshnessWait =
+                RendererCore.VisualStabilityTracker.Decision.rejected(
+                        RendererCore.VisualStabilityTracker.WAITING_FOR_STABLE_READY_FRAMES_REASON,
+                        2,
+                        3
+                );
+        RtVisualOutputGate.Decision strictFreshnessDecision = RendererCore.visualDecisionWithStability(
+                acceptedStrictReadyCandidate,
+                strictReadyScene,
+                strictFreshnessWait
         );
         require(
-                !RendererCore.renderReplacementShouldDeferUntilFirstCommittedFrame(1L, false),
-                "accepted RT replacement frames must disable pre-takeover deferral"
+                RendererCore.renderReplacementAllowsFreshSharedRefresh(strictFreshnessDecision, 100L, 106L, true),
+                "committed render replacement may refresh only while a complete ready scene waits for stability"
+        );
+
+        RtScenePresentationGate.Decision rejectedScene =
+                RtScenePresentationGate.Decision.rejected(
+                        RtSceneReadiness.WORLD_TLAS_REVISION_NOT_CURRENT_REASON,
+                        0.75F
+                );
+        RtScenePresentationGate.Decision streamingCandidate =
+                RtScenePresentationGate.Decision.accepted(
+                        RtScenePresentationGate.STREAMING_READY_REASON,
+                        0.75F
+                );
+        RtVisualOutputGate.Decision acceptedStreamingCandidate =
+                RtVisualOutputGate.Decision.accepted(streamingCandidate.reason(), streamingCandidate);
+        RendererCore.VisualStabilityTracker.Decision transientWait =
+                RendererCore.VisualStabilityTracker.Decision.rejected(
+                        RendererCore.VisualStabilityTracker.TRANSIENT_UNREADY_GRACE_REASON
+                                + ":"
+                                + RtScenePresentationGate.STREAMING_READY_REASON,
+                        3,
+                        3
+                );
+        RtVisualOutputGate.Decision transientDecision = RendererCore.visualDecisionWithStability(
+                acceptedStreamingCandidate,
+                rejectedScene,
+                transientWait
+        );
+
+        require(
+                !RendererCore.renderReplacementDecisionAllowsPresentation(transientDecision),
+                "transient scene gate wait should not be treated as a fully accepted visual frame"
         );
         require(
-                !RendererCore.renderReplacementShouldDeferUntilFirstCommittedFrame(0L, true),
-                "a committed presentation bridge frame must disable pre-takeover deferral"
+                !RendererCore.renderReplacementAllowsFreshSharedRefresh(transientDecision, 100L, 106L, true),
+                "committed render replacement must not refresh the main view from an incomplete streaming scene"
+        );
+        require(
+                RendererCore.renderReplacementAllowsFreshSharedRefresh(
+                        transientDecision,
+                        100L,
+                        106L,
+                        true,
+                        true
+                ),
+                "a completed shared frame that independently proves frozen-epoch coverage must replace a stale hold"
+        );
+        require(
+                !RendererCore.renderReplacementAllowsFreshSharedRefresh(transientDecision, 100L, 113L, true),
+                "fresh shared refresh must not hide frames outside the presentation freshness fence"
+        );
+        require(
+                !RendererCore.renderReplacementAllowsFreshSharedRefresh(transientDecision, 100L, 106L, false),
+                "fresh shared refresh must not bypass pre-takeover deferral"
+        );
+
+        RendererCore.VisualStabilityTracker.Decision hardReject =
+                RendererCore.VisualStabilityTracker.Decision.rejected(
+                        RtSceneReadiness.WORLD_TLAS_NOT_READY_REASON,
+                        0,
+                        3
+                );
+        RtVisualOutputGate.Decision hardRejectedDecision = RendererCore.visualDecisionWithStability(
+                acceptedStreamingCandidate,
+                rejectedScene,
+                hardReject
+        );
+        require(
+                !RendererCore.renderReplacementAllowsFreshSharedRefresh(hardRejectedDecision, 100L, 106L, true),
+                "hard scene gate failures must not be converted into render replacement refreshes"
+        );
+        require(
+                !RendererCore.renderReplacementAllowsFreshSharedRefresh(
+                        hardRejectedDecision,
+                        100L,
+                        106L,
+                        true,
+                        true
+                ),
+                "foreground compatibility must never override a missing world TLAS"
+        );
+    }
+
+    private static void renderReplacementNeverDefersToVanillaBeforeFirstCommittedFrame() {
+        require(
+                !RendererCore.renderReplacementHasCommittedFrame(0L, false),
+                "render replacement must know when no RT-owned frame has been committed yet"
+        );
+        require(
+                RendererCore.renderReplacementHasCommittedFrame(1L, false),
+                "accepted RT replacement frames must count as committed RT-owned output"
+        );
+        require(
+                RendererCore.renderReplacementHasCommittedFrame(0L, true),
+                "a committed presentation bridge frame must count as RT-owned output"
+        );
+        require(
+                !RendererCore.renderReplacementOwnsWorldTail(false, 1L, true),
+                "vanilla world tail ownership must remain intact while replacement is disabled"
+        );
+        require(
+                RendererCore.renderReplacementOwnsWorldTail(true, 1L, false),
+                "a committed RT replacement frame must take ownership of the vanilla world tail"
         );
         RuntimeException negative = expectFailure(
-                () -> RendererCore.renderReplacementShouldDeferUntilFirstCommittedFrame(-1L, false)
+                () -> RendererCore.renderReplacementHasCommittedFrame(-1L, false)
         );
         require(negative instanceof IllegalArgumentException, "negative accepted frame counts should be rejected");
     }
@@ -1022,6 +1709,156 @@ public final class RtPresentationBridgeSelfTest {
             );
         } finally {
             restoreProperty(RendererCore.RENDER_REPLACEMENT_FAIL_CLOSED_PROPERTY, previous);
+        }
+    }
+
+    private static void minecraftFramePacingForcesImmediatePresentOnlyWhenSafe() {
+        String previousReplacement = System.getProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY);
+        String previousForce = System.getProperty(MinecraftFramePacingPolicy.FORCE_IMMEDIATE_PRESENT_PROPERTY);
+        try {
+            System.setProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY, "true");
+            System.clearProperty(MinecraftFramePacingPolicy.FORCE_IMMEDIATE_PRESENT_PROPERTY);
+            require(
+                    MinecraftFramePacingPolicy.selectPresentMode(
+                            java.util.List.of(
+                                    com.mojang.blaze3d.systems.GpuSurface.PresentMode.FIFO,
+                                    com.mojang.blaze3d.systems.GpuSurface.PresentMode.IMMEDIATE
+                            ),
+                            com.mojang.blaze3d.systems.GpuSurface.PresentMode.FIFO
+                    ) == com.mojang.blaze3d.systems.GpuSurface.PresentMode.IMMEDIATE,
+                    "RT replacement high-FPS mode must force non-vsync immediate present when the surface supports it"
+            );
+            require(
+                    MinecraftFramePacingPolicy.selectPresentMode(
+                            java.util.List.of(com.mojang.blaze3d.systems.GpuSurface.PresentMode.FIFO),
+                            com.mojang.blaze3d.systems.GpuSurface.PresentMode.FIFO
+                    ) == com.mojang.blaze3d.systems.GpuSurface.PresentMode.FIFO,
+                    "frame pacing policy must not select unsupported present modes"
+            );
+
+            System.setProperty(MinecraftFramePacingPolicy.FORCE_IMMEDIATE_PRESENT_PROPERTY, "false");
+            require(
+                    MinecraftFramePacingPolicy.selectPresentMode(
+                            java.util.List.of(
+                                    com.mojang.blaze3d.systems.GpuSurface.PresentMode.FIFO,
+                                    com.mojang.blaze3d.systems.GpuSurface.PresentMode.IMMEDIATE
+                            ),
+                            com.mojang.blaze3d.systems.GpuSurface.PresentMode.FIFO
+                    ) == com.mojang.blaze3d.systems.GpuSurface.PresentMode.FIFO,
+                    "explicit forceImmediatePresent=false must preserve the vanilla present mode"
+            );
+        } finally {
+            restoreProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY, previousReplacement);
+            restoreProperty(MinecraftFramePacingPolicy.FORCE_IMMEDIATE_PRESENT_PROPERTY, previousForce);
+        }
+    }
+
+    private static void minecraftFramePacingHighFpsModeTracksSmokeLimitOverride() {
+        String previousReplacement = System.getProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY);
+        String previousSmokeLimit = System.getProperty(MinecraftFramePacingPolicy.SMOKE_FRAME_LIMIT_OVERRIDE_PROPERTY);
+        String previousRuntimeLimit = System.getProperty(MinecraftFramePacingPolicy.FRAME_LIMIT_OVERRIDE_PROPERTY);
+        try {
+            System.setProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY, "false");
+            System.clearProperty(MinecraftFramePacingPolicy.FRAME_LIMIT_OVERRIDE_PROPERTY);
+            System.setProperty(MinecraftFramePacingPolicy.SMOKE_FRAME_LIMIT_OVERRIDE_PROPERTY, "259");
+            require(
+                    !MinecraftFramePacingPolicy.highFpsModeEnabled(),
+                    "smoke frame limit below Minecraft's limiter bypass must not imply high-FPS present ownership"
+            );
+            System.setProperty(MinecraftFramePacingPolicy.SMOKE_FRAME_LIMIT_OVERRIDE_PROPERTY, "260");
+            require(
+                    MinecraftFramePacingPolicy.highFpsModeEnabled(),
+                    "smoke frame limit at Minecraft's limiter bypass must enable high-FPS present ownership"
+            );
+            require(
+                    MinecraftFramePacingPolicy.summary().contains("smokeFrameLimitOverride=260"),
+                    "frame pacing summary must expose the effective smoke FPS override for smoke logs"
+            );
+        } finally {
+            restoreProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY, previousReplacement);
+            restoreProperty(MinecraftFramePacingPolicy.SMOKE_FRAME_LIMIT_OVERRIDE_PROPERTY, previousSmokeLimit);
+            restoreProperty(MinecraftFramePacingPolicy.FRAME_LIMIT_OVERRIDE_PROPERTY, previousRuntimeLimit);
+        }
+    }
+
+    private static void minecraftFramePacingRequiresExplicitNativeSurfacePresentBypass() {
+        String previousReplacement = System.getProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY);
+        String previousBypass = System.getProperty(MinecraftFramePacingPolicy.BYPASS_NATIVE_SURFACE_PRESENT_PROPERTY);
+        String previousSmokeLimit = System.getProperty(MinecraftFramePacingPolicy.SMOKE_FRAME_LIMIT_OVERRIDE_PROPERTY);
+        try {
+            System.setProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY, "true");
+            System.clearProperty(MinecraftFramePacingPolicy.BYPASS_NATIVE_SURFACE_PRESENT_PROPERTY);
+            System.clearProperty(MinecraftFramePacingPolicy.SMOKE_FRAME_LIMIT_OVERRIDE_PROPERTY);
+            require(
+                    !MinecraftFramePacingPolicy.bypassNativeSurfacePresentEnabled(),
+                    "RT replacement must preserve Minecraft's native surface present unless explicitly overridden"
+            );
+            require(
+                    !MinecraftFramePacingPolicy.shouldBypassNativeSurfacePresent(),
+                    "default RT replacement must let GlSurface.present swap the visible window"
+            );
+            require(
+                    MinecraftFramePacingPolicy.summary().contains("nativeSurfacePresentsAllowed="),
+                    "frame pacing summary must expose native surface present allow counts"
+            );
+
+            System.setProperty(MinecraftFramePacingPolicy.BYPASS_NATIVE_SURFACE_PRESENT_PROPERTY, "true");
+            require(
+                    MinecraftFramePacingPolicy.bypassNativeSurfacePresentEnabled(),
+                    "native surface present bypass must remain available only for explicit benchmark runs"
+            );
+            require(
+                    MinecraftFramePacingPolicy.shouldBypassNativeSurfacePresent(),
+                    "explicit native surface bypass must cancel GlSurface.present before glfwSwapBuffers"
+            );
+
+            System.setProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY, "false");
+            System.clearProperty(MinecraftFramePacingPolicy.BYPASS_NATIVE_SURFACE_PRESENT_PROPERTY);
+            System.setProperty(MinecraftFramePacingPolicy.SMOKE_FRAME_LIMIT_OVERRIDE_PROPERTY, "260");
+            require(
+                    !MinecraftFramePacingPolicy.bypassNativeSurfacePresentEnabled(),
+                    "smoke high-FPS limiter bypass must not black-screen the window by skipping native present"
+            );
+
+            System.setProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY, "true");
+            System.setProperty(MinecraftFramePacingPolicy.SMOKE_FRAME_LIMIT_OVERRIDE_PROPERTY, "1200");
+            require(
+                    !MinecraftFramePacingPolicy.shouldBypassNativeSurfacePresent(),
+                    "1000+ FPS benchmark must preserve every native surface present by default"
+            );
+            require(
+                    !MinecraftFramePacingPolicy.shouldBypassNativeSurfacePresent(),
+                    "high-FPS mode must not silently bypass a later visible present"
+            );
+        } finally {
+            restoreProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY, previousReplacement);
+            restoreProperty(MinecraftFramePacingPolicy.BYPASS_NATIVE_SURFACE_PRESENT_PROPERTY, previousBypass);
+            restoreProperty(MinecraftFramePacingPolicy.SMOKE_FRAME_LIMIT_OVERRIDE_PROPERTY, previousSmokeLimit);
+        }
+    }
+
+    private static void minecraftRenderFrameTimingSummaryExposesPresentStages() {
+        String summary = MinecraftRenderFrameTiming.summary();
+        require(summary.contains("surfacePresent"), "Minecraft frame timing summary must expose surface present timing");
+        require(summary.contains("frameLimiter"), "Minecraft frame timing summary must expose frame limiter timing");
+        require(summary.contains("gameRender"), "Minecraft frame timing summary must expose game render timing");
+    }
+
+    private static void minecraftRenderFrameTimingSamplesWithoutPerFrameDiagnostics() {
+        String previous = System.getProperty(MinecraftRenderFrameTiming.ENABLED_PROPERTY);
+        try {
+            System.clearProperty(MinecraftRenderFrameTiming.ENABLED_PROPERTY);
+            require(MinecraftRenderFrameTiming.shouldSampleFrame(1L, 64L),
+                    "outer-frame diagnostics should capture the first frame");
+            require(!MinecraftRenderFrameTiming.shouldSampleFrame(2L, 64L),
+                    "outer-frame diagnostics must not allocate and update atomics every frame");
+            require(MinecraftRenderFrameTiming.shouldSampleFrame(64L, 64L),
+                    "outer-frame diagnostics should retain periodic coverage");
+            System.setProperty(MinecraftRenderFrameTiming.ENABLED_PROPERTY, "false");
+            require(!MinecraftRenderFrameTiming.shouldSampleFrame(64L, 64L),
+                    "disabled outer-frame diagnostics must not sample");
+        } finally {
+            restoreProperty(MinecraftRenderFrameTiming.ENABLED_PROPERTY, previous);
         }
     }
 
@@ -1192,12 +2029,25 @@ public final class RtPresentationBridgeSelfTest {
                 boolean shouldAccept = sequence == 21;
                 require(
                         decision.accepted() == shouldAccept,
-                        "covered streaming candidates should pass only after the stable-frame threshold"
+                        "covered streaming diagnostics should pass only after the stable-frame threshold"
                 );
                 if (shouldAccept) {
                     require(
                             RtScenePresentationGate.STREAMING_READY_REASON.equals(decision.reason()),
                             "accepted streaming stability reason mismatch"
+                    );
+                    RtVisualOutputGate.Decision diagnosticStreamingDecision =
+                            RendererCore.visualDecisionWithStability(
+                                    RtVisualOutputGate.Decision.accepted(
+                                            explicitStreamingDecision.reason(),
+                                            explicitStreamingDecision
+                                    ),
+                                    strictDecision,
+                                    decision
+                            );
+                    require(
+                            !RendererCore.renderReplacementDecisionAllowsPresentation(diagnosticStreamingDecision),
+                            "main-world replacement must not consume stable streaming diagnostics"
                     );
                 } else {
                     require(
@@ -1299,8 +2149,10 @@ public final class RtPresentationBridgeSelfTest {
         require(!transientGrace.accepted(), "transient RT work before stable output must wait for stability");
         require(transientGrace.stableFrames() == 2, "short transient RT work should preserve stability history");
 
-        tracker.evaluate(solidSnapshot(22L, 4, 4, rgba8(90, 160, 80, 255)),
+        RendererCore.VisualStabilityTracker.Decision duplicateReady = tracker.evaluate(
+                solidSnapshot(22L, 4, 4, rgba8(90, 160, 80, 255)),
                 readyDecision, ready, emptyBacklog, true);
+        require(!duplicateReady.accepted(), "duplicate ready frame must not complete stability after transient work");
         RendererCore.VisualStabilityTracker.Decision third = tracker.evaluate(
                 solidSnapshot(23L, 4, 4, rgba8(90, 160, 80, 255)),
                 readyDecision,
@@ -1317,14 +2169,25 @@ public final class RtPresentationBridgeSelfTest {
                     transientDecision,
                     transientPendingSection,
                     emptyBacklog,
-                    true
+                true
             );
-            require(transientHold.accepted(), "stable covered RT output should continue through bounded scene catch-up");
             require(
                     RtScenePresentationGate.STREAMING_READY_REASON.equals(transientHold.reason()),
-                    "transient committed scene should present as streamingReady"
+                    "diagnostic streaming candidate may become stable without being consumed by replacement"
             );
             require(transientHold.stableFrames() >= 3, "streaming committed frames should preserve stability");
+            RtVisualOutputGate.Decision diagnosticStreamingDecision = RendererCore.visualDecisionWithStability(
+                    RtVisualOutputGate.Decision.accepted(transientDecision.reason(), transientDecision),
+                    RtScenePresentationGate.Decision.rejected(
+                            RtSceneReadiness.WORLD_TLAS_REVISION_NOT_CURRENT_REASON,
+                            0.75F
+                    ),
+                    transientHold
+            );
+            require(
+                    !RendererCore.renderReplacementDecisionAllowsPresentation(diagnosticStreamingDecision),
+                    "main-world replacement must keep vanilla visible while streaming diagnostics are stable"
+            );
         }
 
         RendererCore.VisualStabilityTracker.Decision continuedTransientCatchup = tracker.evaluate(
@@ -1334,12 +2197,22 @@ public final class RtPresentationBridgeSelfTest {
                 emptyBacklog,
                 true
         );
-        require(continuedTransientCatchup.accepted(), "bounded covered RT catch-up should stay presentable");
         require(
                 RtScenePresentationGate.STREAMING_READY_REASON.equals(continuedTransientCatchup.reason()),
-                "covered RT catch-up reason mismatch"
+                "diagnostic streaming catch-up may remain stable without strict replacement readiness"
         );
-        require(continuedTransientCatchup.stableFrames() >= 3, "covered RT catch-up should not reset stability");
+        RtVisualOutputGate.Decision continuedDiagnosticStreamingDecision = RendererCore.visualDecisionWithStability(
+                RtVisualOutputGate.Decision.accepted(transientDecision.reason(), transientDecision),
+                RtScenePresentationGate.Decision.rejected(
+                        RtSceneReadiness.WORLD_TLAS_REVISION_NOT_CURRENT_REASON,
+                        0.75F
+                ),
+                continuedTransientCatchup
+        );
+        require(
+                !RendererCore.renderReplacementDecisionAllowsPresentation(continuedDiagnosticStreamingDecision),
+                "main-world replacement must continue rejecting stable streaming diagnostics"
+        );
 
         RendererCore.VisualStabilityTracker.Decision catastrophicRegression = tracker.evaluate(
                 solidSnapshot(28L, 4, 4, rgba8(90, 160, 80, 255)),
@@ -1456,6 +2329,60 @@ public final class RtPresentationBridgeSelfTest {
 
     private static RtSceneReadiness readyScene() {
         return new RtSceneReadiness(true, 64, 0, 0L, 8192L, 9L, 9L, false);
+    }
+
+    private static RtSceneReadiness streamingSceneReadiness(boolean pendingDynamicBuild) {
+        return new RtSceneReadiness(
+                true,
+                2,
+                2,
+                0,
+                2,
+                0,
+                4,
+                pendingDynamicBuild,
+                4096L,
+                8192L,
+                10L,
+                11L,
+                true
+        );
+    }
+
+    private static RendererFrameState foregroundFrameState(
+            long sequence,
+            double cameraX,
+            double cameraY,
+            double cameraZ
+    ) {
+        return new RendererFrameState(
+                sequence,
+                true,
+                2560,
+                1440,
+                cameraX,
+                cameraY,
+                cameraZ,
+                15.0F,
+                180.0F,
+                0.0F,
+                0.0F,
+                -1.0F,
+                1.0F,
+                0.0F,
+                0.0F,
+                0.0F,
+                1.0F,
+                0.0F,
+                1.0F,
+                1.0F,
+                1.0F,
+                0.0F,
+                -1.0F,
+                0.0F,
+                true,
+                true
+        );
     }
 
     private static byte[] rgbaBytes(int width, int height) {

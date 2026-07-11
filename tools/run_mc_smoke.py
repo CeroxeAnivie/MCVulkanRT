@@ -14,6 +14,7 @@ import ctypes.wintypes
 import contextlib
 import hashlib
 import json
+import math
 import os
 import platform
 import re
@@ -56,6 +57,7 @@ RT_RENDER_REPLACEMENT_VANILLA_FALLBACK_MARKER = "rt render replacement vanilla f
 RT_PRESENTATION_GATED_MARKER = "rt presentation gated"
 SMOKE_SCREENSHOT_MARKER = "mcvulkanrt smoke screenshot saved:"
 SMOKE_AUTO_WORLD_MARKER = "mcvulkanrt smoke auto world creating:"
+VANILLA_MODEL_CAPTURE_MARKER = "vanilla model RT capture committed:"
 OPENGL_EXTERNAL_MEMORY_INTEROP_MARKER = "opengl external memory interop probe:"
 OPENGL_EXTERNAL_SEMAPHORE_INTEROP_MARKER = "opengl external semaphore interop probe:"
 RT_VISUAL_OUTPUT_DISABLED_MARKER = "rtVisualOutputGate{accepted=false, reason=visualOutputExperimentalDisabled"
@@ -68,16 +70,18 @@ EARLY_FAILURE_MARKERS = (
     "rtCoreState=DISABLED_BACKEND_FAILURE",
 )
 FORBIDDEN_RENDER_REPLACEMENT_MARKERS = (
-    RT_RENDER_REPLACEMENT_FAIL_CLOSED_MARKER,
     RT_RENDER_REPLACEMENT_VANILLA_FALLBACK_MARKER,
     "lastSharedLag=staleVisualHoldFrame",
     "staleVisualHoldFrame:",
 )
 FORBIDDEN_RENDER_REPLACEMENT_COUNTERS = (
-    "failClosed",
-    "clearedFailClosed",
     "vanillaFallback",
     "visualHeldStaleBlits",
+)
+SUSTAINED_FORBIDDEN_RENDER_REPLACEMENT_COUNTERS = (
+    "failClosed",
+    "clearedFailClosed",
+    *FORBIDDEN_RENDER_REPLACEMENT_COUNTERS,
 )
 DEFAULT_EXPECTED_MARKERS = (
     HOOK_AUDIT_MARKER,
@@ -103,6 +107,8 @@ PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 PROCESS_VM_READ = 0x0010
 LIST_MODULES_ALL = 0x03
 MAX_PATH_CHARS = 32768
+MINECRAFT_OPTIONS_MAX_FRAMERATE = 260
+REQUIRED_RT_RENDER_DISTANCE_CHUNKS = 32
 HMODULE = getattr(ctypes.wintypes, "HMODULE", ctypes.c_void_p)
 WINDOWS_API_CONFIGURED = False
 
@@ -358,6 +364,20 @@ def positive_int_argument(value: str, name: str) -> int:
     return parsed
 
 
+def required_high_fps_smoke_limit(
+    require_sustained_visual_stability: bool,
+    sustained_min_current_fps: float,
+) -> int:
+    if not require_sustained_visual_stability or sustained_min_current_fps < 1000.0:
+        return 0
+    return max(1200, math.ceil(sustained_min_current_fps))
+
+
+def dynamic_view_capture_count(args: argparse.Namespace) -> int:
+    requested = args.smoke_screenshot_capture_count
+    return max(6, requested) if args.smoke_dynamic_view else requested
+
+
 def main() -> int:
     force_utf8_stdio()
     args = parse_args()
@@ -371,6 +391,40 @@ def main() -> int:
         fail("--rt-frame-resource-ring-size must be 0 or within the engine-supported 2..24 range")
     if args.smoke_max_fps < 0:
         fail("--smoke-max-fps must be non-negative")
+    if args.smoke_dynamic_view:
+        if args.smoke_fullscreen:
+            fail("--smoke-dynamic-view is a windowed-only diagnostic; --smoke-fullscreen is forbidden")
+        if args.timeout > 120.0:
+            fail("--smoke-dynamic-view timeout must not exceed 120 seconds")
+        if not args.require_smoke_screenshot:
+            fail("--smoke-dynamic-view requires --require-smoke-screenshot")
+        if not math.isfinite(args.smoke_flight_altitude):
+            fail("--smoke-flight-altitude must be finite")
+        if (
+            not math.isfinite(args.smoke_camera_yaw_degrees_per_second)
+            or args.smoke_camera_yaw_degrees_per_second <= 0.0
+        ):
+            fail("--smoke-camera-yaw-degrees-per-second must be finite and positive")
+        if (
+            not math.isfinite(args.smoke_flight_ascent_blocks_per_second)
+            or args.smoke_flight_ascent_blocks_per_second <= 0.0
+        ):
+            fail("--smoke-flight-ascent-blocks-per-second must be finite and positive")
+    if args.smoke_screenshot_capture_count <= 0:
+        fail("--smoke-screenshot-capture-count must be positive")
+    if args.smoke_screenshot_capture_interval_millis <= 0:
+        fail("--smoke-screenshot-capture-interval-millis must be positive")
+    required_smoke_max_fps = required_high_fps_smoke_limit(
+        args.require_sustained_visual_stability,
+        max(args.sustained_min_current_fps, args.sustained_min_low_fps),
+    )
+    if 0 < args.smoke_max_fps < required_smoke_max_fps:
+        fail(
+            "--smoke-max-fps must be at least "
+            f"{required_smoke_max_fps} when --require-sustained-visual-stability requires "
+            f"{args.sustained_min_current_fps:g} FPS"
+        )
+    effective_smoke_max_fps = max(args.smoke_max_fps, required_smoke_max_fps)
     if args.warmup_frame_time_min_world_frames < 0:
         fail("--warmup-frame-time-min-world-frames must be non-negative")
     smoke_override_width = positive_int_argument(args.width, "--width")
@@ -447,6 +501,16 @@ def main() -> int:
         java_major,
     )
     game_args = expand_argument_list(metadata.get("arguments", {}).get("game", []), variables, features)
+    if args.smoke_fullscreen:
+        game_args.extend(
+            [
+                "--fullscreen",
+                "--fullscreenWidth",
+                str(smoke_override_width),
+                "--fullscreenHeight",
+                str(smoke_override_height),
+            ]
+        )
     smoke_screenshot_name = screenshot_filename(args.smoke_screenshot_name)
     smoke_screenshot_path = (
         version_dir / "screenshots" / smoke_screenshot_name
@@ -485,8 +549,8 @@ def main() -> int:
         "-Dmcvulkanrt.disableVulkanRtCapabilityProbe=false",
         *(
             [
-                "-Dmcvulkanrt.telemetry.pipelineStatusSlowFrameInterval=1",
-                "-Dmcvulkanrt.telemetry.slowFrameLogInterval=1",
+                "-Dmcvulkanrt.telemetry.pipelineStatusSlowFrameInterval=1000",
+                "-Dmcvulkanrt.telemetry.slowFrameLogInterval=1000",
             ]
             if strict_frame_diagnostics_requested
             else []
@@ -512,8 +576,8 @@ def main() -> int:
             else []
         ),
         *(
-            [f"-Dmcvulkanrt.smoke.frameLimitOverride={args.smoke_max_fps}"]
-            if args.smoke_max_fps > 0
+            [f"-Dmcvulkanrt.smoke.frameLimitOverride={effective_smoke_max_fps}"]
+            if effective_smoke_max_fps > 0
             else []
         ),
         *(
@@ -542,6 +606,8 @@ def main() -> int:
                 f"-Dmcvulkanrt.smokeScreenshot.filename={smoke_screenshot_name}",
                 f"-Dmcvulkanrt.smokeScreenshot.minWorldFrames={args.smoke_screenshot_min_world_frames}",
                 f"-Dmcvulkanrt.smokeScreenshot.maxWaitWorldFrames={args.smoke_screenshot_max_wait_world_frames}",
+                f"-Dmcvulkanrt.smokeScreenshot.captureCount={dynamic_view_capture_count(args)}",
+                f"-Dmcvulkanrt.smokeScreenshot.captureIntervalMillis={args.smoke_screenshot_capture_interval_millis}",
             ]
             if args.require_smoke_screenshot
             else []
@@ -559,10 +625,33 @@ def main() -> int:
         *(
             [
                 "-Dmcvulkanrt.smokeCameraPose.enabled=true",
-                f"-Dmcvulkanrt.smokeCameraPose.pitch={args.smoke_camera_pitch}",
-                f"-Dmcvulkanrt.smokeCameraPose.yaw={args.smoke_camera_yaw}",
+                *(
+                    [f"-Dmcvulkanrt.smokeCameraPose.pitch={args.smoke_camera_pitch}"]
+                    if args.smoke_camera_pitch is not None
+                    else []
+                ),
+                *(
+                    [f"-Dmcvulkanrt.smokeCameraPose.yaw={args.smoke_camera_yaw}"]
+                    if args.smoke_camera_yaw is not None
+                    else []
+                ),
+                *(
+                    [
+                        "-Dmcvulkanrt.smokeCameraPose.rotate=true",
+                        f"-Dmcvulkanrt.smokeCameraPose.yawDegreesPerSecond={args.smoke_camera_yaw_degrees_per_second}",
+                        f"-Dmcvulkanrt.smokeCameraPose.flightAltitude={args.smoke_flight_altitude}",
+                        f"-Dmcvulkanrt.smokeCameraPose.flightAscentBlocksPerSecond={args.smoke_flight_ascent_blocks_per_second}",
+                        "-Dmcvulkanrt.smokeCameraPose.releaseAfterScreenshot=false",
+                    ]
+                    if args.smoke_dynamic_view
+                    else []
+                ),
+                *(["-Dmcvulkanrt.smokeCameraPose.thirdPerson=true"] if args.smoke_third_person else []),
             ]
-            if args.smoke_camera_pitch is not None or args.smoke_camera_yaw is not None
+            if args.smoke_dynamic_view
+            or args.smoke_camera_pitch is not None
+            or args.smoke_camera_yaw is not None
+            or args.smoke_third_person
             else []
         ),
         f"-Xmx{args.max_heap}",
@@ -614,14 +703,18 @@ def main() -> int:
         expected_markers = (*expected_markers, SMOKE_AUTO_WORLD_MARKER)
     if args.require_render_replacement:
         expected_markers = (*expected_markers, RT_PRESENTATION_MARKER, RT_RENDER_REPLACEMENT_MARKER)
+    if args.require_vanilla_model_capture:
+        expected_markers = (*expected_markers, VANILLA_MODEL_CAPTURE_MARKER)
     expected_markers = unique_markers(expected_markers)
 
     with temporary_smoke_options(
         version_dir,
-        max_fps=args.smoke_max_fps,
-        disable_vsync=args.smoke_disable_vsync,
+        max_fps=effective_smoke_max_fps,
+        disable_vsync=args.smoke_disable_vsync or effective_smoke_max_fps >= 1000,
         override_width=smoke_override_width,
         override_height=smoke_override_height,
+        fullscreen=args.smoke_fullscreen,
+        render_distance=REQUIRED_RT_RENDER_DISTANCE_CHUNKS,
     ):
         return run_and_watch(
             command=command,
@@ -637,12 +730,15 @@ def main() -> int:
             runtime_audit_enabled=args.runtime_audit_enabled,
             runtime_audit_interval=args.runtime_audit_interval,
             smoke_screenshot_path=smoke_screenshot_path,
+            expected_screenshot_width=smoke_override_width,
+            expected_screenshot_height=smoke_override_height,
             smoke_world_dir=smoke_world_dir,
             smoke_world_mode=smoke_world_mode,
             cleanup_smoke_world=cleanup_smoke_world,
             auto_create_smoke_world=auto_create_smoke_world,
             require_sustained_visual_stability=args.require_sustained_visual_stability,
             sustained_min_current_fps=args.sustained_min_current_fps,
+            sustained_min_low_fps=args.sustained_min_low_fps,
             sustained_min_presentation_fps=args.sustained_min_presentation_fps,
             sustained_max_current_frame_millis=args.sustained_max_current_frame_millis,
             sustained_max_observed_frame_millis=args.sustained_max_observed_frame_millis,
@@ -670,6 +766,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--username", default="CodexSmoke", help="Offline smoke-test username.")
     parser.add_argument("--width", default="854", help="Minecraft window width for custom resolution.")
     parser.add_argument("--height", default="480", help="Minecraft window height for custom resolution.")
+    parser.add_argument(
+        "--smoke-fullscreen",
+        action="store_true",
+        help=(
+            "Launch through Minecraft's native fullscreenWidth/fullscreenHeight path and temporarily enable "
+            "exclusive fullscreen in options.txt."
+        ),
+    )
     parser.add_argument("--max-heap", default="2G", help="Maximum Java heap for the smoke client.")
     parser.add_argument(
         "--smoke-max-fps",
@@ -677,7 +781,8 @@ def parse_args() -> argparse.Namespace:
         default=0,
         help=(
             "Temporarily override this isolated version's options.txt maxFps for the smoke process; "
-            "the original file is restored after the client exits. Use 0 to leave it unchanged."
+            "the original file is restored after the client exits. Use 0 to leave it unchanged unless "
+            "a sustained 1000+ FPS gate requires the automatic 1200 FPS benchmark override."
         ),
     )
     parser.add_argument(
@@ -824,6 +929,44 @@ def parse_args() -> argparse.Namespace:
         help="Maximum rendered world frames to wait for all sections before capturing anyway.",
     )
     parser.add_argument(
+        "--smoke-screenshot-capture-count",
+        type=int,
+        default=1,
+        help="Number of in-game framebuffer samples; dynamic-view smoke enforces at least four.",
+    )
+    parser.add_argument(
+        "--smoke-screenshot-capture-interval-millis",
+        type=int,
+        default=1000,
+        help="Minimum wall-clock spacing between dynamic-view framebuffer samples.",
+    )
+    parser.add_argument(
+        "--smoke-dynamic-view",
+        action="store_true",
+        help=(
+            "Windowed stress trajectory that enters creative flight at altitude and continuously rotates the "
+            "real player view while collecting at least four framebuffer samples."
+        ),
+    )
+    parser.add_argument(
+        "--smoke-flight-altitude",
+        type=float,
+        default=192.0,
+        help="Target Y coordinate reached through real creative-flight motion during dynamic-view smoke.",
+    )
+    parser.add_argument(
+        "--smoke-flight-ascent-blocks-per-second",
+        type=float,
+        default=20.0,
+        help="Creative-flight ascent speed used before high-altitude screenshot sampling begins.",
+    )
+    parser.add_argument(
+        "--smoke-camera-yaw-degrees-per-second",
+        type=float,
+        default=90.0,
+        help="Continuous dynamic-view yaw speed, independent of render FPS.",
+    )
+    parser.add_argument(
         "--smoke-camera-pitch",
         type=float,
         default=None,
@@ -836,6 +979,16 @@ def parse_args() -> argparse.Namespace:
         help="Optional smoke-only fixed camera yaw for reproducible screenshot comparison.",
     )
     parser.add_argument(
+        "--smoke-third-person",
+        action="store_true",
+        help="Force third-person-back camera during smoke so the local player entity model enters the RT scene.",
+    )
+    parser.add_argument(
+        "--require-vanilla-model-capture",
+        action="store_true",
+        help="Require a committed vanilla ModelPart capture batch in the RT dynamic scene.",
+    )
+    parser.add_argument(
         "--disable-render-replacement",
         action="store_true",
         help="Force vanilla world rendering for baseline screenshots while keeping the mod loaded.",
@@ -844,9 +997,9 @@ def parse_args() -> argparse.Namespace:
         "--enable-render-replacement",
         action="store_true",
         help=(
-            "Exercise the guarded LevelRenderer replacement path. After RT owns the target, transient "
-            "rejects must hold the committed RT front buffer; blue fail-closed clears and vanilla/OpenGL "
-            "fallback are smoke failures."
+            "Exercise the guarded LevelRenderer replacement path. Before RT owns the target, fail-closed "
+            "clears are allowed because vanilla/OpenGL fallback is forbidden; after RT owns the target, "
+            "transient rejects must hold the committed RT front buffer."
         ),
     )
     parser.add_argument(
@@ -919,7 +1072,7 @@ def parse_args() -> argparse.Namespace:
         "--require-sustained-visual-stability",
         action="store_true",
         help=(
-            "After all markers are observed, keep the client alive until --timeout and fail on blue "
+            "After all markers are observed, keep the client alive until --timeout and fail on post-takeover "
             "fail-closed clears, stale visual holds, excessive readbacks, or low sustained presentation FPS."
         ),
     )
@@ -928,6 +1081,12 @@ def parse_args() -> argparse.Namespace:
         type=float,
         default=90.0,
         help="Minimum latest in-game FPS sample after RT replacement has been accepted; use 0 to disable.",
+    )
+    parser.add_argument(
+        "--sustained-min-low-fps",
+        type=float,
+        default=0.0,
+        help="Minimum latest low-FPS sample after RT replacement acceptance; use 0 to disable.",
     )
     parser.add_argument(
         "--sustained-min-presentation-fps",
@@ -1337,12 +1496,15 @@ def run_and_watch(
     runtime_audit_enabled: bool,
     runtime_audit_interval: float,
     smoke_screenshot_path: Path | None,
+    expected_screenshot_width: int,
+    expected_screenshot_height: int,
     smoke_world_dir: Path | None,
     smoke_world_mode: str,
     cleanup_smoke_world: bool,
     auto_create_smoke_world: bool,
     require_sustained_visual_stability: bool,
     sustained_min_current_fps: float,
+    sustained_min_low_fps: float,
     sustained_min_presentation_fps: float,
     sustained_max_current_frame_millis: float,
     sustained_max_observed_frame_millis: float,
@@ -1396,10 +1558,13 @@ def run_and_watch(
             runtime_audit_enabled=runtime_audit_enabled,
             runtime_audit_interval=runtime_audit_interval,
             smoke_screenshot_path=smoke_screenshot_path,
+            expected_screenshot_width=expected_screenshot_width,
+            expected_screenshot_height=expected_screenshot_height,
             smoke_world_dir=smoke_world_dir,
             cleanup_smoke_world=cleanup_smoke_world,
             require_sustained_visual_stability=require_sustained_visual_stability,
             sustained_min_current_fps=sustained_min_current_fps,
+            sustained_min_low_fps=sustained_min_low_fps,
             sustained_min_presentation_fps=sustained_min_presentation_fps,
             sustained_max_current_frame_millis=sustained_max_current_frame_millis,
             sustained_max_observed_frame_millis=sustained_max_observed_frame_millis,
@@ -1429,10 +1594,13 @@ def watch_process(
     runtime_audit_enabled: bool,
     runtime_audit_interval: float,
     smoke_screenshot_path: Path | None,
+    expected_screenshot_width: int,
+    expected_screenshot_height: int,
     smoke_world_dir: Path | None,
     cleanup_smoke_world: bool,
     require_sustained_visual_stability: bool,
     sustained_min_current_fps: float,
+    sustained_min_low_fps: float,
     sustained_min_presentation_fps: float,
     sustained_max_current_frame_millis: float,
     sustained_max_observed_frame_millis: float,
@@ -1459,6 +1627,27 @@ def watch_process(
             runtime_audit.sample_if_due()
             log_text = read_fresh_log(log_path, start_time)
             found.update(markers_in_log(log_text, expected_markers))
+            screenshot_reason = required_screenshot_smoke_reason(
+                smoke_screenshot_path,
+                start_time,
+                expected_screenshot_width,
+                expected_screenshot_height,
+            ) if SMOKE_SCREENSHOT_MARKER in found else ""
+            if screenshot_reason:
+                runtime_audit.sample(force=True)
+                return_code = terminate_process(process)
+                print(f"screenshot_smoke_log={screenshot_reason}")
+                print_result(
+                    found,
+                    expected_markers,
+                    return_code,
+                    log_text,
+                    read_output_tail(output_path),
+                    runtime_audit.summary_lines(),
+                    screenshot_summary(smoke_screenshot_path, start_time),
+                    terminated_by_harness=True,
+                )
+                return 1
             forbidden_reason = forbidden_smoke_reason(log_text)
             if forbidden_reason:
                 runtime_audit.sample(force=True)
@@ -1522,6 +1711,7 @@ def watch_process(
                         sustained_reason = sustained_visual_smoke_reason(
                             log_text,
                             sustained_min_current_fps,
+                            sustained_min_low_fps,
                             sustained_min_presentation_fps,
                             sustained_max_current_frame_millis,
                             sustained_max_observed_frame_millis,
@@ -1618,6 +1808,7 @@ def watch_process(
         sustained_reason = sustained_visual_smoke_reason(
             log_text,
             sustained_min_current_fps,
+            sustained_min_low_fps,
             sustained_min_presentation_fps,
             sustained_max_current_frame_millis,
             sustained_max_observed_frame_millis,
@@ -1744,17 +1935,25 @@ def temporary_smoke_options(
     disable_vsync: bool,
     override_width: int,
     override_height: int,
+    fullscreen: bool,
+    render_distance: int,
 ):
     updates: dict[str, str] = {}
     if disable_vsync:
         updates["enableVsync"] = "false"
     if max_fps > 0:
-        updates["maxFps"] = str(max_fps)
+        # Minecraft 26.2 validates options.txt maxFps in [10, 260]. The smoke
+        # can still request a higher runtime cap through the MCVulkanRT mixin;
+        # keeping the file value legal prevents option-parse errors from hiding
+        # the actual FPS gate result.
+        updates["maxFps"] = str(min(max_fps, MINECRAFT_OPTIONS_MAX_FRAMERATE))
     if override_width > 0 and override_height > 0:
-        updates["fullscreen"] = "false"
-        updates["exclusiveFullscreen"] = "false"
+        updates["fullscreen"] = str(fullscreen).lower()
+        updates["exclusiveFullscreen"] = str(fullscreen).lower()
         updates["overrideWidth"] = str(override_width)
         updates["overrideHeight"] = str(override_height)
+    if render_distance > 0:
+        updates["renderDistance"] = str(render_distance)
     if not updates:
         yield
         return
@@ -1810,6 +2009,7 @@ def upsert_minecraft_options(text: str, updates: dict[str, str]) -> str:
 def sustained_visual_smoke_reason(
     log_text: str,
     min_current_fps: float,
+    min_low_fps: float,
     min_presentation_fps: float,
     max_current_frame_millis: float,
     max_observed_frame_millis: float,
@@ -1821,7 +2021,7 @@ def sustained_visual_smoke_reason(
     accepted_log = log_text[accepted_index:]
     if RT_RENDER_REPLACEMENT_FAIL_CLOSED_MARKER in accepted_log:
         return "failClosedAfterRenderReplacementAccepted"
-    for counter in FORBIDDEN_RENDER_REPLACEMENT_COUNTERS:
+    for counter in SUSTAINED_FORBIDDEN_RENDER_REPLACEMENT_COUNTERS:
         if positive_log_counter(accepted_log, counter):
             return f"{counter}>0AfterRenderReplacementAccepted"
 
@@ -1836,7 +2036,20 @@ def sustained_visual_smoke_reason(
     if current_fps is None:
         return "noFrameRateSampleAfterRenderReplacementAccepted"
     if min_current_fps > 0.0 and current_fps < min_current_fps:
-        return f"currentFps={current_fps}<min={min_current_fps}"
+        return fps_gate_reason(
+            f"currentFps={current_fps}<min={min_current_fps}",
+            accepted_log,
+        )
+
+    low_fps = latest_float(accepted_log, r"frameRate\{[^}\n]*lowFps=([0-9]+(?:\.[0-9]+)?)")
+    if min_low_fps > 0.0:
+        if low_fps is None:
+            return "noLowFpsSampleAfterRenderReplacementAccepted"
+        if low_fps < min_low_fps:
+            return fps_gate_reason(
+                f"lowFps={low_fps}<min={min_low_fps}",
+                accepted_log,
+            )
 
     current_frame_millis = latest_float(
         accepted_log,
@@ -1845,7 +2058,10 @@ def sustained_visual_smoke_reason(
     if current_frame_millis is None:
         return "noCurrentFrameMillisSampleAfterRenderReplacementAccepted"
     if max_current_frame_millis > 0.0 and current_frame_millis > max_current_frame_millis:
-        return f"currentFrameMillis={current_frame_millis}>max={max_current_frame_millis}"
+        return fps_gate_reason(
+            f"currentFrameMillis={current_frame_millis}>max={max_current_frame_millis}",
+            accepted_log,
+        )
 
     observed_frame_millis = max_float(
         accepted_log,
@@ -1856,7 +2072,10 @@ def sustained_visual_smoke_reason(
             and observed_frame_millis is not None
             and observed_frame_millis > max_observed_frame_millis
     ):
-        return f"observedCurrentFrameMillis={observed_frame_millis}>max={max_observed_frame_millis}"
+        return fps_gate_reason(
+            f"observedCurrentFrameMillis={observed_frame_millis}>max={max_observed_frame_millis}",
+            accepted_log,
+        )
 
     baseline_max_frame_millis = latest_float(
         log_text[:accepted_index],
@@ -1873,9 +2092,10 @@ def sustained_visual_smoke_reason(
             and observed_max_frame_millis > max_observed_frame_millis
             and observed_max_frame_millis > baseline
     ):
-        return (
+        return fps_gate_reason(
             f"observedMaxFrameMillis={observed_max_frame_millis}>max={max_observed_frame_millis}"
-            f",baseline={baseline}"
+            f",baseline={baseline}",
+            accepted_log,
         )
 
     presentation_fps = latest_float(
@@ -1885,8 +2105,27 @@ def sustained_visual_smoke_reason(
     if presentation_fps is None:
         return "noRtPresentationFpsAfterRenderReplacementAccepted"
     if min_presentation_fps > 0.0 and presentation_fps < min_presentation_fps:
-        return f"presentationFps={presentation_fps}<min={min_presentation_fps}"
+        return fps_gate_reason(
+            f"presentationFps={presentation_fps}<min={min_presentation_fps}",
+            accepted_log,
+        )
     return ""
+
+
+def fps_gate_reason(base_reason: str, log_text: str) -> str:
+    diagnostics = latest_frame_pacing_diagnostics(log_text)
+    return base_reason if not diagnostics else f"{base_reason}; {diagnostics}"
+
+
+def latest_frame_pacing_diagnostics(log_text: str) -> str:
+    timing = latest_braced_fragment(log_text, "mcFrameTiming")
+    pacing = latest_braced_fragment(log_text, "mcFramePacing")
+    fragments: list[str] = []
+    if timing:
+        fragments.append(timing)
+    if pacing:
+        fragments.append(pacing)
+    return "; ".join(fragments)
 
 
 def fast_rt_warmup_smoke_reason(
@@ -1964,7 +2203,7 @@ def log_after_min_world_frames(log_text: str, min_world_frames: int) -> str:
 
 def first_world_render_index(log_text: str, start_index: int = 0) -> int:
     world_sample = re.search(
-        r"(?:gameLevelRender=[1-9][0-9]*/|frameStateSeq=[1-9][0-9]*|frameTarget=[1-9][0-9]*x[1-9][0-9]*|camera=\()",
+        r"gameLevelRender=[1-9][0-9]*/[0-9]+",
         log_text[start_index:],
     )
     if world_sample is None:
@@ -2025,6 +2264,24 @@ def latest_int(log_text: str, pattern: str) -> int | None:
         return None
 
 
+def latest_braced_fragment(log_text: str, marker: str) -> str:
+    start = log_text.rfind(marker + "{")
+    if start < 0:
+        return ""
+    depth = 0
+    for index in range(start + len(marker), len(log_text)):
+        char = log_text[index]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return log_text[start:index + 1]
+        elif char == "\n" and depth <= 0:
+            break
+    return ""
+
+
 def unique_markers(markers: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(markers))
 
@@ -2070,6 +2327,45 @@ def screenshot_summary(path: Path | None, start_time: float) -> list[str]:
         + ", ".join(fields)
         + "}"
     ]
+
+
+def required_screenshot_smoke_reason(
+    path: Path | None,
+    start_time: float,
+    expected_width: int,
+    expected_height: int,
+) -> str:
+    if expected_width <= 0 or expected_height <= 0:
+        return ""
+    if path is None or not path.is_file():
+        return "requiredScreenshotMissing"
+    stat = path.stat()
+    if stat.st_mtime + 1.0 < start_time:
+        return "requiredScreenshotStale"
+    inspection = inspect_png(path)
+    status = str(inspection["status"])
+    if status != "ok":
+        return f"requiredScreenshotPngStatus={status}"
+    return screenshot_dimension_reason(
+        int(inspection["width"]),
+        int(inspection["height"]),
+        expected_width,
+        expected_height,
+    )
+
+
+def screenshot_dimension_reason(
+    width: int,
+    height: int,
+    expected_width: int,
+    expected_height: int,
+) -> str:
+    if width == expected_width and height == expected_height:
+        return ""
+    return (
+        f"requiredScreenshotSize={width}x{height}"
+        f"!=expected={expected_width}x{expected_height}"
+    )
 
 
 def inspect_png(path: Path) -> dict[str, object]:

@@ -105,7 +105,7 @@ public final class RtNativeDynamicSkySceneSelfTest {
             float[] sunDirection = rayDirection(baseFrameState, SUN_SAMPLE_X, SUN_SAMPLE_Y);
             float[] moonDirection = rayDirection(baseFrameState, MOON_SAMPLE_X, MOON_SAMPLE_Y);
             rtCore.acceptFrameUpdate(initialUpdate(
-                    tinyTerrainAnchor(new SectionKey(0, 0, 0)),
+                    terrainAnchor(new SectionKey(0, 0, 0)),
                     baseFrameState,
                     dynamicSkyScene(1L, sunDirection, rgba8(255, 244, 176, 255), moonDirection, rgba8(128, 176, 255, 255))
             ));
@@ -369,18 +369,44 @@ public final class RtNativeDynamicSkySceneSelfTest {
                         1.4F,
                         0x6FA8FF,
                         false
-                ))
+                )),
+                List.of(),
+                skyEnvironment(revision)
         );
     }
 
-    private static SectionTriangleMesh tinyTerrainAnchor(SectionKey key) {
+    private static DynamicRenderScene.EnvironmentState skyEnvironment(long revision) {
+        return new DynamicRenderScene.EnvironmentState(
+                false,
+                0.0F,
+                0.0F,
+                0.0F,
+                0.0F,
+                0.0F,
+                0.0F,
+                0.0F,
+                0.0F,
+                0.0F,
+                0.0F,
+                false,
+                0,
+                0.0F,
+                0,
+                0,
+                revision * 240L,
+                0.5F,
+                true
+        );
+    }
+
+    private static SectionTriangleMesh terrainAnchor(SectionKey key) {
         return new SectionTriangleMesh(
                 key,
                 new short[]{
-                        fixed(7.75F), fixed(7.75F), fixed(16.0F),
-                        fixed(8.25F), fixed(7.75F), fixed(16.0F),
-                        fixed(8.25F), fixed(8.25F), fixed(16.0F),
-                        fixed(7.75F), fixed(8.25F), fixed(16.0F),
+                        fixed(0.0F), fixed(0.0F), fixed(16.0F),
+                        fixed(16.0F), fixed(0.0F), fixed(16.0F),
+                        fixed(16.0F), fixed(9.0F), fixed(16.0F),
+                        fixed(0.0F), fixed(9.0F), fixed(16.0F),
                 },
                 new int[]{0, 1, 2, 0, 2, 3},
                 new int[]{BLOCK_STATE_ID},

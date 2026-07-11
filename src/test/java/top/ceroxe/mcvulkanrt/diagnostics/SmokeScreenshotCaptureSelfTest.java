@@ -10,6 +10,7 @@ public final class SmokeScreenshotCaptureSelfTest {
         waitsForFreshRtSharedFrameWhenReplacementIsEnabled();
         ignoresRtFreshnessWhenReplacementIsDisabled();
         rejectsImpossibleFutureSharedFrame();
+        namesIntermediateSequenceCapturesWithoutMovingTheFinalArtifact();
         System.out.println("SmokeScreenshotCaptureSelfTest passed");
     }
 
@@ -102,6 +103,34 @@ public final class SmokeScreenshotCaptureSelfTest {
         );
         require(!freshness.ready(), "future shared frame sequencing must be rejected");
         require("futureSharedFrame".equals(freshness.reason()), "future shared frame reason mismatch");
+    }
+
+    private static void namesIntermediateSequenceCapturesWithoutMovingTheFinalArtifact() {
+        require(
+                "view-01-of-04.png".equals(
+                        SmokeScreenshotCapture.sequenceScreenshotFilename("view.png", 1, 4)
+                ),
+                "intermediate smoke captures must retain their sequence identity"
+        );
+        require(
+                "view.png".equals(SmokeScreenshotCapture.sequenceScreenshotFilename("view.png", 4, 4)),
+                "the final capture must preserve the harness-requested artifact path"
+        );
+        require(
+                "view.png".equals(SmokeScreenshotCapture.sequenceScreenshotFilename("view.png", 1, 1)),
+                "single smoke captures must preserve their legacy artifact path"
+        );
+        expectFailure(() -> SmokeScreenshotCapture.sequenceScreenshotFilename("view.png", 0, 4));
+        expectFailure(() -> SmokeScreenshotCapture.sequenceScreenshotFilename("view.png", 5, 4));
+    }
+
+    private static void expectFailure(Runnable action) {
+        try {
+            action.run();
+            throw new AssertionError("expected failure");
+        } catch (IllegalArgumentException expected) {
+            // Expected.
+        }
     }
 
     private static void restoreProperty(String name, String value) {

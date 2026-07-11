@@ -35,6 +35,7 @@ public record SceneUpdateBatch(
     public static final int SOURCE_CHUNK_STREAMING = 1 << 2;
     public static final int SOURCE_SECTION_REMOVAL = 1 << 3;
     public static final int SOURCE_FULL_RESYNC = 1 << 4;
+    public static final int SOURCE_MATERIAL_ONLY = 1 << 5;
 
     public SceneUpdateBatch(
             Set<SectionKey> dirtySections,
@@ -169,6 +170,10 @@ public record SceneUpdateBatch(
         return hasBatchSource(SOURCE_SECTION_REMOVAL);
     }
 
+    public boolean hasMaterialOnlySourceForSection(SectionKey key) {
+        return (sourceFlagsForSection(key) & SOURCE_MATERIAL_ONLY) != 0;
+    }
+
     public int sourceFlagsForSection(SectionKey key) {
         Integer sourceFlags = sectionSourceFlags.get(Objects.requireNonNull(key, "key"));
         return sourceFlags == null ? 0 : sourceFlags;
@@ -184,6 +189,7 @@ public record SceneUpdateBatch(
         appendSource(builder, batchSourceFlags, SOURCE_CHUNK_STREAMING, "chunkStreaming");
         appendSource(builder, batchSourceFlags, SOURCE_SECTION_REMOVAL, "sectionRemoval");
         appendSource(builder, batchSourceFlags, SOURCE_FULL_RESYNC, "fullResync");
+        appendSource(builder, batchSourceFlags, SOURCE_MATERIAL_ONLY, "materialOnly");
         return builder.toString();
     }
 
@@ -224,6 +230,10 @@ public record SceneUpdateBatch(
         return sanitizeSourceFlags(baseFlags | SOURCE_FULL_RESYNC);
     }
 
+    public static int sourceFlagsForMaterialOnly(int baseFlags) {
+        return sanitizeSourceFlags(baseFlags | SOURCE_MATERIAL_ONLY);
+    }
+
     private static int inferSourceFlags(
             boolean fullResyncRequested,
             long totalSectionDirtyMarks,
@@ -259,7 +269,8 @@ public record SceneUpdateBatch(
                 | SOURCE_BLOCK_MUTATION
                 | SOURCE_CHUNK_STREAMING
                 | SOURCE_SECTION_REMOVAL
-                | SOURCE_FULL_RESYNC;
+                | SOURCE_FULL_RESYNC
+                | SOURCE_MATERIAL_ONLY;
         return flags & knownFlags;
     }
 
