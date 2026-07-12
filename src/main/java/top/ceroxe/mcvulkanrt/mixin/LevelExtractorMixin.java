@@ -79,6 +79,6 @@ public abstract class LevelExtractorMixin {
             remap = false
     )
     private void mcvulkanrt$publishCompletedVisibleSectionView(Frustum frustum, CallbackInfo callbackInfo) {
-        RenderObservationHooks.visibleSections(levelRenderer.visibleSections());
+        RenderObservationHooks.frustumVisibleSectionsPublished(levelRenderer.visibleSections());
     }
 }

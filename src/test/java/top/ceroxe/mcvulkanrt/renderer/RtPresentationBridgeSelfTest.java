@@ -5,9 +5,13 @@ import top.ceroxe.mcvulkanrt.renderer.rt.RtCore;
 import top.ceroxe.mcvulkanrt.renderer.rt.RtSceneReadiness;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshCache;
+import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
 
 import java.nio.ByteBuffer;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 public final class RtPresentationBridgeSelfTest {
@@ -39,10 +43,21 @@ public final class RtPresentationBridgeSelfTest {
         foregroundEpochDoesNotSilentlyTruncateVisibleCoverage();
         foregroundEpochIgnoresDistantStreamingGrowth();
         foregroundEpochIgnoresLateLocalStreamingGrowth();
+        foregroundEpochDistinguishesSuccessorRevisionFromCurrentFront();
         foregroundEpochUsesMinecraftRenderDistanceAndLocalPendingKeys();
+        loadingEpochSuppliesFiniteBootstrapPrioritySet();
         foregroundEpochTracksBridgeBacklogLocally();
+        minecraftVisibleFrustumOwnsRtBootstrapBeforeVanillaCompilation();
+        packetResidentPrewarmDispatchesWithoutPreemptingPresentation();
+        bootstrapGenerationAccumulatesCompletedBatchesWithoutMixingSuccessors();
+        provisionalBootstrapGenerationPreservesAuthoritativeVisibleCoverage();
+        incompleteVisibleGenerationCannotPresentPartialFirstFront();
+        pendingExactSectionCannotEnterProvisionalGeneration();
+        lateDrawableSetImmediatelyFreezesCompleteTransaction();
         foregroundEpochRejectsStaleRemovalAndDynamicBuilds();
         completedFrameUsesCommittedCoverageGeneration();
+        committedFrontDoesNotReenterBootstrapEpoch();
+        committedFrontPinsNativeOwnershipAgainstSuccessorStreaming();
         verifiedForegroundEpochTakesOverWithoutArtificialStabilityDelay();
         sceneReadinessControlsFrameDispatchEligibility();
         backfillSkipsStreamingGapsAlreadyCoveredByPendingRtBuilds();
@@ -65,6 +80,9 @@ public final class RtPresentationBridgeSelfTest {
         visualCandidateGateTracksAccountedStreamingWithoutReplacement();
         visualStabilityGateAcceptsCoveredStreamingFramesAfterStableOutput();
         visualStabilityGateAcceptsSharedFrameSequencesWithoutCpuSnapshots();
+        takeoverTelemetryRequiresRtActiveBeforeVanillaLoadingRelease();
+        takeoverTelemetryExcludesTheCrossActiveFrameInterval();
+        takeoverTelemetryRequiresCorrelatedOuterFrameSnapshots();
         System.out.println("RtPresentationBridgeSelfTest passed");
     }
 
@@ -1068,6 +1086,85 @@ public final class RtPresentationBridgeSelfTest {
         require(!frozenSectionRefresh.accepted(), "updates to a frozen foreground section must still block takeover");
     }
 
+    private static void foregroundEpochDistinguishesSuccessorRevisionFromCurrentFront() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(321L, 8.0D, 72.0D, 8.0D);
+        SectionKey frontSection = new SectionKey(0, 4, 0);
+        SectionKey successorStreamingSection = new SectionKey(1, 4, 0);
+        SectionMeshCache meshCache = new SectionMeshCache();
+        meshCache.applyPrepared(
+                java.util.Map.of(frontSection, singleFaceMesh(frontSection)),
+                Set.of(),
+                false
+        );
+        RtCore.SharedFrameState currentFront = new RtCore.SharedFrameState(
+                71L,
+                Set.of(frontSection),
+                RendererViewState.minecraft(71L, frameState, List.of(frontSection)),
+                Map.of(frontSection, 5L)
+        );
+        require(
+                epoch.evaluate(
+                        frameState,
+                        meshCache,
+                        Set.of(),
+                        Map.of(),
+                        currentFront.sectionKeys(),
+                        currentFront.sectionContentRevisions(),
+                        streamingSceneReadiness(false)
+                ).accepted(),
+                "initial current-generation shared frame must establish the frozen foreground"
+        );
+
+        RtScenePresentationGate.Decision successorStreaming = epoch.evaluate(
+                frameState,
+                meshCache,
+                Set.of(successorStreamingSection),
+                Map.of(successorStreamingSection, 6L),
+                currentFront.sectionKeys(),
+                currentFront.sectionContentRevisions(),
+                streamingSceneReadiness(false)
+        );
+        require(
+                successorStreaming.accepted(),
+                "pending successor streaming outside the frozen front must not starve current-generation dispatch"
+        );
+
+        RtScenePresentationGate.Decision neighborSuccessor = epoch.evaluate(
+                frameState,
+                meshCache,
+                Set.of(frontSection),
+                Map.of(frontSection, 6L),
+                Map.of(
+                        frontSection,
+                        SceneUpdateBatch.SOURCE_CHUNK_STREAMING
+                                | SceneUpdateBatch.SOURCE_NEIGHBOR_DEPENDENCY
+                ),
+                currentFront.sectionKeys(),
+                currentFront.sectionContentRevisions(),
+                streamingSceneReadiness(false)
+        );
+        require(
+                neighborSuccessor.accepted(),
+                "a pure neighbor successor must not starve the complete current front"
+        );
+
+        RtScenePresentationGate.Decision staleFront = epoch.evaluate(
+                frameState,
+                meshCache,
+                Set.of(frontSection),
+                Map.of(frontSection, 6L),
+                currentFront.sectionKeys(),
+                currentFront.sectionContentRevisions(),
+                streamingSceneReadiness(false)
+        );
+        require(!staleFront.accepted(), "newer pending content for a frozen section must reject an older shared frame");
+        require(
+                RtForegroundSectionEpoch.PENDING_FOREGROUND_SECTIONS_REASON.equals(staleFront.reason()),
+                "stale frozen revision must retain the strict pending-front rejection reason"
+        );
+    }
+
     private static void foregroundEpochRejectsStaleRemovalAndDynamicBuilds() {
         RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
         RendererFrameState frameState = foregroundFrameState(33L, 8.0D, 72.0D, 8.0D);
@@ -1130,6 +1227,58 @@ public final class RtPresentationBridgeSelfTest {
                 "initial shared frame must satisfy the handoff epoch"
         );
         epoch.commitPresentedFrameGenerationForTest(frameState, committedCoverage, lowFrame);
+
+        RtScenePresentationGate.Decision pendingNextDynamicGeneration = epoch.evaluateCompletedFrameForTest(
+                frameState,
+                committedCoverage,
+                committedCoverage,
+                streamingSceneReadiness(true)
+        );
+        require(
+                pendingNextDynamicGeneration.accepted(),
+                "pending next dynamic generation must not invalidate an already committed RT front"
+        );
+
+        RtForegroundSectionEpoch initialEpoch = new RtForegroundSectionEpoch();
+        require(
+                initialEpoch.evaluateForTest(
+                        frameState,
+                        committedCoverage,
+                        committedCoverage,
+                        streamingSceneReadiness(false)
+                ).accepted(),
+                "initial frozen epoch should authorize its complete shared frame"
+        );
+        SectionKey laterVisible = new SectionKey(2, 4, 0);
+        RendererViewState widerNativeView = RendererViewState.minecraft(
+                37L,
+                frameState,
+                List.of(cameraSection, committedNeighbor, laterVisible)
+        );
+        RtCore.SharedFrameState frozenCompleteFrame = new RtCore.SharedFrameState(
+                37L,
+                committedCoverage,
+                widerNativeView
+        );
+        initialEpoch.commitPresentedFrameGenerationForTest(
+                frameState,
+                Set.of(cameraSection, committedNeighbor, laterVisible),
+                frozenCompleteFrame
+        );
+        require(initialEpoch.committedFrontSectionKeys().equals(committedCoverage),
+                "initial commit must use the same frozen epoch that authorized takeover, not later view growth");
+
+        RtScenePresentationGate.Decision pendingExpandedGeneration =
+                initialEpoch.evaluateCompletedFrameGenerationForTest(
+                        frameState,
+                        Set.of(cameraSection, committedNeighbor, laterVisible),
+                        frozenCompleteFrame,
+                        streamingSceneReadiness(true)
+                );
+        require(
+                pendingExpandedGeneration.accepted(),
+                "a complete committed front must refresh while newly visible sections and the next dynamic generation build"
+        );
 
         SectionKey futureStreamingSection = new SectionKey(0, 5, 0);
         Set<SectionKey> expandedRenderable = Set.of(cameraSection, committedNeighbor, futureStreamingSection);
@@ -1202,7 +1351,7 @@ public final class RtPresentationBridgeSelfTest {
                         incompleteHighFrame,
                         streamingSceneReadiness(false)
                 ).accepted(),
-                "a newer view generation must cover every renderable section visible to that generation"
+                "a newer authoritative view must not present a sparse non-empty subset"
         );
 
         RtCore.SharedFrameState completeHighFrame = new RtCore.SharedFrameState(50L, highViewCoverage, highView);
@@ -1213,12 +1362,12 @@ public final class RtPresentationBridgeSelfTest {
                         completeHighFrame,
                         streamingSceneReadiness(false)
                 ).accepted(),
-                "a complete newer view generation must replace obsolete low-altitude committed coverage"
+                "a complete newer view generation must atomically replace obsolete low-altitude coverage"
         );
         epoch.commitPresentedFrameGenerationForTest(highFrameState, migratedRenderable, completeHighFrame);
         require(
                 epoch.committedFrontSectionKeys().equals(highViewCoverage),
-                "committed coverage must move atomically to the newer authoritative view"
+                "the committed front must equal the complete renderable authoritative view"
         );
         require(
                 !epoch.evaluateCompletedFrameGenerationForTest(
@@ -1229,6 +1378,117 @@ public final class RtPresentationBridgeSelfTest {
                 ).accepted(),
                 "presentation must never regress to an older authoritative view generation"
         );
+    }
+
+    private static void committedFrontDoesNotReenterBootstrapEpoch() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(360L, 8.0D, 72.0D, 8.0D);
+        SectionKey committedSection = new SectionKey(0, 4, 0);
+        SectionKey pendingNextSection = new SectionKey(1, 4, 0);
+        Set<SectionKey> committedCoverage = Set.of(committedSection);
+        RendererViewState committedView = RendererViewState.minecraft(
+                60L,
+                frameState,
+                List.copyOf(committedCoverage)
+        );
+        RtCore.SharedFrameState committedFrame = new RtCore.SharedFrameState(
+                60L,
+                committedCoverage,
+                committedView
+        );
+        SectionMeshCache meshCache = new SectionMeshCache();
+        meshCache.applyPrepared(
+                java.util.Map.of(committedSection, singleFaceMesh(committedSection)),
+                Set.of(),
+                false
+        );
+        require(
+                epoch.evaluateForTest(
+                        frameState,
+                        committedCoverage,
+                        committedCoverage,
+                        streamingSceneReadiness(false)
+                ).accepted(),
+                "initial complete frame must authorize the bootstrap epoch"
+        );
+        epoch.commitPresentedFrameGenerationForTest(frameState, committedCoverage, committedFrame);
+
+        epoch.observeVisibleSections(
+                frameState,
+                List.of(committedSection, pendingNextSection),
+                List.of(committedSection, pendingNextSection)
+        );
+        RtScenePresentationGate.Decision decision = epoch.evaluatePresentationFrame(
+                frameState,
+                meshCache,
+                Set.of(pendingNextSection),
+                committedFrame,
+                streamingSceneReadiness(false)
+        );
+        require(decision.accepted(),
+                "a pending next authoritative generation must preserve the committed front");
+        require(epoch.committedFrontSectionKeys().equals(committedCoverage),
+                "bootstrap reconciliation must not rewrite committed-front ownership");
+        require(epoch.frozenSectionKeys().equals(committedCoverage),
+                "successor authoritative streaming must not rewrite the active front before its own complete frame exists");
+
+        RendererViewState partialSuccessorView = RendererViewState.minecraft(
+                61L,
+                frameState,
+                List.of(committedSection, pendingNextSection)
+        );
+        RtCore.SharedFrameState partialSuccessorFrame = new RtCore.SharedFrameState(
+                61L,
+                Set.of(committedSection),
+                partialSuccessorView,
+                Map.of(committedSection, 1L)
+        );
+        epoch.commitPresentedFrameGenerationForTest(
+                frameState,
+                Set.of(committedSection, pendingNextSection),
+                partialSuccessorFrame
+        );
+        require(epoch.committedFrontSectionKeys().equals(committedCoverage),
+                "a partial successor shared frame must not expand the committed front through overlap alone");
+    }
+
+    private static void committedFrontPinsNativeOwnershipAgainstSuccessorStreaming() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(361L, 8.0D, 72.0D, 8.0D);
+        SectionKey currentA = new SectionKey(0, 4, 0);
+        SectionKey currentB = new SectionKey(1, 4, 0);
+        SectionKey successorA = new SectionKey(2, 4, 0);
+        SectionKey successorB = new SectionKey(3, 4, 0);
+        Set<SectionKey> committed = Set.of(currentA, currentB);
+        RendererViewState committedView = RendererViewState.minecraft(70L, frameState, List.copyOf(committed));
+        RtCore.SharedFrameState committedFrame = new RtCore.SharedFrameState(70L, committed, committedView);
+
+        require(epoch.evaluateForTest(frameState, committed, committed, streamingSceneReadiness(false)).accepted(),
+                "complete initial generation must be eligible for commit");
+        epoch.commitPresentedFrameGenerationForTest(frameState, committed, committedFrame);
+        epoch.observeVisibleSections(
+                frameState,
+                List.of(currentA, currentB, successorA, successorB),
+                List.of(currentA, currentB, successorA, successorB)
+        );
+
+        require(epoch.nativeFrontSectionKeys().equals(committed),
+                "successor streaming must not enlarge native authoritative front ownership");
+        require(!epoch.nativeFrontSectionKeys().contains(successorA),
+                "unpresented successor sections must remain outside native first-front requirements");
+
+        RendererViewState successorView = RendererViewState.minecraft(
+                71L,
+                frameState,
+                List.of(currentA, currentB, successorA, successorB)
+        );
+        RendererViewState nativeView = RendererCore.nativeFrontView(
+                successorView,
+                frameState,
+                epoch.nativeFrontSectionKeys()
+        );
+        require(Set.copyOf(nativeView.visibleSectionKeys()).equals(committed),
+                "RendererCore must pass committed ownership, not the larger MC successor view, to native RT");
     }
 
     private static void foregroundEpochUsesMinecraftRenderDistanceAndLocalPendingKeys() {
@@ -1271,6 +1531,7 @@ public final class RtPresentationBridgeSelfTest {
                 !epoch.frozenSectionKeys().contains(outsideRenderDistance),
                 "sections beyond Minecraft's render distance must remain outside the foreground epoch"
         );
+
     }
 
     private static void foregroundEpochTracksBridgeBacklogLocally() {
@@ -1308,6 +1569,315 @@ public final class RtPresentationBridgeSelfTest {
                 12
         );
         require(distantBridgePending.accepted(), "bridge work outside render distance must not block foreground takeover");
+    }
+
+    private static void provisionalBootstrapGenerationPreservesAuthoritativeVisibleCoverage() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(37L, 8.0D, 72.0D, 8.0D);
+        SectionKey cameraSection = new SectionKey(0, 4, 0);
+        SectionKey midLoadingSection = new SectionKey(1, 4, 0);
+        SectionKey finalLoadingSection = new SectionKey(2, 4, 0);
+        SectionMeshCache meshCache = new SectionMeshCache();
+        meshCache.applyPrepared(
+                java.util.Map.of(
+                        cameraSection, singleFaceMesh(cameraSection),
+                        midLoadingSection, singleFaceMesh(midLoadingSection),
+                        finalLoadingSection, singleFaceMesh(finalLoadingSection)
+                ),
+                Set.of(),
+                false
+        );
+        epoch.observeBridgeTerrainBacklog(frameState, 32, Set.of(), Set.of());
+        epoch.observeVisibleSections(
+                frameState,
+                List.of(cameraSection, midLoadingSection, finalLoadingSection),
+                List.of(cameraSection, finalLoadingSection)
+        );
+        require(
+                !epoch.observeCompletedBootstrapGeneration(
+                        frameState,
+                        Set.of(cameraSection, midLoadingSection, finalLoadingSection),
+                        Set.of()
+                ),
+                "a sealed CPU generation must not replace the already-published Minecraft foreground authority"
+        );
+
+        RtScenePresentationGate.Decision firstRenderableTransaction = epoch.evaluate(
+                frameState,
+                meshCache,
+                Set.of(),
+                Set.of(cameraSection, midLoadingSection, finalLoadingSection),
+                streamingSceneReadiness(false)
+        );
+        require(firstRenderableTransaction.accepted(),
+                "authoritative visible coverage contained by the sealed provisional generation must be presentable");
+        require(
+                epoch.frozenSectionKeys().equals(Set.of(cameraSection, midLoadingSection, finalLoadingSection)),
+                "published visible authority must remain complete regardless of vanilla compilation state"
+        );
+    }
+
+    private static void bootstrapGenerationAccumulatesCompletedBatchesWithoutMixingSuccessors() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(374L, 0.0D, 64.0D, 0.0D);
+        SectionKey first = new SectionKey(0, 4, 0);
+        SectionKey successor = new SectionKey(1, 4, 0);
+        SectionKey last = new SectionKey(2, 4, 0);
+        epoch.observeBridgeTerrainBacklog(frameState, 32, Set.of(), Set.of());
+
+        require(
+                !epoch.observeCompletedBootstrapGeneration(
+                        frameState,
+                        Map.of(first, 10L, successor, 20L),
+                        Set.of(first, successor),
+                        Map.of(successor, 20L)
+                ),
+                "an equal pending successor revision must block bootstrap publication"
+        );
+        require(
+                epoch.observeCompletedBootstrapGeneration(
+                        frameState,
+                        Map.of(successor, 21L, last, 30L),
+                        Set.of(successor, last),
+                        Map.of()
+                ),
+                "a later clean batch must publish the accumulated completed generation"
+        );
+        require(
+                epoch.frozenSectionKeys().equals(Set.of(first, successor, last)),
+                "later completed batches must not discard clean sections from earlier batches"
+        );
+
+        RtForegroundSectionEpoch removalEpoch = new RtForegroundSectionEpoch();
+        removalEpoch.observeBridgeTerrainBacklog(frameState, 32, Set.of(), Set.of());
+        require(
+                !removalEpoch.observeCompletedBootstrapGeneration(
+                        frameState,
+                        Map.of(first, 31L, successor, 31L),
+                        Set.of(first, successor),
+                        Map.of(successor, 31L)
+                ),
+                "a pending survivor must keep the first cumulative generation unpublished"
+        );
+        require(
+                removalEpoch.observeCompletedBootstrapGeneration(
+                        frameState,
+                        Map.of(first, 32L, successor, 32L, last, 32L),
+                        Set.of(successor, last),
+                        Map.of()
+                ),
+                "a completed empty mesh must remove its prior renderable ownership"
+        );
+        require(
+                removalEpoch.frozenSectionKeys().equals(Set.of(successor, last)),
+                "empty completed geometry must not survive in the cumulative renderable generation"
+        );
+
+        removalEpoch.reset();
+        require(
+                !removalEpoch.observeCompletedBootstrapGeneration(
+                        frameState,
+                        Map.of(last, 33L),
+                        Set.of(last),
+                        Map.of()
+                ),
+                "reset must clear prior ownership instead of combining it with a singleton batch"
+        );
+        require(removalEpoch.frozenSectionKeys().isEmpty(), "reset must clear accumulated bootstrap ownership");
+    }
+
+    private static void minecraftVisibleFrustumOwnsRtBootstrapBeforeVanillaCompilation() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(370L, 8.0D, 72.0D, 8.0D);
+        SectionKey cameraSection = new SectionKey(0, 4, 0);
+        SectionKey stillUncompiledVisibleNeighbor = new SectionKey(1, 4, 0);
+        epoch.observeBridgeTerrainBacklog(frameState, 32, Set.of(), Set.of());
+
+        require(
+                !epoch.observeCompletedBootstrapGeneration(frameState, Set.of(cameraSection), Set.of()),
+                "a completed CPU singleton must not become the RT front before Minecraft publishes a frustum"
+        );
+        require(epoch.frozenSectionKeys().isEmpty(),
+                "pre-frustum CPU completion must not mutate foreground ownership");
+
+        epoch.observeVisibleSections(
+                frameState,
+                List.of(cameraSection, stillUncompiledVisibleNeighbor),
+                List.of(cameraSection)
+        );
+        require(
+                epoch.bootstrapPrioritySectionKeys(true).equals(
+                        Set.of(cameraSection, stillUncompiledVisibleNeighbor)
+                ),
+                "the complete published view must prewarm uncompiled neighbors before first RT presentation"
+        );
+        require(
+                epoch.frozenSectionKeys().equals(Set.of(cameraSection, stillUncompiledVisibleNeighbor)),
+                "RT ownership must include visible chunk data without waiting for vanilla mesh compilation"
+        );
+    }
+
+    private static void packetResidentPrewarmDispatchesWithoutPreemptingPresentation() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(373L, 8.0D, 72.0D, 8.0D);
+        SectionKey first = new SectionKey(0, 4, 0);
+        SectionKey second = new SectionKey(1, 4, 0);
+        SectionMeshCache meshCache = new SectionMeshCache();
+        meshCache.applyPrepared(
+                Map.of(first, singleFaceMesh(first), second, singleFaceMesh(second)),
+                Set.of(),
+                false
+        );
+        epoch.observeBridgeTerrainBacklog(frameState, 32, Set.of(), Set.of());
+
+        require(
+                epoch.observeCompletedBootstrapGeneration(frameState, Set.of(first, second), Set.of()),
+                "a completed packet-resident local generation must prewarm native ownership before frustum publication"
+        );
+        require(
+                epoch.nativeFrontSectionKeys().equals(Set.of(first, second)),
+                "native dispatch must receive the same immutable packet-resident prewarm generation"
+        );
+        RtCore.SharedFrameState prewarmFrame = new RtCore.SharedFrameState(
+                373L,
+                Set.of(first, second),
+                RendererViewState.minecraft(373L, frameState, List.of(first, second)),
+                Map.of(first, 1L, second, 1L)
+        );
+        RtScenePresentationGate.Decision beforeFrustum = epoch.evaluatePresentationFrame(
+                frameState,
+                meshCache,
+                Set.of(),
+                Map.of(),
+                prewarmFrame,
+                streamingSceneReadiness(false)
+        );
+        require(
+                !beforeFrustum.accepted() && RtForegroundSectionEpoch.EMPTY_EPOCH_REASON.equals(beforeFrustum.reason()),
+                "packet-resident prewarm must not present before Minecraft publishes visible authority"
+        );
+
+        epoch.observeVisibleSections(frameState, List.of(first, second), List.of(first, second));
+        RtScenePresentationGate.Decision afterFrustum = epoch.evaluatePresentationFrame(
+                frameState,
+                meshCache,
+                Set.of(),
+                Map.of(),
+                prewarmFrame,
+                streamingSceneReadiness(false)
+        );
+        require(afterFrustum.accepted(), "the same fully covered generation must present once Minecraft publishes it");
+    }
+
+    private static void incompleteVisibleGenerationCannotPresentPartialFirstFront() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(371L, 8.0D, 72.0D, 8.0D);
+        SectionKey provisional = new SectionKey(0, 4, 0);
+        SectionKey missingVisible = new SectionKey(1, 4, 0);
+        epoch.observeBridgeTerrainBacklog(frameState, 32, Set.of(), Set.of());
+        epoch.observeVisibleSections(
+                frameState,
+                List.of(provisional, missingVisible),
+                List.of(provisional)
+        );
+        require(
+                !epoch.observeCompletedBootstrapGeneration(frameState, Set.of(provisional), Set.of()),
+                "a partial completed batch must not replace the published visible foreground"
+        );
+        epoch.observeVisibleSections(
+                frameState,
+                List.of(provisional, missingVisible),
+                List.of(provisional, missingVisible)
+        );
+        require(
+                epoch.frozenSectionKeys().equals(Set.of(provisional, missingVisible)),
+                "the immutable first front must retain every published visible section"
+        );
+        RtScenePresentationGate.Decision preserved = epoch.evaluateForTest(
+                frameState,
+                Set.of(provisional, missingVisible),
+                Set.of(provisional),
+                streamingSceneReadiness(false)
+        );
+        require(
+                !preserved.accepted()
+                        && RtForegroundSectionEpoch.MISSING_SHARED_SECTIONS_REASON.equals(preserved.reason()),
+                "a shared frame missing any visible section must not present as a complete first front"
+        );
+    }
+
+    private static void pendingExactSectionCannotEnterProvisionalGeneration() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(372L, 8.0D, 72.0D, 8.0D);
+        SectionKey completed = new SectionKey(0, 4, 0);
+        epoch.observeBridgeTerrainBacklog(frameState, 32, Set.of(), Set.of());
+        require(
+                !epoch.observeCompletedBootstrapGeneration(frameState, Set.of(completed), Set.of(completed)),
+                "a section with a newer pending renderer generation must not be sealed into provisional coverage"
+        );
+        require(epoch.frozenSectionKeys().isEmpty(), "rejected pending input must not mutate foreground ownership");
+    }
+
+    private static void lateDrawableSetImmediatelyFreezesCompleteTransaction() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(39L, 8.0D, 72.0D, 8.0D);
+        SectionKey cameraSection = new SectionKey(0, 4, 0);
+        SectionKey neighbor = new SectionKey(1, 4, 0);
+        SectionMeshCache meshCache = new SectionMeshCache();
+        meshCache.applyPrepared(
+                java.util.Map.of(
+                        cameraSection, singleFaceMesh(cameraSection),
+                        neighbor, singleFaceMesh(neighbor)
+                ),
+                Set.of(),
+                false
+        );
+        epoch.observeBridgeTerrainBacklog(frameState, 32, Set.of(), Set.of());
+        epoch.observeLoadingFrame(frameState, meshCache, 32, true, Set.of());
+        require(epoch.frozenSectionKeys().isEmpty(),
+                "an empty Minecraft visible set must not invent a foreground transaction");
+
+        epoch.observeVisibleSections(
+                frameState,
+                List.of(cameraSection, neighbor),
+                List.of(cameraSection, neighbor)
+        );
+        require(
+                !epoch.refreshLoadingForegroundTransaction(frameState, meshCache),
+                "authoritative drawable publication must freeze atomically without a second terrain callback"
+        );
+        require(
+                epoch.frozenSectionKeys().equals(Set.of(cameraSection, neighbor)),
+                "late drawable sections must preserve the complete authoritative set without intersecting ready meshes"
+        );
+        require(
+                !epoch.refreshLoadingForegroundTransaction(frameState, meshCache),
+                "the first finite loading transaction must remain immutable after it is frozen"
+        );
+    }
+
+    private static void loadingEpochSuppliesFiniteBootstrapPrioritySet() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(38L, 8.0D, 72.0D, 8.0D);
+        SectionKey cameraSection = new SectionKey(0, 4, 0);
+        SectionKey backgroundSection = new SectionKey(24, 4, 24);
+        SectionMeshCache meshCache = new SectionMeshCache();
+        meshCache.applyPrepared(
+                java.util.Map.of(
+                        cameraSection, singleFaceMesh(cameraSection),
+                        backgroundSection, singleFaceMesh(backgroundSection)
+                ),
+                Set.of(),
+                false
+        );
+        epoch.observeVisibleSections(frameState, List.of(cameraSection));
+        epoch.observeLoadingFrame(frameState, meshCache, 32, true, Set.of());
+        epoch.observeLoadingFrame(frameState, meshCache, 32, false, Set.of());
+
+        require(
+                epoch.frozenSectionKeys().equals(Set.of(cameraSection)),
+                "loading epoch must prioritize vanilla-visible geometry, not the resident-distance background"
+        );
     }
 
     private static void verifiedForegroundEpochTakesOverWithoutArtificialStabilityDelay() {
@@ -1625,12 +2195,52 @@ public final class RtPresentationBridgeSelfTest {
                 "a completed shared frame that independently proves frozen-epoch coverage must replace a stale hold"
         );
         require(
+                RendererCore.renderReplacementAllowsFreshSharedRefresh(
+                        transientDecision,
+                        100L,
+                        106L,
+                        false,
+                        true
+                ),
+                "a complete frozen-epoch generation must perform first takeover while its successor is pending"
+        );
+        RtScenePresentationGate.Decision pendingDynamicScene =
+                RtScenePresentationGate.Decision.rejected(
+                        RtSceneReadiness.RT_DYNAMIC_BUILD_PENDING_REASON,
+                        1.0F
+                );
+        RtVisualOutputGate.Decision pendingDynamicDecision = RendererCore.visualDecisionWithStability(
+                acceptedStreamingCandidate,
+                pendingDynamicScene,
+                transientWait
+        );
+        require(
+                RendererCore.renderReplacementAllowsFreshSharedRefresh(
+                        pendingDynamicDecision,
+                        100L,
+                        106L,
+                        true,
+                        true
+                ),
+                "a compatible committed front must keep refreshing while the next dynamic generation builds"
+        );
+        require(
+                !RendererCore.renderReplacementAllowsFreshSharedRefresh(
+                        pendingDynamicDecision,
+                        100L,
+                        106L,
+                        true,
+                        false
+                ),
+                "next-generation dynamic work must not bypass committed-front compatibility"
+        );
+        require(
                 !RendererCore.renderReplacementAllowsFreshSharedRefresh(transientDecision, 100L, 113L, true),
                 "fresh shared refresh must not hide frames outside the presentation freshness fence"
         );
         require(
                 !RendererCore.renderReplacementAllowsFreshSharedRefresh(transientDecision, 100L, 106L, false),
-                "fresh shared refresh must not bypass pre-takeover deferral"
+                "a pending candidate without an independently complete generation must not bypass pre-takeover deferral"
         );
 
         RendererCore.VisualStabilityTracker.Decision hardReject =
@@ -2283,6 +2893,17 @@ public final class RtPresentationBridgeSelfTest {
         return RtFrameSnapshot.capture(rgbaBytes(width, height), width, height, sequence);
     }
 
+    private static SectionTriangleMesh singleFaceMesh(SectionKey key) {
+        return new SectionTriangleMesh(
+                key,
+                new short[]{0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0},
+                new int[]{0, 1, 2, 0, 2, 3},
+                new int[]{1},
+                new byte[]{0},
+                new byte[]{0}
+        );
+    }
+
     private static RtCore.SharedFrameImage sharedFrame(
             long sequence,
             int width,
@@ -2395,6 +3016,117 @@ public final class RtPresentationBridgeSelfTest {
 
     private static int rgba8(int red, int green, int blue, int alpha) {
         return red | (green << 8) | (blue << 16) | (alpha << 24);
+    }
+
+    private static void takeoverTelemetryRequiresRtActiveBeforeVanillaLoadingRelease() {
+        RtTakeoverTelemetry.Snapshot readyBeforeRelease = new RtTakeoverTelemetry.Snapshot(
+                850L,
+                120L,
+                820L,
+                810L,
+                820L
+        );
+        require(readyBeforeRelease.loadingReleaseContractReason().isEmpty(),
+                "a complete presented RT front must satisfy the vanilla loading-release contract");
+
+        RtTakeoverTelemetry.Snapshot activeAfterRelease = new RtTakeoverTelemetry.Snapshot(
+                850L,
+                120L,
+                820L,
+                810L,
+                851L
+        );
+        require("rtActiveAfterLoadingHidden".equals(activeAfterRelease.loadingReleaseContractReason()),
+                "RT ACTIVE after vanilla loading release must fail the handoff contract");
+
+        RtTakeoverTelemetry.Snapshot incompleteAfterRelease = new RtTakeoverTelemetry.Snapshot(
+                850L,
+                120L,
+                851L,
+                851L,
+                851L
+        );
+        require("firstPresentAfterLoadingHidden".equals(incompleteAfterRelease.loadingReleaseContractReason()),
+                "a first visible RT frame after loading release must fail before it can be presented");
+
+        RtTakeoverTelemetry.Snapshot missingCompleteFrame = new RtTakeoverTelemetry.Snapshot(
+                850L,
+                120L,
+                820L,
+                -1L,
+                820L
+        );
+        require("missingFirstCompleteRtFrame".equals(missingCompleteFrame.loadingReleaseContractReason()),
+                "a present marker without a completed RT frame must never satisfy handoff");
+
+        RtTakeoverTelemetry.Snapshot stablePerformance = new RtTakeoverTelemetry.Snapshot(
+                850L, 120L, 820L, 810L, 820L, 860L, 10.1D, 8
+        );
+        require(stablePerformance.stableLowFpsContractReason().isEmpty(),
+                "the post-active low-FPS sample must accept values strictly above ten FPS");
+
+        RtTakeoverTelemetry.Snapshot slowPerformance = new RtTakeoverTelemetry.Snapshot(
+                850L, 120L, 820L, 810L, 820L, 860L, 10.0D, 8
+        );
+        require("stableLowFpsAtOrBelow10".equals(slowPerformance.stableLowFpsContractReason()),
+                "the post-active low-FPS sample must reject ten FPS and below");
+
+        RtTakeoverTelemetry.Snapshot shortPerformanceWindow = new RtTakeoverTelemetry.Snapshot(
+                850L, 120L, 820L, 810L, 820L, 860L, 60.0D, 7
+        );
+        require("stableLowFpsWindowTooShort".equals(shortPerformanceWindow.stableLowFpsContractReason()),
+                "a transient FPS spike must not replace the eight-frame stable window");
+    }
+
+    private static void takeoverTelemetryExcludesTheCrossActiveFrameInterval() {
+        RtTakeoverTelemetry telemetry = new RtTakeoverTelemetry();
+        telemetry.beginWorld(0L);
+        telemetry.observePresentedAndActive();
+
+        // This interval began before the frame that first presented RT ACTIVE.
+        telemetry.observeStableActiveFrame(2.7D, 370L);
+        require(telemetry.snapshot().stableLowFpsWindowFrames() == 0,
+                "the interval crossing RT ACTIVE must not be measured as an active RT frame");
+
+        for (int sample = 0; sample < 8; sample++) {
+            telemetry.observeStableActiveFrame(11.1D, 90L);
+        }
+        RtTakeoverTelemetry.Snapshot snapshot = telemetry.snapshot();
+        require(snapshot.stableLowFpsWindowFrames() == 8,
+                "the low-FPS gate must require eight complete post-active frame intervals");
+        require(snapshot.discardedActiveBoundaryIntervals() == 1,
+                "exactly the one cross-active interval must be discarded");
+        require(snapshot.stableActiveFrameSamples().size() == 8,
+                "the takeover report must retain every measured post-active interval");
+        require(snapshot.stableLowFpsContractReason().isEmpty(),
+                "pre-active loading work must not poison the post-active low-FPS contract");
+    }
+
+    private static void takeoverTelemetryRequiresCorrelatedOuterFrameSnapshots() {
+        MinecraftRenderFrameTiming.FrameSummary minecraftFrame = new MinecraftRenderFrameTiming.FrameSummary(
+                192L,
+                16_000_000L,
+                null,
+                true
+        );
+        RtTakeoverBridgeTelemetry.Snapshot uninitializedBridge = new RtTakeoverBridgeTelemetry.Snapshot(
+                0L, 0L, 0L, 0L, 0L, 0L, 0L, 0, 0, 0, 0, 0, 0
+        );
+        RtTakeoverBridgeTelemetry.Snapshot correlatedBridge = new RtTakeoverBridgeTelemetry.Snapshot(
+                192L, 0L, 0L, 0L, 0L, 0L, 0L, 0, 0, 0, 0, 0, 0
+        );
+        require(
+                !RtTakeoverTelemetry.correlatedFrameTelemetryAvailable(minecraftFrame, uninitializedBridge),
+                "an uninitialized bridge frame must not create a false takeover correlation"
+        );
+        require(
+                RtTakeoverTelemetry.correlatedFrameTelemetryAvailable(minecraftFrame, correlatedBridge),
+                "matching completed MC and bridge frame sequences must be measurable"
+        );
+        require(
+                RtTakeoverTelemetry.correlatedFrameTelemetryAvailable(null, null),
+                "state-machine-only tests must remain independent from renderer telemetry construction"
+        );
     }
 
     private static void putRgba8(byte[] target, int pixelIndex, int rgba8) {

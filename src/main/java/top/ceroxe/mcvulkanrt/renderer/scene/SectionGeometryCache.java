@@ -9,6 +9,7 @@ public final class SectionGeometryCache {
     private final Object lock = new Object();
     private final SectionMesher mesher;
     private final SceneCacheBudget budget;
+    private final boolean retainSnapshots;
     private final Map<SectionKey, SectionGeometrySnapshot> sections = new LinkedHashMap<>(16, 0.75f, true);
     private long appliedBatches;
     private long builtSections;
@@ -20,16 +21,31 @@ public final class SectionGeometryCache {
     private long fullResyncClears;
 
     public SectionGeometryCache() {
-        this(new SectionMesher(), SceneCacheBudget.DEFAULT);
+        this(new SectionMesher(), SceneCacheBudget.DEFAULT, true);
     }
 
     public SectionGeometryCache(SectionMesher mesher) {
-        this(mesher, SceneCacheBudget.DEFAULT);
+        this(mesher, SceneCacheBudget.DEFAULT, true);
     }
 
     public SectionGeometryCache(SectionMesher mesher, SceneCacheBudget budget) {
+        this(mesher, budget, true);
+    }
+
+    private SectionGeometryCache(SectionMesher mesher, SceneCacheBudget budget, boolean retainSnapshots) {
         this.mesher = Objects.requireNonNull(mesher, "mesher");
         this.budget = Objects.requireNonNull(budget, "budget");
+        this.retainSnapshots = retainSnapshots;
+    }
+
+    /**
+     * Creates the production staging policy used after worker threads have already converted
+     * section faces into packed triangle meshes. The geometry map returned by the current
+     * {@link ApplyResult} remains available to that commit, but the cache does not retain a
+     * second, object-heavy copy after the packed mesh has become the RT backfill authority.
+     */
+    public static SectionGeometryCache transientProductionStaging() {
+        return new SectionGeometryCache(new SectionMesher(), SceneCacheBudget.DEFAULT, false);
     }
 
     public ApplyResult apply(
@@ -64,7 +80,7 @@ public final class SectionGeometryCache {
                 sections.clear();
                 cachedEstimatedBytes = 0L;
                 fullResyncClears++;
-            } else {
+            } else if (retainSnapshots) {
                 removedInBatch = removeSections(removedSectionKeys);
             }
 
@@ -73,11 +89,15 @@ public final class SectionGeometryCache {
                 if (!entry.getKey().equals(geometry.key())) {
                     throw new IllegalArgumentException("geometryBatch key must match geometry key");
                 }
-                replaceSection(entry.getKey(), geometry);
+                if (retainSnapshots) {
+                    replaceSection(entry.getKey(), geometry);
+                }
                 builtInBatch++;
                 facesInBatch += geometry.faceCount();
             }
-            evictedInBatch = evictUntilWithinBudget(geometryBatch.keySet());
+            if (retainSnapshots) {
+                evictedInBatch = evictUntilWithinBudget(geometryBatch.keySet());
+            }
 
             if (fullResyncRequested || !geometryBatch.isEmpty() || !removedSectionKeys.isEmpty()) {
                 appliedBatches++;

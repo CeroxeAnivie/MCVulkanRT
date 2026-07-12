@@ -25,6 +25,7 @@ import tempfile
 import time
 import uuid
 import zlib
+import zipfile
 from pathlib import Path
 from typing import Iterable
 
@@ -55,6 +56,8 @@ RT_RENDER_REPLACEMENT_PRE_TAKEOVER_MARKER = "rt render replacement pre-takeover 
 RT_RENDER_REPLACEMENT_FAIL_CLOSED_MARKER = "rt render replacement fail-closed:"
 RT_RENDER_REPLACEMENT_VANILLA_FALLBACK_MARKER = "rt render replacement vanilla fallback:"
 RT_PRESENTATION_GATED_MARKER = "rt presentation gated"
+RUNTIME_IDENTITY_MARKER = "mcvulkanrt runtime identity:"
+RT_TAKEOVER_TELEMETRY_MARKER = "rt takeover telemetry:"
 SMOKE_SCREENSHOT_MARKER = "mcvulkanrt smoke screenshot saved:"
 SMOKE_AUTO_WORLD_MARKER = "mcvulkanrt smoke auto world creating:"
 VANILLA_MODEL_CAPTURE_MARKER = "vanilla model RT capture committed:"
@@ -63,6 +66,8 @@ OPENGL_EXTERNAL_SEMAPHORE_INTEROP_MARKER = "opengl external semaphore interop pr
 RT_VISUAL_OUTPUT_DISABLED_MARKER = "rtVisualOutputGate{accepted=false, reason=visualOutputExperimentalDisabled"
 NVIDIA_DEVICE_MARKER = "device=NVIDIA"
 SMOKE_WORLD_ID_PREFIX = "mcvulkanrt-smoke-"
+REQUIRED_MINECRAFT_SMOKE_WIDTH = 2560
+REQUIRED_MINECRAFT_SMOKE_HEIGHT = 1440
 DEFAULT_REUSABLE_SMOKE_WORLD_ID = SMOKE_WORLD_ID_PREFIX + "reuse"
 DEFAULT_SMOKE_WORLD_NAME = "MCVulkanRT Smoke World"
 EARLY_FAILURE_MARKERS = (
@@ -94,6 +99,8 @@ DEFAULT_EXPECTED_MARKERS = (
     BOOTSTRAP_BLAS_MARKER,
     BOOTSTRAP_TLAS_MARKER,
     SECTION_BLAS_CACHE_MARKER,
+    RUNTIME_IDENTITY_MARKER,
+    RT_TAKEOVER_TELEMETRY_MARKER,
     WORLD_TLAS_CACHE_MARKER,
     RAY_TRACING_PIPELINE_PROPERTIES_MARKER,
     RAY_TRACING_PIPELINE_MARKER,
@@ -190,8 +197,9 @@ class RuntimeAudit:
         jars = sorted(mods_dir.glob("*.jar")) if mods_dir.is_dir() else []
         fragments: list[str] = []
         for jar in jars:
+            identity = mod_jar_build_identity(jar)
             fragments.append(
-                f"{jar.name}:size={jar.stat().st_size}:sha256={sha256_file(jar)[:16]}"
+                f"{jar.name}:path={jar.resolve()}:size={jar.stat().st_size}:sha256={sha256_file(jar)[:16]}:{identity}"
             )
         if not fragments:
             return "mod_jars=none"
@@ -215,6 +223,25 @@ class RuntimeAudit:
         finally:
             ctypes.windll.kernel32.CloseHandle(handle)
 
+
+def mod_jar_build_identity(jar: Path) -> str:
+    """Read the renderer build metadata from the same archive Fabric can load."""
+    try:
+        with zipfile.ZipFile(jar) as archive:
+            raw = archive.read("mcvulkanrt-build.properties").decode("utf-8")
+    except (KeyError, OSError, UnicodeDecodeError, zipfile.BadZipFile):
+        return "buildIdentity=absent"
+    values: dict[str, str] = {}
+    for line in raw.splitlines():
+        key, separator, value = line.partition("=")
+        if separator:
+            values[key.strip()] = value.strip()
+    if not values:
+        return "buildIdentity=malformed"
+    return "buildIdentity=" + ",".join(
+        f"{key}={values.get(key, 'unknown')}"
+        for key in ("version", "revision", "epochMillis")
+    )
 
 def open_process(pid: int, access: int) -> int:
     configure_windows_api()
@@ -385,6 +412,12 @@ def main() -> int:
         fail("--disable-render-replacement and --enable-render-replacement are mutually exclusive")
     if args.disable_render_replacement and args.require_render_replacement:
         fail("--disable-render-replacement and --require-render-replacement are mutually exclusive")
+    if args.observation_only and args.require_sustained_visual_stability:
+        fail("--observation-only cannot prove --require-sustained-visual-stability")
+    if args.observation_only and args.detach_after_markers:
+        fail("--observation-only and --detach-after-markers are mutually exclusive")
+    if args.observation_only and args.hold_after_markers:
+        fail("--observation-only and --hold-after-markers are mutually exclusive")
     if args.detach_after_markers and args.require_sustained_visual_stability:
         fail("--detach-after-markers cannot prove --require-sustained-visual-stability")
     if args.rt_frame_resource_ring_size != 0 and not 2 <= args.rt_frame_resource_ring_size <= 24:
@@ -429,6 +462,14 @@ def main() -> int:
         fail("--warmup-frame-time-min-world-frames must be non-negative")
     smoke_override_width = positive_int_argument(args.width, "--width")
     smoke_override_height = positive_int_argument(args.height, "--height")
+    if (
+        smoke_override_width != REQUIRED_MINECRAFT_SMOKE_WIDTH
+        or smoke_override_height != REQUIRED_MINECRAFT_SMOKE_HEIGHT
+    ):
+        fail(
+            "Minecraft smoke resolution is fixed at "
+            f"{REQUIRED_MINECRAFT_SMOKE_WIDTH}x{REQUIRED_MINECRAFT_SMOKE_HEIGHT}"
+        )
     version_dir = args.version_dir.resolve()
     metadata_path = version_dir / f"{version_dir.name}.json"
     if not metadata_path.is_file():
@@ -551,6 +592,8 @@ def main() -> int:
             [
                 "-Dmcvulkanrt.telemetry.pipelineStatusSlowFrameInterval=1000",
                 "-Dmcvulkanrt.telemetry.slowFrameLogInterval=1000",
+                "-Dmcvulkanrt.mcFrameTiming.sampleInterval=1",
+                "-Dmcvulkanrt.takeoverFlightRecorder.enabled=true",
             ]
             if strict_frame_diagnostics_requested
             else []
@@ -726,7 +769,9 @@ def main() -> int:
             natives_dir=natives_dir,
             prefer_high_performance_gpu=args.prefer_high_performance_gpu,
             detach_after_markers=args.detach_after_markers,
+            observation_only=args.observation_only,
             hold_after_markers=args.hold_after_markers,
+            continue_after_forbidden_diagnostic=args.continue_after_forbidden_diagnostic,
             runtime_audit_enabled=args.runtime_audit_enabled,
             runtime_audit_interval=args.runtime_audit_interval,
             smoke_screenshot_path=smoke_screenshot_path,
@@ -764,8 +809,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--java", type=Path, default=None, help="Path to java.exe. Defaults to JAVA_HOME or PATH.")
     parser.add_argument("--timeout", type=float, default=90.0, help="Maximum seconds to wait before terminating.")
     parser.add_argument("--username", default="CodexSmoke", help="Offline smoke-test username.")
-    parser.add_argument("--width", default="854", help="Minecraft window width for custom resolution.")
-    parser.add_argument("--height", default="480", help="Minecraft window height for custom resolution.")
+    parser.add_argument(
+        "--width",
+        default=str(REQUIRED_MINECRAFT_SMOKE_WIDTH),
+        help="Required Minecraft smoke window width (fixed at 2560).",
+    )
+    parser.add_argument(
+        "--height",
+        default=str(REQUIRED_MINECRAFT_SMOKE_HEIGHT),
+        help="Required Minecraft smoke window height (fixed at 1440).",
+    )
     parser.add_argument(
         "--smoke-fullscreen",
         action="store_true",
@@ -1052,9 +1105,25 @@ def parse_args() -> argparse.Namespace:
         help="Leave Minecraft running and exit this harness after all expected markers are observed.",
     )
     parser.add_argument(
+        "--observation-only",
+        action="store_true",
+        help=(
+            "Diagnostic-only: observe until --timeout, then leave Minecraft running without sending a "
+            "terminate or kill signal. This cannot prove acceptance gates."
+        ),
+    )
+    parser.add_argument(
         "--hold-after-markers",
         action="store_true",
         help="Keep Minecraft running after all expected markers until --timeout, then terminate it.",
+    )
+    parser.add_argument(
+        "--continue-after-forbidden-diagnostic",
+        action="store_true",
+        help=(
+            "Diagnostic-only: keep collecting after forbidden render-replacement evidence. "
+            "The run still fails at exit or timeout and this must not be used for acceptance."
+        ),
     )
     parser.add_argument(
         "--disable-runtime-audit",
@@ -1085,8 +1154,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--sustained-min-low-fps",
         type=float,
-        default=0.0,
-        help="Minimum latest low-FPS sample after RT replacement acceptance; use 0 to disable.",
+        default=10.01,
+        help=(
+            "Minimum periodic current-FPS sample observed after RT replacement acceptance; "
+            "loading-time samples are excluded. The default enforces the project hard floor of greater than "
+            "10 FPS; use 0 only for explicit diagnostics, never acceptance."
+        ),
     )
     parser.add_argument(
         "--sustained-min-presentation-fps",
@@ -1132,7 +1205,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--warmup-min-current-fps",
         type=float,
-        default=0.0,
+        default=10.0,
         help="Minimum latest in-game FPS sample while RT render replacement is warming up; use 0 to disable.",
     )
     parser.add_argument(
@@ -1492,7 +1565,9 @@ def run_and_watch(
     natives_dir: Path,
     prefer_high_performance_gpu: bool,
     detach_after_markers: bool,
+    observation_only: bool,
     hold_after_markers: bool,
+    continue_after_forbidden_diagnostic: bool,
     runtime_audit_enabled: bool,
     runtime_audit_interval: float,
     smoke_screenshot_path: Path | None,
@@ -1554,7 +1629,9 @@ def run_and_watch(
             keep_natives=keep_natives,
             natives_dir=natives_dir,
             detach_after_markers=detach_after_markers,
+            observation_only=observation_only,
             hold_after_markers=hold_after_markers,
+            continue_after_forbidden_diagnostic=continue_after_forbidden_diagnostic,
             runtime_audit_enabled=runtime_audit_enabled,
             runtime_audit_interval=runtime_audit_interval,
             smoke_screenshot_path=smoke_screenshot_path,
@@ -1590,7 +1667,9 @@ def watch_process(
     keep_natives: bool,
     natives_dir: Path,
     detach_after_markers: bool,
+    observation_only: bool,
     hold_after_markers: bool,
+    continue_after_forbidden_diagnostic: bool,
     runtime_audit_enabled: bool,
     runtime_audit_interval: float,
     smoke_screenshot_path: Path | None,
@@ -1627,6 +1706,22 @@ def watch_process(
             runtime_audit.sample_if_due()
             log_text = read_fresh_log(log_path, start_time)
             found.update(markers_in_log(log_text, expected_markers))
+            if observation_only:
+                if process.poll() is not None:
+                    runtime_audit.sample(force=True)
+                    print("observation_only_process_exited_before_timeout")
+                    print_result(
+                        found,
+                        expected_markers,
+                        process.returncode,
+                        log_text,
+                        read_output_tail(output_path),
+                        runtime_audit.summary_lines(),
+                        screenshot_summary(smoke_screenshot_path, start_time),
+                    )
+                    return 0
+                time.sleep(0.5)
+                continue
             screenshot_reason = required_screenshot_smoke_reason(
                 smoke_screenshot_path,
                 start_time,
@@ -1649,7 +1744,7 @@ def watch_process(
                 )
                 return 1
             forbidden_reason = forbidden_smoke_reason(log_text)
-            if forbidden_reason:
+            if forbidden_reason and not continue_after_forbidden_diagnostic:
                 runtime_audit.sample(force=True)
                 return_code = terminate_process(process)
                 print(f"forbidden_smoke_log={forbidden_reason}")
@@ -1686,6 +1781,73 @@ def watch_process(
                     terminated_by_harness=True,
                 )
                 return 1
+            takeover_hidden_observed = rt_takeover_loading_hidden_observed(log_text)
+            takeover_reason = (
+                rt_takeover_handoff_smoke_reason(log_text)
+                if takeover_hidden_observed and rt_takeover_handoff_telemetry_complete(log_text)
+                else ""
+            )
+            if takeover_reason:
+                runtime_audit.sample(force=True)
+                return_code = terminate_process(process)
+                print(f"rt_takeover_handoff_smoke_log={takeover_reason}")
+                print_result(
+                    found,
+                    expected_markers,
+                    return_code,
+                    log_text,
+                    read_output_tail(output_path),
+                    runtime_audit.summary_lines(),
+                    screenshot_summary(smoke_screenshot_path, start_time),
+                    terminated_by_harness=True,
+                )
+                return 1
+            stable_fps_reason = rt_takeover_stable_fps_smoke_reason(log_text) if takeover_hidden_observed else ""
+            if takeover_hidden_observed and stable_fps_reason and stable_fps_reason != "missingStableLowFpsSample":
+                runtime_audit.sample(force=True)
+                return_code = terminate_process(process)
+                print(f"rt_takeover_stable_fps_smoke_log={stable_fps_reason}")
+                print_result(
+                    found,
+                    expected_markers,
+                    return_code,
+                    log_text,
+                    read_output_tail(output_path),
+                    runtime_audit.summary_lines(),
+                    screenshot_summary(smoke_screenshot_path, start_time),
+                    terminated_by_harness=True,
+                )
+                return 1
+            frame_trace_reason = (
+                rt_takeover_frame_trace_smoke_reason(log_text)
+                if takeover_hidden_observed and not stable_fps_reason
+                else ""
+            )
+            if frame_trace_reason:
+                runtime_audit.sample(force=True)
+                return_code = terminate_process(process)
+                print(f"rt_takeover_frame_trace_smoke_log={frame_trace_reason}")
+                print_result(
+                    found,
+                    expected_markers,
+                    return_code,
+                    log_text,
+                    read_output_tail(output_path),
+                    runtime_audit.summary_lines(),
+                    screenshot_summary(smoke_screenshot_path, start_time),
+                    terminated_by_harness=True,
+                )
+                return 1
+            stable_fps_observed = takeover_hidden_observed and not stable_fps_reason and not frame_trace_reason
+            if len(found) == len(expected_markers) and (not takeover_hidden_observed or not stable_fps_observed):
+                # The marker can appear at TRACE. Keep the real client alive
+                # until vanilla's own loading-close edge and post-active FPS
+                # window make the handoff contract measurable.
+                if not markers_reported:
+                    print("all expected markers observed; waiting for RT handoff and stable FPS telemetry")
+                    markers_reported = True
+                time.sleep(0.5)
+                continue
             if len(found) == len(expected_markers):
                 runtime_audit.sample(force=True)
                 if detach_after_markers:
@@ -1773,6 +1935,12 @@ def watch_process(
             return_code = process.poll()
             if return_code is not None:
                 runtime_audit.sample(force=True)
+                takeover_reason = rt_takeover_handoff_smoke_reason(log_text)
+                stable_fps_reason = rt_takeover_stable_fps_smoke_reason(log_text)
+                if takeover_reason:
+                    print(f"rt_takeover_handoff_smoke_log={takeover_reason}")
+                if stable_fps_reason:
+                    print(f"rt_takeover_stable_fps_smoke_log={stable_fps_reason}")
                 print_result(
                     found,
                     expected_markers,
@@ -1782,13 +1950,31 @@ def watch_process(
                     runtime_audit.summary_lines(),
                     screenshot_summary(smoke_screenshot_path, start_time),
                 )
-                return 0 if len(found) == len(expected_markers) and return_code == 0 else 1
+                return 0 if (
+                    len(found) == len(expected_markers)
+                    and return_code == 0
+                    and not takeover_reason
+                    and not stable_fps_reason
+                ) else 1
 
             time.sleep(0.5)
 
         log_text = read_fresh_log(log_path, start_time)
         found.update(markers_in_log(log_text, expected_markers))
         runtime_audit.sample(force=True)
+        if observation_only:
+            print(f"observation_only_elapsed_seconds={timeout_seconds:g}; leaving process running")
+            print_result(
+                found,
+                expected_markers,
+                process.poll(),
+                log_text,
+                read_output_tail(output_path),
+                runtime_audit.summary_lines(),
+                screenshot_summary(smoke_screenshot_path, start_time),
+                detached_by_harness=True,
+            )
+            return 0
         return_code = terminate_process(process)
         harness_success = len(found) == len(expected_markers)
         forbidden_reason = forbidden_smoke_reason(log_text)
@@ -1804,6 +1990,18 @@ def watch_process(
         ) if require_fast_rt_warmup else ""
         if warmup_reason:
             print(f"fast_rt_warmup_smoke_log={warmup_reason}")
+            harness_success = False
+        takeover_reason = rt_takeover_handoff_smoke_reason(log_text)
+        if takeover_reason:
+            print(f"rt_takeover_handoff_smoke_log={takeover_reason}")
+            harness_success = False
+        stable_fps_reason = rt_takeover_stable_fps_smoke_reason(log_text)
+        if stable_fps_reason:
+            print(f"rt_takeover_stable_fps_smoke_log={stable_fps_reason}")
+            harness_success = False
+        frame_trace_reason = rt_takeover_frame_trace_smoke_reason(log_text) if not stable_fps_reason else ""
+        if frame_trace_reason:
+            print(f"rt_takeover_frame_trace_smoke_log={frame_trace_reason}")
             harness_success = False
         sustained_reason = sustained_visual_smoke_reason(
             log_text,
@@ -2025,6 +2223,26 @@ def sustained_visual_smoke_reason(
         if positive_log_counter(accepted_log, counter):
             return f"{counter}>0AfterRenderReplacementAccepted"
 
+    geometry_cached_sections = latest_int(accepted_log, r"\bgeometryCachedSections=([0-9]+)\b")
+    if geometry_cached_sections is None:
+        return "noGeometryRetentionSampleAfterRenderReplacementAccepted"
+    if geometry_cached_sections != 0:
+        return f"productionGeometryCachedSections={geometry_cached_sections}>0"
+
+    heap_samples = re.findall(
+        r"\bheapMiB=([0-9]+)/([0-9]+)/([0-9]+)\b",
+        accepted_log,
+    )
+    if not heap_samples:
+        return "noHeapPressureSampleAfterRenderReplacementAccepted"
+    max_heap_pressure = max(
+        int(used_mib) / int(max_mib)
+        for used_mib, _committed_mib, max_mib in heap_samples
+        if int(max_mib) > 0
+    )
+    if max_heap_pressure >= 0.90:
+        return f"postActiveHeapPressure={max_heap_pressure:.3f}>=max=0.900"
+
     frame_readbacks = latest_int(
         accepted_log,
         r"rtRuntimeActivity\{frameDispatches=[0-9]+, frameReadbacks=([0-9]+)\b",
@@ -2041,13 +2259,13 @@ def sustained_visual_smoke_reason(
             accepted_log,
         )
 
-    low_fps = latest_float(accepted_log, r"frameRate\{[^}\n]*lowFps=([0-9]+(?:\.[0-9]+)?)")
+    low_fps = min_float(accepted_log, r"frameRate\{currentFps=([0-9]+(?:\.[0-9]+)?)")
     if min_low_fps > 0.0:
         if low_fps is None:
-            return "noLowFpsSampleAfterRenderReplacementAccepted"
+            return "noPeriodicFpsSampleAfterRenderReplacementAccepted"
         if low_fps < min_low_fps:
             return fps_gate_reason(
-                f"lowFps={low_fps}<min={min_low_fps}",
+                f"postActiveLowFps={low_fps}<min={min_low_fps}",
                 accepted_log,
             )
 
@@ -2185,6 +2403,166 @@ def fast_rt_warmup_smoke_reason(
     return ""
 
 
+def rt_takeover_handoff_smoke_reason(log_text: str) -> str:
+    """Reject a handoff whose complete RT front was not ready before vanilla hides loading."""
+    telemetry_lines = [
+        line for line in log_text.splitlines()
+        if RT_TAKEOVER_TELEMETRY_MARKER in line
+    ]
+    if not telemetry_lines:
+        return "missingRtTakeoverTelemetry"
+    telemetry = telemetry_lines[-1]
+    fields: dict[str, int] = {}
+    for key in (
+        "T_loading_hidden",
+        "T_rt_trace",
+        "T_first_present",
+        "T_first_complete_rt_frame",
+        "T_rt_active",
+    ):
+        match = re.search(rf"\b{re.escape(key)}=(-?[0-9]+)\b", telemetry)
+        if match is None:
+            return f"missingTakeoverField={key}"
+        fields[key] = int(match.group(1))
+    for key, value in fields.items():
+        if value < 0:
+            return f"unsetTakeoverField={key}"
+    if fields["T_rt_trace"] > fields["T_first_complete_rt_frame"]:
+        return "rtTraceAfterFirstCompleteRtFrame"
+    if fields["T_first_complete_rt_frame"] > fields["T_first_present"]:
+        return "firstCompleteRtFrameAfterFirstPresent"
+    loading_hidden = fields["T_loading_hidden"]
+    for key in ("T_first_present", "T_first_complete_rt_frame", "T_rt_active"):
+        if fields[key] > loading_hidden:
+            return f"{key}AfterLoadingHidden={fields[key] - loading_hidden}ms"
+    return ""
+
+
+def rt_takeover_handoff_telemetry_complete(log_text: str) -> bool:
+    """Return true only after the incremental handoff log contains every terminal timestamp."""
+    telemetry_lines = [
+        line for line in log_text.splitlines()
+        if RT_TAKEOVER_TELEMETRY_MARKER in line
+    ]
+    if not telemetry_lines:
+        return False
+    telemetry = telemetry_lines[-1]
+    for key in (
+        "T_loading_hidden",
+        "T_rt_trace",
+        "T_first_present",
+        "T_first_complete_rt_frame",
+        "T_rt_active",
+    ):
+        match = re.search(rf"\b{re.escape(key)}=(-?[0-9]+)\b", telemetry)
+        if match is None or int(match.group(1)) < 0:
+            return False
+    return True
+
+
+def rt_takeover_loading_hidden_observed(log_text: str) -> bool:
+    return any(
+        re.search(r"\bT_loading_hidden=[0-9]+\b", line) is not None
+        for line in log_text.splitlines()
+        if RT_TAKEOVER_TELEMETRY_MARKER in line
+    )
+
+
+def rt_takeover_stable_fps_smoke_reason(log_text: str) -> str:
+    telemetry_lines = [
+        line for line in log_text.splitlines()
+        if RT_TAKEOVER_TELEMETRY_MARKER in line
+    ]
+    if not telemetry_lines:
+        return "missingRtTakeoverTelemetry"
+    telemetry = telemetry_lines[-1]
+    sample_match = re.search(r"\bT_stable_low_fps_sample=(-?[0-9]+)\b", telemetry)
+    fps_match = re.search(r"\bstableLowFps=([0-9]+(?:\.[0-9]+)?|NaN)\b", telemetry)
+    window_match = re.search(r"\bstableLowFpsWindowFrames=([0-9]+)\b", telemetry)
+    active_match = re.search(r"\bT_rt_active=(-?[0-9]+)\b", telemetry)
+    samples_match = re.search(r"\bstableActiveFrameSamples=\[([^\]]*)\]", telemetry)
+    if sample_match is None or fps_match is None or window_match is None or active_match is None or samples_match is None:
+        return "missingStableLowFpsFields"
+    sample_millis = int(sample_match.group(1))
+    if sample_millis < 0 or fps_match.group(1) == "NaN":
+        return "missingStableLowFpsSample"
+    active_millis = int(active_match.group(1))
+    if active_millis < 0 or sample_millis < active_millis:
+        return "stableLowFpsBeforeRtActive"
+    window_frames = int(window_match.group(1))
+    if window_frames < 8:
+        return f"stableLowFpsWindowFrames={window_frames}<8"
+    active_samples = [sample.strip() for sample in samples_match.group(1).split(",") if sample.strip()]
+    if len(active_samples) != window_frames:
+        return f"stableActiveFrameSamples={len(active_samples)}!=windowFrames={window_frames}"
+    if any(re.fullmatch(r"[0-9]+(?:\.[0-9]+)?fps/[1-9][0-9]*ms", sample) is None for sample in active_samples):
+        return "invalidStableActiveFrameSamples"
+    stable_low_fps = float(fps_match.group(1))
+    if stable_low_fps <= 10.0:
+        return f"stableLowFps={stable_low_fps:.1f}<=10.0"
+    return ""
+
+
+def rt_takeover_stable_fps_sample_observed(log_text: str) -> bool:
+    reason = rt_takeover_stable_fps_smoke_reason(log_text)
+    return reason not in {"missingRtTakeoverTelemetry", "missingStableLowFpsFields", "missingStableLowFpsSample"}
+
+
+def rt_takeover_frame_trace_smoke_reason(log_text: str) -> str:
+    """Require same-outer-frame MC, bridge, native and presentation evidence for every ACTIVE sample."""
+    telemetry_lines = [
+        line for line in log_text.splitlines()
+        if RT_TAKEOVER_TELEMETRY_MARKER in line
+    ]
+    if not telemetry_lines:
+        return "missingRtTakeoverTelemetry"
+    telemetry = telemetry_lines[-1]
+    window_match = re.search(r"\bstableLowFpsWindowFrames=([0-9]+)\b", telemetry)
+    if window_match is None:
+        return "missingStableLowFpsWindow"
+    window_frames = int(window_match.group(1))
+    if window_frames < 8:
+        return f"stableLowFpsWindowFrames={window_frames}<8"
+
+    traces: dict[int, str] = {}
+    for line in log_text.splitlines():
+        if "rt takeover frame trace:" not in line:
+            continue
+        sample_match = re.search(r"\bactiveSample=([1-9][0-9]*)\b", line)
+        if sample_match is not None:
+            traces[int(sample_match.group(1))] = line
+
+    for sample in range(1, window_frames + 1):
+        trace = traces.get(sample)
+        if trace is None:
+            return f"missingTakeoverFrameTraceSample={sample}"
+        mc_match = re.search(r"\bmc\{seq=([1-9][0-9]*)\b", trace)
+        bridge_match = re.search(r"\bbridge\{seq=([1-9][0-9]*)\b", trace)
+        if mc_match is None or bridge_match is None:
+            return f"missingTakeoverFrameCorrelationSample={sample}"
+        if mc_match.group(1) != bridge_match.group(1):
+            return f"takeoverFrameSequenceMismatchSample={sample}:mc={mc_match.group(1)}!=bridge={bridge_match.group(1)}"
+        for required_fragment, name in (
+                ("native{", "native"),
+                ("rtRuntimeActivity{", "runtime"),
+                ("dynamicGeneration{", "dynamicGeneration"),
+                ("presentation{", "presentation"),
+        ):
+            if required_fragment not in trace:
+                return f"missingTakeoverFrame{name.title()}Sample={sample}"
+        generation = re.search(
+            r"dynamicGeneration\{observedScene=(-?[0-9]+), activeBlas=(-?[0-9]+), "
+            r"activeTopology=(-?[0-9]+), activeGeometry=(-?[0-9]+), pendingBuild=(true|false), "
+            r"boundTlas=(-?[0-9]+), boundTopology=(-?[0-9]+), boundGeometry=(-?[0-9]+), "
+            r"descriptor=(-?[0-9]+), pipelineScene=(-?[0-9]+), dispatchedScene=(-?[0-9]+), "
+            r"completedScene=(-?[0-9]+)\}",
+            trace,
+        )
+        if generation is None:
+            return f"invalidTakeoverFrameDynamicGenerationSample={sample}"
+    return ""
+
+
 def log_after_min_world_frames(log_text: str, min_world_frames: int) -> str:
     if min_world_frames <= 0:
         return log_text
@@ -2252,6 +2630,16 @@ def max_float(log_text: str, pattern: str) -> float | None:
         except ValueError:
             continue
     return max(values) if values else None
+
+
+def min_float(log_text: str, pattern: str) -> float | None:
+    values: list[float] = []
+    for match in re.findall(pattern, log_text):
+        try:
+            values.append(float(match))
+        except ValueError:
+            continue
+    return min(values) if values else None
 
 
 def latest_int(log_text: str, pattern: str) -> int | None:
@@ -2677,6 +3065,7 @@ def print_result(
 def interesting_log_lines(log_text: str) -> list[str]:
     needles = (
         "MCVulkanRT",
+        "mcvulkanrt runtime identity:",
         "hook signature audit",
         "vulkan rt capability probe scheduled",
         "deferred Vulkan RT capability probe",

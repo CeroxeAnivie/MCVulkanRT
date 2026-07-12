@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.renderer.rt;
 
+import top.ceroxe.mcvulkanrt.diagnostics.RtMaterialDiagnostics;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAsset;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAssetIdAllocator;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
@@ -77,6 +78,18 @@ final class RtDynamicTriangleMesh {
             throw new IllegalArgumentException("dynamic mesh primitive count must be positive");
         }
         this.primitiveCount = primitiveCount;
+        RtMaterialDiagnostics.dynamicMeshBuilt(
+                assetId == 0L ? "sceneBatch" : "asset",
+                assetId,
+                revision,
+                primitiveCount,
+                vertexCount,
+                this.indices.length / 3,
+                material.faceCount(),
+                (long) this.vertexPositions.length * Float.BYTES
+                        + (long) this.indices.length * Integer.BYTES
+                        + (long) material.faceCount() * INTS_PER_FACE_RECORD * Integer.BYTES
+        );
     }
 
     static RtDynamicTriangleMesh fromScene(DynamicRenderScene scene) {
@@ -275,6 +288,11 @@ final class RtDynamicTriangleMesh {
         private final List<Float> vertices;
         private final List<Integer> indices;
         private final List<Integer> faceRecords;
+        private int texturedFaces;
+        private int minimumTextureId = Integer.MAX_VALUE;
+        private int maximumTextureId = -1;
+        private int textureSignature = 1;
+        private int materialSignature = 1;
 
         private MeshBuilder(long revision, int primitiveCount) {
             this.revision = revision;
@@ -300,6 +318,17 @@ final class RtDynamicTriangleMesh {
             int textureId = Math.max(0, primitive.textureKey());
             int materialFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
                     | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+            int primitiveFaces = FaceDirection.values().length;
+            if (textureId > 0) {
+                texturedFaces += primitiveFaces;
+            }
+            minimumTextureId = Math.min(minimumTextureId, textureId);
+            maximumTextureId = Math.max(maximumTextureId, textureId);
+            textureSignature = 31 * textureSignature + textureId;
+            materialSignature = 31 * materialSignature + blockStateId;
+            materialSignature = 31 * materialSignature + packedMapColorAndLight;
+            materialSignature = 31 * materialSignature + textureId;
+            materialSignature = 31 * materialSignature + materialFlags;
 
             addFace(
                     FaceDirection.NEGATIVE_X,
@@ -440,12 +469,32 @@ final class RtDynamicTriangleMesh {
             for (int index = 0; index < faceRecords.size(); index++) {
                 packedFaceRecords[index] = faceRecords.get(index);
             }
+            RtSceneMaterialTable.SectionMaterial packedMaterial =
+                    new RtSceneMaterialTable.SectionMaterial(packedFaceRecords);
+            RtMaterialDiagnostics.dynamicMeshMaterialPacked(
+                    "sceneBatch",
+                    0L,
+                    revision,
+                    0L,
+                    primitiveCount,
+                    packedMaterial.faceCount(),
+                    texturedFaces,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    minimumTextureId == Integer.MAX_VALUE ? -1 : minimumTextureId,
+                    maximumTextureId,
+                    textureSignature,
+                    materialSignature
+            );
             return new RtDynamicTriangleMesh(
                     0L,
                     revision,
                     packedVertices,
                     packedIndices,
-                    new RtSceneMaterialTable.SectionMaterial(packedFaceRecords),
+                    packedMaterial,
                     primitiveCount
             );
         }
@@ -485,12 +534,45 @@ final class RtDynamicTriangleMesh {
             long primitiveId
     ) {
         int[] faceRecords = new int[Math.multiplyExact(asset.faceCount(), INTS_PER_FACE_RECORD)];
+        int texturedFaces = 0;
+        int tintedFaces = 0;
+        int alphaCutoutFaces = 0;
+        int translucentFaces = 0;
+        int emissiveFaces = 0;
+        int foilFaces = 0;
+        int minimumTextureId = Integer.MAX_VALUE;
+        int maximumTextureId = -1;
+        int textureSignature = 1;
+        int materialSignature = 1;
         for (int faceIndex = 0; faceIndex < asset.faceCount(); faceIndex++) {
             DynamicMeshAsset.Face face = asset.faces().get(faceIndex);
             DynamicMeshInstance.FaceMaterial material = instance.faceMaterial(faceIndex);
             int recordOffset = faceIndex * INTS_PER_FACE_RECORD;
             FaceDirection direction = FaceDirection.values()[face.directionOrdinal()];
             boolean tinted = material.tinted();
+            if (material.textureId() > 0) {
+                texturedFaces++;
+            }
+            if (tinted) {
+                tintedFaces++;
+            }
+            if (material.alphaCutout()) {
+                alphaCutoutFaces++;
+            }
+            if (material.translucent()) {
+                translucentFaces++;
+            }
+            if (material.lightEmission() > 0) {
+                emissiveFaces++;
+            }
+            if (material.foilMode() > 0) {
+                foilFaces++;
+            }
+            minimumTextureId = Math.min(minimumTextureId, material.textureId());
+            maximumTextureId = Math.max(maximumTextureId, material.textureId());
+            textureSignature = 31 * textureSignature + material.textureId();
+            materialSignature = 31 * materialSignature + material.hashCode();
+            materialSignature = 31 * materialSignature + face.hashCode();
             int tintRgba8 = tinted ? material.tintRgba8() : 0xFFFF_FFFF;
             int rgb24 = rgbaToRgb24(tintRgba8);
             int packedMapColorAndLight = SectionVoxelSnapshot.packMapColorAndLight(
@@ -528,7 +610,26 @@ final class RtDynamicTriangleMesh {
             faceRecords[recordOffset + 10] = vertexLighting;
             faceRecords[recordOffset + 11] = vertexLighting;
         }
-        return new RtSceneMaterialTable.SectionMaterial(faceRecords);
+        RtSceneMaterialTable.SectionMaterial packedMaterial = new RtSceneMaterialTable.SectionMaterial(faceRecords);
+        RtMaterialDiagnostics.dynamicMeshMaterialPacked(
+                "assetInstance",
+                asset.id(),
+                asset.revision(),
+                primitiveId,
+                1,
+                packedMaterial.faceCount(),
+                texturedFaces,
+                tintedFaces,
+                alphaCutoutFaces,
+                translucentFaces,
+                emissiveFaces,
+                foilFaces,
+                minimumTextureId == Integer.MAX_VALUE ? -1 : minimumTextureId,
+                maximumTextureId,
+                textureSignature,
+                materialSignature
+        );
+        return packedMaterial;
     }
 
     private static List<DynamicMeshInstance.FaceMaterial> defaultFaceMaterials(int faceCount) {

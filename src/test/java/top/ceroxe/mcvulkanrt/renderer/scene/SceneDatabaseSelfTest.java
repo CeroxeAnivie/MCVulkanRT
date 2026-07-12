@@ -2,6 +2,10 @@ package top.ceroxe.mcvulkanrt.renderer.scene;
 
 import net.minecraft.world.phys.shapes.Shapes;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
 public final class SceneDatabaseSelfTest {
     private SceneDatabaseSelfTest() {
     }
@@ -19,12 +23,17 @@ public final class SceneDatabaseSelfTest {
         unloadsChunkSnapshotsWithRemovalBatch();
         replacesChunkSnapshotAndRemovesStaleSections();
         replacesStreamingChunkSnapshotAndRemovesStaleSections();
+        foregroundSectionMergePreservesUnrequestedColumnOwnership();
+        commitsStreamingChunkBatchesAfterNeighborhoodSettlement();
+        distinguishesDirectStreamingFromNeighborDependencyRebuilds();
         omittedChunkSnapshotSectionsRemoveStaleSections();
         evictsNonVisibleResidentSourcesWithinBudget();
+        reportsBlockedEvictionOwnershipExactly();
         replacesSingleBlockMutationSectionSnapshot();
         removesSingleBlockMutationSectionSnapshotWhenItTurnsEmpty();
         protectsSectionVoxelSnapshotImmutability();
         protectsSectionSnapshotAccessorImmutability();
+        compressesUniformSectionSnapshotStorage();
         encodesSectionSnapshotsAsPaletteRle();
         protectsEncodedSnapshotAccessorImmutability();
         preservesCapturedBlockTintLayersThroughEncoding();
@@ -59,6 +68,7 @@ public final class SceneDatabaseSelfTest {
         appliesEncodedSectionsToGeometryCache();
         tracksGeometryCacheBudgetPressure();
         evictsOldGeometryStagingWhenBudgetIsExceeded();
+        productionGeometryStagingDoesNotRetainCommittedFaces();
         buildsTriangleMeshFromSectionGeometry();
         keepsBakedModelLightingDirectionsWhenCubeFacesAreCulled();
         emitsBakedModelQuadsWithPerDirectionLightingAndVanillaCull();
@@ -78,7 +88,100 @@ public final class SceneDatabaseSelfTest {
         snapshotsRenderableMeshBackfillFromRetainedCpuStaging();
         appliesSectionRemovalsAcrossCaches();
         ignoresSupersededQueuedTasksForCpuBuildPressure();
+        retainsOnlyLatestCompletedCpuBuildPerSection();
+        serializesOnlyDuplicateMaterialLoads();
         System.out.println("SceneDatabaseSelfTest passed");
+    }
+
+    private static void serializesOnlyDuplicateMaterialLoads() {
+        RtTextureCatalog.KeyedSingleFlight<String> singleFlight = new RtTextureCatalog.KeyedSingleFlight<>();
+        AtomicInteger active = new AtomicInteger();
+        AtomicInteger maxActive = new AtomicInteger();
+        AtomicInteger executions = new AtomicInteger();
+        CountDownLatch ready = new CountDownLatch(8);
+        CountDownLatch start = new CountDownLatch(1);
+        Thread[] sameKeyWorkers = new Thread[8];
+        for (int index = 0; index < sameKeyWorkers.length; index++) {
+            sameKeyWorkers[index] = new Thread(() -> {
+                ready.countDown();
+                await(start, "duplicate material workers did not start");
+                singleFlight.run("minecraft:block/stone", () -> {
+                    int current = active.incrementAndGet();
+                    maxActive.accumulateAndGet(current, Math::max);
+                    executions.incrementAndGet();
+                    Thread.yield();
+                    active.decrementAndGet();
+                    return 1;
+                });
+            }, "single-flight-same-key-" + index);
+            sameKeyWorkers[index].start();
+        }
+        await(ready, "duplicate material workers were not ready");
+        start.countDown();
+        joinAll(sameKeyWorkers);
+        require(executions.get() == sameKeyWorkers.length, "every caller must recheck the cache under key ownership");
+        require(maxActive.get() == 1, "the same material key must never execute expensive loading concurrently");
+        require(singleFlight.inFlightKeys() == 0, "completed material keys must not leak single-flight state");
+
+        CountDownLatch differentKeysEntered = new CountDownLatch(2);
+        CountDownLatch releaseDifferentKeys = new CountDownLatch(1);
+        Runnable differentKeyAction = () -> {
+            differentKeysEntered.countDown();
+            await(releaseDifferentKeys, "different-key material load was not released");
+        };
+        Thread first = new Thread(
+                () -> singleFlight.run("minecraft:block/dirt", () -> {
+                    differentKeyAction.run();
+                    return 2;
+                }),
+                "single-flight-dirt"
+        );
+        Thread second = new Thread(
+                () -> singleFlight.run("minecraft:block/grass_block_top", () -> {
+                    differentKeyAction.run();
+                    return 3;
+                }),
+                "single-flight-grass"
+        );
+        first.start();
+        second.start();
+        await(differentKeysEntered, "different material keys must remain parallel");
+        releaseDifferentKeys.countDown();
+        joinAll(new Thread[]{first, second});
+
+        try {
+            singleFlight.run("minecraft:block/retry", () -> {
+                throw new IllegalStateException("expected test failure");
+            });
+            throw new AssertionError("single-flight action failure must propagate");
+        } catch (IllegalStateException expected) {
+            require(singleFlight.inFlightKeys() == 0, "failed material loads must release their key lock");
+        }
+        require(singleFlight.run("minecraft:block/retry", () -> 4) == 4,
+                "a failed material key must remain retryable");
+    }
+
+    private static void await(CountDownLatch latch, String message) {
+        try {
+            if (!latch.await(5L, TimeUnit.SECONDS)) {
+                throw new AssertionError(message);
+            }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(message, ex);
+        }
+    }
+
+    private static void joinAll(Thread[] threads) {
+        for (Thread thread : threads) {
+            try {
+                thread.join(5_000L);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("interrupted while joining single-flight test worker", ex);
+            }
+            require(!thread.isAlive(), "single-flight test worker did not terminate");
+        }
     }
 
     private static void drainsPendingUpdatesAtomically() {
@@ -287,6 +390,85 @@ public final class SceneDatabaseSelfTest {
         require(batch.totalSectionSnapshotRemovals() == 1L, "streaming stale replacement removal total mismatch");
     }
 
+    private static void foregroundSectionMergePreservesUnrequestedColumnOwnership() {
+        SceneDatabase database = new SceneDatabase();
+        ChunkKey chunkKey = new ChunkKey(8, 9);
+        SectionKey retainedBackground = new SectionKey(8, 2, 9);
+        SectionKey requestedForeground = new SectionKey(8, 5, 9);
+        database.replaceStreamingChunkSnapshot(new ChunkSnapshot(
+                chunkKey,
+                2,
+                java.util.List.of(
+                        filledSection(retainedBackground, 61),
+                        filledSection(requestedForeground, 62)
+                )
+        ));
+        database.drainPendingUpdates();
+
+        database.replaceForegroundSectionSnapshots(
+                java.util.List.of(new ChunkSnapshot(
+                        chunkKey,
+                        requestedForeground.y(),
+                        java.util.List.of(filledSection(requestedForeground, 63))
+                )),
+                java.util.Set.of(requestedForeground)
+        );
+        SceneUpdateBatch batch = database.drainPendingUpdates();
+
+        require(database.snapshotResidentSection(retainedBackground) != null,
+                "partial foreground merge must preserve an unrequested section in the same column");
+        require(!batch.removedSections().contains(retainedBackground),
+                "partial foreground merge must not publish a false full-column removal");
+        require(batch.sectionSnapshots().get(requestedForeground).blockStateIdAt(0, 0, 0) == 63,
+                "partial foreground merge must publish the requested section generation");
+    }
+
+    private static void commitsStreamingChunkBatchesAfterNeighborhoodSettlement() {
+        SceneDatabase database = new SceneDatabase();
+        SectionKey left = new SectionKey(20, 4, 21);
+        SectionKey right = new SectionKey(21, 4, 21);
+
+        database.replaceStreamingChunkSnapshots(java.util.List.of(
+                new ChunkSnapshot(left.chunkKey(), left.y(), java.util.List.of(filledSection(left, 31))),
+                new ChunkSnapshot(right.chunkKey(), right.y(), java.util.List.of(filledSection(right, 32)))
+        ));
+        SceneUpdateBatch batch = database.drainPendingUpdates();
+
+        require(batch.sectionSnapshots().keySet().equals(java.util.Set.of(left, right)),
+                "streaming transaction must publish one final dirty set after every chunk is resident");
+        require(database.snapshotNeighborSections(left).get(FaceDirection.POSITIVE_X).key().equals(right),
+                "streaming transaction must expose the final adjacent section to worker meshing");
+        require(batch.totalChunkSnapshotReplacements() == 2L,
+                "streaming transaction must retain one snapshot diagnostic per source chunk");
+        require(!database.hasPendingUpdates(),
+                "streaming transaction must not leave a second neighbor-invalidating batch behind");
+    }
+
+    private static void distinguishesDirectStreamingFromNeighborDependencyRebuilds() {
+        SceneDatabase database = new SceneDatabase();
+        SectionKey left = new SectionKey(30, 4, 31);
+        SectionKey right = new SectionKey(31, 4, 31);
+        database.replaceStreamingChunkSnapshots(java.util.List.of(
+                new ChunkSnapshot(left.chunkKey(), left.y(), java.util.List.of(filledSection(left, 41)))
+        ));
+        database.drainPendingUpdates();
+
+        database.replaceStreamingChunkSnapshots(java.util.List.of(
+                new ChunkSnapshot(right.chunkKey(), right.y(), java.util.List.of(filledSection(right, 42)))
+        ));
+        SceneUpdateBatch batch = database.drainPendingUpdates();
+        int directFlags = batch.sourceFlagsForSection(right);
+        int neighborFlags = batch.sourceFlagsForSection(left);
+        require((directFlags & SceneUpdateBatch.SOURCE_CHUNK_STREAMING) != 0
+                        && (directFlags & SceneUpdateBatch.SOURCE_NEIGHBOR_DEPENDENCY) == 0
+                        && (directFlags & SceneUpdateBatch.SOURCE_DIRECT_CONTENT) != 0,
+                "new chunk content must retain direct streaming provenance");
+        require((neighborFlags & SceneUpdateBatch.SOURCE_CHUNK_STREAMING) != 0
+                        && (neighborFlags & SceneUpdateBatch.SOURCE_NEIGHBOR_DEPENDENCY) != 0
+                        && (neighborFlags & SceneUpdateBatch.SOURCE_DIRECT_CONTENT) == 0,
+                "an existing section rebuilt for a new neighbor must carry neighbor dependency provenance");
+    }
+
     private static void omittedChunkSnapshotSectionsRemoveStaleSections() {
         SceneDatabase database = new SceneDatabase();
         ChunkKey chunkKey = new ChunkKey(15, 16);
@@ -329,6 +511,27 @@ public final class SceneDatabaseSelfTest {
         require(!database.hasResidentSection(evicted), "non-visible source must be evicted before it can grow unbounded");
         require(batch.removedSections().contains(evicted),
                 "source eviction must produce an explicit renderer removal for matching CPU/GPU residency");
+    }
+
+    private static void reportsBlockedEvictionOwnershipExactly() {
+        SceneDatabase database = new SceneDatabase(1);
+        SectionKey streamingOnly = new SectionKey(2, 4, 2);
+        SectionKey bothPinned = new SectionKey(3, 4, 3);
+        database.updateResidentChunkPins(java.util.Set.of(streamingOnly.chunkKey(), bothPinned.chunkKey()));
+        database.updateResidentSectionPins(java.util.Set.of(bothPinned));
+        database.replaceRenderDirtySectionSnapshot(filledSection(streamingOnly, 17));
+        database.replaceRenderDirtySectionSnapshot(filledSection(bothPinned, 18));
+
+        SceneDatabase.OwnershipSnapshot ownership = database.ownershipSnapshot();
+        require(ownership.overCapacitySections() == 1,
+                "ownership telemetry must report the exact resident overage");
+        require(ownership.currentClassification().evictable() == 0
+                        && ownership.currentClassification().streamingOnly() == 1
+                        && ownership.currentClassification().bothPinned() == 1,
+                "ownership telemetry must partition every blocked source by pin owner");
+        require(ownership.blockedEvictionPasses() > 0L
+                        && ownership.lastBlockedClassification().totalSections() == 2,
+                "blocked eviction telemetry must preserve the final no-evictable evidence");
     }
 
     private static void replacesSingleBlockMutationSectionSnapshot() {
@@ -387,6 +590,57 @@ public final class SceneDatabaseSelfTest {
         int[] exported = snapshot.blockStateIds();
         exported[0] = 21;
         require(snapshot.blockStateIdAt(0, 0, 0) == 13, "section snapshot accessor must not expose internal array");
+    }
+
+    private static void compressesUniformSectionSnapshotStorage() {
+        int[] blockStateIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        java.util.Arrays.fill(blockStateIds, 12);
+        byte[] fluidAmounts = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        SectionVoxelSnapshot uniform = new SectionVoxelSnapshot(
+                new SectionKey(4, 5, 6),
+                blockStateIds,
+                fluidAmounts,
+                false,
+                false
+        );
+        require(uniform.estimatedRetainedBytes() < 256L,
+                "uniform voxel facts must retain compact scalar storage instead of full 4096-entry arrays");
+        require(uniform.blockStateIds().length == SectionVoxelSnapshot.BLOCKS_PER_SECTION,
+                "public snapshot accessors must preserve the full logical section shape");
+        require(uniform.blockStateIdAtLinearIndex(SectionVoxelSnapshot.BLOCKS_PER_SECTION - 1) == 12,
+                "compact uniform storage must preserve random-access block state values");
+        require(uniform.blockTintLayerColorAtLinearIndex(2048, 3)
+                        == SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
+                "compact uniform storage must preserve missing tint-layer semantics");
+
+        int[] tint = SectionVoxelSnapshot.defaultBlockTintLayerColors();
+        tint[123] = 0x123456;
+        byte[] shadeBrightnesses = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        java.util.Arrays.fill(shadeBrightnesses, (byte) 255);
+        SectionVoxelSnapshot variedTint = new SectionVoxelSnapshot(
+                new SectionKey(4, 5, 7),
+                blockStateIds,
+                new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION],
+                new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION],
+                fluidAmounts,
+                new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION],
+                new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION],
+                new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION],
+                tint,
+                SectionVoxelSnapshot.defaultBlockTintLayerColors(),
+                SectionVoxelSnapshot.defaultBlockTintLayerColors(),
+                SectionVoxelSnapshot.defaultBlockTintLayerColors(),
+                new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION],
+                new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION],
+                new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION],
+                shadeBrightnesses,
+                false,
+                false
+        );
+        require(variedTint.blockTintLayerColorAtLinearIndex(123, 0) == 0x123456,
+                "non-uniform tint facts must remain fully addressable");
+        require(variedTint.estimatedRetainedBytes() < 20L * 1024L,
+                "only the varied tint field should retain full-section storage");
     }
 
     private static void encodesSectionSnapshotsAsPaletteRle() {
@@ -1650,6 +1904,42 @@ public final class SceneDatabaseSelfTest {
         require(secondResult.cachedSections() == 1, "geometry cache should stay bounded after eviction");
     }
 
+    private static void productionGeometryStagingDoesNotRetainCommittedFaces() {
+        SectionGeometryCache cache = SectionGeometryCache.transientProductionStaging();
+        SectionKey first = new SectionKey(20, 1, 20);
+        SectionKey second = new SectionKey(21, 1, 20);
+        SectionGeometrySnapshot firstGeometry = new SectionMesher().build(
+                SectionEncodedSnapshot.encode(filledSection(first, 41))
+        );
+        SectionGeometrySnapshot secondGeometry = new SectionMesher().build(
+                SectionEncodedSnapshot.encode(filledSection(second, 42))
+        );
+
+        SectionGeometryCache.ApplyResult firstResult = cache.applyPrepared(
+                java.util.Map.of(first, firstGeometry),
+                java.util.Set.of(),
+                false
+        );
+        SectionGeometryCache.ApplyResult secondResult = cache.applyPrepared(
+                java.util.Map.of(second, secondGeometry),
+                java.util.Set.of(first),
+                false
+        );
+
+        require(firstResult.geometrySections().get(first) == firstGeometry,
+                "production staging must preserve the current commit payload");
+        require(secondResult.geometrySections().get(second) == secondGeometry,
+                "later production commits must preserve their own payload");
+        require(cache.snapshot(first) == null && cache.snapshot(second) == null,
+                "production staging must not retain object-heavy face snapshots after commit");
+        require(cache.summary().cachedSections() == 0,
+                "production geometry staging must remain section-count bounded");
+        require(cache.summary().cachedEstimatedBytes() == 0L,
+                "production geometry staging must retain no estimated face bytes");
+        require(cache.summary().builtSections() == 2L,
+                "transient production staging must preserve build telemetry");
+    }
+
     private static void buildsTriangleMeshFromSectionGeometry() {
         SectionKey key = new SectionKey(0, 0, 0);
         int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
@@ -2530,6 +2820,44 @@ public final class SceneDatabaseSelfTest {
                 AsyncSectionBuildPipeline.currentTaskPressure(7, 2, 4) == 7,
                 "latest per-section work should remain the dominant pressure signal"
         );
+    }
+
+    private static void retainsOnlyLatestCompletedCpuBuildPerSection() {
+        SectionKey key = new SectionKey(4, 5, 6);
+        try (AsyncSectionBuildPipeline pipeline = new AsyncSectionBuildPipeline(1)) {
+            pipeline.submit(new SectionVoxelSnapshot(
+                    key,
+                    new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION],
+                    new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION],
+                    true,
+                    false
+            ), 1L);
+            awaitCompletedCpuBuilds(pipeline, 1);
+
+            pipeline.submit(new SectionVoxelSnapshot(
+                    key,
+                    new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION],
+                    new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION],
+                    true,
+                    false
+            ), 2L);
+            awaitCompletedCpuBuilds(pipeline, 1);
+
+            java.util.List<AsyncSectionBuildPipeline.CompletedSectionBuild> completed = pipeline.drainCompleted(8);
+            require(completed.size() == 1,
+                    "completed CPU mailbox must retain one immutable result per section");
+            require(completed.getFirst().generation() == 2L,
+                    "a newer Minecraft dirty generation must evict an undrained older completion");
+        }
+    }
+
+    private static void awaitCompletedCpuBuilds(AsyncSectionBuildPipeline pipeline, int expected) {
+        long deadlineNanos = System.nanoTime() + 2_000_000_000L;
+        while (pipeline.completedSectionBuildsWaiting() < expected && System.nanoTime() < deadlineNanos) {
+            Thread.onSpinWait();
+        }
+        require(pipeline.completedSectionBuildsWaiting() >= expected,
+                "async CPU section build did not complete before the test deadline");
     }
 
     private static SectionVoxelSnapshot filledSection(SectionKey key, int blockStateId) {

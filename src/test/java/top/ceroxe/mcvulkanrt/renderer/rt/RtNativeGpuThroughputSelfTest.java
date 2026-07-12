@@ -54,6 +54,10 @@ public final class RtNativeGpuThroughputSelfTest {
             Math.max(12_000, MIN_GPU_ONLY_COMPLETED_FRAMES * 64)
     );
     private static final double MIN_COMPLETED_FPS = doubleProperty("mcvulkanrt.rt.gpuThroughput.minCompletedFps", 1000.0D);
+    private static final double MIN_LOW_COMPLETED_FPS = doubleProperty(
+            "mcvulkanrt.rt.gpuThroughput.minLowCompletedFps",
+            1000.0D
+    );
     private static final int MC_PRESSURE_MUTATION_PERIOD_FRAMES =
             intProperty("mcvulkanrt.rt.gpuThroughput.mcMutationPeriodFrames", 8);
     private static final int MC_PRESSURE_MUTATION_SECTIONS =
@@ -99,6 +103,17 @@ public final class RtNativeGpuThroughputSelfTest {
                             + ", readiness=" + result.readiness().asLogFragment()
                             + ", summary=" + result.summary().asLogFragment()
             );
+            require(
+                    result.lowCompletedFps() >= MIN_LOW_COMPLETED_FPS,
+                    "GPU-only RT throughput has a completed-frame low-FPS stall"
+                            + ", lowCompletedFps=" + result.lowCompletedFps()
+                            + ", minLowCompletedFps=" + MIN_LOW_COMPLETED_FPS
+                            + ", lowFpsSampleFrames=" + result.lowFpsSampleFrames()
+                            + ", completedFrames=" + result.completedFrames()
+                            + ", activity=" + result.activity().asLogFragment()
+                            + ", readiness=" + result.readiness().asLogFragment()
+                            + ", summary=" + result.summary().asLogFragment()
+            );
 
             System.out.println("RtNativeGpuThroughputSelfTest passed: sections=" + TOTAL_SECTIONS
                     + ", output=" + OUTPUT_WIDTH + "x" + OUTPUT_HEIGHT
@@ -106,6 +121,8 @@ public final class RtNativeGpuThroughputSelfTest {
                     + ", completedFrames=" + result.completedFrames()
                     + ", residentPumpFrames=" + result.residentPumpFrames()
                     + ", averageCompletedFps=" + result.averageCompletedFps()
+                    + ", lowCompletedFps=" + result.lowCompletedFps()
+                    + ", lowFpsSampleFrames=" + result.lowFpsSampleFrames()
                     + ", terrainMutationSections=" + result.terrainMutationSections()
                     + ", pressureFrameUpdates=" + result.pressureFrameUpdates()
                     + ", pressureElapsedMillis=" + result.pressureElapsedNanos() / 1_000_000L
@@ -165,18 +182,29 @@ public final class RtNativeGpuThroughputSelfTest {
 
             long startDispatches = rtCore.runtimeActivity().frameDispatches();
             long startNanos = System.nanoTime();
+            CompletionRateTracker completionRates = new CompletionRateTracker(
+                    rtCore.runtimeActivity(),
+                    startNanos
+            );
             int residentPumpFrames = 0;
             long submittedFrames = 0L;
             for (; residentPumpFrames < MAX_DRAIN_PUMP_FRAMES; residentPumpFrames++) {
                 rtCore.acceptFrameUpdate(emptyUpdate(60_000L + residentPumpFrames));
-                submittedFrames = rtCore.runtimeActivity().frameDispatches() - startDispatches;
+                RtCore.RuntimeActivity activity = rtCore.runtimeActivity();
+                completionRates.observe(activity, System.nanoTime());
+                submittedFrames = activity.frameDispatches() - startDispatches;
                 if (submittedFrames >= MIN_GPU_ONLY_COMPLETED_FRAMES) {
                     residentPumpFrames++;
                     break;
                 }
                 requireReady(rtCore, "GPU-only throughput resident frame pump");
             }
-            drainPendingFrames(rtCore, 70_000L, "GPU-only throughput resident frame drain");
+            drainPendingFrames(
+                    rtCore,
+                    70_000L,
+                    "GPU-only throughput resident frame drain",
+                    completionRates
+            );
             long elapsedNanos = Math.max(1L, System.nanoTime() - startNanos);
 
             submittedFrames = rtCore.runtimeActivity().frameDispatches() - startDispatches;
@@ -196,6 +224,13 @@ public final class RtNativeGpuThroughputSelfTest {
                             + ", submittedFrames=" + submittedFrames
                             + ", activity=" + rtCore.runtimeActivity().asLogFragment()
                             + ", summary=" + rtCore.summary().asLogFragment()
+            );
+            require(
+                    completionRates.completedFrames() >= MIN_GPU_ONLY_COMPLETED_FRAMES,
+                    "GPU-only throughput low-FPS sampling missed completed frames"
+                            + ", sampledCompletedFrames=" + completionRates.completedFrames()
+                            + ", minGpuOnlyCompletedFrames=" + MIN_GPU_ONLY_COMPLETED_FRAMES
+                            + ", activity=" + rtCore.runtimeActivity().asLogFragment()
             );
             require(
                     rtCore.runtimeActivity().frameReadbacks() == 0L,
@@ -233,6 +268,8 @@ public final class RtNativeGpuThroughputSelfTest {
                     submittedFrames,
                     elapsedNanos,
                     completedFrames * 1_000_000_000.0D / elapsedNanos,
+                    completionRates.lowestCompletedFps(),
+                    completionRates.completedFrames(),
                     residentPumpFrames,
                     terrainMutationSections,
                     pressureFrameUpdates,
@@ -632,12 +669,27 @@ public final class RtNativeGpuThroughputSelfTest {
             long sequenceBase,
             String label
     ) {
+        drainPendingFrames(rtCore, sequenceBase, label, null);
+    }
+
+    private static void drainPendingFrames(
+            GuardedRtCore rtCore,
+            long sequenceBase,
+            String label,
+            CompletionRateTracker completionRates
+    ) {
         for (int frame = 0; frame < MAX_DRAIN_PUMP_FRAMES; frame++) {
             RtCore.RuntimeActivity activity = rtCore.runtimeActivity();
+            if (completionRates != null) {
+                completionRates.observe(activity, System.nanoTime());
+            }
             if (!activity.pendingFrame()) {
                 return;
             }
             rtCore.acceptFrameUpdate(unavailableEmptyUpdate(sequenceBase + frame));
+            if (completionRates != null) {
+                completionRates.observe(rtCore.runtimeActivity(), System.nanoTime());
+            }
             requireReady(rtCore, label);
         }
         throw new AssertionError(label + " did not drain pending GPU frames"
@@ -932,6 +984,8 @@ public final class RtNativeGpuThroughputSelfTest {
             long submittedFrames,
             long elapsedNanos,
             double averageCompletedFps,
+            double lowCompletedFps,
+            long lowFpsSampleFrames,
             int residentPumpFrames,
             int terrainMutationSections,
             int pressureFrameUpdates,
@@ -940,5 +994,47 @@ public final class RtNativeGpuThroughputSelfTest {
             RtSceneReadiness readiness,
             RtCore.Summary summary
     ) {
+    }
+
+    /**
+     * Samples actual Vulkan completion progress rather than CPU submission rate.
+     * A sample may contain several completed frames because the renderer drains
+     * a bounded ring in batches; dividing that real completion delta by elapsed
+     * time prevents a batch from hiding a no-progress interval.
+     */
+    private static final class CompletionRateTracker {
+        private long completedDispatches;
+        private long sampleNanos;
+        private long completedFrames;
+        private double lowestCompletedFps = Double.POSITIVE_INFINITY;
+
+        private CompletionRateTracker(RtCore.RuntimeActivity activity, long sampleNanos) {
+            this.completedDispatches = activity.latestCompletedFrameDispatch();
+            this.sampleNanos = sampleNanos;
+        }
+
+        private void observe(RtCore.RuntimeActivity activity, long nowNanos) {
+            long completed = activity.latestCompletedFrameDispatch();
+            if (completed < completedDispatches) {
+                throw new AssertionError("completed RT frame dispatch ordinal moved backwards");
+            }
+            long completedDelta = completed - completedDispatches;
+            long elapsedNanos = nowNanos - sampleNanos;
+            if (completedDelta > 0L && elapsedNanos > 0L) {
+                double completedFps = completedDelta * 1_000_000_000.0D / elapsedNanos;
+                lowestCompletedFps = Math.min(lowestCompletedFps, completedFps);
+                completedFrames += completedDelta;
+                completedDispatches = completed;
+                sampleNanos = nowNanos;
+            }
+        }
+
+        private long completedFrames() {
+            return completedFrames;
+        }
+
+        private double lowestCompletedFps() {
+            return Double.isFinite(lowestCompletedFps) ? lowestCompletedFps : 0.0D;
+        }
     }
 }

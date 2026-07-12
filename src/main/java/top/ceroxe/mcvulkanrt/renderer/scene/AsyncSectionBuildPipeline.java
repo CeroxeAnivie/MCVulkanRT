@@ -1,16 +1,17 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
+import top.ceroxe.mcvulkanrt.renderer.RtFirstFrontCausalityRecorder;
+import top.ceroxe.mcvulkanrt.renderer.RtTakeoverTimeline;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -31,10 +32,13 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
     private static final int DEFAULT_WORKER_PRIORITY = Thread.NORM_PRIORITY;
     private static final String WORKER_PRIORITY_PROPERTY = "mcvulkanrt.renderer.sectionBuildThreadPriority";
 
-    private final BlockingQueue<SectionKey> queuedTasks = new LinkedBlockingQueue<>();
+    private final LinkedBlockingDeque<SectionKey> queuedTasks = new LinkedBlockingDeque<>();
+    private final Set<SectionKey> preferredKeys = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<SectionKey, Task> latestTasks = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<SectionKey, Long> latestRequestedGenerations = new ConcurrentHashMap<>();
     private final Set<SectionKey> scheduledKeys = ConcurrentHashMap.newKeySet();
-    private final ConcurrentLinkedQueue<CompletedSectionBuild> completedBuilds = new ConcurrentLinkedQueue<>();
+    private final Object completedBuildLock = new Object();
+    private final LinkedHashMap<SectionKey, CompletedSectionBuild> completedBuilds = new LinkedHashMap<>();
     private final List<Thread> workers;
     private final int workerPriority;
     private final AtomicBoolean closed = new AtomicBoolean();
@@ -48,6 +52,7 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
     private final AtomicLong discardedSections = new AtomicLong();
     private final AtomicLong failedSections = new AtomicLong();
     private final AtomicReference<String> lastFailure = new AtomicReference<>("none");
+    private final SectionBuildFlightRecorder flightRecorder = new SectionBuildFlightRecorder();
 
     public AsyncSectionBuildPipeline(int workerCount) {
         this(workerCount, intProperty(WORKER_PRIORITY_PROPERTY, DEFAULT_WORKER_PRIORITY));
@@ -96,6 +101,32 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
             long generation,
             SectionNeighborhood neighborhood
     ) {
+        submit(snapshot, generation, neighborhood, false);
+    }
+
+    public void submit(
+            SectionVoxelSnapshot snapshot,
+            long generation,
+            SectionNeighborhood neighborhood,
+            boolean preferred
+    ) {
+        submit(snapshot, generation, neighborhood, preferred, -1L);
+    }
+
+    /**
+     * Enqueues an immutable section task together with its renderer-owned content revision.
+     *
+     * <p>The revision is not used by scheduling. It only preserves causality across the
+     * render-thread ticket, worker queue, CPU meshing and render-thread commit, so the
+     * smoke recorder cannot accidentally join a superseded generation to a newer result.</p>
+     */
+    public void submit(
+            SectionVoxelSnapshot snapshot,
+            long generation,
+            SectionNeighborhood neighborhood,
+            boolean preferred,
+            long contentRevision
+    ) {
         Objects.requireNonNull(snapshot, "snapshot");
         Objects.requireNonNull(neighborhood, "neighborhood");
         if (generation <= 0L) {
@@ -105,15 +136,86 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
             throw new IllegalStateException("section build pipeline is closed");
         }
 
-        Task task = new Task(snapshot, generation, neighborhood);
+        Task task = new Task(snapshot, generation, neighborhood, System.nanoTime(), contentRevision);
+        latestRequestedGenerations.put(snapshot.key(), generation);
+        discardCompleted(snapshot.key());
         Task previous = latestTasks.put(snapshot.key(), task);
+        flightRecorder.record(
+                previous == null ? "queueSubmit" : "queueSupersede",
+                snapshot.key(),
+                generation,
+                previous == null ? -1L : previous.generation(),
+                0,
+                0L,
+                preferred,
+                false
+        );
         submittedSections.incrementAndGet();
         if (previous != null) {
             supersededSections.incrementAndGet();
         }
-        if (scheduledKeys.add(snapshot.key())) {
-            queuedTasks.offer(snapshot.key());
+        if (preferred) {
+            preferredKeys.add(snapshot.key());
         }
+        if (scheduledKeys.add(snapshot.key())) {
+            if (preferred) {
+                queuedTasks.offerFirst(snapshot.key());
+            } else {
+                queuedTasks.offerLast(snapshot.key());
+            }
+        } else if (preferred && queuedTasks.remove(snapshot.key())) {
+            queuedTasks.offerFirst(snapshot.key());
+        }
+        recordCausality("cpuQueueSubmitted", task, "preferred=" + preferred);
+    }
+
+    public void prioritize(Set<SectionKey> sectionKeys) {
+        Objects.requireNonNull(sectionKeys, "sectionKeys");
+        for (SectionKey key : sectionKeys) {
+            if (!latestTasks.containsKey(key)) {
+                continue;
+            }
+            preferredKeys.add(key);
+            if (queuedTasks.remove(key)) {
+                queuedTasks.offerFirst(key);
+            }
+        }
+    }
+
+    public void recordTicket(
+            SectionKey key,
+            long generation,
+            long contentRevision,
+            int sourceFlags,
+            boolean preferred
+    ) {
+        flightRecorder.record(
+                "buildTicket",
+                key,
+                generation,
+                contentRevision,
+                sourceFlags,
+                0L,
+                preferred,
+                false
+        );
+    }
+
+    public void recordDrained(SectionKey key, long generation, long contentRevision, int sourceFlags, boolean stale) {
+        flightRecorder.record(
+                stale ? "renderDrainStale" : "renderDrainCommit",
+                key,
+                generation,
+                contentRevision,
+                sourceFlags,
+                0L,
+                false,
+                stale
+        );
+    }
+
+    public void dumpFirstFrontFlightRecorder(Set<SectionKey> foregroundKeys) {
+        flightRecorder.dumpOnce(foregroundKeys);
     }
 
     public void cancel(SectionKey key) {
@@ -121,6 +223,9 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
         if (latestTasks.remove(key) != null) {
             cancelledSections.incrementAndGet();
         }
+        latestRequestedGenerations.remove(key);
+        preferredKeys.remove(key);
+        discardCompleted(key);
     }
 
     public void cancelAll() {
@@ -129,9 +234,12 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
             cancelledSections.addAndGet(pending);
         }
         latestTasks.clear();
+        latestRequestedGenerations.clear();
         scheduledKeys.clear();
+        preferredKeys.clear();
         queuedTasks.clear();
-        completedBuilds.clear();
+        clearCompleted();
+        flightRecorder.reset();
     }
 
     public List<CompletedSectionBuild> drainCompleted(int maxResults) {
@@ -153,35 +261,36 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
         if (maxTriangles <= 0L) {
             throw new IllegalArgumentException("maxTriangles must be positive");
         }
-        List<CompletedSectionBuild> results = new ArrayList<>(Math.min(maxResults, completedBuilds.size()));
-        long drainedMeshBytes = 0L;
-        long drainedTriangles = 0L;
-        while (results.size() < maxResults) {
-            CompletedSectionBuild result = completedBuilds.peek();
-            if (result == null) {
-                break;
+        List<CompletedSectionBuild> results;
+        synchronized (completedBuildLock) {
+            results = new ArrayList<>(Math.min(maxResults, completedBuilds.size()));
+            long drainedMeshBytes = 0L;
+            long drainedTriangles = 0L;
+            var iterator = completedBuilds.entrySet().iterator();
+            while (iterator.hasNext() && results.size() < maxResults) {
+                CompletedSectionBuild result = iterator.next().getValue();
+                long resultMeshBytes = result.mesh().estimatedBytes();
+                long resultTriangles = result.mesh().triangleCount();
+                if (!results.isEmpty()
+                        && (drainedMeshBytes + resultMeshBytes > maxMeshBytes
+                        || drainedTriangles + resultTriangles > maxTriangles
+                        || System.nanoTime() >= deadlineNanos)) {
+                    break;
+                }
+                iterator.remove();
+                results.add(result);
+                drainedMeshBytes += resultMeshBytes;
+                drainedTriangles += resultTriangles;
             }
-            long resultMeshBytes = result.mesh().estimatedBytes();
-            long resultTriangles = result.mesh().triangleCount();
-            if (!results.isEmpty()
-                    && (drainedMeshBytes + resultMeshBytes > maxMeshBytes
-                    || drainedTriangles + resultTriangles > maxTriangles
-                    || System.nanoTime() >= deadlineNanos)) {
-                break;
-            }
-            result = completedBuilds.poll();
-            if (result == null) {
-                break;
-            }
-            results.add(result);
-            drainedMeshBytes += resultMeshBytes;
-            drainedTriangles += resultTriangles;
+        }
+        for (CompletedSectionBuild result : results) {
+            latestRequestedGenerations.remove(result.key(), result.generation());
         }
         return results;
     }
 
     public boolean hasPendingWork() {
-        return !latestTasks.isEmpty() || !queuedTasks.isEmpty() || !completedBuilds.isEmpty();
+        return !latestTasks.isEmpty() || !queuedTasks.isEmpty() || completedSectionBuildsWaiting() > 0;
     }
 
     public int pendingSectionBuilds() {
@@ -189,7 +298,9 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
     }
 
     public int completedSectionBuildsWaiting() {
-        return completedBuilds.size();
+        synchronized (completedBuildLock) {
+            return completedBuilds.size();
+        }
     }
 
     public boolean acceptsMoreWork(int maxInFlightTasks, int maxCompletedResultsWaiting) {
@@ -214,7 +325,7 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
         if (completedResultsToDrain < 0) {
             throw new IllegalArgumentException("completedResultsToDrain must not be negative");
         }
-        int completedWaitingAfterDrain = Math.max(0, completedBuilds.size() - completedResultsToDrain);
+        int completedWaitingAfterDrain = Math.max(0, completedSectionBuildsWaiting() - completedResultsToDrain);
         if (completedWaitingAfterDrain >= maxCompletedResultsWaiting) {
             return 0;
         }
@@ -226,11 +337,12 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
                 + "{workers=" + workers.size()
                 + ", workerPriority=" + workerPriority
                 + ", queuedTasks=" + queuedTasks.size()
+                + ", preferredTasks=" + preferredKeys.size()
                 + ", latestTasks=" + latestTasks.size()
                 + ", scheduledKeys=" + scheduledKeys.size()
                 + ", activeWorkerTasks=" + activeWorkerTasks.get()
                 + ", inFlightTasks=" + inFlightTaskCount()
-                + ", completedWaiting=" + completedBuilds.size()
+                + ", completedWaiting=" + completedSectionBuildsWaiting()
                 + ", submittedSections=" + submittedSections.get()
                 + ", supersededSections=" + supersededSections.get()
                 + ", cancelledSections=" + cancelledSections.get()
@@ -249,9 +361,11 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
             return;
         }
         latestTasks.clear();
+        latestRequestedGenerations.clear();
         scheduledKeys.clear();
+        preferredKeys.clear();
         queuedTasks.clear();
-        completedBuilds.clear();
+        clearCompleted();
         for (Thread worker : workers) {
             worker.interrupt();
         }
@@ -288,7 +402,24 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
             }
 
             startedSections.incrementAndGet();
+            boolean preferred = preferredKeys.remove(key);
             activeWorkerTasks.incrementAndGet();
+            long buildStartNanos = System.nanoTime();
+            recordCausality(
+                    "cpuWorkerStarted",
+                    task,
+                    "queueWaitMs=" + Math.max(0L, buildStartNanos - task.submittedNanos()) / 1_000_000L
+            );
+            flightRecorder.record(
+                    "workerStart",
+                    key,
+                    task.generation(),
+                    0L,
+                    0,
+                    buildStartNanos - task.submittedNanos(),
+                    preferred,
+                    false
+            );
             try {
                 CompletedSectionPayload payload = buildPayload(
                         task.snapshot(),
@@ -296,16 +427,43 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
                         mesher,
                         meshBuilder
                 );
+                recordCausality(
+                        "cpuWorkerCompleted",
+                        task,
+                        "meshMs=" + Math.max(0L, System.nanoTime() - buildStartNanos) / 1_000_000L
+                                + ", triangles=" + payload.mesh().triangleCount()
+                );
                 if (latestTasks.remove(task.snapshot().key(), task)) {
-                    completedBuilds.offer(new CompletedSectionBuild(
+                    flightRecorder.record(
+                            "workerComplete",
+                            key,
+                            task.generation(),
+                            payload.mesh().triangleCount(),
+                            0,
+                            System.nanoTime() - buildStartNanos,
+                            false,
+                            false
+                    );
+                    publishCompleted(task, new CompletedSectionBuild(
                             task.snapshot(),
                             task.generation(),
                             payload.encoded(),
+                            payload.materialFacts(),
                             payload.geometry(),
                             payload.mesh()
                     ));
                     completedSections.incrementAndGet();
                 } else {
+                    flightRecorder.record(
+                            "workerSuperseded",
+                            key,
+                            task.generation(),
+                            0L,
+                            0,
+                            System.nanoTime() - buildStartNanos,
+                            false,
+                            true
+                    );
                     discardedSections.incrementAndGet();
                 }
             } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
@@ -325,10 +483,74 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
         }
     }
 
+    private static void recordCausality(String stage, Task task, String details) {
+        if (task.contentRevision() < 0L) {
+            return;
+        }
+        RtFirstFrontCausalityRecorder.recordSection(
+                stage,
+                task.snapshot().key(),
+                task.contentRevision(),
+                "generation=" + task.generation() + ", " + details
+        );
+    }
+
+    private void publishCompleted(Task task, CompletedSectionBuild completed) {
+        synchronized (completedBuildLock) {
+            Long requestedGeneration = latestRequestedGenerations.get(task.snapshot().key());
+            if (requestedGeneration != null && requestedGeneration == task.generation()) {
+                completedBuilds.put(task.snapshot().key(), completed);
+                flightRecorder.record(
+                        "publishCompleted",
+                        task.snapshot().key(),
+                        task.generation(),
+                        completed.mesh().triangleCount(),
+                        0,
+                        0,
+                        false,
+                        false
+                );
+            } else {
+                flightRecorder.record(
+                        "publishRejected",
+                        task.snapshot().key(),
+                        task.generation(),
+                        requestedGeneration == null ? -1L : requestedGeneration,
+                        0,
+                        0L,
+                        false,
+                        true
+                );
+                discardedSections.incrementAndGet();
+            }
+        }
+    }
+
+    private void discardCompleted(SectionKey key) {
+        synchronized (completedBuildLock) {
+            if (completedBuilds.remove(key) != null) {
+                discardedSections.incrementAndGet();
+            }
+        }
+    }
+
+    private void clearCompleted() {
+        synchronized (completedBuildLock) {
+            if (!completedBuilds.isEmpty()) {
+                discardedSections.addAndGet(completedBuilds.size());
+                completedBuilds.clear();
+            }
+        }
+    }
+
     private void rescheduleIfLatestTaskRemains(SectionKey key) {
         scheduledKeys.remove(key);
         if (!closed.get() && latestTasks.containsKey(key) && scheduledKeys.add(key)) {
-            queuedTasks.offer(key);
+            if (preferredKeys.contains(key)) {
+                queuedTasks.offerFirst(key);
+            } else {
+                queuedTasks.offerLast(key);
+            }
         }
     }
 
@@ -403,7 +625,12 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
                     new byte[0],
                     new byte[0]
             );
-            return new CompletedSectionPayload(encoded, geometry, mesh);
+            return new CompletedSectionPayload(
+                    encoded,
+                    SectionMaterialCache.MaterialFacts.fromEncoded(encoded),
+                    geometry,
+                    mesh
+            );
         }
 
         SectionEncodedSnapshot encoded = SectionEncodedSnapshot.encode(snapshot);
@@ -414,13 +641,159 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
                 neighborhood
         );
         SectionTriangleMesh mesh = meshBuilder.build(geometry);
-        return new CompletedSectionPayload(encoded, geometry, mesh);
+        return new CompletedSectionPayload(
+                encoded,
+                SectionMaterialCache.MaterialFacts.fromEncoded(encoded),
+                geometry,
+                mesh
+        );
+    }
+
+    /** Fixed-capacity CPU build trace; one log write after the first front is complete. */
+    private static final class SectionBuildFlightRecorder {
+        private static final int CAPACITY = 4096;
+
+        private final boolean enabled = Boolean.getBoolean("mcvulkanrt.takeoverFlightRecorder.enabled");
+        private final Entry[] entries = enabled ? entries() : new Entry[0];
+        private long nextSequence;
+        private int nextSlot;
+        private boolean dumped;
+
+        private synchronized void record(
+                String edge,
+                SectionKey key,
+                long generation,
+                long value,
+                int sourceFlags,
+                long durationNanos,
+                boolean preferred,
+                boolean discarded
+        ) {
+            if (!enabled || dumped) {
+                return;
+            }
+            long sequence = ++nextSequence;
+            Entry entry = entries[nextSlot];
+            nextSlot = (nextSlot + 1) % entries.length;
+            entry.set(
+                    sequence,
+                    RtTakeoverTimeline.elapsedMillis(),
+                    edge,
+                    key,
+                    generation,
+                    value,
+                    sourceFlags,
+                    durationNanos,
+                    preferred,
+                    discarded
+            );
+        }
+
+        private synchronized void reset() {
+            if (!enabled) {
+                return;
+            }
+            nextSequence = 0L;
+            nextSlot = 0;
+            dumped = false;
+            for (Entry entry : entries) {
+                entry.sequence = 0L;
+            }
+        }
+
+        private synchronized void dumpOnce(Set<SectionKey> foregroundKeys) {
+            Objects.requireNonNull(foregroundKeys, "foregroundKeys");
+            if (!enabled || dumped || foregroundKeys.isEmpty()) {
+                return;
+            }
+            dumped = true;
+            long firstSequence = Math.max(1L, nextSequence - entries.length + 1L);
+            StringBuilder trace = new StringBuilder(16_384);
+            int retained = 0;
+            for (long sequence = firstSequence; sequence <= nextSequence; sequence++) {
+                Entry entry = entries[(int) ((sequence - 1L) % entries.length)];
+                if (entry.sequence != sequence || !foregroundKeys.contains(entry.key)) {
+                    continue;
+                }
+                if (retained++ > 0) {
+                    trace.append(';');
+                }
+                entry.appendTo(trace);
+            }
+            MCVulkanRT.LOGGER.info(
+                    "rt first-front CPU flight recorder: events={}, retained={}, overwritten={}, trace={}",
+                    nextSequence,
+                    retained,
+                    Math.max(0L, nextSequence - entries.length),
+                    trace
+            );
+        }
+
+        private static Entry[] entries() {
+            Entry[] result = new Entry[CAPACITY];
+            for (int index = 0; index < result.length; index++) {
+                result[index] = new Entry();
+            }
+            return result;
+        }
+
+        private static final class Entry {
+            private long sequence;
+            private long elapsedMillis;
+            private String edge;
+            private SectionKey key;
+            private long generation;
+            private long value;
+            private int sourceFlags;
+            private long durationNanos;
+            private boolean preferred;
+            private boolean discarded;
+
+            private void set(
+                    long sequence,
+                    long elapsedMillis,
+                    String edge,
+                    SectionKey key,
+                    long generation,
+                    long value,
+                    int sourceFlags,
+                    long durationNanos,
+                    boolean preferred,
+                    boolean discarded
+            ) {
+                this.sequence = sequence;
+                this.elapsedMillis = elapsedMillis;
+                this.edge = Objects.requireNonNull(edge, "edge");
+                this.key = Objects.requireNonNull(key, "key");
+                this.generation = generation;
+                this.value = value;
+                this.sourceFlags = sourceFlags;
+                this.durationNanos = durationNanos;
+                this.preferred = preferred;
+                this.discarded = discarded;
+            }
+
+            private void appendTo(StringBuilder output) {
+                output.append('{').append(sequence).append('@').append(elapsedMillis).append("ms:")
+                        .append(edge)
+                        .append(",key=").append(key)
+                        .append(",generation=").append(generation)
+                        .append(",value=").append(value)
+                        .append(",flags=0x").append(Integer.toHexString(sourceFlags))
+                        .append(",durationUs=").append(durationNanos / 1_000L)
+                        .append(",preferred=").append(preferred)
+                        .append(",discarded=").append(discarded)
+                        .append('}');
+            }
+        }
     }
 
     private record Task(
             SectionVoxelSnapshot snapshot,
             long generation,
-            SectionNeighborhood neighborhood
+            SectionNeighborhood neighborhood,
+            long submittedNanos,
+            long contentRevision
     ) {
         private Task {
             snapshot = Objects.requireNonNull(snapshot, "snapshot");
@@ -428,16 +801,24 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
             if (!snapshot.key().equals(neighborhood.centerKey())) {
                 throw new IllegalArgumentException("task neighborhood center must match snapshot key");
             }
+            if (submittedNanos <= 0L) {
+                throw new IllegalArgumentException("task submission time must be positive");
+            }
+            if (contentRevision < -1L) {
+                throw new IllegalArgumentException("task content revision must be at least -1");
+            }
         }
     }
 
     private record CompletedSectionPayload(
             SectionEncodedSnapshot encoded,
+            SectionMaterialCache.MaterialFacts materialFacts,
             SectionGeometrySnapshot geometry,
             SectionTriangleMesh mesh
     ) {
         private CompletedSectionPayload {
             encoded = Objects.requireNonNull(encoded, "encoded");
+            materialFacts = Objects.requireNonNull(materialFacts, "materialFacts");
             geometry = Objects.requireNonNull(geometry, "geometry");
             mesh = Objects.requireNonNull(mesh, "mesh");
             if (!encoded.key().equals(geometry.key()) || !encoded.key().equals(mesh.key())) {
@@ -450,12 +831,14 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
             SectionVoxelSnapshot snapshot,
             long generation,
             SectionEncodedSnapshot encoded,
+            SectionMaterialCache.MaterialFacts materialFacts,
             SectionGeometrySnapshot geometry,
             SectionTriangleMesh mesh
     ) {
         public CompletedSectionBuild {
             snapshot = Objects.requireNonNull(snapshot, "snapshot");
             encoded = Objects.requireNonNull(encoded, "encoded");
+            materialFacts = Objects.requireNonNull(materialFacts, "materialFacts");
             geometry = Objects.requireNonNull(geometry, "geometry");
             mesh = Objects.requireNonNull(mesh, "mesh");
             if (generation <= 0L) {

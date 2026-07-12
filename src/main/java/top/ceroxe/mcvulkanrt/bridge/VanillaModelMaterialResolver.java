@@ -5,6 +5,7 @@ import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.resources.Identifier;
 import org.joml.Matrix4f;
+import top.ceroxe.mcvulkanrt.diagnostics.RtMaterialDiagnostics;
 import top.ceroxe.mcvulkanrt.mixin.accessor.RenderSetupAccessor;
 import top.ceroxe.mcvulkanrt.mixin.accessor.RenderTypeAccessor;
 import top.ceroxe.mcvulkanrt.mixin.accessor.TextureBindingAccessor;
@@ -31,28 +32,42 @@ public final class VanillaModelMaterialResolver {
         RenderTypeAccessor renderTypeAccessor = (RenderTypeAccessor) renderType;
         RenderSetup state = Objects.requireNonNull(renderTypeAccessor.mcvulkanrt$state(), "renderType.state");
         RenderSetupAccessor stateAccessor = (RenderSetupAccessor) (Object) state;
+        String renderTypeName = Objects.requireNonNull(renderTypeAccessor.mcvulkanrt$name(), "renderType.name");
 
         RtTextureCatalog.RegisteredTexture texture;
+        String textureSourceKind;
+        String textureSource;
         if (sprite != null) {
             texture = RtTextureCatalog.registerDynamicTexture(sprite);
+            textureSourceKind = "sprite";
+            textureSource = sprite.contents() == null || sprite.contents().name() == null
+                    ? "unidentifiedSprite"
+                    : sprite.contents().name().toString();
         } else {
             Object textureBinding = stateAccessor.mcvulkanrt$textures().get(PRIMARY_SAMPLER);
             if (textureBinding == null) {
+                RtMaterialDiagnostics.vanillaModelMaterialSkipped(renderTypeName, "missingSampler0");
                 return Optional.empty();
             }
             Identifier textureLocation = ((TextureBindingAccessor) textureBinding).mcvulkanrt$location();
-            texture = RtTextureCatalog.registerDynamicTexture(
-                    Objects.requireNonNull(textureLocation, "renderType Sampler0 location")
+            Identifier checkedTextureLocation = Objects.requireNonNull(
+                    textureLocation,
+                    "renderType Sampler0 location"
             );
+            texture = RtTextureCatalog.registerDynamicTexture(
+                    checkedTextureLocation
+            );
+            textureSourceKind = "renderTypeSampler0";
+            textureSource = checkedTextureLocation.toString();
         }
 
-        String renderTypeName = Objects.requireNonNull(renderTypeAccessor.mcvulkanrt$name(), "renderType.name")
-                .toLowerCase(Locale.ROOT);
+        String normalizedRenderTypeName = renderTypeName.toLowerCase(Locale.ROOT);
         boolean translucent = renderType.hasBlending();
         boolean alphaCutout = texture.hasTransparentTexels()
-                && (renderTypeName.contains("cutout") || renderTypeName.contains("dissolve"));
-        int lightEmission = renderTypeName.contains("eyes") || renderTypeName.contains("emissive") ? 15 : 0;
-        int foilMode = renderTypeName.contains("glint") ? 1 : 0;
+                && (normalizedRenderTypeName.contains("cutout") || normalizedRenderTypeName.contains("dissolve"));
+        int lightEmission = normalizedRenderTypeName.contains("eyes")
+                || normalizedRenderTypeName.contains("emissive") ? 15 : 0;
+        int foilMode = normalizedRenderTypeName.contains("glint") ? 1 : 0;
         boolean tinted = tintedColor != -1;
         int tintRgba8 = tinted ? argbToRgba8(tintedColor) : 0xFFFF_FFFF;
         Matrix4f textureTransform = Objects.requireNonNull(
@@ -60,7 +75,8 @@ public final class VanillaModelMaterialResolver {
                 "renderType.textureTransform"
         ).createMatrix();
 
-        return Optional.of(new VanillaModelRenderStateAdapter.MaterialPass(
+        VanillaModelRenderStateAdapter.UvTransform uvTransform = uvTransform(textureTransform);
+        VanillaModelRenderStateAdapter.MaterialPass materialPass = new VanillaModelRenderStateAdapter.MaterialPass(
                 texture.textureId(),
                 tintRgba8,
                 tinted,
@@ -68,8 +84,22 @@ public final class VanillaModelMaterialResolver {
                 translucent,
                 lightEmission,
                 foilMode,
-                uvTransform(textureTransform)
-        ));
+                uvTransform
+        );
+        RtMaterialDiagnostics.vanillaModelMaterialResolved(
+                renderTypeName,
+                textureSourceKind,
+                textureSource,
+                texture.textureId(),
+                tintRgba8,
+                tinted,
+                alphaCutout,
+                translucent,
+                lightEmission,
+                foilMode,
+                uvTransform.wrap()
+        );
+        return Optional.of(materialPass);
     }
 
     static VanillaModelRenderStateAdapter.UvTransform uvTransform(Matrix4f matrix) {

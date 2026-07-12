@@ -5,10 +5,11 @@ import com.mojang.blaze3d.platform.FramerateLimitTracker;
 import net.minecraft.client.CloudStatus;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.LevelLoadingScreen;
-import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.WeatherEffectRenderer;
 import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
+import net.minecraft.client.renderer.chunk.CompiledSectionMesh;
+import net.minecraft.client.renderer.chunk.SectionMesh;
 import net.minecraft.client.renderer.fog.FogData;
 import net.minecraft.client.renderer.state.LightmapRenderState;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
@@ -40,18 +41,25 @@ import top.ceroxe.mcvulkanrt.renderer.MinecraftRenderDistancePolicy;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftFramePacingPolicy;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftSkySceneAdapter;
 import top.ceroxe.mcvulkanrt.renderer.RendererTelemetry;
+import top.ceroxe.mcvulkanrt.renderer.RendererCore;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
+import top.ceroxe.mcvulkanrt.renderer.RtForegroundAdmissionFlightRecorder;
+import top.ceroxe.mcvulkanrt.renderer.RtFirstFrontCausalityRecorder;
+import top.ceroxe.mcvulkanrt.renderer.RtTakeoverBridgeTelemetry;
+import top.ceroxe.mcvulkanrt.renderer.RtTakeoverTimeline;
 import top.ceroxe.mcvulkanrt.renderer.VanillaLightmapState;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMesher;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -94,7 +102,16 @@ public final class RenderObservationHooks {
     private static final AtomicLong hookErrors = new AtomicLong();
     private static final AtomicLong levelFrameStates = new AtomicLong();
     private static final AtomicLong lightmapStates = new AtomicLong();
-    private static final AtomicLong playerCompiledSectionReadySignals = new AtomicLong();
+    private static final AtomicLong backgroundPacketInvalidations = new AtomicLong();
+    private static final AtomicLong backgroundDeferredInvalidations = new AtomicLong();
+    private static final AtomicLong foregroundFirstAdmissions = new AtomicLong();
+    private static final AtomicLong foregroundContentAdmissions = new AtomicLong();
+    private static final AtomicLong foregroundReextractAfterEviction = new AtomicLong();
+    private static final AtomicLong foregroundSourceReuses = new AtomicLong();
+    private static final AtomicLong bootstrapPinClears = new AtomicLong();
+    private static final AtomicLong lightRefreshesCoveredByPendingChunkSnapshots = new AtomicLong();
+    private static final AtomicReference<ResidentWindowSnapshot> RESIDENT_WINDOW_SNAPSHOT =
+            new AtomicReference<>(ResidentWindowSnapshot.empty());
     private static final AtomicReference<RendererFrameState> LATEST_FRAME_STATE =
             new AtomicReference<>(RendererFrameState.unavailable());
     private static final AtomicReference<Set<SectionKey>> VISIBLE_SECTION_KEYS =
@@ -105,6 +122,8 @@ public final class RenderObservationHooks {
             new AtomicReference<>(Set.of());
     private static final AtomicReference<Set<ChunkKey>> SNAPSHOTTED_CHUNK_KEYS =
             new AtomicReference<>(Set.of());
+    private static final AtomicReference<Set<ChunkKey>> BACKGROUND_CHUNK_INVALIDATION_KEYS =
+            new AtomicReference<>(Set.of());
     private static final AtomicReference<ChunkKey> RESIDENT_WINDOW_CAMERA_CHUNK =
             new AtomicReference<>();
     private static final AtomicReference<ClientLevel> ACTIVE_LEVEL = new AtomicReference<>();
@@ -113,8 +132,14 @@ public final class RenderObservationHooks {
             new PendingChunkReplacements<>();
     private static final PendingChunkReplacements<LevelChunk> PENDING_RESIDENT_CHUNK_REPLACEMENTS =
             new PendingChunkReplacements<>();
+    private static final PendingChunkReplacements<LevelChunk> PENDING_UNCLASSIFIED_CHUNK_REPLACEMENTS =
+            new PendingChunkReplacements<>();
     private static final PendingSectionRefreshes<LevelChunk> PENDING_SECTION_REFRESHES =
             new PendingSectionRefreshes<>();
+    private static final RtTakeoverBridgeTelemetry TAKEOVER_BRIDGE_TELEMETRY =
+            new RtTakeoverBridgeTelemetry();
+    private static final AtomicReference<RtTakeoverBridgeTelemetry.Snapshot> COMPLETED_TAKEOVER_BRIDGE_FRAME =
+            new AtomicReference<>(TAKEOVER_BRIDGE_TELEMETRY.snapshot());
     private static final Vector3f MC_FORWARD = new Vector3f(0.0F, 0.0F, -1.0F);
     private static final Vector3f MC_LEFT = new Vector3f(-1.0F, 0.0F, 0.0F);
     private static final Vector3f MC_UP = new Vector3f(0.0F, 1.0F, 0.0F);
@@ -123,10 +148,37 @@ public final class RenderObservationHooks {
     }
 
     public static void frameStart(boolean tick) {
+        COMPLETED_TAKEOVER_BRIDGE_FRAME.set(
+                TAKEOVER_BRIDGE_TELEMETRY.beginFrame(MinecraftRenderFrameTiming.currentFrameSequence())
+        );
         MinecraftRenderDistancePolicy.applyDefault(Minecraft.getInstance());
         SectionMesher.enableMinecraftFluidOcclusionShapes();
         VanillaSubmitCaptureContext.frameStart();
-        invokeCore("frameStart", renderer -> renderer.onObservedFrameStart(tick));
+        boolean loadingScreenActive = levelLoadingScreenActive();
+        prewarmLoadingTerrain(loadingScreenActive);
+        invokeCore("frameStart", renderer -> {
+            renderer.onObservedLoadingScreenState(loadingScreenActive);
+            renderer.onObservedFrameStart(tick);
+        });
+    }
+
+    /** Called after vanilla LevelLoadingScreen has actually released its screen. */
+    public static void levelLoadingScreenHidden() {
+        RtFirstFrontCausalityRecorder.recordLifecycle("mcLoadingHidden", visibleSectionClassification());
+        invokeCore("levelLoadingScreenHidden", RendererCore::onObservedLoadingScreenHidden);
+    }
+
+    /**
+     * Records vanilla's level-ready edge. RT work is intentionally not advanced
+     * here: this callback shares Minecraft's render thread and used to duplicate
+     * the upload-boundary pump in the same frame.
+     */
+    public static void levelLoadingScreenReady() {
+        takeoverLifecycleEdge("loadingReadyObserved");
+    }
+
+    public static void takeoverLifecycleEdge(String edge) {
+        RtTakeoverTimeline.logEdge(edge, visibleSectionClassification());
     }
 
     public static void worldChanged(ClientLevel level) {
@@ -139,10 +191,18 @@ public final class RenderObservationHooks {
         VISIBLE_CHUNK_KEYS.set(Set.of());
         RESIDENT_CHUNK_KEYS.set(Set.of());
         SNAPSHOTTED_CHUNK_KEYS.set(Set.of());
+        BACKGROUND_CHUNK_INVALIDATION_KEYS.set(Set.of());
         RESIDENT_WINDOW_CAMERA_CHUNK.set(null);
         PENDING_CHUNK_REPLACEMENTS.clear();
         PENDING_RESIDENT_CHUNK_REPLACEMENTS.clear();
+        PENDING_UNCLASSIFIED_CHUNK_REPLACEMENTS.clear();
+        RESIDENT_WINDOW_SNAPSHOT.set(ResidentWindowSnapshot.empty());
         PENDING_SECTION_REFRESHES.clear();
+        lightRefreshesCoveredByPendingChunkSnapshots.set(0L);
+        TAKEOVER_BRIDGE_TELEMETRY.reset();
+        RtForegroundAdmissionFlightRecorder.reset();
+        RtFirstFrontCausalityRecorder.reset();
+        COMPLETED_TAKEOVER_BRIDGE_FRAME.set(TAKEOVER_BRIDGE_TELEMETRY.snapshot());
         VanillaSubmitCaptureContext.frameStart();
         invokeCore("worldChanged", top.ceroxe.mcvulkanrt.renderer.RendererCore::onObservedWorldChanged);
     }
@@ -169,8 +229,9 @@ public final class RenderObservationHooks {
     public static void frameEnd() {
         MinecraftRenderFrameTiming.beginStage(MinecraftRenderFrameTiming.Stage.FRAME_END_FLUSH);
         try {
-            flushPendingChunkReplacements(false);
-            if (!renderReplacementBootstrapPending()) {
+            boolean bootstrapPending = renderReplacementBootstrapPending();
+            flushPendingChunkReplacements(bootstrapPending);
+            if (!bootstrapPending) {
                 flushPendingResidentChunkReplacements(false);
             }
             flushPendingSectionRefreshes();
@@ -186,8 +247,17 @@ public final class RenderObservationHooks {
     }
 
     public static void prepareRtTerrainFrame(int renderDistanceSections) {
+        long start = System.nanoTime();
         boolean loadingScreenActive = levelLoadingScreenActive();
-        boolean bootstrapIngestionActive = loadingScreenActive || renderReplacementBootstrapPending();
+        /*
+         * LevelLoadingScreen belongs to Minecraft's player-section lifecycle. It can
+         * remain visible after the first complete RT front is committed, so using it
+         * as an ingestion permit turns background resident convergence into an
+         * unbounded render-thread transaction during RT ACTIVE. Bootstrap capacity
+         * exists solely to create that first complete front; steady-state frameEnd()
+         * owns all later bounded streaming.
+         */
+        boolean bootstrapIngestionActive = bootstrapIngestionActive(!renderReplacementBootstrapPending());
         if (bootstrapIngestionActive) {
             flushPendingChunkReplacements(true);
             flushPendingSectionRefreshes();
@@ -198,10 +268,46 @@ public final class RenderObservationHooks {
                 renderer -> renderer.onObservedTerrainFramePreparation(
                         checkedRenderDistance,
                         loadingScreenActive,
-                        PENDING_CHUNK_REPLACEMENTS.snapshotKeys(),
+                        pendingBridgeChunkKeys(
+                                PENDING_CHUNK_REPLACEMENTS.snapshotKeys(),
+                                PENDING_RESIDENT_CHUNK_REPLACEMENTS.snapshotKeys()
+                        ),
                         PENDING_SECTION_REFRESHES.snapshotKeys()
                 )
         );
+        TAKEOVER_BRIDGE_TELEMETRY.recordTerrainPrepare(System.nanoTime() - start);
+    }
+
+    /**
+     * Advances already-submitted bootstrap work at natural boundaries inside
+     * LevelRenderer.render(). This never waits for workers or the GPU; each call
+     * only merges completed CPU results and polls existing Vulkan submissions.
+     */
+    public static void pumpRtBootstrap() {
+        if (!renderReplacementBootstrapPending()) {
+            return;
+        }
+        long start = System.nanoTime();
+        try {
+            invokeCore("rtBootstrapPump", RendererCore::onObservedRtBootstrapPump);
+        } finally {
+            TAKEOVER_BRIDGE_TELEMETRY.recordBootstrapPump(System.nanoTime() - start);
+        }
+    }
+
+    static Set<ChunkKey> pendingBridgeChunkKeys(
+            Set<ChunkKey> foregroundChunkKeys,
+            Set<ChunkKey> residentChunkKeys
+    ) {
+        if (foregroundChunkKeys.isEmpty()) {
+            return Set.copyOf(residentChunkKeys);
+        }
+        if (residentChunkKeys.isEmpty()) {
+            return Set.copyOf(foregroundChunkKeys);
+        }
+        LinkedHashSet<ChunkKey> pendingChunkKeys = new LinkedHashSet<>(foregroundChunkKeys);
+        pendingChunkKeys.addAll(residentChunkKeys);
+        return Set.copyOf(pendingChunkKeys);
     }
 
     public static void gameLevelRenderStart() {
@@ -285,26 +391,118 @@ public final class RenderObservationHooks {
             return;
         }
         LinkedHashSet<SectionKey> keys = new LinkedHashSet<>();
+        LinkedHashSet<SectionKey> drawableKeys = new LinkedHashSet<>();
         for (SectionRenderDispatcher.RenderSection section : visibleSections) {
             if (section == null) {
                 continue;
             }
             long node = section.getSectionNode();
-            keys.add(new SectionKey(SectionPos.x(node), SectionPos.y(node), SectionPos.z(node)));
+            SectionKey key = new SectionKey(SectionPos.x(node), SectionPos.y(node), SectionPos.z(node));
+            keys.add(key);
+            SectionMesh mesh = section.getSectionMesh();
+            if (mesh != CompiledSectionMesh.UNCOMPILED
+                    && mesh != CompiledSectionMesh.EMPTY
+                    && mesh.hasRenderableLayers()) {
+                drawableKeys.add(key);
+            }
         }
         List<SectionKey> immutableKeys = List.copyOf(keys);
+        List<SectionKey> immutableDrawableKeys = List.copyOf(drawableKeys);
         Set<SectionKey> nextVisibleKeys = Set.copyOf(immutableKeys);
-        VISIBLE_SECTION_KEYS.set(nextVisibleKeys);
-        Set<ChunkKey> nextVisibleChunkKeys = ChunkColumnAdmission.visibleColumns(nextVisibleKeys);
-        Set<ChunkKey> previousVisibleChunkKeys = VISIBLE_CHUNK_KEYS.getAndSet(nextVisibleChunkKeys);
-        invoke("visibleSectionPins", telemetry -> telemetry.onVisibleSectionKeys(nextVisibleKeys));
-        invokeCore("visibleSections", renderer -> renderer.onObservedVisibleSections(immutableKeys));
-        if (!nextVisibleChunkKeys.equals(previousVisibleChunkKeys)) {
-            enqueueNewlyVisibleChunkColumns(ChunkColumnAdmission.enteredColumns(
-                    previousVisibleChunkKeys,
-                    nextVisibleChunkKeys
-            ));
+        RtForegroundAdmissionFlightRecorder.observeVisibleAuthority(nextVisibleKeys);
+        RtFirstFrontCausalityRecorder.recordLifecycle(
+                "mcAuthoritativeFrustum",
+                "visibleSections=" + nextVisibleKeys.size() + ", drawableSections=" + drawableKeys.size()
+        );
+        for (SectionKey key : nextVisibleKeys) {
+            RtFirstFrontCausalityRecorder.recordSectionKey(
+                    "mcVisibleAuthority",
+                    key,
+                    "visibleSections=" + nextVisibleKeys.size() + ", drawable=" + drawableKeys.contains(key)
+            );
         }
+        Set<SectionKey> previousVisibleSectionKeys = VISIBLE_SECTION_KEYS.getAndSet(nextVisibleKeys);
+        Set<ChunkKey> nextVisibleChunkKeys = ChunkColumnAdmission.visibleColumns(nextVisibleKeys);
+        VISIBLE_CHUNK_KEYS.set(nextVisibleChunkKeys);
+        invoke("visibleSectionPins", telemetry -> telemetry.onVisibleSectionKeys(nextVisibleKeys));
+        invokeCore(
+                "visibleSections",
+                renderer -> renderer.onObservedVisibleSections(immutableKeys, immutableDrawableKeys)
+        );
+        if (!nextVisibleChunkKeys.isEmpty()) {
+            clearBootstrapResidentChunkPins();
+        }
+        Set<ChunkKey> enteredVisibleChunkColumns = newlyVisibleChunkColumns(
+                previousVisibleSectionKeys, nextVisibleKeys
+        );
+        if (!enteredVisibleChunkColumns.isEmpty()) {
+            enqueueNewlyVisibleChunkColumns(enteredVisibleChunkColumns);
+        }
+        /*
+         * LevelExtractor has just published Minecraft's authoritative frustum.
+         * Queue and extract its newly visible chunk sources before pumping RT so
+         * the priority view installed above can select these sections in this
+         * same loading-covered frame. The old order pumped first and left the
+         * new foreground waiting for a later outer frame, which is exactly the
+         * post-loading 38 -> 49 -> 55 expansion observed by the flight recorder.
+         */
+    }
+
+    public static void frustumVisibleSectionsPublished(
+            Iterable<SectionRenderDispatcher.RenderSection> visibleSections
+    ) {
+        visibleSections(visibleSections);
+        RtTakeoverTimeline.logEdge("frustumPublished", visibleSectionClassification());
+    }
+
+    private static String visibleSectionClassification() {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft == null || minecraft.levelRenderer == null) {
+            return "visible=0, uncompiled=0, empty=0, drawable=0";
+        }
+        int visible = 0;
+        int uncompiled = 0;
+        int empty = 0;
+        int drawable = 0;
+        List<SectionKey> uncompiledKeys = new java.util.ArrayList<>();
+        List<SectionKey> drawableKeys = new java.util.ArrayList<>();
+        for (SectionRenderDispatcher.RenderSection section : minecraft.levelRenderer.visibleSections()) {
+            if (section == null) {
+                continue;
+            }
+            visible++;
+            SectionMesh mesh = section.getSectionMesh();
+            long sectionNode = section.getSectionNode();
+            SectionKey key = new SectionKey(
+                    SectionPos.x(sectionNode),
+                    SectionPos.y(sectionNode),
+                    SectionPos.z(sectionNode)
+            );
+            if (mesh == CompiledSectionMesh.UNCOMPILED) {
+                uncompiled++;
+                uncompiledKeys.add(key);
+            } else if (mesh == CompiledSectionMesh.EMPTY) {
+                empty++;
+            } else if (mesh.hasRenderableLayers()) {
+                drawable++;
+                drawableKeys.add(key);
+            } else {
+                empty++;
+            }
+        }
+        return "visible=" + visible
+                + ", uncompiled=" + uncompiled
+                + ", empty=" + empty
+                + ", drawable=" + drawable
+                + ", uncompiledKeys=" + diagnosticKeys(uncompiledKeys)
+                + ", drawableKeys=" + diagnosticKeys(drawableKeys);
+    }
+
+    private static String diagnosticKeys(List<SectionKey> keys) {
+        if (keys.size() <= 32) {
+            return keys.toString();
+        }
+        return keys.subList(0, 32) + "...(" + keys.size() + " total)";
     }
 
     private static CameraFluidMedium cameraFluidMedium(Vec3 cameraPos) {
@@ -618,38 +816,28 @@ public final class RenderObservationHooks {
     }
 
     public static boolean tryReplaceLevelRender(RenderTarget mainRenderTarget) {
+        long start = System.nanoTime();
         try {
-            return MCVulkanRT.renderer().tryReplaceLevelRender(
-                    mainRenderTarget,
-                    RenderObservationHooks::signalPlayerCompiledSectionReadyAfterRtPresentation
-            );
+            return MCVulkanRT.renderer().tryReplaceLevelRender(mainRenderTarget);
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
                 MCVulkanRT.LOGGER.warn("observation hook failed: hook=levelRendererReplacement, failures={}", count, throwable);
             }
             return false;
+        } finally {
+            TAKEOVER_BRIDGE_TELEMETRY.recordReplacement(System.nanoTime() - start);
         }
     }
 
-    public static void runVanillaPlayerCompiledSectionCallback(Runnable callback) {
-        if (callback == null) {
-            return;
-        }
-        if (shouldDeferVanillaPlayerCompiledSectionCallback(
-                levelLoadingScreenActive(),
-                requiresRtLoadingHandoff()
-        )) {
-            return;
-        }
-        callback.run();
+    /** Snapshot of the bridge work associated with the current Minecraft outer frame. */
+    public static RtTakeoverBridgeTelemetry.Snapshot takeoverBridgeTelemetrySnapshot() {
+        return TAKEOVER_BRIDGE_TELEMETRY.snapshot();
     }
 
-    static boolean shouldDeferVanillaPlayerCompiledSectionCallback(
-            boolean loadingScreenActive,
-            boolean rtLoadingHandoffRequired
-    ) {
-        return loadingScreenActive && rtLoadingHandoffRequired;
+    /** Completed bridge work for the outer Minecraft frame that just ended. */
+    public static RtTakeoverBridgeTelemetry.Snapshot completedTakeoverBridgeTelemetrySnapshot() {
+        return COMPLETED_TAKEOVER_BRIDGE_FRAME.get();
     }
 
     public static boolean renderReplacementOwnsWorldTail() {
@@ -664,36 +852,39 @@ public final class RenderObservationHooks {
         }
     }
 
-    private static void signalPlayerCompiledSectionReadyAfterRtPresentation() {
-        Minecraft minecraft = Minecraft.getInstance();
-        if (minecraft == null) {
-            return;
-        }
-        ClientPacketListener connection = minecraft.getConnection();
-        if (connection == null) {
-            return;
-        }
-        Runnable callback = connection.getPlayerCompiledSectionCallback();
-        if (callback == null) {
-            return;
-        }
-
-        callback.run();
-        long signals = playerCompiledSectionReadySignals.incrementAndGet();
-        if (signals <= 4 || signals % ERROR_LOG_INTERVAL == 0L) {
-            MCVulkanRT.LOGGER.info(
-                    "rt replacement signalled Minecraft player compiled section ready after presented frame: signals={}",
-                    signals
-            );
-        }
-    }
-
     public static void sectionDirtyWithNeighbors(int sectionX, int sectionY, int sectionZ) {
         invoke("sectionDirtyWithNeighbors", telemetry -> telemetry.onSectionDirtyWithNeighbors(sectionX, sectionY, sectionZ));
     }
 
     public static void sectionDirty(ClientLevel level, int sectionX, int sectionY, int sectionZ) {
-        enqueueSectionRefresh(level, sectionX, sectionY, sectionZ);
+        ChunkKey chunkKey = new ChunkKey(sectionX, sectionZ);
+        if (shouldEnqueueLightSectionRefresh(hasPendingChunkSnapshot(chunkKey))) {
+            enqueueSectionRefresh(
+                    level,
+                    sectionX,
+                    sectionY,
+                    sectionZ,
+                    SceneUpdateBatch.sourceFlagsForRenderDirty()
+            );
+            return;
+        }
+        lightRefreshesCoveredByPendingChunkSnapshots.incrementAndGet();
+    }
+
+    /**
+     * A pending complete chunk snapshot is extracted after Minecraft has applied
+     * queued light data, so it already captures the section's final sky/block
+     * light values. Once that snapshot has drained, later light notifications
+     * must remain independent refreshes.
+     */
+    static boolean shouldEnqueueLightSectionRefresh(boolean completeChunkSnapshotPending) {
+        return !completeChunkSnapshotPending;
+    }
+
+    private static boolean hasPendingChunkSnapshot(ChunkKey chunkKey) {
+        return PENDING_CHUNK_REPLACEMENTS.contains(chunkKey)
+                || PENDING_RESIDENT_CHUNK_REPLACEMENTS.contains(chunkKey)
+                || PENDING_UNCLASSIFIED_CHUNK_REPLACEMENTS.contains(chunkKey);
     }
 
     public static void sectionDirtyWithNeighbors(ClientLevel level, int sectionX, int sectionY, int sectionZ) {
@@ -743,17 +934,13 @@ public final class RenderObservationHooks {
             return;
         }
 
-        int sectionY = Math.floorDiv(pos.getY(), SectionVoxelSnapshot.SECTION_SIZE);
-        ChunkPos chunkPos = chunk.getPos();
-        SectionKey sectionKey = new SectionKey(chunkPos.x(), sectionY, chunkPos.z());
-        invoke("blockStateChanged.sectionSnapshot", telemetry -> {
-            var snapshot = CHUNK_SECTION_EXTRACTOR.extractSection(chunk, sectionY);
-            if (snapshot.isPresent()) {
-                telemetry.onBlockMutationSectionSnapshot(snapshot.get());
-            } else {
-                telemetry.onBlockMutationSectionRemoved(sectionKey);
-            }
-        });
+        /*
+         * LevelChunk.setBlockState also materializes packet/world data and can
+         * fire tens of thousands of times before one frame boundary. Vanilla
+         * records section dirtiness and compiles once later; mirror that here.
+         * PendingSectionRefreshes coalesces writes by SectionKey and preserves
+         * the stronger mutation source for RT scheduling.
+         */
         enqueueBlockDirtyRefreshes(clientLevel, pos);
     }
 
@@ -772,17 +959,15 @@ public final class RenderObservationHooks {
         ChunkPos pos = chunk.getPos();
         ChunkKey chunkKey = new ChunkKey(pos.x(), pos.z());
         RendererFrameState frameState = LATEST_FRAME_STATE.get();
+        if (frameState == null || !frameState.valid()) {
+            PENDING_UNCLASSIFIED_CHUNK_REPLACEMENTS.enqueue(chunkKey, chunk);
+            return;
+        }
         if (ChunkColumnAdmission.admitsPacket(chunkKey, VISIBLE_CHUNK_KEYS.get(), frameState)) {
             enqueueForegroundChunkReplacement(chunkKey, chunk, true);
             return;
         }
-        if (ChunkColumnAdmission.withinResidentDistance(
-                chunkKey,
-                frameState,
-                MinecraftRenderDistancePolicy.DEFAULT_RENDER_DISTANCE_CHUNKS
-        )) {
-            PENDING_RESIDENT_CHUNK_REPLACEMENTS.enqueue(chunkKey, chunk);
-        }
+        markBackgroundChunkInvalidation(chunkKey, false);
     }
 
     static boolean isClientRenderSceneChunk(LevelChunk chunk) {
@@ -800,16 +985,38 @@ public final class RenderObservationHooks {
         ChunkKey chunkKey = new ChunkKey(pos.x(), pos.z());
         PENDING_CHUNK_REPLACEMENTS.discard(chunkKey);
         PENDING_RESIDENT_CHUNK_REPLACEMENTS.discard(chunkKey);
+        PENDING_UNCLASSIFIED_CHUNK_REPLACEMENTS.discard(chunkKey);
+        removeBackgroundChunkInvalidation(chunkKey);
         removeResidentChunkKey(chunkKey);
         removeSnapshottedChunkKey(chunkKey);
         invoke("chunkDropped", telemetry -> telemetry.onChunkUnload(pos.x(), pos.z()));
     }
 
     private static void flushPendingChunkReplacements(boolean bootstrapIngestionActive) {
+        long start = System.nanoTime();
+        int before = PENDING_CHUNK_REPLACEMENTS.pendingChunks();
         if (!PENDING_CHUNK_REPLACEMENTS.hasPending()) {
+            TAKEOVER_BRIDGE_TELEMETRY.recordForegroundChunkFlush(0L, before, before);
             return;
         }
-        int maxChunks = chunkSnapshotBudgetThisFrame(rendererBacklogSnapshot(), bootstrapIngestionActive);
+        Set<SectionKey> extractionTargetKeys = bootstrapIngestionActive
+                ? bootstrapForegroundSectionKeys()
+                : VISIBLE_SECTION_KEYS.get();
+        if (extractionTargetKeys.isEmpty()) {
+            extractionTargetKeys = VISIBLE_SECTION_KEYS.get();
+        }
+        int maxChunks = foregroundChunkSnapshotBudget(
+                chunkSnapshotBudgetThisFrame(rendererBacklogSnapshot(), bootstrapIngestionActive),
+                bootstrapIngestionActive,
+                extractionTargetKeys
+        );
+        for (ChunkKey key : PENDING_CHUNK_REPLACEMENTS.snapshotKeys()) {
+            RtForegroundAdmissionFlightRecorder.recordChunk(
+                    key,
+                    "chunkFlushCandidate",
+                    "bootstrap=" + bootstrapIngestionActive + ", pending=" + before + ", maxChunks=" + maxChunks
+            );
+        }
         long deadlineNanos = flushDeadlineNanos(
                 bootstrapIngestionActive
                         ? DEFAULT_LOADING_MAX_CHUNK_FLUSH_MICROS_PER_FRAME
@@ -817,17 +1024,39 @@ public final class RenderObservationHooks {
         );
         RendererFrameState frameState = LATEST_FRAME_STATE.get();
         int processedChunks = 0;
+        boolean deadlineReached = false;
+        boolean drainReturnedNoCandidate = false;
+        List<PendingChunk<LevelChunk>> drainedChunks = new ArrayList<>();
         while (processedChunks < maxChunks) {
             PendingChunk<LevelChunk> chunk = PENDING_CHUNK_REPLACEMENTS.drainOne(frameState);
             if (chunk == null) {
-                return;
+                drainReturnedNoCandidate = true;
+                break;
             }
-            flushPendingChunkReplacement(chunk);
+            drainedChunks.add(chunk);
             processedChunks++;
             if (processedChunks > 0 && System.nanoTime() >= deadlineNanos) {
-                return;
+                deadlineReached = true;
+                break;
             }
         }
+        flushPendingChunkReplacementBatch(drainedChunks, extractionTargetKeys);
+        String deferredReason = deadlineReached
+                ? "timeBudget"
+                : (processedChunks >= maxChunks ? "chunkCountBudget" : "drainReturnedNoCandidate");
+        for (ChunkKey key : PENDING_CHUNK_REPLACEMENTS.snapshotKeys()) {
+            RtForegroundAdmissionFlightRecorder.recordChunk(
+                    key,
+                    "chunkFlushDeferred",
+                    "reason=" + deferredReason + ", processed=" + processedChunks
+                            + ", maxChunks=" + maxChunks + ", drainReturnedNoCandidate=" + drainReturnedNoCandidate
+            );
+        }
+        TAKEOVER_BRIDGE_TELEMETRY.recordForegroundChunkFlush(
+                System.nanoTime() - start,
+                before,
+                PENDING_CHUNK_REPLACEMENTS.pendingChunks()
+        );
     }
 
     private static void flushPendingChunkReplacement(PendingChunk<LevelChunk> pending) {
@@ -838,8 +1067,86 @@ public final class RenderObservationHooks {
         addSnapshottedChunkKey(pending.key());
     }
 
+    private static void flushPendingChunkReplacementBatch(
+            List<PendingChunk<LevelChunk>> pendingChunks,
+            Set<SectionKey> extractionTargetKeys
+    ) {
+        if (pendingChunks.isEmpty()) {
+            return;
+        }
+        flushPendingForegroundSectionReplacementBatch(pendingChunks, extractionTargetKeys);
+    }
+
+    private static void flushPendingForegroundSectionReplacementBatch(
+            List<PendingChunk<LevelChunk>> pendingChunks,
+            Set<SectionKey> extractionTargetKeys
+    ) {
+        Objects.requireNonNull(extractionTargetKeys, "extractionTargetKeys");
+        List<ChunkSnapshot> snapshots = new ArrayList<>(pendingChunks.size());
+        Set<SectionKey> requestedSectionKeys = new LinkedHashSet<>();
+        for (PendingChunk<LevelChunk> pending : pendingChunks) {
+            Set<SectionKey> requestedForChunk = new LinkedHashSet<>();
+            for (SectionKey key : extractionTargetKeys) {
+                if (key.chunkKey().equals(pending.key())) {
+                    requestedForChunk.add(key);
+                }
+            }
+            if (!requestedForChunk.isEmpty()) {
+                long extractionStartNanos = System.nanoTime();
+                for (SectionKey key : requestedForChunk) {
+                    RtFirstFrontCausalityRecorder.recordSectionKey(
+                            "bridgeExtractionStarted",
+                            key,
+                            "chunk=" + pending.key() + ", requestedSections=" + requestedForChunk.size()
+                    );
+                }
+                RtForegroundAdmissionFlightRecorder.recordChunk(
+                        pending.key(),
+                        "foregroundSectionExtractionStart",
+                        "requestedSections=" + requestedForChunk.size()
+                );
+                ChunkSnapshot snapshot = CHUNK_SECTION_EXTRACTOR.extractSections(
+                        pending.value(), requestedForChunk
+                );
+                snapshots.add(snapshot);
+                requestedSectionKeys.addAll(requestedForChunk);
+                long extractionMicros = (System.nanoTime() - extractionStartNanos) / 1_000L;
+                for (SectionKey key : requestedForChunk) {
+                    RtFirstFrontCausalityRecorder.recordSectionKey(
+                            "bridgeExtractionCompleted",
+                            key,
+                            "chunk=" + pending.key() + ", extractionMicros=" + extractionMicros
+                    );
+                }
+                RtForegroundAdmissionFlightRecorder.recordChunkSnapshot(
+                    snapshot,
+                    "foregroundSectionExtractionComplete",
+                    "requestedSections=" + requestedForChunk.size()
+                                + ", extractionMicros=" + extractionMicros
+                );
+            } else {
+                markBackgroundChunkInvalidation(pending.key(), true);
+            }
+        }
+        if (!requestedSectionKeys.isEmpty()) {
+            invoke("foregroundSectionSnapshotBatch", telemetry ->
+                    telemetry.onForegroundSectionSnapshotReplacements(snapshots, requestedSectionKeys)
+            );
+            for (SectionKey key : requestedSectionKeys) {
+                RtFirstFrontCausalityRecorder.recordSectionKey(
+                        "bridgeSceneDatabasePublished",
+                        key,
+                        "batchChunks=" + snapshots.size()
+                );
+            }
+        }
+    }
+
     private static void flushPendingResidentChunkReplacements(boolean bootstrapIngestionActive) {
+        long start = System.nanoTime();
+        int before = PENDING_RESIDENT_CHUNK_REPLACEMENTS.pendingChunks();
         if (!PENDING_RESIDENT_CHUNK_REPLACEMENTS.hasPending()) {
+            TAKEOVER_BRIDGE_TELEMETRY.recordResidentChunkFlush(0L, before, before);
             return;
         }
         RendererUpdateLoop.BacklogSnapshot backlog = rendererBacklogSnapshot();
@@ -851,20 +1158,33 @@ public final class RenderObservationHooks {
         );
         RendererFrameState frameState = LATEST_FRAME_STATE.get();
         int processedChunks = 0;
+        List<PendingChunk<LevelChunk>> drainedChunks = new ArrayList<>();
         while (processedChunks < maxChunks) {
             PendingChunk<LevelChunk> pending = PENDING_RESIDENT_CHUNK_REPLACEMENTS.drainOne(frameState);
             if (pending == null) {
-                return;
+                break;
             }
-            flushPendingChunkReplacement(pending);
+            drainedChunks.add(pending);
             processedChunks++;
             if (System.nanoTime() >= deadlineNanos) {
-                return;
+                break;
             }
         }
+        flushPendingChunkReplacementBatch(drainedChunks, VISIBLE_SECTION_KEYS.get());
+        TAKEOVER_BRIDGE_TELEMETRY.recordResidentChunkFlush(
+                System.nanoTime() - start,
+                before,
+                PENDING_RESIDENT_CHUNK_REPLACEMENTS.pendingChunks()
+        );
     }
 
-    private static void enqueueSectionRefresh(ClientLevel level, int sectionX, int sectionY, int sectionZ) {
+    private static void enqueueSectionRefresh(
+            ClientLevel level,
+            int sectionX,
+            int sectionY,
+            int sectionZ,
+            int sourceFlags
+    ) {
         if (level == null || !level.hasChunk(sectionX, sectionZ)) {
             return;
         }
@@ -875,7 +1195,7 @@ public final class RenderObservationHooks {
         try {
             LevelChunk chunk = level.getChunk(sectionX, sectionZ);
             if (chunk != null) {
-                PENDING_SECTION_REFRESHES.enqueue(key, chunk, sectionY);
+                PENDING_SECTION_REFRESHES.enqueue(key, chunk, sectionY, sourceFlags);
             }
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
@@ -893,7 +1213,10 @@ public final class RenderObservationHooks {
     }
 
     private static void flushPendingSectionRefreshes() {
+        long start = System.nanoTime();
+        int before = PENDING_SECTION_REFRESHES.pendingSections();
         if (!PENDING_SECTION_REFRESHES.hasPending()) {
+            TAKEOVER_BRIDGE_TELEMETRY.recordSectionRefreshFlush(0L, before, before);
             return;
         }
         int maxSections = dirtySectionRefreshBudgetThisFrame(rendererBacklogSnapshot());
@@ -903,21 +1226,41 @@ public final class RenderObservationHooks {
         while (processedSections < maxSections) {
             PendingSectionRefresh<LevelChunk> refresh = PENDING_SECTION_REFRESHES.drainOne(frameState);
             if (refresh == null) {
+                TAKEOVER_BRIDGE_TELEMETRY.recordSectionRefreshFlush(
+                        System.nanoTime() - start,
+                        before,
+                        PENDING_SECTION_REFRESHES.pendingSections()
+                );
                 return;
             }
             flushPendingSectionRefresh(refresh);
             processedSections++;
             if (processedSections > 0 && System.nanoTime() >= deadlineNanos) {
+                TAKEOVER_BRIDGE_TELEMETRY.recordSectionRefreshFlush(
+                        System.nanoTime() - start,
+                        before,
+                        PENDING_SECTION_REFRESHES.pendingSections()
+                );
                 return;
             }
         }
+        TAKEOVER_BRIDGE_TELEMETRY.recordSectionRefreshFlush(
+                System.nanoTime() - start,
+                before,
+                PENDING_SECTION_REFRESHES.pendingSections()
+        );
     }
 
     private static void flushPendingSectionRefresh(PendingSectionRefresh<LevelChunk> refresh) {
         invoke("renderDirtySectionRefresh", telemetry -> {
             var snapshot = CHUNK_SECTION_EXTRACTOR.extractSection(refresh.value(), refresh.sectionY());
-            if (snapshot.isPresent()) {
+            boolean blockMutation = (refresh.sourceFlags() & SceneUpdateBatch.SOURCE_BLOCK_MUTATION) != 0;
+            if (snapshot.isPresent() && blockMutation) {
+                telemetry.onBlockMutationSectionSnapshot(snapshot.get());
+            } else if (snapshot.isPresent()) {
                 telemetry.onRenderDirtySectionSnapshot(snapshot.get());
+            } else if (blockMutation) {
+                telemetry.onBlockMutationSectionRemoved(refresh.key());
             } else {
                 telemetry.onRenderDirtySectionRemoved(refresh.key());
             }
@@ -931,16 +1274,23 @@ public final class RenderObservationHooks {
         Minecraft minecraft = Minecraft.getInstance();
         ClientLevel level = minecraft == null ? null : minecraft.level;
         if (level == null) {
+            for (ChunkKey chunkKey : chunkKeys) {
+                RtForegroundAdmissionFlightRecorder.recordChunk(chunkKey, "visibleChunkRejected", "reason=noClientLevel");
+            }
             return;
         }
         for (ChunkKey chunkKey : chunkKeys) {
             if (!level.hasChunk(chunkKey.x(), chunkKey.z())) {
+                RtForegroundAdmissionFlightRecorder.recordChunk(chunkKey, "visibleChunkRejected", "reason=notResident");
                 continue;
             }
             try {
                 LevelChunk chunk = level.getChunk(chunkKey.x(), chunkKey.z());
                 if (chunk != null) {
+                    RtForegroundAdmissionFlightRecorder.recordChunk(chunkKey, "visibleChunkSource", "result=resident");
                     enqueueForegroundChunkReplacement(chunkKey, chunk, false);
+                } else {
+                    RtForegroundAdmissionFlightRecorder.recordChunk(chunkKey, "visibleChunkRejected", "reason=nullChunk");
                 }
             } catch (RuntimeException | LinkageError throwable) {
                 long count = hookErrors.incrementAndGet();
@@ -957,22 +1307,84 @@ public final class RenderObservationHooks {
         }
     }
 
+    static Set<ChunkKey> newlyVisibleChunkColumns(
+            Set<SectionKey> previousVisibleSectionKeys,
+            Set<SectionKey> nextVisibleSectionKeys
+    ) {
+        Objects.requireNonNull(previousVisibleSectionKeys, "previousVisibleSectionKeys");
+        Objects.requireNonNull(nextVisibleSectionKeys, "nextVisibleSectionKeys");
+        Set<SectionKey> enteredVisibleSectionKeys = new HashSet<>(nextVisibleSectionKeys);
+        enteredVisibleSectionKeys.removeAll(previousVisibleSectionKeys);
+        return ChunkColumnAdmission.visibleColumns(enteredVisibleSectionKeys);
+    }
+
     private static void enqueueForegroundChunkReplacement(
             ChunkKey chunkKey,
             LevelChunk chunk,
             boolean contentChanged
     ) {
-        addResidentChunkKey(chunkKey);
+        boolean alreadySnapshotted = SNAPSHOTTED_CHUNK_KEYS.get().contains(chunkKey);
+        boolean sourceStillResident = hasResidentChunkSource(chunkKey);
+        boolean residentPending = PENDING_RESIDENT_CHUNK_REPLACEMENTS.contains(chunkKey);
+        boolean backgroundInvalidated = consumeBackgroundChunkInvalidation(chunkKey);
+        boolean effectiveContentChanged = contentChanged || backgroundInvalidated;
+        if (shouldPromoteResidentSnapshotToForeground(alreadySnapshotted, residentPending)) {
+            PENDING_RESIDENT_CHUNK_REPLACEMENTS.discard(chunkKey);
+            PENDING_CHUNK_REPLACEMENTS.enqueue(chunkKey, chunk);
+            RtForegroundAdmissionFlightRecorder.recordChunk(
+                    chunkKey, "foregroundChunkAdmission", "action=promoteResidentPending"
+            );
+            return;
+        }
         if (!shouldEnqueueChunkSnapshot(
-                SNAPSHOTTED_CHUNK_KEYS.get().contains(chunkKey),
+                alreadySnapshotted,
+                sourceStillResident,
                 PENDING_CHUNK_REPLACEMENTS.contains(chunkKey),
-                PENDING_RESIDENT_CHUNK_REPLACEMENTS.contains(chunkKey),
-                contentChanged
+                residentPending,
+                effectiveContentChanged
         )) {
+            if (alreadySnapshotted && sourceStillResident) {
+                foregroundSourceReuses.incrementAndGet();
+            }
+            RtForegroundAdmissionFlightRecorder.recordChunk(
+                    chunkKey,
+                    "foregroundChunkAdmission",
+                    "action=reuseOrAlreadyPending, alreadySnapshotted=" + alreadySnapshotted
+                            + ", sourceStillResident=" + sourceStillResident
+                            + ", foregroundPending=" + PENDING_CHUNK_REPLACEMENTS.contains(chunkKey)
+                            + ", residentPending=" + residentPending
+                            + ", contentChanged=" + effectiveContentChanged
+            );
             return;
         }
         PENDING_RESIDENT_CHUNK_REPLACEMENTS.discard(chunkKey);
         PENDING_CHUNK_REPLACEMENTS.enqueue(chunkKey, chunk);
+        RtForegroundAdmissionFlightRecorder.recordChunk(
+                chunkKey,
+                "foregroundChunkAdmission",
+                "action=enqueue, alreadySnapshotted=" + alreadySnapshotted
+                        + ", sourceStillResident=" + sourceStillResident
+                        + ", residentPending=" + residentPending
+                        + ", contentChanged=" + effectiveContentChanged
+        );
+        if (effectiveContentChanged) {
+            foregroundContentAdmissions.incrementAndGet();
+        } else if (alreadySnapshotted) {
+            foregroundReextractAfterEviction.incrementAndGet();
+        } else {
+            foregroundFirstAdmissions.incrementAndGet();
+        }
+    }
+
+    static boolean shouldEnqueueChunkSnapshot(
+            boolean alreadySnapshotted,
+            boolean sourceStillResident,
+            boolean foregroundPending,
+            boolean residentPending,
+            boolean contentChanged
+    ) {
+        return contentChanged || ((!alreadySnapshotted || !sourceStillResident)
+                && !foregroundPending && !residentPending);
     }
 
     static boolean shouldEnqueueChunkSnapshot(
@@ -981,13 +1393,27 @@ public final class RenderObservationHooks {
             boolean residentPending,
             boolean contentChanged
     ) {
-        return contentChanged || (!alreadySnapshotted && !foregroundPending && !residentPending);
+        return shouldEnqueueChunkSnapshot(
+                alreadySnapshotted,
+                true,
+                foregroundPending,
+                residentPending,
+                contentChanged
+        );
+    }
+
+    static boolean shouldPromoteResidentSnapshotToForeground(
+            boolean alreadySnapshotted,
+            boolean residentPending
+    ) {
+        return !alreadySnapshotted && residentPending;
     }
 
     private static void refreshResidentChunkWindow(RendererFrameState frameState) {
         if (frameState == null || !frameState.valid()) {
             return;
         }
+        classifyDeferredChunkPackets(frameState);
         ChunkKey cameraChunk = new ChunkKey(
                 blockToChunkCoord(frameState.cameraX()),
                 blockToChunkCoord(frameState.cameraZ())
@@ -1001,28 +1427,25 @@ public final class RenderObservationHooks {
             return;
         }
 
+        Set<ChunkKey> previousResidentChunkKeys = RESIDENT_CHUNK_KEYS.get();
+        Set<ChunkKey> visibleChunkKeys = VISIBLE_CHUNK_KEYS.get();
         LinkedHashSet<ChunkKey> residentChunkKeys = new LinkedHashSet<>();
-        int radius = MinecraftRenderDistancePolicy.DEFAULT_RENDER_DISTANCE_CHUNKS;
-        for (int chunkZ = cameraChunk.z() - radius; chunkZ <= cameraChunk.z() + radius; chunkZ++) {
-            for (int chunkX = cameraChunk.x() - radius; chunkX <= cameraChunk.x() + radius; chunkX++) {
+        int scannedLoadedChunks = 0;
+        int residentOnlyChunks = 0;
+        int newlyQueuedResidentChunks = 0;
+        if (visibleChunkKeys.isEmpty()) {
+            int radius = ChunkColumnAdmission.cameraBootstrapRadiusChunks();
+            for (int chunkZ = cameraChunk.z() - radius; chunkZ <= cameraChunk.z() + radius; chunkZ++) {
+                for (int chunkX = cameraChunk.x() - radius; chunkX <= cameraChunk.x() + radius; chunkX++) {
                 if (!level.hasChunk(chunkX, chunkZ)) {
                     continue;
                 }
                 try {
-                    LevelChunk chunk = level.getChunk(chunkX, chunkZ);
-                    if (chunk == null) {
-                        continue;
-                    }
                     ChunkKey chunkKey = new ChunkKey(chunkX, chunkZ);
                     residentChunkKeys.add(chunkKey);
-                    if (!VISIBLE_CHUNK_KEYS.get().contains(chunkKey)
-                            && shouldEnqueueChunkSnapshot(
-                            SNAPSHOTTED_CHUNK_KEYS.get().contains(chunkKey),
-                            PENDING_CHUNK_REPLACEMENTS.contains(chunkKey),
-                            PENDING_RESIDENT_CHUNK_REPLACEMENTS.contains(chunkKey),
-                            false
-                    )) {
-                        PENDING_RESIDENT_CHUNK_REPLACEMENTS.enqueue(chunkKey, chunk);
+                    scannedLoadedChunks++;
+                    if (!visibleChunkKeys.contains(chunkKey)) {
+                        residentOnlyChunks++;
                     }
                 } catch (RuntimeException | LinkageError throwable) {
                     long count = hookErrors.incrementAndGet();
@@ -1037,27 +1460,110 @@ public final class RenderObservationHooks {
                     }
                 }
             }
+            }
         }
         Set<ChunkKey> immutableResidentChunkKeys = Set.copyOf(residentChunkKeys);
+        int enteredChunks = differenceSize(immutableResidentChunkKeys, previousResidentChunkKeys);
+        int leftChunks = differenceSize(previousResidentChunkKeys, immutableResidentChunkKeys);
         RESIDENT_CHUNK_KEYS.set(immutableResidentChunkKeys);
         RESIDENT_WINDOW_CAMERA_CHUNK.set(cameraChunk);
+        RESIDENT_WINDOW_SNAPSHOT.set(new ResidentWindowSnapshot(
+                scannedLoadedChunks,
+                visibleChunkKeys.size(),
+                residentOnlyChunks,
+                enteredChunks,
+                leftChunks,
+                newlyQueuedResidentChunks
+        ));
         invoke("residentChunkPins", telemetry -> telemetry.onResidentChunkKeys(immutableResidentChunkKeys));
     }
 
-    private static void addResidentChunkKey(ChunkKey chunkKey) {
-        while (true) {
-            Set<ChunkKey> previous = RESIDENT_CHUNK_KEYS.get();
-            if (previous.contains(chunkKey)) {
-                return;
-            }
-            LinkedHashSet<ChunkKey> next = new LinkedHashSet<>(previous);
-            next.add(chunkKey);
-            Set<ChunkKey> immutableNext = Set.copyOf(next);
-            if (RESIDENT_CHUNK_KEYS.compareAndSet(previous, immutableNext)) {
-                invoke("residentChunkPins", telemetry -> telemetry.onResidentChunkKeys(immutableNext));
-                return;
+    public static BridgeOwnershipSnapshot bridgeOwnershipSnapshot() {
+        return new BridgeOwnershipSnapshot(
+                VISIBLE_CHUNK_KEYS.get(),
+                RESIDENT_CHUNK_KEYS.get(),
+                SNAPSHOTTED_CHUNK_KEYS.get(),
+                BACKGROUND_CHUNK_INVALIDATION_KEYS.get(),
+                PENDING_CHUNK_REPLACEMENTS.snapshotKeys(),
+                PENDING_RESIDENT_CHUNK_REPLACEMENTS.snapshotKeys(),
+                PENDING_UNCLASSIFIED_CHUNK_REPLACEMENTS.snapshotKeys(),
+                PENDING_SECTION_REFRESHES.snapshotKeys(),
+                RESIDENT_WINDOW_SNAPSHOT.get(),
+                backgroundPacketInvalidations.get(),
+                backgroundDeferredInvalidations.get(),
+                foregroundFirstAdmissions.get(),
+                foregroundContentAdmissions.get(),
+                foregroundReextractAfterEviction.get(),
+                foregroundSourceReuses.get(),
+                bootstrapPinClears.get(),
+                lightRefreshesCoveredByPendingChunkSnapshots.get()
+        );
+    }
+
+    private static int differenceSize(Set<ChunkKey> left, Set<ChunkKey> right) {
+        int count = 0;
+        for (ChunkKey key : left) {
+            if (!right.contains(key)) {
+                count++;
             }
         }
+        return count;
+    }
+
+    private static void classifyDeferredChunkPackets(RendererFrameState frameState) {
+        Set<ChunkKey> admittedKeys = ChunkColumnAdmission.foregroundColumnsAfterCameraAvailable(
+                PENDING_UNCLASSIFIED_CHUNK_REPLACEMENTS.snapshotKeys(),
+                VISIBLE_CHUNK_KEYS.get(),
+                frameState
+        );
+        classifyDeferredChunkPackets(admittedKeys, admittedKeys, frameState);
+    }
+
+    private static void classifyDeferredChunkPackets(Set<ChunkKey> admittedKeys, RendererFrameState frameState) {
+        classifyDeferredChunkPackets(admittedKeys, Set.of(), frameState);
+    }
+
+    private static void classifyDeferredChunkPackets(
+            Set<ChunkKey> admittedKeys,
+            Set<ChunkKey> bootstrapForegroundKeys,
+            RendererFrameState frameState
+    ) {
+        while (PENDING_UNCLASSIFIED_CHUNK_REPLACEMENTS.hasPending()) {
+            PendingChunk<LevelChunk> pending = PENDING_UNCLASSIFIED_CHUNK_REPLACEMENTS.drainOne(frameState);
+            if (pending == null) {
+                break;
+            }
+            if (admittedKeys.contains(pending.key()) && bootstrapForegroundKeys.contains(pending.key())) {
+                enqueueForegroundChunkReplacement(pending.key(), pending.value(), true);
+            } else {
+                markBackgroundChunkInvalidation(pending.key(), true);
+            }
+        }
+    }
+
+    private static void prewarmLoadingTerrain(boolean loadingScreenActive) {
+        if (!loadingScreenActive || !renderReplacementBootstrapPending()) {
+            return;
+        }
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft == null || minecraft.player == null || minecraft.level == null) {
+            return;
+        }
+        ChunkKey playerChunk = new ChunkKey(
+                blockToChunkCoord(minecraft.player.getX()),
+                blockToChunkCoord(minecraft.player.getZ())
+        );
+        Set<ChunkKey> bootstrapForegroundKeys = ChunkColumnAdmission.bootstrapForegroundColumnsAround(
+                PENDING_UNCLASSIFIED_CHUNK_REPLACEMENTS.snapshotKeys(),
+                playerChunk
+        );
+        classifyDeferredChunkPackets(
+                bootstrapForegroundKeys,
+                bootstrapForegroundKeys,
+                RendererFrameState.unavailable()
+        );
+        flushPendingChunkReplacements(true);
+        flushPendingSectionRefreshes();
     }
 
     private static void removeResidentChunkKey(ChunkKey chunkKey) {
@@ -1082,6 +1588,61 @@ public final class RenderObservationHooks {
 
     private static void removeSnapshottedChunkKey(ChunkKey chunkKey) {
         updateChunkKeySet(SNAPSHOTTED_CHUNK_KEYS, chunkKey, false);
+    }
+
+    private static void markBackgroundChunkInvalidation(ChunkKey chunkKey, boolean deferred) {
+        Objects.requireNonNull(chunkKey, "chunkKey");
+        updateChunkKeySet(BACKGROUND_CHUNK_INVALIDATION_KEYS, chunkKey, true);
+        if (deferred) {
+            backgroundDeferredInvalidations.incrementAndGet();
+        } else {
+            backgroundPacketInvalidations.incrementAndGet();
+        }
+    }
+
+    private static boolean consumeBackgroundChunkInvalidation(ChunkKey chunkKey) {
+        Objects.requireNonNull(chunkKey, "chunkKey");
+        while (true) {
+            Set<ChunkKey> previous = BACKGROUND_CHUNK_INVALIDATION_KEYS.get();
+            if (!previous.contains(chunkKey)) {
+                return false;
+            }
+            LinkedHashSet<ChunkKey> next = new LinkedHashSet<>(previous);
+            next.remove(chunkKey);
+            if (BACKGROUND_CHUNK_INVALIDATION_KEYS.compareAndSet(previous, Set.copyOf(next))) {
+                return true;
+            }
+        }
+    }
+
+    private static void removeBackgroundChunkInvalidation(ChunkKey chunkKey) {
+        updateChunkKeySet(BACKGROUND_CHUNK_INVALIDATION_KEYS, chunkKey, false);
+    }
+
+    private static boolean hasResidentChunkSource(ChunkKey chunkKey) {
+        try {
+            return MCVulkanRT.renderer().telemetry().hasResidentChunkSource(chunkKey);
+        } catch (RuntimeException | LinkageError throwable) {
+            long count = hookErrors.incrementAndGet();
+            if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
+                MCVulkanRT.LOGGER.warn(
+                        "observation hook failed: hook=hasResidentChunkSource, chunk=({}, {}), failures={}",
+                        chunkKey.x(),
+                        chunkKey.z(),
+                        count,
+                        throwable
+                );
+            }
+            return false;
+        }
+    }
+
+    private static void clearBootstrapResidentChunkPins() {
+        Set<ChunkKey> previous = RESIDENT_CHUNK_KEYS.getAndSet(Set.of());
+        if (!previous.isEmpty()) {
+            bootstrapPinClears.incrementAndGet();
+            invoke("residentChunkPins", telemetry -> telemetry.onResidentChunkKeys(Set.of()));
+        }
     }
 
     private static void updateChunkKeySet(
@@ -1146,11 +1707,14 @@ public final class RenderObservationHooks {
         int maxChunks = loadingScreenActive
                 ? Math.max(DEFAULT_LOADING_MAX_CHUNK_SNAPSHOTS_PER_FRAME, maxChunkSnapshotsPerFrame())
                 : maxChunkSnapshotsPerFrame();
+        if (loadingScreenActive) {
+            return maxChunks;
+        }
         if (maxChunks <= 1) {
             return 1;
         }
         if (effectiveBacklog.isCpuBackpressured()) {
-            return loadingScreenActive ? Math.min(2, maxChunks) : 1;
+            return 1;
         }
         if (effectiveBacklog.hasLargeSceneBacklog()) {
             return Math.max(1, maxChunks / 4);
@@ -1182,20 +1746,58 @@ public final class RenderObservationHooks {
         }
     }
 
-    private static boolean requiresRtLoadingHandoff() {
+    private static Set<SectionKey> bootstrapForegroundSectionKeys() {
         try {
-            return MCVulkanRT.renderer().requiresRtLoadingHandoff();
+            return MCVulkanRT.renderer().bootstrapForegroundSectionKeys();
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
                 MCVulkanRT.LOGGER.warn(
-                        "observation hook failed: hook=requiresRtLoadingHandoff, failures={}",
+                        "observation hook failed: hook=bootstrapForegroundSectionKeys, failures={}",
                         count,
                         throwable
                 );
             }
-            return false;
+            return Set.of();
         }
+    }
+
+    static int foregroundChunkSnapshotBudget(
+            int boundedFrameBudget,
+            boolean bootstrapIngestionActive,
+            Set<SectionKey> frozenForegroundSectionKeys
+    ) {
+        if (boundedFrameBudget <= 0) {
+            throw new IllegalArgumentException("boundedFrameBudget must be positive");
+        }
+        Objects.requireNonNull(frozenForegroundSectionKeys, "frozenForegroundSectionKeys");
+        if (!bootstrapIngestionActive || frozenForegroundSectionKeys.isEmpty()) {
+            return boundedFrameBudget;
+        }
+        /*
+         * A frozen first front is one finite transaction. Splitting adjacent
+         * columns at the generic streaming quota publishes an incomplete
+         * neighborhood, then immediately supersedes the first CPU generation
+         * when the remainder arrives. Admit every owning column together; later
+         * visible growth is excluded because it is not part of the frozen set.
+         */
+        return Math.max(
+                boundedFrameBudget,
+                ChunkColumnAdmission.visibleColumns(frozenForegroundSectionKeys).size()
+        );
+    }
+
+    /**
+     * High-throughput terrain extraction is permitted only before a complete RT
+     * front has committed. Vanilla may keep LevelLoadingScreen visible after that
+     * point, but it must not reactivate bootstrap work on Minecraft's render thread.
+     */
+    static boolean bootstrapIngestionActive(boolean completeRtFrontCommitted) {
+        return !completeRtFrontCommitted;
+    }
+
+    static boolean shouldPumpLoadingBootstrap(boolean loadingScreenActive, boolean bootstrapPending) {
+        return loadingScreenActive && bootstrapPending;
     }
 
     static int dirtySectionRefreshBudgetThisFrame(RendererUpdateLoop.BacklogSnapshot backlog) {
@@ -1232,7 +1834,13 @@ public final class RenderObservationHooks {
         for (int dx = -1; dx <= 1; dx++) {
             for (int dy = -1; dy <= 1; dy++) {
                 for (int dz = -1; dz <= 1; dz++) {
-                    enqueueSectionRefresh(level, sectionX + dx, sectionY + dy, sectionZ + dz);
+                    enqueueSectionRefresh(
+                            level,
+                            sectionX + dx,
+                            sectionY + dy,
+                            sectionZ + dz,
+                            SceneUpdateBatch.sourceFlagsForRenderDirty()
+                    );
                 }
             }
         }
@@ -1243,7 +1851,13 @@ public final class RenderObservationHooks {
             return;
         }
         for (SectionKey key : dirtySectionKeysForBlockMutation(pos)) {
-            enqueueSectionRefresh(level, key.x(), key.y(), key.z());
+            enqueueSectionRefresh(
+                    level,
+                    key.x(),
+                    key.y(),
+                    key.z(),
+                    SceneUpdateBatch.sourceFlagsForBlockMutation()
+            );
         }
     }
 
@@ -1460,6 +2074,91 @@ public final class RenderObservationHooks {
         }
     }
 
+    public record ResidentWindowSnapshot(
+            int scannedLoadedChunks,
+            int visibleChunks,
+            int residentOnlyChunks,
+            int enteredChunks,
+            int leftChunks,
+            int newlyQueuedResidentChunks
+    ) {
+        public ResidentWindowSnapshot {
+            if (scannedLoadedChunks < 0 || visibleChunks < 0 || residentOnlyChunks < 0
+                    || enteredChunks < 0 || leftChunks < 0 || newlyQueuedResidentChunks < 0) {
+                throw new IllegalArgumentException("resident window counts must not be negative");
+            }
+        }
+
+        static ResidentWindowSnapshot empty() {
+            return new ResidentWindowSnapshot(0, 0, 0, 0, 0, 0);
+        }
+    }
+
+    public record BridgeOwnershipSnapshot(
+            Set<ChunkKey> visibleChunkKeys,
+            Set<ChunkKey> residentChunkKeys,
+            Set<ChunkKey> snapshottedChunkKeys,
+            Set<ChunkKey> backgroundInvalidationKeys,
+            Set<ChunkKey> pendingForegroundChunkKeys,
+            Set<ChunkKey> pendingResidentChunkKeys,
+            Set<ChunkKey> pendingUnclassifiedChunkKeys,
+            Set<SectionKey> pendingSectionRefreshKeys,
+            ResidentWindowSnapshot residentWindow,
+            long backgroundPacketInvalidations,
+            long backgroundDeferredInvalidations,
+            long foregroundFirstAdmissions,
+            long foregroundContentAdmissions,
+            long foregroundReextractAfterEviction,
+            long foregroundSourceReuses,
+            long bootstrapPinClears,
+            long lightRefreshesCoveredByPendingChunkSnapshots
+    ) {
+        public BridgeOwnershipSnapshot {
+            visibleChunkKeys = Set.copyOf(visibleChunkKeys);
+            residentChunkKeys = Set.copyOf(residentChunkKeys);
+            snapshottedChunkKeys = Set.copyOf(snapshottedChunkKeys);
+            backgroundInvalidationKeys = Set.copyOf(backgroundInvalidationKeys);
+            pendingForegroundChunkKeys = Set.copyOf(pendingForegroundChunkKeys);
+            pendingResidentChunkKeys = Set.copyOf(pendingResidentChunkKeys);
+            pendingUnclassifiedChunkKeys = Set.copyOf(pendingUnclassifiedChunkKeys);
+            pendingSectionRefreshKeys = Set.copyOf(pendingSectionRefreshKeys);
+            residentWindow = Objects.requireNonNull(residentWindow, "residentWindow");
+            if (backgroundPacketInvalidations < 0L || backgroundDeferredInvalidations < 0L
+                    || foregroundFirstAdmissions < 0L || foregroundContentAdmissions < 0L
+                    || foregroundReextractAfterEviction < 0L || foregroundSourceReuses < 0L
+                    || bootstrapPinClears < 0L || lightRefreshesCoveredByPendingChunkSnapshots < 0L) {
+                throw new IllegalArgumentException("bridge ownership counters must not be negative");
+            }
+        }
+
+        public String asLogFragment() {
+            return "bridgeOwnership{visibleChunks=" + visibleChunkKeys.size()
+                    + ", residentChunks=" + residentChunkKeys.size()
+                    + ", residentOnlyChunks=" + differenceSize(residentChunkKeys, visibleChunkKeys)
+                    + ", snapshottedChunks=" + snapshottedChunkKeys.size()
+                    + ", backgroundInvalidationKeys=" + backgroundInvalidationKeys.size()
+                    + ", pendingForegroundChunks=" + pendingForegroundChunkKeys.size()
+                    + ", pendingResidentChunks=" + pendingResidentChunkKeys.size()
+                    + ", pendingUnclassifiedChunks=" + pendingUnclassifiedChunkKeys.size()
+                    + ", pendingSectionRefreshes=" + pendingSectionRefreshKeys.size()
+                    + ", lastScan=loaded:" + residentWindow.scannedLoadedChunks()
+                    + ",visible:" + residentWindow.visibleChunks()
+                    + ",residentOnly:" + residentWindow.residentOnlyChunks()
+                    + ",entered:" + residentWindow.enteredChunks()
+                    + ",left:" + residentWindow.leftChunks()
+                    + ",queuedResident:" + residentWindow.newlyQueuedResidentChunks()
+                    + ", admissions=backgroundPacket:" + backgroundPacketInvalidations
+                    + ",backgroundDeferred:" + backgroundDeferredInvalidations
+                    + ",foregroundFirst:" + foregroundFirstAdmissions
+                    + ",foregroundContent:" + foregroundContentAdmissions
+                    + ",foregroundAfterEviction:" + foregroundReextractAfterEviction
+                    + ",foregroundReuse:" + foregroundSourceReuses
+                    + ",bootstrapPinClears:" + bootstrapPinClears
+                    + ",lightRefreshesCoveredByChunk:" + lightRefreshesCoveredByPendingChunkSnapshots
+                    + "}";
+        }
+    }
+
     static final class PendingChunkReplacements<T> {
         private final LinkedHashMap<ChunkKey, PendingChunk<T>> pendingChunks = new LinkedHashMap<>();
         private long nextPendingSequence = 1L;
@@ -1616,13 +2315,20 @@ public final class RenderObservationHooks {
         private long nextPendingSequence = 1L;
         private long cameraPriorityDrainFrames;
 
-        synchronized void enqueue(SectionKey key, T value, int sectionY) {
+        synchronized void enqueue(SectionKey key, T value, int sectionY, int sourceFlags) {
             if (key == null || value == null) {
                 throw new IllegalArgumentException("pending section refresh requires key and value");
             }
+            if ((sourceFlags & (SceneUpdateBatch.SOURCE_RENDER_DIRTY | SceneUpdateBatch.SOURCE_BLOCK_MUTATION)) == 0) {
+                throw new IllegalArgumentException("pending section refresh requires a supported dirty source");
+            }
             PendingSectionRefresh<T> previous = pendingSections.get(key);
             long sequence = previous == null ? nextPendingSequence() : previous.sequence();
-            pendingSections.put(key, new PendingSectionRefresh<>(key, value, sectionY, sequence));
+            int mergedSourceFlags = sourceFlags | (previous == null ? 0 : previous.sourceFlags());
+            pendingSections.put(
+                    key,
+                    new PendingSectionRefresh<>(key, value, sectionY, mergedSourceFlags, sequence)
+            );
         }
 
         synchronized List<PendingSectionRefresh<T>> drain(int maxSections, RendererFrameState frameState) {
@@ -1738,6 +2444,7 @@ public final class RenderObservationHooks {
                         pending.key(),
                         pending.value(),
                         pending.sectionY(),
+                        pending.sourceFlags(),
                         sequence++
                 ));
             }
@@ -1745,13 +2452,16 @@ public final class RenderObservationHooks {
         }
     }
 
-    record PendingSectionRefresh<T>(SectionKey key, T value, int sectionY, long sequence) {
+    record PendingSectionRefresh<T>(SectionKey key, T value, int sectionY, int sourceFlags, long sequence) {
         PendingSectionRefresh {
             if (key == null || value == null) {
                 throw new IllegalArgumentException("pending section refresh requires key and value");
             }
             if (sectionY != key.y()) {
                 throw new IllegalArgumentException("pending section refresh sectionY must match key");
+            }
+            if ((sourceFlags & (SceneUpdateBatch.SOURCE_RENDER_DIRTY | SceneUpdateBatch.SOURCE_BLOCK_MUTATION)) == 0) {
+                throw new IllegalArgumentException("pending section refresh requires a supported dirty source");
             }
             if (sequence <= 0L) {
                 throw new IllegalArgumentException("sequence must be positive");

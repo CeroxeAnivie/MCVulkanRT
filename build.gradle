@@ -6,6 +6,15 @@ plugins {
 group = project.mod_group
 version = project.mod_version
 
+def buildRevision = providers.exec {
+    commandLine 'git', 'rev-parse', '--verify', '--short=12', 'HEAD'
+    ignoreExitValue = true
+}.standardOutput.asText.map { output ->
+    def revision = output.trim()
+    revision.isEmpty() ? 'unknown' : revision
+}.getOrElse('unknown')
+def buildEpochMillis = System.currentTimeMillis().toString()
+
 base {
     archivesName = project.archives_base_name
 }
@@ -54,7 +63,9 @@ tasks.withType(ProcessResources).configureEach {
             mod_name      : project.mod_name,
             minecraft     : project.minecraft_version,
             loader_version: project.loader_version,
-            java_version  : project.java_version
+            java_version  : project.java_version,
+            build_revision: buildRevision,
+            build_epoch_millis: buildEpochMillis
     ])
     filesMatching('fabric.mod.json') {
         expand([
@@ -63,7 +74,16 @@ tasks.withType(ProcessResources).configureEach {
                 mod_name      : project.mod_name,
                 minecraft     : project.minecraft_version,
                 loader_version: project.loader_version,
-                java_version  : project.java_version
+                java_version  : project.java_version,
+                build_revision: buildRevision,
+                build_epoch_millis: buildEpochMillis
+        ])
+    }
+    filesMatching('mcvulkanrt-build.properties') {
+        expand([
+                version           : project.version,
+                build_revision    : buildRevision,
+                build_epoch_millis: buildEpochMillis
         ])
     }
 }
@@ -181,6 +201,22 @@ tasks.register('rendererUpdateLoopSelfTest', JavaExec) {
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoopSelfTest'
+}
+
+tasks.register('rtTakeoverFlightRecorderSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs dependency-free self checks for fixed-capacity takeover causality capture.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RtTakeoverFlightRecorderSelfTest'
+}
+
+tasks.register('rtFirstFrontCausalityRecorderSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies the smoke-only cross-layer first-front recorder contract.'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RtFirstFrontCausalityRecorderSelfTest'
+    jvmArgs '-Dmcvulkanrt.takeoverFlightRecorder.enabled=true'
 }
 
 tasks.register('dynamicRenderSceneCollectorSelfTest', JavaExec) {
@@ -395,4 +431,6 @@ tasks.named('check') {
     dependsOn tasks.named('sceneDatabaseSelfTest')
     dependsOn tasks.named('rtTextureCatalogSelfTest')
     dependsOn tasks.named('rendererUpdateLoopSelfTest')
+    dependsOn tasks.named('rtTakeoverFlightRecorderSelfTest')
+    dependsOn tasks.named('rtFirstFrontCausalityRecorderSelfTest')
 }

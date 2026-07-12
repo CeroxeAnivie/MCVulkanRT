@@ -44,7 +44,7 @@ public final class MinecraftRenderFrameTiming {
             sample.clear();
             return;
         }
-        sample.begin(System.nanoTime());
+        sample.begin(System.nanoTime(), observedFrames.get());
     }
 
     public static void beginStage(Stage stage) {
@@ -123,6 +123,17 @@ public final class MinecraftRenderFrameTiming {
                 + "}";
     }
 
+    /** Latest completed sampled outer frame. The value stays invalid until the first sample ends. */
+    public static FrameSummary latest() {
+        return latest;
+    }
+
+    /** Correlation id for the outer frame currently being observed on this thread. */
+    public static long currentFrameSequence() {
+        FrameSample sample = CURRENT.get();
+        return sample.active() ? sample.frameSequence() : 0L;
+    }
+
     private static boolean enabled() {
         return MinecraftFramePacingPolicy.booleanProperty(ENABLED_PROPERTY, true);
     }
@@ -193,9 +204,11 @@ public final class MinecraftRenderFrameTiming {
         private final long[] stageStarts = new long[Stage.values().length];
         private final long[] stageNanos = new long[Stage.values().length];
         private long frameStartNanos;
+        private long frameSequence;
 
-        private void begin(long now) {
+        private void begin(long now, long sequence) {
             frameStartNanos = now;
+            frameSequence = sequence;
             Arrays.fill(stageStarts, 0L);
             Arrays.fill(stageNanos, 0L);
         }
@@ -204,8 +217,13 @@ public final class MinecraftRenderFrameTiming {
             return frameStartNanos > 0L;
         }
 
+        private long frameSequence() {
+            return frameSequence;
+        }
+
         private void clear() {
             frameStartNanos = 0L;
+            frameSequence = 0L;
             Arrays.fill(stageStarts, 0L);
         }
 
@@ -232,19 +250,23 @@ public final class MinecraftRenderFrameTiming {
             for (Stage stage : Stage.values()) {
                 endStage(stage, now);
             }
-            FrameSummary summary = new FrameSummary(now - frameStartNanos, stageNanos.clone(), true);
+            FrameSummary summary = new FrameSummary(frameSequence, now - frameStartNanos, stageNanos.clone(), true);
             frameStartNanos = 0L;
+            frameSequence = 0L;
             return summary;
         }
     }
 
-    public record FrameSummary(long totalNanos, long[] stageNanos, boolean valid) {
+    public record FrameSummary(long frameSequence, long totalNanos, long[] stageNanos, boolean valid) {
         public FrameSummary {
+            if (frameSequence < 0L) {
+                throw new IllegalArgumentException("frameSequence must not be negative");
+            }
             stageNanos = stageNanos == null ? new long[Stage.values().length] : stageNanos.clone();
         }
 
         static FrameSummary empty() {
-            return new FrameSummary(0L, new long[Stage.values().length], false);
+            return new FrameSummary(0L, 0L, new long[Stage.values().length], false);
         }
 
         long stageNanos(Stage stage) {
@@ -261,7 +283,8 @@ public final class MinecraftRenderFrameTiming {
                 accounted += Math.max(0L, nanos);
             }
             long unaccounted = Math.max(0L, totalNanos - accounted);
-            return "frame{valid=" + valid
+            return "frame{seq=" + frameSequence
+                    + ", valid=" + valid
                     + ", totalMicros=" + nanosToMicros(totalNanos)
                     + ", configureMicros=" + nanosToMicros(stageNanos[Stage.CONFIGURE.ordinal()])
                     + ", acquireMicros=" + nanosToMicros(stageNanos[Stage.ACQUIRE.ordinal()])

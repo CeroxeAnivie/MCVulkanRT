@@ -120,9 +120,7 @@ public record RendererFrameUpdate(
         } else if (materialResult != null || geometryResult != null || meshResult != null) {
             throw new IllegalArgumentException("empty frame update must not carry cache apply results");
         }
-        RendererFrameCommitPlan derivedPlan =
-                RendererFrameCommitPlan.from(batch, materialResult, meshResult, dynamicScene);
-        if (!commitPlan.equals(derivedPlan)) {
+        if (!commitPlan.matchesPayload(batch, materialResult, meshResult, dynamicScene)) {
             throw new IllegalArgumentException("frame commit plan must match frame update payload");
         }
     }

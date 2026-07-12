@@ -8,6 +8,7 @@
     "GlSurfaceMixin",
     "GameRendererMixin",
     "GuiMixin",
+    "LevelLoadingScreenMixin",
     "LightmapMixin",
     "FramerateLimitTrackerMixin",
     "LevelExtractorMixin",

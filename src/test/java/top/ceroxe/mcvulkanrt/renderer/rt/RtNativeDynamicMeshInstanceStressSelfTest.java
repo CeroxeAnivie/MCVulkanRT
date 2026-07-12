@@ -100,6 +100,7 @@ public final class RtNativeDynamicMeshInstanceStressSelfTest {
             RtFrameSnapshot initialSnapshot = pumpUntilFresh(
                     rtCore,
                     2L,
+                    1L,
                     INSTANCE_COUNT,
                     Variant.WARM,
                     "initial shared-asset scene"
@@ -122,6 +123,7 @@ public final class RtNativeDynamicMeshInstanceStressSelfTest {
                 RtFrameSnapshot snapshot = pumpUntilFresh(
                         rtCore,
                         sequence,
+                        2L + cycle,
                         INSTANCE_COUNT,
                         variant,
                         "shared-asset update cycle " + cycle
@@ -166,7 +168,7 @@ public final class RtNativeDynamicMeshInstanceStressSelfTest {
                             List.of()
                     )
             ));
-            pumpUntilFresh(rtCore, clearSequence, 0, null, "shared-asset clear");
+            pumpUntilFresh(rtCore, clearSequence, 80_000L, 0, null, "shared-asset clear");
             String dynamicAfterClear = componentSummary(
                     rtCore.summary().asLogFragment(),
                     "dynamicBlasCache"
@@ -188,6 +190,7 @@ public final class RtNativeDynamicMeshInstanceStressSelfTest {
             lastSnapshot = pumpUntilFresh(
                     rtCore,
                     readdSequence,
+                    80_001L,
                     INSTANCE_COUNT,
                     Variant.COOL,
                     "shared-asset cache reuse"
@@ -228,6 +231,7 @@ public final class RtNativeDynamicMeshInstanceStressSelfTest {
     private static RtFrameSnapshot pumpUntilFresh(
             GuardedRtCore rtCore,
             long minimumSequence,
+            long minimumDynamicSceneRevision,
             int expectedDynamicInstances,
             Variant expectedVariant,
             String label
@@ -239,6 +243,7 @@ public final class RtNativeDynamicMeshInstanceStressSelfTest {
             RtSceneReadiness readiness = rtCore.sceneReadiness();
             if (snapshot != null
                     && snapshot.frameStateSequence() >= minimumSequence
+                    && snapshot.boundTlasDynamicSceneRevision() >= minimumDynamicSceneRevision
                     && readiness.builtRevisionIsCurrent()
                     && readiness.observedDynamicInstances() == expectedDynamicInstances
                     && readiness.builtDynamicInstances() == expectedDynamicInstances) {

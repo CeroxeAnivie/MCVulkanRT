@@ -48,7 +48,15 @@ public final class SectionMaterialCache {
         return applyPrepared(batch, encodedBatch, MaterialFacts.fromEncoded(encodedBatch.values()));
     }
 
-    private ApplyResult applyPrepared(
+    public ApplyResult applyPrepared(
+            SceneUpdateBatch batch,
+            Map<SectionKey, SectionEncodedSnapshot> encodedBatch,
+            MaterialFacts batchFacts
+    ) {
+        return applyPreparedInternal(batch, encodedBatch, batchFacts);
+    }
+
+    private ApplyResult applyPreparedInternal(
             SceneUpdateBatch batch,
             Map<SectionKey, SectionEncodedSnapshot> encodedBatch,
             MaterialFacts batchFacts
@@ -228,6 +236,27 @@ public final class SectionMaterialCache {
                 builder.add(encoded);
             }
             return builder.build();
+        }
+
+        public static MaterialFacts fromEncoded(SectionEncodedSnapshot encodedSection) {
+            Objects.requireNonNull(encodedSection, "encodedSection");
+            Builder builder = new Builder();
+            builder.add(encodedSection);
+            return builder.build();
+        }
+
+        public MaterialFacts plus(MaterialFacts other) {
+            Objects.requireNonNull(other, "other");
+            return new MaterialFacts(
+                    Math.addExact(sections, other.sections),
+                    Math.addExact(blocks, other.blocks),
+                    Math.addExact(visibleBlocks, other.visibleBlocks),
+                    Math.addExact(airBlocks, other.airBlocks),
+                    Math.addExact(fluidBlocks, other.fluidBlocks),
+                    Math.addExact(emissiveBlocks, other.emissiveBlocks),
+                    Math.addExact(mapColorBlocks, other.mapColorBlocks),
+                    Math.addExact(missingMapColorVisibleBlocks, other.missingMapColorVisibleBlocks)
+            );
         }
 
         public double visibleMapColorCoverage() {

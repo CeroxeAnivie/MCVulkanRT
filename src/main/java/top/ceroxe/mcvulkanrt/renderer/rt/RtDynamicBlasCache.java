@@ -25,6 +25,7 @@ import java.util.Set;
  */
 final class RtDynamicBlasCache implements AutoCloseable {
     private static final int MAX_CACHED_ASSET_BLASES = 1024;
+    private static final int MAX_PENDING_ASSET_BUILDS = 16;
 
     private final VkDevice device;
     private final long allocator;
@@ -36,8 +37,9 @@ final class RtDynamicBlasCache implements AutoCloseable {
     private RtAccelerationStructure dynamicBlas;
     private RtSceneMaterialTable.SectionMaterial dynamicMaterial;
     private PendingDynamicBlasBuild pendingBuild;
-    private PendingAssetBlasBuild pendingAssetBuild;
+    private final LinkedHashMap<Long, PendingAssetBlasBuild> pendingAssetBuilds = new LinkedHashMap<>();
     private List<DynamicRenderScene.DynamicPrimitive> activeMeshInstances = List.of();
+    private DynamicRenderScene activeScene = DynamicRenderScene.empty();
     /*
      * Instance revision advances for transform/material/layout changes and drives
      * TLAS refreshes. Geometry revision advances only when a BLAS address can
@@ -97,6 +99,7 @@ final class RtDynamicBlasCache implements AutoCloseable {
             return false;
         }
         latestObservedSceneRevision = Math.max(latestObservedSceneRevision, scene.revision());
+        activeScene = scene;
 
         boolean changed = updateMeshInstances(scene);
 
@@ -185,19 +188,22 @@ final class RtDynamicBlasCache implements AutoCloseable {
     }
 
     private void queueAssetBuild(DynamicMeshAsset asset, AssetBlasEntry cached) {
-        DynamicMeshAsset pendingAsset = pendingAssetBuild == null ? null : pendingAssetBuild.asset();
+        PendingAssetBlasBuild pending = pendingAssetBuilds.get(asset.id());
+        DynamicMeshAsset pendingAsset = pending == null ? null : pending.asset();
         DynamicMeshAsset cachedAsset = cached == null ? null : cached.asset();
         queuedAssetBuilds.offer(asset, pendingAsset, cachedAsset);
     }
 
     private void submitNextAssetBuild() {
-        if (pendingAssetBuild != null) {
-            return;
-        }
-        while (!queuedAssetBuilds.isEmpty()) {
+        while (pendingAssetBuilds.size() < MAX_PENDING_ASSET_BUILDS && !queuedAssetBuilds.isEmpty()) {
             DynamicMeshAsset asset = queuedAssetBuilds.poll();
             AssetBlasEntry cached = assetBlases.get(asset.id());
             if (cached != null && cached.asset().equals(asset)) {
+                continue;
+            }
+            if (pendingAssetBuilds.containsKey(asset.id())) {
+                queuedAssetBuilds.offer(asset, pendingAssetBuilds.get(asset.id()).asset(),
+                        cached == null ? null : cached.asset());
                 continue;
             }
             if (cached != null) {
@@ -212,9 +218,8 @@ final class RtDynamicBlasCache implements AutoCloseable {
                             scratchAlignmentBytes,
                             mesh
                     );
-            pendingAssetBuild = new PendingAssetBlasBuild(asset, submission);
+            pendingAssetBuilds.put(asset.id(), new PendingAssetBlasBuild(asset, submission));
             submittedBuilds++;
-            return;
         }
     }
 
@@ -254,45 +259,45 @@ final class RtDynamicBlasCache implements AutoCloseable {
     }
 
     private void processAssetBuild() {
-        PendingAssetBlasBuild pending = pendingAssetBuild;
-        if (pending == null) {
-            return;
-        }
-        RtAccelerationStructure.CompletedDynamicBlasBuild completed = pending.submission().completeIfReady();
-        if (completed == null) {
-            buildPollsNotReady++;
-            return;
-        }
-        pendingAssetBuild = null;
-        recordCompletedBuild(completed);
-        AssetBlasEntry previous = assetBlases.get(pending.asset().id());
-        DynamicMeshAsset queuedReplacement = queuedAssetBuilds.asset(pending.asset().id());
-        boolean superseded;
-        try {
-            superseded = assetBuildWasSuperseded(pending.asset(), previous, queuedReplacement);
-        } catch (RuntimeException ex) {
-            try {
-                completed.accelerationStructure().close();
-            } catch (RuntimeException closeFailure) {
-                ex.addSuppressed(closeFailure);
+        Iterator<Map.Entry<Long, PendingAssetBlasBuild>> iterator = pendingAssetBuilds.entrySet().iterator();
+        while (iterator.hasNext()) {
+            PendingAssetBlasBuild pending = iterator.next().getValue();
+            RtAccelerationStructure.CompletedDynamicBlasBuild completed = pending.submission().completeIfReady();
+            if (completed == null) {
+                buildPollsNotReady++;
+                continue;
             }
-            throw ex;
+            iterator.remove();
+            recordCompletedBuild(completed);
+            AssetBlasEntry previous = assetBlases.get(pending.asset().id());
+            DynamicMeshAsset queuedReplacement = queuedAssetBuilds.asset(pending.asset().id());
+            boolean superseded;
+            try {
+                superseded = assetBuildWasSuperseded(pending.asset(), previous, queuedReplacement);
+            } catch (RuntimeException ex) {
+                try {
+                    completed.accelerationStructure().close();
+                } catch (RuntimeException closeFailure) {
+                    ex.addSuppressed(closeFailure);
+                }
+                throw ex;
+            }
+            if (superseded) {
+                discardedCompletedBuilds++;
+                completed.accelerationStructure().close();
+                continue;
+            }
+            if (previous != null) {
+                retireDynamicBlas(revision + 1L, previous.blas());
+            }
+            assetBlases.put(
+                    pending.asset().id(),
+                    new AssetBlasEntry(pending.asset(), completed.accelerationStructure(), latestObservedSceneRevision)
+            );
+            totalTrianglesBuilt += completed.mesh().triangleCount();
+            revision++;
+            geometryRevision++;
         }
-        if (superseded) {
-            discardedCompletedBuilds++;
-            completed.accelerationStructure().close();
-            return;
-        }
-        if (previous != null) {
-            retireDynamicBlas(revision + 1L, previous.blas());
-        }
-        assetBlases.put(
-                pending.asset().id(),
-                new AssetBlasEntry(pending.asset(), completed.accelerationStructure(), latestObservedSceneRevision)
-        );
-        totalTrianglesBuilt += completed.mesh().triangleCount();
-        revision++;
-        geometryRevision++;
         trimInactiveAssetCache(activeAssetIds());
     }
 
@@ -391,6 +396,7 @@ final class RtDynamicBlasCache implements AutoCloseable {
                     topologyRevision,
                     geometryRevision,
                     latestObservedSceneRevision,
+                    activeScene,
                     hasPendingBuild() || missingActiveAsset
             );
         }
@@ -399,6 +405,7 @@ final class RtDynamicBlasCache implements AutoCloseable {
                 topologyRevision,
                 geometryRevision,
                 latestObservedSceneRevision,
+                activeScene,
                 instances,
                 materials,
                 hasPendingBuild() || missingActiveAsset,
@@ -439,7 +446,15 @@ final class RtDynamicBlasCache implements AutoCloseable {
     }
 
     synchronized boolean hasPendingBuild() {
-        return pendingBuild != null || pendingAssetBuild != null || !queuedAssetBuilds.isEmpty();
+        return pendingBuild != null || !pendingAssetBuilds.isEmpty() || !queuedAssetBuilds.isEmpty();
+    }
+
+    synchronized boolean activeSceneHasTlasGeometryContent() {
+        return activeScene.hasTlasGeometryContent();
+    }
+
+    synchronized long latestObservedSceneRevision() {
+        return latestObservedSceneRevision;
     }
 
     synchronized void releaseRetiredBlasesThrough(long protectedRevision) {
@@ -459,7 +474,8 @@ final class RtDynamicBlasCache implements AutoCloseable {
                 + ", latestLegacySceneRevision=" + latestObservedLegacySceneRevision
                 + ", activeLegacyMeshRevision=" + activeLegacyMeshRevision
                 + ", pendingBuild=" + (pendingBuild != null)
-                + ", pendingAssetBuild=" + (pendingAssetBuild != null)
+                + ", pendingAssetBuild=" + !pendingAssetBuilds.isEmpty()
+                + ", pendingAssetBuilds=" + pendingAssetBuilds.size()
                 + ", queuedAssetBuilds=" + queuedAssetBuilds.size()
                 + ", cachedAssetBlases=" + assetBlases.size()
                 + ", activeMeshInstances=" + activeMeshInstances.size()
@@ -500,6 +516,7 @@ final class RtDynamicBlasCache implements AutoCloseable {
         assetBlases.clear();
         queuedAssetBuilds.clear();
         activeMeshInstances = List.of();
+        activeScene = DynamicRenderScene.empty();
         failure = closeAllRetiredBlasesCollecting(failure);
         if (failure != null) {
             throw failure;
@@ -692,22 +709,20 @@ final class RtDynamicBlasCache implements AutoCloseable {
     }
 
     private RuntimeException closePendingAssetBuildCollecting(RuntimeException failure) {
-        PendingAssetBlasBuild pending = pendingAssetBuild;
-        pendingAssetBuild = null;
-        if (pending == null) {
-            return failure;
-        }
-        closeWaits++;
-        try {
-            pending.close();
-            return failure;
-        } catch (RuntimeException ex) {
-            if (failure == null) {
-                return ex;
+        for (PendingAssetBlasBuild pending : pendingAssetBuilds.values()) {
+            closeWaits++;
+            try {
+                pending.close();
+            } catch (RuntimeException ex) {
+                if (failure == null) {
+                    failure = ex;
+                } else {
+                    failure.addSuppressed(ex);
+                }
             }
-            failure.addSuppressed(ex);
-            return failure;
         }
+        pendingAssetBuilds.clear();
+        return failure;
     }
 
     private RuntimeException closeAllRetiredBlasesCollecting(RuntimeException failure) {
@@ -758,6 +773,7 @@ final class RtDynamicBlasCache implements AutoCloseable {
             long topologyRevision,
             long geometryRevision,
             long latestSceneRevision,
+            DynamicRenderScene dynamicScene,
             List<RtAccelerationStructure.TlasInstance> instances,
             List<RtSceneMaterialTable.SectionMaterial> materials,
             boolean pendingBuild,
@@ -768,6 +784,7 @@ final class RtDynamicBlasCache implements AutoCloseable {
         TlasBuildInput {
             instances = List.copyOf(instances);
             materials = List.copyOf(materials);
+            dynamicScene = Objects.requireNonNull(dynamicScene, "dynamicScene");
             if (revision < 0L || topologyRevision < 0L || geometryRevision < 0L) {
                 throw new IllegalArgumentException("dynamic TLAS revisions must not be negative");
             }
@@ -787,6 +804,7 @@ final class RtDynamicBlasCache implements AutoCloseable {
                 long topologyRevision,
                 long geometryRevision,
                 long latestSceneRevision,
+                DynamicRenderScene dynamicScene,
                 boolean pendingBuild
         ) {
             return new TlasBuildInput(
@@ -794,6 +812,7 @@ final class RtDynamicBlasCache implements AutoCloseable {
                     topologyRevision,
                     geometryRevision,
                     latestSceneRevision,
+                    dynamicScene,
                     List.of(),
                     List.of(),
                     pendingBuild,

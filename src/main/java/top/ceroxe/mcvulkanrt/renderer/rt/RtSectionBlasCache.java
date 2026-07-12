@@ -1,9 +1,14 @@
 package top.ceroxe.mcvulkanrt.renderer.rt;
 
 import org.lwjgl.vulkan.VkDevice;
+import top.ceroxe.mcvulkanrt.MCVulkanRT;
+import top.ceroxe.mcvulkanrt.diagnostics.RtMaterialDiagnostics;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneCacheBudget;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
+import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
 import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
+import top.ceroxe.mcvulkanrt.renderer.RtTakeoverTimeline;
+import top.ceroxe.mcvulkanrt.renderer.RtFirstFrontCausalityRecorder;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
 
@@ -22,10 +27,14 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.PriorityBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Renderer section mesh 到 Vulkan BLAS 的第一层生产缓存。
@@ -42,9 +51,9 @@ final class RtSectionBlasCache implements AutoCloseable {
     private static final int DEFAULT_MAX_ASYNC_BUILDS_IN_FLIGHT = 12;
     private static final int DEFAULT_MAX_ASYNC_BUILD_SECTIONS_IN_FLIGHT = 512;
     private static final long DEFAULT_MAX_ASYNC_BUILD_BYTES_IN_FLIGHT = 1024L * 1024L * 1024L;
-    private static final int FOREGROUND_ASYNC_BUILD_RESERVE_BATCHES = 1;
-    private static final int FOREGROUND_ASYNC_BUILD_RESERVE_SECTIONS = 64;
-    private static final long FOREGROUND_ASYNC_BUILD_RESERVE_BYTES = 64L * 1024L * 1024L;
+    private static final int BACKGROUND_ASYNC_BUILD_CAPACITY_DIVISOR = 4;
+    private static final int BACKGROUND_SUBMISSION_MAX_SECTIONS = 8;
+    private static final long BACKGROUND_SUBMISSION_MAX_TRIANGLES = 96_000L;
     private static final long TARGET_BUILD_NANOS = 4_000_000L;
     private static final long HIGH_BUILD_NANOS = 8_000_000L;
     private static final int MIN_ADAPTIVE_BUILDS_PER_FRAME = 1;
@@ -82,12 +91,14 @@ final class RtSectionBlasCache implements AutoCloseable {
     private final int scratchAlignmentBytes;
     private final int maxBuildsPerFrame;
     private final long maxTrianglesPerFrame;
-    private final int maxAsyncBuildsInFlight;
+    private final int configuredMaxAsyncBuildsInFlight;
+    private final int effectiveMaxAsyncBuildsInFlight;
     private final int maxAsyncBuildSectionsInFlight;
     private final long maxAsyncBuildBytesInFlight;
     private final int maxPendingSections;
     private final long maxPendingBytes;
-    private final int maxCachedSections;
+    private final int configuredMaxCachedSections;
+    private int effectiveMaxCachedSections;
     private final long maxCachedBytes;
     private final long maxCachedSourceMeshBytes = positiveLongProperty(
             MAX_CACHED_SOURCE_MESH_BYTES_PROPERTY,
@@ -115,6 +126,12 @@ final class RtSectionBlasCache implements AutoCloseable {
     private final Map<SectionKey, RtSceneMaterialTable.SectionMaterial> sourceMeshMaterials = new HashMap<>();
     private final Map<SectionKey, SectionTriangleMesh> sectionSourceMeshes = new HashMap<>();
     private final Map<SectionKey, Long> sectionGeometryGenerations = new HashMap<>();
+    /** Requested source revision; may be ahead of the BLAS currently bound in a TLAS. */
+    private final Map<SectionKey, Long> desiredSectionContentRevisions = new HashMap<>();
+    /** Revision represented by the live BLAS, safe to publish into a shared frame. */
+    private final Map<SectionKey, Long> activeSectionContentRevisions = new HashMap<>();
+    /** Diagnostic-only provenance for the newest requested source generation. */
+    private final Map<SectionKey, Integer> desiredSectionSourceFlags = new HashMap<>();
     private final Map<SectionKey, Long> sectionMaterialGenerations = new HashMap<>();
     private final MaterialSlotAllocator<SectionKey> materialSlots = new MaterialSlotAllocator<>();
     private final RtSectionInstanceAdmission instanceAdmission;
@@ -144,14 +161,12 @@ final class RtSectionBlasCache implements AutoCloseable {
     private final List<RetiredSectionBlas> retiredSectionBlases = new ArrayList<>();
     private final List<PendingSectionBlasBuild> pendingAsyncBuilds = new ArrayList<>();
     private final List<PendingSectionBlasRecording> pendingAsyncRecordings = new ArrayList<>();
-    private final ExecutorService asyncBuildSubmissionExecutor = Executors.newSingleThreadExecutor(runnable -> {
-        Thread thread = new Thread(runnable, "MCVulkanRT-SectionBlasSubmit");
-        thread.setDaemon(true);
-        thread.setPriority(Thread.NORM_PRIORITY - 1);
-        return thread;
-    });
+    private final ThreadPoolExecutor asyncBuildSubmissionExecutor = createBuildSubmissionExecutor();
+    private final AtomicLong nextBuildSubmissionSequence = new AtomicLong();
+    private final FirstFrontBlasFlightRecorder firstFrontFlightRecorder = new FirstFrontBlasFlightRecorder();
     private RendererViewState viewState = RendererViewState.allResident();
-    private Set<SectionKey> foregroundBuildSectionKeys = Set.of();
+    private Set<SectionKey> authoritativeForegroundSectionKeys = Set.of();
+    private Set<SectionKey> buildPrioritySectionKeys = Set.of();
     private ActiveViewSnapshot cachedActiveView = ActiveViewSnapshot.empty();
     private List<ActiveInstanceIdentity> activeInstanceIdentities = List.of();
     private RtSceneMaterialTable.Snapshot cachedBaseMaterialSnapshot = RtSceneMaterialTable.Snapshot.empty();
@@ -164,6 +179,9 @@ final class RtSectionBlasCache implements AutoCloseable {
     private long buildPasses;
     private long budgetLimitedPasses;
     private long asyncBuildSubmissions;
+    private long asyncBuildWorkerStarts;
+    private long asyncBuildWorkerCompletions;
+    private long asyncBuildWorkerFailures;
     private long asyncBuildCompletions;
     private long asyncBuildPollsNotReady;
     private long asyncBuildResultDiscards;
@@ -171,6 +189,7 @@ final class RtSectionBlasCache implements AutoCloseable {
     private long asyncBuildBlockedPasses;
     private long foregroundPriorityBuilds;
     private long backgroundBuildReservationDeferrals;
+    private long backgroundQueueHeadDeferrals;
     private long builtSections;
     private long removedSections;
     private long emptyMeshes;
@@ -190,12 +209,19 @@ final class RtSectionBlasCache implements AutoCloseable {
     private long lastAsyncBuildLatencyMillis;
     private long maxAsyncBuildLatencyMillis;
     private long totalAsyncBuildLatencyMillis;
+    private long lastAsyncWorkerSubmitMillis;
+    private long maxAsyncWorkerSubmitMillis;
+    private long totalAsyncWorkerSubmitMillis;
+    private long lastAsyncWorkerSequence = -1L;
+    private int lastAsyncWorkerSections;
+    private long lastAsyncWorkerTriangles;
     private int lastBuildBatchSections;
     private long lastBuildBatchTriangles;
     private long geometryRevision;
     private long sceneRevision;
     private long materialRevision;
     private long sourceGeneration;
+    private long lastFirstFrontProgressSignature = Long.MIN_VALUE;
     private boolean closed;
 
     RtSectionBlasCache(
@@ -310,12 +336,17 @@ final class RtSectionBlasCache implements AutoCloseable {
         }
         this.maxBuildsPerFrame = maxBuildsPerFrame;
         this.maxTrianglesPerFrame = maxTrianglesPerFrame;
-        this.maxAsyncBuildsInFlight = maxAsyncBuildsInFlight;
+        this.configuredMaxAsyncBuildsInFlight = maxAsyncBuildsInFlight;
+        this.effectiveMaxAsyncBuildsInFlight = effectiveSubmissionWindow(
+                maxAsyncBuildsInFlight,
+                commandContext.orderedQueueCount()
+        );
         this.maxAsyncBuildSectionsInFlight = maxAsyncBuildSectionsInFlight;
         this.maxAsyncBuildBytesInFlight = maxAsyncBuildBytesInFlight;
         this.maxPendingSections = maxPendingSections;
         this.maxPendingBytes = maxPendingBytes;
-        this.maxCachedSections = maxCachedSections;
+        this.configuredMaxCachedSections = maxCachedSections;
+        this.effectiveMaxCachedSections = maxCachedSections;
         this.maxCachedBytes = maxCachedBytes;
         this.adaptiveBuildBudget = new AdaptiveBuildBudget(
                 maxBuildsPerFrame,
@@ -330,6 +361,7 @@ final class RtSectionBlasCache implements AutoCloseable {
                 maxViewInstances,
                 maxFarFieldInstances,
                 viewInstanceRetentionMargin,
+                true,
                 true,
                 true
         );
@@ -350,18 +382,43 @@ final class RtSectionBlasCache implements AutoCloseable {
         for (SectionTriangleMesh mesh : builtMeshes) {
             meshesByKey.put(mesh.key(), mesh);
         }
-        enqueue(meshesByKey, Map.of(), removedSectionKeys, fullResyncRequested);
+        enqueue(meshesByKey, removedSectionKeys, fullResyncRequested);
     }
 
     synchronized void enqueue(
             Map<SectionKey, SectionTriangleMesh> builtMeshes,
-            Map<SectionKey, Integer> sectionSourceFlags,
+            Set<SectionKey> removedSectionKeys,
+            boolean fullResyncRequested
+    ) {
+        enqueue(builtMeshes, Map.of(), removedSectionKeys, fullResyncRequested);
+    }
+
+    synchronized void enqueue(
+            Map<SectionKey, SectionTriangleMesh> builtMeshes,
+            Map<SectionKey, Long> contentRevisions,
+            Set<SectionKey> removedSectionKeys,
+            boolean fullResyncRequested
+    ) {
+        enqueue(builtMeshes, contentRevisions, Map.of(), removedSectionKeys, fullResyncRequested);
+    }
+
+    synchronized void enqueue(
+            Map<SectionKey, SectionTriangleMesh> builtMeshes,
+            Map<SectionKey, Long> contentRevisions,
+            Map<SectionKey, Integer> sourceFlags,
             Set<SectionKey> removedSectionKeys,
             boolean fullResyncRequested
     ) {
         Objects.requireNonNull(builtMeshes, "builtMeshes");
-        Objects.requireNonNull(sectionSourceFlags, "sectionSourceFlags");
+        Objects.requireNonNull(contentRevisions, "contentRevisions");
+        Objects.requireNonNull(sourceFlags, "sourceFlags");
         Objects.requireNonNull(removedSectionKeys, "removedSectionKeys");
+        if (!contentRevisions.isEmpty() && !contentRevisions.keySet().equals(builtMeshes.keySet())) {
+            throw new IllegalArgumentException("section content revisions must exactly cover submitted meshes");
+        }
+        if (!builtMeshes.keySet().containsAll(sourceFlags.keySet())) {
+            throw new IllegalArgumentException("section source flags require matching submitted meshes");
+        }
         if (closed) {
             throw new IllegalStateException("RT section BLAS cache is already closed");
         }
@@ -369,6 +426,7 @@ final class RtSectionBlasCache implements AutoCloseable {
         if (fullResyncRequested) {
             invalidatePendingAsyncBuilds();
             pendingBuilds.clear();
+            buildPrioritySectionKeys = Set.of();
             farFieldBlasCache.clear(revisionSink());
             long safeAfterRevision = advanceResourceRevision();
             retireAllSections(safeAfterRevision);
@@ -379,6 +437,10 @@ final class RtSectionBlasCache implements AutoCloseable {
             sourceMeshMaterials.clear();
             sectionSourceMeshes.clear();
             sectionGeometryGenerations.clear();
+            desiredSectionContentRevisions.clear();
+            activeSectionContentRevisions.clear();
+            desiredSectionSourceFlags.clear();
+            firstFrontFlightRecorder.reset();
             sectionMaterialGenerations.clear();
             clearMaterialSlots();
             cachedTriangles = 0L;
@@ -390,11 +452,42 @@ final class RtSectionBlasCache implements AutoCloseable {
             removeSections(removedSectionKeys);
         }
 
+        buildPrioritySectionKeys = provisionalBuildPriorityKeys(
+                !authoritativeForegroundSectionKeys.isEmpty(),
+                buildPrioritySectionKeys,
+                builtMeshes.keySet()
+        );
+
         for (SectionTriangleMesh mesh : builtMeshes.values()) {
+            SectionTriangleMesh previousSource = sectionSourceMeshes.get(mesh.key());
+            Long contentRevision = contentRevisions.get(mesh.key());
+            if (contentRevision != null) {
+                desiredSectionContentRevisions.put(mesh.key(), contentRevision);
+            } else if (!desiredSectionContentRevisions.containsKey(mesh.key())) {
+                desiredSectionContentRevisions.put(mesh.key(), 0L);
+            }
+            desiredSectionSourceFlags.put(mesh.key(), sourceFlags.getOrDefault(mesh.key(), 0));
+            firstFrontFlightRecorder.record(
+                    "cpuGeneration",
+                    mesh.key(),
+                    -1L,
+                    desiredSectionContentRevisions.getOrDefault(mesh.key(), 0L),
+                    activeSectionContentRevisions.getOrDefault(mesh.key(), -1L),
+                    desiredSectionSourceFlags.getOrDefault(mesh.key(), 0),
+                    sections.containsKey(mesh.key()),
+                    previousSource != null && baseGeometryMatches(previousSource, mesh),
+                    false
+            );
+            RtFirstFrontCausalityRecorder.recordSection(
+                    "blasCpuGeneration",
+                    mesh.key(),
+                    desiredSectionContentRevisions.getOrDefault(mesh.key(), 0L),
+                    "triangles=" + mesh.triangleCount()
+            );
             if (updateMaterialForCompatibleResidentGeometry(mesh)) {
                 continue;
             }
-            enqueueOrRemoveEmptyMesh(mesh, sectionSourceFlags.getOrDefault(mesh.key(), 0));
+            enqueueOrRemoveEmptyMesh(mesh);
         }
 
         if (fullResyncRequested || !builtMeshes.isEmpty() || !removedSectionKeys.isEmpty()) {
@@ -408,9 +501,41 @@ final class RtSectionBlasCache implements AutoCloseable {
             return;
         }
         viewState = nextViewState;
-        foregroundBuildSectionKeys = nextViewState.authoritative()
+        authoritativeForegroundSectionKeys = nextViewState.authoritative()
                 ? Collections.unmodifiableSet(new LinkedHashSet<>(nextViewState.visibleSectionKeys()))
                 : Set.of();
+        for (SectionKey key : authoritativeForegroundSectionKeys) {
+            firstFrontFlightRecorder.record(
+                    "viewAuthority",
+                    key,
+                    nextViewState.revision(),
+                    desiredSectionContentRevisions.getOrDefault(key, -1L),
+                    activeSectionContentRevisions.getOrDefault(key, -1L),
+                    desiredSectionSourceFlags.getOrDefault(key, 0),
+                    sections.containsKey(key),
+                    sectionSourceMeshes.containsKey(key),
+                    false
+            );
+        }
+        buildPrioritySectionKeys = authoritativeForegroundSectionKeys;
+        if (!buildPrioritySectionKeys.isEmpty()) {
+            for (PendingSectionBlasRecording recording : pendingAsyncRecordings) {
+                int matchingSections = recording.activePreferredSectionCount(buildPrioritySectionKeys);
+                recording.recordViewClassification(
+                        nextViewState.revision(),
+                        buildPrioritySectionKeys,
+                        matchingSections
+                );
+                if (matchingSections > 0) {
+                    recording.boostPriority(asyncBuildSubmissionExecutor);
+                }
+            }
+            for (PendingSectionBlasBuild pending : pendingAsyncBuilds) {
+                if (pending.activePreferredSectionCount(buildPrioritySectionKeys) > 0) {
+                    pending.boostPriority();
+                }
+            }
+        }
         if (nextViewState.authoritative()) {
             /*
              * Minecraft's authoritative frustum may legitimately exceed the
@@ -422,6 +547,10 @@ final class RtSectionBlasCache implements AutoCloseable {
              * remains the independent hard memory bound.
              */
             pendingBuilds.ensureSectionCapacity(nextViewState.visibleSectionKeys().size());
+            effectiveMaxCachedSections = grownPersistentSectionCapacity(
+                    effectiveMaxCachedSections,
+                    nextViewState.visibleSectionKeys().size()
+            );
         }
         if (nextViewState.authoritative() && !sectionSourceMeshes.isEmpty()) {
             RtSectionInstanceAdmission.Admission desiredAdmission = instanceAdmission.plan(
@@ -442,10 +571,14 @@ final class RtSectionBlasCache implements AutoCloseable {
     }
 
     synchronized void processFrameBudget() {
-        processFrameBudget(Long.MAX_VALUE);
+        processFrameBudget(Long.MAX_VALUE, false);
     }
 
     synchronized void processFrameBudget(long maxElapsedNanos) {
+        processFrameBudget(maxElapsedNanos, false);
+    }
+
+    synchronized void processFrameBudget(long maxElapsedNanos, boolean firstWorldFrontPending) {
         if (closed) {
             throw new IllegalStateException("RT section BLAS cache is already closed");
         }
@@ -454,10 +587,16 @@ final class RtSectionBlasCache implements AutoCloseable {
         }
 
         long passStartNanos = System.nanoTime();
-        pollPendingAsyncRecordings(passStartNanos, maxElapsedNanos);
-        pollPendingAsyncBuilds(passStartNanos, maxElapsedNanos);
+        pollPendingAsyncRecordings(passStartNanos, maxElapsedNanos, firstWorldFrontPending);
+        pollPendingAsyncBuilds(passStartNanos, maxElapsedNanos, firstWorldFrontPending);
 
-        AdaptiveBuildBudget.Limits limits = adaptiveBuildBudget.currentLimits();
+        boolean foregroundCoverageIncomplete = hasIncompleteForegroundCoverage();
+        AdaptiveBuildBudget.Limits limits = foregroundBootstrapLimits(
+                adaptiveBuildBudget.currentLimits(),
+                maxBuildsPerFrame,
+                maxTrianglesPerFrame,
+                foregroundCoverageIncomplete
+        );
         int submittedInPass = 0;
         long trianglesSubmittedInPass = 0L;
         while (!pendingBuilds.isEmpty()
@@ -474,12 +613,12 @@ final class RtSectionBlasCache implements AutoCloseable {
                     limits,
                     submittedInPass,
                     trianglesSubmittedInPass,
-                    foregroundBuildSectionKeys
+                    buildPrioritySectionKeys
             );
             if (buildBatch.isEmpty()) {
                 break;
             }
-            List<SectionTriangleMesh> submittedMeshes = submitAsyncBuildBatch(buildBatch);
+            List<SectionTriangleMesh> submittedMeshes = submitAsyncBuildBatch(buildBatch, foregroundPending);
             submittedInPass += submittedMeshes.size();
             for (SectionTriangleMesh mesh : submittedMeshes) {
                 trianglesSubmittedInPass += mesh.triangleCount();
@@ -499,16 +638,33 @@ final class RtSectionBlasCache implements AutoCloseable {
             budgetLimitedPasses++;
         }
 
-        activeViewSnapshot();
         long elapsedNanos = System.nanoTime() - passStartNanos;
-        long farFieldBudgetNanos = maxElapsedNanos == Long.MAX_VALUE
-                ? Long.MAX_VALUE
-                : Math.max(1L, maxElapsedNanos - Math.min(maxElapsedNanos, elapsedNanos));
-        farFieldBlasCache.processFrameBudget(
-                sectionSourceMeshes,
-                revisionSink(),
-                farFieldBudgetNanos
-        );
+        if (shouldProcessFarFieldBuilds(
+                maxElapsedNanos,
+                elapsedNanos,
+                hasAnyPendingSectionBuilds()
+        )) {
+            long farFieldBudgetNanos = maxElapsedNanos == Long.MAX_VALUE
+                    ? Long.MAX_VALUE
+                    : maxElapsedNanos - elapsedNanos;
+            farFieldBlasCache.processFrameBudget(
+                    sectionSourceMeshes,
+                    revisionSink(),
+                    farFieldBudgetNanos
+            );
+        }
+    }
+
+    static boolean shouldProcessFarFieldBuilds(
+            long maxElapsedNanos,
+            long elapsedNanos,
+            boolean foregroundBuildsPending
+    ) {
+        if (maxElapsedNanos <= 0L || elapsedNanos < 0L) {
+            throw new IllegalArgumentException("frame budget must be positive and elapsed time must not be negative");
+        }
+        return !foregroundBuildsPending
+                && (maxElapsedNanos == Long.MAX_VALUE || elapsedNanos < maxElapsedNanos);
     }
 
     private static boolean withinFrameBudget(long passStartNanos, long maxElapsedNanos, int submittedInPass) {
@@ -533,7 +689,9 @@ final class RtSectionBlasCache implements AutoCloseable {
                 + ", viewRevision=" + viewState.revision()
                 + ", sceneRevision=" + sceneRevision
                 + ", pendingSections=" + pendingBuilds.size()
-                + ", pendingForegroundSections=" + pendingBuilds.preferredCount(foregroundBuildSectionKeys)
+                + ", authoritativeForegroundSections=" + authoritativeForegroundSectionKeys.size()
+                + ", buildPrioritySections=" + buildPrioritySectionKeys.size()
+                + ", pendingForegroundSections=" + pendingBuilds.preferredCount(buildPrioritySectionKeys)
                 + ", pendingAsyncBuildBatches=" + pendingAsyncBuilds.size()
                 + ", pendingAsyncBuildRecordings=" + pendingAsyncRecordings.size()
                 + ", pendingAsyncBuildSections=" + pendingAsyncSectionBuildCount()
@@ -545,6 +703,9 @@ final class RtSectionBlasCache implements AutoCloseable {
                 + ", buildPasses=" + buildPasses
                 + ", budgetLimitedPasses=" + budgetLimitedPasses
                 + ", asyncBuildSubmissions=" + asyncBuildSubmissions
+                + ", asyncBuildWorkerStarts=" + asyncBuildWorkerStarts
+                + ", asyncBuildWorkerCompletions=" + asyncBuildWorkerCompletions
+                + ", asyncBuildWorkerFailures=" + asyncBuildWorkerFailures
                 + ", asyncBuildCompletions=" + asyncBuildCompletions
                 + ", asyncBuildPollsNotReady=" + asyncBuildPollsNotReady
                 + ", asyncBuildResultDiscards=" + asyncBuildResultDiscards
@@ -552,6 +713,7 @@ final class RtSectionBlasCache implements AutoCloseable {
                 + ", asyncBuildBlockedPasses=" + asyncBuildBlockedPasses
                 + ", foregroundPriorityBuilds=" + foregroundPriorityBuilds
                 + ", backgroundBuildReservationDeferrals=" + backgroundBuildReservationDeferrals
+                + ", backgroundQueueHeadDeferrals=" + backgroundQueueHeadDeferrals
                 + ", builtSections=" + builtSections
                 + ", removedSections=" + removedSections
                 + ", emptyMeshes=" + emptyMeshes
@@ -586,6 +748,13 @@ final class RtSectionBlasCache implements AutoCloseable {
                 + ", lastAsyncBuildLatencyMillis=" + lastAsyncBuildLatencyMillis
                 + ", maxAsyncBuildLatencyMillis=" + maxAsyncBuildLatencyMillis
                 + ", totalAsyncBuildLatencyMillis=" + totalAsyncBuildLatencyMillis
+                + ", lastAsyncWorkerSequence=" + lastAsyncWorkerSequence
+                + ", lastAsyncWorkerSections=" + lastAsyncWorkerSections
+                + ", lastAsyncWorkerTriangles=" + lastAsyncWorkerTriangles
+                + ", lastAsyncWorkerSubmitMillis=" + lastAsyncWorkerSubmitMillis
+                + ", maxAsyncWorkerSubmitMillis=" + maxAsyncWorkerSubmitMillis
+                + ", totalAsyncWorkerSubmitMillis=" + totalAsyncWorkerSubmitMillis
+                + ", asyncWorkerSubmissionMode=recordAndImmediateQueueSubmit"
                 + ", geometryRevision=" + geometryRevision
                 + ", materialRevision=" + materialRevision
                 + ", enqueuedSections=" + pendingBuilds.enqueuedSections()
@@ -594,20 +763,44 @@ final class RtSectionBlasCache implements AutoCloseable {
                 + ", evictedPendingSections=" + pendingBuilds.evictedSections()
                 + ", maxBuildsPerFrame=" + maxBuildsPerFrame
                 + ", maxTrianglesPerFrame=" + maxTrianglesPerFrame
-                + ", maxAsyncBuildsInFlight=" + maxAsyncBuildsInFlight
+                + ", configuredMaxAsyncBuildsInFlight=" + configuredMaxAsyncBuildsInFlight
+                + ", effectiveMaxAsyncBuildsInFlight=" + effectiveMaxAsyncBuildsInFlight
                 + ", maxAsyncBuildSectionsInFlight=" + maxAsyncBuildSectionsInFlight
                 + ", maxAsyncBuildBytesInFlight=" + maxAsyncBuildBytesInFlight
+                + ", foregroundSubmissionLimits=adaptiveFrameBudget"
                 + ", adaptiveMaxBuildsPerFrame=" + adaptiveBuildBudget.currentLimits().maxBuilds()
                 + ", adaptiveMaxTrianglesPerFrame=" + adaptiveBuildBudget.currentLimits().maxTriangles()
                 + ", configuredMaxPendingSections=" + maxPendingSections
                 + ", effectiveMaxPendingSections=" + pendingBuilds.sectionCapacity()
                 + ", maxPendingBytes=" + maxPendingBytes
-                + ", maxCachedSections=" + maxCachedSections
+                + ", configuredMaxCachedSections=" + configuredMaxCachedSections
+                + ", effectiveMaxCachedSections=" + effectiveMaxCachedSections
                 + ", maxCachedBytes=" + maxCachedBytes
                 + ", maxCachedSourceMeshBytes=" + maxCachedSourceMeshBytes
                 + ", fullResyncClears=" + fullResyncClears
                 + ", " + farFieldBlasCache.summary()
                 + "}";
+    }
+
+    synchronized RtCore.NativeTerrainOwnership terrainOwnership(Set<SectionKey> boundSectionKeys) {
+        Objects.requireNonNull(boundSectionKeys, "boundSectionKeys");
+        Set<SectionKey> recordingKeys = new HashSet<>();
+        for (PendingSectionBlasRecording recording : pendingAsyncRecordings) {
+            recording.addActiveKeysTo(recordingKeys);
+        }
+        Set<SectionKey> gpuInFlightKeys = new HashSet<>();
+        for (PendingSectionBlasBuild pending : pendingAsyncBuilds) {
+            pending.addActiveKeysTo(gpuInFlightKeys);
+        }
+        return new RtCore.NativeTerrainOwnership(
+                sectionSourceMeshes.keySet(),
+                pendingBuilds.snapshotKeys(),
+                recordingKeys,
+                gpuInFlightKeys,
+                sections.keySet(),
+                boundSectionKeys,
+                authoritativeForegroundSectionKeys
+        );
     }
 
     synchronized void releaseRetiredBlasesThrough(
@@ -663,6 +856,7 @@ final class RtSectionBlasCache implements AutoCloseable {
             ));
         }
         int instanceLayoutHash = sectionInstanceLayoutHash(instances, activeView.coveredSectionKeys());
+        RtSceneMaterialTable.Snapshot previousComposedMaterialSnapshot = cachedComposedMaterialSnapshot;
         RtSceneMaterialTable.Snapshot previousBaseMaterialSnapshot = cachedBaseMaterialSnapshot;
         RtSceneMaterialTable.Snapshot baseMaterialSnapshot = snapshotBaseMaterial(instanceLayoutHash);
         RtSceneMaterialTable.Snapshot farFieldMaterialSnapshot = farFieldBlasCache.materialSnapshot(materialRevision);
@@ -682,12 +876,16 @@ final class RtSectionBlasCache implements AutoCloseable {
         }
         cachedFarFieldMaterialSnapshot = farFieldMaterialSnapshot;
         cachedComposedMaterialSnapshot = materialSnapshot;
+        if (!materialSnapshot.signature().equals(previousComposedMaterialSnapshot.signature())) {
+            logMaterialSnapshot("sectionBlas", materialSnapshot);
+        }
 
         return new TlasBuildInput(
                 sceneRevision,
                 geometryRevision,
                 viewState,
                 activeView.coveredSectionKeys(),
+                sectionContentRevisions(activeView.coveredSectionKeys()),
                 instances,
                 materialSnapshot,
                 Math.addExact(
@@ -700,6 +898,22 @@ final class RtSectionBlasCache implements AutoCloseable {
                 activeView.farFieldCells().size(),
                 activeView.uncoveredSections()
         );
+    }
+
+    private Map<SectionKey, Long> sectionContentRevisions(Iterable<SectionKey> keys) {
+        Map<SectionKey, Long> revisions = new LinkedHashMap<>();
+        for (SectionKey key : keys) {
+            Long revision = activeSectionContentRevisions.get(key);
+            if (revision == null) {
+                throw new IllegalStateException("active RT section is missing its content revision: " + key);
+            }
+            revisions.put(key, revision);
+        }
+        return Map.copyOf(revisions);
+    }
+
+    synchronized long sceneRevision() {
+        return sceneRevision;
     }
 
     private ActiveViewSnapshot activeViewSnapshot() {
@@ -796,7 +1010,7 @@ final class RtSectionBlasCache implements AutoCloseable {
         Set<SectionKey> covered = Set.copyOf(coveredSectionKeys);
         int uncovered = 0;
         for (SectionKey visibleSectionKey : viewState.visibleSectionKeys()) {
-            if (residentSectionKeys.contains(visibleSectionKey) && !covered.contains(visibleSectionKey)) {
+            if (!covered.contains(visibleSectionKey)) {
                 uncovered++;
             }
         }
@@ -881,7 +1095,7 @@ final class RtSectionBlasCache implements AutoCloseable {
         }
     }
 
-    private void enqueueOrRemoveEmptyMesh(SectionTriangleMesh mesh, int sourceFlags) {
+    private void enqueueOrRemoveEmptyMesh(SectionTriangleMesh mesh) {
         Objects.requireNonNull(mesh, "mesh");
         if (mesh.triangleCount() == 0) {
             invalidatePendingAsyncBuild(mesh.key());
@@ -893,11 +1107,6 @@ final class RtSectionBlasCache implements AutoCloseable {
         SectionTriangleMesh previous = sectionSourceMeshes.get(mesh.key());
         RtSceneMaterialTable.SectionMaterial material = RtSceneMaterialTable.SectionMaterial.fromMesh(mesh);
         boolean materialChanged = !material.equals(sourceMeshMaterials.get(mesh.key()));
-        boolean pureStreaming = (sourceFlags & top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch.SOURCE_CHUNK_STREAMING) != 0
-                && (sourceFlags & ~top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch.SOURCE_CHUNK_STREAMING) == 0;
-        boolean buildEligible = !viewState.authoritative()
-                || !pureStreaming
-                || foregroundBuildSectionKeys.contains(mesh.key());
         if (previous != null && baseGeometryMatches(previous, mesh)) {
             /*
              * Exact BLAS ownership follows Base geometry, not the Java mesh object
@@ -911,8 +1120,7 @@ final class RtSectionBlasCache implements AutoCloseable {
             sourceMeshMaterials.put(mesh.key(), material);
             pendingBuilds.ensureSectionCapacity(sectionSourceMeshes.size());
             cachedRendererViewRevision = -1L;
-            if (buildEligible
-                    && !sections.containsKey(mesh.key())
+            if (!sections.containsKey(mesh.key())
                     && !pendingBuildOwnership.ownsSection(mesh.key(), pendingBuilds)) {
                 pendingBuilds.enqueue(mesh);
             }
@@ -923,9 +1131,7 @@ final class RtSectionBlasCache implements AutoCloseable {
         sourceMeshMaterials.put(mesh.key(), material);
         pendingBuilds.ensureSectionCapacity(sectionSourceMeshes.size());
         cachedRendererViewRevision = -1L;
-        if (buildEligible) {
-            pendingBuilds.enqueue(mesh);
-        }
+        pendingBuilds.enqueue(mesh);
     }
 
     static boolean sameExactBlasGeneration(
@@ -956,25 +1162,64 @@ final class RtSectionBlasCache implements AutoCloseable {
         return true;
     }
 
-    private List<SectionTriangleMesh> submitAsyncBuildBatch(List<SectionTriangleMesh> meshes) {
+    private List<SectionTriangleMesh> submitAsyncBuildBatch(
+            List<SectionTriangleMesh> meshes,
+            boolean foregroundSubmission
+    ) {
         List<SectionTriangleMesh> claimedMeshes = pendingBuildOwnership.claimAsync(meshes);
         if (claimedMeshes.isEmpty()) {
             return List.of();
         }
-        PendingSectionBlasRecording recording = new PendingSectionBlasRecording(claimedMeshes);
+        PendingSectionBlasRecording recording = new PendingSectionBlasRecording(
+                claimedMeshes,
+                capturedContentRevisions(claimedMeshes),
+                capturedSourceFlags(claimedMeshes),
+                capturedSourceMaterials(claimedMeshes),
+                foregroundSubmission,
+                nextBuildSubmissionSequence.getAndIncrement()
+        );
+        for (SectionTriangleMesh mesh : claimedMeshes) {
+            firstFrontFlightRecorder.record(
+                    "blasAdmission",
+                    mesh.key(),
+                    recording.sequence(),
+                    desiredSectionContentRevisions.getOrDefault(mesh.key(), -1L),
+                    activeSectionContentRevisions.getOrDefault(mesh.key(), -1L),
+                    desiredSectionSourceFlags.getOrDefault(mesh.key(), 0),
+                    sections.containsKey(mesh.key()),
+                    true,
+                    false
+            );
+        }
         try {
-            recording.start(asyncBuildSubmissionExecutor.submit(() -> {
+            // Count admission on the render thread. The worker must not acquire
+            // this cache's monitor before recording; processFrameBudget owns the
+            // same monitor and would otherwise starve the recording queue while
+            // bootstrap pumps repeatedly enter the scheduler.
+            recordAsyncWorkerStart(recording);
+            PrioritizedBuildTask task = new PrioritizedBuildTask(
+                    foregroundSubmission,
+                    recording.sequence(),
+                    () -> {
                 long submitStart = System.nanoTime();
-                RtAccelerationStructure.SectionBlasBuildSubmission submission =
-                        RtAccelerationStructure.submitSectionBlasBatchAsync(
-                                device,
-                                allocator,
-                                commandContext,
-                                scratchAlignmentBytes,
-                                recording.meshes()
-                        );
-                return new SubmittedSectionBlasBuild(submission, System.nanoTime() - submitStart);
-            }));
+                try {
+                    RtAccelerationStructure.RecordedSectionBlasBuild recorded =
+                            RtAccelerationStructure.recordSectionBlasBatch(
+                                    device,
+                                    allocator,
+                                    commandContext,
+                                    scratchAlignmentBytes,
+                                    recording.meshes()
+                            );
+                    long elapsedNanos = System.nanoTime() - submitStart;
+                    return new SubmittedSectionBlasBuild(recorded, elapsedNanos);
+                } catch (RuntimeException | Error ex) {
+                    throw ex;
+                }
+                    }
+            );
+            recording.start(task);
+            asyncBuildSubmissionExecutor.execute(task);
             pendingAsyncRecordings.add(recording);
             asyncBuildSubmissions++;
             return claimedMeshes;
@@ -984,35 +1229,213 @@ final class RtSectionBlasCache implements AutoCloseable {
         }
     }
 
-    private void pollPendingAsyncRecordings(long passStartNanos, long maxElapsedNanos) {
-        Iterator<PendingSectionBlasRecording> iterator = pendingAsyncRecordings.iterator();
+    private Map<SectionKey, Long> capturedContentRevisions(List<SectionTriangleMesh> meshes) {
+        Map<SectionKey, Long> revisions = new LinkedHashMap<>();
+        for (SectionTriangleMesh mesh : meshes) {
+            revisions.put(mesh.key(), desiredSectionContentRevisions.getOrDefault(mesh.key(), 0L));
+        }
+        return Map.copyOf(revisions);
+    }
+
+    private Map<SectionKey, Integer> capturedSourceFlags(List<SectionTriangleMesh> meshes) {
+        Map<SectionKey, Integer> flags = new LinkedHashMap<>();
+        for (SectionTriangleMesh mesh : meshes) {
+            flags.put(mesh.key(), desiredSectionSourceFlags.getOrDefault(mesh.key(), 0));
+        }
+        return Map.copyOf(flags);
+    }
+
+    private Map<SectionKey, RtSceneMaterialTable.SectionMaterial> capturedSourceMaterials(
+            List<SectionTriangleMesh> meshes
+    ) {
+        Map<SectionKey, RtSceneMaterialTable.SectionMaterial> materials = new LinkedHashMap<>();
+        for (SectionTriangleMesh mesh : meshes) {
+            materials.put(
+                    mesh.key(),
+                    Objects.requireNonNull(sourceMeshMaterials.get(mesh.key()), "section source material")
+            );
+        }
+        return Map.copyOf(materials);
+    }
+
+    private static boolean pureNeighborSuccessor(int sourceFlags) {
+        int unsafeSources = SceneUpdateBatch.SOURCE_BLOCK_MUTATION
+                | SceneUpdateBatch.SOURCE_SECTION_REMOVAL
+                | SceneUpdateBatch.SOURCE_FULL_RESYNC
+                | SceneUpdateBatch.SOURCE_DIRECT_CONTENT;
+        return (sourceFlags & SceneUpdateBatch.SOURCE_NEIGHBOR_DEPENDENCY) != 0
+                && (sourceFlags & unsafeSources) == 0;
+    }
+
+    static boolean shouldInstallInvalidatedResultAsCurrent(
+            boolean staleResult,
+            boolean currentSourceExists,
+            boolean activeExists,
+            int successorSourceFlags
+    ) {
+        return staleResult
+                && currentSourceExists
+                && !activeExists
+                && pureNeighborSuccessor(successorSourceFlags);
+    }
+
+    private void pollPendingAsyncRecordings(
+            long passStartNanos,
+            long maxElapsedNanos,
+            boolean firstWorldFrontPending
+    ) {
         int completedRecordings = 0;
-        while (iterator.hasNext()) {
+        while (!pendingAsyncRecordings.isEmpty()) {
             if (!withinFrameBudget(passStartNanos, maxElapsedNanos, completedRecordings)) {
                 break;
             }
-            PendingSectionBlasRecording recording = iterator.next();
-            if (!recording.isDone()) {
+            boolean foregroundCoverageIncomplete = hasIncompleteForegroundCoverage();
+            int recordingIndex = nextSubmittableCompletedRecordingIndex(
+                    viewState.authoritative(),
+                    foregroundCoverageIncomplete,
+                    firstWorldFrontPending
+            );
+            if (recordingIndex < 0) {
+                if (foregroundSubmissionGateActive(
+                        viewState.authoritative(),
+                        foregroundCoverageIncomplete,
+                        firstWorldFrontPending
+                )
+                        && hasCompletedDeferredBackgroundRecording()) {
+                    backgroundQueueHeadDeferrals++;
+                }
                 break;
             }
+            PendingSectionBlasRecording recording = pendingAsyncRecordings.remove(recordingIndex);
             SubmittedSectionBlasBuild submitted;
             try {
                 submitted = recording.complete();
             } catch (RuntimeException | Error ex) {
+                recordAsyncWorkerFailure(recording);
                 pendingBuildOwnership.releaseAsync(recording.meshes());
                 throw ex;
             }
-            iterator.remove();
-            PendingSectionBlasBuild pending = new PendingSectionBlasBuild(submitted.submission(), recording.meshes());
+            recordAsyncWorkerCompletion(recording, submitted.submitElapsedNanos());
+            RtAccelerationStructure.SectionBlasBuildSubmission submission = submitted.recorded().submit(commandContext);
+            PendingSectionBlasBuild pending = new PendingSectionBlasBuild(
+                    submission,
+                    recording.meshes(),
+                    recording.contentRevisions(),
+                    recording.sourceFlags(),
+                    recording.materials(),
+                    recording.backgroundAdmission(),
+                    recording.foregroundSubmission(),
+                    recording.sequence()
+            );
             recording.applyInvalidations(pending);
             pendingAsyncBuilds.add(pending);
+            pending.recordGpuSubmitted(buildPrioritySectionKeys);
             recordBuildBatchTelemetry(recording.meshes(), submitted.submitElapsedNanos());
             adaptiveBuildBudget.recordBuild(submitted.submitElapsedNanos(), hasAnyPendingSectionBuilds());
             completedRecordings++;
         }
     }
 
-    private void pollPendingAsyncBuilds(long passStartNanos, long maxElapsedNanos) {
+    private int nextSubmittableCompletedRecordingIndex(
+            boolean authoritativeViewEstablished,
+            boolean foregroundCoverageIncomplete,
+            boolean firstWorldFrontPending
+    ) {
+        for (int index = 0; index < pendingAsyncRecordings.size(); index++) {
+            PendingSectionBlasRecording recording = pendingAsyncRecordings.get(index);
+            if (!recording.isDone()) {
+                continue;
+            }
+            int activeForegroundSections = recording.activePreferredSectionCount(buildPrioritySectionKeys);
+            boolean submit = shouldSubmitRecordedBuild(
+                    authoritativeViewEstablished,
+                    foregroundCoverageIncomplete,
+                    firstWorldFrontPending,
+                    activeForegroundSections
+            );
+            recording.recordSubmissionDecision(
+                    viewState.revision(),
+                    buildPrioritySectionKeys,
+                    authoritativeViewEstablished,
+                    foregroundCoverageIncomplete,
+                    firstWorldFrontPending,
+                    activeForegroundSections,
+                    submit
+            );
+            if (submit) {
+                return index;
+            }
+        }
+        return -1;
+    }
+
+    private boolean hasCompletedDeferredBackgroundRecording() {
+        for (PendingSectionBlasRecording recording : pendingAsyncRecordings) {
+            if (recording.isDone()
+                    && recording.activePreferredSectionCount(buildPrioritySectionKeys) == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean shouldSubmitRecordedBuild(
+            boolean authoritativeViewEstablished,
+            boolean foregroundCoverageIncomplete,
+            boolean firstWorldFrontPending,
+            int activeForegroundSections
+    ) {
+        if (activeForegroundSections < 0) {
+            throw new IllegalArgumentException("activeForegroundSections must not be negative");
+        }
+        return !foregroundSubmissionGateActive(
+                authoritativeViewEstablished,
+                foregroundCoverageIncomplete,
+                firstWorldFrontPending
+        )
+                || activeForegroundSections > 0;
+    }
+
+    private static boolean foregroundSubmissionGateActive(
+            boolean authoritativeViewEstablished,
+            boolean foregroundCoverageIncomplete,
+            boolean firstWorldFrontPending
+    ) {
+        return !authoritativeViewEstablished || foregroundCoverageIncomplete || firstWorldFrontPending;
+    }
+
+    private void recordAsyncWorkerStart(PendingSectionBlasRecording recording) {
+        asyncBuildWorkerStarts++;
+        lastAsyncWorkerSequence = recording.sequence();
+        lastAsyncWorkerSections = recording.activeSectionCount();
+        lastAsyncWorkerTriangles = recording.activeTriangleCount();
+        recording.recordCreated(viewState.revision(), buildPrioritySectionKeys);
+    }
+
+    private void recordAsyncWorkerCompletion(PendingSectionBlasRecording recording, long elapsedNanos) {
+        long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(elapsedNanos);
+        asyncBuildWorkerCompletions++;
+        lastAsyncWorkerSequence = recording.sequence();
+        lastAsyncWorkerSections = recording.activeSectionCount();
+        lastAsyncWorkerTriangles = recording.activeTriangleCount();
+        lastAsyncWorkerSubmitMillis = elapsedMillis;
+        maxAsyncWorkerSubmitMillis = Math.max(maxAsyncWorkerSubmitMillis, elapsedMillis);
+        totalAsyncWorkerSubmitMillis += elapsedMillis;
+        recording.recordCpuCompleted(elapsedNanos, buildPrioritySectionKeys);
+    }
+
+    private void recordAsyncWorkerFailure(PendingSectionBlasRecording recording) {
+        asyncBuildWorkerFailures++;
+        lastAsyncWorkerSequence = recording.sequence();
+        lastAsyncWorkerSections = recording.activeSectionCount();
+        lastAsyncWorkerTriangles = recording.activeTriangleCount();
+    }
+
+    private void pollPendingAsyncBuilds(
+            long passStartNanos,
+            long maxElapsedNanos,
+            boolean firstWorldFrontPending
+    ) {
         Iterator<PendingSectionBlasBuild> iterator = pendingAsyncBuilds.iterator();
         int appliedResults = 0;
         while (iterator.hasNext()) {
@@ -1021,15 +1444,18 @@ final class RtSectionBlasCache implements AutoCloseable {
                 RtAccelerationStructure.CompletedSectionBlasBuild completed = pending.submission().completeIfReady();
                 if (completed == null) {
                     asyncBuildPollsNotReady++;
-                    break;
+                    continue;
                 }
                 pending.complete(completed);
+                pending.recordGpuCompleted(buildPrioritySectionKeys, completed.elapsedNanos());
                 recordAsyncBuildLatencyTelemetry(completed.elapsedNanos());
                 asyncBuildCompletions++;
             }
 
-            while (pending.hasCompletedResults()
-                    && withinFrameBudget(passStartNanos, maxElapsedNanos, appliedResults)) {
+            while (pending.hasCompletedResults() && shouldApplyCompletedBuildResults(
+                    firstWorldFrontPending,
+                    withinFrameBudget(passStartNanos, maxElapsedNanos, appliedResults)
+            )) {
                 try {
                     applyNextCompletedAsyncBuildResult(pending);
                 } catch (RuntimeException ex) {
@@ -1047,8 +1473,16 @@ final class RtSectionBlasCache implements AutoCloseable {
             if (pending.hasCompletedResults()) {
                 break;
             }
+            pending.recordApplied(buildPrioritySectionKeys);
             iterator.remove();
         }
+    }
+
+    static boolean shouldApplyCompletedBuildResults(
+            boolean firstWorldFrontPending,
+            boolean withinFrameBudget
+    ) {
+        return firstWorldFrontPending || withinFrameBudget;
     }
 
     private List<SectionTriangleMesh> drainBuildBatch(
@@ -1057,11 +1491,20 @@ final class RtSectionBlasCache implements AutoCloseable {
             long trianglesSubmittedInPass,
             Set<SectionKey> foregroundSectionKeys
     ) {
+        boolean foregroundSubmission = pendingBuilds.hasPreferred(foregroundSectionKeys);
+        AdaptiveBuildBudget.Limits submissionLimits = submissionLimits(limits, foregroundSubmission);
         int remainingBuilds = Math.min(
-                limits.maxBuilds() - submittedInPass,
+                submissionLimits.maxBuilds(),
+                limits.maxBuilds() - submittedInPass
+        );
+        remainingBuilds = Math.min(
+                remainingBuilds,
                 maxAsyncBuildSectionsInFlight - pendingAsyncRetainedSectionCount()
         );
-        long remainingTriangles = limits.maxTriangles() - trianglesSubmittedInPass;
+        long remainingTriangles = Math.min(
+                submissionLimits.maxTriangles(),
+                limits.maxTriangles() - trianglesSubmittedInPass
+        );
         long remainingBytes = maxAsyncBuildBytesInFlight - pendingAsyncRetainedBuildBytes();
         if (remainingBuilds <= 0 || remainingTriangles <= 0L || remainingBytes <= 0L) {
             return List.of();
@@ -1071,6 +1514,9 @@ final class RtSectionBlasCache implements AutoCloseable {
         long trianglesInBatch = 0L;
         long bytesInBatch = 0L;
         while (buildBatch.size() < remainingBuilds) {
+            if (foregroundSubmission && !pendingBuilds.hasPreferred(foregroundSectionKeys)) {
+                break;
+            }
             SectionTriangleMesh mesh = pendingBuilds.pollNext(
                     buildBatch.size(),
                     trianglesInBatch,
@@ -1091,6 +1537,39 @@ final class RtSectionBlasCache implements AutoCloseable {
             bytesInBatch += mesh.estimatedBytes();
         }
         return buildBatch;
+    }
+
+    static AdaptiveBuildBudget.Limits submissionLimits(
+            AdaptiveBuildBudget.Limits frameLimits,
+            boolean foregroundSubmission
+    ) {
+        Objects.requireNonNull(frameLimits, "frameLimits");
+        if (!foregroundSubmission) {
+            return new AdaptiveBuildBudget.Limits(
+                    Math.min(frameLimits.maxBuilds(), BACKGROUND_SUBMISSION_MAX_SECTIONS),
+                    Math.min(frameLimits.maxTriangles(), BACKGROUND_SUBMISSION_MAX_TRIANGLES)
+            );
+        }
+        return frameLimits;
+    }
+
+    static AdaptiveBuildBudget.Limits foregroundBootstrapLimits(
+            AdaptiveBuildBudget.Limits adaptiveLimits,
+            int configuredMaxBuilds,
+            long configuredMaxTriangles,
+            boolean foregroundCoverageIncomplete
+    ) {
+        Objects.requireNonNull(adaptiveLimits, "adaptiveLimits");
+        if (configuredMaxBuilds <= 0) {
+            throw new IllegalArgumentException("configuredMaxBuilds must be positive");
+        }
+        if (configuredMaxTriangles <= 0L) {
+            throw new IllegalArgumentException("configuredMaxTriangles must be positive");
+        }
+        if (!foregroundCoverageIncomplete) {
+            return adaptiveLimits;
+        }
+        return new AdaptiveBuildBudget.Limits(configuredMaxBuilds, configuredMaxTriangles);
     }
 
     private void buildAndReplaceSections(List<SectionTriangleMesh> meshes) {
@@ -1116,19 +1595,57 @@ final class RtSectionBlasCache implements AutoCloseable {
     private void applyNextCompletedAsyncBuildResult(PendingSectionBlasBuild pending) {
         RtAccelerationStructure.SectionBlasBuildResult result = pending.nextCompletedResult();
         SectionTriangleMesh currentSourceMesh = sectionSourceMeshes.get(result.mesh().key());
-        if (pending.resultWasInvalidated(result.mesh().key())
-                || currentSourceMesh == null
-                || !baseGeometryMatches(currentSourceMesh, result.mesh())) {
+        boolean invalidated = pending.resultWasInvalidated(result.mesh().key());
+        boolean baseMatches = currentSourceMesh != null && baseGeometryMatches(currentSourceMesh, result.mesh());
+        boolean staleResult = invalidated || currentSourceMesh == null || !baseMatches;
+        boolean installAsCurrentGeneration = shouldInstallInvalidatedResultAsCurrent(
+                staleResult,
+                currentSourceMesh != null,
+                sections.containsKey(result.mesh().key()),
+                desiredSectionSourceFlags.getOrDefault(result.mesh().key(), 0)
+        );
+        boolean discard = staleResult && !installAsCurrentGeneration;
+        firstFrontFlightRecorder.record(
+                discard ? "gpuResultDiscard" : "gpuResultApply",
+                result.mesh().key(),
+                pending.sequence(),
+                desiredSectionContentRevisions.getOrDefault(result.mesh().key(), -1L),
+                activeSectionContentRevisions.getOrDefault(result.mesh().key(), -1L),
+                desiredSectionSourceFlags.getOrDefault(result.mesh().key(), 0),
+                sections.containsKey(result.mesh().key()),
+                baseMatches,
+                invalidated
+        );
+        if (discard) {
             result.blas().close();
             asyncBuildResultDiscards++;
         } else {
-            replaceSectionBlas(result.mesh(), result.blas());
+            replaceSectionBlas(
+                    result.mesh(),
+                    result.blas(),
+                    pending.contentRevision(result.mesh().key()),
+                    pending.material(result.mesh().key())
+            );
         }
         pending.markCompletedResultApplied(result.mesh().key());
         pendingBuildOwnership.releaseAsync(result.mesh());
     }
 
     private void replaceSectionBlas(SectionTriangleMesh mesh, RtAccelerationStructure blas) {
+        replaceSectionBlas(
+                mesh,
+                blas,
+                desiredSectionContentRevisions.getOrDefault(mesh.key(), 0L),
+                Objects.requireNonNull(sourceMeshMaterials.get(mesh.key()), "section source material")
+        );
+    }
+
+    private void replaceSectionBlas(
+            SectionTriangleMesh mesh,
+            RtAccelerationStructure blas,
+            long contentRevision,
+            RtSceneMaterialTable.SectionMaterial activeMaterial
+    ) {
         SectionKey key = mesh.key();
         RtAccelerationStructure previous = sections.get(key);
         Integer previousTriangles = sectionTriangleCounts.get(key);
@@ -1138,9 +1655,27 @@ final class RtSectionBlasCache implements AutoCloseable {
         }
 
         sections.put(key, blas);
+        activeSectionContentRevisions.put(key, contentRevision);
+        firstFrontFlightRecorder.record(
+                "activeInstalled",
+                key,
+                -1L,
+                desiredSectionContentRevisions.getOrDefault(key, -1L),
+                activeSectionContentRevisions.getOrDefault(key, -1L),
+                desiredSectionSourceFlags.getOrDefault(key, 0),
+                previous != null,
+                true,
+                false
+        );
+        RtFirstFrontCausalityRecorder.recordSection(
+                "blasActiveInstalled",
+                key,
+                contentRevision,
+                "triangles=" + mesh.triangleCount() + ", previousActive=" + (previous != null)
+        );
         sectionTriangleCounts.put(key, mesh.triangleCount());
         sectionBlasStorageBytes.put(key, blas.storageBytes());
-        RtSceneMaterialTable.SectionMaterial material = sourceMeshMaterials.get(key);
+        RtSceneMaterialTable.SectionMaterial material = activeMaterial;
         if (material == null) {
             throw new IllegalStateException("missing RT section source material for " + key);
         }
@@ -1273,6 +1808,25 @@ final class RtSectionBlasCache implements AutoCloseable {
         return cachedBaseMaterialSnapshot;
     }
 
+    private static void logMaterialSnapshot(String stage, RtSceneMaterialTable.Snapshot snapshot) {
+        RtSceneMaterialTable.SnapshotSignature signature = snapshot.signature();
+        RtMaterialDiagnostics.materialSnapshotChanged(
+                stage,
+                snapshot.revision(),
+                signature.sectionCount(),
+                signature.faceCount(),
+                signature.fallbackColorFaceCount(),
+                signature.fluidFaceCount(),
+                signature.emissiveFaceCount(),
+                signature.textureRecords(),
+                signature.texturePixels(),
+                signature.textureRevision(),
+                snapshot.instanceLayoutHash(),
+                signature.sectionRecordHash(),
+                signature.faceRecordHash()
+        );
+    }
+
     private static void closeUnappliedResultsSuppressing(
             RuntimeException failure,
             List<RtAccelerationStructure.SectionBlasBuildResult> results,
@@ -1317,6 +1871,9 @@ final class RtSectionBlasCache implements AutoCloseable {
         boolean sourceRemoved = sectionSourceMeshes.containsKey(key);
         removeSourceMesh(key);
         sectionGeometryGenerations.remove(key);
+        desiredSectionContentRevisions.remove(key);
+        activeSectionContentRevisions.remove(key);
+        desiredSectionSourceFlags.remove(key);
         sectionMaterialGenerations.remove(key);
         if (sourceRemoved) {
             cachedRendererViewRevision = -1L;
@@ -1355,8 +1912,18 @@ final class RtSectionBlasCache implements AutoCloseable {
     }
 
     private boolean cachedResourcesOverBudget() {
-        return sections.size() > maxCachedSections
+        return sections.size() > effectiveMaxCachedSections
                 || cachedBlasBytes > maxCachedBytes;
+    }
+
+    static int grownPersistentSectionCapacity(int currentCapacity, int authoritativeVisibleSections) {
+        if (currentCapacity <= 0) {
+            throw new IllegalArgumentException("currentCapacity must be positive");
+        }
+        if (authoritativeVisibleSections < 0) {
+            throw new IllegalArgumentException("authoritativeVisibleSections must not be negative");
+        }
+        return Math.max(currentCapacity, authoritativeVisibleSections);
     }
 
     private static int checkedIntAdd(int left, int right) {
@@ -1455,9 +2022,35 @@ final class RtSectionBlasCache implements AutoCloseable {
 
     private void invalidatePendingAsyncBuild(SectionKey key) {
         for (PendingSectionBlasBuild pending : pendingAsyncBuilds) {
+            if (pending.containsSection(key)) {
+                firstFrontFlightRecorder.record(
+                        "gpuBuildInvalidated",
+                        key,
+                        pending.sequence(),
+                        desiredSectionContentRevisions.getOrDefault(key, -1L),
+                        activeSectionContentRevisions.getOrDefault(key, -1L),
+                        desiredSectionSourceFlags.getOrDefault(key, 0),
+                        sections.containsKey(key),
+                        false,
+                        true
+                );
+            }
             pending.invalidate(key);
         }
         for (PendingSectionBlasRecording recording : pendingAsyncRecordings) {
+            if (recording.containsSection(key)) {
+                firstFrontFlightRecorder.record(
+                        "cpuRecordingInvalidated",
+                        key,
+                        recording.sequence(),
+                        desiredSectionContentRevisions.getOrDefault(key, -1L),
+                        activeSectionContentRevisions.getOrDefault(key, -1L),
+                        desiredSectionSourceFlags.getOrDefault(key, 0),
+                        sections.containsKey(key),
+                        false,
+                        true
+                );
+            }
             recording.invalidate(key);
         }
         pendingBuildOwnership.invalidateAsync(key);
@@ -1536,10 +2129,10 @@ final class RtSectionBlasCache implements AutoCloseable {
     private int pendingAsyncForegroundSectionCount() {
         int sections = 0;
         for (PendingSectionBlasBuild pending : pendingAsyncBuilds) {
-            sections += pending.activePreferredSectionCount(foregroundBuildSectionKeys);
+            sections += pending.activePreferredSectionCount(buildPrioritySectionKeys);
         }
         for (PendingSectionBlasRecording recording : pendingAsyncRecordings) {
-            sections += recording.activePreferredSectionCount(foregroundBuildSectionKeys);
+            sections += recording.activePreferredSectionCount(buildPrioritySectionKeys);
         }
         return sections;
     }
@@ -1556,36 +2149,235 @@ final class RtSectionBlasCache implements AutoCloseable {
     }
 
     private boolean hasPendingForegroundBuilds() {
-        return pendingBuilds.hasPreferred(foregroundBuildSectionKeys);
+        return pendingBuilds.hasPreferred(buildPrioritySectionKeys);
+    }
+
+    private boolean hasIncompleteForegroundCoverage() {
+        if (authoritativeForegroundSectionKeys.isEmpty()) {
+            return false;
+        }
+        for (SectionKey key : authoritativeForegroundSectionKeys) {
+            if (!sections.containsKey(key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    synchronized boolean initialForegroundCoverageIncomplete() {
+        return hasIncompleteForegroundCoverage();
+    }
+
+    synchronized boolean authoritativeViewEstablished() {
+        return viewState.authoritative();
+    }
+
+    synchronized boolean authoritativeForegroundEstablished() {
+        return !authoritativeForegroundSectionKeys.isEmpty();
+    }
+
+    synchronized boolean boundFrontCoversAuthoritativeForeground(Set<SectionKey> boundSectionKeys) {
+        return boundFrontCoversAuthoritativeForeground(
+                authoritativeForegroundSectionKeys,
+                hasIncompleteForegroundCoverage(),
+                boundSectionKeys
+        );
+    }
+
+    synchronized void recordFirstFrontProgress(
+            Set<SectionKey> boundSectionKeys,
+            RtCore.RuntimeActivity runtimeActivity
+    ) {
+        Objects.requireNonNull(boundSectionKeys, "boundSectionKeys");
+        Objects.requireNonNull(runtimeActivity, "runtimeActivity");
+        if (authoritativeForegroundSectionKeys.isEmpty()) {
+            return;
+        }
+        int source = matchingKeyCount(authoritativeForegroundSectionKeys, sectionSourceMeshes.keySet());
+        int queued = pendingBuilds.preferredCount(authoritativeForegroundSectionKeys);
+        int recording = 0;
+        for (PendingSectionBlasRecording pending : pendingAsyncRecordings) {
+            recording += pending.activePreferredSectionCount(authoritativeForegroundSectionKeys);
+        }
+        int gpu = 0;
+        for (PendingSectionBlasBuild pending : pendingAsyncBuilds) {
+            gpu += pending.activePreferredSectionCount(authoritativeForegroundSectionKeys);
+        }
+        int active = matchingKeyCount(authoritativeForegroundSectionKeys, sections.keySet());
+        int bound = matchingKeyCount(authoritativeForegroundSectionKeys, boundSectionKeys);
+        boolean complete = boundFrontCoversAuthoritativeForeground(boundSectionKeys);
+        firstFrontFlightRecorder.recordProgress(
+                viewState.revision(),
+                authoritativeForegroundSectionKeys.size(),
+                source,
+                queued,
+                recording,
+                gpu,
+                active,
+                bound
+        );
+        if (complete) {
+            firstFrontFlightRecorder.dumpOnce(authoritativeForegroundSectionKeys);
+        }
+        long signature = source;
+        signature = signature * 31L + queued;
+        signature = signature * 31L + recording;
+        signature = signature * 31L + gpu;
+        signature = signature * 31L + active;
+        signature = signature * 31L + bound;
+        if (signature == lastFirstFrontProgressSignature) {
+            return;
+        }
+        lastFirstFrontProgressSignature = signature;
+        MCVulkanRT.LOGGER.info(
+                "rt first-front progress: T={}ms, viewRevision={}, required={}, source={}, queued={}, recording={}, gpuInFlight={}, active={}, bound={}, complete={}, frameSubmitted={}, frameCompleted={}, framePending={}, framePendingAgeMs={}",
+                RtTakeoverTimeline.elapsedMillis(),
+                viewState.revision(),
+                authoritativeForegroundSectionKeys.size(),
+                source,
+                queued,
+                recording,
+                gpu,
+                active,
+                bound,
+                complete,
+                runtimeActivity.frameDispatches(),
+                runtimeActivity.latestCompletedFrameDispatch(),
+                runtimeActivity.pendingFrame(),
+                runtimeActivity.pendingFrameAgeMillis()
+        );
+    }
+
+    private static int matchingKeyCount(Set<SectionKey> required, Collection<SectionKey> available) {
+        int matches = 0;
+        for (SectionKey key : required) {
+            if (available.contains(key)) {
+                matches++;
+            }
+        }
+        return matches;
+    }
+
+    static boolean boundFrontCoversAuthoritativeForeground(
+            Set<SectionKey> authoritativeForegroundSectionKeys,
+            boolean foregroundCoverageIncomplete,
+            Set<SectionKey> boundSectionKeys
+    ) {
+        Objects.requireNonNull(authoritativeForegroundSectionKeys, "authoritativeForegroundSectionKeys");
+        Objects.requireNonNull(boundSectionKeys, "boundSectionKeys");
+        return !authoritativeForegroundSectionKeys.isEmpty()
+                && !foregroundCoverageIncomplete
+                && boundSectionKeys.containsAll(authoritativeForegroundSectionKeys);
+    }
+
+    static Set<SectionKey> provisionalBuildPriorityKeys(
+            boolean authoritativeForegroundEstablished,
+            Set<SectionKey> currentPriorityKeys,
+            Collection<SectionKey> incomingMeshKeys
+    ) {
+        Objects.requireNonNull(currentPriorityKeys, "currentPriorityKeys");
+        Objects.requireNonNull(incomingMeshKeys, "incomingMeshKeys");
+        if (authoritativeForegroundEstablished || !currentPriorityKeys.isEmpty() || incomingMeshKeys.isEmpty()) {
+            return currentPriorityKeys;
+        }
+        return Collections.unmodifiableSet(new LinkedHashSet<>(incomingMeshKeys));
     }
 
     private boolean asyncBuildCapacityAvailable(boolean foregroundPending) {
-        int buildBatchLimit = foregroundPending
-                ? maxAsyncBuildsInFlight
-                : Math.max(1, maxAsyncBuildsInFlight - FOREGROUND_ASYNC_BUILD_RESERVE_BATCHES);
-        int sectionLimit = foregroundPending
-                ? maxAsyncBuildSectionsInFlight
-                : reservedCapacityLimit(maxAsyncBuildSectionsInFlight, FOREGROUND_ASYNC_BUILD_RESERVE_SECTIONS);
-        long byteLimit = foregroundPending
-                ? maxAsyncBuildBytesInFlight
-                : reservedCapacityLimit(maxAsyncBuildBytesInFlight, FOREGROUND_ASYNC_BUILD_RESERVE_BYTES);
-        return pendingAsyncBuilds.size() + pendingAsyncRecordings.size() < buildBatchLimit
-                && pendingAsyncRetainedSectionCount() < sectionLimit
-                && pendingAsyncRetainedBuildBytes() < byteLimit;
+        boolean totalCapacityAvailable = pendingAsyncBuilds.size() + pendingAsyncRecordings.size()
+                < effectiveMaxAsyncBuildsInFlight
+                && pendingAsyncRetainedSectionCount() < maxAsyncBuildSectionsInFlight
+                && pendingAsyncRetainedBuildBytes() < maxAsyncBuildBytesInFlight;
+        if (foregroundPending || !totalCapacityAvailable) {
+            return totalCapacityAvailable;
+        }
+        return pendingBackgroundBuildBatchCount() < backgroundBatchCapacity(effectiveMaxAsyncBuildsInFlight)
+                && pendingBackgroundRetainedSectionCount()
+                < backgroundCapacity(maxAsyncBuildSectionsInFlight)
+                && pendingBackgroundRetainedBuildBytes()
+                < backgroundCapacity(maxAsyncBuildBytesInFlight);
     }
 
-    private static int reservedCapacityLimit(int capacity, int reserve) {
-        if (capacity <= 0 || reserve < 0) {
-            throw new IllegalArgumentException("capacity must be positive and reserve must not be negative");
+    static int backgroundCapacity(int capacity) {
+        if (capacity <= 0) {
+            throw new IllegalArgumentException("capacity must be positive");
         }
-        return Math.max(1, capacity - Math.min(reserve, capacity - 1));
+        return Math.max(1, capacity / BACKGROUND_ASYNC_BUILD_CAPACITY_DIVISOR);
     }
 
-    private static long reservedCapacityLimit(long capacity, long reserve) {
-        if (capacity <= 0L || reserve < 0L) {
-            throw new IllegalArgumentException("capacity must be positive and reserve must not be negative");
+    static int effectiveSubmissionWindow(int configuredCapacity, int orderedQueueCount) {
+        if (configuredCapacity <= 0) {
+            throw new IllegalArgumentException("configuredCapacity must be positive");
         }
-        return Math.max(1L, capacity - Math.min(reserve, capacity - 1L));
+        if (orderedQueueCount <= 0) {
+            throw new IllegalArgumentException("orderedQueueCount must be positive");
+        }
+        /*
+         * Command buffers are recorded from the dedicated section-BLAS pool and
+         * every vkQueueSubmit remains serialized by QueueSubmitLock. The physical
+         * queue count limits driver submission concurrency, not the number of
+         * independently recorded foreground batches retained in the ordered lane.
+         */
+        return configuredCapacity;
+    }
+
+    static int backgroundBatchCapacity(int capacity) {
+        if (capacity <= 0) {
+            throw new IllegalArgumentException("capacity must be positive");
+        }
+        return 1;
+    }
+
+    static long backgroundCapacity(long capacity) {
+        if (capacity <= 0L) {
+            throw new IllegalArgumentException("capacity must be positive");
+        }
+        return Math.max(1L, capacity / BACKGROUND_ASYNC_BUILD_CAPACITY_DIVISOR);
+    }
+
+    private int pendingBackgroundBuildBatchCount() {
+        int batches = 0;
+        for (PendingSectionBlasBuild pending : pendingAsyncBuilds) {
+            if (pending.backgroundAdmission()) {
+                batches++;
+            }
+        }
+        for (PendingSectionBlasRecording recording : pendingAsyncRecordings) {
+            if (recording.backgroundAdmission()) {
+                batches++;
+            }
+        }
+        return batches;
+    }
+
+    private int pendingBackgroundRetainedSectionCount() {
+        int sections = 0;
+        for (PendingSectionBlasBuild pending : pendingAsyncBuilds) {
+            if (pending.backgroundAdmission()) {
+                sections += pending.retainedSectionCount();
+            }
+        }
+        for (PendingSectionBlasRecording recording : pendingAsyncRecordings) {
+            if (recording.backgroundAdmission()) {
+                sections += recording.retainedSectionCount();
+            }
+        }
+        return sections;
+    }
+
+    private long pendingBackgroundRetainedBuildBytes() {
+        long bytes = 0L;
+        for (PendingSectionBlasBuild pending : pendingAsyncBuilds) {
+            if (pending.backgroundAdmission()) {
+                bytes += pending.retainedEstimatedBytes();
+            }
+        }
+        for (PendingSectionBlasRecording recording : pendingAsyncRecordings) {
+            if (recording.backgroundAdmission()) {
+                bytes += recording.retainedEstimatedBytes();
+            }
+        }
+        return bytes;
     }
 
     private RuntimeException closePendingAsyncBuildCollecting(RuntimeException failure) {
@@ -1772,6 +2564,9 @@ final class RtSectionBlasCache implements AutoCloseable {
 
     private static final class PendingSectionBlasBuild implements AutoCloseable {
         private final RtAccelerationStructure.SectionBlasBuildSubmission submission;
+        private final boolean backgroundAdmission;
+        private final long sequence;
+        private boolean foregroundSubmission;
         private final Map<SectionKey, PendingSection> sections = new LinkedHashMap<>();
         private long retainedEstimatedBytes;
         private long activeTriangleCount;
@@ -1782,15 +2577,33 @@ final class RtSectionBlasCache implements AutoCloseable {
 
         private PendingSectionBlasBuild(
                 RtAccelerationStructure.SectionBlasBuildSubmission submission,
-                List<SectionTriangleMesh> meshes
+                List<SectionTriangleMesh> meshes,
+                Map<SectionKey, Long> contentRevisions,
+                Map<SectionKey, Integer> sourceFlags,
+                Map<SectionKey, RtSceneMaterialTable.SectionMaterial> materials,
+                boolean backgroundAdmission,
+                boolean foregroundSubmission,
+                long sequence
         ) {
             this.submission = Objects.requireNonNull(submission, "submission");
+            this.backgroundAdmission = backgroundAdmission;
+            this.foregroundSubmission = foregroundSubmission;
+            this.sequence = sequence;
             Objects.requireNonNull(meshes, "meshes");
+            Objects.requireNonNull(contentRevisions, "contentRevisions");
+            Objects.requireNonNull(sourceFlags, "sourceFlags");
+            Objects.requireNonNull(materials, "materials");
             for (SectionTriangleMesh mesh : meshes) {
                 Objects.requireNonNull(mesh, "mesh");
                 PendingSection previous = sections.put(
                         mesh.key(),
-                        new PendingSection(mesh, true)
+                        new PendingSection(
+                                mesh,
+                                true,
+                                Objects.requireNonNull(contentRevisions.get(mesh.key()), "content revision"),
+                                Objects.requireNonNull(sourceFlags.get(mesh.key()), "source flags"),
+                                Objects.requireNonNull(materials.get(mesh.key()), "source material")
+                        )
                 );
                 if (previous != null) {
                     activeTriangleCount -= previous.triangleCount();
@@ -1808,6 +2621,18 @@ final class RtSectionBlasCache implements AutoCloseable {
 
         private RtAccelerationStructure.SectionBlasBuildSubmission submission() {
             return submission;
+        }
+
+        private boolean foregroundSubmission() {
+            return foregroundSubmission;
+        }
+
+        private boolean backgroundAdmission() {
+            return backgroundAdmission;
+        }
+
+        private void boostPriority() {
+            foregroundSubmission = true;
         }
 
         private void complete(RtAccelerationStructure.CompletedSectionBlasBuild completed) {
@@ -1853,7 +2678,7 @@ final class RtSectionBlasCache implements AutoCloseable {
             if (section == null || !section.active()) {
                 return;
             }
-            sections.put(key, new PendingSection(section.mesh(), false));
+            sections.put(key, section.invalidated());
             activeTriangleCount -= section.triangleCount();
             activeEstimatedBytes -= section.estimatedBytes();
         }
@@ -1865,7 +2690,7 @@ final class RtSectionBlasCache implements AutoCloseable {
             for (Map.Entry<SectionKey, PendingSection> entry : sections.entrySet()) {
                 PendingSection section = entry.getValue();
                 if (section.active()) {
-                    entry.setValue(new PendingSection(section.mesh(), false));
+                    entry.setValue(section.invalidated());
                 }
             }
             activeTriangleCount = 0L;
@@ -1875,6 +2700,30 @@ final class RtSectionBlasCache implements AutoCloseable {
         private boolean resultWasInvalidated(SectionKey key) {
             PendingSection section = sections.get(Objects.requireNonNull(key, "key"));
             return section == null || !section.active();
+        }
+
+        private long sequence() {
+            return sequence;
+        }
+
+        private boolean containsSection(SectionKey key) {
+            return sections.containsKey(Objects.requireNonNull(key, "key"));
+        }
+
+        private long contentRevision(SectionKey key) {
+            PendingSection section = sections.get(Objects.requireNonNull(key, "key"));
+            if (section == null) {
+                throw new IllegalStateException("missing pending BLAS content revision for " + key);
+            }
+            return section.contentRevision();
+        }
+
+        private RtSceneMaterialTable.SectionMaterial material(SectionKey key) {
+            PendingSection section = sections.get(Objects.requireNonNull(key, "key"));
+            if (section == null) {
+                throw new IllegalStateException("missing pending BLAS material for " + key);
+            }
+            return section.material();
         }
 
         private int retainedSectionCount() {
@@ -1904,6 +2753,46 @@ final class RtSectionBlasCache implements AutoCloseable {
                 }
             }
             return activeSections;
+        }
+
+        private void addActiveKeysTo(Set<SectionKey> target) {
+            Objects.requireNonNull(target, "target");
+            for (Map.Entry<SectionKey, PendingSection> entry : sections.entrySet()) {
+                if (entry.getValue().active()) {
+                    target.add(entry.getKey());
+                }
+            }
+        }
+
+        private void recordGpuSubmitted(Set<SectionKey> preferredSectionKeys) {
+            recordEdge("gpuSubmitted", preferredSectionKeys, 0L);
+        }
+
+        private void recordGpuCompleted(Set<SectionKey> preferredSectionKeys, long elapsedNanos) {
+            recordEdge("gpuCompleted", preferredSectionKeys, elapsedNanos);
+        }
+
+        private void recordApplied(Set<SectionKey> preferredSectionKeys) {
+            recordEdge("applied", preferredSectionKeys, 0L);
+        }
+
+        private void recordEdge(String edge, Set<SectionKey> preferredSectionKeys, long elapsedNanos) {
+            if (!RtTakeoverTimeline.verboseIoEnabled()) {
+                return;
+            }
+            int foregroundSections = activePreferredSectionCount(preferredSectionKeys);
+            if (!foregroundSubmission && foregroundSections == 0) {
+                return;
+            }
+            MCVulkanRT.LOGGER.info(
+                    "rt section BLAS lifecycle: T={}ms, sequence={}, edge={}, activeSections={}, foregroundSections={}, elapsedMs={}",
+                    RtTakeoverTimeline.elapsedMillis(),
+                    sequence,
+                    edge,
+                    activeSectionCount(),
+                    foregroundSections,
+                    elapsedNanos / 1_000_000L
+            );
         }
 
         private long activeTriangleCount() {
@@ -1956,9 +2845,19 @@ final class RtSectionBlasCache implements AutoCloseable {
             }
         }
 
-        private record PendingSection(SectionTriangleMesh mesh, boolean active) {
+        private record PendingSection(
+                SectionTriangleMesh mesh,
+                boolean active,
+                long contentRevision,
+                int sourceFlags,
+                RtSceneMaterialTable.SectionMaterial material
+        ) {
             private PendingSection {
                 mesh = Objects.requireNonNull(mesh, "mesh");
+                material = Objects.requireNonNull(material, "material");
+                if (contentRevision < 0L) {
+                    throw new IllegalArgumentException("pending BLAS content revision must be non-negative");
+                }
                 if (mesh.triangleCount() <= 0L) {
                     throw new IllegalArgumentException("pending async BLAS section triangle count must be positive");
                 }
@@ -1974,21 +2873,67 @@ final class RtSectionBlasCache implements AutoCloseable {
             private long estimatedBytes() {
                 return mesh.estimatedBytes();
             }
+
+            private PendingSection invalidated() {
+                return active ? new PendingSection(mesh, false, contentRevision, sourceFlags, material) : this;
+            }
         }
     }
 
     private static final class PendingSectionBlasRecording implements AutoCloseable {
         private final List<SectionTriangleMesh> meshes;
+        private final Map<SectionKey, Long> contentRevisions;
+        private final Map<SectionKey, Integer> sourceFlags;
+        private final Map<SectionKey, RtSceneMaterialTable.SectionMaterial> materials;
+        private final boolean backgroundAdmission;
+        private final long sequence;
+        private boolean foregroundSubmission;
         private final Set<SectionKey> invalidatedKeys = new HashSet<>();
         private Future<SubmittedSectionBlasBuild> future;
+        private long lastClassificationViewRevision = Long.MIN_VALUE;
+        private long lastDecisionSignature = Long.MIN_VALUE;
         private boolean invalidatedAll;
         private boolean closed;
 
-        private PendingSectionBlasRecording(List<SectionTriangleMesh> meshes) {
+        private PendingSectionBlasRecording(
+                List<SectionTriangleMesh> meshes,
+                Map<SectionKey, Long> contentRevisions,
+                Map<SectionKey, Integer> sourceFlags,
+                Map<SectionKey, RtSceneMaterialTable.SectionMaterial> materials,
+                boolean foregroundSubmission,
+                long sequence
+        ) {
             this.meshes = List.copyOf(Objects.requireNonNull(meshes, "meshes"));
+            this.contentRevisions = Map.copyOf(Objects.requireNonNull(contentRevisions, "contentRevisions"));
+            this.sourceFlags = Map.copyOf(Objects.requireNonNull(sourceFlags, "sourceFlags"));
+            this.materials = Map.copyOf(Objects.requireNonNull(materials, "materials"));
+            this.backgroundAdmission = !foregroundSubmission;
+            this.foregroundSubmission = foregroundSubmission;
+            this.sequence = sequence;
             if (this.meshes.isEmpty()) {
                 throw new IllegalArgumentException("pending async BLAS recording must contain sections");
             }
+            Set<SectionKey> meshKeys = new HashSet<>();
+            for (SectionTriangleMesh mesh : this.meshes) {
+                meshKeys.add(mesh.key());
+            }
+            if (!contentRevisions.keySet().equals(meshKeys)
+                    || !sourceFlags.keySet().equals(meshKeys)
+                    || !materials.keySet().equals(meshKeys)) {
+                throw new IllegalArgumentException("pending BLAS generation metadata must cover every mesh");
+            }
+        }
+
+        private Map<SectionKey, Long> contentRevisions() {
+            return contentRevisions;
+        }
+
+        private Map<SectionKey, Integer> sourceFlags() {
+            return sourceFlags;
+        }
+
+        private Map<SectionKey, RtSceneMaterialTable.SectionMaterial> materials() {
+            return materials;
         }
 
         private void start(Future<SubmittedSectionBlasBuild> future) {
@@ -2000,6 +2945,198 @@ final class RtSectionBlasCache implements AutoCloseable {
 
         private List<SectionTriangleMesh> meshes() {
             return meshes;
+        }
+
+        private long sequence() {
+            return sequence;
+        }
+
+        private boolean containsSection(SectionKey key) {
+            Objects.requireNonNull(key, "key");
+            for (SectionTriangleMesh mesh : meshes) {
+                if (mesh.key().equals(key)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private boolean foregroundSubmission() {
+            return foregroundSubmission;
+        }
+
+        private boolean backgroundAdmission() {
+            return backgroundAdmission;
+        }
+
+        private void recordCreated(long viewRevision, Set<SectionKey> preferredSectionKeys) {
+            if (!RtTakeoverTimeline.verboseIoEnabled()) {
+                return;
+            }
+            MCVulkanRT.LOGGER.info(
+                    "rt section BLAS recording created: T={}ms, sequence={}, sections={}, activeSections={}, sectionKeyFingerprint=0x{}, activeKeys={}, foregroundAtAdmission={}, viewRevision={}, frozenKeys={}, frozenKeyFingerprint=0x{}, matchedFrozenSections={}",
+                    RtTakeoverTimeline.elapsedMillis(),
+                    sequence,
+                    meshes.size(),
+                    activeSectionCount(),
+                    Long.toUnsignedString(activeKeyFingerprint(), 16),
+                    activeDiagnosticKeys(),
+                    foregroundSubmission,
+                    viewRevision,
+                    preferredSectionKeys.size(),
+                    Long.toUnsignedString(keyFingerprint(preferredSectionKeys), 16),
+                    activePreferredSectionCount(preferredSectionKeys)
+            );
+        }
+
+        private List<SectionKey> activeDiagnosticKeys() {
+            List<SectionKey> keys = new ArrayList<>();
+            if (invalidatedAll) {
+                return List.of();
+            }
+            for (SectionTriangleMesh mesh : meshes) {
+                if (!invalidatedKeys.contains(mesh.key())) {
+                    keys.add(mesh.key());
+                }
+                if (keys.size() >= 32) {
+                    break;
+                }
+            }
+            return List.copyOf(keys);
+        }
+
+        private void recordCpuCompleted(long elapsedNanos, Set<SectionKey> preferredSectionKeys) {
+            if (!RtTakeoverTimeline.verboseIoEnabled()) {
+                return;
+            }
+            int foregroundSections = activePreferredSectionCount(preferredSectionKeys);
+            if (!foregroundSubmission && foregroundSections == 0) {
+                return;
+            }
+            MCVulkanRT.LOGGER.info(
+                    "rt section BLAS lifecycle: T={}ms, sequence={}, edge=cpuRecorded, activeSections={}, foregroundSections={}, elapsedMs={}",
+                    RtTakeoverTimeline.elapsedMillis(),
+                    sequence,
+                    activeSectionCount(),
+                    foregroundSections,
+                    elapsedNanos / 1_000_000L
+            );
+        }
+
+        private void recordViewClassification(
+                long viewRevision,
+                Set<SectionKey> preferredSectionKeys,
+                int matchingSections
+        ) {
+            if (!RtTakeoverTimeline.verboseIoEnabled()) {
+                return;
+            }
+            if (lastClassificationViewRevision == viewRevision) {
+                return;
+            }
+            lastClassificationViewRevision = viewRevision;
+            MCVulkanRT.LOGGER.info(
+                    "rt section BLAS recording classified: sequence={}, viewRevision={}, sections={}, activeSections={}, invalidatedSections={}, sectionKeyFingerprint=0x{}, frozenKeys={}, frozenKeyFingerprint=0x{}, matchedFrozenSections={}, foregroundAtAdmission={}, foregroundNow={}",
+                    sequence,
+                    viewRevision,
+                    meshes.size(),
+                    activeSectionCount(),
+                    meshes.size() - activeSectionCount(),
+                    Long.toUnsignedString(activeKeyFingerprint(), 16),
+                    preferredSectionKeys.size(),
+                    Long.toUnsignedString(keyFingerprint(preferredSectionKeys), 16),
+                    matchingSections,
+                    !backgroundAdmission,
+                    foregroundSubmission || matchingSections > 0
+            );
+        }
+
+        private void recordSubmissionDecision(
+                long viewRevision,
+                Set<SectionKey> preferredSectionKeys,
+                boolean authoritativeViewEstablished,
+                boolean foregroundCoverageIncomplete,
+                boolean firstWorldFrontPending,
+                int matchingSections,
+                boolean submit
+        ) {
+            if (!RtTakeoverTimeline.verboseIoEnabled()) {
+                return;
+            }
+            long signature = viewRevision << 4;
+            signature ^= authoritativeViewEstablished ? 1L : 0L;
+            signature ^= foregroundCoverageIncomplete ? 2L : 0L;
+            signature ^= firstWorldFrontPending ? 4L : 0L;
+            signature ^= submit ? 8L : 0L;
+            if (!submit && lastDecisionSignature == signature) {
+                return;
+            }
+            lastDecisionSignature = signature;
+            MCVulkanRT.LOGGER.info(
+                    "rt section BLAS recording decision: sequence={}, decision={}, viewRevision={}, authoritativeView={}, foregroundCoverageIncomplete={}, firstWorldFrontPending={}, sections={}, activeSections={}, invalidatedSections={}, sectionKeyFingerprint=0x{}, frozenKeys={}, frozenKeyFingerprint=0x{}, matchedFrozenSections={}, foregroundAtAdmission={}, foregroundNow={}",
+                    sequence,
+                    submit ? "submit" : "defer",
+                    viewRevision,
+                    authoritativeViewEstablished,
+                    foregroundCoverageIncomplete,
+                    firstWorldFrontPending,
+                    meshes.size(),
+                    activeSectionCount(),
+                    meshes.size() - activeSectionCount(),
+                    Long.toUnsignedString(activeKeyFingerprint(), 16),
+                    preferredSectionKeys.size(),
+                    Long.toUnsignedString(keyFingerprint(preferredSectionKeys), 16),
+                    matchingSections,
+                    !backgroundAdmission,
+                    foregroundSubmission
+            );
+        }
+
+        private long activeKeyFingerprint() {
+            long fingerprint = 0L;
+            if (invalidatedAll) {
+                return fingerprint;
+            }
+            for (SectionTriangleMesh mesh : meshes) {
+                if (!invalidatedKeys.contains(mesh.key())) {
+                    fingerprint ^= fingerprint(mesh.key());
+                }
+            }
+            return fingerprint;
+        }
+
+        private static long keyFingerprint(Set<SectionKey> keys) {
+            long fingerprint = 0L;
+            for (SectionKey key : keys) {
+                fingerprint ^= fingerprint(key);
+            }
+            return fingerprint;
+        }
+
+        private static long fingerprint(SectionKey key) {
+            long value = Integer.toUnsignedLong(key.x()) * 0x9E3779B185EBCA87L;
+            value ^= Integer.toUnsignedLong(key.y()) * 0xC2B2AE3D27D4EB4FL;
+            value ^= Integer.toUnsignedLong(key.z()) * 0x165667B19E3779F9L;
+            value ^= value >>> 30;
+            value *= 0xBF58476D1CE4E5B9L;
+            value ^= value >>> 27;
+            value *= 0x94D049BB133111EBL;
+            return value ^ value >>> 31;
+        }
+
+        private void boostPriority(ThreadPoolExecutor executor) {
+            Objects.requireNonNull(executor, "executor");
+            if (foregroundSubmission) {
+                return;
+            }
+            foregroundSubmission = true;
+            if (future instanceof PrioritizedBuildTask task
+                    && executor.getQueue().remove(task)) {
+                task.boostPriority();
+                executor.execute(task);
+            } else if (future instanceof PrioritizedBuildTask task) {
+                task.boostPriority();
+            }
         }
 
         private boolean isDone() {
@@ -2075,6 +3212,18 @@ final class RtSectionBlasCache implements AutoCloseable {
             return active;
         }
 
+        private void addActiveKeysTo(Set<SectionKey> target) {
+            Objects.requireNonNull(target, "target");
+            if (invalidatedAll) {
+                return;
+            }
+            for (SectionTriangleMesh mesh : meshes) {
+                if (!invalidatedKeys.contains(mesh.key())) {
+                    target.add(mesh.key());
+                }
+            }
+        }
+
         private long activeTriangleCount() {
             if (invalidatedAll) {
                 return 0L;
@@ -2127,20 +3276,79 @@ final class RtSectionBlasCache implements AutoCloseable {
                 return;
             }
             SubmittedSectionBlasBuild submitted = complete();
-            submitted.submission().close();
+            submitted.recorded().close();
         }
     }
 
     private record SubmittedSectionBlasBuild(
-            RtAccelerationStructure.SectionBlasBuildSubmission submission,
+            RtAccelerationStructure.RecordedSectionBlasBuild recorded,
             long submitElapsedNanos
     ) {
         private SubmittedSectionBlasBuild {
-            submission = Objects.requireNonNull(submission, "submission");
+            recorded = Objects.requireNonNull(recorded, "recorded");
             if (submitElapsedNanos < 0L) {
                 throw new IllegalArgumentException("async BLAS submit elapsed time must not be negative");
             }
         }
+    }
+
+    private static ThreadPoolExecutor createBuildSubmissionExecutor() {
+        return new ThreadPoolExecutor(
+                1,
+                1,
+                0L,
+                TimeUnit.MILLISECONDS,
+                new PriorityBlockingQueue<>(),
+                runnable -> {
+                    Thread thread = new Thread(runnable, "MCVulkanRT-SectionBlasSubmit");
+                    thread.setDaemon(true);
+                    thread.setPriority(Thread.NORM_PRIORITY - 1);
+                    return thread;
+                }
+        );
+    }
+
+    private static final class PrioritizedBuildTask
+            extends FutureTask<SubmittedSectionBlasBuild>
+            implements Comparable<PrioritizedBuildTask> {
+        private volatile boolean foreground;
+        private final long sequence;
+
+        private PrioritizedBuildTask(
+                boolean foreground,
+                long sequence,
+                Callable<SubmittedSectionBlasBuild> callable
+        ) {
+            super(Objects.requireNonNull(callable, "callable"));
+            if (sequence < 0L) {
+                throw new IllegalArgumentException("build submission sequence must not be negative");
+            }
+            this.foreground = foreground;
+            this.sequence = sequence;
+        }
+
+        @Override
+        public int compareTo(PrioritizedBuildTask other) {
+            Objects.requireNonNull(other, "other");
+            return compareBuildSubmissionPriority(foreground, sequence, other.foreground, other.sequence);
+        }
+
+        private void boostPriority() {
+            foreground = true;
+        }
+    }
+
+    static int compareBuildSubmissionPriority(
+            boolean leftForeground,
+            long leftSequence,
+            boolean rightForeground,
+            long rightSequence
+    ) {
+        if (leftSequence < 0L || rightSequence < 0L) {
+            throw new IllegalArgumentException("build submission sequences must not be negative");
+        }
+        int priorityOrder = Boolean.compare(rightForeground, leftForeground);
+        return priorityOrder != 0 ? priorityOrder : Long.compare(leftSequence, rightSequence);
     }
 
     static final class PendingBuildQueue {
@@ -2339,6 +3547,10 @@ final class RtSectionBlasCache implements AutoCloseable {
             return meshes.size();
         }
 
+        Set<SectionKey> snapshotKeys() {
+            return Set.copyOf(meshes.keySet());
+        }
+
         long pendingTriangles() {
             return pendingTriangles;
         }
@@ -2389,6 +3601,255 @@ final class RtSectionBlasCache implements AutoCloseable {
                 return Integer.MAX_VALUE;
             }
             return 1 << (32 - Integer.numberOfLeadingZeros(value - 1));
+        }
+    }
+
+    /**
+     * Fixed-memory, single-write diagnostic for the first authoritative front.
+     * Events stay in RAM while scheduling is timing-sensitive and are emitted
+     * as one log record only after every required section is bound.
+     */
+    private static final class FirstFrontBlasFlightRecorder {
+        private static final int CAPACITY = 4096;
+
+        private final boolean enabled = Boolean.getBoolean("mcvulkanrt.takeoverFlightRecorder.enabled");
+        private final Entry[] entries = enabled ? entries() : new Entry[0];
+        private long nextSequence;
+        private int nextSlot;
+        private boolean dumped;
+
+        private void reset() {
+            if (!enabled) {
+                return;
+            }
+            nextSequence = 0L;
+            nextSlot = 0;
+            dumped = false;
+            for (Entry entry : entries) {
+                entry.clear();
+            }
+        }
+
+        private void record(
+                String edge,
+                SectionKey key,
+                long buildSequence,
+                long desiredRevision,
+                long activeRevision,
+                int sourceFlags,
+                boolean activeExists,
+                boolean baseMatches,
+                boolean invalidated
+        ) {
+            if (!enabled || dumped) {
+                return;
+            }
+            Entry entry = nextEntry();
+            entry.setSection(
+                    nextSequence,
+                    RtTakeoverTimeline.elapsedMillis(),
+                    edge,
+                    key,
+                    buildSequence,
+                    desiredRevision,
+                    activeRevision,
+                    sourceFlags,
+                    activeExists,
+                    baseMatches,
+                    invalidated
+            );
+        }
+
+        private void recordProgress(
+                long viewRevision,
+                int required,
+                int source,
+                int queued,
+                int recording,
+                int gpu,
+                int active,
+                int bound
+        ) {
+            if (!enabled || dumped) {
+                return;
+            }
+            Entry entry = nextEntry();
+            entry.setProgress(
+                    nextSequence,
+                    RtTakeoverTimeline.elapsedMillis(),
+                    viewRevision,
+                    required,
+                    source,
+                    queued,
+                    recording,
+                    gpu,
+                    active,
+                    bound
+            );
+        }
+
+        private Entry nextEntry() {
+            nextSequence++;
+            Entry entry = entries[nextSlot];
+            nextSlot = (nextSlot + 1) % entries.length;
+            return entry;
+        }
+
+        private void dumpOnce(Set<SectionKey> foregroundKeys) {
+            if (!enabled || dumped) {
+                return;
+            }
+            dumped = true;
+            long firstSequence = Math.max(1L, nextSequence - entries.length + 1L);
+            StringBuilder trace = new StringBuilder(16_384);
+            int retained = 0;
+            for (long sequence = firstSequence; sequence <= nextSequence; sequence++) {
+                Entry entry = entries[(int) ((sequence - 1L) % entries.length)];
+                if (entry.sequence != sequence
+                        || (entry.key != null && !foregroundKeys.contains(entry.key))) {
+                    continue;
+                }
+                if (retained++ > 0) {
+                    trace.append(';');
+                }
+                entry.appendTo(trace);
+            }
+            MCVulkanRT.LOGGER.info(
+                    "rt first-front BLAS flight recorder: events={}, retained={}, overwritten={}, trace={}",
+                    nextSequence,
+                    retained,
+                    Math.max(0L, nextSequence - entries.length),
+                    trace
+            );
+        }
+
+        private static Entry[] entries() {
+            Entry[] result = new Entry[CAPACITY];
+            for (int index = 0; index < result.length; index++) {
+                result[index] = new Entry();
+            }
+            return result;
+        }
+
+        private static final class Entry {
+            private long sequence;
+            private long elapsedMillis;
+            private String edge;
+            private SectionKey key;
+            private long buildSequence;
+            private long desiredRevision;
+            private long activeRevision;
+            private int sourceFlags;
+            private boolean activeExists;
+            private boolean baseMatches;
+            private boolean invalidated;
+            private long viewRevision;
+            private int required;
+            private int source;
+            private int queued;
+            private int recording;
+            private int gpu;
+            private int active;
+            private int bound;
+
+            private void setSection(
+                    long sequence,
+                    long elapsedMillis,
+                    String edge,
+                    SectionKey key,
+                    long buildSequence,
+                    long desiredRevision,
+                    long activeRevision,
+                    int sourceFlags,
+                    boolean activeExists,
+                    boolean baseMatches,
+                    boolean invalidated
+            ) {
+                clear();
+                this.sequence = sequence;
+                this.elapsedMillis = elapsedMillis;
+                this.edge = Objects.requireNonNull(edge, "edge");
+                this.key = Objects.requireNonNull(key, "key");
+                this.buildSequence = buildSequence;
+                this.desiredRevision = desiredRevision;
+                this.activeRevision = activeRevision;
+                this.sourceFlags = sourceFlags;
+                this.activeExists = activeExists;
+                this.baseMatches = baseMatches;
+                this.invalidated = invalidated;
+            }
+
+            private void setProgress(
+                    long sequence,
+                    long elapsedMillis,
+                    long viewRevision,
+                    int required,
+                    int source,
+                    int queued,
+                    int recording,
+                    int gpu,
+                    int active,
+                    int bound
+            ) {
+                clear();
+                this.sequence = sequence;
+                this.elapsedMillis = elapsedMillis;
+                this.edge = "progress";
+                this.viewRevision = viewRevision;
+                this.required = required;
+                this.source = source;
+                this.queued = queued;
+                this.recording = recording;
+                this.gpu = gpu;
+                this.active = active;
+                this.bound = bound;
+            }
+
+            private void appendTo(StringBuilder output) {
+                output.append('{').append(sequence).append('@').append(elapsedMillis).append("ms:").append(edge);
+                if (key == null) {
+                    output.append(",view=").append(viewRevision)
+                            .append(",required=").append(required)
+                            .append(",source=").append(source)
+                            .append(",queued=").append(queued)
+                            .append(",recording=").append(recording)
+                            .append(",gpu=").append(gpu)
+                            .append(",active=").append(active)
+                            .append(",bound=").append(bound);
+                } else {
+                    output.append(",key=").append(key)
+                            .append(",build=").append(buildSequence)
+                            .append(",desired=").append(desiredRevision)
+                            .append(",activeRevision=").append(activeRevision)
+                            .append(",flags=0x").append(Integer.toHexString(sourceFlags))
+                            .append(",activeExists=").append(activeExists)
+                            .append(",baseMatches=").append(baseMatches)
+                            .append(",invalidated=").append(invalidated);
+                }
+                output.append('}');
+            }
+
+            private void clear() {
+                sequence = 0L;
+                elapsedMillis = 0L;
+                edge = null;
+                key = null;
+                buildSequence = -1L;
+                desiredRevision = -1L;
+                activeRevision = -1L;
+                sourceFlags = 0;
+                activeExists = false;
+                baseMatches = false;
+                invalidated = false;
+                viewRevision = -1L;
+                required = 0;
+                source = 0;
+                queued = 0;
+                recording = 0;
+                gpu = 0;
+                active = 0;
+                bound = 0;
+            }
         }
     }
 
@@ -2467,6 +3928,7 @@ final class RtSectionBlasCache implements AutoCloseable {
             long resourceRevision,
             RendererViewState viewState,
             List<SectionKey> sectionKeys,
+            Map<SectionKey, Long> sectionContentRevisions,
             List<RtAccelerationStructure.TlasInstance> instances,
             RtSceneMaterialTable.Snapshot materialSnapshot,
             int pendingSectionBuilds,
@@ -2494,6 +3956,7 @@ final class RtSectionBlasCache implements AutoCloseable {
                     resourceRevision,
                     RendererViewState.allResident(),
                     sectionKeys,
+                    zeroRevisions(sectionKeys),
                     instances,
                     materialSnapshot,
                     pendingSectionBuilds,
@@ -2520,6 +3983,7 @@ final class RtSectionBlasCache implements AutoCloseable {
                     resourceRevision,
                     RendererViewState.allResident(),
                     sectionKeys,
+                    zeroRevisions(sectionKeys),
                     instances,
                     materialSnapshot,
                     pendingSectionBuilds,
@@ -2534,6 +3998,10 @@ final class RtSectionBlasCache implements AutoCloseable {
         TlasBuildInput {
             viewState = Objects.requireNonNull(viewState, "viewState");
             sectionKeys = List.copyOf(sectionKeys);
+            sectionContentRevisions = Map.copyOf(Objects.requireNonNull(
+                    sectionContentRevisions,
+                    "sectionContentRevisions"
+            ));
             instances = List.copyOf(instances);
             materialSnapshot = Objects.requireNonNull(materialSnapshot, "materialSnapshot");
             if (revision < 0L || resourceRevision < 0L) {
@@ -2541,6 +4009,9 @@ final class RtSectionBlasCache implements AutoCloseable {
             }
             if (new java.util.HashSet<>(sectionKeys).size() != sectionKeys.size()) {
                 throw new IllegalArgumentException("section coverage keys must not contain duplicates");
+            }
+            if (!sectionContentRevisions.keySet().equals(Set.copyOf(sectionKeys))) {
+                throw new IllegalArgumentException("section content revisions must exactly cover section keys");
             }
             if (!instances.isEmpty() && materialSnapshot.sectionCount() == 0) {
                 throw new IllegalArgumentException("TLAS instances require at least one material slot");
@@ -2569,6 +4040,14 @@ final class RtSectionBlasCache implements AutoCloseable {
 
         boolean hasPendingSectionBuilds() {
             return pendingSectionBuilds > 0;
+        }
+
+        private static Map<SectionKey, Long> zeroRevisions(List<SectionKey> keys) {
+            Map<SectionKey, Long> revisions = new LinkedHashMap<>();
+            for (SectionKey key : keys) {
+                revisions.put(key, 0L);
+            }
+            return revisions;
         }
     }
 

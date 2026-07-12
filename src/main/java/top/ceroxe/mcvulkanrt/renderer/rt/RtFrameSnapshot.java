@@ -15,6 +15,8 @@ import java.util.Objects;
  */
 public record RtFrameSnapshot(
         long frameStateSequence,
+        long dynamicSceneRevision,
+        long boundTlasDynamicSceneRevision,
         int width,
         int height,
         int origin,
@@ -29,6 +31,12 @@ public record RtFrameSnapshot(
     public RtFrameSnapshot {
         if (frameStateSequence < 0L) {
             throw new IllegalArgumentException("frameStateSequence must not be negative");
+        }
+        if (dynamicSceneRevision < -1L) {
+            throw new IllegalArgumentException("dynamicSceneRevision must be -1 or greater");
+        }
+        if (boundTlasDynamicSceneRevision < -1L) {
+            throw new IllegalArgumentException("boundTlasDynamicSceneRevision must be -1 or greater");
         }
         if (width <= 0 || height <= 0) {
             throw new IllegalArgumentException("RT frame dimensions must be positive");
@@ -47,7 +55,7 @@ public record RtFrameSnapshot(
     }
 
     public static RtFrameSnapshot capture(byte[] rgba8, int width, int height, long frameStateSequence) {
-        return capture(rgba8, width, height, frameStateSequence, Integer.MIN_VALUE);
+        return capture(rgba8, width, height, frameStateSequence, -1L, -1L, Integer.MIN_VALUE);
     }
 
     public static RtFrameSnapshot capture(
@@ -55,6 +63,18 @@ public record RtFrameSnapshot(
             int width,
             int height,
             long frameStateSequence,
+            int backgroundPixel
+    ) {
+        return capture(rgba8, width, height, frameStateSequence, -1L, -1L, backgroundPixel);
+    }
+
+    public static RtFrameSnapshot capture(
+            byte[] rgba8,
+            int width,
+            int height,
+            long frameStateSequence,
+            long dynamicSceneRevision,
+            long boundTlasDynamicSceneRevision,
             int backgroundPixel
     ) {
         if (rgba8 == null) {
@@ -72,6 +92,8 @@ public record RtFrameSnapshot(
         PixelSummary summary = summarizePixels(rgba8, backgroundPixel);
         return new RtFrameSnapshot(
                 frameStateSequence,
+                dynamicSceneRevision,
+                boundTlasDynamicSceneRevision,
                 width,
                 height,
                 origin,
@@ -130,6 +152,8 @@ public record RtFrameSnapshot(
 
     public String asLogFragment() {
         return "{seq=" + frameStateSequence
+                + ", dynamicScene=" + dynamicSceneRevision
+                + ", boundTlasDynamicScene=" + boundTlasDynamicSceneRevision
                 + ", extent=" + width + "x" + height
                 + ", origin=" + hex(origin)
                 + ", center=" + hex(center)
@@ -201,6 +225,8 @@ public record RtFrameSnapshot(
     public boolean equals(Object other) {
         return other instanceof RtFrameSnapshot that
                 && frameStateSequence == that.frameStateSequence
+                && dynamicSceneRevision == that.dynamicSceneRevision
+                && boundTlasDynamicSceneRevision == that.boundTlasDynamicSceneRevision
                 && width == that.width
                 && height == that.height
                 && origin == that.origin
@@ -216,6 +242,8 @@ public record RtFrameSnapshot(
     @Override
     public int hashCode() {
         int result = Long.hashCode(frameStateSequence);
+        result = 31 * result + Long.hashCode(dynamicSceneRevision);
+        result = 31 * result + Long.hashCode(boundTlasDynamicSceneRevision);
         result = 31 * result + width;
         result = 31 * result + height;
         result = 31 * result + origin;

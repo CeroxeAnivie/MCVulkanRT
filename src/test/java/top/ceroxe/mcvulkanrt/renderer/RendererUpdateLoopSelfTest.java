@@ -33,20 +33,25 @@ public final class RendererUpdateLoopSelfTest {
         drainsFrameScopedDynamicClearWithoutRetainingOldFacts();
         directDynamicSceneDiscardsOlderCollectedFacts();
         offloadsLargeChunkSnapshotBatches();
+        prioritizesPublishedForegroundBeforeCameraDistance();
         prioritizesCameraAdjacentSectionsDuringSnapshotDrain();
+        sceneBackedPendingWorkResolvesOnlyLatestResidentGeneration();
         periodicallyDrainsOldestSectionToAvoidCameraPriorityStarvation();
         keepsBackpressuredRequeuesEligibleForFairDrain();
+        streamsGeometryBeforePendingChunkNeighborsSettle();
         preservesBatchSourceAcrossPendingWorkSplitsAndRequeues();
         keepsPumpingPendingWorkOnEmptySceneFrames();
         drainsMaterialOnlySectionUpdatesWithoutMeshRebuild();
         pausesSubmissionsWhenCpuPipelineIsBackpressured();
         countsQueuedCpuWorkAsBackpressure();
         drainsCompletedBuildsWithinFrameBudget();
+        adaptsCompletedBuildCommitBudgetToRenderThreadCost();
         drainsCompletedBuildsWithinMeshByteBudget();
         replacesStalePendingSectionWork();
         fastPathsEmptyAirSections();
         emitsCommitPlanForSectionRemoval();
         emitsCommitPlanForFullResync();
+        keepsCommittedFrontOutOfLoadingBootstrap();
         System.out.println("RendererUpdateLoopSelfTest passed");
     }
 
@@ -111,6 +116,13 @@ public final class RendererUpdateLoopSelfTest {
         }
     }
 
+    private static void keepsCommittedFrontOutOfLoadingBootstrap() {
+        require(!RendererCore.bootstrapTerrainPreparationRequired(true),
+                "a committed RT front must keep terrain preparation on bounded frame-end streaming");
+        require(RendererCore.bootstrapTerrainPreparationRequired(false),
+                "terrain preparation must remain available until the first complete RT front commits");
+    }
+
     private static void drainsMaterialOnlySectionUpdatesWithoutMeshRebuild() {
         SceneDatabase database = new SceneDatabase();
         SectionKey key = new SectionKey(21, 0, 22);
@@ -157,7 +169,6 @@ public final class RendererUpdateLoopSelfTest {
                 Set.of(),
                 Map.of(),
                 Set.of(),
-                Map.of(),
                 0,
                 0L,
                 0L,
@@ -477,6 +488,24 @@ public final class RendererUpdateLoopSelfTest {
         }
     }
 
+    private static void prioritizesPublishedForegroundBeforeCameraDistance() {
+        RendererUpdateLoop.PendingSceneWork work = new RendererUpdateLoop.PendingSceneWork();
+        SectionKey cameraAdjacentStreaming = new SectionKey(0, 4, 0);
+        SectionKey publishedButUncompiledForeground = new SectionKey(4, 4, 0);
+        work.ingest(batch(
+                filledSection(cameraAdjacentStreaming, 69),
+                filledSection(publishedButUncompiledForeground, 70)
+        ));
+
+        SceneUpdateBatch drained = work.drainFrame(
+                1,
+                frameStateAt(30L, 1.0D, 65.0D, 1.0D),
+                Set.of(publishedButUncompiledForeground)
+        );
+        require(onlySnapshotKey(drained).equals(publishedButUncompiledForeground),
+                "the Minecraft-published foreground must preempt a nearer streaming snapshot before first RT front");
+    }
+
     private static void prioritizesCameraAdjacentSectionsDuringSnapshotDrain() {
         RendererUpdateLoop.PendingSceneWork work = new RendererUpdateLoop.PendingSceneWork();
         SectionKey far = new SectionKey(32, 4, 32);
@@ -498,6 +527,30 @@ public final class RendererUpdateLoopSelfTest {
         require(onlySnapshotKey(second).equals(middle),
                 "remaining camera-priority work should continue by distance order");
         require(work.pendingSectionSnapshots() == 1, "one far section should remain pending after two priority drains");
+    }
+
+    private static void sceneBackedPendingWorkResolvesOnlyLatestResidentGeneration() {
+        SceneDatabase database = new SceneDatabase();
+        RendererUpdateLoop.PendingSceneWork work = RendererUpdateLoop.PendingSceneWork.sceneBacked(database);
+        SectionKey key = new SectionKey(4, 3, 2);
+        SectionVoxelSnapshot first = filledSection(key, 121);
+        database.replaceBlockMutationSectionSnapshot(first);
+        work.ingest(database.drainPendingUpdates());
+
+        SectionVoxelSnapshot latest = filledSection(key, 122);
+        database.replaceBlockMutationSectionSnapshot(latest);
+        SceneUpdateBatch drained = work.drainFrame(1, frameStateAt(45L, 64.0D, 64.0D, 32.0D));
+        require(drained.sectionSnapshots().get(key).blockStateIdAtLinearIndex(0) == 122,
+                "scene-backed pending work must resolve the latest resident generation instead of retaining stale voxels");
+
+        work.ingest(database.drainPendingUpdates());
+        database.unloadChunk(key.x(), key.z());
+        work.ingest(database.drainPendingUpdates());
+        SceneUpdateBatch removed = work.drainFrame(1, frameStateAt(46L, 64.0D, 64.0D, 32.0D));
+        require(!removed.sectionSnapshots().containsKey(key),
+                "scene-backed pending work must not replay a section after unload");
+        require(removed.removedSections().contains(key),
+                "scene-backed pending work must preserve the authoritative unload removal");
     }
 
     private static void periodicallyDrainsOldestSectionToAvoidCameraPriorityStarvation() {
@@ -568,6 +621,23 @@ public final class RendererUpdateLoopSelfTest {
         SceneUpdateBatch blockDrain = work.drainFrame(1, frameStateAt(44L, 0.0D, 72.0D, 0.0D));
         require(blockDrain.hasBatchBlockMutationSource(), "block mutation batch should keep interaction source");
         require(!blockDrain.hasBatchChunkStreamingSource(), "pure block mutation should not be classified as streaming");
+    }
+
+    private static void streamsGeometryBeforePendingChunkNeighborsSettle() {
+        SceneDatabase database = new SceneDatabase();
+        try (RendererUpdateLoop loop = updateLoop(database, 1, 1)) {
+            SectionVoxelSnapshot section = filledSection(new SectionKey(8, 4, 9), 12);
+            database.replaceStreamingChunkSnapshot(
+                    new ChunkSnapshot(new ChunkKey(8, 9), 4, List.of(section))
+            );
+            loop.updatePendingBridgeChunkKeys(Set.of(new ChunkKey(9, 9)));
+            loop.drainFrameUpdates();
+            require(loop.backlogSnapshot().pendingSceneSections() == 0,
+                    "an adjacent pending chunk must not retain extracted raw snapshots in the renderer backlog");
+            require(loop.backlogSnapshot().pendingCpuBuilds() > 0
+                            || loop.backlogSnapshot().completedCpuBuildsWaiting() > 0,
+                    "streaming geometry should enter the worker pipeline before neighbor arrival");
+        }
     }
 
     private static void keepsPumpingPendingWorkOnEmptySceneFrames() {
@@ -795,6 +865,21 @@ public final class RendererUpdateLoopSelfTest {
                 System.setProperty(property, previousProperty);
             }
         }
+    }
+
+    private static void adaptsCompletedBuildCommitBudgetToRenderThreadCost() {
+        int reduced = RendererUpdateLoop.nextCompletedBuildCommitBudget(32, 32, 32, 18_000_000L);
+        require(reduced == 16,
+                "slow completed-build cache commits must halve the next render-frame work set");
+        reduced = RendererUpdateLoop.nextCompletedBuildCommitBudget(reduced, 32, 16, 9_000_000L);
+        require(reduced == 8,
+                "repeated slow cache commits must keep converging toward an interactive budget");
+        require(RendererUpdateLoop.nextCompletedBuildCommitBudget(1, 32, 1, 9_000_000L) == 1,
+                "completed-build commit budget must retain one-item forward progress");
+        require(RendererUpdateLoop.nextCompletedBuildCommitBudget(8, 32, 8, 200_000L) == 9,
+                "cheap cache commits must recover throughput gradually rather than in one burst");
+        require(RendererUpdateLoop.nextCompletedBuildCommitBudget(8, 32, 0, 20_000_000L) == 8,
+                "frames without completed cache work must not distort the learned budget");
     }
 
     private static void replacesStalePendingSectionWork() {
@@ -1252,4 +1337,5 @@ public final class RendererUpdateLoopSelfTest {
             throw new AssertionError(message);
         }
     }
+
 }

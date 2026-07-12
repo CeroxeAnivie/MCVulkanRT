@@ -32,17 +32,19 @@ final class RtSectionInstanceAdmission {
     private static final int MID_FAR_FIELD_START_SECTIONS = 16;
     private static final int DISTANT_FAR_FIELD_START_SECTIONS = 32;
 
-    private final int baseCapacity;
+    private final int initialBaseCapacity;
     private final int initialFarFieldCellCapacity;
     private final int retentionMargin;
     private final boolean persistentResidentCoverage;
     private final boolean growFarFieldCapacityToFit;
+    private final boolean growBaseCapacityToAuthoritativeView;
+    private int baseCapacityHighWater;
     private int farFieldCellHighWater;
     private Set<SectionKey> retainedBaseSections = Set.of();
     private Set<FarFieldCellKey> retainedFarFieldCells = Set.of();
 
     RtSectionInstanceAdmission(int baseCapacity, int farFieldCellCapacity, int retentionMargin) {
-        this(baseCapacity, farFieldCellCapacity, retentionMargin, false, false);
+        this(baseCapacity, farFieldCellCapacity, retentionMargin, false, false, false);
     }
 
     RtSectionInstanceAdmission(
@@ -51,6 +53,24 @@ final class RtSectionInstanceAdmission {
             int retentionMargin,
             boolean persistentResidentCoverage,
             boolean growFarFieldCapacityToFit
+    ) {
+        this(
+                baseCapacity,
+                farFieldCellCapacity,
+                retentionMargin,
+                persistentResidentCoverage,
+                growFarFieldCapacityToFit,
+                false
+        );
+    }
+
+    RtSectionInstanceAdmission(
+            int baseCapacity,
+            int farFieldCellCapacity,
+            int retentionMargin,
+            boolean persistentResidentCoverage,
+            boolean growFarFieldCapacityToFit,
+            boolean growBaseCapacityToAuthoritativeView
     ) {
         if (baseCapacity <= 0) {
             throw new IllegalArgumentException("baseCapacity must be positive");
@@ -61,11 +81,13 @@ final class RtSectionInstanceAdmission {
         if (retentionMargin < 0) {
             throw new IllegalArgumentException("retentionMargin must not be negative");
         }
-        this.baseCapacity = baseCapacity;
+        this.initialBaseCapacity = baseCapacity;
         this.initialFarFieldCellCapacity = farFieldCellCapacity;
         this.retentionMargin = retentionMargin;
         this.persistentResidentCoverage = persistentResidentCoverage;
         this.growFarFieldCapacityToFit = growFarFieldCapacityToFit;
+        this.growBaseCapacityToAuthoritativeView = growBaseCapacityToAuthoritativeView;
+        this.baseCapacityHighWater = baseCapacity;
         this.farFieldCellHighWater = farFieldCellCapacity;
     }
 
@@ -86,6 +108,7 @@ final class RtSectionInstanceAdmission {
         if (!residentSections.containsAll(baseAvailableSections)) {
             throw new IllegalArgumentException("Base-available sections must be resident source sections");
         }
+        int baseCapacity = effectiveBaseCapacity(viewState);
         if (!viewState.authoritative()) {
             List<SectionKey> allResident = baseAvailableSections.stream()
                     .sorted(stableSectionOrder())
@@ -161,7 +184,7 @@ final class RtSectionInstanceAdmission {
 
         List<SectionKey> rankedSections = rankVisibleSections(viewState, coverageSections);
         List<SectionKey> rankedBaseCandidates = persistentResidentCoverage
-                ? rankVisibleSections(viewState, visibleResidentSections(viewState, residentSections))
+                ? rankVisibleSections(viewState, List.copyOf(baseAvailableSections))
                 : rankedSections;
         List<SectionKey> rankedBaseAvailableSections = rankedBaseCandidates.stream()
                 .filter(baseAvailableSections::contains)
@@ -190,6 +213,14 @@ final class RtSectionInstanceAdmission {
                 coverageSections.size(),
                 coverageSections.size() - coveredSections
         );
+    }
+
+    private int effectiveBaseCapacity(RendererViewState viewState) {
+        if (!growBaseCapacityToAuthoritativeView || !viewState.authoritative()) {
+            return baseCapacityHighWater;
+        }
+        baseCapacityHighWater = Math.max(baseCapacityHighWater, viewState.visibleSectionKeys().size());
+        return baseCapacityHighWater;
     }
 
     private List<FarFieldCell> selectFarFieldCellsWithRetention(List<FarFieldCell> rankedCells) {

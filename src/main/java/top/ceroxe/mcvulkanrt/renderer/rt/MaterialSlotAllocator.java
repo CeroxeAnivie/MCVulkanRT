@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer.rt;
 
+import top.ceroxe.mcvulkanrt.diagnostics.RtMaterialDiagnostics;
+
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
@@ -56,6 +58,7 @@ final class MaterialSlotAllocator<K> {
 
         FaceRange currentRange = range(slot);
         boolean changed = !material.equals(sectionMaterials.get(slot));
+        String rangeDecision = "unchanged";
         if (requiredFaces > currentRange.capacity()) {
             FaceRange grownRange = faceRanges.grow(
                     currentRange,
@@ -64,11 +67,31 @@ final class MaterialSlotAllocator<K> {
             setRange(slot, grownRange);
             preferredFaceCapacities.set(slot, grownRange.capacity());
             changed = true;
+            rangeDecision = grownRange.firstFace() == currentRange.firstFace()
+                    ? "grownInPlace"
+                    : "grownMoved";
         }
         sectionMaterials.set(slot, material);
         if (changed) {
             dirtySlots.set(slot);
         }
+        FaceRange updatedRange = range(slot);
+        RtMaterialDiagnostics.materialSlotUpdated(
+                slot,
+                existingSlot == null,
+                changed,
+                rangeDecision,
+                requiredFaces,
+                currentRange.firstFace(),
+                currentRange.capacity(),
+                updatedRange.firstFace(),
+                updatedRange.capacity(),
+                sectionSlots.size(),
+                sectionMaterials.size(),
+                freeSlotStack.size(),
+                faceRanges.faceCapacity(),
+                faceRanges.freeRangeCount()
+        );
         return slot;
     }
 
@@ -91,10 +114,24 @@ final class MaterialSlotAllocator<K> {
         freeSlots.set(slot, true);
         freeSlotStack.add(slot);
         trimTrailingFreeSlots();
+        RtMaterialDiagnostics.materialSlotReleased(
+                slot,
+                releasedRange.firstFace(),
+                releasedRange.capacity(),
+                sectionSlots.size(),
+                sectionMaterials.size(),
+                freeSlotStack.size(),
+                faceRanges.faceCapacity(),
+                faceRanges.freeRangeCount()
+        );
         return true;
     }
 
     void clear() {
+        int clearedActiveSlots = sectionSlots.size();
+        int clearedSlotCount = sectionMaterials.size();
+        int clearedFaceCapacity = faceRanges.faceCapacity();
+        int clearedFreeRanges = faceRanges.freeRangeCount();
         sectionSlots.clear();
         sectionMaterials.clear();
         firstFaces.clear();
@@ -105,6 +142,12 @@ final class MaterialSlotAllocator<K> {
         retiredSlotPreferredCapacities.clear();
         faceRanges.clear();
         dirtySlots.clear();
+        RtMaterialDiagnostics.materialSlotsCleared(
+                clearedActiveSlots,
+                clearedSlotCount,
+                clearedFaceCapacity,
+                clearedFreeRanges
+        );
     }
 
     Integer slotFor(K key) {
@@ -137,6 +180,11 @@ final class MaterialSlotAllocator<K> {
             result[output++] = slot;
         }
         dirtySlots.clear();
+        RtMaterialDiagnostics.materialDirtySlotsConsumed(
+                result.length,
+                sectionSlots.size(),
+                sectionMaterials.size()
+        );
         return result;
     }
 
@@ -245,10 +293,12 @@ final class MaterialSlotAllocator<K> {
     private int allocateSlot(K key, int requiredFaces) {
         int slot;
         FaceRange allocatedRange;
+        boolean reusedSlot;
+        boolean restoredRetiredCapacity = false;
         if (freeSlotStack.isEmpty()) {
             int minimumCapacity = DEFAULT_FACE_CAPACITY;
-            boolean restoresRetiredCapacity = !retiredSlotPreferredCapacities.isEmpty();
-            if (restoresRetiredCapacity) {
+            restoredRetiredCapacity = !retiredSlotPreferredCapacities.isEmpty();
+            if (restoredRetiredCapacity) {
                 minimumCapacity = Math.max(
                         minimumCapacity,
                         retiredSlotPreferredCapacities.get(retiredSlotPreferredCapacities.size() - 1)
@@ -256,7 +306,7 @@ final class MaterialSlotAllocator<K> {
             }
             int initialCapacity = grownFaceCapacity(minimumCapacity, requiredFaces);
             allocatedRange = faceRanges.allocate(initialCapacity);
-            if (restoresRetiredCapacity) {
+            if (restoredRetiredCapacity) {
                 retiredSlotPreferredCapacities.remove(retiredSlotPreferredCapacities.size() - 1);
             }
             slot = sectionMaterials.size();
@@ -265,6 +315,7 @@ final class MaterialSlotAllocator<K> {
             faceCapacities.add(allocatedRange.capacity());
             preferredFaceCapacities.add(allocatedRange.capacity());
             freeSlots.add(false);
+            reusedSlot = false;
         } else {
             int freeStackIndex = freeSlotStack.size() - 1;
             slot = freeSlotStack.get(freeStackIndex);
@@ -288,8 +339,22 @@ final class MaterialSlotAllocator<K> {
             preferredFaceCapacities.set(slot, allocatedRange.capacity());
             freeSlots.set(slot, false);
             reusedSlotAllocations++;
+            reusedSlot = true;
         }
         sectionSlots.put(key, slot);
+        RtMaterialDiagnostics.materialSlotAllocated(
+                slot,
+                reusedSlot,
+                restoredRetiredCapacity,
+                requiredFaces,
+                allocatedRange.firstFace(),
+                allocatedRange.capacity(),
+                sectionSlots.size(),
+                sectionMaterials.size(),
+                freeSlotStack.size(),
+                faceRanges.faceCapacity(),
+                faceRanges.freeRangeCount()
+        );
         return slot;
     }
 
@@ -303,10 +368,12 @@ final class MaterialSlotAllocator<K> {
     }
 
     private void trimTrailingFreeSlots() {
+        int trimmedSlots = 0;
+        int retainedPreferredCapacity = 0;
         while (!freeSlots.isEmpty()) {
             int lastSlot = freeSlots.size() - 1;
             if (!freeSlots.get(lastSlot)) {
-                return;
+                break;
             }
             int preferredCapacity = preferredFaceCapacities.get(lastSlot);
             faceRanges.release(range(lastSlot));
@@ -317,6 +384,18 @@ final class MaterialSlotAllocator<K> {
             freeSlots.remove(lastSlot);
             freeSlotStack.remove(Integer.valueOf(lastSlot));
             retiredSlotPreferredCapacities.add(preferredCapacity);
+            retainedPreferredCapacity = Math.max(retainedPreferredCapacity, preferredCapacity);
+            trimmedSlots++;
+        }
+        if (trimmedSlots > 0) {
+            RtMaterialDiagnostics.materialTrailingSlotsTrimmed(
+                    trimmedSlots,
+                    retainedPreferredCapacity,
+                    sectionSlots.size(),
+                    sectionMaterials.size(),
+                    faceRanges.faceCapacity(),
+                    faceRanges.freeRangeCount()
+            );
         }
     }
 

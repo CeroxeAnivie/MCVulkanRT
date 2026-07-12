@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer.rt;
 
+import top.ceroxe.mcvulkanrt.MCVulkanRT;
+import top.ceroxe.mcvulkanrt.renderer.RtTakeoverTimeline;
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
@@ -27,6 +29,7 @@ import java.util.Objects;
  * all need different usage flags but the same destroy discipline.</p>
  */
 final class RtGpuBuffer implements AutoCloseable {
+    private static final long SLOW_MEMORY_STAGE_NANOS = 2_000_000L;
     private final VkDevice device;
     private final long allocator;
     private final long buffer;
@@ -156,6 +159,7 @@ final class RtGpuBuffer implements AutoCloseable {
             throw new IllegalStateException("buffer write is too large for a Java NIO view: " + requestedBytes);
         }
 
+        long writeStartNanos = System.nanoTime();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             PointerBuffer mapped = stack.mallocPointer(1);
             checkVk(Vma.vmaMapMemory(allocator, allocation, mapped), "vmaMapMemory.writeInts");
@@ -171,6 +175,7 @@ final class RtGpuBuffer implements AutoCloseable {
                 Vma.vmaUnmapMemory(allocator, allocation);
             }
         }
+        logSlowMemoryStage("writeIntChunks", requestedBytes, System.nanoTime() - writeStartNanos);
     }
 
     synchronized byte[] readBytes() {
@@ -227,6 +232,7 @@ final class RtGpuBuffer implements AutoCloseable {
             throw new IllegalArgumentException("buffer size must be positive");
         }
 
+        long createStartNanos = System.nanoTime();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkBufferCreateInfo bufferCreateInfo = VkBufferCreateInfo.calloc(stack)
                     .sType$Default()
@@ -252,7 +258,7 @@ final class RtGpuBuffer implements AutoCloseable {
                 if (queryDeviceAddress && deviceAddress == 0L) {
                     throw new IllegalStateException("vkGetBufferDeviceAddress returned null for device-address buffer");
                 }
-                return new RtGpuBuffer(
+                RtGpuBuffer result = new RtGpuBuffer(
                         device,
                         allocator,
                         buffer,
@@ -262,6 +268,12 @@ final class RtGpuBuffer implements AutoCloseable {
                         deviceAddress,
                         hostVisible
                 );
+                logSlowMemoryStage(
+                        "createBuffer:usage=0x" + Integer.toHexString(usageFlags),
+                        sizeBytes,
+                        System.nanoTime() - createStartNanos
+                );
+                return result;
             } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
                 Vma.vmaDestroyBuffer(allocator, buffer, allocation);
                 throw ex;
@@ -297,7 +309,27 @@ final class RtGpuBuffer implements AutoCloseable {
             return;
         }
         closed = true;
+        long destroyStartNanos = System.nanoTime();
         Vma.vmaDestroyBuffer(allocator, buffer, allocation);
+        logSlowMemoryStage(
+                "destroyBuffer:usage=0x" + Integer.toHexString(usageFlags),
+                sizeBytes,
+                System.nanoTime() - destroyStartNanos
+        );
+    }
+
+    private static void logSlowMemoryStage(String stage, long bytes, long elapsedNanos) {
+        if (elapsedNanos < SLOW_MEMORY_STAGE_NANOS) {
+            return;
+        }
+        MCVulkanRT.LOGGER.warn(
+                "rt gpu memory host stall: T={}ms, thread={}, stage={}, bytes={}, elapsedMs={}",
+                RtTakeoverTimeline.elapsedMillis(),
+                Thread.currentThread().getName(),
+                stage,
+                bytes,
+                elapsedNanos / 1_000_000L
+        );
     }
 
     private static long queryDeviceAddress(MemoryStack stack, VkDevice device, long buffer) {
