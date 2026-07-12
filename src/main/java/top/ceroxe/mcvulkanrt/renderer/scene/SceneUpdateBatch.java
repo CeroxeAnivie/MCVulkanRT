@@ -36,6 +36,8 @@ public record SceneUpdateBatch(
     public static final int SOURCE_SECTION_REMOVAL = 1 << 3;
     public static final int SOURCE_FULL_RESYNC = 1 << 4;
     public static final int SOURCE_MATERIAL_ONLY = 1 << 5;
+    public static final int SOURCE_NEIGHBOR_DEPENDENCY = 1 << 6;
+    public static final int SOURCE_DIRECT_CONTENT = 1 << 7;
 
     public SceneUpdateBatch(
             Set<SectionKey> dirtySections,
@@ -190,6 +192,8 @@ public record SceneUpdateBatch(
         appendSource(builder, batchSourceFlags, SOURCE_SECTION_REMOVAL, "sectionRemoval");
         appendSource(builder, batchSourceFlags, SOURCE_FULL_RESYNC, "fullResync");
         appendSource(builder, batchSourceFlags, SOURCE_MATERIAL_ONLY, "materialOnly");
+        appendSource(builder, batchSourceFlags, SOURCE_NEIGHBOR_DEPENDENCY, "neighborDependency");
+        appendSource(builder, batchSourceFlags, SOURCE_DIRECT_CONTENT, "directContent");
         return builder.toString();
     }
 
@@ -234,6 +238,14 @@ public record SceneUpdateBatch(
         return sanitizeSourceFlags(baseFlags | SOURCE_MATERIAL_ONLY);
     }
 
+    public static int sourceFlagsForNeighborDependency(int baseFlags) {
+        return sanitizeSourceFlags(baseFlags | SOURCE_NEIGHBOR_DEPENDENCY);
+    }
+
+    public static int sourceFlagsForDirectContent(int baseFlags) {
+        return sanitizeSourceFlags(baseFlags | SOURCE_DIRECT_CONTENT);
+    }
+
     private static int inferSourceFlags(
             boolean fullResyncRequested,
             long totalSectionDirtyMarks,
@@ -270,7 +282,9 @@ public record SceneUpdateBatch(
                 | SOURCE_CHUNK_STREAMING
                 | SOURCE_SECTION_REMOVAL
                 | SOURCE_FULL_RESYNC
-                | SOURCE_MATERIAL_ONLY;
+                | SOURCE_MATERIAL_ONLY
+                | SOURCE_NEIGHBOR_DEPENDENCY
+                | SOURCE_DIRECT_CONTENT;
         return flags & knownFlags;
     }
 

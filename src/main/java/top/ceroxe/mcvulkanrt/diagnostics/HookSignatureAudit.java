@@ -56,6 +56,21 @@ public final class HookSignatureAudit {
                     "boolean"
             ),
             TargetMethod.of(
+                    "terrain upload bootstrap boundary",
+                    "net.minecraft.client.renderer.chunk.SectionRenderDispatcher",
+                    "uploadTerrainBuffersToGpu",
+                    "void"
+            ),
+            TargetMethod.of(
+                    "occlusion bootstrap boundary",
+                    "net.minecraft.client.renderer.SectionOcclusionGraph",
+                    "update",
+                    "void",
+                    "net.minecraft.client.renderer.state.level.CameraRenderState",
+                    "int",
+                    "net.minecraft.client.renderer.state.level.ChunkLoadingRenderState"
+            ),
+            TargetMethod.of(
                     "level renderer feature submission boundary",
                     "net.minecraft.client.renderer.LevelRenderer",
                     "submitFeatures",

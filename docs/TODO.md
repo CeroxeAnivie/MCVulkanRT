@@ -2,6 +2,17 @@
 
 ## Highest priority: external renderer closure before any Minecraft smoke
 
+- 2026-07-12 blocking handoff fact: the real client flight recorder measured
+  `T_loading_hidden=378ms`, `T_rt_trace=638ms`, `T_first_present=649ms`,
+  `T_first_complete_rt_frame=649ms`, and `T_rt_active=649ms`. The current
+  271 ms `loading hidden -> ACTIVE` delay is a hard failure even though the
+  later 8-frame stable sample is `20.4 FPS`. Do not relax the handoff gate or
+  delay the loading screen. The next root-cause change must split bridge
+  `ChunkSectionExtractor` tint from sky/block-light collection, preserve the
+  Minecraft-thread world-query boundary, and move only immutable captured work
+  into the worker transform stage. `tools/test_run_mc_smoke.py` must continue
+  rejecting the recorded `378 -> 649 ms` regression.
+
 - 2026-07-09 update: fixed a baked-model lighting/culling root cause after re-auditing the correct `26.2-RT-TEST.jar` instead of any stale Gradle client cache. Minecraft 26.2 `BlockModelLighter` confirms the existing full-cube AO diagonal side0 fallback; the MCVulkanRT bug was later in the baked model chain, where all model quads reused the first visible cube face's vertex lighting. `SectionMesher` now preserves six directional lighting sources for baked model blocks, `RtTextureCatalog.ModelQuad` records directional versus `getQuads(null)` quads, and `SectionMeshBuilder` emits directional quads only when the matching face is visible while non-directional quads use their own direction lighting once. `SceneDatabaseSelfTest` has regressions for fully culled baked model lighting sources and per-quad culling/light selection. `RtNativeGpuThroughputSelfTest` now drains the full BLAS/TLAS/material scene after the measured MC pressure phase and passed at `averageCompletedFps=1241.606` with `terrainMutationSections=450` and final `builtRevision=latestRevision=707`; full `build rtNativeExternalGate` passed.
 - 2026-07-09 update: vanilla lightmap / quad AO now has a full renderer-owned
   RT path. `ChunkSectionExtractor` captures vanilla light and AO facts,

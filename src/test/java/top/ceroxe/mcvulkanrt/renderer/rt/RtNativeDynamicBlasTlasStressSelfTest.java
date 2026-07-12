@@ -110,6 +110,7 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
             RtFrameSnapshot warmSnapshot = pumpUntilVariantFrame(
                     rtCore,
                     2L,
+                    1L,
                     Variant.WARM,
                     "initial dynamic BLAS warm scene"
             );
@@ -137,6 +138,7 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
                 RtFrameSnapshot snapshot = pumpUntilVariantFrame(
                         rtCore,
                         sequence,
+                        2L + dynamicUpdates - 1L,
                         variant,
                         "replacement cycle " + cycle
                 );
@@ -262,6 +264,7 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
     private static RtFrameSnapshot pumpUntilVariantFrame(
             GuardedRtCore rtCore,
             long minimumSnapshotSequence,
+            long minimumDynamicSceneRevision,
             Variant expectedVariant,
             String label
     ) throws InterruptedException {
@@ -269,7 +272,9 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
             long sequence = minimumSnapshotSequence + 1L + frame;
             rtCore.acceptFrameUpdate(RendererFrameUpdate.empty(emptyBatch(), frameState(sequence)));
             RtFrameSnapshot snapshot = rtCore.latestFrameSnapshot();
-            if (snapshot != null && snapshot.frameStateSequence() >= minimumSnapshotSequence) {
+            if (snapshot != null
+                    && snapshot.frameStateSequence() >= minimumSnapshotSequence
+                    && snapshot.boundTlasDynamicSceneRevision() >= minimumDynamicSceneRevision) {
                 try {
                     assertVariantSentinels(snapshot, expectedVariant, label);
                 } catch (AssertionError ex) {

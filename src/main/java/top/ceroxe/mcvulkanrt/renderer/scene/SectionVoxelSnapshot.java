@@ -238,6 +238,30 @@ public record SectionVoxelSnapshot(
         return (y * SECTION_SIZE + z) * SECTION_SIZE + x;
     }
 
+    /**
+     * Counts the primitive-array payload retained by this immutable snapshot.
+     * JVM object and array headers are intentionally excluded because their size
+     * depends on the selected VM layout; the returned value is exact for voxel data.
+     */
+    public long primitivePayloadBytes() {
+        long integerElements = (long) blockStateIds.length
+                + fluidBlockStateIds.length
+                + fluidTypeIds.length
+                + mapColors.length
+                + blockTintLayer0Colors.length
+                + blockTintLayer1Colors.length
+                + blockTintLayer2Colors.length
+                + blockTintLayer3Colors.length
+                + fluidMapColors.length;
+        long byteElements = (long) fluidAmounts.length
+                + fluidFlowX.length
+                + fluidFlowZ.length
+                + lightEmissions.length
+                + materialFlags.length
+                + shadeBrightnesses.length;
+        return integerElements * Integer.BYTES + byteElements;
+    }
+
     public static int packMapColorAndLight(int mapColor, int skyLight, int blockLight) {
         return (mapColor & MAP_COLOR_RGB_MASK)
                 | (clampLightNibble(skyLight) << 28)
@@ -312,68 +336,68 @@ public record SectionVoxelSnapshot(
 
     public int blockStateIdAtLinearIndex(int index) {
         checkLinearIndex(index);
-        return blockStateIds[index];
+        return intValueAt(blockStateIds, index);
     }
 
     public int fluidAmountAtLinearIndex(int index) {
         checkLinearIndex(index);
-        return Byte.toUnsignedInt(fluidAmounts[index]);
+        return Byte.toUnsignedInt(byteValueAt(fluidAmounts, index));
     }
 
     public int fluidBlockStateIdAtLinearIndex(int index) {
         checkLinearIndex(index);
-        return fluidBlockStateIds[index];
+        return intValueAt(fluidBlockStateIds, index);
     }
 
     public int fluidTypeIdAtLinearIndex(int index) {
         checkLinearIndex(index);
-        return fluidTypeIds[index];
+        return intValueAt(fluidTypeIds, index);
     }
 
     public int fluidFlowXAtLinearIndex(int index) {
         checkLinearIndex(index);
-        return fluidFlowX[index];
+        return byteValueAt(fluidFlowX, index);
     }
 
     public int fluidFlowZAtLinearIndex(int index) {
         checkLinearIndex(index);
-        return fluidFlowZ[index];
+        return byteValueAt(fluidFlowZ, index);
     }
 
     public int mapColorAtLinearIndex(int index) {
         checkLinearIndex(index);
-        return mapColors[index];
+        return intValueAt(mapColors, index);
     }
 
     public int fluidMapColorAtLinearIndex(int index) {
         checkLinearIndex(index);
-        return fluidMapColors[index];
+        return intValueAt(fluidMapColors, index);
     }
 
     public int blockTintLayerColorAtLinearIndex(int index, int tintLayer) {
         checkLinearIndex(index);
         return switch (tintLayer) {
-            case 0 -> blockTintLayer0Colors[index];
-            case 1 -> blockTintLayer1Colors[index];
-            case 2 -> blockTintLayer2Colors[index];
-            case 3 -> blockTintLayer3Colors[index];
+            case 0 -> intValueAt(blockTintLayer0Colors, index);
+            case 1 -> intValueAt(blockTintLayer1Colors, index);
+            case 2 -> intValueAt(blockTintLayer2Colors, index);
+            case 3 -> intValueAt(blockTintLayer3Colors, index);
             default -> NO_BLOCK_TINT_LAYER_COLOR;
         };
     }
 
     public int lightEmissionAtLinearIndex(int index) {
         checkLinearIndex(index);
-        return Byte.toUnsignedInt(lightEmissions[index]);
+        return Byte.toUnsignedInt(byteValueAt(lightEmissions, index));
     }
 
     public int materialFlagsAtLinearIndex(int index) {
         checkLinearIndex(index);
-        return Byte.toUnsignedInt(materialFlags[index]);
+        return Byte.toUnsignedInt(byteValueAt(materialFlags, index));
     }
 
     public int shadeBrightnessAtLinearIndex(int index) {
         checkLinearIndex(index);
-        return Byte.toUnsignedInt(shadeBrightnesses[index]);
+        return Byte.toUnsignedInt(byteValueAt(shadeBrightnesses, index));
     }
 
     public boolean visibleRenderShapeAtLinearIndex(int index) {
@@ -386,21 +410,21 @@ public record SectionVoxelSnapshot(
         }
         return hasOnlyAir == other.hasOnlyAir
                 && hasFluid == other.hasFluid
-                && Arrays.equals(blockStateIds, other.blockStateIds)
-                && Arrays.equals(fluidBlockStateIds, other.fluidBlockStateIds)
-                && Arrays.equals(fluidTypeIds, other.fluidTypeIds)
-                && Arrays.equals(fluidAmounts, other.fluidAmounts)
-                && Arrays.equals(fluidFlowX, other.fluidFlowX)
-                && Arrays.equals(fluidFlowZ, other.fluidFlowZ)
-                && Arrays.equals(mapColors, other.mapColors)
-                && Arrays.equals(blockTintLayer0Colors, other.blockTintLayer0Colors)
-                && Arrays.equals(blockTintLayer1Colors, other.blockTintLayer1Colors)
-                && Arrays.equals(blockTintLayer2Colors, other.blockTintLayer2Colors)
-                && Arrays.equals(blockTintLayer3Colors, other.blockTintLayer3Colors)
-                && Arrays.equals(fluidMapColors, other.fluidMapColors)
-                && Arrays.equals(lightEmissions, other.lightEmissions)
-                && Arrays.equals(materialFlags, other.materialFlags)
-                && Arrays.equals(shadeBrightnesses, other.shadeBrightnesses);
+                && logicalIntArrayEquals(blockStateIds, other.blockStateIds)
+                && logicalIntArrayEquals(fluidBlockStateIds, other.fluidBlockStateIds)
+                && logicalIntArrayEquals(fluidTypeIds, other.fluidTypeIds)
+                && logicalByteArrayEquals(fluidAmounts, other.fluidAmounts)
+                && logicalByteArrayEquals(fluidFlowX, other.fluidFlowX)
+                && logicalByteArrayEquals(fluidFlowZ, other.fluidFlowZ)
+                && logicalIntArrayEquals(mapColors, other.mapColors)
+                && logicalIntArrayEquals(blockTintLayer0Colors, other.blockTintLayer0Colors)
+                && logicalIntArrayEquals(blockTintLayer1Colors, other.blockTintLayer1Colors)
+                && logicalIntArrayEquals(blockTintLayer2Colors, other.blockTintLayer2Colors)
+                && logicalIntArrayEquals(blockTintLayer3Colors, other.blockTintLayer3Colors)
+                && logicalIntArrayEquals(fluidMapColors, other.fluidMapColors)
+                && logicalByteArrayEquals(lightEmissions, other.lightEmissions)
+                && logicalByteArrayEquals(materialFlags, other.materialFlags)
+                && logicalByteArrayEquals(shadeBrightnesses, other.shadeBrightnesses);
     }
 
     public boolean hasSameGeometryContent(SectionVoxelSnapshot other) {
@@ -409,88 +433,107 @@ public record SectionVoxelSnapshot(
         }
         return hasOnlyAir == other.hasOnlyAir
                 && hasFluid == other.hasFluid
-                && Arrays.equals(blockStateIds, other.blockStateIds)
-                && Arrays.equals(fluidBlockStateIds, other.fluidBlockStateIds)
-                && Arrays.equals(fluidTypeIds, other.fluidTypeIds)
-                && Arrays.equals(fluidAmounts, other.fluidAmounts)
-                && Arrays.equals(fluidFlowX, other.fluidFlowX)
-                && Arrays.equals(fluidFlowZ, other.fluidFlowZ)
-                && Arrays.equals(materialFlags, other.materialFlags);
+                && logicalIntArrayEquals(blockStateIds, other.blockStateIds)
+                && logicalIntArrayEquals(fluidBlockStateIds, other.fluidBlockStateIds)
+                && logicalIntArrayEquals(fluidTypeIds, other.fluidTypeIds)
+                && logicalByteArrayEquals(fluidAmounts, other.fluidAmounts)
+                && logicalByteArrayEquals(fluidFlowX, other.fluidFlowX)
+                && logicalByteArrayEquals(fluidFlowZ, other.fluidFlowZ)
+                && logicalByteArrayEquals(materialFlags, other.materialFlags);
+    }
+
+    public long estimatedRetainedBytes() {
+        return Integer.BYTES * (long) (
+                blockStateIds.length
+                        + fluidBlockStateIds.length
+                        + fluidTypeIds.length
+                        + mapColors.length
+                        + blockTintLayer0Colors.length
+                        + blockTintLayer1Colors.length
+                        + blockTintLayer2Colors.length
+                        + blockTintLayer3Colors.length
+                        + fluidMapColors.length
+        ) + fluidAmounts.length
+                + fluidFlowX.length
+                + fluidFlowZ.length
+                + lightEmissions.length
+                + materialFlags.length
+                + shadeBrightnesses.length;
     }
 
     @Override
     public int[] blockStateIds() {
-        return Arrays.copyOf(blockStateIds, blockStateIds.length);
+        return expandedIntArray(blockStateIds);
     }
 
     @Override
     public int[] fluidBlockStateIds() {
-        return Arrays.copyOf(fluidBlockStateIds, fluidBlockStateIds.length);
+        return expandedIntArray(fluidBlockStateIds);
     }
 
     @Override
     public int[] fluidTypeIds() {
-        return Arrays.copyOf(fluidTypeIds, fluidTypeIds.length);
+        return expandedIntArray(fluidTypeIds);
     }
 
     @Override
     public byte[] fluidAmounts() {
-        return Arrays.copyOf(fluidAmounts, fluidAmounts.length);
+        return expandedByteArray(fluidAmounts);
     }
 
     @Override
     public byte[] fluidFlowX() {
-        return Arrays.copyOf(fluidFlowX, fluidFlowX.length);
+        return expandedByteArray(fluidFlowX);
     }
 
     @Override
     public byte[] fluidFlowZ() {
-        return Arrays.copyOf(fluidFlowZ, fluidFlowZ.length);
+        return expandedByteArray(fluidFlowZ);
     }
 
     @Override
     public int[] mapColors() {
-        return Arrays.copyOf(mapColors, mapColors.length);
+        return expandedIntArray(mapColors);
     }
 
     @Override
     public int[] blockTintLayer0Colors() {
-        return Arrays.copyOf(blockTintLayer0Colors, blockTintLayer0Colors.length);
+        return expandedIntArray(blockTintLayer0Colors);
     }
 
     @Override
     public int[] blockTintLayer1Colors() {
-        return Arrays.copyOf(blockTintLayer1Colors, blockTintLayer1Colors.length);
+        return expandedIntArray(blockTintLayer1Colors);
     }
 
     @Override
     public int[] blockTintLayer2Colors() {
-        return Arrays.copyOf(blockTintLayer2Colors, blockTintLayer2Colors.length);
+        return expandedIntArray(blockTintLayer2Colors);
     }
 
     @Override
     public int[] blockTintLayer3Colors() {
-        return Arrays.copyOf(blockTintLayer3Colors, blockTintLayer3Colors.length);
+        return expandedIntArray(blockTintLayer3Colors);
     }
 
     @Override
     public int[] fluidMapColors() {
-        return Arrays.copyOf(fluidMapColors, fluidMapColors.length);
+        return expandedIntArray(fluidMapColors);
     }
 
     @Override
     public byte[] lightEmissions() {
-        return Arrays.copyOf(lightEmissions, lightEmissions.length);
+        return expandedByteArray(lightEmissions);
     }
 
     @Override
     public byte[] materialFlags() {
-        return Arrays.copyOf(materialFlags, materialFlags.length);
+        return expandedByteArray(materialFlags);
     }
 
     @Override
     public byte[] shadeBrightnesses() {
-        return Arrays.copyOf(shadeBrightnesses, shadeBrightnesses.length);
+        return expandedByteArray(shadeBrightnesses);
     }
 
     private static int[] copyIntArray(int[] source, String name) {
@@ -498,7 +541,7 @@ public record SectionVoxelSnapshot(
         if (source.length != BLOCKS_PER_SECTION) {
             throw new IllegalArgumentException(name + " length must be " + BLOCKS_PER_SECTION + ", got " + source.length);
         }
-        return Arrays.copyOf(source, source.length);
+        return compressedCopy(source);
     }
 
     private static int[] copyBlockTintLayerArray(int[] source, String name) {
@@ -517,7 +560,77 @@ public record SectionVoxelSnapshot(
         if (source.length != BLOCKS_PER_SECTION) {
             throw new IllegalArgumentException(name + " length must be " + BLOCKS_PER_SECTION + ", got " + source.length);
         }
-        return Arrays.copyOf(source, source.length);
+        return compressedCopy(source);
+    }
+
+    private static int[] compressedCopy(int[] source) {
+        int first = source[0];
+        for (int index = 1; index < source.length; index++) {
+            if (source[index] != first) {
+                return Arrays.copyOf(source, source.length);
+            }
+        }
+        return new int[]{first};
+    }
+
+    private static byte[] compressedCopy(byte[] source) {
+        byte first = source[0];
+        for (int index = 1; index < source.length; index++) {
+            if (source[index] != first) {
+                return Arrays.copyOf(source, source.length);
+            }
+        }
+        return new byte[]{first};
+    }
+
+    private static int intValueAt(int[] values, int index) {
+        return values.length == 1 ? values[0] : values[index];
+    }
+
+    private static byte byteValueAt(byte[] values, int index) {
+        return values.length == 1 ? values[0] : values[index];
+    }
+
+    private static int[] expandedIntArray(int[] values) {
+        if (values.length != 1) {
+            return Arrays.copyOf(values, values.length);
+        }
+        int[] expanded = new int[BLOCKS_PER_SECTION];
+        Arrays.fill(expanded, values[0]);
+        return expanded;
+    }
+
+    private static byte[] expandedByteArray(byte[] values) {
+        if (values.length != 1) {
+            return Arrays.copyOf(values, values.length);
+        }
+        byte[] expanded = new byte[BLOCKS_PER_SECTION];
+        Arrays.fill(expanded, values[0]);
+        return expanded;
+    }
+
+    private static boolean logicalIntArrayEquals(int[] left, int[] right) {
+        if (left.length == 1 && right.length == 1) {
+            return left[0] == right[0];
+        }
+        for (int index = 0; index < BLOCKS_PER_SECTION; index++) {
+            if (intValueAt(left, index) != intValueAt(right, index)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean logicalByteArrayEquals(byte[] left, byte[] right) {
+        if (left.length == 1 && right.length == 1) {
+            return left[0] == right[0];
+        }
+        for (int index = 0; index < BLOCKS_PER_SECTION; index++) {
+            if (byteValueAt(left, index) != byteValueAt(right, index)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static int[] defaultMapColors() {

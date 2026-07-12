@@ -539,6 +539,11 @@ public final class RtPresentationBridge implements AutoCloseable {
                 sharedSkippedUnavailable++;
                 return false;
             }
+            RtFirstFrontCausalityRecorder.recordFrame(
+                    "sharedFrameExported",
+                    sharedImage.frameStateSequence(),
+                    "required=" + requiredSharedFrameSequence
+            );
             if (!sharedFramePresentable(
                     sharedImage.frameStateSequence(),
                     expectedFrameStateSequence,
@@ -665,6 +670,11 @@ public final class RtPresentationBridge implements AutoCloseable {
         sharedBlits++;
         blits++;
         lastSharedSequence = sharedImage.frameStateSequence();
+        RtFirstFrontCausalityRecorder.recordFrame(
+                "sharedFramePresented",
+                sharedImage.frameStateSequence(),
+                "target=" + mainWidth + 'x' + mainHeight
+        );
         recordCommittedFrontBuffer();
         recordPresentedFrame();
         if (sharedBlits <= 4L || sharedBlits % 128L == 0L) {
@@ -1388,6 +1398,20 @@ public final class RtPresentationBridge implements AutoCloseable {
                     + " | exp " + sharedExportTiming.lastMicros() + " us"
                     + " | wait " + sharedSemaphoreWaitTiming.lastMicros() + " us"
                     + " | blit " + sharedBlitTiming.lastMicros() + " us";
+        }
+
+        /** Compact timing/state form used by the cross-layer takeover trace. */
+        public String takeoverTimingFragment() {
+            return "presentation{blits=" + blits
+                    + ", sharedBlits=" + sharedBlits
+                    + ", held=" + heldBlits
+                    + ", failures=" + failures
+                    + ", presentUs=" + presentTiming.lastMicros()
+                    + ", sharedUs=" + sharedTotalTiming.lastMicros()
+                    + ", importUs=" + sharedImportTiming.lastMicros()
+                    + ", waitUs=" + sharedSemaphoreWaitTiming.lastMicros()
+                    + ", blitUs=" + sharedBlitTiming.lastMicros()
+                    + "}";
         }
 
         public String extentOverlayFragment() {

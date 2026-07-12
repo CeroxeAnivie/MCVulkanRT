@@ -282,6 +282,54 @@ public final class GuardedRtCore implements RtCore {
     }
 
     @Override
+    public NativeFrameTiming nativeFrameTiming() {
+        if (state.get() != State.READY_FOR_SCENE_UPDATES) {
+            return NativeFrameTiming.unavailable();
+        }
+        try {
+            return nativeBackend.get().nativeFrameTiming();
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ignored) {
+            return NativeFrameTiming.unavailable();
+        }
+    }
+
+    @Override
+    public NativeDispatchDecision nativeDispatchDecision() {
+        if (state.get() != State.READY_FOR_SCENE_UPDATES) {
+            return NativeDispatchDecision.unavailable();
+        }
+        try {
+            return nativeBackend.get().nativeDispatchDecision();
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ignored) {
+            return NativeDispatchDecision.unavailable();
+        }
+    }
+
+    @Override
+    public DynamicGenerationState dynamicGenerationState() {
+        if (state.get() != State.READY_FOR_SCENE_UPDATES) {
+            return DynamicGenerationState.unavailable();
+        }
+        try {
+            return nativeBackend.get().dynamicGenerationState();
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ignored) {
+            return DynamicGenerationState.unavailable();
+        }
+    }
+
+    @Override
+    public NativeTerrainOwnership nativeTerrainOwnership() {
+        if (state.get() != State.READY_FOR_SCENE_UPDATES) {
+            return NativeTerrainOwnership.unavailable();
+        }
+        try {
+            return nativeBackend.get().nativeTerrainOwnership();
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ignored) {
+            return NativeTerrainOwnership.unavailable();
+        }
+    }
+
+    @Override
     public RtSceneReadiness sceneReadiness() {
         return sceneReadiness.get();
     }
@@ -428,6 +476,22 @@ public final class GuardedRtCore implements RtCore {
 
         default RuntimeActivity runtimeActivity() {
             return RuntimeActivity.unavailable();
+        }
+
+        default NativeFrameTiming nativeFrameTiming() {
+            return NativeFrameTiming.unavailable();
+        }
+
+        default NativeDispatchDecision nativeDispatchDecision() {
+            return NativeDispatchDecision.unavailable();
+        }
+
+        default DynamicGenerationState dynamicGenerationState() {
+            return DynamicGenerationState.unavailable();
+        }
+
+        default NativeTerrainOwnership nativeTerrainOwnership() {
+            return NativeTerrainOwnership.unavailable();
         }
 
         default RtSceneReadiness sceneReadiness() {

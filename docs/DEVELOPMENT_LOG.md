@@ -28,6 +28,38 @@ C:\Program Files\Java\graalvm-jdk-25.0.3+9.1
 D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\mods\MCVulkanRT-0.1.0.jar
 ```
 
+## 2026-07-12 RT 接管延迟 checkpoint（未完成）
+
+- 这不是验收通过记录。真实客户端 cold smoke 的 cross-layer flight recorder
+  已确认 `loading hidden -> RT ACTIVE` 仍为 **271 ms**，不符合 loading 消失即完整
+  RT 画面的目标。该运行的进程由用户关闭/自行退出；harness 没有发送终止或 kill。
+- 单调时钟（相对同一 smoke 起点）：`T_loading_hidden=378 ms`、
+  `T_rt_trace=638 ms`、`T_first_present=649 ms`、
+  `T_first_complete_rt_frame=649 ms`、`T_rt_active=649 ms`、
+  `T_stable_low_fps_sample=944 ms`。因此 `TRACE -> ACTIVE=11 ms`、
+  `loading hidden -> first complete RT frame=271 ms`、
+  `loading hidden -> ACTIVE=271 ms`。8-frame stable window 的
+  `stableLowFps=20.4`，超过硬下限 10 FPS，但不能抵消 handoff 失败。
+- 已证实的链路（不是修复假设）：Minecraft `LevelExtractor` 在约 `258 ms`
+  发布首批 23 个 authoritative visible sections；bridge render thread 从约
+  `272 ms` 到 `350 ms` 串行执行 `ChunkSectionExtractor.extractSections`；
+  `SceneDatabase` 发布后立即 drain，约 `334 ms` 开始 CPU ticket。首批固定 8 个
+  worker 随后处理这 23 个必要 section 并发生队列等待；首个 BLAS/TLAS/GPU/present
+  时间不主导这次 initial delay。
+- MC 源码约束：`LevelLoadingScreen.tick()` 只根据
+  `LevelLoadTracker.isLevelReady()` 关闭，不等待 RT；`Level` owner-thread 与
+  `PalettedContainer.acquire()` 的线程安全约束禁止把原始 world 查询直接搬到 worker。
+  UE5 对照：`FRDGBuilder.QueueBufferUpload`、`GPUScene`、`RayTracingScene`
+  将采集/更新与异步 GPU 提交解耦。本项目下一次修改前必须进一步把
+  `ChunkSectionExtractor` 的 tint 与 sky/block light 分开计量，并以 MC-thread
+  immutable snapshot + worker-only transform 的方式处理，不能通过延长 loading、
+  放宽 gate 或增加 worker 数碰运气。
+- 回归门禁已写入 `tools/test_run_mc_smoke.py`：smoke 解析必须拒绝任何
+  complete/present/ACTIVE 晚于 `T_loading_hidden` 的 handoff；该文件还固定
+  `stableLowFps > 10`、至少 8 帧，以及 MC/bridge sequence 的逐帧关联。具体把本次
+  `378 -> 649 ms` 样例固定为 `T_first_presentAfterLoadingHidden=271ms`。
+- 验证：`python -m unittest tools\\test_run_mc_smoke.py`，18 tests 已全过。
+
 ## 2026-07-09 当前修复记录
 
 - 版本审计源已重新钉死为 `D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST\26.2-RT-TEST.jar`。本轮不再使用 Gradle 缓存、旧客户端 jar 或其它版本目录做原版光照结论。

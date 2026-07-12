@@ -3,9 +3,10 @@ package top.ceroxe.mcvulkanrt.renderer.rt;
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
 import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
-import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 
 public interface RtCore extends AutoCloseable {
@@ -47,6 +48,25 @@ public interface RtCore extends AutoCloseable {
 
     RuntimeActivity runtimeActivity();
 
+    /** Latest native accept-frame breakdown; values are non-blocking observations. */
+    default NativeFrameTiming nativeFrameTiming() {
+        return NativeFrameTiming.unavailable();
+    }
+
+    /** Latest native world-frame production decision used by smoke flight recording. */
+    default NativeDispatchDecision nativeDispatchDecision() {
+        return NativeDispatchDecision.unavailable();
+    }
+
+    /** Smoke-only snapshot proving which dynamic-scene generation can reach dispatch. */
+    default DynamicGenerationState dynamicGenerationState() {
+        return DynamicGenerationState.unavailable();
+    }
+
+    default NativeTerrainOwnership nativeTerrainOwnership() {
+        return NativeTerrainOwnership.unavailable();
+    }
+
     RtSceneReadiness sceneReadiness();
 
     OpenGlExternalMemoryInteropProbe probeOpenGlExternalMemoryInterop();
@@ -72,13 +92,18 @@ public interface RtCore extends AutoCloseable {
     record SharedFrameState(
             long frameStateSequence,
             Set<SectionKey> sectionKeys,
-            RendererViewState viewState
+            RendererViewState viewState,
+            Map<SectionKey, Long> sectionContentRevisions
     ) {
         private static final SharedFrameState UNAVAILABLE =
-                new SharedFrameState(-1L, Set.of(), RendererViewState.allResident());
+                new SharedFrameState(-1L, Set.of(), RendererViewState.allResident(), Map.of());
 
         public SharedFrameState(long frameStateSequence, Set<SectionKey> sectionKeys) {
-            this(frameStateSequence, sectionKeys, RendererViewState.allResident());
+            this(frameStateSequence, sectionKeys, RendererViewState.allResident(), zeroRevisions(sectionKeys));
+        }
+
+        public SharedFrameState(long frameStateSequence, Set<SectionKey> sectionKeys, RendererViewState viewState) {
+            this(frameStateSequence, sectionKeys, viewState, zeroRevisions(sectionKeys));
         }
 
         public SharedFrameState {
@@ -87,6 +112,7 @@ public interface RtCore extends AutoCloseable {
             }
             sectionKeys = Set.copyOf(sectionKeys);
             viewState = java.util.Objects.requireNonNull(viewState, "viewState");
+            sectionContentRevisions = stableRevisions(sectionContentRevisions, sectionKeys);
             if (frameStateSequence < 0L && !sectionKeys.isEmpty()) {
                 throw new IllegalArgumentException("unavailable shared frame must not retain section coverage");
             }
@@ -101,6 +127,29 @@ public interface RtCore extends AutoCloseable {
 
         public boolean available() {
             return frameStateSequence >= 0L;
+        }
+
+        private static Map<SectionKey, Long> zeroRevisions(Set<SectionKey> keys) {
+            Map<SectionKey, Long> result = new LinkedHashMap<>();
+            for (SectionKey key : keys) {
+                result.put(key, 0L);
+            }
+            return result;
+        }
+
+        private static Map<SectionKey, Long> stableRevisions(Map<SectionKey, Long> revisions, Set<SectionKey> keys) {
+            if (!java.util.Objects.requireNonNull(revisions, "sectionContentRevisions").keySet().equals(keys)) {
+                throw new IllegalArgumentException("shared-frame section revisions must exactly cover section keys");
+            }
+            Map<SectionKey, Long> result = new LinkedHashMap<>();
+            for (SectionKey key : keys) {
+                Long revision = revisions.get(key);
+                if (revision == null || revision < 0L) {
+                    throw new IllegalArgumentException("shared-frame section revision must be non-negative");
+                }
+                result.put(key, revision);
+            }
+            return Map.copyOf(result);
         }
     }
 
@@ -268,6 +317,182 @@ public interface RtCore extends AutoCloseable {
                     + ", latestCompletedFrameDispatch=" + latestCompletedFrameDispatch
                     + ", latestCompletedFrameStateSequence=" + latestCompletedFrameStateSequence
                     + "}";
+        }
+    }
+
+    record NativeFrameTiming(
+            long totalMicros,
+            long ingestMicros,
+            long preBuildMicros,
+            long buildBudgetMicros,
+            long postBuildMicros,
+            long worldTlasMicros,
+            long dispatchMicros
+    ) {
+        private static final NativeFrameTiming UNAVAILABLE = new NativeFrameTiming(0L, 0L, 0L, 0L, 0L, 0L, 0L);
+
+        public NativeFrameTiming {
+            if (totalMicros < 0L || ingestMicros < 0L || preBuildMicros < 0L || buildBudgetMicros < 0L
+                    || postBuildMicros < 0L || worldTlasMicros < 0L || dispatchMicros < 0L) {
+                throw new IllegalArgumentException("native frame timing values must not be negative");
+            }
+        }
+
+        public static NativeFrameTiming unavailable() {
+            return UNAVAILABLE;
+        }
+
+        public String asLogFragment() {
+            return "native{totalUs=" + totalMicros
+                    + ", ingestUs=" + ingestMicros
+                    + ", preBuildUs=" + preBuildMicros
+                    + ", buildBudgetUs=" + buildBudgetMicros
+                    + ", postBuildUs=" + postBuildMicros
+                    + ", tlasUs=" + worldTlasMicros
+                    + ", dispatchUs=" + dispatchMicros
+                    + "}";
+        }
+    }
+
+    /**
+     * Records why the latest world frame did or did not reach a Vulkan
+     * submission. This is observability only and never controls scheduling.
+     */
+    record NativeDispatchDecision(
+            long frameStateSequence,
+            boolean dispatched,
+            String stage,
+            String reason,
+            int pendingSubmissions,
+            int frameSlots,
+            int maxPendingSubmissions,
+            long frameDispatches,
+            long latestCompletedFrameStateSequence,
+            long pendingFrameStateSequence,
+            long observedFrameStates,
+            long skippedPresentationGateFrames,
+            long skippedUnavailableFrameStates,
+            long skippedIntervalFrames,
+            long skippedPendingAsyncFrames,
+            long skippedNoFrameSlots
+    ) {
+        private static final NativeDispatchDecision UNAVAILABLE = new NativeDispatchDecision(
+                -1L, false, "unavailable", "unavailable", 0, 0, 0,
+                0L, -1L, -1L, 0L, 0L, 0L, 0L, 0L, 0L
+        );
+
+        public NativeDispatchDecision {
+            if (frameStateSequence < -1L || pendingSubmissions < 0 || frameSlots < 0
+                    || maxPendingSubmissions < 0 || frameDispatches < 0L
+                    || latestCompletedFrameStateSequence < -1L || pendingFrameStateSequence < -1L
+                    || observedFrameStates < 0L || skippedPresentationGateFrames < 0L
+                    || skippedUnavailableFrameStates < 0L || skippedIntervalFrames < 0L
+                    || skippedPendingAsyncFrames < 0L || skippedNoFrameSlots < 0L) {
+                throw new IllegalArgumentException("native dispatch decision values must be valid");
+            }
+            stage = java.util.Objects.requireNonNull(stage, "stage");
+            reason = java.util.Objects.requireNonNull(reason, "reason");
+        }
+
+        public static NativeDispatchDecision unavailable() {
+            return UNAVAILABLE;
+        }
+
+        public String asLogFragment() {
+            return "nativeDispatch{frameSeq=" + frameStateSequence
+                    + ", dispatched=" + dispatched
+                    + ", stage=" + stage
+                    + ", reason=" + reason
+                    + ", pending=" + pendingSubmissions + "/" + maxPendingSubmissions
+                    + ", slots=" + frameSlots
+                    + ", dispatches=" + frameDispatches
+                    + ", completedSeq=" + latestCompletedFrameStateSequence
+                    + ", pendingSeq=" + pendingFrameStateSequence
+                    + ", observed=" + observedFrameStates
+                    + ", skipped=gate:" + skippedPresentationGateFrames
+                    + ",unavailable:" + skippedUnavailableFrameStates
+                    + ",interval:" + skippedIntervalFrames
+                    + ",pending:" + skippedPendingAsyncFrames
+                    + ",noSlot:" + skippedNoFrameSlots
+                    + "}";
+        }
+    }
+
+    record DynamicGenerationState(
+            long observedSceneRevision,
+            long activeBlasRevision,
+            long activeTopologyRevision,
+            long activeGeometryRevision,
+            boolean pendingBlasBuild,
+            long boundTlasRevision,
+            long boundTlasTopologyRevision,
+            long boundTlasGeometryRevision,
+            long descriptorGeneration,
+            long pipelineSceneRevision,
+            long dispatchedSceneRevision,
+            long completedSceneRevision
+    ) {
+        private static final DynamicGenerationState UNAVAILABLE = new DynamicGenerationState(
+                -1L, -1L, -1L, -1L, false, -1L, -1L, -1L, -1L, -1L, -1L, -1L
+        );
+
+        public DynamicGenerationState {
+            if (observedSceneRevision < -1L || activeBlasRevision < -1L
+                    || activeTopologyRevision < -1L || activeGeometryRevision < -1L
+                    || boundTlasRevision < -1L || boundTlasTopologyRevision < -1L
+                    || boundTlasGeometryRevision < -1L || descriptorGeneration < -1L
+                    || pipelineSceneRevision < -1L || dispatchedSceneRevision < -1L
+                    || completedSceneRevision < -1L) {
+                throw new IllegalArgumentException("dynamic generation revisions must be -1 or greater");
+            }
+        }
+
+        public static DynamicGenerationState unavailable() {
+            return UNAVAILABLE;
+        }
+
+        public String asLogFragment() {
+            return "dynamicGeneration{observedScene=" + observedSceneRevision
+                    + ", activeBlas=" + activeBlasRevision
+                    + ", activeTopology=" + activeTopologyRevision
+                    + ", activeGeometry=" + activeGeometryRevision
+                    + ", pendingBuild=" + pendingBlasBuild
+                    + ", boundTlas=" + boundTlasRevision
+                    + ", boundTopology=" + boundTlasTopologyRevision
+                    + ", boundGeometry=" + boundTlasGeometryRevision
+                    + ", descriptor=" + descriptorGeneration
+                    + ", pipelineScene=" + pipelineSceneRevision
+                    + ", dispatchedScene=" + dispatchedSceneRevision
+                    + ", completedScene=" + completedSceneRevision
+                    + "}";
+        }
+    }
+
+    record NativeTerrainOwnership(
+            Set<SectionKey> sourceSectionKeys,
+            Set<SectionKey> queuedSectionKeys,
+            Set<SectionKey> recordingSectionKeys,
+            Set<SectionKey> gpuInFlightSectionKeys,
+            Set<SectionKey> activeSectionKeys,
+            Set<SectionKey> boundSectionKeys,
+            Set<SectionKey> authoritativeForegroundSectionKeys
+    ) {
+        private static final NativeTerrainOwnership UNAVAILABLE = new NativeTerrainOwnership(
+                Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of()
+        );
+
+        public NativeTerrainOwnership {
+            sourceSectionKeys = Set.copyOf(sourceSectionKeys);
+            queuedSectionKeys = Set.copyOf(queuedSectionKeys);
+            recordingSectionKeys = Set.copyOf(recordingSectionKeys);
+            gpuInFlightSectionKeys = Set.copyOf(gpuInFlightSectionKeys);
+            activeSectionKeys = Set.copyOf(activeSectionKeys);
+            boundSectionKeys = Set.copyOf(boundSectionKeys);
+            authoritativeForegroundSectionKeys = Set.copyOf(authoritativeForegroundSectionKeys);
+        }
+
+        public static NativeTerrainOwnership unavailable() {
+            return UNAVAILABLE;
         }
     }
 

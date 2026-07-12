@@ -46,6 +46,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
     private static final int MAX_DEFAULT_SECTION_BUILD_THREADS = 8;
     private static final int RESERVED_SYSTEM_THREADS = 2;
     private static final int MIN_SECTION_SNAPSHOTS_PER_FRAME = 4;
+    private static final int MIN_COMPLETED_SECTION_BUILDS_PER_FRAME = 1;
     private static final int CAMERA_PRIORITY_FAIR_DRAIN_INTERVAL = 8;
     private static final int CAMERA_PRIORITY_FAIR_QUOTA_DIVISOR = 8;
     private static final long TARGET_UPDATE_NANOS = 500_000L;
@@ -67,9 +68,10 @@ public final class RendererUpdateLoop implements AutoCloseable {
     private final SectionMaterialCache sectionMaterialCache;
     private final SectionGeometryCache sectionGeometryCache;
     private final SectionMeshCache sectionMeshCache;
-    private final PendingSceneWork pendingSceneWork = new PendingSceneWork();
+    private final PendingSceneWork pendingSceneWork;
     private final AsyncSectionBuildPipeline sectionBuildPipeline;
     private final Map<SectionKey, SectionBuildTicket> sectionBuildGenerations = new HashMap<>();
+    private final Map<SectionKey, Long> sectionContentRevisions = new HashMap<>();
     private final int maxSectionSnapshotsPerFrame;
     private final int maxCompletedSectionBuildsPerFrame;
     private final long maxCompletedSectionBuildMeshBytesPerFrame;
@@ -78,6 +80,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
     private final SceneCacheBudget budget;
     private final boolean logUpdates;
     private int adaptiveSectionSnapshotsPerFrame;
+    private int adaptiveCompletedSectionBuildsPerFrame;
     private long nextSectionBuildGeneration = 1L;
     private final AtomicLong drainedFrames = new AtomicLong();
     private final AtomicLong changedBatches = new AtomicLong();
@@ -89,6 +92,10 @@ public final class RendererUpdateLoop implements AutoCloseable {
     private final AtomicReference<RendererFrameUpdate> lastChangedUpdate = new AtomicReference<>();
     private final AtomicReference<RendererFrameState> latestFrameState =
             new AtomicReference<>(RendererFrameState.unavailable());
+    private final AtomicReference<Set<ChunkKey>> pendingBridgeChunkKeys =
+            new AtomicReference<>(Set.of());
+    private final AtomicReference<Set<SectionKey>> foregroundSectionKeys =
+            new AtomicReference<>(Set.of());
     private final AtomicReference<DynamicRenderScene> pendingDynamicScene =
             new AtomicReference<>(DynamicRenderScene.empty());
     private final AtomicReference<VanillaLightmapState> latestVanillaLightmapState =
@@ -201,6 +208,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
         this.sectionMaterialCache = Objects.requireNonNull(sectionMaterialCache, "sectionMaterialCache");
         this.sectionGeometryCache = Objects.requireNonNull(sectionGeometryCache, "sectionGeometryCache");
         this.sectionMeshCache = Objects.requireNonNull(sectionMeshCache, "sectionMeshCache");
+        this.pendingSceneWork = PendingSceneWork.sceneBacked(sceneDatabase);
         this.budget = Objects.requireNonNull(budget, "budget");
         if (maxSectionSnapshotsPerFrame <= 0) {
             throw new IllegalArgumentException("maxSectionSnapshotsPerFrame must be positive");
@@ -227,19 +235,56 @@ public final class RendererUpdateLoop implements AutoCloseable {
         ) * 1_000L;
         this.logUpdates = logUpdates;
         this.adaptiveSectionSnapshotsPerFrame = maxSectionSnapshotsPerFrame;
+        this.adaptiveCompletedSectionBuildsPerFrame = maxCompletedSectionBuildsPerFrame;
         this.sectionBuildPipeline = new AsyncSectionBuildPipeline(sectionBuildThreads);
     }
 
     public RendererFrameUpdate drainFrameUpdates() {
+        return drainFrameUpdates(false);
+    }
+
+    /**
+     * Drains a bounded, larger bootstrap batch while Minecraft still owns its loading UI.
+     * The steady-state adaptive limits remain untouched after handoff, avoiding a permanent
+     * frame-time regression from terrain streaming.
+     */
+    public RendererFrameUpdate drainFrameUpdates(boolean bootstrapPrewarm) {
         drainedFrames.incrementAndGet();
         RendererFrameState frameState = latestFrameState.get();
         DynamicRenderScene dynamicScene = drainDynamicScene(frameState);
-        pendingSceneWork.ingest(sceneDatabase.drainPendingUpdates());
-        int completedDrainBudgetThisFrame = completedBuildDrainBudgetThisFrame();
-        int sectionBudgetThisFrame = sectionSubmissionBudgetThisFrame(completedDrainBudgetThisFrame);
-        SceneUpdateBatch submissionBatch = pendingSceneWork.drainFrame(sectionBudgetThisFrame, frameState);
+        SceneUpdateBatch ingestedBatch = sceneDatabase.drainPendingUpdates();
+        for (SectionVoxelSnapshot snapshot : ingestedBatch.sectionSnapshots().values()) {
+            RtForegroundAdmissionFlightRecorder.recordSection(
+                    snapshot.key(),
+                    "sceneDatabaseDrained",
+                    "batchSections=" + ingestedBatch.sectionSnapshotCount()
+                            + ", sourceFlags=0x"
+                            + Integer.toHexString(ingestedBatch.sourceFlagsForSection(snapshot.key()))
+            );
+            RtFirstFrontCausalityRecorder.recordSectionKey(
+                    "rendererSceneDatabaseDrained",
+                    snapshot.key(),
+                    "batchSections=" + ingestedBatch.sectionSnapshotCount()
+                            + ", sourceFlags=0x"
+                            + Integer.toHexString(ingestedBatch.sourceFlagsForSection(snapshot.key()))
+            );
+        }
+        pendingSceneWork.ingest(ingestedBatch);
+        int completedDrainBudgetThisFrame = completedBuildDrainBudgetThisFrame(bootstrapPrewarm);
+        int sectionBudgetThisFrame = sectionSubmissionBudgetThisFrame(
+                completedDrainBudgetThisFrame,
+                bootstrapPrewarm
+        );
+        SceneUpdateBatch submissionBatch = pendingSceneWork.drainFrame(
+                sectionBudgetThisFrame,
+                frameState,
+                foregroundSectionKeys.get()
+        );
         invalidateStaleBuilds(submissionBatch);
-        CompletedBuildBatch completedBuildBatch = drainCompletedBuilds(completedDrainBudgetThisFrame);
+        CompletedBuildBatch completedBuildBatch = drainCompletedBuilds(
+                completedDrainBudgetThisFrame,
+                bootstrapPrewarm
+        );
         SceneUpdateBatch batch = buildFrameBatch(submissionBatch, completedBuildBatch);
         int submittedBuilds = submitSectionBuilds(submissionBatch);
         boolean stillPending = pendingSceneWork.hasPendingWork() || sectionBuildPipeline.hasPendingWork();
@@ -275,9 +320,18 @@ public final class RendererUpdateLoop implements AutoCloseable {
         long updateStartNanos = System.nanoTime();
         Map<SectionKey, SectionEncodedSnapshot> encodedFrameSections =
                 encodedSectionsForFrame(batch, completedBuildBatch.encodedSections());
+        SectionMaterialCache.MaterialFacts materialFacts = completedBuildBatch.materialFacts();
+        for (SectionVoxelSnapshot snapshot : batch.sectionSnapshots().values()) {
+            if (!completedBuildBatch.encodedSections().containsKey(snapshot.key())) {
+                materialFacts = materialFacts.plus(SectionMaterialCache.MaterialFacts.fromEncoded(
+                        encodedFrameSections.get(snapshot.key())
+                ));
+            }
+        }
         SectionMaterialCache.ApplyResult cacheResult = sectionMaterialCache.applyPrepared(
                 batch,
-                encodedFrameSections
+                encodedFrameSections,
+                materialFacts
         );
         SectionGeometryCache.ApplyResult geometryResult = sectionGeometryCache.applyPrepared(
                 completedBuildBatch.geometrySections(),
@@ -289,8 +343,27 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 batch.removedSections(),
                 batch.fullResyncRequested()
         );
+        if (batch.fullResyncRequested()) {
+            sectionContentRevisions.clear();
+        }
+        for (SectionKey key : batch.removedSections()) {
+            sectionContentRevisions.remove(key);
+        }
+        for (SectionKey key : meshResult.builtMeshes().keySet()) {
+            Long contentRevision = completedBuildBatch.contentRevisions().get(key);
+            if (contentRevision == null) {
+                throw new IllegalStateException("completed mesh is missing its content revision: " + key);
+            }
+            sectionContentRevisions.put(key, contentRevision);
+        }
         long updateNanos = System.nanoTime() - updateStartNanos;
         adjustSectionBudget(updateNanos, meshResult.builtInBatch() + submittedBuilds);
+        adaptiveCompletedSectionBuildsPerFrame = nextCompletedBuildCommitBudget(
+                adaptiveCompletedSectionBuildsPerFrame,
+                maxCompletedSectionBuildsPerFrame,
+                meshResult.builtInBatch(),
+                updateNanos
+        );
 
         RendererFrameUpdate update = new RendererFrameUpdate(
                 batch,
@@ -299,7 +372,14 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 meshResult,
                 frameState,
                 backlogSnapshot(),
-                dynamicScene
+                dynamicScene,
+                RendererFrameCommitPlan.from(
+                        batch,
+                        cacheResult,
+                        meshResult,
+                        dynamicScene,
+                        sectionContentRevisionsFor(meshResult.builtMeshes().keySet())
+                )
         );
         lastChangedUpdate.set(update);
         long changed = changedBatches.incrementAndGet();
@@ -485,6 +565,16 @@ public final class RendererUpdateLoop implements AutoCloseable {
         latestFrameState.set(Objects.requireNonNull(frameState, "frameState"));
     }
 
+    void updatePendingBridgeChunkKeys(Set<ChunkKey> pendingChunkKeys) {
+        pendingBridgeChunkKeys.set(Set.copyOf(Objects.requireNonNull(pendingChunkKeys, "pendingChunkKeys")));
+    }
+
+    void updateForegroundSectionKeys(Set<SectionKey> sectionKeys) {
+        Set<SectionKey> immutableKeys = Set.copyOf(Objects.requireNonNull(sectionKeys, "sectionKeys"));
+        foregroundSectionKeys.set(immutableKeys);
+        sectionBuildPipeline.prioritize(immutableKeys);
+    }
+
     public void updateVanillaLightmapState(VanillaLightmapState lightmapState) {
         latestVanillaLightmapState.set(Objects.requireNonNull(lightmapState, "lightmapState"));
     }
@@ -509,6 +599,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 + ", pendingSceneRemovals=" + pendingSceneWork.pendingRemovedSections()
                 + ", " + latestFrameState.get().asLogFragment()
                 + ", adaptiveSectionSnapshotsPerFrame=" + adaptiveSectionSnapshotsPerFrame
+                + ", adaptiveCompletedSectionBuildsPerFrame=" + adaptiveCompletedSectionBuildsPerFrame
                 + ", maxSectionSnapshotsPerFrame=" + maxSectionSnapshotsPerFrame
                 + ", maxCompletedSectionBuildsPerFrame=" + maxCompletedSectionBuildsPerFrame
                 + ", maxCompletedSectionBuildMeshBytesPerFrame=" + maxCompletedSectionBuildMeshBytesPerFrame
@@ -547,6 +638,153 @@ public final class RendererUpdateLoop implements AutoCloseable {
         return Set.copyOf(pendingKeys);
     }
 
+    /**
+     * Returns the target content generation for every section whose CPU build
+     * or queued snapshot can still replace a previously present RT front.
+     */
+    Map<SectionKey, Long> snapshotPendingTerrainSectionRevisions() {
+        Map<SectionKey, Long> pending = new HashMap<>();
+        for (SectionKey key : sceneDatabase.snapshotPendingSectionKeys()) {
+            pending.put(key, nextPendingRevision(key));
+        }
+        for (SectionKey key : pendingSceneWork.snapshotPendingSectionKeys()) {
+            pending.put(key, nextPendingRevision(key));
+        }
+        for (Map.Entry<SectionKey, SectionBuildTicket> entry : sectionBuildGenerations.entrySet()) {
+            pending.put(entry.getKey(), entry.getValue().contentRevision());
+        }
+        return Map.copyOf(pending);
+    }
+
+    Map<SectionKey, Integer> snapshotPendingTerrainSectionSourceFlags() {
+        Map<SectionKey, Integer> pending = new HashMap<>();
+        sceneDatabase.snapshotPendingSectionSourceFlags().forEach(
+                (key, flags) -> pending.merge(key, flags, (left, right) -> left | right)
+        );
+        pendingSceneWork.snapshotPendingSectionSourceFlags().forEach(
+                (key, flags) -> pending.merge(key, flags, (left, right) -> left | right)
+        );
+        sectionBuildGenerations.forEach(
+                (key, ticket) -> pending.merge(key, ticket.sourceFlags(), (left, right) -> left | right)
+        );
+        return Map.copyOf(pending);
+    }
+
+    void maybeDumpFirstFrontCpuFlightRecorder(Set<SectionKey> foregroundKeys) {
+        Objects.requireNonNull(foregroundKeys, "foregroundKeys");
+        if (!foregroundKeys.isEmpty()
+                && sectionMeshCache.snapshotKnownRenderableSections().sectionKeys().containsAll(foregroundKeys)) {
+            sectionBuildPipeline.dumpFirstFrontFlightRecorder(foregroundKeys);
+            RtForegroundAdmissionFlightRecorder.dumpOnce(foregroundKeys);
+        }
+    }
+
+    PendingTerrainProvenance pendingTerrainProvenance(Map<SectionKey, Long> completedRevisions) {
+        Objects.requireNonNull(completedRevisions, "completedRevisions");
+        Map<SectionKey, Integer> sceneFlags = sceneDatabase.snapshotPendingSectionSourceFlags();
+        Map<SectionKey, Integer> queuedFlags = pendingSceneWork.snapshotPendingSectionSourceFlags();
+        Map<SectionKey, Long> pendingRevisions = snapshotPendingTerrainSectionRevisions();
+        int sceneOverlap = 0;
+        int queuedOverlap = 0;
+        int buildOverlap = 0;
+        int sceneSources = 0;
+        int queuedSources = 0;
+        int buildSources = 0;
+        int sceneNeighbor = 0;
+        int queuedNeighbor = 0;
+        int buildNeighbor = 0;
+        int newer = 0;
+        int equal = 0;
+        int older = 0;
+        for (Map.Entry<SectionKey, Long> completed : completedRevisions.entrySet()) {
+            SectionKey key = completed.getKey();
+            Integer sceneSource = sceneFlags.get(key);
+            if (sceneSource != null) {
+                sceneOverlap++;
+                sceneSources |= sceneSource;
+                if ((sceneSource & SceneUpdateBatch.SOURCE_NEIGHBOR_DEPENDENCY) != 0
+                        && (sceneSource & SceneUpdateBatch.SOURCE_DIRECT_CONTENT) == 0) sceneNeighbor++;
+            }
+            Integer queuedSource = queuedFlags.get(key);
+            if (queuedSource != null) {
+                queuedOverlap++;
+                queuedSources |= queuedSource;
+                if ((queuedSource & SceneUpdateBatch.SOURCE_NEIGHBOR_DEPENDENCY) != 0
+                        && (queuedSource & SceneUpdateBatch.SOURCE_DIRECT_CONTENT) == 0) queuedNeighbor++;
+            }
+            SectionBuildTicket ticket = sectionBuildGenerations.get(key);
+            if (ticket != null) {
+                buildOverlap++;
+                buildSources |= ticket.sourceFlags();
+                if ((ticket.sourceFlags() & SceneUpdateBatch.SOURCE_NEIGHBOR_DEPENDENCY) != 0
+                        && (ticket.sourceFlags() & SceneUpdateBatch.SOURCE_DIRECT_CONTENT) == 0) buildNeighbor++;
+            }
+            Long pendingRevision = pendingRevisions.get(key);
+            if (pendingRevision == null) {
+                continue;
+            }
+            int relation = Long.compare(pendingRevision, completed.getValue());
+            if (relation > 0) newer++;
+            else if (relation == 0) equal++;
+            else older++;
+        }
+        return new PendingTerrainProvenance(
+                completedRevisions.size(), sceneOverlap, sceneNeighbor, sceneSources,
+                queuedOverlap, queuedNeighbor, queuedSources,
+                buildOverlap, buildNeighbor, buildSources,
+                newer, equal, older
+        );
+    }
+
+    private Map<SectionKey, Long> sectionContentRevisionsFor(Set<SectionKey> keys) {
+        Map<SectionKey, Long> revisions = new LinkedHashMap<>();
+        for (SectionKey key : keys) {
+            Long revision = sectionContentRevisions.get(key);
+            if (revision == null) {
+                throw new IllegalStateException("missing committed section content revision for " + key);
+            }
+            revisions.put(key, revision);
+        }
+        return Map.copyOf(revisions);
+    }
+
+    private long nextPendingRevision(SectionKey key) {
+        SectionBuildTicket ticket = sectionBuildGenerations.get(key);
+        if (ticket != null) {
+            return ticket.contentRevision();
+        }
+        return Math.addExact(sectionContentRevisions.getOrDefault(key, 0L), 1L);
+    }
+
+    OwnershipSnapshot ownershipSnapshot() {
+        return new OwnershipSnapshot(
+                snapshotPendingTerrainSectionKeys(),
+                sectionMeshCache.snapshotCachedSectionKeys(),
+                sectionMeshCache.snapshotKnownRenderableSections().sectionKeys(),
+                foregroundSectionKeys.get(),
+                pendingBridgeChunkKeys.get()
+        );
+    }
+
+    record OwnershipSnapshot(
+            Set<SectionKey> pendingSectionKeys,
+            Set<SectionKey> cachedMeshSectionKeys,
+            Set<SectionKey> knownRenderableSectionKeys,
+            Set<SectionKey> foregroundSectionKeys,
+            Set<ChunkKey> pendingBridgeChunkKeys
+    ) {
+        OwnershipSnapshot {
+            pendingSectionKeys = Set.copyOf(Objects.requireNonNull(pendingSectionKeys, "pendingSectionKeys"));
+            cachedMeshSectionKeys = Set.copyOf(Objects.requireNonNull(cachedMeshSectionKeys, "cachedMeshSectionKeys"));
+            knownRenderableSectionKeys = Set.copyOf(Objects.requireNonNull(
+                    knownRenderableSectionKeys,
+                    "knownRenderableSectionKeys"
+            ));
+            foregroundSectionKeys = Set.copyOf(Objects.requireNonNull(foregroundSectionKeys, "foregroundSectionKeys"));
+            pendingBridgeChunkKeys = Set.copyOf(Objects.requireNonNull(pendingBridgeChunkKeys, "pendingBridgeChunkKeys"));
+        }
+    }
+
     @Override
     public void close() {
         pendingSceneWork.clear();
@@ -569,7 +807,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
         }
     }
 
-    private CompletedBuildBatch drainCompletedBuilds(int maxResults) {
+    private CompletedBuildBatch drainCompletedBuilds(int maxResults, boolean bootstrapPrewarm) {
         long deadlineNanos = System.nanoTime() + maxCompletedSectionBuildDrainNanosPerFrame;
         List<AsyncSectionBuildPipeline.CompletedSectionBuild> completed = sectionBuildPipeline.drainCompleted(
                 maxResults,
@@ -581,22 +819,57 @@ public final class RendererUpdateLoop implements AutoCloseable {
         Map<SectionKey, SectionEncodedSnapshot> encodedSections = new LinkedHashMap<>();
         Map<SectionKey, SectionGeometrySnapshot> geometrySections = new LinkedHashMap<>();
         Map<SectionKey, SectionTriangleMesh> meshes = new LinkedHashMap<>();
+        Map<SectionKey, Long> contentRevisions = new LinkedHashMap<>();
         Map<SectionKey, Integer> sourceFlags = new LinkedHashMap<>();
+        SectionMaterialCache.MaterialFacts materialFacts = SectionMaterialCache.MaterialFacts.empty();
         int staleResults = 0;
 
         for (AsyncSectionBuildPipeline.CompletedSectionBuild result : completed) {
             SectionBuildTicket ticket = sectionBuildGenerations.get(result.key());
             if (ticket == null || ticket.generation() != result.generation()) {
+                sectionBuildPipeline.recordDrained(
+                        result.key(),
+                        result.generation(),
+                        ticket == null ? -1L : ticket.contentRevision(),
+                        ticket == null ? 0 : ticket.sourceFlags(),
+                        true
+                );
                 staleResults++;
                 continue;
             }
+            sectionBuildPipeline.recordDrained(
+                    result.key(),
+                    result.generation(),
+                    ticket.contentRevision(),
+                    ticket.sourceFlags(),
+                    false
+            );
+            RtFirstFrontCausalityRecorder.recordSection(
+                    "cpuRenderCommit",
+                    result.key(),
+                    ticket.contentRevision(),
+                    "generation=" + result.generation() + ", triangles=" + result.mesh().triangleCount()
+            );
             sectionBuildGenerations.remove(result.key());
             snapshots.put(result.key(), result.snapshot());
             encodedSections.put(result.key(), result.encoded());
+            materialFacts = materialFacts.plus(result.materialFacts());
             geometrySections.put(result.key(), result.geometry());
             meshes.put(result.key(), result.mesh());
+            contentRevisions.put(result.key(), ticket.contentRevision());
             if (ticket.sourceFlags() != 0) {
                 sourceFlags.put(result.key(), ticket.sourceFlags());
+            }
+        }
+
+        Set<SectionKey> foregroundKeys = foregroundSectionKeys.get();
+        if (!foregroundKeys.isEmpty()) {
+            Set<SectionKey> completedForeground = new HashSet<>(
+                    sectionMeshCache.snapshotKnownRenderableSections().sectionKeys()
+            );
+            completedForeground.addAll(meshes.keySet());
+            if (completedForeground.containsAll(foregroundKeys)) {
+                sectionBuildPipeline.dumpFirstFrontFlightRecorder(foregroundKeys);
             }
         }
 
@@ -606,7 +879,16 @@ public final class RendererUpdateLoop implements AutoCloseable {
         if (staleResults > 0) {
             staleCompletedSectionBuilds.addAndGet(staleResults);
         }
-        return new CompletedBuildBatch(snapshots, encodedSections, geometrySections, meshes, sourceFlags, staleResults);
+        return new CompletedBuildBatch(
+                snapshots,
+                encodedSections,
+                materialFacts,
+                geometrySections,
+                meshes,
+                contentRevisions,
+                sourceFlags,
+                staleResults
+        );
     }
 
     private SceneUpdateBatch buildFrameBatch(SceneUpdateBatch submissionBatch, CompletedBuildBatch completedBuildBatch) {
@@ -655,21 +937,64 @@ public final class RendererUpdateLoop implements AutoCloseable {
         List<SectionVoxelSnapshot> deferredSnapshots = new ArrayList<>();
         for (SectionVoxelSnapshot snapshot : submissionBatch.sectionSnapshots().values()) {
             if (submissionBatch.hasMaterialOnlySourceForSection(snapshot.key())) {
+                RtForegroundAdmissionFlightRecorder.recordSection(
+                        snapshot.key(), "cpuTicketSkipped", "reason=materialOnly"
+                );
                 continue;
             }
             if (!sectionBuildPipeline.acceptsMoreWork(
                     budget.maxCpuBuildsInFlight(),
                     budget.maxCompletedBuildsWaiting()
             )) {
+                RtForegroundAdmissionFlightRecorder.recordSection(
+                        snapshot.key(),
+                        "cpuTicketDeferred",
+                        "reason=pipelineCapacity, pendingBuilds=" + sectionBuildPipeline.pendingSectionBuilds()
+                                + ", completedWaiting=" + sectionBuildPipeline.completedSectionBuildsWaiting()
+                                + ", maxInFlight=" + budget.maxCpuBuildsInFlight()
+                                + ", maxCompletedWaiting=" + budget.maxCompletedBuildsWaiting()
+                );
                 deferredSnapshots.add(snapshot);
                 continue;
             }
             long generation = nextSectionBuildGeneration();
+            long contentRevision = nextPendingRevision(snapshot.key());
             sectionBuildGenerations.put(
                     snapshot.key(),
-                    new SectionBuildTicket(generation, submissionBatch.sourceFlagsForSection(snapshot.key()))
+                    new SectionBuildTicket(
+                            generation,
+                            contentRevision,
+                            submissionBatch.sourceFlagsForSection(snapshot.key())
+                    )
             );
-            sectionBuildPipeline.submit(snapshot, generation, sceneDatabase.snapshotSectionNeighborhood(snapshot.key()));
+            sectionBuildPipeline.recordTicket(
+                    snapshot.key(),
+                    generation,
+                    contentRevision,
+                    submissionBatch.sourceFlagsForSection(snapshot.key()),
+                    foregroundSectionKeys.get().contains(snapshot.key())
+            );
+            RtForegroundAdmissionFlightRecorder.recordSection(
+                    snapshot.key(),
+                    "cpuTicket",
+                    "generation=" + generation + ", contentRevision=" + contentRevision
+                            + ", sourceFlags=0x"
+                            + Integer.toHexString(submissionBatch.sourceFlagsForSection(snapshot.key()))
+            );
+            RtFirstFrontCausalityRecorder.recordSection(
+                    "cpuTicket",
+                    snapshot.key(),
+                    contentRevision,
+                    "generation=" + generation + ", sourceFlags=0x"
+                            + Integer.toHexString(submissionBatch.sourceFlagsForSection(snapshot.key()))
+            );
+            sectionBuildPipeline.submit(
+                    snapshot,
+                    generation,
+                    sceneDatabase.snapshotSectionNeighborhood(snapshot.key()),
+                    foregroundSectionKeys.get().contains(snapshot.key()),
+                    contentRevision
+            );
             submitted++;
         }
         pendingSceneWork.requeueFront(deferredSnapshots, submissionBatch);
@@ -679,15 +1004,16 @@ public final class RendererUpdateLoop implements AutoCloseable {
         return submitted;
     }
 
-    private int completedBuildDrainBudgetThisFrame() {
+    private int completedBuildDrainBudgetThisFrame(boolean bootstrapPrewarm) {
         int completedWaiting = sectionBuildPipeline.completedSectionBuildsWaiting();
+        int budget = bootstrapPrewarm ? maxCompletedSectionBuildsPerFrame : adaptiveCompletedSectionBuildsPerFrame;
         if (completedWaiting <= 0) {
-            return maxCompletedSectionBuildsPerFrame;
+            return budget;
         }
-        return Math.min(completedWaiting, maxCompletedSectionBuildsPerFrame);
+        return Math.min(completedWaiting, budget);
     }
 
-    private int sectionSubmissionBudgetThisFrame(int completedDrainBudgetThisFrame) {
+    private int sectionSubmissionBudgetThisFrame(int completedDrainBudgetThisFrame, boolean bootstrapPrewarm) {
         int availableSlots = sectionBuildPipeline.availableSubmissionSlotsAfterDrainingCompleted(
                 budget.maxCpuBuildsInFlight(),
                 budget.maxCompletedBuildsWaiting(),
@@ -696,7 +1022,8 @@ public final class RendererUpdateLoop implements AutoCloseable {
         if (availableSlots <= 0) {
             return 0;
         }
-        return Math.min(adaptiveSectionSnapshotsPerFrame, availableSlots);
+        int sectionBudget = bootstrapPrewarm ? maxSectionSnapshotsPerFrame : adaptiveSectionSnapshotsPerFrame;
+        return Math.min(sectionBudget, availableSlots);
     }
 
     private long nextSectionBuildGeneration() {
@@ -725,6 +1052,30 @@ public final class RendererUpdateLoop implements AutoCloseable {
                     adaptiveSectionSnapshotsPerFrame + MIN_SECTION_SNAPSHOTS_PER_FRAME
             );
         }
+    }
+
+    static int nextCompletedBuildCommitBudget(
+            int currentBudget,
+            int maximumBudget,
+            int committedSections,
+            long commitNanos
+    ) {
+        if (currentBudget <= 0 || maximumBudget <= 0 || currentBudget > maximumBudget) {
+            throw new IllegalArgumentException("invalid completed-build commit budget");
+        }
+        if (committedSections < 0 || commitNanos < 0L) {
+            throw new IllegalArgumentException("completed-build commit samples must not be negative");
+        }
+        if (committedSections == 0) {
+            return currentBudget;
+        }
+        if (commitNanos > HIGH_UPDATE_NANOS) {
+            return Math.max(MIN_COMPLETED_SECTION_BUILDS_PER_FRAME, currentBudget / 2);
+        }
+        if (commitNanos < TARGET_UPDATE_NANOS && currentBudget < maximumBudget) {
+            return currentBudget + 1;
+        }
+        return currentBudget;
     }
 
     private static int positiveIntProperty(String name, int defaultValue) {
@@ -762,20 +1113,25 @@ public final class RendererUpdateLoop implements AutoCloseable {
     private record CompletedBuildBatch(
             Map<SectionKey, SectionVoxelSnapshot> snapshots,
             Map<SectionKey, SectionEncodedSnapshot> encodedSections,
+            SectionMaterialCache.MaterialFacts materialFacts,
             Map<SectionKey, SectionGeometrySnapshot> geometrySections,
             Map<SectionKey, SectionTriangleMesh> meshes,
+            Map<SectionKey, Long> contentRevisions,
             Map<SectionKey, Integer> sourceFlags,
             int staleResults
     ) {
         private CompletedBuildBatch {
             snapshots = Map.copyOf(Objects.requireNonNull(snapshots, "snapshots"));
             encodedSections = Map.copyOf(Objects.requireNonNull(encodedSections, "encodedSections"));
+            materialFacts = Objects.requireNonNull(materialFacts, "materialFacts");
             geometrySections = Map.copyOf(Objects.requireNonNull(geometrySections, "geometrySections"));
             meshes = Map.copyOf(Objects.requireNonNull(meshes, "meshes"));
+            contentRevisions = Map.copyOf(Objects.requireNonNull(contentRevisions, "contentRevisions"));
             sourceFlags = Map.copyOf(Objects.requireNonNull(sourceFlags, "sourceFlags"));
             if (!snapshots.keySet().equals(encodedSections.keySet())
                     || !snapshots.keySet().equals(geometrySections.keySet())
-                    || !snapshots.keySet().equals(meshes.keySet())) {
+                    || !snapshots.keySet().equals(meshes.keySet())
+                    || !snapshots.keySet().equals(contentRevisions.keySet())) {
                 throw new IllegalArgumentException("completed build batch maps must share keys");
             }
             if (!snapshots.keySet().containsAll(sourceFlags.keySet())) {
@@ -791,10 +1147,71 @@ public final class RendererUpdateLoop implements AutoCloseable {
         }
     }
 
-    private record SectionBuildTicket(long generation, int sourceFlags) {
+    record PendingTerrainProvenance(
+            int completedSections,
+            int sceneDatabaseOverlap,
+            int sceneDatabaseNeighborOverlap,
+            int sceneDatabaseSourceFlags,
+            int pendingSceneWorkOverlap,
+            int pendingSceneWorkNeighborOverlap,
+            int pendingSceneWorkSourceFlags,
+            int cpuBuildOverlap,
+            int cpuBuildNeighborOverlap,
+            int cpuBuildSourceFlags,
+            int newerRevisions,
+            int equalRevisions,
+            int olderRevisions
+    ) {
+        String asLogFragment() {
+            return "completed=" + completedSections
+                    + ",sceneDatabase=" + sceneDatabaseOverlap
+                    + "(neighbor:" + sceneDatabaseNeighborOverlap + ",direct:" + (sceneDatabaseOverlap - sceneDatabaseNeighborOverlap) + "):" + sourceFlagsSummary(sceneDatabaseSourceFlags)
+                    + ",pendingSceneWork=" + pendingSceneWorkOverlap
+                    + "(neighbor:" + pendingSceneWorkNeighborOverlap + ",direct:" + (pendingSceneWorkOverlap - pendingSceneWorkNeighborOverlap) + "):" + sourceFlagsSummary(pendingSceneWorkSourceFlags)
+                    + ",cpuBuild=" + cpuBuildOverlap
+                    + "(neighbor:" + cpuBuildNeighborOverlap + ",direct:" + (cpuBuildOverlap - cpuBuildNeighborOverlap) + "):" + sourceFlagsSummary(cpuBuildSourceFlags)
+                    + ",revisionRelation=newer:" + newerRevisions
+                    + ",equal:" + equalRevisions + ",older:" + olderRevisions;
+        }
+
+        long signature() {
+            long signature = completedSections;
+            signature = signature * 31L + sceneDatabaseOverlap;
+            signature = signature * 31L + sceneDatabaseNeighborOverlap;
+            signature = signature * 31L + sceneDatabaseSourceFlags;
+            signature = signature * 31L + pendingSceneWorkOverlap;
+            signature = signature * 31L + pendingSceneWorkNeighborOverlap;
+            signature = signature * 31L + pendingSceneWorkSourceFlags;
+            signature = signature * 31L + cpuBuildOverlap;
+            signature = signature * 31L + cpuBuildNeighborOverlap;
+            signature = signature * 31L + cpuBuildSourceFlags;
+            signature = signature * 31L + newerRevisions;
+            signature = signature * 31L + equalRevisions;
+            return signature * 31L + olderRevisions;
+        }
+    }
+
+    private static String sourceFlagsSummary(int flags) {
+        if (flags == 0) return "none";
+        List<String> sources = new ArrayList<>(6);
+        if ((flags & SceneUpdateBatch.SOURCE_RENDER_DIRTY) != 0) sources.add("renderDirty");
+        if ((flags & SceneUpdateBatch.SOURCE_BLOCK_MUTATION) != 0) sources.add("blockMutation");
+        if ((flags & SceneUpdateBatch.SOURCE_CHUNK_STREAMING) != 0) sources.add("chunkStreaming");
+        if ((flags & SceneUpdateBatch.SOURCE_SECTION_REMOVAL) != 0) sources.add("sectionRemoval");
+        if ((flags & SceneUpdateBatch.SOURCE_FULL_RESYNC) != 0) sources.add("fullResync");
+        if ((flags & SceneUpdateBatch.SOURCE_MATERIAL_ONLY) != 0) sources.add("materialOnly");
+        if ((flags & SceneUpdateBatch.SOURCE_NEIGHBOR_DEPENDENCY) != 0) sources.add("neighborDependency");
+        if ((flags & SceneUpdateBatch.SOURCE_DIRECT_CONTENT) != 0) sources.add("directContent");
+        return String.join("+", sources);
+    }
+
+    private record SectionBuildTicket(long generation, long contentRevision, int sourceFlags) {
         private SectionBuildTicket {
             if (generation <= 0L) {
                 throw new IllegalArgumentException("section build generation must be positive");
+            }
+            if (contentRevision <= 0L) {
+                throw new IllegalArgumentException("section content revision must be positive");
             }
         }
     }
@@ -938,6 +1355,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
     }
 
     static final class PendingSceneWork {
+        private final SectionSnapshotLookup snapshotLookup;
         private final LinkedHashMap<SectionKey, PendingSnapshot> pendingSnapshots = new LinkedHashMap<>();
         private final LinkedHashMap<SectionKey, Integer> pendingRemovedSections = new LinkedHashMap<>();
         private final LinkedHashMap<ChunkKey, Integer> pendingUnloadedChunks = new LinkedHashMap<>();
@@ -952,6 +1370,19 @@ public final class RendererUpdateLoop implements AutoCloseable {
         private long totalChunkUnloadMarks;
         private long totalSectionSnapshotRemovals;
         private long totalFullResyncRequests;
+
+        PendingSceneWork() {
+            this(null);
+        }
+
+        private PendingSceneWork(SectionSnapshotLookup snapshotLookup) {
+            this.snapshotLookup = snapshotLookup;
+        }
+
+        static PendingSceneWork sceneBacked(SceneDatabase sceneDatabase) {
+            Objects.requireNonNull(sceneDatabase, "sceneDatabase");
+            return new PendingSceneWork(sceneDatabase::snapshotResidentSection);
+        }
 
         void ingest(SceneUpdateBatch batch) {
             Objects.requireNonNull(batch, "batch");
@@ -991,22 +1422,73 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 if (previous != null) {
                     sourceFlags |= previous.sourceFlags();
                 }
-                pendingSnapshots.put(snapshot.key(), new PendingSnapshot(snapshot, sequence, sourceFlags));
+                pendingSnapshots.put(
+                        snapshot.key(),
+                        new PendingSnapshot(snapshotLookup == null ? snapshot : null, sequence, sourceFlags)
+                );
+                RtForegroundAdmissionFlightRecorder.recordSection(
+                        snapshot.key(),
+                        "pendingSceneIngest",
+                        "sequence=" + sequence + ", sourceFlags=0x" + Integer.toHexString(sourceFlags)
+                                + ", pending=" + pendingSnapshots.size()
+                );
             }
         }
 
         SceneUpdateBatch drainFrame(int maxSectionSnapshots, RendererFrameState frameState) {
+            return drainFrame(maxSectionSnapshots, frameState, Set.of());
+        }
+
+        SceneUpdateBatch drainFrame(
+                int maxSectionSnapshots,
+                RendererFrameState frameState,
+                Set<SectionKey> foregroundKeys
+        ) {
             if (maxSectionSnapshots < 0) {
                 throw new IllegalArgumentException("maxSectionSnapshots must not be negative");
             }
+            Objects.requireNonNull(foregroundKeys, "foregroundKeys");
 
             Map<SectionKey, SectionVoxelSnapshot> selectedSnapshots = new LinkedHashMap<>();
             Map<SectionKey, Integer> selectedSectionSourceFlags = new LinkedHashMap<>();
             int selectedSourceFlags = 0;
-            for (SectionKey key : selectPendingSnapshotKeys(maxSectionSnapshots, frameState)) {
+            List<SectionKey> selectedKeys = selectPendingSnapshotKeys(
+                    maxSectionSnapshots, frameState, foregroundKeys
+            );
+            Set<SectionKey> selectedKeySet = Set.copyOf(selectedKeys);
+            for (SectionKey foregroundKey : foregroundKeys) {
+                PendingSnapshot pending = pendingSnapshots.get(foregroundKey);
+                if (pending != null && !selectedKeySet.contains(foregroundKey)) {
+                    RtForegroundAdmissionFlightRecorder.recordSection(
+                            foregroundKey,
+                            "pendingSceneDeferred",
+                            "reason=sectionBudget, budget=" + maxSectionSnapshots
+                                    + ", pending=" + pendingSnapshots.size()
+                                    + ", sourceFlags=0x" + Integer.toHexString(pending.sourceFlags())
+                    );
+                }
+            }
+            for (SectionKey key : selectedKeys) {
                 PendingSnapshot pending = pendingSnapshots.remove(key);
                 if (pending != null) {
-                    selectedSnapshots.put(key, pending.snapshot());
+                    RtForegroundAdmissionFlightRecorder.recordSection(
+                            key,
+                            "pendingSceneSelected",
+                            "budget=" + maxSectionSnapshots
+                                    + ", pendingBeforeResolve=" + (pendingSnapshots.size() + 1)
+                                    + ", sourceFlags=0x" + Integer.toHexString(pending.sourceFlags())
+                    );
+                    SectionVoxelSnapshot snapshot = pending.resolve(key, snapshotLookup);
+                    if (snapshot == null) {
+                        RtForegroundAdmissionFlightRecorder.recordSection(
+                                key, "pendingSceneResolveRejected", "reason=residentSnapshotMissing"
+                        );
+                        continue;
+                    }
+                    RtForegroundAdmissionFlightRecorder.recordSection(
+                            key, "pendingSceneResolved", "result=available"
+                    );
+                    selectedSnapshots.put(key, snapshot);
                     selectedSourceFlags |= pending.sourceFlags();
                     selectedSectionSourceFlags.put(key, pending.sourceFlags());
                 }
@@ -1098,7 +1580,11 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 }
                 requeuedPending.put(
                         entry.getKey(),
-                        new PendingSnapshot(entry.getValue(), requeuedPending.size() + 1L, mergedSourceFlags)
+                        new PendingSnapshot(
+                                snapshotLookup == null ? entry.getValue() : null,
+                                requeuedPending.size() + 1L,
+                                mergedSourceFlags
+                        )
                 );
             }
             for (Map.Entry<SectionKey, PendingSnapshot> entry : pendingSnapshots.entrySet()) {
@@ -1134,6 +1620,17 @@ public final class RendererUpdateLoop implements AutoCloseable {
             return Set.copyOf(pendingKeys);
         }
 
+        Map<SectionKey, Integer> snapshotPendingSectionSourceFlags() {
+            Map<SectionKey, Integer> pending = new HashMap<>();
+            for (Map.Entry<SectionKey, PendingSnapshot> entry : pendingSnapshots.entrySet()) {
+                pending.put(entry.getKey(), entry.getValue().sourceFlags());
+            }
+            for (Map.Entry<SectionKey, Integer> entry : pendingRemovedSections.entrySet()) {
+                pending.merge(entry.getKey(), entry.getValue(), (left, right) -> left | right);
+            }
+            return Map.copyOf(pending);
+        }
+
         private void captureTotals(SceneUpdateBatch batch) {
             totalSectionDirtyMarks = batch.totalSectionDirtyMarks();
             totalBlockMutationMarks = batch.totalBlockMutationMarks();
@@ -1144,19 +1641,46 @@ public final class RendererUpdateLoop implements AutoCloseable {
             totalFullResyncRequests = batch.totalFullResyncRequests();
         }
 
-        private List<SectionKey> selectPendingSnapshotKeys(int maxSectionSnapshots, RendererFrameState frameState) {
+        private List<SectionKey> selectPendingSnapshotKeys(
+                int maxSectionSnapshots,
+                RendererFrameState frameState,
+                Set<SectionKey> foregroundKeys
+        ) {
             int selectedCount = Math.min(maxSectionSnapshots, pendingSnapshots.size());
             if (selectedCount <= 0) {
                 return List.of();
             }
 
+            /*
+             * The initial RT front is a transaction over the Minecraft-published
+             * frustum. Camera distance alone lets already-loaded background
+             * sections consume the bounded ingestion slots while a newly visible
+             * uncompiled neighbor waits until after the loading screen closes.
+             * Drain these authoritative keys first; FIFO fairness still applies
+             * once the finite foreground transaction is complete.
+             */
+            LinkedHashSet<SectionKey> selected = new LinkedHashSet<>(selectedCount);
+            if (!foregroundKeys.isEmpty()) {
+                for (SectionKey key : foregroundKeys) {
+                    if (selected.size() >= selectedCount) {
+                        break;
+                    }
+                    if (pendingSnapshots.containsKey(key)) {
+                        selected.add(key);
+                    }
+                }
+                if (selected.size() >= selectedCount) {
+                    return new ArrayList<>(selected);
+                }
+            }
+
             RendererFrameState effectiveFrameState = frameState == null ? RendererFrameState.unavailable() : frameState;
             if (!effectiveFrameState.valid() || pendingSnapshots.size() <= selectedCount) {
-                return oldestPendingSnapshotKeys(selectedCount);
+                addOldestPendingSnapshotKeys(selected, selectedCount);
+                return new ArrayList<>(selected);
             }
 
             cameraPriorityDrainFrames++;
-            LinkedHashSet<SectionKey> selected = new LinkedHashSet<>(selectedCount);
             // Keep a small FIFO escape hatch so distant terrain still converges while the camera keeps moving.
             addOldestPendingSnapshotKeys(selected, fairDrainSlots(selectedCount));
 
@@ -1222,11 +1746,19 @@ public final class RendererUpdateLoop implements AutoCloseable {
 
     private record PendingSnapshot(SectionVoxelSnapshot snapshot, long sequence, int sourceFlags) {
         private PendingSnapshot {
-            snapshot = Objects.requireNonNull(snapshot, "snapshot");
             if (sequence <= 0L) {
                 throw new IllegalArgumentException("sequence must be positive");
             }
         }
+
+        private SectionVoxelSnapshot resolve(SectionKey key, SectionSnapshotLookup lookup) {
+            return snapshot != null ? snapshot : lookup == null ? null : lookup.snapshot(key);
+        }
+    }
+
+    @FunctionalInterface
+    private interface SectionSnapshotLookup {
+        SectionVoxelSnapshot snapshot(SectionKey key);
     }
 
     @FunctionalInterface

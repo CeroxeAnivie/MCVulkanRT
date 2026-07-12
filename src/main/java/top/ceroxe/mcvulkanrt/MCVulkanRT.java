@@ -11,7 +11,10 @@ import top.ceroxe.mcvulkanrt.diagnostics.HookSignatureReport;
 import top.ceroxe.mcvulkanrt.diagnostics.RuntimeProbe;
 import top.ceroxe.mcvulkanrt.renderer.RendererCore;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Path;
+import java.util.Properties;
 
 /**
  * Minecraft 26.2 的 Loader-only 入口。
@@ -25,9 +28,11 @@ public final class MCVulkanRT implements ModInitializer, ClientModInitializer {
     public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
 
     private static final RendererCore RENDERER = new RendererCore();
+    private static final String BUILD_IDENTITY = loadBuildIdentity();
 
     @Override
     public void onInitialize() {
+        LOGGER.info("mcvulkanrt runtime identity: build={}, codeSource={}", BUILD_IDENTITY, codeSource());
         Path configDir = FabricLoader.getInstance().getConfigDir().resolve(MOD_ID);
         RuntimeProbe probe = RuntimeProbe.capture();
         HookSignatureReport hookSignatures = HookSignatureAudit.capture();
@@ -55,5 +60,28 @@ public final class MCVulkanRT implements ModInitializer, ClientModInitializer {
 
     public static RendererCore renderer() {
         return RENDERER;
+    }
+
+    private static String loadBuildIdentity() {
+        Properties properties = new Properties();
+        try (InputStream stream = MCVulkanRT.class.getResourceAsStream("/mcvulkanrt-build.properties")) {
+            if (stream == null) {
+                return "missing-build-resource";
+            }
+            properties.load(stream);
+            return "version=" + properties.getProperty("version", "unknown")
+                    + ", revision=" + properties.getProperty("revision", "unknown")
+                    + ", epochMillis=" + properties.getProperty("epochMillis", "unknown");
+        } catch (IOException ex) {
+            return "unreadable-build-resource=" + ex.getClass().getSimpleName();
+        }
+    }
+
+    private static String codeSource() {
+        if (MCVulkanRT.class.getProtectionDomain().getCodeSource() == null
+                || MCVulkanRT.class.getProtectionDomain().getCodeSource().getLocation() == null) {
+            return "unknown";
+        }
+        return MCVulkanRT.class.getProtectionDomain().getCodeSource().getLocation().toExternalForm();
     }
 }

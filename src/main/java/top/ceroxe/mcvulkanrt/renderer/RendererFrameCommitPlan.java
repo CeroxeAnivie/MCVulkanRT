@@ -37,7 +37,8 @@ public record RendererFrameCommitPlan(
         long sectionMeshBytes,
         boolean dynamicSceneUpdate,
         boolean dynamicTlasGeometryContent,
-        boolean dynamicRenderContent
+        boolean dynamicRenderContent,
+        Map<SectionKey, Long> sectionContentRevisions
 ) {
     public RendererFrameCommitPlan {
         removedSections = stableSectionSet(removedSections, "removedSections");
@@ -45,6 +46,7 @@ public record RendererFrameCommitPlan(
         sectionMeshes = stableMeshMap(sectionMeshes);
         materialSections = stableSectionSet(materialSections, "materialSections");
         sectionSourceFlags = stableSectionSourceFlags(sectionSourceFlags, sectionMeshes.keySet());
+        sectionContentRevisions = stableRevisionMap(sectionContentRevisions, sectionMeshes.keySet());
         sourceFlags = sanitizeSourceFlags(sourceFlags);
         if (sectionTriangles < 0L) {
             throw new IllegalArgumentException("sectionTriangles must not be negative");
@@ -72,11 +74,54 @@ public record RendererFrameCommitPlan(
         }
     }
 
+    /** Compatibility constructor for callers that do not model content generations. */
+    public RendererFrameCommitPlan(
+            boolean fullResyncRequested,
+            Set<SectionKey> removedSections,
+            Set<ChunkKey> unloadedChunks,
+            Map<SectionKey, SectionTriangleMesh> sectionMeshes,
+            Set<SectionKey> materialSections,
+            int sourceFlags,
+            long sectionTriangles,
+            long sectionMeshBytes,
+            boolean dynamicSceneUpdate,
+            boolean dynamicTlasGeometryContent,
+            boolean dynamicRenderContent
+    ) {
+        this(
+                fullResyncRequested,
+                removedSections,
+                unloadedChunks,
+                sectionMeshes,
+                materialSections,
+                Map.of(),
+                sourceFlags,
+                sectionTriangles,
+                sectionMeshBytes,
+                dynamicSceneUpdate,
+                dynamicTlasGeometryContent,
+                dynamicRenderContent,
+                zeroRevisions(sectionMeshes.keySet())
+        );
+    }
+
     public static RendererFrameCommitPlan from(
             SceneUpdateBatch batch,
             SectionMaterialCache.ApplyResult materialResult,
             SectionMeshCache.ApplyResult meshResult,
             DynamicRenderScene dynamicScene
+    ) {
+        return from(batch, materialResult, meshResult, dynamicScene, zeroRevisions(
+                meshResult == null ? Set.of() : meshResult.builtMeshes().keySet()
+        ));
+    }
+
+    public static RendererFrameCommitPlan from(
+            SceneUpdateBatch batch,
+            SectionMaterialCache.ApplyResult materialResult,
+            SectionMeshCache.ApplyResult meshResult,
+            DynamicRenderScene dynamicScene,
+            Map<SectionKey, Long> sectionContentRevisions
     ) {
         Objects.requireNonNull(batch, "batch");
         DynamicRenderScene scene = dynamicScene == null ? DynamicRenderScene.empty() : dynamicScene;
@@ -96,7 +141,8 @@ public record RendererFrameCommitPlan(
                     0L,
                     scene.hasSceneUpdate(),
                     scene.hasTlasGeometryContent(),
-                    scene.hasRenderContent()
+                    scene.hasRenderContent(),
+                    Map.of()
             );
         }
 
@@ -115,12 +161,54 @@ public record RendererFrameCommitPlan(
                 meshByteCount(meshes),
                 scene.hasSceneUpdate(),
                 scene.hasTlasGeometryContent(),
-                scene.hasRenderContent()
+                scene.hasRenderContent(),
+                sectionContentRevisions
         );
     }
 
     public boolean hasAnyWork() {
         return hasTerrainWork() || dynamicSceneUpdate;
+    }
+
+    boolean matchesPayload(
+            SceneUpdateBatch batch,
+            SectionMaterialCache.ApplyResult materialResult,
+            SectionMeshCache.ApplyResult meshResult,
+            DynamicRenderScene dynamicScene
+    ) {
+        Objects.requireNonNull(batch, "batch");
+        DynamicRenderScene scene = dynamicScene == null ? DynamicRenderScene.empty() : dynamicScene;
+        if (!batch.hasChanges()) {
+            return materialResult == null
+                    && meshResult == null
+                    && !fullResyncRequested
+                    && removedSections.isEmpty()
+                    && unloadedChunks.isEmpty()
+                    && sectionMeshes.isEmpty()
+                    && materialSections.isEmpty()
+                    && sectionSourceFlags.isEmpty()
+                    && sectionContentRevisions.isEmpty()
+                    && sourceFlags == 0
+                    && sectionTriangles == 0L
+                    && sectionMeshBytes == 0L
+                    && dynamicSceneUpdate == scene.hasSceneUpdate()
+                    && dynamicTlasGeometryContent == scene.hasTlasGeometryContent()
+                    && dynamicRenderContent == scene.hasRenderContent();
+        }
+        if (materialResult == null || meshResult == null) {
+            return false;
+        }
+        return fullResyncRequested == batch.fullResyncRequested()
+                && removedSections.equals(batch.removedSections())
+                && unloadedChunks.equals(batch.unloadedChunks())
+                && sectionMeshes.equals(meshResult.builtMeshes())
+                && sectionContentRevisions.keySet().equals(sectionMeshes.keySet())
+                && materialSections.equals(materialResult.encodedSections().keySet())
+                && sectionSourceFlags.equals(sourceFlagsForMeshes(batch, sectionMeshes.keySet()))
+                && sourceFlags == sanitizeSourceFlags(batch.batchSourceFlags())
+                && dynamicSceneUpdate == scene.hasSceneUpdate()
+                && dynamicTlasGeometryContent == scene.hasTlasGeometryContent()
+                && dynamicRenderContent == scene.hasRenderContent();
     }
 
     public boolean hasTerrainWork() {
@@ -171,6 +259,7 @@ public record RendererFrameCommitPlan(
                 + ", removedSections=" + removedSections.size()
                 + ", unloadedChunks=" + unloadedChunks.size()
                 + ", sectionMeshes=" + sectionMeshes.size()
+                + ", sectionContentRevisions=" + sectionContentRevisions.size()
                 + ", renderableSectionMeshes=" + renderableSectionMeshCount()
                 + ", materialSections=" + materialSections.size()
                 + ", sectionSourceFlags=" + sectionSourceFlags.size()
@@ -238,9 +327,9 @@ public record RendererFrameCommitPlan(
     ) {
         LinkedHashMap<SectionKey, Integer> flags = new LinkedHashMap<>();
         for (SectionKey key : meshKeys) {
-            int sourceFlags = batch.sourceFlagsForSection(key);
-            if (sourceFlags != 0) {
-                flags.put(key, sourceFlags);
+            int sectionFlags = batch.sourceFlagsForSection(key);
+            if (sectionFlags != 0) {
+                flags.put(key, sectionFlags);
             }
         }
         return Collections.unmodifiableMap(flags);
@@ -265,12 +354,47 @@ public record RendererFrameCommitPlan(
         return Collections.unmodifiableMap(stable);
     }
 
+    private static Map<SectionKey, Long> stableRevisionMap(
+            Map<SectionKey, Long> revisions,
+            Set<SectionKey> meshKeys
+    ) {
+        Objects.requireNonNull(revisions, "sectionContentRevisions");
+        if (!revisions.keySet().equals(meshKeys)) {
+            throw new IllegalArgumentException("section content revisions must exactly cover section meshes");
+        }
+        if (revisions.isEmpty()) {
+            return Map.of();
+        }
+        LinkedHashMap<SectionKey, Long> stable = new LinkedHashMap<>();
+        for (SectionKey key : meshKeys) {
+            Long revision = revisions.get(key);
+            if (revision == null || revision < 0L) {
+                throw new IllegalArgumentException("section content revision must be non-negative for " + key);
+            }
+            stable.put(key, revision);
+        }
+        return Collections.unmodifiableMap(stable);
+    }
+
+    private static Map<SectionKey, Long> zeroRevisions(Set<SectionKey> keys) {
+        if (keys.isEmpty()) {
+            return Map.of();
+        }
+        LinkedHashMap<SectionKey, Long> revisions = new LinkedHashMap<>();
+        for (SectionKey key : keys) {
+            revisions.put(key, 0L);
+        }
+        return revisions;
+    }
+
     private static int sanitizeSourceFlags(int flags) {
         return flags
                 & (SceneUpdateBatch.SOURCE_RENDER_DIRTY
                 | SceneUpdateBatch.SOURCE_BLOCK_MUTATION
                 | SceneUpdateBatch.SOURCE_CHUNK_STREAMING
                 | SceneUpdateBatch.SOURCE_SECTION_REMOVAL
-                | SceneUpdateBatch.SOURCE_FULL_RESYNC);
+                | SceneUpdateBatch.SOURCE_FULL_RESYNC
+                | SceneUpdateBatch.SOURCE_NEIGHBOR_DEPENDENCY
+                | SceneUpdateBatch.SOURCE_DIRECT_CONTENT);
     }
 }

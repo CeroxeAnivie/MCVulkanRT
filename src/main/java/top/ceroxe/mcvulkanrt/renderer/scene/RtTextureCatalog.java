@@ -21,6 +21,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
 import org.joml.Vector3fc;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
+import top.ceroxe.mcvulkanrt.diagnostics.RtMaterialDiagnostics;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -32,6 +33,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 /**
  * Renderer-owned copy of Minecraft terrain sprite data used by the RT closest-hit shader.
@@ -50,6 +53,9 @@ public final class RtTextureCatalog {
     private static final List<TextureEntry> TEXTURES = new ArrayList<>();
     private static final Map<ModelFaceKey, FaceTexture> FACE_TEXTURE_CACHE = new LinkedHashMap<>();
     private static final Map<Integer, ModelQuads> MODEL_QUAD_CACHE = new LinkedHashMap<>();
+    private static final KeyedSingleFlight<String> TEXTURE_LOADS = new KeyedSingleFlight<>();
+    private static final KeyedSingleFlight<ModelFaceKey> FACE_TEXTURE_RESOLUTIONS = new KeyedSingleFlight<>();
+    private static final KeyedSingleFlight<Integer> MODEL_QUAD_RESOLUTIONS = new KeyedSingleFlight<>();
     private static final int MAX_FACE_TEXTURE_CACHE_ENTRIES = 65_536;
     private static final int MAX_MODEL_QUAD_CACHE_ENTRIES = 65_536;
     private static final int QUAD_VERTEX_COUNT = 4;
@@ -99,8 +105,10 @@ public final class RtTextureCatalog {
     private static long animationTicks;
 
     static {
+        int missingTextureId;
+        long missingTextureRevision;
         synchronized (LOCK) {
-            addTextureLocked(
+            missingTextureId = addTextureLocked(
                     "mcvulkanrt:missing",
                     2,
                     2,
@@ -111,7 +119,19 @@ public final class RtTextureCatalog {
                             rgba8(255, 0, 255, 255)
                     }
             );
+            missingTextureRevision = revision;
         }
+        RtMaterialDiagnostics.textureRegistered(
+                missingTextureId,
+                missingTextureRevision,
+                1,
+                "mcvulkanrt:missing",
+                2,
+                2,
+                4,
+                false,
+                0
+        );
     }
 
     private RtTextureCatalog() {
@@ -120,24 +140,33 @@ public final class RtTextureCatalog {
     static FaceTexture resolveFaceTexture(int blockStateId, FaceDirection direction) {
         Objects.requireNonNull(direction, "direction");
         if (blockStateId < 0) {
-            return FaceTexture.missing();
+            return observedBlockFaceTexture(
+                    blockStateId,
+                    direction,
+                    "invalidBlockStateId",
+                    FaceTexture.missing()
+            );
         }
         ModelFaceKey key = new ModelFaceKey(blockStateId, direction);
+        FaceTexture cached;
+        int cacheEntries;
         synchronized (LOCK) {
-            FaceTexture cached = FACE_TEXTURE_CACHE.get(key);
-            if (cached != null) {
-                return cached;
-            }
+            cached = FACE_TEXTURE_CACHE.get(key);
+            cacheEntries = FACE_TEXTURE_CACHE.size();
+        }
+        RtMaterialDiagnostics.textureResolutionCacheAccess(
+                "blockFace",
+                cached != null,
+                blockStateId,
+                direction.ordinal(),
+                cacheEntries,
+                cached == null ? -1 : cached.textureId()
+        );
+        if (cached != null) {
+            return cached;
         }
 
-        FaceTexture resolved = resolveFaceTextureUncached(blockStateId, direction);
-        synchronized (LOCK) {
-            if (FACE_TEXTURE_CACHE.size() >= MAX_FACE_TEXTURE_CACHE_ENTRIES) {
-                FACE_TEXTURE_CACHE.clear();
-            }
-            FACE_TEXTURE_CACHE.put(key, resolved);
-        }
-        return resolved;
+        return FACE_TEXTURE_RESOLUTIONS.run(key, () -> resolveAndCacheFaceTexture(key, blockStateId, direction));
     }
 
     static FaceTexture resolveFluidTexture(
@@ -149,35 +178,87 @@ public final class RtTextureCatalog {
     ) {
         Objects.requireNonNull(direction, "direction");
         if (blockStateId < 0 || fluidAmount <= 0) {
-            return FaceTexture.missing();
+            return observedFluidTexture(
+                    blockStateId,
+                    direction,
+                    fluidAmount,
+                    flowingSurface,
+                    overlaySide,
+                    "invalidFluidInput",
+                    FaceTexture.missing()
+            );
         }
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft == null || minecraft.getModelManager() == null
                 || minecraft.getModelManager().getFluidStateModelSet() == null) {
-            return resolveFaceTexture(blockStateId, direction);
+            return observedFluidTexture(
+                    blockStateId,
+                    direction,
+                    fluidAmount,
+                    flowingSurface,
+                    overlaySide,
+                    "blockFaceFallback:modelManagerUnavailable",
+                    resolveFaceTexture(blockStateId, direction)
+            );
         }
         BlockState state = Block.stateById(blockStateId);
         if (state == null) {
-            return FaceTexture.missing();
+            return observedFluidTexture(
+                    blockStateId,
+                    direction,
+                    fluidAmount,
+                    flowingSurface,
+                    overlaySide,
+                    "missing:blockStateUnavailable",
+                    FaceTexture.missing()
+            );
         }
         try {
             FluidState fluidState = state.getFluidState();
             if (fluidState == null || fluidState.isEmpty()) {
-                return resolveFaceTexture(blockStateId, direction);
+                return observedFluidTexture(
+                        blockStateId,
+                        direction,
+                        fluidAmount,
+                        flowingSurface,
+                        overlaySide,
+                        "blockFaceFallback:fluidStateEmpty",
+                        resolveFaceTexture(blockStateId, direction)
+                );
             }
             FluidModel model = minecraft.getModelManager().getFluidStateModelSet().get(fluidState);
             if (model == null) {
-                return resolveFaceTexture(blockStateId, direction);
+                return observedFluidTexture(
+                        blockStateId,
+                        direction,
+                        fluidAmount,
+                        flowingSurface,
+                        overlaySide,
+                        "blockFaceFallback:fluidModelUnavailable",
+                        resolveFaceTexture(blockStateId, direction)
+                );
             }
             TextureAtlasSprite sprite;
+            String materialSource;
             if (overlaySide && model.overlayMaterial() != null) {
                 sprite = model.overlayMaterial().sprite();
+                materialSource = "overlay";
             } else if (direction == FaceDirection.NEGATIVE_Y || (direction == FaceDirection.POSITIVE_Y && !flowingSurface)) {
                 sprite = model.stillMaterial().sprite();
+                materialSource = "still";
             } else {
                 sprite = model.flowingMaterial().sprite();
+                materialSource = "flowing";
             }
-            return faceTextureFromSprite(sprite, model.tintSource() != null, model.layer());
+            return observedFluidTexture(
+                    blockStateId,
+                    direction,
+                    fluidAmount,
+                    flowingSurface,
+                    overlaySide,
+                    materialSource,
+                    faceTextureFromSprite(sprite, model.tintSource() != null, model.layer())
+            );
         } catch (RuntimeException | LinkageError ex) {
             MCVulkanRT.LOGGER.warn(
                     "failed to resolve vanilla fluid texture for blockStateId={}, face={}",
@@ -185,32 +266,136 @@ public final class RtTextureCatalog {
                     direction,
                     ex
             );
-            return resolveFaceTexture(blockStateId, direction);
+            return observedFluidTexture(
+                    blockStateId,
+                    direction,
+                    fluidAmount,
+                    flowingSurface,
+                    overlaySide,
+                    "blockFaceFallback:" + ex.getClass().getSimpleName(),
+                    resolveFaceTexture(blockStateId, direction)
+            );
         }
     }
 
     static ModelQuads resolveModelQuads(int blockStateId) {
         if (blockStateId < 0) {
-            return ModelQuads.generatedFaceFallback();
+            return observedModelQuads(
+                    blockStateId,
+                    "invalidBlockStateId",
+                    0,
+                    0,
+                    0,
+                    ModelQuads.generatedFaceFallback()
+            );
         }
+        ModelQuads cached;
+        int cacheEntries;
         synchronized (LOCK) {
-            ModelQuads cached = MODEL_QUAD_CACHE.get(blockStateId);
-            if (cached != null) {
-                return cached;
-            }
+            cached = MODEL_QUAD_CACHE.get(blockStateId);
+            cacheEntries = MODEL_QUAD_CACHE.size();
+        }
+        RtMaterialDiagnostics.textureResolutionCacheAccess(
+                "modelQuads",
+                cached != null,
+                blockStateId,
+                -1,
+                cacheEntries,
+                cached == null ? -1 : cached.quads().size()
+        );
+        if (cached != null) {
+            return cached;
         }
 
-        ModelQuads resolved = resolveModelQuadsUncached(blockStateId);
+        return MODEL_QUAD_RESOLUTIONS.run(blockStateId, () -> resolveAndCacheModelQuads(blockStateId));
+    }
+
+    private static FaceTexture resolveAndCacheFaceTexture(
+            ModelFaceKey key,
+            int blockStateId,
+            FaceDirection direction
+    ) {
         synchronized (LOCK) {
+            FaceTexture existing = FACE_TEXTURE_CACHE.get(key);
+            if (existing != null) {
+                return existing;
+            }
+        }
+        FaceTexture resolved = resolveFaceTextureUncached(blockStateId, direction);
+        int clearedEntries = 0;
+        int cacheEntries;
+        synchronized (LOCK) {
+            FaceTexture existing = FACE_TEXTURE_CACHE.get(key);
+            if (existing != null) {
+                return existing;
+            }
+            if (FACE_TEXTURE_CACHE.size() >= MAX_FACE_TEXTURE_CACHE_ENTRIES) {
+                clearedEntries = FACE_TEXTURE_CACHE.size();
+                FACE_TEXTURE_CACHE.clear();
+            }
+            FACE_TEXTURE_CACHE.put(key, resolved);
+            cacheEntries = FACE_TEXTURE_CACHE.size();
+        }
+        if (clearedEntries > 0) {
+            RtMaterialDiagnostics.textureResolutionCacheCleared(
+                    "blockFace",
+                    "capacityLimit",
+                    clearedEntries,
+                    MAX_FACE_TEXTURE_CACHE_ENTRIES
+            );
+        }
+        RtMaterialDiagnostics.textureResolutionCacheStored(
+                "blockFace",
+                blockStateId,
+                direction.ordinal(),
+                cacheEntries,
+                resolved.textureId()
+        );
+        return resolved;
+    }
+
+    private static ModelQuads resolveAndCacheModelQuads(int blockStateId) {
+        synchronized (LOCK) {
+            ModelQuads existing = MODEL_QUAD_CACHE.get(blockStateId);
+            if (existing != null) {
+                return existing;
+            }
+        }
+        ModelQuads resolved = resolveModelQuadsUncached(blockStateId);
+        int clearedEntries = 0;
+        int cacheEntries;
+        synchronized (LOCK) {
+            ModelQuads existing = MODEL_QUAD_CACHE.get(blockStateId);
+            if (existing != null) {
+                return existing;
+            }
             if (MODEL_QUAD_CACHE.size() >= MAX_MODEL_QUAD_CACHE_ENTRIES) {
+                clearedEntries = MODEL_QUAD_CACHE.size();
                 MODEL_QUAD_CACHE.clear();
             }
             MODEL_QUAD_CACHE.put(blockStateId, resolved);
+            cacheEntries = MODEL_QUAD_CACHE.size();
         }
+        if (clearedEntries > 0) {
+            RtMaterialDiagnostics.textureResolutionCacheCleared(
+                    "modelQuads",
+                    "capacityLimit",
+                    clearedEntries,
+                    MAX_MODEL_QUAD_CACHE_ENTRIES
+            );
+        }
+        RtMaterialDiagnostics.textureResolutionCacheStored(
+                "modelQuads",
+                blockStateId,
+                -1,
+                cacheEntries,
+                resolved.quads().size()
+        );
         return resolved;
     }
 
     public static Snapshot snapshot() {
+        Snapshot snapshot;
         synchronized (LOCK) {
             int[] textureRecords = new int[Math.multiplyExact(TEXTURES.size(), INTS_PER_TEXTURE_RECORD)];
             int totalPixels = 0;
@@ -230,8 +415,15 @@ public final class RtTextureCatalog {
                 System.arraycopy(texturePixels, 0, pixels, pixelCursor, texturePixels.length);
                 pixelCursor = Math.addExact(pixelCursor, texturePixels.length);
             }
-            return new Snapshot(textureRecords, pixels, revision);
+            snapshot = new Snapshot(textureRecords, pixels, revision);
         }
+        RtMaterialDiagnostics.textureCatalogSnapshot(
+                snapshot.revision(),
+                snapshot.textureCount(),
+                snapshot.texturePixelCount(),
+                snapshot.estimatedBytes()
+        );
+        return snapshot;
     }
 
     public static long revision() {
@@ -241,6 +433,7 @@ public final class RtTextureCatalog {
     }
 
     public static AnimationUpdate advanceAnimations() {
+        AnimationUpdate update;
         synchronized (LOCK) {
             animationTicks++;
             int animatedTextures = 0;
@@ -264,8 +457,16 @@ public final class RtTextureCatalog {
             if (changedTextures > 0) {
                 revision++;
             }
-            return new AnimationUpdate(animationTicks, revision, animatedTextures, changedTextures, changedPixels);
+            update = new AnimationUpdate(animationTicks, revision, animatedTextures, changedTextures, changedPixels);
         }
+        RtMaterialDiagnostics.textureAnimationAdvanced(
+                update.animationTicks(),
+                update.revision(),
+                update.animatedTextures(),
+                update.changedTextures(),
+                update.changedPixels()
+        );
+        return update;
     }
 
     public static TestTextureScope installTestTexturesForSelfTest(List<TestTexture> testTextures) {
@@ -373,12 +574,22 @@ public final class RtTextureCatalog {
     private static FaceTexture resolveFaceTextureUncached(int blockStateId, FaceDirection direction) {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft == null || minecraft.getModelManager() == null) {
-            return FaceTexture.missing();
+            return observedBlockFaceTexture(
+                    blockStateId,
+                    direction,
+                    "missing:modelManagerUnavailable",
+                    FaceTexture.missing()
+            );
         }
 
         BlockState state = Block.stateById(blockStateId);
         if (state == null) {
-            return FaceTexture.missing();
+            return observedBlockFaceTexture(
+                    blockStateId,
+                    direction,
+                    "missing:blockStateUnavailable",
+                    FaceTexture.missing()
+            );
         }
 
         try {
@@ -390,9 +601,21 @@ public final class RtTextureCatalog {
                 quad = firstUnculledQuadForFace(parts, toMinecraftDirection(direction));
             }
             if (quad != null) {
-                return faceTextureFromQuad(quad, direction);
+                return observedBlockFaceTexture(
+                        blockStateId,
+                        direction,
+                        quad.direction() == toMinecraftDirection(direction)
+                                ? "bakedDirectionalQuad"
+                                : "bakedUnculledQuad",
+                        faceTextureFromQuad(quad, direction)
+                );
             }
-            return faceTextureFromSprite(model.particleMaterial().sprite(), false);
+            return observedBlockFaceTexture(
+                    blockStateId,
+                    direction,
+                    "particleFallback",
+                    faceTextureFromSprite(model.particleMaterial().sprite(), false)
+            );
         } catch (RuntimeException | LinkageError ex) {
             MCVulkanRT.LOGGER.warn(
                     "failed to resolve vanilla texture for blockStateId={}, face={}",
@@ -400,19 +623,38 @@ public final class RtTextureCatalog {
                     direction,
                     ex
             );
-            return FaceTexture.missing();
+            return observedBlockFaceTexture(
+                    blockStateId,
+                    direction,
+                    "missing:" + ex.getClass().getSimpleName(),
+                    FaceTexture.missing()
+            );
         }
     }
 
     private static ModelQuads resolveModelQuadsUncached(int blockStateId) {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft == null || minecraft.getModelManager() == null) {
-            return ModelQuads.generatedFaceFallback();
+            return observedModelQuads(
+                    blockStateId,
+                    "generatedFallback:modelManagerUnavailable",
+                    0,
+                    0,
+                    0,
+                    ModelQuads.generatedFaceFallback()
+            );
         }
 
         BlockState state = Block.stateById(blockStateId);
         if (state == null) {
-            return ModelQuads.generatedFaceFallback();
+            return observedModelQuads(
+                    blockStateId,
+                    "generatedFallback:blockStateUnavailable",
+                    0,
+                    0,
+                    0,
+                    ModelQuads.generatedFaceFallback()
+            );
         }
 
         try {
@@ -422,30 +664,111 @@ public final class RtTextureCatalog {
 
             List<ModelQuad> quads = new ArrayList<>();
             int[] directionalQuadCounts = new int[FaceDirection.values().length];
+            int directionalQuads = 0;
             for (FaceDirection direction : FaceDirection.values()) {
                 Direction minecraftDirection = toMinecraftDirection(direction);
                 for (BlockStateModelPart part : parts) {
                     for (BakedQuad quad : part.getQuads(minecraftDirection)) {
                         quads.add(modelQuadFromBakedQuad(quad, direction, true));
                         directionalQuadCounts[direction.ordinal()]++;
+                        directionalQuads++;
                     }
                 }
             }
 
+            int unculledQuads = 0;
             for (BlockStateModelPart part : parts) {
                 for (BakedQuad quad : part.getQuads(null)) {
                     quads.add(modelQuadFromBakedQuad(quad, directionFromQuad(quad), false));
+                    unculledQuads++;
                 }
             }
 
-            return new ModelQuads(
+            ModelQuads resolved = new ModelQuads(
                     isSimpleCubeModel(quads, directionalQuadCounts),
                     quads
             );
+            return observedModelQuads(
+                    blockStateId,
+                    resolved.usesBakedGeometry() ? "bakedGeometry" : "generatedCubeCompatible",
+                    parts.size(),
+                    directionalQuads,
+                    unculledQuads,
+                    resolved
+            );
         } catch (RuntimeException | LinkageError ex) {
             MCVulkanRT.LOGGER.warn("failed to resolve vanilla model quads for blockStateId={}", blockStateId, ex);
-            return ModelQuads.generatedFaceFallback();
+            return observedModelQuads(
+                    blockStateId,
+                    "generatedFallback:" + ex.getClass().getSimpleName(),
+                    0,
+                    0,
+                    0,
+                    ModelQuads.generatedFaceFallback()
+            );
         }
+    }
+
+    private static FaceTexture observedBlockFaceTexture(
+            int blockStateId,
+            FaceDirection direction,
+            String source,
+            FaceTexture texture
+    ) {
+        RtMaterialDiagnostics.blockFaceTextureResolved(
+                blockStateId,
+                direction.ordinal(),
+                source,
+                texture.textureId(),
+                texture.tinted(),
+                texture.tintIndex(),
+                texture.alphaCutout(),
+                texture.shade()
+        );
+        return texture;
+    }
+
+    private static FaceTexture observedFluidTexture(
+            int blockStateId,
+            FaceDirection direction,
+            int fluidAmount,
+            boolean flowingSurface,
+            boolean overlaySide,
+            String source,
+            FaceTexture texture
+    ) {
+        RtMaterialDiagnostics.fluidTextureResolved(
+                blockStateId,
+                direction.ordinal(),
+                fluidAmount,
+                flowingSurface,
+                overlaySide,
+                source,
+                texture.textureId(),
+                texture.tinted(),
+                texture.alphaCutout()
+        );
+        return texture;
+    }
+
+    private static ModelQuads observedModelQuads(
+            int blockStateId,
+            String source,
+            int partCount,
+            int directionalQuads,
+            int unculledQuads,
+            ModelQuads modelQuads
+    ) {
+        RtMaterialDiagnostics.modelQuadsResolved(
+                blockStateId,
+                source,
+                partCount,
+                directionalQuads,
+                unculledQuads,
+                modelQuads.simpleCube(),
+                modelQuads.usesBakedGeometry()
+        );
+        return modelQuads;
     }
 
     private static BakedQuad firstQuad(List<BlockStateModelPart> parts, Direction direction) {
@@ -768,15 +1091,31 @@ public final class RtTextureCatalog {
                 return existing;
             }
         }
+        return TEXTURE_LOADS.run(textureName, () -> registerSpriteSingleFlight(textureName, contents));
+    }
 
-        TextureEntry loaded = loadTextureEntry(textureName, contents);
+    private static int registerSpriteSingleFlight(String textureName, SpriteContents contents) {
         synchronized (LOCK) {
             Integer existing = TEXTURE_IDS.get(textureName);
             if (existing != null) {
                 return existing;
             }
-            return addTextureEntryLocked(loaded);
         }
+        TextureEntry loaded = loadTextureEntry(textureName, contents);
+        int textureId;
+        long catalogRevision;
+        int catalogTextureCount;
+        synchronized (LOCK) {
+            Integer existing = TEXTURE_IDS.get(textureName);
+            if (existing != null) {
+                return existing;
+            }
+            textureId = addTextureEntryLocked(loaded);
+            catalogRevision = revision;
+            catalogTextureCount = TEXTURES.size();
+        }
+        logTextureRegistered(textureId, catalogRevision, catalogTextureCount, loaded);
+        return textureId;
     }
 
     public static RegisteredTexture registerDynamicTexture(TextureAtlasSprite sprite) {
@@ -793,18 +1132,53 @@ public final class RtTextureCatalog {
                 return new RegisteredTexture(existing, TEXTURES.get(existing).hasTransparentTexels());
             }
         }
+        return TEXTURE_LOADS.run(
+                textureName,
+                () -> registerDynamicTextureSingleFlight(textureName, textureResource)
+        );
+    }
 
-        TextureEntry loaded = loadTextureEntry(textureName, textureResource);
+    private static RegisteredTexture registerDynamicTextureSingleFlight(
+            String textureName,
+            Identifier textureResource
+    ) {
         synchronized (LOCK) {
             Integer existing = TEXTURE_IDS.get(textureName);
-            int textureId = existing == null ? addTextureEntryLocked(loaded) : existing;
-            return new RegisteredTexture(textureId, TEXTURES.get(textureId).hasTransparentTexels());
+            if (existing != null) {
+                return new RegisteredTexture(existing, TEXTURES.get(existing).hasTransparentTexels());
+            }
         }
+        TextureEntry loaded = loadTextureEntry(textureName, textureResource);
+        int textureId;
+        long catalogRevision = -1L;
+        int catalogTextureCount = -1;
+        boolean registered = false;
+        synchronized (LOCK) {
+            Integer existing = TEXTURE_IDS.get(textureName);
+            if (existing == null) {
+                textureId = addTextureEntryLocked(loaded);
+                catalogRevision = revision;
+                catalogTextureCount = TEXTURES.size();
+                registered = true;
+            } else {
+                textureId = existing;
+            }
+        }
+        if (registered) {
+            logTextureRegistered(textureId, catalogRevision, catalogTextureCount, loaded);
+        }
+        return new RegisteredTexture(textureId, textureHasTransparentTexels(textureId));
     }
 
     private static TextureEntry loadTextureEntry(String textureName, SpriteContents contents) {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft == null || minecraft.getResourceManager() == null) {
+            RtMaterialDiagnostics.textureFallback(
+                    "sprite",
+                    textureName,
+                    "unresolved",
+                    "minecraftResourceManagerUnavailable"
+            );
             return missingTextureEntry(textureName);
         }
 
@@ -813,9 +1187,16 @@ public final class RtTextureCatalog {
                 spriteId.getNamespace(),
                 "textures/" + spriteId.getPath() + ".png"
         );
+        RtMaterialDiagnostics.textureLoadRequested("sprite", textureName, textureResource.toString());
         Optional<Resource> resource = minecraft.getResourceManager().getResource(textureResource);
         if (resource.isEmpty()) {
             MCVulkanRT.LOGGER.warn("vanilla sprite resource is not available for RT material: {}", textureResource);
+            RtMaterialDiagnostics.textureFallback(
+                    "sprite",
+                    textureName,
+                    textureResource.toString(),
+                    "resourceMissing"
+            );
             return missingTextureEntry(textureName);
         }
 
@@ -847,9 +1228,35 @@ public final class RtTextureCatalog {
             boolean hasTransparentTexels = animation == null
                     ? hasTransparentTexels(pixels)
                     : animation.hasTransparentTexels();
-            return new TextureEntry(textureName, frameWidth, frameHeight, pixels, hasTransparentTexels, animation);
+            TextureEntry texture = new TextureEntry(
+                    textureName,
+                    frameWidth,
+                    frameHeight,
+                    pixels,
+                    hasTransparentTexels,
+                    animation
+            );
+            RtMaterialDiagnostics.textureDecoded(
+                    "sprite",
+                    textureName,
+                    textureResource.toString(),
+                    image.getWidth(),
+                    image.getHeight(),
+                    frameWidth,
+                    frameHeight,
+                    pixels.length,
+                    hasTransparentTexels,
+                    animationFrameCount(animation)
+            );
+            return texture;
         } catch (IOException | RuntimeException | LinkageError ex) {
             MCVulkanRT.LOGGER.warn("failed to load vanilla sprite pixels for RT material: {}", textureResource, ex);
+            RtMaterialDiagnostics.textureFallback(
+                    "sprite",
+                    textureName,
+                    textureResource.toString(),
+                    ex.getClass().getSimpleName()
+            );
             return missingTextureEntry(textureName);
         }
     }
@@ -857,11 +1264,24 @@ public final class RtTextureCatalog {
     private static TextureEntry loadTextureEntry(String textureName, Identifier textureResource) {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft == null || minecraft.getResourceManager() == null) {
+            RtMaterialDiagnostics.textureFallback(
+                    "resource",
+                    textureName,
+                    textureResource.toString(),
+                    "minecraftResourceManagerUnavailable"
+            );
             return missingTextureEntry(textureName);
         }
+        RtMaterialDiagnostics.textureLoadRequested("resource", textureName, textureResource.toString());
         Optional<Resource> resource = minecraft.getResourceManager().getResource(textureResource);
         if (resource.isEmpty()) {
             MCVulkanRT.LOGGER.warn("vanilla texture resource is not available for RT material: {}", textureResource);
+            RtMaterialDiagnostics.textureFallback(
+                    "resource",
+                    textureName,
+                    textureResource.toString(),
+                    "resourceMissing"
+            );
             return missingTextureEntry(textureName);
         }
 
@@ -905,7 +1325,7 @@ public final class RtTextureCatalog {
             boolean hasTransparentTexels = animation == null
                     ? hasTransparentTexels(pixels)
                     : animation.hasTransparentTexels();
-            return new TextureEntry(
+            TextureEntry texture = new TextureEntry(
                     textureName,
                     frameWidth,
                     frameHeight,
@@ -913,8 +1333,27 @@ public final class RtTextureCatalog {
                     hasTransparentTexels,
                     animation
             );
+            RtMaterialDiagnostics.textureDecoded(
+                    "resource",
+                    textureName,
+                    textureResource.toString(),
+                    image.getWidth(),
+                    image.getHeight(),
+                    frameWidth,
+                    frameHeight,
+                    pixels.length,
+                    hasTransparentTexels,
+                    animationFrameCount(animation)
+            );
+            return texture;
         } catch (IOException | RuntimeException | LinkageError ex) {
             MCVulkanRT.LOGGER.warn("failed to load vanilla texture pixels for RT material: {}", textureResource, ex);
+            RtMaterialDiagnostics.textureFallback(
+                    "resource",
+                    textureName,
+                    textureResource.toString(),
+                    ex.getClass().getSimpleName()
+            );
             return missingTextureEntry(textureName);
         }
     }
@@ -949,6 +1388,29 @@ public final class RtTextureCatalog {
                 missing.hasTransparentTexels(),
                 null
         );
+    }
+
+    private static void logTextureRegistered(
+            int textureId,
+            long catalogRevision,
+            int catalogTextureCount,
+            TextureEntry texture
+    ) {
+        RtMaterialDiagnostics.textureRegistered(
+                textureId,
+                catalogRevision,
+                catalogTextureCount,
+                texture.name(),
+                texture.width(),
+                texture.height(),
+                texture.pixelCount(),
+                texture.hasTransparentTexels(),
+                animationFrameCount(texture.animation())
+        );
+    }
+
+    private static int animationFrameCount(TextureAnimation animation) {
+        return animation == null ? 0 : animation.frameCount();
     }
 
     private static boolean textureHasTransparentTexels(int textureId) {
@@ -1323,6 +1785,10 @@ public final class RtTextureCatalog {
             return new TextureEntry(name, width, height, replacementPixels, replacementHasTransparentTexels, animation);
         }
 
+        private int pixelCount() {
+            return pixels.length;
+        }
+
         private boolean regionHasAlphaCutoutTexels(int uv0, int uv1, int uv2, int uv3) {
             if (!hasTransparentTexels) {
                 return false;
@@ -1409,6 +1875,10 @@ public final class RtTextureCatalog {
 
         private boolean hasTransparentTexels() {
             return hasTransparentTexels;
+        }
+
+        private int frameCount() {
+            return frames.size();
         }
 
         private int[] currentFramePixels() {
@@ -1640,6 +2110,27 @@ public final class RtTextureCatalog {
                 copy.add(Arrays.copyOf(frame, frame.length));
             }
             return List.copyOf(copy);
+        }
+    }
+
+    static final class KeyedSingleFlight<K> {
+        private final ConcurrentHashMap<K, Object> keyLocks = new ConcurrentHashMap<>();
+
+        <T> T run(K key, Supplier<T> action) {
+            K checkedKey = Objects.requireNonNull(key, "single-flight key");
+            Objects.requireNonNull(action, "single-flight action");
+            Object keyLock = keyLocks.computeIfAbsent(checkedKey, ignored -> new Object());
+            try {
+                synchronized (keyLock) {
+                    return action.get();
+                }
+            } finally {
+                keyLocks.remove(checkedKey, keyLock);
+            }
+        }
+
+        int inFlightKeys() {
+            return keyLocks.size();
         }
     }
 

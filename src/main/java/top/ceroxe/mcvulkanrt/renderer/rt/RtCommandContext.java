@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer.rt;
 
+import top.ceroxe.mcvulkanrt.MCVulkanRT;
+import top.ceroxe.mcvulkanrt.renderer.RtTakeoverTimeline;
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VK10;
@@ -28,8 +30,11 @@ import java.util.Objects;
  * 调用方只表达“录制一次提交”，资源生命周期由本类统一管理。</p>
  */
 final class RtCommandContext implements AutoCloseable {
+    private static final long SLOW_HOST_STAGE_NANOS = 2_000_000L;
     private final VkDevice device;
     private final VkQueue queue;
+    private final QueueSubmitLock queueSubmitLock;
+    private final Object commandPoolLock = new Object();
     private final long commandPool;
     private final Deque<PooledCommandBuffer> freeCommandBuffers = new ArrayDeque<>();
     private final Deque<PooledFence> freeFences = new ArrayDeque<>();
@@ -56,17 +61,51 @@ final class RtCommandContext implements AutoCloseable {
     private long lastAsyncLatencyNanos;
     private long maxAsyncLatencyNanos;
     private long totalAsyncLatencyNanos;
-    private boolean closed;
+    private long lastCommandPoolWaitNanos;
+    private long maxCommandPoolWaitNanos;
+    private long totalCommandPoolWaitNanos;
+    private long lastCommandRecordNanos;
+    private long maxCommandRecordNanos;
+    private long totalCommandRecordNanos;
+    private long lastQueueLockWaitNanos;
+    private long maxQueueLockWaitNanos;
+    private long totalQueueLockWaitNanos;
+    private long lastVkQueueSubmitNanos;
+    private long maxVkQueueSubmitNanos;
+    private long totalVkQueueSubmitNanos;
+    private int activeAsyncRecordings;
+    private volatile boolean closed;
 
-    private RtCommandContext(VkDevice device, VkQueue queue, long commandPool) {
+    int orderedQueueCount() {
+        return 1;
+    }
+
+    private RtCommandContext(
+            VkDevice device,
+            VkQueue queue,
+            QueueSubmitLock queueSubmitLock,
+            long commandPool
+    ) {
         this.device = Objects.requireNonNull(device, "device");
         this.queue = Objects.requireNonNull(queue, "queue");
+        this.queueSubmitLock = Objects.requireNonNull(queueSubmitLock, "queueSubmitLock");
+        queueSubmitLock.requireQueue(queue);
         this.commandPool = commandPool;
     }
 
     static RtCommandContext create(VkDevice device, VkQueue queue, int queueFamilyIndex) {
+        return create(device, queue, queueSubmitLock(queue), queueFamilyIndex);
+    }
+
+    static RtCommandContext create(
+            VkDevice device,
+            VkQueue queue,
+            QueueSubmitLock queueSubmitLock,
+            int queueFamilyIndex
+    ) {
         Objects.requireNonNull(device, "device");
         Objects.requireNonNull(queue, "queue");
+        Objects.requireNonNull(queueSubmitLock, "queueSubmitLock").requireQueue(queue);
         if (queueFamilyIndex < 0) {
             throw new IllegalArgumentException("queueFamilyIndex must not be negative");
         }
@@ -79,8 +118,12 @@ final class RtCommandContext implements AutoCloseable {
 
             LongBuffer poolHandle = stack.longs(0L);
             checkVk(VK10.vkCreateCommandPool(device, createInfo, null, poolHandle), "vkCreateCommandPool");
-            return new RtCommandContext(device, queue, poolHandle.get(0));
+            return new RtCommandContext(device, queue, queueSubmitLock, poolHandle.get(0));
         }
+    }
+
+    static QueueSubmitLock queueSubmitLock(VkQueue queue) {
+        return new QueueSubmitLock(Objects.requireNonNull(queue, "queue").address());
     }
 
     synchronized void submitOneTime(CommandRecorder recorder) {
@@ -90,86 +133,196 @@ final class RtCommandContext implements AutoCloseable {
         }
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            PooledCommandBuffer pooledCommandBuffer = acquireCommandBuffer(stack);
+            PooledCommandBuffer pooledCommandBuffer;
+            synchronized (commandPoolLock) {
+                pooledCommandBuffer = acquireCommandBuffer(stack);
+            }
             VkCommandBuffer commandBuffer = pooledCommandBuffer.commandBuffer();
             boolean submitted = false;
             try {
-                VkCommandBufferBeginInfo beginInfo = VkCommandBufferBeginInfo.calloc(stack)
-                        .sType$Default()
-                        .flags(VK10.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
-                checkVk(VK10.vkBeginCommandBuffer(commandBuffer, beginInfo), "vkBeginCommandBuffer");
+                synchronized (commandPoolLock) {
+                    VkCommandBufferBeginInfo beginInfo = VkCommandBufferBeginInfo.calloc(stack)
+                            .sType$Default()
+                            .flags(VK10.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+                    checkVk(VK10.vkBeginCommandBuffer(commandBuffer, beginInfo), "vkBeginCommandBuffer");
 
-                recorder.record(commandBuffer, stack);
+                    recorder.record(commandBuffer, stack);
 
-                checkVk(VK10.vkEndCommandBuffer(commandBuffer), "vkEndCommandBuffer");
+                    checkVk(VK10.vkEndCommandBuffer(commandBuffer), "vkEndCommandBuffer");
+                }
 
                 PointerBuffer commandBuffers = stack.pointers(commandBuffer.address());
                 VkSubmitInfo.Buffer submitInfo = VkSubmitInfo.calloc(1, stack)
                         .sType$Default()
                         .pCommandBuffers(commandBuffers);
                 long submitStart = System.nanoTime();
-                checkVk(VK10.vkQueueSubmit(queue, submitInfo, VK10.VK_NULL_HANDLE), "vkQueueSubmit");
-                submitted = true;
-                checkVk(VK10.vkQueueWaitIdle(queue), "vkQueueWaitIdle");
+                synchronized (queueSubmitLock) {
+                    checkVk(VK10.vkQueueSubmit(queue, submitInfo, VK10.VK_NULL_HANDLE), "vkQueueSubmit");
+                    submitted = true;
+                    checkVk(VK10.vkQueueWaitIdle(queue), "vkQueueWaitIdle");
+                }
                 recordSyncSubmission(System.nanoTime() - submitStart);
             } finally {
                 if (!submitted) {
-                    VK10.vkQueueWaitIdle(queue);
+                    waitQueueIdleUnchecked();
                 }
                 releaseCommandBuffer(pooledCommandBuffer);
             }
         }
     }
 
-    synchronized AsyncSubmission submitOneTimeAsync(CommandRecorder recorder) {
+    AsyncSubmission submitOneTimeAsync(CommandRecorder recorder) {
         return submitOneTimeAsync(recorder, null);
     }
 
-    synchronized AsyncSubmission submitOneTimeAsync(
+    AsyncSubmission submitOneTimeAsync(
             CommandRecorder recorder,
             VulkanWin32ExternalSemaphoreProbe.ExportedSemaphore signalSemaphore
     ) {
         Objects.requireNonNull(recorder, "recorder");
-        if (closed) {
-            throw new IllegalStateException("RT command context is already closed");
+        RecordedCommandBuffer recording = recordOneTime(recorder);
+        try {
+            return submitRecordedAsync(List.of(recording), signalSemaphore);
+        } catch (RuntimeException | Error ex) {
+            recording.close();
+            throw ex;
         }
+    }
 
+    RecordedCommandBuffer recordOneTime(CommandRecorder recorder) {
+        Objects.requireNonNull(recorder, "recorder");
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            PooledCommandBuffer pooledCommandBuffer = acquireCommandBuffer(stack);
+            PooledCommandBuffer pooledCommandBuffer;
+            long acquireWaitStartNanos = System.nanoTime();
+            long acquireWaitNanos;
+            synchronized (this) {
+                if (closed) {
+                    throw new IllegalStateException("RT command context is already closed");
+                }
+                synchronized (commandPoolLock) {
+                    acquireWaitNanos = System.nanoTime() - acquireWaitStartNanos;
+                    pooledCommandBuffer = acquireCommandBuffer(stack);
+                }
+                activeAsyncRecordings++;
+            }
             VkCommandBuffer commandBuffer = pooledCommandBuffer.commandBuffer();
+            boolean recorded = false;
+            long recordStartNanos = System.nanoTime();
+            try {
+                synchronized (commandPoolLock) {
+                    VkCommandBufferBeginInfo beginInfo = VkCommandBufferBeginInfo.calloc(stack)
+                            .sType$Default()
+                            .flags(VK10.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+                    checkVk(VK10.vkBeginCommandBuffer(commandBuffer, beginInfo), "vkBeginCommandBuffer.async");
+
+                    recorder.record(commandBuffer, stack);
+
+                    checkVk(VK10.vkEndCommandBuffer(commandBuffer), "vkEndCommandBuffer.async");
+                }
+                long recordNanos = System.nanoTime() - recordStartNanos;
+                recordCommandHostTiming(acquireWaitNanos, recordNanos, "recordOneTime");
+                recorded = true;
+                return new RecordedCommandBuffer(pooledCommandBuffer);
+            } finally {
+                if (!recorded) {
+                    synchronized (this) {
+                        releaseCommandBuffer(pooledCommandBuffer);
+                    }
+                }
+                synchronized (this) {
+                    activeAsyncRecordings--;
+                    notifyAll();
+                }
+            }
+        }
+    }
+
+    AsyncSubmission submitRecordedAsync(List<RecordedCommandBuffer> recordings) {
+        return submitRecordedAsync(recordings, null);
+    }
+
+    AsyncSubmission submitRecordedAsync(
+            List<RecordedCommandBuffer> recordings,
+            VulkanWin32ExternalSemaphoreProbe.ExportedSemaphore signalSemaphore
+    ) {
+        Objects.requireNonNull(recordings, "recordings");
+        if (recordings.isEmpty()) {
+            throw new IllegalArgumentException("recorded command buffer batch must not be empty");
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            List<PooledCommandBuffer> commandBuffers = new ArrayList<>(recordings.size());
+            synchronized (this) {
+                if (closed) {
+                    throw new IllegalStateException("RT command context is already closed");
+                }
+                for (RecordedCommandBuffer recording : recordings) {
+                    commandBuffers.add(recording.takeForSubmission());
+                }
+            }
             PooledFence pooledFence = null;
             boolean submitted = false;
             try {
-                VkCommandBufferBeginInfo beginInfo = VkCommandBufferBeginInfo.calloc(stack)
-                        .sType$Default()
-                        .flags(VK10.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
-                checkVk(VK10.vkBeginCommandBuffer(commandBuffer, beginInfo), "vkBeginCommandBuffer.async");
-
-                recorder.record(commandBuffer, stack);
-
-                checkVk(VK10.vkEndCommandBuffer(commandBuffer), "vkEndCommandBuffer.async");
-
-                pooledFence = acquireFence(stack);
-
+                synchronized (this) {
+                    pooledFence = acquireFence(stack);
+                }
+                PointerBuffer handles = stack.mallocPointer(commandBuffers.size());
+                for (PooledCommandBuffer commandBuffer : commandBuffers) {
+                    handles.put(commandBuffer.commandBuffer().address());
+                }
+                handles.flip();
                 VkSubmitInfo.Buffer submitInfo = VkSubmitInfo.calloc(1, stack)
                         .sType$Default()
-                        .pCommandBuffers(stack.pointers(commandBuffer.address()));
+                        .pCommandBuffers(handles);
                 if (signalSemaphore != null) {
                     submitInfo.pSignalSemaphores(stack.longs(signalSemaphore.semaphore()));
                 }
                 long submitStart = System.nanoTime();
-                checkVk(VK10.vkQueueSubmit(queue, submitInfo, pooledFence.fence()), "vkQueueSubmit.async");
+                long queueLockAcquiredNanos;
+                long submitCompleteNanos;
+                synchronized (queueSubmitLock) {
+                    queueLockAcquiredNanos = System.nanoTime();
+                    checkVk(VK10.vkQueueSubmit(queue, submitInfo, pooledFence.fence()), "vkQueueSubmit.recordedAsync");
+                    submitCompleteNanos = System.nanoTime();
+                }
                 submitted = true;
-                recordAsyncSubmit(System.nanoTime() - submitStart);
-                return new AsyncSubmission(pooledCommandBuffer, pooledFence, submitStart);
+                synchronized (this) {
+                    recordAsyncSubmit(
+                            submitCompleteNanos - submitStart,
+                            queueLockAcquiredNanos - submitStart,
+                            submitCompleteNanos - queueLockAcquiredNanos
+                    );
+                }
+                logSlowHostStage(
+                        "queueSubmit",
+                        queueLockAcquiredNanos - submitStart,
+                        submitCompleteNanos - queueLockAcquiredNanos
+                );
+                return new AsyncSubmission(
+                        commandBuffers,
+                        pooledFence,
+                        submitStart,
+                        queueLockAcquiredNanos,
+                        submitCompleteNanos
+                );
             } finally {
                 if (!submitted) {
-                    if (pooledFence != null) {
-                        releaseFence(pooledFence);
+                    synchronized (this) {
+                        if (pooledFence != null) {
+                            releaseFence(pooledFence);
+                        }
+                        for (PooledCommandBuffer commandBuffer : commandBuffers) {
+                            releaseCommandBuffer(commandBuffer);
+                        }
                     }
-                    releaseCommandBuffer(pooledCommandBuffer);
                 }
             }
+        }
+    }
+
+    void waitQueueIdle(String operation) {
+        Objects.requireNonNull(operation, "operation");
+        synchronized (queueSubmitLock) {
+            checkVk(VK10.vkQueueWaitIdle(queue), operation);
         }
     }
 
@@ -205,6 +358,18 @@ final class RtCommandContext implements AutoCloseable {
                 + ", lastAsyncLatencyMillis=" + nanosToMillis(lastAsyncLatencyNanos)
                 + ", maxAsyncLatencyMillis=" + nanosToMillis(maxAsyncLatencyNanos)
                 + ", totalAsyncLatencyMillis=" + nanosToMillis(totalAsyncLatencyNanos)
+                + ", lastCommandPoolWaitMillis=" + nanosToMillis(lastCommandPoolWaitNanos)
+                + ", maxCommandPoolWaitMillis=" + nanosToMillis(maxCommandPoolWaitNanos)
+                + ", totalCommandPoolWaitMillis=" + nanosToMillis(totalCommandPoolWaitNanos)
+                + ", lastCommandRecordMillis=" + nanosToMillis(lastCommandRecordNanos)
+                + ", maxCommandRecordMillis=" + nanosToMillis(maxCommandRecordNanos)
+                + ", totalCommandRecordMillis=" + nanosToMillis(totalCommandRecordNanos)
+                + ", lastQueueLockWaitMillis=" + nanosToMillis(lastQueueLockWaitNanos)
+                + ", maxQueueLockWaitMillis=" + nanosToMillis(maxQueueLockWaitNanos)
+                + ", totalQueueLockWaitMillis=" + nanosToMillis(totalQueueLockWaitNanos)
+                + ", lastVkQueueSubmitMillis=" + nanosToMillis(lastVkQueueSubmitNanos)
+                + ", maxVkQueueSubmitMillis=" + nanosToMillis(maxVkQueueSubmitNanos)
+                + ", totalVkQueueSubmitMillis=" + nanosToMillis(totalVkQueueSubmitNanos)
                 + "}";
     }
 
@@ -214,7 +379,15 @@ final class RtCommandContext implements AutoCloseable {
             return;
         }
         closed = true;
-        VK10.vkQueueWaitIdle(queue);
+        boolean interrupted = false;
+        while (activeAsyncRecordings > 0) {
+            try {
+                wait();
+            } catch (InterruptedException ex) {
+                interrupted = true;
+            }
+        }
+        waitQueueIdle("vkQueueWaitIdle.commandContextClose");
         for (PooledFence fence : fences) {
             fence.destroy(device);
         }
@@ -222,7 +395,18 @@ final class RtCommandContext implements AutoCloseable {
         fences.clear();
         freeCommandBuffers.clear();
         commandBuffers.clear();
-        VK10.vkDestroyCommandPool(device, commandPool, null);
+        synchronized (commandPoolLock) {
+            VK10.vkDestroyCommandPool(device, commandPool, null);
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private void waitQueueIdleUnchecked() {
+        synchronized (queueSubmitLock) {
+            VK10.vkQueueWaitIdle(queue);
+        }
     }
 
     private PooledCommandBuffer acquireCommandBuffer(MemoryStack stack) {
@@ -271,7 +455,16 @@ final class RtCommandContext implements AutoCloseable {
         if (closed || commandBuffer.released()) {
             return;
         }
-        checkVk(VK10.vkResetCommandBuffer(commandBuffer.commandBuffer(), 0), "vkResetCommandBuffer.reuse");
+        long waitStartNanos = System.nanoTime();
+        long waitNanos;
+        long resetStartNanos;
+        synchronized (commandPoolLock) {
+            waitNanos = System.nanoTime() - waitStartNanos;
+            resetStartNanos = System.nanoTime();
+            checkVk(VK10.vkResetCommandBuffer(commandBuffer.commandBuffer(), 0), "vkResetCommandBuffer.reuse");
+        }
+        long resetNanos = System.nanoTime() - resetStartNanos;
+        recordCommandHostTiming(waitNanos, resetNanos, "releaseCommandBuffer");
         commandBuffer.release();
         freeCommandBuffers.addLast(commandBuffer);
         commandBufferReturns++;
@@ -299,11 +492,44 @@ final class RtCommandContext implements AutoCloseable {
         maxSyncSubmissionNanos = Math.max(maxSyncSubmissionNanos, elapsedNanos);
     }
 
-    private void recordAsyncSubmit(long elapsedNanos) {
+    private void recordAsyncSubmit(long elapsedNanos, long queueLockWaitNanos, long vkQueueSubmitNanos) {
         asyncSubmissions++;
         lastAsyncSubmitNanos = elapsedNanos;
         totalAsyncSubmitNanos += elapsedNanos;
         maxAsyncSubmitNanos = Math.max(maxAsyncSubmitNanos, elapsedNanos);
+        lastQueueLockWaitNanos = queueLockWaitNanos;
+        totalQueueLockWaitNanos += queueLockWaitNanos;
+        maxQueueLockWaitNanos = Math.max(maxQueueLockWaitNanos, queueLockWaitNanos);
+        lastVkQueueSubmitNanos = vkQueueSubmitNanos;
+        totalVkQueueSubmitNanos += vkQueueSubmitNanos;
+        maxVkQueueSubmitNanos = Math.max(maxVkQueueSubmitNanos, vkQueueSubmitNanos);
+    }
+
+    private void recordCommandHostTiming(long commandPoolWaitNanos, long commandRecordNanos, String stage) {
+        synchronized (this) {
+            lastCommandPoolWaitNanos = commandPoolWaitNanos;
+            totalCommandPoolWaitNanos += commandPoolWaitNanos;
+            maxCommandPoolWaitNanos = Math.max(maxCommandPoolWaitNanos, commandPoolWaitNanos);
+            lastCommandRecordNanos = commandRecordNanos;
+            totalCommandRecordNanos += commandRecordNanos;
+            maxCommandRecordNanos = Math.max(maxCommandRecordNanos, commandRecordNanos);
+        }
+        logSlowHostStage(stage, commandPoolWaitNanos, commandRecordNanos);
+    }
+
+    private void logSlowHostStage(String stage, long waitNanos, long workNanos) {
+        if (waitNanos < SLOW_HOST_STAGE_NANOS && workNanos < SLOW_HOST_STAGE_NANOS) {
+            return;
+        }
+        MCVulkanRT.LOGGER.warn(
+                "rt command host stall: T={}ms, thread={}, commandPool=0x{}, stage={}, waitMs={}, workMs={}",
+                RtTakeoverTimeline.elapsedMillis(),
+                Thread.currentThread().getName(),
+                Long.toHexString(commandPool),
+                stage,
+                nanosToMillis(waitNanos),
+                nanosToMillis(workNanos)
+        );
     }
 
     private void recordAsyncCompletionLatency(long elapsedNanos) {
@@ -351,6 +577,23 @@ final class RtCommandContext implements AutoCloseable {
     @FunctionalInterface
     interface CommandRecorder {
         void record(VkCommandBuffer commandBuffer, MemoryStack stack);
+    }
+
+    static final class QueueSubmitLock {
+        private final long queueAddress;
+
+        private QueueSubmitLock(long queueAddress) {
+            if (queueAddress == 0L) {
+                throw new IllegalArgumentException("queueAddress must not be null");
+            }
+            this.queueAddress = queueAddress;
+        }
+
+        private void requireQueue(VkQueue queue) {
+            if (Objects.requireNonNull(queue, "queue").address() != queueAddress) {
+                throw new IllegalArgumentException("queueSubmitLock belongs to a different VkQueue");
+            }
+        }
     }
 
     private static final class PooledCommandBuffer {
@@ -427,31 +670,103 @@ final class RtCommandContext implements AutoCloseable {
         }
     }
 
+    final class RecordedCommandBuffer implements AutoCloseable {
+        private PooledCommandBuffer commandBuffer;
+
+        private RecordedCommandBuffer(PooledCommandBuffer commandBuffer) {
+            this.commandBuffer = Objects.requireNonNull(commandBuffer, "commandBuffer");
+        }
+
+        private synchronized PooledCommandBuffer takeForSubmission() {
+            if (commandBuffer == null) {
+                throw new IllegalStateException("recorded command buffer has already been submitted or released");
+            }
+            PooledCommandBuffer result = commandBuffer;
+            commandBuffer = null;
+            return result;
+        }
+
+        @Override
+        public synchronized void close() {
+            if (commandBuffer == null) {
+                return;
+            }
+            PooledCommandBuffer result = commandBuffer;
+            commandBuffer = null;
+            synchronized (RtCommandContext.this) {
+                releaseCommandBuffer(result);
+            }
+        }
+    }
+
     final class AsyncSubmission implements AutoCloseable {
-        private final PooledCommandBuffer commandBuffer;
+        private final List<PooledCommandBuffer> commandBuffers;
         private final PooledFence fence;
         private final long submitStartNanos;
+        private final long queueLockAcquiredNanos;
+        private final long submitCompleteNanos;
+        private long lastNotReadyPollNanos;
+        private long completionObservedNanos;
+        private long notReadyPolls;
         private boolean released;
 
-        private AsyncSubmission(PooledCommandBuffer commandBuffer, PooledFence fence, long submitStartNanos) {
-            this.commandBuffer = Objects.requireNonNull(commandBuffer, "commandBuffer");
+        private AsyncSubmission(
+                PooledCommandBuffer commandBuffer,
+                PooledFence fence,
+                long submitStartNanos,
+                long queueLockAcquiredNanos,
+                long submitCompleteNanos
+        ) {
+            this(
+                    List.of(commandBuffer),
+                    fence,
+                    submitStartNanos,
+                    queueLockAcquiredNanos,
+                    submitCompleteNanos
+            );
+        }
+
+        private AsyncSubmission(
+                List<PooledCommandBuffer> commandBuffers,
+                PooledFence fence,
+                long submitStartNanos,
+                long queueLockAcquiredNanos,
+                long submitCompleteNanos
+        ) {
+            this.commandBuffers = List.copyOf(Objects.requireNonNull(commandBuffers, "commandBuffers"));
+            if (this.commandBuffers.isEmpty()) {
+                throw new IllegalArgumentException("async submission must own command buffers");
+            }
             this.fence = Objects.requireNonNull(fence, "fence");
+            if (queueLockAcquiredNanos < submitStartNanos || submitCompleteNanos < queueLockAcquiredNanos) {
+                throw new IllegalArgumentException("async submission timestamps must be monotonic");
+            }
             this.submitStartNanos = submitStartNanos;
+            this.queueLockAcquiredNanos = queueLockAcquiredNanos;
+            this.submitCompleteNanos = submitCompleteNanos;
         }
 
         synchronized boolean pollComplete() {
             if (released) {
                 return true;
             }
+            if (closed) {
+                released = true;
+                return true;
+            }
+            int status = VK10.vkGetFenceStatus(device, fence.fence());
+            if (status == VK10.VK_NOT_READY) {
+                lastNotReadyPollNanos = System.nanoTime();
+                notReadyPolls++;
+                synchronized (RtCommandContext.this) {
+                    asyncPollsNotReady++;
+                }
+                return false;
+            }
             synchronized (RtCommandContext.this) {
                 if (closed) {
                     released = true;
                     return true;
-                }
-                int status = VK10.vkGetFenceStatus(device, fence.fence());
-                if (status == VK10.VK_NOT_READY) {
-                    asyncPollsNotReady++;
-                    return false;
                 }
                 checkVk(status, "vkGetFenceStatus.async");
                 releaseCompleted(System.nanoTime());
@@ -464,12 +779,16 @@ final class RtCommandContext implements AutoCloseable {
             if (released) {
                 return;
             }
+            if (closed) {
+                released = true;
+                return;
+            }
+            checkVk(VK10.vkWaitForFences(device, fence.fence(), true, -1L), "vkWaitForFences.asyncClose");
             synchronized (RtCommandContext.this) {
                 if (closed) {
                     released = true;
                     return;
                 }
-                checkVk(VK10.vkWaitForFences(device, fence.fence(), true, -1L), "vkWaitForFences.asyncClose");
                 releaseCompleted(System.nanoTime());
             }
         }
@@ -479,7 +798,35 @@ final class RtCommandContext implements AutoCloseable {
                 return;
             }
             released = true;
-            releaseCompletedAsyncSubmission(commandBuffer, fence, completionNanos, submitStartNanos);
+            completionObservedNanos = completionNanos;
+            recordAsyncCompletionLatency(completionNanos - submitStartNanos);
+            asyncCompletions++;
+            for (PooledCommandBuffer commandBuffer : commandBuffers) {
+                releaseCommandBuffer(commandBuffer);
+            }
+            releaseFence(fence);
         }
+
+        synchronized Timing timing() {
+            long observedNanos = completionObservedNanos == 0L ? System.nanoTime() : completionObservedNanos;
+            return new Timing(
+                    queueLockAcquiredNanos - submitStartNanos,
+                    submitCompleteNanos - queueLockAcquiredNanos,
+                    Math.max(0L, observedNanos - submitCompleteNanos),
+                    lastNotReadyPollNanos == 0L ? 0L : Math.max(0L, observedNanos - lastNotReadyPollNanos),
+                    notReadyPolls,
+                    completionObservedNanos != 0L
+            );
+        }
+    }
+
+    record Timing(
+            long queueLockWaitNanos,
+            long vkQueueSubmitNanos,
+            long fenceResidencyUpperBoundNanos,
+            long lastNotReadyToObservationNanos,
+            long notReadyPolls,
+            boolean completionObserved
+    ) {
     }
 }

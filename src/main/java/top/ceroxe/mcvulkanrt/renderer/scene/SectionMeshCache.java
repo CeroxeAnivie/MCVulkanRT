@@ -135,6 +135,12 @@ public final class SectionMeshCache {
         }
     }
 
+    public Set<SectionKey> snapshotCachedSectionKeys() {
+        synchronized (lock) {
+            return Set.copyOf(sections.keySet());
+        }
+    }
+
     public BackfillBatch snapshotRenderableBackfill(
             Set<SectionKey> excludedSectionKeys,
             int maxSections,

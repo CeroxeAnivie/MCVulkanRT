@@ -17,6 +17,7 @@ import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkDevice;
 import org.lwjgl.vulkan.VkMemoryBarrier;
 import org.lwjgl.vulkan.VkTransformMatrixKHR;
+import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
@@ -261,6 +262,65 @@ final class RtAccelerationStructure implements AutoCloseable {
             RtCommandContext.AsyncSubmission submission = commandContext.submitOneTimeAsync((commandBuffer, commandStack) ->
                     recordPreparedSectionBlasBatch(commandBuffer, commandStack, preparedBuilds));
             return new SectionBlasBuildSubmission(submission, preparedBuilds, System.nanoTime());
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            closePreparedBuildsSuppressing(ex, preparedBuilds);
+            throw ex;
+        }
+    }
+
+    static RecordedSectionBlasBuild recordSectionBlasBatch(
+            VkDevice device,
+            long allocator,
+            RtCommandContext commandContext,
+            int scratchAlignmentBytes,
+            List<SectionTriangleMesh> meshes
+    ) {
+        Objects.requireNonNull(commandContext, "commandContext");
+        Objects.requireNonNull(meshes, "meshes");
+        if (meshes.isEmpty()) {
+            throw new IllegalArgumentException("recorded section BLAS batch must not be empty");
+        }
+        List<PreparedTriangleBlasBuild> preparedBuilds = new ArrayList<>(meshes.size());
+        long batchStartNanos = System.nanoTime();
+        long prepareCompleteNanos = batchStartNanos;
+        long slowestSectionNanos = 0L;
+        SectionKey slowestSectionKey = null;
+        long triangles = 0L;
+        long meshBytes = 0L;
+        try {
+            for (SectionTriangleMesh mesh : meshes) {
+                long sectionStartNanos = System.nanoTime();
+                preparedBuilds.add(prepareSectionBlas(
+                        device,
+                        allocator,
+                        scratchAlignmentBytes,
+                        mesh
+                ));
+                long sectionNanos = System.nanoTime() - sectionStartNanos;
+                if (sectionNanos > slowestSectionNanos) {
+                    slowestSectionNanos = sectionNanos;
+                    slowestSectionKey = mesh.key();
+                }
+                triangles += mesh.triangleCount();
+                meshBytes += mesh.estimatedBytes();
+            }
+            prepareCompleteNanos = System.nanoTime();
+            RtCommandContext.RecordedCommandBuffer recording = commandContext.recordOneTime(
+                    (commandBuffer, commandStack) -> recordPreparedSectionBlasBatch(commandBuffer, commandStack, preparedBuilds)
+            );
+            long recordCompleteNanos = System.nanoTime();
+            MCVulkanRT.LOGGER.info(
+                    "rt section BLAS batch recorded: sections={}, triangles={}, meshBytes={}, prepareMs={}, commandRecordMs={}, totalMs={}, slowestSection={}, slowestSectionMs={}",
+                    meshes.size(),
+                    triangles,
+                    meshBytes,
+                    nanosToMillis(prepareCompleteNanos - batchStartNanos),
+                    nanosToMillis(recordCompleteNanos - prepareCompleteNanos),
+                    nanosToMillis(recordCompleteNanos - batchStartNanos),
+                    slowestSectionKey,
+                    nanosToMillis(slowestSectionNanos)
+            );
+            return new RecordedSectionBlasBuild(recording, preparedBuilds);
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             closePreparedBuildsSuppressing(ex, preparedBuilds);
             throw ex;
@@ -557,26 +617,39 @@ final class RtAccelerationStructure implements AutoCloseable {
         List<PreparedTriangleBlasBuild> preparedBuilds = new ArrayList<>(meshes.size());
         try {
             for (SectionTriangleMesh mesh : meshes) {
-                Objects.requireNonNull(mesh, "mesh");
-                if (mesh.triangleCount() <= 0) {
-                    throw new IllegalArgumentException("section mesh must contain at least one triangle");
-                }
-                preparedBuilds.add(prepareTriangleBlas(
-                        device,
-                        allocator,
-                        scratchAlignmentBytes,
-                        mesh.vertexPositionsAsFloats(),
-                        mesh.indices(),
-                        "section BLAS " + mesh.key(),
-                        mesh,
-                        null
-                ));
+                preparedBuilds.add(prepareSectionBlas(device, allocator, scratchAlignmentBytes, mesh));
             }
             return preparedBuilds;
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             closePreparedBuildsSuppressing(ex, preparedBuilds);
             throw ex;
         }
+    }
+
+    private static PreparedTriangleBlasBuild prepareSectionBlas(
+            VkDevice device,
+            long allocator,
+            int scratchAlignmentBytes,
+            SectionTriangleMesh mesh
+    ) {
+        Objects.requireNonNull(mesh, "mesh");
+        if (mesh.triangleCount() <= 0) {
+            throw new IllegalArgumentException("section mesh must contain at least one triangle");
+        }
+        return prepareTriangleBlas(
+                device,
+                allocator,
+                scratchAlignmentBytes,
+                mesh.vertexPositionsAsFloats(),
+                mesh.indices(),
+                "section BLAS " + mesh.key(),
+                mesh,
+                null
+        );
+    }
+
+    private static String nanosToMillis(long nanos) {
+        return String.format(java.util.Locale.ROOT, "%.3f", Math.max(0L, nanos) / 1_000_000.0D);
     }
 
     private static void recordPreparedSectionBlasBatch(
@@ -1683,6 +1756,55 @@ final class RtAccelerationStructure implements AutoCloseable {
             if (!resultsReleased) {
                 failure = closePreparedBuildsCollecting(failure, preparedBuilds);
             }
+            if (failure != null) {
+                throw failure;
+            }
+        }
+    }
+
+    static final class RecordedSectionBlasBuild implements AutoCloseable {
+        private final RtCommandContext.RecordedCommandBuffer recording;
+        private final List<PreparedTriangleBlasBuild> preparedBuilds;
+        private boolean submitted;
+        private boolean closed;
+
+        private RecordedSectionBlasBuild(
+                RtCommandContext.RecordedCommandBuffer recording,
+                List<PreparedTriangleBlasBuild> preparedBuilds
+        ) {
+            this.recording = Objects.requireNonNull(recording, "recording");
+            this.preparedBuilds = List.copyOf(preparedBuilds);
+        }
+
+        SectionBlasBuildSubmission submit(RtCommandContext commandContext) {
+            if (closed || submitted) {
+                throw new IllegalStateException("recorded section BLAS build is no longer submit-ready");
+            }
+            try {
+                RtCommandContext.AsyncSubmission submission = commandContext.submitRecordedAsync(List.of(recording));
+                submitted = true;
+                return new SectionBlasBuildSubmission(submission, preparedBuilds, System.nanoTime());
+            } catch (RuntimeException | Error ex) {
+                close();
+                throw ex;
+            }
+        }
+
+        @Override
+        public void close() {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            RuntimeException failure = null;
+            if (!submitted) {
+                try {
+                    recording.close();
+                } catch (RuntimeException ex) {
+                    failure = ex;
+                }
+            }
+            failure = closePreparedBuildsCollecting(failure, preparedBuilds);
             if (failure != null) {
                 throw failure;
             }

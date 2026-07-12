@@ -61,6 +61,79 @@ final class ChunkColumnAdmission {
                 && Math.abs((long) chunkKey.z() - cameraChunkZ) <= renderDistanceChunks;
     }
 
+    static int cameraBootstrapRadiusChunks() {
+        return CAMERA_BOOTSTRAP_RADIUS_CHUNKS;
+    }
+
+    static Set<ChunkKey> foregroundColumnsAfterCameraAvailable(
+            Set<ChunkKey> deferredChunkKeys,
+            Set<ChunkKey> visibleChunkKeys,
+            RendererFrameState frameState
+    ) {
+        Objects.requireNonNull(deferredChunkKeys, "deferredChunkKeys");
+        Objects.requireNonNull(visibleChunkKeys, "visibleChunkKeys");
+        if (frameState == null || !frameState.valid()) {
+            return Set.of();
+        }
+        LinkedHashSet<ChunkKey> admitted = new LinkedHashSet<>();
+        for (ChunkKey chunkKey : deferredChunkKeys) {
+            if (admitsPacket(chunkKey, visibleChunkKeys, frameState)) {
+                admitted.add(chunkKey);
+            }
+        }
+        return Set.copyOf(admitted);
+    }
+
+    static Set<ChunkKey> residentColumnsAfterCameraAvailable(
+            Set<ChunkKey> deferredChunkKeys,
+            RendererFrameState frameState,
+            int renderDistanceChunks
+    ) {
+        Objects.requireNonNull(deferredChunkKeys, "deferredChunkKeys");
+        if (frameState == null || !frameState.valid()) {
+            return Set.of();
+        }
+        return residentColumnsAround(
+                deferredChunkKeys,
+                new ChunkKey(
+                        blockToChunkCoord(frameState.cameraX()),
+                        blockToChunkCoord(frameState.cameraZ())
+                ),
+                renderDistanceChunks
+        );
+    }
+
+    static Set<ChunkKey> residentColumnsAround(
+            Set<ChunkKey> deferredChunkKeys,
+            ChunkKey cameraChunk,
+            int renderDistanceChunks
+    ) {
+        Objects.requireNonNull(deferredChunkKeys, "deferredChunkKeys");
+        Objects.requireNonNull(cameraChunk, "cameraChunk");
+        if (renderDistanceChunks <= 0) {
+            throw new IllegalArgumentException("renderDistanceChunks must be positive");
+        }
+        LinkedHashSet<ChunkKey> admitted = new LinkedHashSet<>();
+        for (ChunkKey chunkKey : deferredChunkKeys) {
+            if (Math.abs((long) chunkKey.x() - cameraChunk.x()) <= renderDistanceChunks
+                    && Math.abs((long) chunkKey.z() - cameraChunk.z()) <= renderDistanceChunks) {
+                admitted.add(chunkKey);
+            }
+        }
+        return Set.copyOf(admitted);
+    }
+
+    static Set<ChunkKey> bootstrapForegroundColumnsAround(
+            Set<ChunkKey> deferredChunkKeys,
+            ChunkKey cameraChunk
+    ) {
+        return residentColumnsAround(
+                deferredChunkKeys,
+                cameraChunk,
+                CAMERA_BOOTSTRAP_RADIUS_CHUNKS
+        );
+    }
+
     static Set<ChunkKey> visibleColumns(Set<SectionKey> visibleSectionKeys) {
         Objects.requireNonNull(visibleSectionKeys, "visibleSectionKeys");
         LinkedHashSet<ChunkKey> columns = new LinkedHashSet<>();

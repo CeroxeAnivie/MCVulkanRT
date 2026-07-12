@@ -214,6 +214,12 @@ $env:Path = "$env:JAVA_HOME\bin;$env:Path"
 python .\tools\run_mc_smoke.py --version-dir 'D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST' --java 'C:\Program Files\Java\graalvm-jdk-25.0.3+9.1\bin\java.exe' --timeout 120 --max-heap 2G --enable-gpu-shared-presentation --require-gpu-shared-presentation --require-runtime-dispatch --enable-presentation --require-gated-presentation
 ```
 
+The smoke gate rejects a run when `first present`, `first complete RT frame`,
+or `RT ACTIVE` occurs after Minecraft hides its loading screen. It also requires
+an 8-frame post-ACTIVE window above 10 FPS and matching MC/bridge frame
+sequences. This is an acceptance contract, not a request to keep loading
+visible while RT initializes.
+
 For world-dependent smoke assertions, the harness reuses the managed save
 `mcvulkanrt-smoke-reuse` after the first run. Use `--fresh-smoke-world` when a
 new disposable world is required.

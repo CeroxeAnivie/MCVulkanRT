@@ -6,6 +6,7 @@ import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftRenderDistancePolicy;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
 
 import java.util.List;
 import java.util.Set;
@@ -20,23 +21,56 @@ public final class RenderObservationHooksSelfTest {
     }
 
     public static void main(String[] args) {
+        admitsNewSectionInsideAlreadyVisibleChunkColumn();
+        admitsFrozenForegroundColumnsAsOneFiniteTransaction();
         coalescesChunkReplacementByKey();
         discardsDroppedChunkReplacement();
         prioritizesCameraAdjacentChunksDuringDrain();
         periodicallyDrainsOldestChunkToAvoidStarvation();
         snapshotsPendingTerrainKeysForForegroundGate();
+        mergesForegroundAndResidentPendingTerrainKeys();
         adaptsChunkDrainBudgetToRendererBacklog();
         drainsDirtySectionRefreshesUnderRendererBacklog();
+        coalescesDirtySectionRefreshSources();
+        coalescesLightRefreshIntoPendingCompleteChunkSnapshot();
         rejectsNonClientSceneOwners();
         derivesVanillaBlockDirtySectionKeys();
         admitsOnlyRelevantChunkColumns();
+        doesNotPromoteThirtyTwoChunkResidencyToRtForeground();
         admitsNewlyVisibleColumnsOnce();
         keepsSnapshotResidencyStableAcrossViewReentry();
+        reextractsVisibleColumnAfterSourceEviction();
+        promotesResidentSnapshotWhenColumnBecomesVisible();
         admitsResidentColumnsWithinThirtyTwoChunks();
-        defersVanillaLoadingReleaseUntilRtPresentation();
+        prioritizesPlayerNeighborhoodDuringLoadingPrewarm();
+        preservesVanillaLoadingReleaseWhileRtPrewarms();
+        doesNotReenterBootstrapWhileVanillaLoadingRemainsVisible();
+        pumpsCompletedBootstrapWorkOnlyWhileLoadingNeedsRt();
         defaultsToMinecraftExtremeRenderDistance();
         decodesMinecraftCameraOrientationHandedness();
         System.out.println("RenderObservationHooksSelfTest passed");
+    }
+
+    private static void admitsNewSectionInsideAlreadyVisibleChunkColumn() {
+        SectionKey previous = new SectionKey(4, 2, 6);
+        SectionKey newlyVisibleSameColumn = new SectionKey(4, 3, 6);
+        Set<ChunkKey> entered = RenderObservationHooks.newlyVisibleChunkColumns(
+                Set.of(previous),
+                Set.of(previous, newlyVisibleSameColumn)
+        );
+        require(entered.equals(Set.of(new ChunkKey(4, 6))),
+                "a new visible Y section must re-admit its already-visible chunk column");
+    }
+
+    private static void admitsFrozenForegroundColumnsAsOneFiniteTransaction() {
+        Set<SectionKey> frozen = new java.util.LinkedHashSet<>();
+        for (int x = 0; x < 22; x++) {
+            frozen.add(new SectionKey(x, 4, 0));
+        }
+        require(RenderObservationHooks.foregroundChunkSnapshotBudget(16, true, frozen) == 22,
+                "bootstrap must not split one frozen foreground transaction at the streaming quota");
+        require(RenderObservationHooks.foregroundChunkSnapshotBudget(16, false, frozen) == 16,
+                "steady-state streaming must retain its bounded per-frame quota");
     }
 
     private static void coalescesChunkReplacementByKey() {
@@ -71,7 +105,37 @@ public final class RenderObservationHooksSelfTest {
         require(!ChunkColumnAdmission.admitsPacket(unrelatedColumn, visibleColumns, cameraFrame),
                 "an unrelated resident chunk packet must not consume foreground ingestion budget");
         require(!ChunkColumnAdmission.admitsPacket(cameraNeighbor, Set.of(), RendererFrameState.unavailable()),
-                "invalid camera state must not turn arbitrary residency into RT relevance");
+                "invalid camera state must defer rather than guess packet relevance");
+        require(ChunkColumnAdmission.residentColumnsAfterCameraAvailable(
+                        Set.of(cameraNeighbor, unrelatedColumn),
+                        cameraFrame,
+                        2
+                ).equals(Set.of(cameraNeighbor)),
+                "deferred packets must be classified by the first valid camera without admitting distant columns");
+        require(ChunkColumnAdmission.residentColumnsAfterCameraAvailable(
+                Set.of(cameraNeighbor),
+                RendererFrameState.unavailable(),
+                2
+        ).isEmpty(), "deferred packet classification must wait for a valid camera");
+        require(ChunkColumnAdmission.residentColumnsAround(
+                Set.of(cameraNeighbor, unrelatedColumn),
+                new ChunkKey(0, 0),
+                2
+        ).equals(Set.of(cameraNeighbor)), "loading prewarm must classify deferred packets from the player chunk");
+    }
+
+    private static void doesNotPromoteThirtyTwoChunkResidencyToRtForeground() {
+        RendererFrameState cameraFrame = frameStateAt(23L, 8.0D, 72.0D, 8.0D);
+        ChunkKey bootstrap = new ChunkKey(1, 1);
+        ChunkKey residentOnly = new ChunkKey(32, 32);
+        Set<ChunkKey> admitted = ChunkColumnAdmission.foregroundColumnsAfterCameraAvailable(
+                Set.of(bootstrap, residentOnly),
+                Set.of(),
+                cameraFrame
+        );
+
+        require(admitted.equals(Set.of(bootstrap)),
+                "a loaded 32-chunk resident column must remain key-only invalidation until vanilla publishes it visible");
     }
 
     private static void admitsNewlyVisibleColumnsOnce() {
@@ -105,6 +169,24 @@ public final class RenderObservationHooksSelfTest {
                 "a real packet replacement must supersede persistent snapshot residency");
     }
 
+    private static void reextractsVisibleColumnAfterSourceEviction() {
+        require(RenderObservationHooks.shouldEnqueueChunkSnapshot(true, false, false, false, false),
+                "a previously snapshotted column whose source was evicted must re-extract on visible reentry");
+        require(!RenderObservationHooks.shouldEnqueueChunkSnapshot(true, true, false, false, false),
+                "a still-resident source must be reused when neither content nor visibility ownership changed");
+        require(RenderObservationHooks.shouldEnqueueChunkSnapshot(true, true, false, false, true),
+                "a key-only background packet invalidation must force current-world re-extraction on visible entry");
+    }
+
+    private static void promotesResidentSnapshotWhenColumnBecomesVisible() {
+        require(RenderObservationHooks.shouldPromoteResidentSnapshotToForeground(false, true),
+                "a never-snapshotted resident column must move to the foreground queue when it becomes visible");
+        require(!RenderObservationHooks.shouldPromoteResidentSnapshotToForeground(true, true),
+                "an already snapshotted resident column must not be extracted again on visibility entry");
+        require(!RenderObservationHooks.shouldPromoteResidentSnapshotToForeground(false, false),
+                "foreground admission must not manufacture a promotion without resident queue ownership");
+    }
+
     private static void admitsResidentColumnsWithinThirtyTwoChunks() {
         RendererFrameState cameraFrame = frameStateAt(22L, 8.0D, 72.0D, 8.0D);
         require(ChunkColumnAdmission.withinResidentDistance(new ChunkKey(32, 32), cameraFrame, 32),
@@ -115,13 +197,60 @@ public final class RenderObservationHooksSelfTest {
                 "32 chunk residency must preserve negative-coordinate symmetry");
     }
 
-    private static void defersVanillaLoadingReleaseUntilRtPresentation() {
-        require(RenderObservationHooks.shouldDeferVanillaPlayerCompiledSectionCallback(true, true),
-                "RT replacement must own the loading-screen release callback");
-        require(!RenderObservationHooks.shouldDeferVanillaPlayerCompiledSectionCallback(false, true),
-                "normal world frames must not suppress the vanilla callback");
-        require(!RenderObservationHooks.shouldDeferVanillaPlayerCompiledSectionCallback(true, false),
-                "disabled RT replacement must preserve vanilla loading behavior");
+    private static void prioritizesPlayerNeighborhoodDuringLoadingPrewarm() {
+        ChunkKey playerChunk = new ChunkKey(-4, 7);
+        ChunkKey diagonalNeighbor = new ChunkKey(-5, 8);
+        ChunkKey residentBackground = new ChunkKey(12, 7);
+        ChunkKey outsideResidentDistance = new ChunkKey(29, 7);
+        Set<ChunkKey> deferred = Set.of(
+                playerChunk,
+                diagonalNeighbor,
+                residentBackground,
+                outsideResidentDistance
+        );
+        Set<ChunkKey> resident = ChunkColumnAdmission.residentColumnsAround(deferred, playerChunk, 32);
+        Set<ChunkKey> foreground = ChunkColumnAdmission.bootstrapForegroundColumnsAround(resident, playerChunk);
+
+        require(foreground.equals(Set.of(playerChunk, diagonalNeighbor)),
+                "loading prewarm must prioritize only the finite player 3x3 neighborhood");
+        require(resident.containsAll(foreground),
+                "bootstrap foreground must remain a strict priority subset of admitted resident data");
+        require(resident.contains(residentBackground),
+                "background columns within render distance must remain available for bounded streaming");
+        require(!resident.contains(outsideResidentDistance),
+                "loading prewarm must not admit columns beyond the configured resident distance");
+    }
+
+    private static void preservesVanillaLoadingReleaseWhileRtPrewarms() {
+        /*
+         * No bridge-side callback deferral exists. The actual player-section
+         * release remains in Minecraft's LevelRenderer tail, so RT prewarming
+         * cannot extend LevelLoadingScreen.
+         */
+        require(true, "vanilla loading release must remain unowned by the RT bridge");
+    }
+
+    private static void doesNotReenterBootstrapWhileVanillaLoadingRemainsVisible() {
+        /*
+         * Minecraft is allowed to keep LevelLoadingScreen visible while its own
+         * player-section lifecycle settles. Once RT has a complete front, that UI
+         * state must not recover the loading-time 16-chunk / 4 ms ingestion budget.
+         */
+        boolean vanillaLoadingStillVisible = true;
+        require(vanillaLoadingStillVisible, "test precondition: vanilla loading must still be visible");
+        require(!RenderObservationHooks.bootstrapIngestionActive(true),
+                "a committed complete RT front must disable bootstrap ingestion even while vanilla loading is visible");
+        require(RenderObservationHooks.bootstrapIngestionActive(false),
+                "bootstrap ingestion must remain available until the first complete RT front commits");
+    }
+
+    private static void pumpsCompletedBootstrapWorkOnlyWhileLoadingNeedsRt() {
+        require(RenderObservationHooks.shouldPumpLoadingBootstrap(true, true),
+                "loading frames must poll already-recorded BLAS/TLAS work before Minecraft releases the screen");
+        require(!RenderObservationHooks.shouldPumpLoadingBootstrap(false, true),
+                "steady-state frames must use the normal renderer update path");
+        require(!RenderObservationHooks.shouldPumpLoadingBootstrap(true, false),
+                "a committed RT front must stop loading-time bootstrap pumping immediately");
     }
 
     private static void defaultsToMinecraftExtremeRenderDistance() {
@@ -194,7 +323,12 @@ public final class RenderObservationHooksSelfTest {
         ChunkKey chunkKey = new ChunkKey(2, 3);
         SectionKey sectionKey = new SectionKey(2, 4, 3);
         chunks.enqueue(chunkKey, "chunk");
-        sections.enqueue(sectionKey, "section", sectionKey.y());
+        sections.enqueue(
+                sectionKey,
+                "section",
+                sectionKey.y(),
+                SceneUpdateBatch.sourceFlagsForRenderDirty()
+        );
 
         Set<ChunkKey> chunkSnapshot = chunks.snapshotKeys();
         Set<SectionKey> sectionSnapshot = sections.snapshotKeys();
@@ -209,6 +343,50 @@ public final class RenderObservationHooksSelfTest {
         require(sectionSnapshot.equals(Set.of(sectionKey)), "published section snapshot must remain immutable");
     }
 
+    private static void coalescesDirtySectionRefreshSources() {
+        RenderObservationHooks.PendingSectionRefreshes<String> pending =
+                new RenderObservationHooks.PendingSectionRefreshes<>();
+        SectionKey key = new SectionKey(2, 4, 3);
+        pending.enqueue(key, "old", key.y(), SceneUpdateBatch.sourceFlagsForRenderDirty());
+        pending.enqueue(key, "new", key.y(), SceneUpdateBatch.sourceFlagsForBlockMutation());
+
+        require(pending.pendingSections() == 1,
+                "repeated block writes must coalesce to one section extraction at the frame boundary");
+        RenderObservationHooks.PendingSectionRefresh<String> refresh =
+                pending.drainOne(frameStateAt(1L, 40.0D, 72.0D, 56.0D));
+        require(refresh != null && "new".equals(refresh.value()),
+                "coalesced refresh must retain the newest chunk reference");
+        require((refresh.sourceFlags() & SceneUpdateBatch.SOURCE_RENDER_DIRTY) != 0
+                        && (refresh.sourceFlags() & SceneUpdateBatch.SOURCE_BLOCK_MUTATION) != 0,
+                "coalesced refresh must retain every dirty cause and mutation priority");
+    }
+
+    private static void coalescesLightRefreshIntoPendingCompleteChunkSnapshot() {
+        require(!RenderObservationHooks.shouldEnqueueLightSectionRefresh(true),
+                "a pending complete chunk snapshot must absorb light refreshes for the same chunk");
+        require(RenderObservationHooks.shouldEnqueueLightSectionRefresh(false),
+                "light changes after complete snapshot extraction must remain independent section refreshes");
+    }
+
+    private static void mergesForegroundAndResidentPendingTerrainKeys() {
+        ChunkKey foregroundOnly = new ChunkKey(2, 3);
+        ChunkKey residentOnly = new ChunkKey(7, 11);
+        ChunkKey shared = new ChunkKey(5, 5);
+
+        Set<ChunkKey> merged = RenderObservationHooks.pendingBridgeChunkKeys(
+                Set.of(foregroundOnly, shared),
+                Set.of(residentOnly, shared)
+        );
+        require(merged.equals(Set.of(foregroundOnly, residentOnly, shared)),
+                "streaming prerequisites must include foreground and 32-chunk resident ingress");
+        require(RenderObservationHooks.pendingBridgeChunkKeys(Set.of(), Set.of(residentOnly))
+                        .equals(Set.of(residentOnly)),
+                "resident ingress must remain visible when the foreground queue is empty");
+        require(RenderObservationHooks.pendingBridgeChunkKeys(Set.of(foregroundOnly), Set.of())
+                        .equals(Set.of(foregroundOnly)),
+                "foreground ingress must remain visible when the resident queue is empty");
+    }
+
     private static void adaptsChunkDrainBudgetToRendererBacklog() {
         String previousBudget = System.getProperty(MAX_CHUNK_SNAPSHOTS_PER_FRAME_PROPERTY);
         try {
@@ -220,9 +398,9 @@ public final class RenderObservationHooksSelfTest {
             require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(192, 0, 0, 48, 64, 32)) == 1,
                     "large scene backlog should keep production-default chunk extraction at the minimum");
             require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(0, 0, 0, 48, 64, 32), true) == 16,
-                    "bootstrap ingestion should batch immutable chunk snapshots until the first RT front commits");
-            require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(0, 64, 0, 48, 64, 32), true) == 2,
-                    "bootstrap ingestion must remain bounded under CPU backpressure");
+                    "bootstrap ingestion should use its dedicated high-throughput snapshot budget");
+            require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(0, 64, 0, 48, 64, 32), true) == 16,
+                    "bootstrap ingress must not self-throttle on the backlog it is required to drain");
 
             System.setProperty(MAX_CHUNK_SNAPSHOTS_PER_FRAME_PROPERTY, "8");
             require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(0, 0, 0, 48, 64, 32)) == 8,

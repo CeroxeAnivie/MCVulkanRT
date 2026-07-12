@@ -10,6 +10,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 
 import java.util.Objects;
 import java.util.Set;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -307,6 +308,10 @@ public final class RendererTelemetry {
         sceneDatabase.updateResidentChunkPins(residentChunkKeys);
     }
 
+    public boolean hasResidentChunkSource(ChunkKey chunkKey) {
+        return sceneDatabase.hasResidentChunkSource(chunkKey);
+    }
+
     public void onChunkPacketReplacement(int chunkX, int chunkZ) {
         sceneDatabase.markChunkPacketReplacement(chunkX, chunkZ);
         long count = chunkPacketReplacementEvents.incrementAndGet();
@@ -337,6 +342,9 @@ public final class RendererTelemetry {
 
     public void onStreamingChunkSnapshotReplacement(ChunkSnapshot snapshot) {
         sceneDatabase.replaceStreamingChunkSnapshot(snapshot);
+        RtForegroundAdmissionFlightRecorder.recordChunkSnapshot(
+                snapshot, "sceneDatabasePublished", "mode=single"
+        );
         long count = chunkPacketReplacementEvents.get();
         if (shouldLog(Math.max(1L, count), worldEventLogInterval)) {
             MCVulkanRT.LOGGER.info(
@@ -347,6 +355,48 @@ public final class RendererTelemetry {
                     sceneDatabase.summary()
             );
         }
+    }
+
+    public void onStreamingChunkSnapshotReplacements(List<ChunkSnapshot> snapshots) {
+        Objects.requireNonNull(snapshots, "snapshots");
+        if (snapshots.isEmpty()) {
+            return;
+        }
+        for (ChunkSnapshot snapshot : snapshots) {
+            sceneDatabase.markChunkPacketReplacement(snapshot.chunkKey().x(), snapshot.chunkKey().z());
+        }
+        sceneDatabase.replaceStreamingChunkSnapshots(snapshots);
+        for (ChunkSnapshot snapshot : snapshots) {
+            RtForegroundAdmissionFlightRecorder.recordChunkSnapshot(
+                    snapshot, "sceneDatabasePublished", "mode=batch, batchChunks=" + snapshots.size()
+            );
+        }
+        long count = chunkPacketReplacementEvents.addAndGet(snapshots.size());
+        if (shouldLog(Math.max(1L, count), worldEventLogInterval)) {
+            MCVulkanRT.LOGGER.info(
+                    "streaming chunk snapshot batch replacements={}, total={}, scene={}",
+                    snapshots.size(),
+                    count,
+                    sceneDatabase.summary()
+            );
+        }
+    }
+
+    public void onForegroundSectionSnapshotReplacements(
+            List<ChunkSnapshot> snapshots,
+            Set<SectionKey> requestedSectionKeys
+    ) {
+        Objects.requireNonNull(snapshots, "snapshots");
+        Objects.requireNonNull(requestedSectionKeys, "requestedSectionKeys");
+        sceneDatabase.replaceForegroundSectionSnapshots(snapshots, requestedSectionKeys);
+        for (ChunkSnapshot snapshot : snapshots) {
+            RtForegroundAdmissionFlightRecorder.recordChunkSnapshot(
+                    snapshot,
+                    "sceneDatabasePublished",
+                    "mode=foregroundSections, requestedSections=" + requestedSectionKeys.size()
+            );
+        }
+        chunkPacketReplacementEvents.addAndGet(snapshots.size());
     }
 
     public void onChunkUnload(int chunkX, int chunkZ) {
