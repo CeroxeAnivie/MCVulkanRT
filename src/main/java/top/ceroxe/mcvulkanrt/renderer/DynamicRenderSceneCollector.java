@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.HashSet;
@@ -24,6 +25,8 @@ import java.util.Objects;
 public final class DynamicRenderSceneCollector {
     private final Limits limits;
     private final LinkedHashMap<Long, DynamicRenderScene.DynamicPrimitive> primitives = new LinkedHashMap<>();
+    /* Model instances use persistent RT slot identities, not the bounded analytic primitive lane. */
+    private final LinkedHashMap<Long, DynamicRenderScene.DynamicModelInstance> modelInstances = new LinkedHashMap<>();
     private final LinkedHashMap<Long, DynamicRenderScene.BillboardParticle> particles = new LinkedHashMap<>();
     private final LinkedHashMap<Long, DynamicRenderScene.Beam> beams = new LinkedHashMap<>();
     private final ArrayList<DynamicRenderScene.WeatherColumn> weatherColumns = new ArrayList<>();
@@ -51,6 +54,12 @@ public final class DynamicRenderSceneCollector {
         DynamicRenderScene.DynamicPrimitive fact = Objects.requireNonNull(primitive, "primitive");
         beginContentUpdate();
         primitives.put(fact.id(), fact);
+    }
+
+    public synchronized void submitModelInstance(DynamicRenderScene.DynamicModelInstance instance) {
+        DynamicRenderScene.DynamicModelInstance fact = Objects.requireNonNull(instance, "instance");
+        beginContentUpdate();
+        modelInstances.put(fact.id(), fact);
     }
 
     public synchronized void submitParticle(DynamicRenderScene.BillboardParticle particle) {
@@ -111,6 +120,7 @@ public final class DynamicRenderSceneCollector {
             return;
         }
         primitives.clear();
+        modelInstances.clear();
         particles.clear();
         beams.clear();
         weatherColumns.clear();
@@ -139,6 +149,7 @@ public final class DynamicRenderSceneCollector {
 
     public synchronized void requestClear() {
         primitives.clear();
+        modelInstances.clear();
         particles.clear();
         beams.clear();
         weatherColumns.clear();
@@ -154,6 +165,9 @@ public final class DynamicRenderSceneCollector {
             return false;
         }
         if (clearRequested) {
+            return true;
+        }
+        if (!modelInstances.isEmpty()) {
             return true;
         }
         for (DynamicRenderScene.DynamicPrimitive primitive : primitives.values()) {
@@ -245,6 +259,26 @@ public final class DynamicRenderSceneCollector {
                 selectedPrimitives.add(primitive);
             }
         }
+        /*
+         * Vanilla extracts entities in raster-frustum traversal order. That
+         * order changes when the camera turns even if the stable RT candidate
+         * set, BLAS asset, and transform payload are unchanged. TLAS UPDATE
+         * eligibility is positional in Vulkan instance input, so canonicalize
+         * the handoff by persistent primitive ID before comparing generations.
+         * This is the CPU counterpart of UE GPUScene's stable instance slots:
+         * only real membership changes alter topology; view traversal can
+         * change transforms/material payload but never instance layout.
+         */
+        selectedPrimitives.sort(Comparator.comparingLong(DynamicRenderScene.DynamicPrimitive::id));
+        /*
+         * The legacy MODEL compatibility lane and the persistent model stream
+         * share one Vulkan TLAS instance budget.  Reserve legacy selections
+         * first so old hook sites retain their established behavior, then admit
+         * canonical persistent slots without exceeding the native limit.
+         */
+        int remainingModelSlots = Math.max(0, limits.maxTlasPrimitives() - selectedTlasPrimitives.size());
+        List<DynamicRenderScene.DynamicModelInstance> selectedModelInstances =
+                firstValues(modelInstances.values(), remainingModelSlots);
         List<DynamicRenderScene.BillboardParticle> selectedParticles = selectNearest(
                 particles.values(),
                 limits.maxParticles(),
@@ -281,7 +315,9 @@ public final class DynamicRenderSceneCollector {
                 selectedCelestialBodies,
                 selectedLights,
                 selectedWeatherColumns,
-                selectedEnvironmentState
+                selectedEnvironmentState,
+                VanillaLightmapState.unknown(),
+                selectedModelInstances
         );
         Summary summary = new Summary(
                 scene.hasSameRenderPayload(lastDrainedScene) ? 0L : scene.revision(),
@@ -319,7 +355,9 @@ public final class DynamicRenderSceneCollector {
                     selectedCelestialBodies,
                     selectedLights,
                     selectedWeatherColumns,
-                    selectedEnvironmentState
+                    selectedEnvironmentState,
+                    VanillaLightmapState.unknown(),
+                    selectedModelInstances
             );
             summary = new Summary(
                     committedRevision,
@@ -380,6 +418,7 @@ public final class DynamicRenderSceneCollector {
 
     private void clearPending() {
         primitives.clear();
+        modelInstances.clear();
         particles.clear();
         beams.clear();
         weatherColumns.clear();
@@ -397,6 +436,7 @@ public final class DynamicRenderSceneCollector {
 
     private int totalPendingElements() {
         return primitives.size()
+                + modelInstances.size()
                 + particles.size()
                 + beams.size()
                 + celestialBodies.size()
@@ -443,7 +483,17 @@ public final class DynamicRenderSceneCollector {
         if (limit <= 0) {
             return List.of();
         }
-        ArrayList<T> selected = new ArrayList<>(limit);
+        /*
+         * `limit` is a GPU capacity (16K for model slots), not evidence that
+         * the current frame contains that many values. Reserving it for the
+         * usual handful of entities allocated a 16K reference array every
+         * frame. Preserve the bounded handoff while reserving only known input
+         * cardinality, like UE's dirty upload batches.
+         */
+        int initialCapacity = values instanceof Collection<?> collection
+                ? Math.min(limit, collection.size())
+                : Math.min(limit, 16);
+        ArrayList<T> selected = new ArrayList<>(initialCapacity);
         for (T value : values) {
             if (selected.size() >= limit) {
                 break;

@@ -5,16 +5,18 @@ import net.minecraft.client.color.block.BlockColors;
 import net.minecraft.client.color.block.BlockTintSource;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.client.renderer.block.FluidModel;
+import net.minecraft.client.renderer.chunk.RenderSectionRegion;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LightLayer;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.DataLayer;
 import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.material.FluidState;
@@ -31,8 +33,8 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 把 Minecraft chunk section 翻译成 renderer-owned voxel snapshot。
@@ -44,6 +46,9 @@ import java.util.Set;
 public final class ChunkSectionExtractor {
     private static final boolean FIRST_FRONT_CAUSALITY_ENABLED =
             Boolean.getBoolean("mcvulkanrt.takeoverFlightRecorder.enabled");
+    private static final int DETAILED_SAMPLES_PER_EXTRACTION_MODE = 12;
+    private static final AtomicInteger FULL_SECTION_DETAILED_SAMPLES = new AtomicInteger();
+    private static final AtomicInteger COMPILED_REGION_DETAILED_SAMPLES = new AtomicInteger();
     public ChunkSnapshot extract(LevelChunk chunk) {
         Objects.requireNonNull(chunk, "chunk");
 
@@ -57,28 +62,63 @@ public final class ChunkSectionExtractor {
             }
             int sectionY = chunk.getSectionYFromSectionIndex(sectionIndex);
             SectionKey key = new SectionKey(pos.x(), sectionY, pos.z());
-            snapshots.add(extractSection(chunk.getLevel(), key, section));
+            snapshots.add(extractSection(clientRenderGetter(chunk), key, section));
         }
 
         return new ChunkSnapshot(new ChunkKey(pos.x(), pos.z()), chunk.getMinSectionY(), snapshots);
     }
 
-    public Optional<SectionVoxelSnapshot> extractSection(LevelChunk chunk, int sectionY) {
+    /**
+     * Captures the exact immutable 3x3x3 region generation consumed by
+     * Minecraft's section compiler. The region is backed by SectionCopy
+     * objects, so the worker never races a mutable LevelChunkSection while
+     * producing the renderer-owned payload.
+     */
+    public SectionVoxelSnapshot extractCompiledSection(RenderSectionRegion region, SectionPos sectionPos) {
+        Objects.requireNonNull(region, "region");
+        Objects.requireNonNull(sectionPos, "sectionPos");
+        SectionKey key = new SectionKey(sectionPos.x(), sectionPos.y(), sectionPos.z());
+        BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
+        return extractDenseSection(
+                region,
+                key,
+                (x, y, z) -> region.getBlockState(blockPos.set(
+                        (key.x() << 4) + x,
+                        (key.y() << 4) + y,
+                        (key.z() << 4) + z
+                )),
+                "compiledRegion"
+        );
+    }
+
+    /**
+     * Reads one mutable chunk section without conflating an intentional air
+     * result with a transiently unreadable section slot. The latter is not
+     * Minecraft lifecycle evidence and must never retire a persistent RT slot.
+     */
+    public SectionExtraction extractSectionResult(LevelChunk chunk, int sectionY) {
         Objects.requireNonNull(chunk, "chunk");
 
         int sectionIndex = chunk.getSectionIndexFromSectionY(sectionY);
         LevelChunkSection[] sections = chunk.getSections();
         if (sectionIndex < 0 || sectionIndex >= sections.length) {
-            return Optional.empty();
+            return SectionExtraction.outOfRange(sectionY, sectionIndex, sections.length);
         }
 
         LevelChunkSection section = sections[sectionIndex];
+        if (section == null) {
+            return SectionExtraction.nullSection(sectionY, sectionIndex, sections.length);
+        }
         if (isSkippableAirSection(section)) {
-            return Optional.empty();
+            return SectionExtraction.air(sectionY, sectionIndex, sections.length);
         }
 
         ChunkPos pos = chunk.getPos();
-        return Optional.of(extractSection(chunk.getLevel(), new SectionKey(pos.x(), sectionY, pos.z()), section));
+        return SectionExtraction.snapshot(
+                extractSection(clientRenderGetter(chunk), new SectionKey(pos.x(), sectionY, pos.z()), section),
+                sectionIndex,
+                sections.length
+        );
     }
 
     /** Extracts only the requested section generation; the returned chunk snapshot is intentionally partial. */
@@ -92,9 +132,59 @@ public final class ChunkSectionExtractor {
             if (!key.chunkKey().equals(chunkKey)) {
                 throw new IllegalArgumentException("requested section does not belong to chunk " + chunkKey + ": " + key);
             }
-            extractSection(chunk, key.y()).ifPresent(snapshots::add);
+            SectionExtraction extraction = extractSectionResult(chunk, key.y());
+            if (extraction.snapshot() != null) {
+                snapshots.add(extraction.snapshot());
+            }
         }
         return new ChunkSnapshot(chunkKey, chunk.getMinSectionY(), snapshots);
+    }
+
+    public enum SectionExtractionKind {
+        SNAPSHOT,
+        AIR,
+        OUT_OF_RANGE,
+        NULL_SECTION
+    }
+
+    /**
+     * Immutable extraction proof consumed by the bridge's removal decision.
+     * It retains slot-index facts so smoke can distinguish stale source access
+     * from authoritative empty terrain.
+     */
+    public record SectionExtraction(
+            SectionExtractionKind kind,
+            SectionVoxelSnapshot snapshot,
+            int sectionY,
+            int sectionIndex,
+            int sectionArrayLength
+    ) {
+        public SectionExtraction {
+            Objects.requireNonNull(kind, "kind");
+            if ((kind == SectionExtractionKind.SNAPSHOT) != (snapshot != null)) {
+                throw new IllegalArgumentException("snapshot presence must match extraction kind");
+            }
+        }
+
+        static SectionExtraction snapshot(SectionVoxelSnapshot snapshot, int sectionIndex, int sectionArrayLength) {
+            return new SectionExtraction(SectionExtractionKind.SNAPSHOT, snapshot, snapshot.key().y(), sectionIndex, sectionArrayLength);
+        }
+
+        static SectionExtraction air(int sectionY, int sectionIndex, int sectionArrayLength) {
+            return new SectionExtraction(SectionExtractionKind.AIR, null, sectionY, sectionIndex, sectionArrayLength);
+        }
+
+        static SectionExtraction outOfRange(int sectionY, int sectionIndex, int sectionArrayLength) {
+            return new SectionExtraction(SectionExtractionKind.OUT_OF_RANGE, null, sectionY, sectionIndex, sectionArrayLength);
+        }
+
+        static SectionExtraction nullSection(int sectionY, int sectionIndex, int sectionArrayLength) {
+            return new SectionExtraction(SectionExtractionKind.NULL_SECTION, null, sectionY, sectionIndex, sectionArrayLength);
+        }
+
+        public boolean authoritativeRemoval() {
+            return kind == SectionExtractionKind.AIR;
+        }
     }
 
     private static boolean isSkippableAirSection(LevelChunkSection section) {
@@ -111,7 +201,17 @@ public final class ChunkSectionExtractor {
         return section.hasOnlyAir() && !section.hasFluid();
     }
 
-    private static SectionVoxelSnapshot extractSection(Level level, SectionKey key, LevelChunkSection section) {
+    private static BlockAndTintGetter clientRenderGetter(LevelChunk chunk) {
+        Object level = Objects.requireNonNull(chunk, "chunk").getLevel();
+        if (level instanceof BlockAndTintGetter getter) {
+            return getter;
+        }
+        throw new IllegalStateException(
+                "client chunk level does not implement BlockAndTintGetter: " + level.getClass().getName()
+        );
+    }
+
+    private static SectionVoxelSnapshot extractSection(BlockAndTintGetter level, SectionKey key, LevelChunkSection section) {
         Objects.requireNonNull(level, "level");
         if (section == null) {
             throw new IllegalStateException("LevelChunk contains null section at " + key);
@@ -135,11 +235,37 @@ public final class ChunkSectionExtractor {
                         0L,
                         0L,
                         0L,
-                        "singletonPalette"
+                        "singletonPalette",
+                        1,
+                        null,
+                        null,
+                        0L,
+                        0L,
+                        0L,
+                        0L
                 );
                 return singletonSnapshot;
             }
 
+            return extractDenseSection(level, key, section::getBlockState, "fullSection");
+        } finally {
+            section.release();
+        }
+    }
+
+    private static SectionVoxelSnapshot extractDenseSection(
+            BlockAndTintGetter level,
+            SectionKey key,
+            LocalBlockStateSource blockStates,
+            String mode
+    ) {
+            boolean detailedSample = claimDetailedSample(mode);
+            long extractionStartNanos = detailedSample ? System.nanoTime() : 0L;
+            long stateAndMaterialNanos = 0L;
+            long tintAndLightNanos = 0L;
+            long fluidNanos = 0L;
+            long vanillaSurfaceFactsNanos = 0L;
+            long setupStageStartNanos = detailedSample ? System.nanoTime() : 0L;
             int[] blockStateIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
             int[] fluidBlockStateIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
             int[] fluidTypeIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
@@ -158,38 +284,67 @@ public final class ChunkSectionExtractor {
             BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
             Map<BlockState, BlockMaterialFacts> materialFacts = new IdentityHashMap<>();
             Map<Fluid, Integer> fluidTypeFamilyIds = new IdentityHashMap<>();
+            ExtractionCallFacts callFacts = detailedSample ? new ExtractionCallFacts() : null;
+            long allocationNanos = detailedSample ? System.nanoTime() - setupStageStartNanos : 0L;
+            setupStageStartNanos = detailedSample ? System.nanoTime() : 0L;
+            BlockState[] capturedBlockStates = captureBlockStates(blockStates, key);
+            long stateCaptureNanos = detailedSample ? System.nanoTime() - setupStageStartNanos : 0L;
+            setupStageStartNanos = detailedSample ? System.nanoTime() : 0L;
+            boolean[] lightingDependencies = buildLightingDependencyMask(capturedBlockStates);
+            SectionLightSnapshot sectionLight = SectionLightSnapshot.capture(level, key);
+            long dependencyAndLightCaptureNanos = detailedSample
+                    ? System.nanoTime() - setupStageStartNanos
+                    : 0L;
 
+            boolean hasOnlyAir = true;
+            boolean hasFluid = false;
             for (int y = 0; y < SectionVoxelSnapshot.SECTION_SIZE; y++) {
                 for (int z = 0; z < SectionVoxelSnapshot.SECTION_SIZE; z++) {
                     for (int x = 0; x < SectionVoxelSnapshot.SECTION_SIZE; x++) {
                         int index = SectionVoxelSnapshot.localBlockIndex(x, y, z);
-                        long stageStartNanos = FIRST_FRONT_CAUSALITY_ENABLED ? System.nanoTime() : 0L;
-                        BlockState state = section.getBlockState(x, y, z);
+                        long stageStartNanos = detailedSample ? System.nanoTime() : 0L;
+                        BlockState state = capturedBlockStates[index];
                         if (state == null) {
                             throw new IllegalStateException("LevelChunkSection returned null BlockState at " + key
                                     + " local=(" + x + ", " + y + ", " + z + ")");
                         }
+                        hasOnlyAir &= state.isAir();
                         blockPos.set((key.x() << 4) + x, (key.y() << 4) + y, (key.z() << 4) + z);
                         BlockMaterialFacts facts = materialFacts.get(state);
                         if (facts == null) {
                             facts = BlockMaterialFacts.from(state, level, blockPos);
                             materialFacts.put(state, facts);
                         }
+                        if (callFacts != null) {
+                            callFacts.observeVoxel(facts);
+                        }
                         blockStateIds[index] = facts.blockStateId();
-                        if (FIRST_FRONT_CAUSALITY_ENABLED) {
+                        if (detailedSample) {
                             stateAndMaterialNanos += System.nanoTime() - stageStartNanos;
                             stageStartNanos = System.nanoTime();
                         }
                         int tintLayer0Color = extractBlockTintLayerColor(
                                 state, level, blockPos, facts.tintSource(0), 0
                         );
+                        if (callFacts != null) {
+                            callFacts.observeTintCall(facts.tintSource(0), 0);
+                        }
                         blockTintLayer0Colors[index] = tintLayer0Color;
+                        int skyLight = 0;
+                        int blockLight = 0;
+                        if (lightingDependencies[index]) {
+                            skyLight = sectionLight.sky(x, y, z, level, blockPos);
+                            blockLight = sectionLight.block(x, y, z, level, blockPos);
+                            if (callFacts != null) {
+                                callFacts.observeBlockLightPair(sectionLight.hasSkyLayer(), sectionLight.hasBlockLayer());
+                            }
+                        }
                         mapColors[index] = SectionVoxelSnapshot.packMapColorAndLight(
                                 tintLayer0Color != SectionVoxelSnapshot.NO_MAP_COLOR
                                         ? tintLayer0Color
                                         : facts.mapColorRgb(),
-                                extractLight(level, LightLayer.SKY, blockPos),
-                                extractLight(level, LightLayer.BLOCK, blockPos)
+                                skyLight,
+                                blockLight
                         );
                         blockTintLayer1Colors[index] = extractBlockTintLayerColor(
                                 state, level, blockPos, facts.tintSource(1), 1
@@ -200,17 +355,24 @@ public final class ChunkSectionExtractor {
                         blockTintLayer3Colors[index] = extractBlockTintLayerColor(
                                 state, level, blockPos, facts.tintSource(3), 3
                         );
-                        if (FIRST_FRONT_CAUSALITY_ENABLED) {
+                        if (callFacts != null) {
+                            callFacts.observeTintCall(facts.tintSource(1), 1);
+                            callFacts.observeTintCall(facts.tintSource(2), 2);
+                            callFacts.observeTintCall(facts.tintSource(3), 3);
+                        }
+                        if (detailedSample) {
                             tintAndLightNanos += System.nanoTime() - stageStartNanos;
                             stageStartNanos = System.nanoTime();
                         }
                         lightEmissions[index] = facts.lightEmission();
 
-                        int fluidAmount = 0;
-                        if (hasFluid) {
-                            FluidState fluid = section.getFluidState(x, y, z);
-                            if (fluid != null && !fluid.isEmpty()) {
-                                fluidAmount = fluid.getAmount();
+                        FluidState fluid = state.getFluidState();
+                        if (fluid != null && !fluid.isEmpty()) {
+                            hasFluid = true;
+                            if (callFacts != null) {
+                                callFacts.observeFluidVoxel();
+                            }
+                                int fluidAmount = fluid.getAmount();
                                 fluidAmounts[index] = (byte) fluidAmount;
                                 BlockState fluidBlockState = fluid.createLegacyBlock();
                                 fluidBlockStateIds[index] = Block.getId(fluidBlockState);
@@ -222,24 +384,30 @@ public final class ChunkSectionExtractor {
                                         level,
                                         blockPos
                                 );
+                                if (callFacts != null) {
+                                    callFacts.observeFluidLightPair();
+                                }
                                 Vec3 flow = fluid.getFlow(level, blockPos);
                                 fluidFlowX[index] = quantizeFluidFlow(flow == null ? 0.0D : flow.x);
                                 fluidFlowZ[index] = quantizeFluidFlow(flow == null ? 0.0D : flow.z);
-                            }
                         }
-                        if (FIRST_FRONT_CAUSALITY_ENABLED) {
+                        if (detailedSample) {
                             fluidNanos += System.nanoTime() - stageStartNanos;
                             stageStartNanos = System.nanoTime();
                         }
                         shadeBrightnesses[index] = packShadeBrightness(state, level, blockPos);
                         materialFlags[index] = packMaterialFlags(state, level, blockPos, facts);
-                        if (FIRST_FRONT_CAUSALITY_ENABLED) {
+                        if (callFacts != null) {
+                            callFacts.observeSurfaceWorldQueries();
+                        }
+                        if (detailedSample) {
                             vanillaSurfaceFactsNanos += System.nanoTime() - stageStartNanos;
                         }
                     }
                 }
             }
 
+            long snapshotFreezeStartNanos = detailedSample ? System.nanoTime() : 0L;
             SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(
                     key,
                     blockStateIds,
@@ -260,19 +428,129 @@ public final class ChunkSectionExtractor {
                     hasOnlyAir,
                     hasFluid
             );
-            recordExtractionCausality(
+            long snapshotFreezeNanos = detailedSample
+                    ? System.nanoTime() - snapshotFreezeStartNanos
+                    : 0L;
+            if (detailedSample) {
+                recordExtractionCausality(
                     key,
                     extractionStartNanos,
                     stateAndMaterialNanos,
                     tintAndLightNanos,
                     fluidNanos,
                     vanillaSurfaceFactsNanos,
-                    "fullSection"
-            );
+                    mode,
+                    materialFacts.size(),
+                    callFacts,
+                    sectionLight,
+                    allocationNanos,
+                    stateCaptureNanos,
+                    dependencyAndLightCaptureNanos,
+                        snapshotFreezeNanos
+                );
+            }
             return snapshot;
-        } finally {
-            section.release();
+    }
+
+    private static boolean claimDetailedSample(String mode) {
+        if (!FIRST_FRONT_CAUSALITY_ENABLED) {
+            return false;
         }
+        AtomicInteger counter = "compiledRegion".equals(mode)
+                ? COMPILED_REGION_DETAILED_SAMPLES
+                : FULL_SECTION_DETAILED_SAMPLES;
+        while (true) {
+            int current = counter.get();
+            if (current >= DETAILED_SAMPLES_PER_EXTRACTION_MODE) {
+                return false;
+            }
+            if (counter.compareAndSet(current, current + 1)) {
+                return true;
+            }
+        }
+    }
+
+    @FunctionalInterface
+    private interface LocalBlockStateSource {
+        BlockState get(int x, int y, int z);
+    }
+
+    /**
+     * Builds the exact conservative ownership domain for section light samples.
+     * Vanilla AO can reach two blocks along the face normal and one block along
+     * either tangent. A Chebyshev radius of two therefore contains every sample
+     * used by the current mesher. Two complete boundary layers are retained as
+     * well, because a face owned by an adjacent section may sample back into
+     * this snapshot even when this section has no renderable voxel nearby.
+     */
+    static boolean[] buildLightingDependencyMask(BlockState[] blockStates) {
+        Objects.requireNonNull(blockStates, "blockStates");
+        if (blockStates.length != SectionVoxelSnapshot.BLOCKS_PER_SECTION) {
+            throw new IllegalArgumentException("lighting dependency source must contain exactly "
+                    + SectionVoxelSnapshot.BLOCKS_PER_SECTION + " block states");
+        }
+        boolean[] dependencies = new boolean[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        boolean[] sources = new boolean[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+
+        for (int y = 0; y < SectionVoxelSnapshot.SECTION_SIZE; y++) {
+            for (int z = 0; z < SectionVoxelSnapshot.SECTION_SIZE; z++) {
+                for (int x = 0; x < SectionVoxelSnapshot.SECTION_SIZE; x++) {
+                    int index = SectionVoxelSnapshot.localBlockIndex(x, y, z);
+                    if (isLightingBoundaryCoordinate(x)
+                            || isLightingBoundaryCoordinate(y)
+                            || isLightingBoundaryCoordinate(z)) {
+                        dependencies[index] = true;
+                    }
+                    BlockState state = blockStates[index];
+                    if (state == null) {
+                        throw new IllegalStateException("lighting dependency source returned null BlockState"
+                                + " at local=(" + x + ", " + y + ", " + z + ")");
+                    }
+                    FluidState fluid = state.getFluidState();
+                    sources[index] = state.getRenderShape() != RenderShape.INVISIBLE
+                            || (fluid != null && !fluid.isEmpty());
+                }
+            }
+        }
+
+        for (int sourceY = 0; sourceY < SectionVoxelSnapshot.SECTION_SIZE; sourceY++) {
+            for (int sourceZ = 0; sourceZ < SectionVoxelSnapshot.SECTION_SIZE; sourceZ++) {
+                for (int sourceX = 0; sourceX < SectionVoxelSnapshot.SECTION_SIZE; sourceX++) {
+                    if (!sources[SectionVoxelSnapshot.localBlockIndex(sourceX, sourceY, sourceZ)]) {
+                        continue;
+                    }
+                    for (int y = Math.max(0, sourceY - 2); y <= Math.min(15, sourceY + 2); y++) {
+                        for (int z = Math.max(0, sourceZ - 2); z <= Math.min(15, sourceZ + 2); z++) {
+                            for (int x = Math.max(0, sourceX - 2); x <= Math.min(15, sourceX + 2); x++) {
+                                dependencies[SectionVoxelSnapshot.localBlockIndex(x, y, z)] = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return dependencies;
+    }
+
+    private static BlockState[] captureBlockStates(LocalBlockStateSource blockStates, SectionKey key) {
+        BlockState[] captured = new BlockState[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        for (int y = 0; y < SectionVoxelSnapshot.SECTION_SIZE; y++) {
+            for (int z = 0; z < SectionVoxelSnapshot.SECTION_SIZE; z++) {
+                for (int x = 0; x < SectionVoxelSnapshot.SECTION_SIZE; x++) {
+                    BlockState state = blockStates.get(x, y, z);
+                    if (state == null) {
+                        throw new IllegalStateException("section returned null BlockState at " + key
+                                + " local=(" + x + ", " + y + ", " + z + ")");
+                    }
+                    captured[SectionVoxelSnapshot.localBlockIndex(x, y, z)] = state;
+                }
+            }
+        }
+        return captured;
+    }
+
+    private static boolean isLightingBoundaryCoordinate(int coordinate) {
+        return coordinate < 2 || coordinate >= SectionVoxelSnapshot.SECTION_SIZE - 2;
     }
 
     /**
@@ -290,7 +568,14 @@ public final class ChunkSectionExtractor {
             long tintAndLightNanos,
             long fluidNanos,
             long vanillaSurfaceFactsNanos,
-            String mode
+            String mode,
+            int uniqueBlockStates,
+            ExtractionCallFacts callFacts,
+            SectionLightSnapshot sectionLight,
+            long allocationNanos,
+            long stateCaptureNanos,
+            long dependencyAndLightCaptureNanos,
+            long snapshotFreezeNanos
     ) {
         if (!FIRST_FRONT_CAUSALITY_ENABLED) {
             return;
@@ -317,10 +602,33 @@ public final class ChunkSectionExtractor {
                 "mode=" + mode + ", micros=" + vanillaSurfaceFactsNanos / 1_000L
                         + ", totalMicros=" + totalNanos / 1_000L
         );
+        if (callFacts != null) {
+            RtFirstFrontCausalityRecorder.recordSectionKey(
+                    "bridgeExtractCallFacts",
+                    key,
+                    callFacts.describe(mode, uniqueBlockStates)
+            );
+        }
+        if (sectionLight != null && callFacts != null) {
+            RtFirstFrontCausalityRecorder.recordSectionKey(
+                    "bridgeExtractLightLayers",
+                    key,
+                    sectionLight.describe(mode)
+            );
+        }
+        RtFirstFrontCausalityRecorder.recordSectionKey(
+                "bridgeExtractOverhead",
+                key,
+                "mode=" + mode
+                        + ", allocationMicros=" + allocationNanos / 1_000L
+                        + ", stateCaptureMicros=" + stateCaptureNanos / 1_000L
+                        + ", dependencyAndLightCaptureMicros=" + dependencyAndLightCaptureNanos / 1_000L
+                        + ", snapshotFreezeMicros=" + snapshotFreezeNanos / 1_000L
+        );
     }
 
     private static SectionVoxelSnapshot tryExtractSingletonPaletteSection(
-            Level level,
+            BlockAndTintGetter level,
             SectionKey key,
             LevelChunkSection section,
             boolean hasOnlyAir,
@@ -399,7 +707,7 @@ public final class ChunkSectionExtractor {
         );
     }
 
-    private static int extractMapColor(BlockState state, Level level, BlockPos pos) {
+    private static int extractMapColor(BlockState state, BlockAndTintGetter level, BlockPos pos) {
         MapColor mapColor = state.getMapColor(level, pos);
         if (mapColor == null || mapColor == MapColor.NONE) {
             return SectionVoxelSnapshot.NO_MAP_COLOR;
@@ -407,7 +715,7 @@ public final class ChunkSectionExtractor {
         return mapColor.col & 0x00FF_FFFF;
     }
 
-    private static int extractTintOrMapColor(BlockState state, Level level, BlockPos pos) {
+    private static int extractTintOrMapColor(BlockState state, BlockAndTintGetter level, BlockPos pos) {
         int tint = extractBlockTintLayerColor(state, level, pos, 0);
         if (tint != SectionVoxelSnapshot.NO_MAP_COLOR) {
             return tint;
@@ -419,7 +727,7 @@ public final class ChunkSectionExtractor {
             FluidState fluidState,
             BlockState hostBlockState,
             BlockState fluidBlockState,
-            Level level,
+            BlockAndTintGetter level,
             BlockPos pos
     ) {
         return SectionVoxelSnapshot.packMapColorAndLight(
@@ -433,7 +741,7 @@ public final class ChunkSectionExtractor {
             FluidState fluidState,
             BlockState hostBlockState,
             BlockState fluidBlockState,
-            Level level,
+            BlockAndTintGetter level,
             BlockPos pos
     ) {
         int tint = extractFluidTintColor(fluidState, hostBlockState, level, pos);
@@ -445,7 +753,7 @@ public final class ChunkSectionExtractor {
 
     private static void fillSingletonBlockTintColors(
             BlockState state,
-            Level level,
+            BlockAndTintGetter level,
             SectionKey key,
             int[] mapColors,
             int[] blockTintLayer0Colors,
@@ -487,7 +795,7 @@ public final class ChunkSectionExtractor {
 
     private static void fillSingletonFluidTintMapColorAndLight(
             BlockState state,
-            Level level,
+            BlockAndTintGetter level,
             SectionKey key,
             int[] target
     ) {
@@ -511,7 +819,7 @@ public final class ChunkSectionExtractor {
         }
     }
 
-    private static int extractLight(Level level, LightLayer layer, BlockPos pos) {
+    private static int extractLight(BlockAndTintGetter level, LightLayer layer, BlockPos pos) {
         try {
             return Math.max(0, Math.min(15, level.getBrightness(layer, pos)));
         } catch (RuntimeException | LinkageError ex) {
@@ -520,7 +828,7 @@ public final class ChunkSectionExtractor {
     }
 
     private static void fillSingletonFluidFlow(
-            Level level,
+            BlockAndTintGetter level,
             SectionKey key,
             FluidState fluid,
             byte[] targetX,
@@ -570,7 +878,7 @@ public final class ChunkSectionExtractor {
 
     private static void fillSingletonVanillaLightingFacts(
             BlockState state,
-            Level level,
+            BlockAndTintGetter level,
             SectionKey key,
             byte[] materialFlags,
             byte[] shadeBrightnesses
@@ -594,7 +902,7 @@ public final class ChunkSectionExtractor {
         }
     }
 
-    private static int extractBlockTintLayerColor(BlockState state, Level level, BlockPos pos, int tintLayer) {
+    private static int extractBlockTintLayerColor(BlockState state, BlockAndTintGetter level, BlockPos pos, int tintLayer) {
         if (tintLayer < 0) {
             return SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR;
         }
@@ -618,7 +926,7 @@ public final class ChunkSectionExtractor {
 
     private static int extractBlockTintLayerColor(
             BlockState state,
-            Level level,
+            BlockAndTintGetter level,
             BlockPos pos,
             BlockTintSource tintSource,
             int tintLayer
@@ -627,9 +935,7 @@ public final class ChunkSectionExtractor {
             return missingBlockTintLayerColor(tintLayer);
         }
         try {
-            int color = level instanceof BlockAndTintGetter tintGetter
-                    ? tintSource.colorInWorld(state, tintGetter, pos)
-                    : tintSource.color(state);
+            int color = tintSource.colorInWorld(state, level, pos);
             if (color == -1) {
                 return missingBlockTintLayerColor(tintLayer);
             }
@@ -648,7 +954,7 @@ public final class ChunkSectionExtractor {
     private static int extractFluidTintColor(
             FluidState fluidState,
             BlockState hostBlockState,
-            Level level,
+            BlockAndTintGetter level,
             BlockPos pos
     ) {
         try {
@@ -671,9 +977,7 @@ public final class ChunkSectionExtractor {
              * that distinction here prevents water, bubble columns, and modded
              * fluids from falling back to gray sprites or unrelated block map colors.
              */
-            int color = level instanceof BlockAndTintGetter tintGetter
-                    ? model.tintSource().colorInWorld(hostBlockState, tintGetter, pos)
-                    : model.tintSource().color(hostBlockState);
+            int color = model.tintSource().colorInWorld(hostBlockState, level, pos);
             if (color == -1) {
                 return SectionVoxelSnapshot.NO_MAP_COLOR;
             }
@@ -685,7 +989,7 @@ public final class ChunkSectionExtractor {
 
     private static byte packMaterialFlags(
             BlockState state,
-            Level level,
+            BlockAndTintGetter level,
             BlockPos pos,
             BlockMaterialFacts facts
     ) {
@@ -712,7 +1016,7 @@ public final class ChunkSectionExtractor {
         return (byte) flags;
     }
 
-    private static byte packShadeBrightness(BlockState state, Level level, BlockPos pos) {
+    private static byte packShadeBrightness(BlockState state, BlockAndTintGetter level, BlockPos pos) {
         try {
             return (byte) Math.round(clamp01(state.getShadeBrightness(level, pos)) * 255.0F);
         } catch (RuntimeException | LinkageError ex) {
@@ -720,7 +1024,7 @@ public final class ChunkSectionExtractor {
         }
     }
 
-    private static boolean isVanillaAoTranslucent(BlockState state, Level level, BlockPos pos) {
+    private static boolean isVanillaAoTranslucent(BlockState state, BlockAndTintGetter level, BlockPos pos) {
         try {
             return !state.isViewBlocking(level, pos) || state.getLightDampening() == 0;
         } catch (RuntimeException | LinkageError ex) {
@@ -774,6 +1078,129 @@ public final class ChunkSectionExtractor {
         }
     }
 
+    /**
+     * Per-section evidence for calls that can cross back into ClientLevel.
+     * This object exists only while the smoke causality recorder is enabled;
+     * keeping it local avoids synchronization and leaves production extraction
+     * with no diagnostic counters in its 4096-voxel loop.
+     */
+    private static final class ExtractionCallFacts {
+        private int voxels;
+        private int airVoxels;
+        private int visibleVoxels;
+        private int fluidVoxels;
+        private int blockLightReads;
+        private int blockLightLayerReads;
+        private int blockLightFallbackWorldQueries;
+        private int fluidLightReads;
+        private int surfaceWorldQueries;
+        private final int[] tintSourceVoxels = new int[4];
+        private final int[] tintCalls = new int[4];
+
+        private void observeVoxel(BlockMaterialFacts facts) {
+            voxels++;
+            if (facts.air()) {
+                airVoxels++;
+            }
+            if (facts.renderShapeVisible()) {
+                visibleVoxels++;
+            }
+            for (int layer = 0; layer < tintSourceVoxels.length; layer++) {
+                if (facts.tintSource(layer) != null) {
+                    tintSourceVoxels[layer]++;
+                }
+            }
+        }
+
+        private void observeTintCall(BlockTintSource source, int layer) {
+            if (source != null && layer >= 0 && layer < tintCalls.length) {
+                tintCalls[layer]++;
+            }
+        }
+
+        private void observeBlockLightPair(boolean skyLayerPresent, boolean blockLayerPresent) {
+            blockLightReads += 2;
+            blockLightLayerReads += (skyLayerPresent ? 1 : 0) + (blockLayerPresent ? 1 : 0);
+            blockLightFallbackWorldQueries += (skyLayerPresent ? 0 : 1) + (blockLayerPresent ? 0 : 1);
+        }
+
+        private void observeFluidLightPair() {
+            fluidLightReads += 2;
+        }
+
+        private void observeFluidVoxel() {
+            fluidVoxels++;
+        }
+
+        private void observeSurfaceWorldQueries() {
+            // shade brightness plus vanilla AO translucency each query the region.
+            surfaceWorldQueries += 2;
+        }
+
+        private String describe(String mode, int uniqueBlockStates) {
+            return "mode=" + mode
+                    + ", voxels=" + voxels
+                    + ", uniqueBlockStates=" + uniqueBlockStates
+                    + ", airVoxels=" + airVoxels
+                    + ", visibleVoxels=" + visibleVoxels
+                    + ", fluidVoxels=" + fluidVoxels
+                    + ", blockLightReads=" + blockLightReads
+                    + ", blockLightLayerReads=" + blockLightLayerReads
+                    + ", blockLightFallbackWorldQueries=" + blockLightFallbackWorldQueries
+                    + ", fluidLightReads=" + fluidLightReads
+                    + ", tintSourceVoxels=" + java.util.Arrays.toString(tintSourceVoxels)
+                    + ", tintCalls=" + java.util.Arrays.toString(tintCalls)
+                    + ", surfaceWorldQueries=" + surfaceWorldQueries;
+        }
+    }
+
+    /** Immutable section-local light staging with explicit world-query fallback. */
+    private static final class SectionLightSnapshot {
+        private final DataLayer sky;
+        private final DataLayer block;
+
+        private SectionLightSnapshot(DataLayer sky, DataLayer block) {
+            this.sky = sky;
+            this.block = block;
+        }
+
+        private static SectionLightSnapshot capture(BlockAndTintGetter level, SectionKey key) {
+            try {
+                SectionPos sectionPos = SectionPos.of(key.x(), key.y(), key.z());
+                DataLayer sky = level.getLightEngine().getLayerListener(LightLayer.SKY).getDataLayerData(sectionPos);
+                DataLayer block = level.getLightEngine().getLayerListener(LightLayer.BLOCK).getDataLayerData(sectionPos);
+                return new SectionLightSnapshot(
+                        sky == null ? null : sky.copy(),
+                        block == null ? null : block.copy()
+                );
+            } catch (RuntimeException | LinkageError ex) {
+                return new SectionLightSnapshot(null, null);
+            }
+        }
+
+        private int sky(int x, int y, int z, BlockAndTintGetter level, BlockPos pos) {
+            return sky == null ? extractLight(level, LightLayer.SKY, pos) : sky.get(x, y, z);
+        }
+
+        private int block(int x, int y, int z, BlockAndTintGetter level, BlockPos pos) {
+            return block == null ? extractLight(level, LightLayer.BLOCK, pos) : block.get(x, y, z);
+        }
+
+        private boolean hasSkyLayer() {
+            return sky != null;
+        }
+
+        private boolean hasBlockLayer() {
+            return block != null;
+        }
+
+        private String describe(String mode) {
+            return "mode=" + mode
+                    + ", skyLayer=" + (sky == null ? "missing" : "present")
+                    + ", blockLayer=" + (block == null ? "missing" : "present");
+        }
+    }
+
     private record BlockMaterialFacts(
             int blockStateId,
             int mapColorRgb,
@@ -785,7 +1212,7 @@ public final class ChunkSectionExtractor {
             boolean fluidHeightSolid,
             BlockTintSource[] tintSources
     ) {
-        private static BlockMaterialFacts from(BlockState state, Level level, BlockPos pos) {
+        private static BlockMaterialFacts from(BlockState state, BlockAndTintGetter level, BlockPos pos) {
             return new BlockMaterialFacts(
                     Block.getId(state),
                     extractMapColor(state, level, pos),

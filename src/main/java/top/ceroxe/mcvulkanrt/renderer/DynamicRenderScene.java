@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Immutable non-terrain render state captured at the vanilla render boundary.
@@ -21,7 +22,8 @@ public record DynamicRenderScene(
         List<SceneLight> lights,
         List<WeatherColumn> weatherColumns,
         EnvironmentState environmentState,
-        VanillaLightmapState lightmapState
+        VanillaLightmapState lightmapState,
+        List<DynamicModelInstance> modelInstances
 ) {
     public static final int MAX_GPU_CELESTIAL_BODIES = 8;
     public static final int MAX_GPU_PRIMITIVES = 64;
@@ -40,7 +42,8 @@ public record DynamicRenderScene(
             List.of(),
             List.of(),
             EnvironmentState.unknown(),
-            VanillaLightmapState.unknown()
+            VanillaLightmapState.unknown(),
+            List.of()
     );
 
     public DynamicRenderScene {
@@ -55,6 +58,7 @@ public record DynamicRenderScene(
         weatherColumns = List.copyOf(weatherColumns == null ? List.of() : weatherColumns);
         environmentState = environmentState == null ? EnvironmentState.unknown() : environmentState;
         lightmapState = lightmapState == null ? VanillaLightmapState.unknown() : lightmapState;
+        modelInstances = List.copyOf(modelInstances == null ? List.of() : modelInstances);
         if (revision == 0L && totalElements(
                 primitives,
                 particles,
@@ -62,10 +66,41 @@ public record DynamicRenderScene(
                 celestialBodies,
                 lights,
                 weatherColumns,
-                environmentState
+                environmentState,
+                modelInstances
         ) > 0) {
             throw new IllegalArgumentException("non-empty dynamic scene requires a positive revision");
         }
+    }
+
+    /**
+     * Source-compatible constructor for non-model dynamic scene producers.
+     * Model capture uses the dedicated stream below so it never has to build a
+     * generic DynamicPrimitive plus a nested DynamicMeshInstance per cube.
+     */
+    public DynamicRenderScene(
+            long revision,
+            List<DynamicPrimitive> primitives,
+            List<BillboardParticle> particles,
+            List<Beam> beams,
+            List<CelestialBody> celestialBodies,
+            List<SceneLight> lights,
+            List<WeatherColumn> weatherColumns,
+            EnvironmentState environmentState,
+            VanillaLightmapState lightmapState
+    ) {
+        this(
+                revision,
+                primitives,
+                particles,
+                beams,
+                celestialBodies,
+                lights,
+                weatherColumns,
+                environmentState,
+                lightmapState,
+                List.of()
+        );
     }
 
     public DynamicRenderScene(
@@ -85,7 +120,8 @@ public record DynamicRenderScene(
                 lights,
                 List.of(),
                 EnvironmentState.unknown(),
-                VanillaLightmapState.unknown()
+                VanillaLightmapState.unknown(),
+                List.of()
         );
     }
 
@@ -107,7 +143,8 @@ public record DynamicRenderScene(
                 lights,
                 List.of(),
                 EnvironmentState.unknown(),
-                lightmapState
+                lightmapState,
+                List.of()
         );
     }
 
@@ -130,7 +167,8 @@ public record DynamicRenderScene(
                 lights,
                 weatherColumns,
                 environmentState,
-                VanillaLightmapState.unknown()
+                VanillaLightmapState.unknown(),
+                List.of()
         );
     }
 
@@ -148,7 +186,7 @@ public record DynamicRenderScene(
                 return true;
             }
         }
-        return false;
+        return !modelInstances.isEmpty();
     }
 
     public boolean hasSceneUpdate() {
@@ -166,17 +204,19 @@ public record DynamicRenderScene(
                 && lights.equals(other.lights)
                 && weatherColumns.equals(other.weatherColumns)
                 && environmentRenderPayloadEquals(environmentState, other.environmentState)
-                && lightmapRenderPayloadEquals(lightmapState, other.lightmapState);
+                && lightmapRenderPayloadEquals(lightmapState, other.lightmapState)
+                && modelInstances.equals(other.modelInstances);
     }
 
     public int totalElements() {
-        return totalElements(primitives, particles, beams, celestialBodies, lights, weatherColumns, environmentState);
+        return totalElements(primitives, particles, beams, celestialBodies, lights, weatherColumns, environmentState, modelInstances);
     }
 
     public String asLogFragment() {
         return "dynamicScene{revision=" + revision
                 + ", primitives=" + primitives.size()
                 + ", tlasGeometryPrimitives=" + tlasGeometryPrimitiveCount()
+                + ", modelInstances=" + modelInstances.size()
                 + ", particles=" + particles.size()
                 + ", beams=" + beams.size()
                 + ", celestialBodies=" + celestialBodies.size()
@@ -213,7 +253,8 @@ public record DynamicRenderScene(
                 lights,
                 weatherColumns,
                 environmentState,
-                effectiveLightmapState
+                effectiveLightmapState,
+                modelInstances
         );
     }
 
@@ -224,7 +265,8 @@ public record DynamicRenderScene(
             List<?> celestialBodies,
             List<?> lights,
             List<?> weatherColumns,
-            EnvironmentState environmentState
+            EnvironmentState environmentState,
+            List<?> modelInstances
     ) {
         return primitives.size()
                 + particles.size()
@@ -232,6 +274,7 @@ public record DynamicRenderScene(
                 + celestialBodies.size()
                 + lights.size()
                 + weatherColumns.size()
+                + modelInstances.size()
                 + (environmentState != null && environmentState.hasRenderContent() ? 1 : 0);
     }
 
@@ -246,18 +289,16 @@ public record DynamicRenderScene(
             return false;
         }
         /*
-         * This predicate is the CPU-side contract for visible dynamic-scene
-         * uploads.  Minecraft weather UVs, procedural RT clouds and fog
-         * modulation all consume the environment clock from the dynamic SSBO, so
-         * the clock is render payload even when terrain and TLAS are unchanged.
-         * Keeping it here still preserves the UE-style split: only the bounded
-         * frame constants/columns upload, never section geometry or world TLAS.
+         * This predicate is the CPU-side contract for persistent dynamic-scene
+         * uploads. Environment clock and fog alpha are frame constants, not
+         * scene ownership: placing them in the dynamic SSBO would advance the
+         * descriptor/TLAS generation on every rendered frame even when no
+         * primitive, material, or transform changed.
          */
         return left.fogKnown() == right.fogKnown()
                 && Float.compare(left.fogRed(), right.fogRed()) == 0
                 && Float.compare(left.fogGreen(), right.fogGreen()) == 0
                 && Float.compare(left.fogBlue(), right.fogBlue()) == 0
-                && Float.compare(left.fogAlpha(), right.fogAlpha()) == 0
                 && Float.compare(left.environmentalStart(), right.environmentalStart()) == 0
                 && Float.compare(left.environmentalEnd(), right.environmentalEnd()) == 0
                 && Float.compare(left.renderDistanceStart(), right.renderDistanceStart()) == 0
@@ -269,8 +310,6 @@ public record DynamicRenderScene(
                 && Float.compare(left.cloudHeight(), right.cloudHeight()) == 0
                 && left.cloudRange() == right.cloudRange()
                 && left.cloudStatus() == right.cloudStatus()
-                && left.gameTime() == right.gameTime()
-                && Float.compare(left.partialTicks(), right.partialTicks()) == 0
                 && left.skyVisible() == right.skyVisible();
     }
 
@@ -491,6 +530,42 @@ public record DynamicRenderScene(
 
         public boolean usesAnalyticFastPath() {
             return !usesTlasGeometry();
+        }
+    }
+
+    /**
+     * Persistent-slot payload for captured vanilla model cubes.
+     *
+     * <p>This is intentionally separate from {@link DynamicPrimitive}: model
+     * topology is identified by {@code id + asset.id}, transforms are TLAS
+     * payload, and light/face materials are material-table payload. Keeping
+     * those fields in one compact renderer-owned value lets the RT cache use
+     * UE-style dirty lanes without rebuilding generic analytic primitive data
+     * for every Minecraft submit traversal.</p>
+     */
+    public record DynamicModelInstance(
+            long id,
+            PrimitiveKind kind,
+            DynamicMeshAsset asset,
+            DynamicMeshInstance.AffineTransform transform,
+            List<DynamicMeshInstance.FaceMaterial> faceMaterials,
+            int packedLight,
+            String debugName
+    ) {
+        public DynamicModelInstance {
+            requireNonNegative(id, "id");
+            kind = kind == null ? PrimitiveKind.ENTITY : kind;
+            asset = Objects.requireNonNull(asset, "asset");
+            transform = Objects.requireNonNull(transform, "transform");
+            faceMaterials = List.copyOf(Objects.requireNonNull(faceMaterials, "faceMaterials"));
+            if (faceMaterials.size() != asset.faceCount()) {
+                throw new IllegalArgumentException("model face materials must exactly match the mesh asset face count");
+            }
+            debugName = sanitizeDebugName(debugName);
+        }
+
+        public DynamicMeshInstance meshInstance() {
+            return new DynamicMeshInstance(asset, transform, faceMaterials);
         }
     }
 

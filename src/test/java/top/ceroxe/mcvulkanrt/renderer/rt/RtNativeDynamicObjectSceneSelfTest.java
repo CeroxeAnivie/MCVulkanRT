@@ -95,7 +95,7 @@ public final class RtNativeDynamicObjectSceneSelfTest {
     private static DynamicObjectResult runDynamicObjectScene(
             VulkanRtCapabilityProbe.Result capability
     ) throws InterruptedException {
-        try (GuardedRtCore rtCore = GuardedRtCore.production()) {
+        try (GuardedRtCore rtCore = GuardedRtCore.isolatedHardwareTest()) {
             rtCore.acceptCapability(capability);
             require(
                     rtCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES,
@@ -163,6 +163,7 @@ public final class RtNativeDynamicObjectSceneSelfTest {
                 Thread.sleep(PUMP_SLEEP_MILLIS);
             }
 
+            rtCore.refreshDiagnosticSummary();
             String dynamicSummaryBeforeClear = rtCore.summary().asLogFragment();
             require(
                     sumSummaryLong(dynamicSummaryBeforeClear, "observedDynamicInstances") == 0L,
@@ -240,6 +241,7 @@ public final class RtNativeDynamicObjectSceneSelfTest {
                             + ", lastSnapshot=" + lastSnapshot.asLogFragment()
                             + ", summary=" + rtCore.summary().asLogFragment()
             );
+            rtCore.refreshDiagnosticSummary();
             String summary = rtCore.summary().asLogFragment();
             require(
                     sumSummaryLong(summary, "dynamicSceneUploads") > 0L,

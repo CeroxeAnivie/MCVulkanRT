@@ -10,6 +10,8 @@ import net.minecraft.world.phys.Vec3;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 
+import java.util.concurrent.atomic.AtomicLong;
+
 /**
  * Smoke-only ground truth for the RT center ray.
  *
@@ -26,6 +28,14 @@ public final class SmokeCameraRaycastProbe {
     private static final String DISTANCE_PROPERTY = "mcvulkanrt.smokeCameraRaycast.distance";
     private static final int DEFAULT_INTERVAL = 30;
     private static final double DEFAULT_DISTANCE = 256.0D;
+    /*
+     * Screenshot capture consumes this compact, sequence-keyed fact instead of
+     * inferring ground coverage from a camera pitch.  The probe itself remains
+     * smoke-only, so normal gameplay never performs this collision query.
+     */
+    private static final AtomicLong latestProbedSequence = new AtomicLong(-1L);
+    private static final AtomicLong latestBlockHitSequence = new AtomicLong(-1L);
+    private static final AtomicLong latestObservedFrameSequence = new AtomicLong(-1L);
 
     private SmokeCameraRaycastProbe() {
     }
@@ -35,10 +45,8 @@ public final class SmokeCameraRaycastProbe {
             return;
         }
         long sequence = frameState.sequence();
+        latestObservedFrameSequence.set(sequence);
         int interval = positiveIntProperty(INTERVAL_PROPERTY, DEFAULT_INTERVAL);
-        if (sequence > 4L && sequence % interval != 0L) {
-            return;
-        }
 
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft == null || minecraft.level == null) {
@@ -62,7 +70,17 @@ public final class SmokeCameraRaycastProbe {
                 minecraft.getCameraEntity()
         ));
 
-        if (hit.getType() == HitResult.Type.BLOCK) {
+        latestProbedSequence.set(sequence);
+        boolean blockHit = hit.getType() == HitResult.Type.BLOCK;
+        if (blockHit) {
+            latestBlockHitSequence.set(sequence);
+        }
+        boolean shouldLog = sequence <= 4L || sequence % interval == 0L;
+
+        if (blockHit) {
+            if (!shouldLog) {
+                return;
+            }
             BlockPos blockPos = hit.getBlockPos();
             BlockState state = minecraft.level.getBlockState(blockPos);
             MCVulkanRT.LOGGER.info(
@@ -83,7 +101,8 @@ public final class SmokeCameraRaycastProbe {
             return;
         }
 
-        MCVulkanRT.LOGGER.info(
+        if (shouldLog) {
+            MCVulkanRT.LOGGER.info(
                 "mcvulkanrt smoke camera raycast: seq={}, type={}, start=({}, {}, {}), dir=({}, {}, {}), maxDistance={}",
                 sequence,
                 hit.getType(),
@@ -94,7 +113,41 @@ public final class SmokeCameraRaycastProbe {
                 direction.y,
                 direction.z,
                 distance
-        );
+            );
+        }
+    }
+
+    /**
+     * The capture gate accepts only a collision result collected from the same
+     * immutable frame state. A prior downward-facing frame must not authorize a
+     * later sky-facing image while the smoke camera is rotating.
+     */
+    static CaptureEligibility captureEligibility(boolean requireBlockHit) {
+        if (!requireBlockHit) {
+            return CaptureEligibility.ready("cameraBlockHitNotRequired");
+        }
+        long frameSequence = latestObservedFrameSequence.get();
+        /* All three ledgers start at -1. Unknown must not masquerade as a same-frame hit. */
+        if (frameSequence < 0L) {
+            return CaptureEligibility.waiting("missingCurrentCameraRaycast");
+        }
+        if (latestProbedSequence.get() != frameSequence) {
+            return CaptureEligibility.waiting("missingCurrentCameraRaycast");
+        }
+        if (latestBlockHitSequence.get() != frameSequence) {
+            return CaptureEligibility.waiting("cameraRayMiss");
+        }
+        return CaptureEligibility.ready("cameraRayBlockHit");
+    }
+
+    static record CaptureEligibility(boolean ready, String reason) {
+        private static CaptureEligibility ready(String reason) {
+            return new CaptureEligibility(true, reason);
+        }
+
+        private static CaptureEligibility waiting(String reason) {
+            return new CaptureEligibility(false, reason);
+        }
     }
 
     private static int positiveIntProperty(String name, int defaultValue) {

@@ -24,11 +24,14 @@ public final class SceneDatabaseSelfTest {
         replacesChunkSnapshotAndRemovesStaleSections();
         replacesStreamingChunkSnapshotAndRemovesStaleSections();
         foregroundSectionMergePreservesUnrequestedColumnOwnership();
+        foregroundReplacementReportsOnlyRequestedOmissions();
         commitsStreamingChunkBatchesAfterNeighborhoodSettlement();
         distinguishesDirectStreamingFromNeighborDependencyRebuilds();
         omittedChunkSnapshotSectionsRemoveStaleSections();
         evictsNonVisibleResidentSourcesWithinBudget();
         reportsBlockedEvictionOwnershipExactly();
+        requiresEveryRequestedSectionForSourceReuse();
+        requeuesResidentSourcesAfterCpuMeshStagingEviction();
         replacesSingleBlockMutationSectionSnapshot();
         removesSingleBlockMutationSectionSnapshotWhenItTurnsEmpty();
         protectsSectionVoxelSnapshotImmutability();
@@ -39,6 +42,7 @@ public final class SceneDatabaseSelfTest {
         preservesCapturedBlockTintLayersThroughEncoding();
         reportsMaterialFactsForEncodedSections();
         appliesSceneBatchesToMaterialCache();
+        productionMaterialCacheDoesNotRetainEncodedVoxelCopies();
         tracksMaterialCacheBudgetPressure();
         evictsOldMaterialStagingWhenBudgetIsExceeded();
         buildsConservativeSectionGeometry();
@@ -61,6 +65,8 @@ public final class SceneDatabaseSelfTest {
         identicalBoundarySnapshotsDoNotRedirtyNeighbors();
         marksDiagonalNeighborSectionsDirtyForCornerDependencies();
         buildsSnapshotGeometryEquivalentToEncodedGeometry();
+        packedLightingMatchesReferenceLighting();
+        sectionMesherScratchDoesNotLeakAcrossBuilds();
         preservesRendererMaterialFactsThroughMeshing();
         usesExteriorPackedLightForVisibleFaces();
         usesAdjacentExteriorPackedLightWhenDirectExteriorLightIsStale();
@@ -86,6 +92,7 @@ public final class SceneDatabaseSelfTest {
         retainsRenderableMeshStagingWhenBudgetIsExceeded();
         tracksKnownRenderableMeshSectionsAcrossBudgetPressure();
         snapshotsRenderableMeshBackfillFromRetainedCpuStaging();
+        releasesTransferredCpuMeshWithoutForgettingRenderableOwnership();
         appliesSectionRemovalsAcrossCaches();
         ignoresSupersededQueuedTasksForCpuBuildPressure();
         retainsOnlyLatestCompletedCpuBuildPerSection();
@@ -423,6 +430,41 @@ public final class SceneDatabaseSelfTest {
                 "partial foreground merge must publish the requested section generation");
     }
 
+    private static void foregroundReplacementReportsOnlyRequestedOmissions() {
+        SceneDatabase database = new SceneDatabase();
+        ChunkKey chunkKey = new ChunkKey(14, 15);
+        SectionKey retainedUnrequested = new SectionKey(14, 2, 15);
+        SectionKey omittedRequested = new SectionKey(14, 5, 15);
+        SectionKey suppliedRequested = new SectionKey(14, 6, 15);
+        database.replaceStreamingChunkSnapshot(new ChunkSnapshot(
+                chunkKey,
+                1,
+                java.util.List.of(
+                        filledSection(retainedUnrequested, 71),
+                        filledSection(omittedRequested, 72),
+                        filledSection(suppliedRequested, 73)
+                )
+        ));
+        database.drainPendingUpdates();
+
+        SceneDatabase.ForegroundReplacementResult result = database.replaceForegroundSectionSnapshots(
+                java.util.List.of(new ChunkSnapshot(
+                        chunkKey,
+                        2,
+                        java.util.List.of(filledSection(suppliedRequested, 74))
+                )),
+                java.util.Set.of(omittedRequested, suppliedRequested)
+        );
+
+        require(result.requestedSectionCount() == 2, "foreground result requested count mismatch");
+        require(result.suppliedSectionCount() == 1, "foreground result supplied count mismatch");
+        require(result.omittedRequestedSectionCount() == 1, "foreground result omitted count mismatch");
+        require(result.removedResidentSections().equals(java.util.Set.of(omittedRequested)),
+                "foreground result must report only a requested resident omission");
+        require(database.snapshotResidentSection(retainedUnrequested) != null,
+                "foreground ownership evidence must not remove an unrequested resident section");
+    }
+
     private static void commitsStreamingChunkBatchesAfterNeighborhoodSettlement() {
         SceneDatabase database = new SceneDatabase();
         SectionKey left = new SectionKey(20, 4, 21);
@@ -509,29 +551,61 @@ public final class SceneDatabaseSelfTest {
                 "vertical source data in a visible chunk column must remain pinned for camera flight");
         require(database.hasResidentSection(newest), "newly submitted source must remain resident");
         require(!database.hasResidentSection(evicted), "non-visible source must be evicted before it can grow unbounded");
-        require(batch.removedSections().contains(evicted),
-                "source eviction must produce an explicit renderer removal for matching CPU/GPU residency");
+        require(!batch.removedSections().contains(evicted),
+                "source eviction is CPU cache pressure and must not retire an already-renderable RT world section");
+        require(database.ownershipSnapshot().removalProvenance().sourceEviction() == 1L,
+                "source eviction must remain observable without being promoted to a world removal");
     }
 
     private static void reportsBlockedEvictionOwnershipExactly() {
         SceneDatabase database = new SceneDatabase(1);
-        SectionKey streamingOnly = new SectionKey(2, 4, 2);
-        SectionKey bothPinned = new SectionKey(3, 4, 3);
-        database.updateResidentChunkPins(java.util.Set.of(streamingOnly.chunkKey(), bothPinned.chunkKey()));
-        database.updateResidentSectionPins(java.util.Set.of(bothPinned));
-        database.replaceRenderDirtySectionSnapshot(filledSection(streamingOnly, 17));
-        database.replaceRenderDirtySectionSnapshot(filledSection(bothPinned, 18));
+        SectionKey visible = new SectionKey(2, 4, 2);
+        SectionKey retainedGeneration = new SectionKey(3, 4, 3);
+        database.updateResidentSectionPins(java.util.Set.of(visible));
+        database.updateRetainedGenerationSectionPins(java.util.Set.of(retainedGeneration));
+        database.replaceRenderDirtySectionSnapshot(filledSection(visible, 17));
+        database.replaceRenderDirtySectionSnapshot(filledSection(retainedGeneration, 18));
 
         SceneDatabase.OwnershipSnapshot ownership = database.ownershipSnapshot();
         require(ownership.overCapacitySections() == 1,
                 "ownership telemetry must report the exact resident overage");
         require(ownership.currentClassification().evictable() == 0
-                        && ownership.currentClassification().streamingOnly() == 1
-                        && ownership.currentClassification().bothPinned() == 1,
-                "ownership telemetry must partition every blocked source by pin owner");
+                        && ownership.currentClassification().visibleOnly() == 2,
+                "only exact visible or retained-generation sections may block source eviction");
         require(ownership.blockedEvictionPasses() > 0L
                         && ownership.lastBlockedClassification().totalSections() == 2,
                 "blocked eviction telemetry must preserve the final no-evictable evidence");
+    }
+
+    private static void requiresEveryRequestedSectionForSourceReuse() {
+        SceneDatabase database = new SceneDatabase();
+        SectionKey lower = new SectionKey(7, 4, -3);
+        SectionKey upper = new SectionKey(7, 5, -3);
+        database.replaceRenderDirtySectionSnapshot(filledSection(lower, 31));
+
+        require(!database.hasResidentSectionSources(java.util.Set.of(lower, upper)),
+                "a resident lower section must not authorize reuse of a missing upper section in the same chunk column");
+        database.replaceRenderDirtySectionSnapshot(filledSection(upper, 32));
+        require(database.hasResidentSectionSources(java.util.Set.of(lower, upper)),
+                "exact reuse requires every requested vertical section source");
+    }
+
+    private static void requeuesResidentSourcesAfterCpuMeshStagingEviction() {
+        SceneDatabase database = new SceneDatabase();
+        SectionKey resident = new SectionKey(8, 4, -4);
+        SectionKey missing = new SectionKey(9, 4, -4);
+        database.replaceRenderDirtySectionSnapshot(filledSection(resident, 41));
+        database.drainPendingUpdates();
+
+        require(
+                database.requestResidentSectionRebuilds(java.util.Set.of(resident, missing)).equals(java.util.Set.of(resident)),
+                "only still-resident voxel sources may be requeued after CPU staging eviction"
+        );
+        SceneUpdateBatch requeued = database.drainPendingUpdates();
+        require(requeued.sectionSnapshots().keySet().equals(java.util.Set.of(resident)),
+                "a requeued resident source must re-enter the normal mesh-build pipeline");
+        require(!requeued.removedSections().contains(resident),
+                "CPU staging recovery must never publish a world-section removal");
     }
 
     private static void replacesSingleBlockMutationSectionSnapshot() {
@@ -777,13 +851,35 @@ public final class SceneDatabaseSelfTest {
 
         SceneUpdateBatch batch = database.drainPendingUpdates();
         SectionMaterialCache.ApplyResult result = cache.apply(batch);
-        require(result.encodedInBatch() == 1, "material cache should encode one section");
+        require(result.updatedInBatch() == 1, "material cache should update one section");
         require(result.cachedSections() == 1, "material cache should contain one section");
         require(cache.snapshot(key).blockStateIdAt(15, 15, 15) == 77, "cached encoded section mismatch");
 
         database.requestFullResync();
         cache.apply(database.drainPendingUpdates());
         require(cache.summary().cachedSections() == 0, "full resync batch should clear material cache");
+    }
+
+    private static void productionMaterialCacheDoesNotRetainEncodedVoxelCopies() {
+        SectionKey key = new SectionKey(14, 2, 15);
+        SectionVoxelSnapshot snapshot = filledSection(key, 91);
+        SceneUpdateBatch batch = singleSectionBatch(key, snapshot);
+        SectionMaterialCache cache = new SectionMaterialCache();
+
+        SectionMaterialCache.ApplyResult result = cache.applyMaterialUpdates(
+                batch,
+                java.util.Set.of(key),
+                SectionMaterialCache.MaterialFacts.fromSnapshot(snapshot)
+        );
+
+        require(result.updatedSections().equals(java.util.Set.of(key)),
+                "production material ownership must publish the exact updated section set");
+        require(result.encodedSections().isEmpty(),
+                "production material ownership must not expose encoded voxel palettes");
+        require(cache.snapshot(key) == null,
+                "production material cache must not retain a second encoded world copy");
+        require(result.cachedEstimatedBytes() == SectionMaterialCache.MaterialFacts.ESTIMATED_BYTES_PER_SECTION,
+                "production material ownership should have a fixed per-section budget");
     }
 
     private static void tracksMaterialCacheBudgetPressure() {
@@ -1666,6 +1762,61 @@ public final class SceneDatabaseSelfTest {
                 "snapshot direct meshing should retain encoded palette diagnostic");
         require(fromSnapshot.sourceRunCount() == encoded.runCount(),
                 "snapshot direct meshing should retain encoded run diagnostic");
+    }
+
+    private static void packedLightingMatchesReferenceLighting() {
+        VanillaQuadLighting.LightSampler referenceSampler = (x, y, z) -> {
+            if (Math.abs(x) > 3 || Math.abs(y) > 3 || Math.abs(z) > 3) {
+                return null;
+            }
+            int seed = x * 73 + y * 151 + z * 211;
+            int compactLight = ((seed >>> 1) & 0xF0) | (seed & 0x0F);
+            int emission = Math.floorMod(seed, 16);
+            int shade = Math.floorMod(seed * 17, 256);
+            int flags = (seed & 1) == 0
+                    ? SectionVoxelSnapshot.FLAG_VANILLA_AO_TRANSLUCENT
+                    : 0;
+            return new VanillaQuadLighting.LightSample(compactLight, emission, shade, flags);
+        };
+        VanillaQuadLighting.PackedLightSampler packedSampler = (x, y, z) -> {
+            VanillaQuadLighting.LightSample sample = referenceSampler.sample(x, y, z);
+            return sample == null ? 0L : VanillaQuadLighting.packLightSample(
+                    sample.compactLight(), sample.lightEmission(), sample.shadeByte(), sample.materialFlags());
+        };
+        int[] actual = new int[4];
+        for (FaceDirection direction : FaceDirection.values()) {
+            for (int x = -1; x <= 1; x++) {
+                for (int y = -1; y <= 1; y++) {
+                    for (int z = -1; z <= 1; z++) {
+                        int[] expected = VanillaQuadLighting.fullCubeFace(
+                                direction, x, y, z, referenceSampler, true);
+                        VanillaQuadLighting.fullCubeFacePacked(
+                                direction, x, y, z, packedSampler, true, actual);
+                        require(java.util.Arrays.equals(expected, actual),
+                                "packed lighting must exactly match reference lighting for "
+                                        + direction + " at " + x + "," + y + "," + z);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void sectionMesherScratchDoesNotLeakAcrossBuilds() {
+        SectionMesher mesher = new SectionMesher();
+        SectionKey firstKey = new SectionKey(70, 3, 71);
+        SectionKey secondKey = new SectionKey(-80, 5, -81);
+        SectionVoxelSnapshot first = singleLiquidVoxelSection(firstKey, 2, 3, 4, 19, 7);
+        SectionVoxelSnapshot second = filledSection(secondKey, 73);
+
+        SectionGeometrySnapshot firstBuild = mesher.build(first, 2, 2);
+        mesher.build(second, 1, 1);
+        SectionGeometrySnapshot rebuilt = mesher.build(first, 2, 2);
+
+        require(firstBuild.faces().equals(rebuilt.faces()),
+                "thread-local mesher scratch must not retain the intervening section's values");
+        require(firstBuild.sourcePaletteSize() == rebuilt.sourcePaletteSize()
+                        && firstBuild.sourceRunCount() == rebuilt.sourceRunCount(),
+                "scratch reuse must preserve section diagnostics");
     }
 
     private static void preservesRendererMaterialFactsThroughMeshing() {
@@ -2640,6 +2791,21 @@ public final class SceneDatabaseSelfTest {
         require(fullResync.builtMeshes().isEmpty(), "full resync without geometry should not expose built meshes");
         require(cache.summary().cachedSections() == 0, "full resync should clear mesh cache");
         require(cache.summary().cachedEstimatedBytes() == 0L, "full resync should clear mesh byte estimate");
+    }
+
+    private static void releasesTransferredCpuMeshWithoutForgettingRenderableOwnership() {
+        SectionKey key = new SectionKey(44, 0, 44);
+        SectionMeshCache cache = new SectionMeshCache();
+        cache.applyPrepared(java.util.Map.of(key, singleFaceMesh(key, 73)), java.util.Set.of(), false);
+
+        require(cache.releaseTransferredToRt(java.util.Set.of(key)) == 1,
+                "an active exact BLAS handoff should release one CPU staging mesh");
+        require(!cache.snapshotCachedSectionKeys().contains(key),
+                "released CPU staging must not remain retained by the mesh cache");
+        require(cache.snapshotKnownRenderableSections().sectionKeys().contains(key),
+                "native-owned terrain must remain renderable after CPU staging release");
+        require(cache.snapshotRenderableBackfill(java.util.Set.of(), 8, Long.MAX_VALUE).isEmpty(),
+                "released staging must not be resubmitted while native ownership is still authoritative");
     }
 
     private static void tracksMeshCacheBudgetPressure() {

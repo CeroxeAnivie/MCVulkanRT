@@ -2,7 +2,9 @@ package top.ceroxe.mcvulkanrt.renderer.scene;
 
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.renderer.RtFirstFrontCausalityRecorder;
+import top.ceroxe.mcvulkanrt.renderer.RtSceneCausalityRecorder;
 import top.ceroxe.mcvulkanrt.renderer.RtTakeoverTimeline;
+import top.ceroxe.mcvulkanrt.renderer.SectionLifecycleFlightRecorder;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -140,6 +142,22 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
         latestRequestedGenerations.put(snapshot.key(), generation);
         discardCompleted(snapshot.key());
         Task previous = latestTasks.put(snapshot.key(), task);
+        SectionLifecycleFlightRecorder.record(
+                previous == null
+                        ? SectionLifecycleFlightRecorder.STAGE_CPU_QUEUE_SUBMIT
+                        : SectionLifecycleFlightRecorder.STAGE_CPU_QUEUE_SUPERSEDE,
+                SectionLifecycleFlightRecorder.SOURCE_UNKNOWN,
+                previous == null
+                        ? SectionLifecycleFlightRecorder.OUTCOME_ACCEPTED
+                        : SectionLifecycleFlightRecorder.OUTCOME_REPLACED,
+                snapshot,
+                generation,
+                contentRevision,
+                previous == null ? -1L : previous.generation(),
+                0,
+                latestTasks.size(),
+                0L
+        );
         flightRecorder.record(
                 previous == null ? "queueSubmit" : "queueSupersede",
                 snapshot.key(),
@@ -167,6 +185,14 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
             queuedTasks.offerFirst(snapshot.key());
         }
         recordCausality("cpuQueueSubmitted", task, "preferred=" + preferred);
+        RtSceneCausalityRecorder.recordSection(
+                RtSceneCausalityRecorder.CPU_QUEUE,
+                snapshot.key(),
+                contentRevision,
+                generation,
+                preferred ? 1L : 0L,
+                0
+        );
     }
 
     public void prioritize(Set<SectionKey> sectionKeys) {
@@ -405,10 +431,25 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
             boolean preferred = preferredKeys.remove(key);
             activeWorkerTasks.incrementAndGet();
             long buildStartNanos = System.nanoTime();
+            SectionLifecycleFlightRecorder.record(
+                    SectionLifecycleFlightRecorder.STAGE_CPU_WORK_START,
+                    SectionLifecycleFlightRecorder.SOURCE_UNKNOWN,
+                    SectionLifecycleFlightRecorder.OUTCOME_ACCEPTED,
+                    task.snapshot(), task.generation(), task.contentRevision(), -1L,
+                    0, queuedTasks.size(), buildStartNanos - task.submittedNanos()
+            );
             recordCausality(
                     "cpuWorkerStarted",
                     task,
                     "queueWaitMs=" + Math.max(0L, buildStartNanos - task.submittedNanos()) / 1_000_000L
+            );
+            RtSceneCausalityRecorder.recordSection(
+                    RtSceneCausalityRecorder.CPU_BUILD_BEGIN,
+                    key,
+                    task.contentRevision(),
+                    task.generation(),
+                    buildStartNanos - task.submittedNanos(),
+                    preferred ? 1 : 0
             );
             flightRecorder.record(
                     "workerStart",
@@ -433,7 +474,22 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
                         "meshMs=" + Math.max(0L, System.nanoTime() - buildStartNanos) / 1_000_000L
                                 + ", triangles=" + payload.mesh().triangleCount()
                 );
+                RtSceneCausalityRecorder.recordSection(
+                        RtSceneCausalityRecorder.CPU_BUILD_COMPLETE,
+                        key,
+                        task.contentRevision(),
+                        task.generation(),
+                        payload.mesh().triangleCount(),
+                        0
+                );
                 if (latestTasks.remove(task.snapshot().key(), task)) {
+                    SectionLifecycleFlightRecorder.record(
+                            SectionLifecycleFlightRecorder.STAGE_CPU_WORK_COMPLETE,
+                            SectionLifecycleFlightRecorder.SOURCE_UNKNOWN,
+                            SectionLifecycleFlightRecorder.OUTCOME_ACCEPTED,
+                            task.snapshot(), task.generation(), task.contentRevision(), -1L,
+                            0, completedSectionBuildsWaiting(), payload.mesh().triangleCount()
+                    );
                     flightRecorder.record(
                             "workerComplete",
                             key,
@@ -447,13 +503,20 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
                     publishCompleted(task, new CompletedSectionBuild(
                             task.snapshot(),
                             task.generation(),
-                            payload.encoded(),
                             payload.materialFacts(),
                             payload.geometry(),
                             payload.mesh()
                     ));
                     completedSections.incrementAndGet();
                 } else {
+                    SectionLifecycleFlightRecorder.record(
+                            SectionLifecycleFlightRecorder.STAGE_CPU_WORK_SUPERSEDED,
+                            SectionLifecycleFlightRecorder.SOURCE_UNKNOWN,
+                            SectionLifecycleFlightRecorder.OUTCOME_STALE,
+                            task.snapshot(), task.generation(), task.contentRevision(),
+                            latestRequestedGenerations.getOrDefault(key, -1L),
+                            0, queuedTasks.size(), payload.mesh().triangleCount()
+                    );
                     flightRecorder.record(
                             "workerSuperseded",
                             key,
@@ -464,9 +527,25 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
                             false,
                             true
                     );
+                    RtSceneCausalityRecorder.recordSection(
+                            RtSceneCausalityRecorder.CPU_SUPERSEDED,
+                            key,
+                            task.contentRevision(),
+                            task.generation(),
+                            payload.mesh().triangleCount(),
+                            0
+                    );
                     discardedSections.incrementAndGet();
                 }
             } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+                RtSceneCausalityRecorder.recordSection(
+                        RtSceneCausalityRecorder.CPU_FAILED,
+                        key,
+                        task.contentRevision(),
+                        task.generation(),
+                        0L,
+                        RtSceneCausalityRecorder.failureCode(ex)
+                );
                 failedSections.incrementAndGet();
                 lastFailure.set(ex.getClass().getSimpleName() + ": " + ex.getMessage());
                 latestTasks.remove(key, task);
@@ -586,33 +665,11 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
     ) {
         if (snapshot.hasOnlyAir() && !snapshot.hasFluid()) {
             fastEmptySections.incrementAndGet();
-            SectionEncodedSnapshot encoded = new SectionEncodedSnapshot(
-                    snapshot.key(),
-                    new int[]{0},
-                    new int[]{0},
-                    new int[]{0},
-                    new byte[]{0},
-                    new byte[]{0},
-                    new byte[]{0},
-                    new int[]{SectionVoxelSnapshot.NO_MAP_COLOR},
-                    new int[]{SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR},
-                    new int[]{SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR},
-                    new int[]{SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR},
-                    new int[]{SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR},
-                    new int[]{SectionVoxelSnapshot.NO_MAP_COLOR},
-                    new byte[]{0},
-                    new byte[]{SectionVoxelSnapshot.FLAG_AIR},
-                    new byte[]{(byte) 255},
-                    new int[]{0},
-                    new int[]{SectionVoxelSnapshot.BLOCKS_PER_SECTION},
-                    true,
-                    false
-            );
             SectionGeometrySnapshot geometry = new SectionGeometrySnapshot(
                     snapshot.key(),
                     List.of(),
-                    encoded.paletteSize(),
-                    encoded.runCount()
+                    0,
+                    0
             );
             SectionTriangleMesh mesh = new SectionTriangleMesh(
                     snapshot.key(),
@@ -625,25 +682,24 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
                     new byte[0],
                     new byte[0]
             );
+            RtSectionGeometryParityRecorder.recordMesh(snapshot, mesh);
             return new CompletedSectionPayload(
-                    encoded,
-                    SectionMaterialCache.MaterialFacts.fromEncoded(encoded),
+                    SectionMaterialCache.MaterialFacts.fromSnapshot(snapshot),
                     geometry,
                     mesh
             );
         }
 
-        SectionEncodedSnapshot encoded = SectionEncodedSnapshot.encode(snapshot);
         SectionGeometrySnapshot geometry = mesher.build(
                 snapshot,
-                encoded.paletteSize(),
-                encoded.runCount(),
+                0,
+                0,
                 neighborhood
         );
         SectionTriangleMesh mesh = meshBuilder.build(geometry);
+        RtSectionGeometryParityRecorder.recordMesh(snapshot, mesh);
         return new CompletedSectionPayload(
-                encoded,
-                SectionMaterialCache.MaterialFacts.fromEncoded(encoded),
+                SectionMaterialCache.MaterialFacts.fromSnapshot(snapshot),
                 geometry,
                 mesh
         );
@@ -811,17 +867,15 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
     }
 
     private record CompletedSectionPayload(
-            SectionEncodedSnapshot encoded,
             SectionMaterialCache.MaterialFacts materialFacts,
             SectionGeometrySnapshot geometry,
             SectionTriangleMesh mesh
     ) {
         private CompletedSectionPayload {
-            encoded = Objects.requireNonNull(encoded, "encoded");
             materialFacts = Objects.requireNonNull(materialFacts, "materialFacts");
             geometry = Objects.requireNonNull(geometry, "geometry");
             mesh = Objects.requireNonNull(mesh, "mesh");
-            if (!encoded.key().equals(geometry.key()) || !encoded.key().equals(mesh.key())) {
+            if (!geometry.key().equals(mesh.key())) {
                 throw new IllegalArgumentException("completed section payload keys must match");
             }
         }
@@ -830,22 +884,19 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
     public record CompletedSectionBuild(
             SectionVoxelSnapshot snapshot,
             long generation,
-            SectionEncodedSnapshot encoded,
             SectionMaterialCache.MaterialFacts materialFacts,
             SectionGeometrySnapshot geometry,
             SectionTriangleMesh mesh
     ) {
         public CompletedSectionBuild {
             snapshot = Objects.requireNonNull(snapshot, "snapshot");
-            encoded = Objects.requireNonNull(encoded, "encoded");
             materialFacts = Objects.requireNonNull(materialFacts, "materialFacts");
             geometry = Objects.requireNonNull(geometry, "geometry");
             mesh = Objects.requireNonNull(mesh, "mesh");
             if (generation <= 0L) {
                 throw new IllegalArgumentException("generation must be positive");
             }
-            if (!snapshot.key().equals(encoded.key())
-                    || !snapshot.key().equals(geometry.key())
+            if (!snapshot.key().equals(geometry.key())
                     || !snapshot.key().equals(mesh.key())) {
                 throw new IllegalArgumentException("completed section build keys must match");
             }

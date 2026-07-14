@@ -12,6 +12,7 @@ layout(set = 0, binding = 4, std430) readonly buffer FrameUniformBuffer
     uvec4 frameInfo;
     uvec2 frameSequence;
     uvec2 reserved;
+    vec4 environmentTime;
 } frame;
 
 layout(set = 0, binding = 7, std430) readonly buffer DynamicSceneBuffer
@@ -91,7 +92,7 @@ float valueNoise(vec2 p)
 
 float cloudCoverage(vec2 cloudPos)
 {
-    vec2 p = cloudPos / 32.0 + vec2(dynamicScene.environmentTime.x * 0.0025, 0.0);
+    vec2 p = cloudPos / 32.0 + vec2(frame.environmentTime.x * 0.0025, 0.0);
     float n = valueNoise(p) * 0.58
         + valueNoise(p * 2.03 + vec2(17.0, 3.0)) * 0.28
         + valueNoise(p * 4.07 + vec2(5.0, 29.0)) * 0.14;
@@ -167,7 +168,7 @@ vec3 applySkyFog(vec3 color, vec3 rayDirection)
         return color;
     }
     float horizonFog = pow(clamp(1.0 - abs(rayDirection.y), 0.0, 1.0), 1.45);
-    float alpha = dynamicScene.environmentTime.z > 0.0 ? dynamicScene.environmentTime.z : 1.0;
+    float alpha = frame.environmentTime.z > 0.0 ? frame.environmentTime.z : 1.0;
     return mix(color, dynamicScene.fogColorFlags.rgb, clamp(horizonFog * alpha, 0.0, 1.0));
 }
 

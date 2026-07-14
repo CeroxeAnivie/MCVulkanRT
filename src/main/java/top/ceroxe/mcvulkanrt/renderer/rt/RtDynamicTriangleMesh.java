@@ -244,6 +244,16 @@ final class RtDynamicTriangleMesh {
         return materialFor(instance.asset(), instance, primitive.packedLight(), primitive.id());
     }
 
+    static RtSceneMaterialTable.SectionMaterial materialFor(DynamicRenderScene.DynamicModelInstance instance) {
+        Objects.requireNonNull(instance, "instance");
+        return materialFor(
+                instance.asset(),
+                new DynamicMeshInstance(instance.asset(), instance.transform(), instance.faceMaterials()),
+                instance.packedLight(),
+                instance.id()
+        );
+    }
+
     long assetId() {
         return assetId;
     }

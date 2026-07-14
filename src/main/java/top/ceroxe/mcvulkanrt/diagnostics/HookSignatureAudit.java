@@ -12,7 +12,23 @@ import java.util.List;
 public final class HookSignatureAudit {
     private static final List<TargetMethod> TARGETS = List.of(
             TargetMethod.of(
-                    "frame lifecycle",
+                    "Minecraft Vulkan logical device create boundary",
+                    "com.mojang.blaze3d.vulkan.VulkanBackend",
+                    "createDevice",
+                    "org.lwjgl.vulkan.VkDevice",
+                    "java.util.Collection",
+                    "com.mojang.blaze3d.vulkan.VulkanPhysicalDevice",
+                    "java.util.Set"
+            ),
+            TargetMethod.of(
+                    "Minecraft Vulkan VMA create boundary",
+                    "com.mojang.blaze3d.vulkan.VulkanBackend",
+                    "createVma",
+                    "long",
+                    "org.lwjgl.vulkan.VkDevice"
+            ),
+            TargetMethod.of(
+            "frame lifecycle",
                     "net.minecraft.client.Minecraft",
                     "renderFrame",
                     "void",

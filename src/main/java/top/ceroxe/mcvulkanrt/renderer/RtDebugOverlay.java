@@ -22,6 +22,9 @@ public final class RtDebugOverlay {
     private static final int Y = 4;
     private static final int PAD_X = 3;
     private static final int PAD_Y = 2;
+    static final long DISPLAY_REFRESH_NANOS = 200_000_000L;
+    private static volatile long nextDisplayRefreshNanos;
+    private static volatile String[] cachedLines = new String[0];
 
     private RtDebugOverlay() {
     }
@@ -32,7 +35,30 @@ public final class RtDebugOverlay {
         }
         try {
             Minecraft minecraft = Minecraft.getInstance();
-            RendererTelemetry.FrameRateSnapshot frameRate = MCVulkanRT.renderer().telemetry().frameRateSnapshot();
+            long now = System.nanoTime();
+            String[] lines = cachedLines;
+            if (lines.length == 0 || shouldRefreshDisplay(now, nextDisplayRefreshNanos)) {
+                lines = buildLines(minecraft);
+                cachedLines = lines;
+                nextDisplayRefreshNanos = now + DISPLAY_REFRESH_NANOS;
+            }
+            drawLines(graphics, minecraft, lines);
+        } catch (RuntimeException | LinkageError ex) {
+            MCVulkanRT.LOGGER.warn("rt debug overlay extraction failed", ex);
+        }
+    }
+
+    static boolean shouldRefreshDisplay(long nowNanos, long nextRefreshNanos) {
+        if (nowNanos < 0L || nextRefreshNanos < 0L) {
+            throw new IllegalArgumentException("overlay refresh timestamps must not be negative");
+        }
+        return nowNanos >= nextRefreshNanos;
+    }
+
+    private static String[] buildLines(Minecraft minecraft) {
+            RendererTelemetry telemetry = MCVulkanRT.renderer().telemetry();
+            RendererTelemetry.FrameRateSnapshot frameRate = telemetry.frameRateSnapshot();
+            String displayAverageFps = telemetry.overlayCompletedFrameAverageFps();
             HardwarePressureMonitor.Snapshot pressure =
                     MCVulkanRT.renderer().telemetry().hardwarePressureSnapshot();
             RtPresentationBridge.PresentationSummary presentation = MCVulkanRT.renderer().presentationBridge().summary();
@@ -50,7 +76,7 @@ public final class RtDebugOverlay {
                     : (presentation.hasPresentedFrame()
                     ? "RT PRESENT"
                     : (runtimeActivity.hasFrameDispatch() ? "RT TRACE" : "RT WARMUP")));
-            String line = "MCVulkanRT " + frameRate.currentFps() + " FPS"
+            String line = "MCVulkanRT " + displayAverageFps + " FPS"
                     + " | " + mode
                     + " | repl " + replacementFrames
                     + "/" + presentation.blits()
@@ -60,11 +86,13 @@ public final class RtDebugOverlay {
                     + " | skip " + MCVulkanRT.renderer().renderReplacementSceneSkips()
                     + " | ui " + clientUi
                     + " | " + frameRate.currentFrameMillis() + " ms";
-            String[] lines;
             if (Boolean.getBoolean(VERBOSE_PROPERTY)) {
-                lines = new String[]{
+                return new String[]{
                         line,
-                        "avg " + frameRate.averageFps()
+                        "200ms avg " + displayAverageFps
+                        + " | 250ms low " + telemetry.consumeOverlayWindowLowFps()
+                        + " | current " + frameRate.currentFps()
+                        + " | avg " + frameRate.averageFps()
                         + " | " + pressure.overlayFragment()
                         + " | upload " + presentation.lastUploadMillis() + " ms"
                         + " | blit " + presentation.lastBlitMillis() + " ms"
@@ -74,8 +102,11 @@ public final class RtDebugOverlay {
                         clientLoadFragment(minecraft)
                 };
             } else {
-                lines = new String[]{line};
+                return new String[]{line};
             }
+    }
+
+    private static void drawLines(GuiGraphicsExtractor graphics, Minecraft minecraft, String[] lines) {
             int width = 0;
             for (String overlayLine : lines) {
                 width = Math.max(width, minecraft.font.width(overlayLine));
@@ -90,9 +121,6 @@ public final class RtDebugOverlay {
                 graphics.text(minecraft.font, lines[index], X + PAD_X + 1, lineY + 1, TEXT_SHADOW, false);
                 graphics.text(minecraft.font, lines[index], X + PAD_X, lineY, TEXT, false);
             }
-        } catch (RuntimeException | LinkageError ex) {
-            MCVulkanRT.LOGGER.warn("rt debug overlay extraction failed", ex);
-        }
     }
 
     private static boolean shouldRender() {

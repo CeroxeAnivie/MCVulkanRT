@@ -8,6 +8,8 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
+import java.util.function.Supplier;
 
 /**
  * Records the one-way handoff from Minecraft terrain loading to a presentable RT front.
@@ -103,9 +105,20 @@ final class RtTakeoverTelemetry {
     }
 
     synchronized void observeLoadingHidden() {
+        observeLoadingHidden(() -> "details=unavailable");
+    }
+
+    /**
+     * Captures one immutable ownership snapshot at the vanilla loading-close
+     * edge.  The supplier is deliberately lazy because this method remains on
+     * Minecraft's render path after the edge has already been observed.
+     */
+    synchronized void observeLoadingHidden(Supplier<String> details) {
+        Objects.requireNonNull(details, "details");
         if (loadingHiddenMillis == UNSET) {
             loadingObserved = true;
             loadingHiddenMillis = elapsedMillis();
+            logTransition("loadingHidden", details.get());
             log();
         }
     }
@@ -128,6 +141,16 @@ final class RtTakeoverTelemetry {
     }
 
     synchronized void observePresentedAndActive() {
+        observePresentedAndActive(() -> "details=unavailable");
+    }
+
+    /**
+     * Emits the exact renderer-owned admission state only on the first
+     * accepted RT presentation.  This makes an early ACTIVE transition
+     * diagnosable without adding string work to later presentation frames.
+     */
+    synchronized void observePresentedAndActive(Supplier<String> details) {
+        Objects.requireNonNull(details, "details");
         long now = elapsedMillis();
         boolean stateChanged = false;
         if (firstPresentMillis == UNSET) {
@@ -137,6 +160,7 @@ final class RtTakeoverTelemetry {
         if (rtActiveMillis == UNSET) {
             rtActiveMillis = now;
             stableActiveIntervalSamplingArmed = false;
+            logTransition("rtActive", details.get());
             stateChanged = true;
         }
         if (stateChanged) {
@@ -254,6 +278,15 @@ final class RtTakeoverTelemetry {
                 "rt takeover stage: T={}ms, stage={}, {}",
                 elapsedMillis(),
                 stage.logName,
+                details == null || details.isBlank() ? "details=none" : details
+        );
+    }
+
+    private void logTransition(String transition, String details) {
+        MCVulkanRT.LOGGER.info(
+                "rt takeover admission: T={}ms, transition={}, {}",
+                elapsedMillis(),
+                transition,
                 details == null || details.isBlank() ? "details=none" : details
         );
     }

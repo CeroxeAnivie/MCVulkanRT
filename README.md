@@ -200,6 +200,25 @@ lighting gradient scene, and fluid surface/drain stress scene without launching
 Minecraft. The GPU-only throughput gate is the normal way to verify 1000+
 RTCore dispatch capacity without CPU diagnostic readback distorting FPS.
 
+Optional Vulkan validation is an explicitly opt-in diagnostic mode. It writes
+one JSON object per line and is disabled for normal performance runs. The Vulkan
+SDK validation layer (`VK_LAYER_KHRONOS_validation`) must be installed first:
+
+```powershell
+$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+.\gradlew.bat '-Dmcvulkanrt.validation.enabled=true' `
+    '-Dmcvulkanrt.validation.logPath=<local-root>\code\MCVulkanRT\build\diagnostics\validation.jsonl' `
+    rtNativeMicroSceneSelfTest --no-daemon --console=plain
+```
+
+The logger validates layer/extension availability before creating the RT
+instance and fails closed when the requested layer is missing. If no log path
+is supplied, output is written to
+`%USERPROFILE%\.mcvulkanrt\logs\vulkan-validation-<timestamp>.jsonl`.
+Enable this mode for micro/stress correctness runs, not for the 1000+ FPS
+throughput gate.
+
 Deploy the remapped jar to the local HMCL test version:
 
 ```powershell
@@ -211,8 +230,14 @@ Bounded unattended smoke test:
 ```powershell
 $env:JAVA_HOME = 'C:\Program Files\Java\graalvm-jdk-25.0.3+9.1'
 $env:Path = "$env:JAVA_HOME\bin;$env:Path"
-python .\tools\run_mc_smoke.py --version-dir 'D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST' --java 'C:\Program Files\Java\graalvm-jdk-25.0.3+9.1\bin\java.exe' --timeout 120 --max-heap 2G --enable-gpu-shared-presentation --require-gpu-shared-presentation --require-runtime-dispatch --enable-presentation --require-gated-presentation
+python .\tools\run_mc_smoke.py --version-dir 'D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST' --require-gpu-shared-presentation --require-gated-presentation
 ```
+
+Those two requirement switches define the production smoke contract: runtime
+dispatch, same-device Vulkan RT-to-Minecraft presentation, gated replacement,
+the complete stability window, and current/low/presentation FPS of at least
+1000. The harness applies a 1200 FPS runtime cap automatically, so no separate
+throughput switches are needed.
 
 The smoke gate rejects a run when `first present`, `first complete RT frame`,
 or `RT ACTIVE` occurs after Minecraft hides its loading screen. It also requires
@@ -224,11 +249,13 @@ For world-dependent smoke assertions, the harness reuses the managed save
 `mcvulkanrt-smoke-reuse` after the first run. Use `--fresh-smoke-world` when a
 new disposable world is required.
 
-For manual acceptance, keep the same expected-marker requirements and add
-`--hold-after-markers` with a longer `--timeout`. The harness keeps Minecraft
-alive after the RT markers are observed, then still terminates it at the timeout.
-
-The smoke harness must only terminate the Java process it starts.
+The harness observes the complete 30-second default window and then closes the
+exact Java `Popen` instance it launched, including on failed gates and exceptional
+exits. Use `--timeout 15` for the shortest supported smoke, or the explicit
+`--leave-launched-client-running` diagnostic option when the client must remain
+open. Cleanup never terminates by executable name or touches an existing client.
+Before launch, `jcmd -l` must also confirm that no Minecraft JVM already owns the
+same game directory, so `latest.log` and process-lifecycle evidence remain isolated.
 
 GPU-to-GPU presentation experiments are opt-in and should be run only after the
 scene gate is understood:

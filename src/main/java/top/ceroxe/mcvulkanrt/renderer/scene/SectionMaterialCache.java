@@ -8,15 +8,18 @@ import java.util.Set;
 /**
  * 帧末 batch 消费后的 renderer material cache。
  *
- * <p>cache 保存的是压缩后的 section snapshot，不保存 Minecraft 对象，也不暴露可变
- * 内部 Map。后续 meshlet / BLAS builder 应从这里读取稳定编码，而不是重新扫描世界。</p>
+ * <p>The production renderer stores only fixed-size per-section material
+ * ownership summaries. Full encoded voxel palettes remain available through
+ * the explicit legacy/test entry points, but the RT frame path must not retain
+ * a second copy of terrain already represented by SectionTriangleMesh and the
+ * native material table.</p>
  */
 public final class SectionMaterialCache {
     private final Object lock = new Object();
     private final SceneCacheBudget budget;
-    private final Map<SectionKey, SectionEncodedSnapshot> sections = new LinkedHashMap<>(16, 0.75f, true);
+    private final Map<SectionKey, MaterialSectionOwnership> sections = new LinkedHashMap<>(16, 0.75f, true);
     private long appliedBatches;
-    private long encodedSections;
+    private long updatedSections;
     private long removedSections;
     private long evictedSections;
     private long cachedEstimatedBytes;
@@ -56,6 +59,19 @@ public final class SectionMaterialCache {
         return applyPreparedInternal(batch, encodedBatch, batchFacts);
     }
 
+    /** Production entry: commits material ownership without encoding voxel palettes. */
+    public ApplyResult applyMaterialUpdates(
+            SceneUpdateBatch batch,
+            Set<SectionKey> updatedSections,
+            MaterialFacts batchFacts
+    ) {
+        Objects.requireNonNull(batch, "batch");
+        Objects.requireNonNull(updatedSections, "updatedSections");
+        batchFacts = Objects.requireNonNull(batchFacts, "batchFacts");
+        requirePreparedKeys(batch.sectionSnapshots().keySet(), updatedSections, "updatedSections");
+        return applyInternal(batch, updatedSections, Map.of(), batchFacts, false);
+    }
+
     private ApplyResult applyPreparedInternal(
             SceneUpdateBatch batch,
             Map<SectionKey, SectionEncodedSnapshot> encodedBatch,
@@ -65,7 +81,17 @@ public final class SectionMaterialCache {
         Objects.requireNonNull(encodedBatch, "encodedBatch");
         batchFacts = Objects.requireNonNull(batchFacts, "batchFacts");
         requirePreparedKeys(batch.sectionSnapshots().keySet(), encodedBatch.keySet(), "encodedBatch");
-        int encodedInBatch = 0;
+        return applyInternal(batch, encodedBatch.keySet(), encodedBatch, batchFacts, true);
+    }
+
+    private ApplyResult applyInternal(
+            SceneUpdateBatch batch,
+            Set<SectionKey> updatedBatch,
+            Map<SectionKey, SectionEncodedSnapshot> diagnosticEncodedBatch,
+            MaterialFacts batchFacts,
+            boolean retainDiagnosticEncoding
+    ) {
+        int updatedInBatch = 0;
         int removedInBatch = 0;
         int evictedInBatch = 0;
         synchronized (lock) {
@@ -77,24 +103,28 @@ public final class SectionMaterialCache {
                 removedInBatch = removeSections(batch.removedSections());
             }
 
-            for (Map.Entry<SectionKey, SectionEncodedSnapshot> entry : encodedBatch.entrySet()) {
-                replaceSection(entry.getKey(), entry.getValue());
-                encodedInBatch++;
+            for (SectionKey key : updatedBatch) {
+                SectionEncodedSnapshot encoded = diagnosticEncodedBatch.get(key);
+                replaceSection(key, new MaterialSectionOwnership(
+                        retainDiagnosticEncoding ? encoded : null,
+                        retainDiagnosticEncoding ? encoded.estimatedBytes() : MaterialFacts.ESTIMATED_BYTES_PER_SECTION
+                ));
+                updatedInBatch++;
             }
-            evictedInBatch = evictUntilWithinBudget(encodedBatch.keySet());
+            evictedInBatch = evictUntilWithinBudget(updatedBatch);
 
             if (batch.hasChanges()) {
                 appliedBatches++;
             }
-            encodedSections += encodedInBatch;
+            updatedSections += updatedInBatch;
             removedSections += removedInBatch;
             latestBatchFacts = batchFacts;
             return new ApplyResult(
                     appliedBatches,
-                    encodedInBatch,
+                    updatedInBatch,
                     removedInBatch,
                     sections.size(),
-                    encodedSections,
+                    updatedSections,
                     removedSections,
                     evictedInBatch,
                     evictedSections,
@@ -104,14 +134,16 @@ public final class SectionMaterialCache {
                     cachedEstimatedBytes > budget.materialBytes(),
                     fullResyncClears,
                     batchFacts,
-                    encodedBatch
+                    updatedBatch,
+                    diagnosticEncodedBatch
             );
         }
     }
 
     public SectionEncodedSnapshot snapshot(SectionKey key) {
         synchronized (lock) {
-            return sections.get(key);
+            MaterialSectionOwnership section = sections.get(key);
+            return section == null ? null : section.diagnosticEncoded();
         }
     }
 
@@ -120,7 +152,7 @@ public final class SectionMaterialCache {
             return new Summary(
                     sections.size(),
                     appliedBatches,
-                    encodedSections,
+                    updatedSections,
                     removedSections,
                     evictedSections,
                     cachedEstimatedBytes,
@@ -133,19 +165,19 @@ public final class SectionMaterialCache {
         }
     }
 
-    private void replaceSection(SectionKey key, SectionEncodedSnapshot encoded) {
-        SectionEncodedSnapshot previous = sections.put(key, encoded);
+    private void replaceSection(SectionKey key, MaterialSectionOwnership section) {
+        MaterialSectionOwnership previous = sections.put(key, section);
         if (previous != null) {
             cachedEstimatedBytes -= previous.estimatedBytes();
         }
-        cachedEstimatedBytes += encoded.estimatedBytes();
+        cachedEstimatedBytes += section.estimatedBytes();
         peakCachedEstimatedBytes = Math.max(peakCachedEstimatedBytes, cachedEstimatedBytes);
     }
 
     private int removeSections(Set<SectionKey> removedSectionKeys) {
         int removedInBatch = 0;
         for (SectionKey key : removedSectionKeys) {
-            SectionEncodedSnapshot removed = sections.remove(key);
+            MaterialSectionOwnership removed = sections.remove(key);
             if (removed != null) {
                 cachedEstimatedBytes -= removed.estimatedBytes();
                 removedInBatch++;
@@ -160,11 +192,11 @@ public final class SectionMaterialCache {
             boolean evicted = false;
             var iterator = sections.entrySet().iterator();
             while (iterator.hasNext()) {
-                Map.Entry<SectionKey, SectionEncodedSnapshot> entry = iterator.next();
+                Map.Entry<SectionKey, MaterialSectionOwnership> entry = iterator.next();
                 if (protectedKeys.contains(entry.getKey())) {
                     continue;
                 }
-                SectionEncodedSnapshot removed = entry.getValue();
+                MaterialSectionOwnership removed = entry.getValue();
                 iterator.remove();
                 cachedEstimatedBytes -= removed.estimatedBytes();
                 evictedInBatch++;
@@ -187,10 +219,10 @@ public final class SectionMaterialCache {
 
     public record ApplyResult(
             long appliedBatches,
-            int encodedInBatch,
+            int updatedInBatch,
             int removedInBatch,
             int cachedSections,
-            long totalEncodedSections,
+            long totalUpdatedSections,
             long totalRemovedSections,
             int evictedInBatch,
             long totalEvictedSections,
@@ -200,12 +232,32 @@ public final class SectionMaterialCache {
             boolean overBudget,
             long fullResyncClears,
             MaterialFacts materialFacts,
+            Set<SectionKey> updatedSections,
             Map<SectionKey, SectionEncodedSnapshot> encodedSections
     ) {
         public ApplyResult {
             materialFacts = Objects.requireNonNull(materialFacts, "materialFacts");
+            updatedSections = Set.copyOf(Objects.requireNonNull(updatedSections, "updatedSections"));
             encodedSections = Map.copyOf(Objects.requireNonNull(encodedSections, "encodedSections"));
+            if (!updatedSections.containsAll(encodedSections.keySet())) {
+                throw new IllegalArgumentException("diagnostic encoded sections must be updated sections");
+            }
         }
+
+        /** Compatibility constructor for explicit encoded/test callers. */
+        public ApplyResult(
+                long appliedBatches, int updatedInBatch, int removedInBatch, int cachedSections,
+                long totalUpdatedSections, long totalRemovedSections, int evictedInBatch,
+                long totalEvictedSections, long cachedEstimatedBytes, long peakCachedEstimatedBytes,
+                long budgetBytes, boolean overBudget, long fullResyncClears, MaterialFacts materialFacts,
+                Map<SectionKey, SectionEncodedSnapshot> encodedSections
+        ) {
+            this(appliedBatches, updatedInBatch, removedInBatch, cachedSections, totalUpdatedSections,
+                    totalRemovedSections, evictedInBatch, totalEvictedSections, cachedEstimatedBytes,
+                    peakCachedEstimatedBytes, budgetBytes, overBudget, fullResyncClears, materialFacts,
+                    encodedSections.keySet(), encodedSections);
+        }
+
     }
 
     public record MaterialFacts(
@@ -218,6 +270,7 @@ public final class SectionMaterialCache {
             long mapColorBlocks,
             long missingMapColorVisibleBlocks
     ) {
+        static final long ESTIMATED_BYTES_PER_SECTION = Long.BYTES * 8L;
         public MaterialFacts {
             if ((sections | blocks | visibleBlocks | airBlocks | fluidBlocks | emissiveBlocks
                     | mapColorBlocks | missingMapColorVisibleBlocks) < 0L) {
@@ -242,6 +295,13 @@ public final class SectionMaterialCache {
             Objects.requireNonNull(encodedSection, "encodedSection");
             Builder builder = new Builder();
             builder.add(encodedSection);
+            return builder.build();
+        }
+
+        public static MaterialFacts fromSnapshot(SectionVoxelSnapshot snapshot) {
+            Objects.requireNonNull(snapshot, "snapshot");
+            Builder builder = new Builder();
+            builder.add(snapshot);
             return builder.build();
         }
 
@@ -309,6 +369,19 @@ public final class SectionMaterialCache {
                 }
             }
 
+            private void add(SectionVoxelSnapshot snapshot) {
+                sections++;
+                for (int index = 0; index < SectionVoxelSnapshot.BLOCKS_PER_SECTION; index++) {
+                    addRepeatedBlock(
+                            snapshot.fluidAmountAtLinearIndex(index),
+                            snapshot.mapColorAtLinearIndex(index),
+                            snapshot.lightEmissionAtLinearIndex(index),
+                            snapshot.materialFlagsAtLinearIndex(index),
+                            1
+                    );
+                }
+            }
+
             private void addRepeatedBlock(
                     int fluidAmount,
                     int mapColor,
@@ -359,7 +432,7 @@ public final class SectionMaterialCache {
     public record Summary(
             int cachedSections,
             long appliedBatches,
-            long totalEncodedSections,
+            long totalUpdatedSections,
             long totalRemovedSections,
             long totalEvictedSections,
             long cachedEstimatedBytes,
@@ -376,7 +449,7 @@ public final class SectionMaterialCache {
         public String asLogFragment() {
             return "cachedSections=" + cachedSections
                     + ", appliedBatches=" + appliedBatches
-                    + ", totalEncodedSections=" + totalEncodedSections
+                    + ", totalMaterialSectionUpdates=" + totalUpdatedSections
                     + ", totalRemovedSections=" + totalRemovedSections
                     + ", materialEvictedSections=" + totalEvictedSections
                     + ", materialCachedBytes=" + cachedEstimatedBytes
@@ -385,6 +458,17 @@ public final class SectionMaterialCache {
                     + ", materialOverBudget=" + overBudget
                     + ", fullResyncClears=" + fullResyncClears
                     + ", " + latestBatchFacts.asLogFragment();
+        }
+    }
+
+    private record MaterialSectionOwnership(
+            SectionEncodedSnapshot diagnosticEncoded,
+            long estimatedBytes
+    ) {
+        private MaterialSectionOwnership {
+            if (estimatedBytes <= 0L) {
+                throw new IllegalArgumentException("material section estimate must be positive");
+            }
         }
     }
 }

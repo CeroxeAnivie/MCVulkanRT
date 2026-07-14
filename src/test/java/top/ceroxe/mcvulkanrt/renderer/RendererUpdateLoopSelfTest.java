@@ -38,6 +38,7 @@ public final class RendererUpdateLoopSelfTest {
         sceneBackedPendingWorkResolvesOnlyLatestResidentGeneration();
         periodicallyDrainsOldestSectionToAvoidCameraPriorityStarvation();
         keepsBackpressuredRequeuesEligibleForFairDrain();
+        coalescesBootstrapNeighborLaneUntilDirectWorkSettles();
         streamsGeometryBeforePendingChunkNeighborsSettle();
         preservesBatchSourceAcrossPendingWorkSplitsAndRequeues();
         keepsPumpingPendingWorkOnEmptySceneFrames();
@@ -133,9 +134,9 @@ public final class RendererUpdateLoopSelfTest {
 
             database.replaceChunkSnapshot(new ChunkSnapshot(key.chunkKey(), 0, List.of(recoloredSection(key, 55, 0x336699))));
             RendererFrameUpdate materialOnly = drainUntil(loop, update -> update.hasChanges()
-                    && update.materialResult().encodedInBatch() == 1, "material-only section update should drain");
+                    && update.materialResult().updatedInBatch() == 1, "material-only section update should drain");
 
-            require(materialOnly.materialResult().encodedInBatch() == 1,
+            require(materialOnly.materialResult().updatedInBatch() == 1,
                     "material-only update should refresh section material payload");
             require(materialOnly.geometryResult().builtInBatch() == 0,
                     "material-only update must not rebuild section geometry");
@@ -356,12 +357,10 @@ public final class RendererUpdateLoopSelfTest {
             loop.endDynamicFrameCollection();
 
             RendererFrameUpdate repeated = loop.drainFrameUpdates();
-            require(repeated.hasDynamicSceneUpdate(),
-                    "environment gameTime/partialTicks churn should keep animated cloud/fog SSBO data live");
+            require(!repeated.hasDynamicSceneUpdate(),
+                    "environment gameTime/partialTicks churn must remain frame-uniform work, not dynamic SSBO work");
             require(!repeated.commitPlan().hasWorldTlasWork(),
                     "environment clock animation must not enter the world TLAS path");
-            require(repeated.dynamicScene().revision() == first.dynamicScene().revision() + 1L,
-                    "environment clock animation should advance dynamic scene revisions without gaps");
 
             loop.updateFrameState(frameState(32L, 1280, 720));
             loop.beginDynamicFrameCollection();
@@ -373,8 +372,6 @@ public final class RendererUpdateLoopSelfTest {
             require(changed.hasDynamicSceneUpdate(), "visible weather payload changes must still reach RT");
             require(!changed.commitPlan().hasWorldTlasWork(),
                     "visible weather payload changes must remain a dynamic SSBO update");
-            require(changed.dynamicScene().revision() == repeated.dynamicScene().revision() + 1L,
-                    "weather alpha changes should advance after animated environment frames");
         }
     }
 
@@ -621,6 +618,42 @@ public final class RendererUpdateLoopSelfTest {
         SceneUpdateBatch blockDrain = work.drainFrame(1, frameStateAt(44L, 0.0D, 72.0D, 0.0D));
         require(blockDrain.hasBatchBlockMutationSource(), "block mutation batch should keep interaction source");
         require(!blockDrain.hasBatchChunkStreamingSource(), "pure block mutation should not be classified as streaming");
+    }
+
+    private static void coalescesBootstrapNeighborLaneUntilDirectWorkSettles() {
+        RendererUpdateLoop.PendingSceneWork work = new RendererUpdateLoop.PendingSceneWork();
+        SectionVoxelSnapshot direct = filledSection(new SectionKey(2, 4, 2), 120);
+        SectionVoxelSnapshot neighbor = filledSection(new SectionKey(3, 4, 2), 121);
+        work.ingest(batchWithSectionSources(Map.of(
+                direct, SceneUpdateBatch.sourceFlagsForDirectContent(
+                        SceneUpdateBatch.sourceFlagsForChunkStreaming()
+                ),
+                neighbor, SceneUpdateBatch.sourceFlagsForNeighborDependency(
+                        SceneUpdateBatch.sourceFlagsForChunkStreaming()
+                )
+        )));
+
+        RendererFrameState frame = frameStateAt(47L, 32.0D, 72.0D, 32.0D);
+        SceneUpdateBatch directDrain = work.drainFrame(8, frame, Set.of(), true, true);
+        require(directDrain.sectionSnapshots().keySet().equals(Set.of(direct.key())),
+                "bootstrap direct lane must not submit neighbor-only transitional geometry");
+        SceneUpdateBatch blockedNeighbor = work.drainFrame(8, frame, Set.of(), true, true);
+        require(blockedNeighbor.sectionSnapshots().isEmpty(),
+                "direct CPU backlog must retain the coalesced neighbor slot");
+        require(work.pendingSectionSnapshots() == 1,
+                "blocked neighbor work must remain in one persistent slot");
+
+        SectionVoxelSnapshot latestNeighbor = filledSection(neighbor.key(), 122);
+        work.ingest(batchWithSectionSources(Map.of(
+                latestNeighbor, SceneUpdateBatch.sourceFlagsForNeighborDependency(
+                        SceneUpdateBatch.sourceFlagsForChunkStreaming()
+                )
+        )));
+        SceneUpdateBatch settledNeighbor = work.drainFrame(8, frame, Set.of(), true, false);
+        require(settledNeighbor.sectionSnapshots().get(neighbor.key()).blockStateIdAtLinearIndex(0) == 122,
+                "settled neighbor lane must publish only the latest coalesced source");
+        require(work.pendingSectionSnapshots() == 0,
+                "settled neighbor lane must make forward progress after direct work clears");
     }
 
     private static void streamsGeometryBeforePendingChunkNeighborsSettle() {
@@ -919,8 +952,8 @@ public final class RendererUpdateLoopSelfTest {
             require(cached == null, "scene database should not keep already drained pending work");
 
             RendererFrameUpdate built = drainUntil(loop, update -> update.hasChanges()
-                    && update.materialResult().encodedSections().containsKey(second), "newest replacement should be built");
-            require(built.materialResult().encodedSections().get(second).blockStatePalette()[0] == 99,
+                    && update.materialResult().updatedSections().contains(second), "newest replacement should be built");
+            require(built.batch().sectionSnapshots().get(second).blockStateIdAtLinearIndex(0) == 99,
                     "queued renderer work should use the newest section snapshot");
             require(meshCache.snapshot(first) == null, "removed stale section must not be resurrected by an old build");
         }
@@ -1252,6 +1285,26 @@ public final class RendererUpdateLoopSelfTest {
                 0L,
                 0L,
                 sourceFlags
+        );
+    }
+
+    private static SceneUpdateBatch batchWithSectionSources(Map<SectionVoxelSnapshot, Integer> sources) {
+        Map<SectionKey, SectionVoxelSnapshot> snapshotMap = new LinkedHashMap<>();
+        Map<SectionKey, Integer> sourceFlags = new LinkedHashMap<>();
+        Set<SectionKey> dirtySections = new java.util.LinkedHashSet<>();
+        Set<ChunkKey> dirtyChunks = new java.util.LinkedHashSet<>();
+        int batchFlags = 0;
+        for (Map.Entry<SectionVoxelSnapshot, Integer> entry : sources.entrySet()) {
+            SectionVoxelSnapshot snapshot = entry.getKey();
+            snapshotMap.put(snapshot.key(), snapshot);
+            sourceFlags.put(snapshot.key(), entry.getValue());
+            dirtySections.add(snapshot.key());
+            dirtyChunks.add(snapshot.key().chunkKey());
+            batchFlags |= entry.getValue();
+        }
+        return new SceneUpdateBatch(
+                dirtySections, dirtyChunks, Set.of(), Set.of(), snapshotMap, false,
+                dirtySections.size(), 0L, 1L, 1L, 0L, 0L, 0L, batchFlags, sourceFlags
         );
     }
 

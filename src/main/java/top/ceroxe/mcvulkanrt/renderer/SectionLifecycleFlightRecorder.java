@@ -1,0 +1,181 @@
+package top.ceroxe.mcvulkanrt.renderer;
+
+import jdk.jfr.Category;
+import jdk.jfr.Event;
+import jdk.jfr.Label;
+import jdk.jfr.Name;
+import jdk.jfr.StackTrace;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
+
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * Smoke-only structured evidence for one section payload crossing producer,
+ * CPU-build and native-admission ownership boundaries.
+ *
+ * <p>Aggregate counters cannot distinguish a genuine block revision from two
+ * producers observing the same Minecraft section. Every event therefore keeps
+ * the section coordinate, JVM identity of the immutable snapshot, renderer
+ * content revision and worker generation as independent correlation axes. The
+ * recorder is completely dormant outside causality smoke runs and deliberately
+ * omits stack traces and strings from the hot path.</p>
+ */
+public final class SectionLifecycleFlightRecorder {
+    public static final int SOURCE_UNKNOWN = 0;
+    public static final int SOURCE_VANILLA_COMPILE = 1;
+    public static final int SOURCE_FOREGROUND_COMPILED = 2;
+    public static final int SOURCE_ASYNC_FALLBACK = 3;
+    public static final int SOURCE_RENDER_DIRTY = 4;
+    public static final int SOURCE_BLOCK_MUTATION = 5;
+
+    public static final int STAGE_SOURCE_CAPTURED = 1;
+    public static final int STAGE_SOURCE_PUBLISHED = 2;
+    public static final int STAGE_SOURCE_REJECTED = 3;
+    public static final int STAGE_INBOX_DRAINED = 4;
+    public static final int STAGE_SCENE_PUBLISHED = 5;
+    public static final int STAGE_CPU_TICKET = 6;
+    public static final int STAGE_CPU_QUEUE_SUBMIT = 7;
+    public static final int STAGE_CPU_QUEUE_SUPERSEDE = 8;
+    public static final int STAGE_CPU_WORK_START = 9;
+    public static final int STAGE_CPU_WORK_COMPLETE = 10;
+    public static final int STAGE_CPU_WORK_SUPERSEDED = 11;
+    public static final int STAGE_CPU_COMMIT = 12;
+    public static final int STAGE_CPU_COMMIT_STALE = 13;
+    public static final int STAGE_BLAS_ENQUEUE = 14;
+    public static final int STAGE_CPU_INPUT_COALESCED = 15;
+
+    public static final int OUTCOME_ACCEPTED = 1;
+    public static final int OUTCOME_REPLACED = 2;
+    public static final int OUTCOME_STALE = 3;
+    public static final int OUTCOME_FAILED = 4;
+
+    private static final boolean ENABLED = Boolean.getBoolean("mcvulkanrt.takeoverFlightRecorder.enabled");
+    private static final long DEFAULT_MAX_EVENTS = 262_144L;
+    private static final long MAX_EVENTS = positiveLongProperty(
+            "mcvulkanrt.takeoverFlightRecorder.sectionLifecycleMaxEvents",
+            DEFAULT_MAX_EVENTS
+    );
+    private static final AtomicLong ATTEMPTS = new AtomicLong();
+    private static final AtomicLong COMMITTED = new AtomicLong();
+    private static final AtomicLong DROPPED = new AtomicLong();
+
+    private SectionLifecycleFlightRecorder() {
+    }
+
+    public static void record(
+            int stage,
+            int source,
+            int outcome,
+            SectionVoxelSnapshot snapshot,
+            long generation,
+            long contentRevision,
+            long relatedGeneration,
+            int sourceFlags,
+            int queueDepth,
+            long value
+    ) {
+        if (!ENABLED || snapshot == null) {
+            return;
+        }
+        record(
+                stage,
+                source,
+                outcome,
+                snapshot.key(),
+                System.identityHashCode(snapshot),
+                generation,
+                contentRevision,
+                relatedGeneration,
+                sourceFlags,
+                queueDepth,
+                value
+        );
+    }
+
+    public static void record(
+            int stage,
+            int source,
+            int outcome,
+            SectionKey key,
+            int snapshotIdentity,
+            long generation,
+            long contentRevision,
+            long relatedGeneration,
+            int sourceFlags,
+            int queueDepth,
+            long value
+    ) {
+        if (!ENABLED || key == null) {
+            return;
+        }
+        long sequence = ATTEMPTS.incrementAndGet();
+        if (sequence > MAX_EVENTS) {
+            DROPPED.incrementAndGet();
+            return;
+        }
+        SectionLifecycleEvent event = new SectionLifecycleEvent();
+        if (!event.isEnabled()) {
+            return;
+        }
+        event.sequence = sequence;
+        event.stage = stage;
+        event.source = source;
+        event.outcome = outcome;
+        event.sectionX = key.x();
+        event.sectionY = key.y();
+        event.sectionZ = key.z();
+        event.snapshotIdentity = snapshotIdentity;
+        event.generation = generation;
+        event.contentRevision = contentRevision;
+        event.relatedGeneration = relatedGeneration;
+        event.sourceFlags = sourceFlags;
+        event.queueDepth = queueDepth;
+        event.value = value;
+        event.droppedBefore = DROPPED.get();
+        event.commit();
+        COMMITTED.incrementAndGet();
+    }
+
+    public static String summary() {
+        return "sectionLifecycleJfr{attempts=" + ATTEMPTS.get()
+                + ", committed=" + COMMITTED.get()
+                + ", dropped=" + DROPPED.get()
+                + ", maxEvents=" + MAX_EVENTS + '}';
+    }
+
+    private static long positiveLongProperty(String property, long defaultValue) {
+        String configured = System.getProperty(property);
+        if (configured == null || configured.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            long value = Long.parseLong(configured);
+            return value > 0L ? value : defaultValue;
+        } catch (NumberFormatException ignored) {
+            return defaultValue;
+        }
+    }
+
+    @Name("top.ceroxe.mcvulkanrt.SectionLifecycle")
+    @Label("RT Section Lifecycle")
+    @Category({"MCVulkanRT", "Causality"})
+    @StackTrace(false)
+    static final class SectionLifecycleEvent extends Event {
+        long sequence;
+        int stage;
+        int source;
+        int outcome;
+        int sectionX;
+        int sectionY;
+        int sectionZ;
+        int snapshotIdentity;
+        long generation;
+        long contentRevision;
+        long relatedGeneration;
+        int sourceFlags;
+        int queueDepth;
+        long value;
+        long droppedBefore;
+    }
+}

@@ -2,7 +2,11 @@ package top.ceroxe.mcvulkanrt.mixin;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import com.mojang.blaze3d.systems.GpuSurface;
+import com.mojang.blaze3d.systems.SurfaceException;
+import com.mojang.blaze3d.vulkan.VulkanGpuSurface;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -12,9 +16,17 @@ import top.ceroxe.mcvulkanrt.diagnostics.SmokeCameraPoseController;
 import top.ceroxe.mcvulkanrt.diagnostics.SmokeScreenshotCapture;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftFramePacingPolicy;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftRenderFrameTiming;
+import top.ceroxe.mcvulkanrt.renderer.VulkanSurfaceFrameTransaction;
+import top.ceroxe.mcvulkanrt.renderer.VulkanPresentScheduler;
+import top.ceroxe.mcvulkanrt.mixin.accessor.GpuSurfaceAccessor;
+import top.ceroxe.mcvulkanrt.MCVulkanRT;
 
 @Mixin(value = Minecraft.class, remap = false)
 public abstract class MinecraftMixin {
+    @Shadow private GpuSurface windowSurface;
+    @Shadow private boolean windowSurfaceNeedsReconfiguring;
+    @Shadow private boolean surfaceIsInvalid;
+
     @Inject(
             method = "setLevel(Lnet/minecraft/client/multiplayer/ClientLevel;)V",
             at = @At("HEAD"),
@@ -40,7 +52,11 @@ public abstract class MinecraftMixin {
     @Inject(method = "renderFrame(Z)V", at = @At("HEAD"), remap = false)
     private void mcvulkanrt$beforeRenderFrame(boolean tick, CallbackInfo callbackInfo) {
         Minecraft minecraft = (Minecraft) (Object) this;
+        if (((GpuSurfaceAccessor) (Object) windowSurface).mcvulkanrt$backend() instanceof VulkanGpuSurface vulkanSurface) {
+            VulkanPresentScheduler.applyPendingFailureOnRenderThread(vulkanSurface);
+        }
         MinecraftRenderFrameTiming.beginFrame();
+        VulkanSurfaceFrameTransaction.beginFrame();
         SmokeCameraPoseController.beforeRenderFrame(minecraft);
         RenderObservationHooks.frameThrottleState(minecraft);
         RenderObservationHooks.frameStart(tick);
@@ -94,6 +110,27 @@ public abstract class MinecraftMixin {
     )
     private void mcvulkanrt$afterSurfaceAcquire(boolean tick, CallbackInfo callbackInfo) {
         MinecraftRenderFrameTiming.endStage(MinecraftRenderFrameTiming.Stage.ACQUIRE);
+    }
+
+    @org.spongepowered.asm.mixin.injection.Redirect(
+            method = "renderFrame(Z)V",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lcom/mojang/blaze3d/systems/GpuSurface;acquireNextTexture()V"
+            ),
+            remap = false
+    )
+    private void mcvulkanrt$delayVulkanSurfaceAcquire(GpuSurface surface) throws SurfaceException {
+        boolean vulkanSurface = ((GpuSurfaceAccessor) (Object) surface).mcvulkanrt$backend() instanceof VulkanGpuSurface;
+        boolean deferredAcquireOwner = vulkanSurface
+                && VulkanPresentScheduler.canOwnDeferredAcquire((VulkanGpuSurface) ((GpuSurfaceAccessor) (Object) surface).mcvulkanrt$backend());
+        if (VulkanSurfaceFrameTransaction.deferInitialAcquire(
+                deferredAcquireOwner,
+                MCVulkanRT.renderer().hasCommittedRenderReplacementFrame()
+        )) {
+            return;
+        }
+        surface.acquireNextTexture();
     }
 
     @Inject(
@@ -195,6 +232,49 @@ public abstract class MinecraftMixin {
     )
     private void mcvulkanrt$afterGameRendererRender(boolean tick, CallbackInfo callbackInfo) {
         MinecraftRenderFrameTiming.endStage(MinecraftRenderFrameTiming.Stage.GAME_RENDER);
+        Minecraft minecraft = (Minecraft) (Object) this;
+        mcvulkanrt$acquireDeferredVulkanSurfaceAtPresentBoundary(minecraft);
+    }
+
+    private void mcvulkanrt$acquireDeferredVulkanSurfaceAtPresentBoundary(Minecraft minecraft) {
+        if (!VulkanSurfaceFrameTransaction.requiresLateAcquire()) {
+            return;
+        }
+        if (surfaceIsInvalid || minecraft.getWindow().isMinimized()) {
+            VulkanSurfaceFrameTransaction.recordLateAcquireFailure();
+            return;
+        }
+        GpuSurface surface = minecraft.windowSurface();
+        if (surface.isAcquired()) {
+            VulkanSurfaceFrameTransaction.recordAlreadyAcquiredAtLateBoundary();
+            return;
+        }
+        MinecraftRenderFrameTiming.beginStage(MinecraftRenderFrameTiming.Stage.ACQUIRE);
+        VulkanSurfaceFrameTransaction.recordLateAcquireAttempt();
+        try {
+            surface.acquireNextTexture();
+            VulkanSurfaceFrameTransaction.recordLateAcquireSuccess();
+        } catch (SurfaceException exception) {
+            if (VulkanSurfaceFrameTransaction.completeLateAcquireUnavailable(surface.isAcquired())) {
+                /*
+                 * VK_NOT_READY is backpressure, not a damaged swapchain.  The
+                 * vanilla renderFrame guards below naturally skip its blit and
+                 * present because GpuSurface has not acquired an image.
+                 */
+                return;
+            }
+            /* Exact MC recovery state, now applied at the deferred boundary. */
+            MCVulkanRT.LOGGER.warn(
+                    "Couldn't acquire deferred Vulkan surface texture with config {}: {}",
+                    surface.currentConfiguration(),
+                    exception
+            );
+            surfaceIsInvalid = true;
+            windowSurfaceNeedsReconfiguring = true;
+            VulkanSurfaceFrameTransaction.recordLateAcquireFailure();
+        } finally {
+            MinecraftRenderFrameTiming.endStage(MinecraftRenderFrameTiming.Stage.ACQUIRE);
+        }
     }
 
     @Inject(
@@ -206,6 +286,14 @@ public abstract class MinecraftMixin {
             remap = false
     )
     private void mcvulkanrt$beforeSurfaceBlit(boolean tick, CallbackInfo callbackInfo) {
+        if (VulkanSurfaceFrameTransaction.consumeLateAcquirePresentationBoundary()) {
+            Minecraft minecraft = (Minecraft) (Object) this;
+            if (!MCVulkanRT.renderer().presentDeferredMinecraftVulkanFrame(
+                    minecraft.gameRenderer.mainRenderTarget()
+            )) {
+                MCVulkanRT.LOGGER.warn("rt deferred Vulkan presentation mailbox was unavailable at surface blit");
+            }
+        }
         MinecraftRenderFrameTiming.beginStage(MinecraftRenderFrameTiming.Stage.SURFACE_BLIT);
     }
 
@@ -272,7 +360,7 @@ public abstract class MinecraftMixin {
         MinecraftRenderFrameTiming.endStage(MinecraftRenderFrameTiming.Stage.SUBMIT);
     }
 
-    @Inject(
+    @org.spongepowered.asm.mixin.injection.Redirect(
             method = "renderFrame(Z)V",
             at = @At(
                     value = "INVOKE",
@@ -280,21 +368,25 @@ public abstract class MinecraftMixin {
             ),
             remap = false
     )
-    private void mcvulkanrt$beforeSurfacePresent(boolean tick, CallbackInfo callbackInfo) {
+    private void mcvulkanrt$presentOnDedicatedVulkanQueueWhenAvailable(GpuSurface surface) {
+        /*
+         * This redirect is the only unambiguous outer-frame ownership point
+         * for WSI present. Instrumenting the original invoke around a redirect
+         * can accidentally include later tail work depending on transformer
+         * ordering, so time the actual scheduler transfer or vkQueuePresentKHR
+         * call here. It is smoke-only timing state and allocates nothing.
+         */
         MinecraftRenderFrameTiming.beginStage(MinecraftRenderFrameTiming.Stage.SURFACE_PRESENT);
-    }
-
-    @Inject(
-            method = "renderFrame(Z)V",
-            at = @At(
-                    value = "INVOKE",
-                    target = "Lcom/mojang/blaze3d/systems/GpuSurface;present()V",
-                    shift = At.Shift.AFTER
-            ),
-            remap = false
-    )
-    private void mcvulkanrt$afterSurfacePresent(boolean tick, CallbackInfo callbackInfo) {
-        MinecraftRenderFrameTiming.endStage(MinecraftRenderFrameTiming.Stage.SURFACE_PRESENT);
+        try {
+            if (((GpuSurfaceAccessor) (Object) surface).mcvulkanrt$backend() instanceof VulkanGpuSurface vulkanSurface
+                    && VulkanPresentScheduler.enqueue(vulkanSurface)) {
+                ((GpuSurfaceAccessor) (Object) surface).mcvulkanrt$setImageAcquired(false);
+                return;
+            }
+            surface.present();
+        } finally {
+            MinecraftRenderFrameTiming.endStage(MinecraftRenderFrameTiming.Stage.SURFACE_PRESENT);
+        }
     }
 
     @Inject(
@@ -411,5 +503,6 @@ public abstract class MinecraftMixin {
             MinecraftRenderFrameTiming.endStage(MinecraftRenderFrameTiming.Stage.FRAME_END_HOOK);
         }
         MinecraftRenderFrameTiming.endFrame();
+        VulkanSurfaceFrameTransaction.endFrame();
     }
 }

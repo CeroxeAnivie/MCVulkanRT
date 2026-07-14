@@ -222,7 +222,7 @@ final class RtCommandContext implements AutoCloseable {
                 long recordNanos = System.nanoTime() - recordStartNanos;
                 recordCommandHostTiming(acquireWaitNanos, recordNanos, "recordOneTime");
                 recorded = true;
-                return new RecordedCommandBuffer(pooledCommandBuffer);
+                return new RecordedCommandBuffer(pooledCommandBuffer, acquireWaitNanos, recordNanos);
             } finally {
                 if (!recorded) {
                     synchronized (this) {
@@ -302,7 +302,9 @@ final class RtCommandContext implements AutoCloseable {
                         pooledFence,
                         submitStart,
                         queueLockAcquiredNanos,
-                        submitCompleteNanos
+                        submitCompleteNanos,
+                        recordings.stream().mapToLong(RecordedCommandBuffer::acquireWaitNanos).sum(),
+                        recordings.stream().mapToLong(RecordedCommandBuffer::recordNanos).sum()
                 );
             } finally {
                 if (!submitted) {
@@ -521,14 +523,12 @@ final class RtCommandContext implements AutoCloseable {
         if (waitNanos < SLOW_HOST_STAGE_NANOS && workNanos < SLOW_HOST_STAGE_NANOS) {
             return;
         }
-        MCVulkanRT.LOGGER.warn(
-                "rt command host stall: T={}ms, thread={}, commandPool=0x{}, stage={}, waitMs={}, workMs={}",
-                RtTakeoverTimeline.elapsedMillis(),
+        RtTakeoverTimeline.logCommandHostStall(
                 Thread.currentThread().getName(),
-                Long.toHexString(commandPool),
+                commandPool,
                 stage,
-                nanosToMillis(waitNanos),
-                nanosToMillis(workNanos)
+                waitNanos,
+                workNanos
         );
     }
 
@@ -672,9 +672,28 @@ final class RtCommandContext implements AutoCloseable {
 
     final class RecordedCommandBuffer implements AutoCloseable {
         private PooledCommandBuffer commandBuffer;
+        private final long acquireWaitNanos;
+        private final long recordNanos;
 
-        private RecordedCommandBuffer(PooledCommandBuffer commandBuffer) {
+        private RecordedCommandBuffer(
+                PooledCommandBuffer commandBuffer,
+                long acquireWaitNanos,
+                long recordNanos
+        ) {
             this.commandBuffer = Objects.requireNonNull(commandBuffer, "commandBuffer");
+            if (acquireWaitNanos < 0L || recordNanos < 0L) {
+                throw new IllegalArgumentException("recorded command timings must not be negative");
+            }
+            this.acquireWaitNanos = acquireWaitNanos;
+            this.recordNanos = recordNanos;
+        }
+
+        private long acquireWaitNanos() {
+            return acquireWaitNanos;
+        }
+
+        private long recordNanos() {
+            return recordNanos;
         }
 
         private synchronized PooledCommandBuffer takeForSubmission() {
@@ -705,6 +724,8 @@ final class RtCommandContext implements AutoCloseable {
         private final long submitStartNanos;
         private final long queueLockAcquiredNanos;
         private final long submitCompleteNanos;
+        private final long commandPoolAcquireWaitNanos;
+        private final long commandRecordNanos;
         private long lastNotReadyPollNanos;
         private long completionObservedNanos;
         private long notReadyPolls;
@@ -722,8 +743,10 @@ final class RtCommandContext implements AutoCloseable {
                     fence,
                     submitStartNanos,
                     queueLockAcquiredNanos,
-                    submitCompleteNanos
-            );
+                    submitCompleteNanos,
+                    0L,
+                    0L
+                );
         }
 
         private AsyncSubmission(
@@ -731,7 +754,9 @@ final class RtCommandContext implements AutoCloseable {
                 PooledFence fence,
                 long submitStartNanos,
                 long queueLockAcquiredNanos,
-                long submitCompleteNanos
+                long submitCompleteNanos,
+                long commandPoolAcquireWaitNanos,
+                long commandRecordNanos
         ) {
             this.commandBuffers = List.copyOf(Objects.requireNonNull(commandBuffers, "commandBuffers"));
             if (this.commandBuffers.isEmpty()) {
@@ -744,6 +769,27 @@ final class RtCommandContext implements AutoCloseable {
             this.submitStartNanos = submitStartNanos;
             this.queueLockAcquiredNanos = queueLockAcquiredNanos;
             this.submitCompleteNanos = submitCompleteNanos;
+            if (commandPoolAcquireWaitNanos < 0L || commandRecordNanos < 0L) {
+                throw new IllegalArgumentException("async submission record timings must not be negative");
+            }
+            this.commandPoolAcquireWaitNanos = commandPoolAcquireWaitNanos;
+            this.commandRecordNanos = commandRecordNanos;
+        }
+
+        long commandPoolAcquireWaitNanos() {
+            return commandPoolAcquireWaitNanos;
+        }
+
+        long commandRecordNanos() {
+            return commandRecordNanos;
+        }
+
+        long queueLockWaitNanos() {
+            return queueLockAcquiredNanos - submitStartNanos;
+        }
+
+        long vkQueueSubmitNanos() {
+            return submitCompleteNanos - queueLockAcquiredNanos;
         }
 
         synchronized boolean pollComplete() {

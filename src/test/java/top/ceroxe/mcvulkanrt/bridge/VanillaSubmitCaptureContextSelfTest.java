@@ -22,6 +22,7 @@ public final class VanillaSubmitCaptureContextSelfTest {
         preservesNestedSubmitOrdering();
         rejectsDuplicateRegistrationAndClearsAtFrameStart();
         sustainsFrameLocalOwnerPressure();
+        keepsSmokeAggregateWindowsIndependentAndBounded();
         System.out.println("VanillaSubmitCaptureContextSelfTest passed");
     }
 
@@ -134,6 +135,24 @@ public final class VanillaSubmitCaptureContextSelfTest {
         System.out.println("Vanilla submit pressure: frames=" + PRESSURE_FRAMES
                 + ", ownersPerFrame=" + OWNERS_PER_FRAME
                 + ", sessionsPerSecond=" + Math.round(expected / elapsedSeconds));
+    }
+
+    private static void keepsSmokeAggregateWindowsIndependentAndBounded() {
+        long captureStart = 10_000_000_000L;
+        long ownerStart = captureStart + 400_000_000L;
+        require(!VanillaSubmitCaptureContext.smokeWindowElapsed(captureStart, captureStart + 999_999_999L),
+                "capture diagnostics must not emit before one complete second");
+        require(VanillaSubmitCaptureContext.smokeWindowElapsed(captureStart, captureStart + 1_000_000_000L),
+                "capture diagnostics must emit at the one-second boundary");
+        require(!VanillaSubmitCaptureContext.smokeWindowElapsed(ownerStart, captureStart + 1_000_000_000L),
+                "owner diagnostics require their own window instead of inheriting capture time");
+        require(VanillaSubmitCaptureContext.smokeWindowElapsed(ownerStart, ownerStart + 1_000_000_000L),
+                "owner diagnostics must become due from their independent start");
+        require(!VanillaSubmitCaptureContext.smokeWindowElapsed(ownerStart + 1_000_000_000L,
+                        ownerStart + 1_000_000_001L),
+                "resetting the owner window after emit must suppress per-frame log storms");
+        require(!VanillaSubmitCaptureContext.smokeWindowElapsed(ownerStart, ownerStart - 1L),
+                "a non-monotonic test clock must fail closed");
     }
 
     private static CameraRenderState camera() {

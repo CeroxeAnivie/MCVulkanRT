@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.Arrays;
 
 /**
  * Renderer-owned scene database 的第一块地基。
@@ -33,11 +34,18 @@ public final class SceneDatabase {
     private final Set<ChunkKey> unloadedChunks = new HashSet<>();
     private final Map<SectionKey, SectionVoxelSnapshot> sectionSnapshots =
             new LinkedHashMap<>(16, 0.75f, true);
+    private final Map<SectionKey, Long> sectionGeometryRevisions = new HashMap<>();
     private final Map<SectionKey, Integer> sectionSourceFlags = new HashMap<>();
-    private final int maxResidentSectionSnapshots;
+    /* Persistent source ownership grows to the largest active RT generation. */
+    private int maxResidentSectionSnapshots;
+    private Set<SectionKey> visibleResidentSections = Set.of();
+    private Set<SectionKey> retainedGenerationSections = Set.of();
     private Set<ChunkKey> visibleResidentChunks = Set.of();
-    private Set<ChunkKey> streamingResidentChunks = Set.of();
+    private final Set<ChunkKey> streamingResidentChunks = new HashSet<>();
     private long sectionDirtyMarks;
+    private long nextSectionGeometryRevision = 1L;
+    /* Monotonic producer revision for consumers that cache resident source membership. */
+    private long residentSectionSourceRevision;
     private long blockMutationMarks;
     private long chunkPacketReplacementMarks;
     private long chunkSnapshotReplacements;
@@ -50,6 +58,13 @@ public final class SceneDatabase {
     private long evictedResidentSections;
     private long blockedEvictionPasses;
     private EvictionClassification lastBlockedEviction = EvictionClassification.empty();
+    /* Removal provenance is aggregate-only and is emitted from smoke snapshots, never per event. */
+    private long foregroundOmissionRemovals;
+    private long columnReconciliationRemovals;
+    private long explicitRenderDirtyRemovals;
+    private long explicitBlockMutationRemovals;
+    private long sourceEvictionRemovals;
+    private long chunkUnloadRemovals;
 
     public SceneDatabase() {
         this(configuredResidentSectionCapacity());
@@ -275,7 +290,8 @@ public final class SceneDatabase {
                         incomingSections,
                         SceneUpdateBatch.sourceFlagsForChunkStreaming(),
                         false,
-                        neighborDirtySources
+                        neighborDirtySources,
+                        RemovalProducer.COLUMN_RECONCILIATION
                 );
                 sectionSnapshotRemovals += removed;
                 if (changed || removed > 0) {
@@ -298,14 +314,24 @@ public final class SceneDatabase {
      * simply outside the current foreground transaction. Requested keys omitted from the extracted payload
      * are genuine air/removal results and are removed explicitly.</p>
      */
-    public void replaceForegroundSectionSnapshots(
+    /**
+     * Applies one foreground extraction transaction and returns its exact ownership outcome.
+     *
+     * <p>The result deliberately distinguishes an omitted requested section from an
+     * unrequested resident section.  Minecraft publishes a frustum subset, while an
+     * omitted member of that requested subset is affirmative extractor evidence that
+     * the section no longer has source data.  Keeping that distinction at the database
+     * boundary makes removal causality observable without teaching the RT backend about
+     * mutable Minecraft objects.</p>
+     */
+    public ForegroundReplacementResult replaceForegroundSectionSnapshots(
             Collection<ChunkSnapshot> snapshots,
             Set<SectionKey> requestedSectionKeys
     ) {
         Objects.requireNonNull(snapshots, "snapshots");
         Objects.requireNonNull(requestedSectionKeys, "requestedSectionKeys");
         if (snapshots.isEmpty() && requestedSectionKeys.isEmpty()) {
-            return;
+            return ForegroundReplacementResult.empty();
         }
         synchronized (lock) {
             Set<SectionKey> suppliedSectionKeys = new HashSet<>();
@@ -333,12 +359,18 @@ public final class SceneDatabase {
                     );
                 }
             }
+            Set<SectionKey> removedRequestedSectionKeys = new HashSet<>();
             for (SectionKey requestedKey : requestedSectionKeys) {
                 if (!touchedChunks.contains(requestedKey.chunkKey())) {
                     throw new IllegalArgumentException("requested foreground section has no owning chunk snapshot");
                 }
                 if (!suppliedSectionKeys.contains(requestedKey)) {
+                    boolean existedBeforeRemoval = sectionSnapshots.containsKey(requestedKey);
                     removeSectionSnapshotLocked(requestedKey, SceneUpdateBatch.sourceFlagsForChunkStreaming());
+                    if (existedBeforeRemoval) {
+                        foregroundOmissionRemovals++;
+                        removedRequestedSectionKeys.add(requestedKey);
+                    }
                 }
             }
             for (SectionKey key : neighborDirtySources) {
@@ -346,6 +378,41 @@ public final class SceneDatabase {
             }
             chunkSnapshotReplacements += touchedChunks.size();
             evictNonResidentSourcesLocked();
+            return new ForegroundReplacementResult(
+                    requestedSectionKeys.size(),
+                    suppliedSectionKeys.size(),
+                    Set.copyOf(removedRequestedSectionKeys),
+                    sectionSnapshots.size()
+            );
+        }
+    }
+
+    /** Immutable foreground ownership evidence used only by bounded smoke causality logs. */
+    public record ForegroundReplacementResult(
+            int requestedSectionCount,
+            int suppliedSectionCount,
+            Set<SectionKey> removedResidentSections,
+            int residentSectionCountAfter
+    ) {
+        public ForegroundReplacementResult {
+            if (requestedSectionCount < 0 || suppliedSectionCount < 0 || residentSectionCountAfter < 0) {
+                throw new IllegalArgumentException("foreground replacement counts must not be negative");
+            }
+            if (suppliedSectionCount > requestedSectionCount) {
+                throw new IllegalArgumentException("foreground supplied sections must not exceed requested sections");
+            }
+            removedResidentSections = Set.copyOf(Objects.requireNonNull(
+                    removedResidentSections,
+                    "removedResidentSections"
+            ));
+        }
+
+        static ForegroundReplacementResult empty() {
+            return new ForegroundReplacementResult(0, 0, Set.of(), 0);
+        }
+
+        public int omittedRequestedSectionCount() {
+            return requestedSectionCount - suppliedSectionCount;
         }
     }
 
@@ -357,7 +424,8 @@ public final class SceneDatabase {
             unloadedChunks.add(chunkKey);
             sectionSnapshotRemovals += removeChunkSectionsLocked(
                     chunkKey,
-                    SceneUpdateBatch.sourceFlagsForChunkStreaming()
+                    SceneUpdateBatch.sourceFlagsForChunkStreaming(),
+                    RemovalProducer.CHUNK_UNLOAD
             );
             chunkUnloadMarks++;
             pendingSourceFlags |= SceneUpdateBatch.sourceFlagsForChunkStreaming();
@@ -421,7 +489,15 @@ public final class SceneDatabase {
                     overCapacityEvictionPasses,
                     evictedResidentSections,
                     blockedEvictionPasses,
-                    lastBlockedEviction
+                    lastBlockedEviction,
+                    new RemovalProvenance(
+                            foregroundOmissionRemovals,
+                            columnReconciliationRemovals,
+                            explicitRenderDirtyRemovals,
+                            explicitBlockMutationRemovals,
+                            sourceEvictionRemovals,
+                            chunkUnloadRemovals
+                    )
             );
         }
     }
@@ -433,15 +509,73 @@ public final class SceneDatabase {
             for (SectionKey visibleSectionKey : visibleSectionKeys) {
                 visibleChunkKeys.add(visibleSectionKey.chunkKey());
             }
+            visibleResidentSections = Set.copyOf(visibleSectionKeys);
             visibleResidentChunks = Set.copyOf(visibleChunkKeys);
             evictNonResidentSourcesLocked();
+        }
+    }
+
+    /**
+     * Pins the immutable RT generations that remain valid across a moving
+     * Minecraft frustum: the currently built successor and the committed
+     * shared front. This is section-granular on purpose. A chunk-column pin
+     * would either evict required vertical siblings or retain an unbounded
+     * column union at 32 chunks.
+     */
+    public void updateRetainedGenerationSectionPins(Set<SectionKey> sectionKeys) {
+        Objects.requireNonNull(sectionKeys, "sectionKeys");
+        synchronized (lock) {
+            retainedGenerationSections = Set.copyOf(sectionKeys);
+            if (retainedGenerationSections.size() > maxResidentSectionSnapshots) {
+                maxResidentSectionSnapshots = grownSectionCapacity(
+                        maxResidentSectionSnapshots,
+                        retainedGenerationSections.size()
+                );
+            }
+            evictNonResidentSourcesLocked();
+        }
+    }
+
+    /**
+     * Grows source-snapshot ownership for an immutable RT generation.  This is
+     * intentionally independent of byte budgets and does not pin a later MC
+     * frustum over the generation currently being built.
+     */
+    public void ensureResidentSectionCapacity(int requiredSections) {
+        if (requiredSections < 0) {
+            throw new IllegalArgumentException("requiredSections must not be negative");
+        }
+        synchronized (lock) {
+            if (requiredSections > maxResidentSectionSnapshots) {
+                maxResidentSectionSnapshots = grownSectionCapacity(maxResidentSectionSnapshots, requiredSections);
+            }
         }
     }
 
     public void updateResidentChunkPins(Set<ChunkKey> residentChunkKeys) {
         Objects.requireNonNull(residentChunkKeys, "residentChunkKeys");
         synchronized (lock) {
-            streamingResidentChunks = Set.copyOf(residentChunkKeys);
+            streamingResidentChunks.clear();
+            streamingResidentChunks.addAll(residentChunkKeys);
+            evictNonResidentSourcesLocked();
+        }
+    }
+
+    /**
+     * Applies the bridge's packet/cache membership delta without rebuilding a
+     * full render-distance set.  Source eviction remains under the database
+     * lock, so a section cannot be observed between its chunk leaving the
+     * window and the corresponding ownership cleanup.
+     */
+    public void applyResidentChunkPinDelta(Set<ChunkKey> enteredChunks, Set<ChunkKey> leftChunks) {
+        Objects.requireNonNull(enteredChunks, "enteredChunks");
+        Objects.requireNonNull(leftChunks, "leftChunks");
+        if (enteredChunks.isEmpty() && leftChunks.isEmpty()) {
+            return;
+        }
+        synchronized (lock) {
+            streamingResidentChunks.addAll(enteredChunks);
+            streamingResidentChunks.removeAll(leftChunks);
             evictNonResidentSourcesLocked();
         }
     }
@@ -452,7 +586,12 @@ public final class SceneDatabase {
         }
     }
 
-    boolean hasResidentSection(SectionKey key) {
+    /**
+     * Returns whether the renderer still owns a source payload for this exact
+     * section.  This is deliberately narrower than chunk residency: bridge
+     * scheduling uses it only to diagnose duplicate foreground extraction.
+     */
+    public boolean hasResidentSection(SectionKey key) {
         Objects.requireNonNull(key, "key");
         synchronized (lock) {
             return sectionSnapshots.containsKey(key);
@@ -472,6 +611,70 @@ public final class SceneDatabase {
     }
 
     /**
+     * Requeues only source snapshots still owned by this database. This is the
+     * recovery path for a bounded RT CPU-mesh staging cache: dropping a mesh
+     * payload must request a fresh build from immutable voxel data, never be
+     * represented as a world-section removal.
+     */
+    public Set<SectionKey> requestResidentSectionRebuilds(Set<SectionKey> sectionKeys) {
+        Objects.requireNonNull(sectionKeys, "sectionKeys");
+        if (sectionKeys.isEmpty()) {
+            return Set.of();
+        }
+        synchronized (lock) {
+            Set<SectionKey> accepted = new HashSet<>();
+            for (SectionKey key : sectionKeys) {
+                Objects.requireNonNull(key, "section key");
+                if (!sectionSnapshots.containsKey(key)) {
+                    continue;
+                }
+                dirtySections.add(key);
+                dirtyChunks.add(key.chunkKey());
+                mergeSectionSourceFlags(key, SceneUpdateBatch.sourceFlagsForChunkStreaming());
+                accepted.add(key);
+            }
+            return Set.copyOf(accepted);
+        }
+    }
+
+    /**
+     * Returns the renderer-owned section sources that are still inside the
+     * authoritative client-cache window.  A raster frustum is intentionally
+     * not consulted here: it is direction dependent and may omit a resident
+     * section until Minecraft has compiled it for that particular view.
+     */
+    public Set<SectionKey> snapshotResidentSectionKeys(Set<ChunkKey> residentChunkKeys) {
+        Objects.requireNonNull(residentChunkKeys, "residentChunkKeys");
+        synchronized (lock) {
+            Set<SectionKey> result = new HashSet<>();
+            for (SectionKey key : sectionSnapshots.keySet()) {
+                if (residentChunkKeys.contains(key.chunkKey())) {
+                    result.add(key);
+                }
+            }
+            return Set.copyOf(result);
+        }
+    }
+
+    /**
+     * Identifies source membership/content changes without materializing an
+     * ownership snapshot. Coverage consumers use it to suppress direction-only
+     * frustum work.
+     */
+    public long residentSectionSourceRevision() {
+        synchronized (lock) {
+            return residentSectionSourceRevision;
+        }
+    }
+
+    /** Lightweight alternative to ownershipSnapshot() for aggregate diagnostics. */
+    public int residentSectionCapacity() {
+        synchronized (lock) {
+            return sectionSnapshots.size();
+        }
+    }
+
+    /**
      * Indicates whether a chunk still owns any renderer source after bounded LRU
      * eviction. Packet history alone is insufficient to reuse a source generation.
      */
@@ -484,6 +687,24 @@ public final class SceneDatabase {
                 }
             }
             return false;
+        }
+    }
+
+    /**
+     * Tests source reuse against the exact section ticket published by
+     * Minecraft. Chunk-column presence is deliberately insufficient: a source
+     * at one Y coordinate must not authorize a different requested Y in the
+     * same X/Z column.
+     */
+    public boolean hasResidentSectionSources(Set<SectionKey> requestedSectionKeys) {
+        Objects.requireNonNull(requestedSectionKeys, "requestedSectionKeys");
+        synchronized (lock) {
+            for (SectionKey key : requestedSectionKeys) {
+                if (!sectionSnapshots.containsKey(key)) {
+                    return false;
+                }
+            }
+            return true;
         }
     }
 
@@ -506,6 +727,48 @@ public final class SceneDatabase {
                 }
             }
             return SectionNeighborhood.fromSnapshots(key, neighbors);
+        }
+    }
+
+    /**
+     * Atomically captures the center payload, its immutable 3x3x3 neighborhood,
+     * and the exact source revisions represented by that input.
+     *
+     * <p>The revision vector is the renderer equivalent of UE5's persistent
+     * primitive dirty state. It lets downstream scheduling prove that a later
+     * neighbor notification describes the exact input already built, without
+     * retaining old voxel snapshots or relying on a collision-prone hash.</p>
+     */
+    public SectionBuildInput snapshotSectionBuildInput(SectionKey key) {
+        Objects.requireNonNull(key, "key");
+        synchronized (lock) {
+            SectionVoxelSnapshot center = sectionSnapshots.get(key);
+            if (center == null) {
+                return null;
+            }
+            Map<SectionKey, SectionVoxelSnapshot> neighbors = new HashMap<>();
+            long[] revisions = new long[SectionNeighborhoodRevision.ENTRY_COUNT];
+            int index = 0;
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dy = -1; dy <= 1; dy++) {
+                    for (int dx = -1; dx <= 1; dx++) {
+                        SectionKey sourceKey = new SectionKey(key.x() + dx, key.y() + dy, key.z() + dz);
+                        revisions[index++] = sectionGeometryRevisions.getOrDefault(sourceKey, 0L);
+                        if (dx == 0 && dy == 0 && dz == 0) {
+                            continue;
+                        }
+                        SectionVoxelSnapshot neighbor = sectionSnapshots.get(sourceKey);
+                        if (neighbor != null) {
+                            neighbors.put(sourceKey, neighbor);
+                        }
+                    }
+                }
+            }
+            return new SectionBuildInput(
+                    center,
+                    SectionNeighborhood.fromSnapshots(key, neighbors),
+                    new SectionNeighborhoodRevision(revisions)
+            );
         }
     }
 
@@ -533,13 +796,26 @@ public final class SceneDatabase {
             dirtyChunks.clear();
             removedSections.clear();
             unloadedChunks.clear();
+            if (!sectionSnapshots.isEmpty()) {
+                residentSectionSourceRevision++;
+            }
             sectionSnapshots.clear();
+            sectionGeometryRevisions.clear();
             sectionSourceFlags.clear();
+            visibleResidentSections = Set.of();
+            retainedGenerationSections = Set.of();
             visibleResidentChunks = Set.of();
-            streamingResidentChunks = Set.of();
+            streamingResidentChunks.clear();
             fullResyncRequested = false;
             pendingSourceFlags = 0;
+            nextSectionGeometryRevision = 1L;
             lastBlockedEviction = EvictionClassification.empty();
+            foregroundOmissionRemovals = 0L;
+            columnReconciliationRemovals = 0L;
+            explicitRenderDirtyRemovals = 0L;
+            explicitBlockMutationRemovals = 0L;
+            sourceEvictionRemovals = 0L;
+            chunkUnloadRemovals = 0L;
         }
     }
 
@@ -587,6 +863,10 @@ public final class SceneDatabase {
         }
         pendingSourceFlags |= effectiveSourceFlags;
         sectionSnapshots.put(key, snapshot);
+        residentSectionSourceRevision++;
+        if (!materialOnly) {
+            sectionGeometryRevisions.put(key, nextSectionGeometryRevisionLocked());
+        }
         dirtySections.add(key);
         dirtyChunks.add(chunkKey);
         removedSections.remove(key);
@@ -613,19 +893,23 @@ public final class SceneDatabase {
             Iterator<Map.Entry<SectionKey, SectionVoxelSnapshot>> iterator = sectionSnapshots.entrySet().iterator();
             while (iterator.hasNext()) {
                 SectionKey key = iterator.next().getKey();
-                if (visibleResidentChunks.contains(key.chunkKey())
-                        || streamingResidentChunks.contains(key.chunkKey())) {
+                if (visibleResidentSections.contains(key)
+                        || retainedGenerationSections.contains(key)) {
                     continue;
                 }
                 iterator.remove();
+                residentSectionSourceRevision++;
+                sectionGeometryRevisions.remove(key);
                 dirtySections.remove(key);
                 sectionSourceFlags.remove(key);
-                if (!unloadedChunks.contains(key.chunkKey())) {
-                    removedSections.add(key);
-                    dirtyChunks.add(key.chunkKey());
-                    pendingSourceFlags |= SceneUpdateBatch.sourceFlagsForChunkStreaming();
-                    sectionSnapshotRemovals++;
-                }
+                /*
+                 * This is CPU-source cache pressure, not a Minecraft world
+                 * lifecycle event. The committed mesh/BLAS/TLAS can still
+                 * render this section and the bridge can re-extract its source
+                 * later if a new build requires it. Publishing a removal here
+                 * used to make an LRU decision tear down valid RT world slots.
+                 */
+                sourceEvictionRemovals++;
                 evicted = true;
                 evictedResidentSections++;
                 break;
@@ -638,13 +922,29 @@ public final class SceneDatabase {
         }
     }
 
+    static int grownSectionCapacity(int currentCapacity, int requiredSections) {
+        if (currentCapacity <= 0) {
+            throw new IllegalArgumentException("currentCapacity must be positive");
+        }
+        if (requiredSections < 0) {
+            throw new IllegalArgumentException("requiredSections must not be negative");
+        }
+        if (requiredSections <= currentCapacity) {
+            return currentCapacity;
+        }
+        if (requiredSections > (1 << 30)) {
+            return Integer.MAX_VALUE;
+        }
+        return 1 << (32 - Integer.numberOfLeadingZeros(requiredSections - 1));
+    }
+
     private EvictionClassification classifyEvictionOwnershipLocked() {
         int evictable = 0;
         int visibleOnly = 0;
         int streamingOnly = 0;
         int both = 0;
         for (SectionKey key : sectionSnapshots.keySet()) {
-            boolean visible = visibleResidentChunks.contains(key.chunkKey());
+            boolean visible = visibleResidentSections.contains(key) || retainedGenerationSections.contains(key);
             boolean streaming = streamingResidentChunks.contains(key.chunkKey());
             if (visible && streaming) {
                 both++;
@@ -669,7 +969,8 @@ public final class SceneDatabase {
             long overCapacityEvictionPasses,
             long evictedSections,
             long blockedEvictionPasses,
-            EvictionClassification lastBlockedClassification
+            EvictionClassification lastBlockedClassification,
+            RemovalProvenance removalProvenance
     ) {
         public OwnershipSnapshot {
             residentSectionKeys = Set.copyOf(Objects.requireNonNull(residentSectionKeys, "residentSectionKeys"));
@@ -677,6 +978,7 @@ public final class SceneDatabase {
             streamingChunkPins = Set.copyOf(Objects.requireNonNull(streamingChunkPins, "streamingChunkPins"));
             currentClassification = Objects.requireNonNull(currentClassification, "currentClassification");
             lastBlockedClassification = Objects.requireNonNull(lastBlockedClassification, "lastBlockedClassification");
+            removalProvenance = Objects.requireNonNull(removalProvenance, "removalProvenance");
             if (sectionCapacity <= 0 || primitivePayloadBytes < 0L || overCapacityEvictionPasses < 0L
                     || evictedSections < 0L || blockedEvictionPasses < 0L) {
                 throw new IllegalArgumentException("scene ownership values must be valid");
@@ -703,6 +1005,7 @@ public final class SceneDatabase {
                     + ", evicted=" + evictedSections
                     + ", blocked=" + blockedEvictionPasses
                     + ", lastBlocked=" + lastBlockedClassification.asLogFragment()
+                    + ", removals=" + removalProvenance.asLogFragment()
                     + "}";
         }
 
@@ -716,6 +1019,32 @@ public final class SceneDatabase {
                 }
             }
             return matches;
+        }
+    }
+
+    /** Exact source ownership for every SceneDatabase removal producer. */
+    public record RemovalProvenance(
+            long foregroundOmission,
+            long columnReconciliation,
+            long renderDirtyAir,
+            long blockMutationAir,
+            long sourceEviction,
+            long chunkUnload
+    ) {
+        public RemovalProvenance {
+            if (foregroundOmission < 0L || columnReconciliation < 0L || renderDirtyAir < 0L
+                    || blockMutationAir < 0L || sourceEviction < 0L || chunkUnload < 0L) {
+                throw new IllegalArgumentException("removal provenance counters must not be negative");
+            }
+        }
+
+        public String asLogFragment() {
+            return "foregroundOmission:" + foregroundOmission
+                    + ",columnReconciliation:" + columnReconciliation
+                    + ",renderDirtyAir:" + renderDirtyAir
+                    + ",blockMutationAir:" + blockMutationAir
+                    + ",sourceEviction:" + sourceEviction
+                    + ",chunkUnload:" + chunkUnload;
         }
     }
 
@@ -750,6 +1079,9 @@ public final class SceneDatabase {
         }
         dirtySections.remove(key);
         if (sectionSnapshots.remove(key) != null) {
+            residentSectionSourceRevision++;
+            sectionGeometryRevisions.remove(key);
+            recordExplicitSectionRemovalLocked(sourceFlags);
             removedSections.add(key);
             dirtyChunks.add(chunkKey);
             mergeSectionSourceFlags(key, SceneUpdateBatch.sourceFlagsForRemoval(sourceFlags));
@@ -759,7 +1091,7 @@ public final class SceneDatabase {
     }
 
     private int removeChunkSectionsLocked(ChunkKey chunkKey) {
-        return removeChunkSectionsLocked(chunkKey, Set.of(), 0);
+        return removeChunkSectionsLocked(chunkKey, Set.of(), 0, RemovalProducer.COLUMN_RECONCILIATION);
     }
 
     private int removeStaleChunkSectionsLocked(
@@ -767,15 +1099,21 @@ public final class SceneDatabase {
             Set<SectionKey> retainedSections,
             int sourceFlags
     ) {
-        return removeChunkSectionsLocked(chunkKey, retainedSections, sourceFlags);
+        return removeChunkSectionsLocked(chunkKey, retainedSections, sourceFlags, RemovalProducer.COLUMN_RECONCILIATION);
     }
 
     private int removeChunkSectionsLocked(ChunkKey chunkKey, int sourceFlags) {
-        return removeChunkSectionsLocked(chunkKey, Set.of(), sourceFlags);
+        return removeChunkSectionsLocked(chunkKey, Set.of(), sourceFlags, RemovalProducer.COLUMN_RECONCILIATION);
+    }
+
+    private int removeChunkSectionsLocked(ChunkKey chunkKey, int sourceFlags, RemovalProducer producer) {
+        return removeChunkSectionsLocked(chunkKey, Set.of(), sourceFlags, producer);
     }
 
     private int removeChunkSectionsLocked(ChunkKey chunkKey, Set<SectionKey> retainedSections, int sourceFlags) {
-        return removeChunkSectionsLocked(chunkKey, retainedSections, sourceFlags, true, null);
+        return removeChunkSectionsLocked(
+                chunkKey, retainedSections, sourceFlags, true, null, RemovalProducer.COLUMN_RECONCILIATION
+        );
     }
 
     private int removeChunkSectionsLocked(
@@ -783,7 +1121,8 @@ public final class SceneDatabase {
             Set<SectionKey> retainedSections,
             int sourceFlags,
             boolean markNeighborsImmediately,
-            Set<SectionKey> deferredNeighborDirtySources
+            Set<SectionKey> deferredNeighborDirtySources,
+            RemovalProducer producer
     ) {
         int removedCount = 0;
         List<SectionKey> removedKeys = new ArrayList<>();
@@ -794,6 +1133,9 @@ public final class SceneDatabase {
                 continue;
             }
             iterator.remove();
+            residentSectionSourceRevision++;
+            sectionGeometryRevisions.remove(sectionKey);
+            recordChunkRemovalLocked(producer);
             dirtySections.remove(sectionKey);
             removedSections.add(sectionKey);
             mergeSectionSourceFlags(sectionKey, SceneUpdateBatch.sourceFlagsForRemoval(sourceFlags));
@@ -811,6 +1153,15 @@ public final class SceneDatabase {
             Objects.requireNonNull(deferredNeighborDirtySources, "deferredNeighborDirtySources").addAll(removedKeys);
         }
         return removedCount;
+    }
+
+    private int removeChunkSectionsLocked(
+            ChunkKey chunkKey,
+            Set<SectionKey> retainedSections,
+            int sourceFlags,
+            RemovalProducer producer
+    ) {
+        return removeChunkSectionsLocked(chunkKey, retainedSections, sourceFlags, true, null, producer);
     }
 
     private void markExistingNeighborSectionsDirtyLocked(SectionKey key, int sourceFlags) {
@@ -833,6 +1184,53 @@ public final class SceneDatabase {
         }
     }
 
+    private long nextSectionGeometryRevisionLocked() {
+        if (nextSectionGeometryRevision == Long.MAX_VALUE) {
+            throw new IllegalStateException("section geometry revision space exhausted");
+        }
+        return nextSectionGeometryRevision++;
+    }
+
+    public record SectionBuildInput(
+            SectionVoxelSnapshot snapshot,
+            SectionNeighborhood neighborhood,
+            SectionNeighborhoodRevision revision
+    ) {
+        public SectionBuildInput {
+            snapshot = Objects.requireNonNull(snapshot, "snapshot");
+            neighborhood = Objects.requireNonNull(neighborhood, "neighborhood");
+            revision = Objects.requireNonNull(revision, "revision");
+            if (!snapshot.key().equals(neighborhood.centerKey())) {
+                throw new IllegalArgumentException("section build input center keys must match");
+            }
+        }
+    }
+
+    /** Fixed-size exact identity for the source state consumed by one section build. */
+    public static final class SectionNeighborhoodRevision {
+        static final int ENTRY_COUNT = 27;
+        private final long[] entries;
+
+        private SectionNeighborhoodRevision(long[] entries) {
+            if (entries == null || entries.length != ENTRY_COUNT) {
+                throw new IllegalArgumentException("section neighborhood revision requires 27 entries");
+            }
+            this.entries = entries.clone();
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return this == other
+                    || other instanceof SectionNeighborhoodRevision revision
+                    && Arrays.equals(entries, revision.entries);
+        }
+
+        @Override
+        public int hashCode() {
+            return Arrays.hashCode(entries);
+        }
+    }
+
     private void removeDirtySectionsLocked(ChunkKey chunkKey) {
         Iterator<SectionKey> iterator = dirtySections.iterator();
         while (iterator.hasNext()) {
@@ -848,6 +1246,27 @@ public final class SceneDatabase {
             return;
         }
         sectionSourceFlags.merge(key, sanitized, (left, right) -> sanitizeSourceFlags(left | right));
+    }
+
+    private void recordExplicitSectionRemovalLocked(int sourceFlags) {
+        if ((sourceFlags & SceneUpdateBatch.SOURCE_BLOCK_MUTATION) != 0) {
+            explicitBlockMutationRemovals++;
+        } else if ((sourceFlags & SceneUpdateBatch.SOURCE_RENDER_DIRTY) != 0) {
+            explicitRenderDirtyRemovals++;
+        }
+    }
+
+    private void recordChunkRemovalLocked(RemovalProducer producer) {
+        if (producer == RemovalProducer.CHUNK_UNLOAD) {
+            chunkUnloadRemovals++;
+        } else {
+            columnReconciliationRemovals++;
+        }
+    }
+
+    private enum RemovalProducer {
+        COLUMN_RECONCILIATION,
+        CHUNK_UNLOAD
     }
 
     private SceneUpdateBatch batchLocked() {

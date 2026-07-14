@@ -31,6 +31,7 @@ from typing import Iterable
 
 HOOK_AUDIT_MARKER = "hook signature audit passed:"
 CAPABILITY_MARKER = "deferred Vulkan RT capability probe completed: state=VULKAN_RT_CAPABLE"
+RENDER_THREAD_CAPABILITY_MARKER = "deferred Vulkan RT capability probe activated on Render thread: state=VULKAN_RT_CAPABLE"
 NATIVE_BACKEND_MARKER = "nativeBackend=vulkanDevice"
 ALLOCATOR_MARKER = "allocator=0x"
 BOOTSTRAP_BUFFER_MARKER = "bootstrapBuffer{"
@@ -51,6 +52,8 @@ RAY_TRACING_WORLD_TLAS_DISPATCH_MARKER = "rt world TLAS dispatch active:"
 RAY_TRACING_RUNTIME_FRAME_MARKER = "rt frame snapshot ready:"
 RT_PRESENTATION_MARKER = "rt presentation frame ready:"
 RT_PRESENTATION_SHARED_BLIT_MARKER = "rt gpu shared presentation frame ready:"
+RT_PRESENTATION_SAME_DEVICE_COPY_MARKER = "rt same-device presentation copy:"
+RT_PRESENTATION_SAME_DEVICE_AGGREGATE_MARKER = "aggregate=minecraftSameDevicePresentation"
 RT_RENDER_REPLACEMENT_MARKER = "rt render replacement frame accepted:"
 RT_RENDER_REPLACEMENT_PRE_TAKEOVER_MARKER = "rt render replacement pre-takeover deferred:"
 RT_RENDER_REPLACEMENT_FAIL_CLOSED_MARKER = "rt render replacement fail-closed:"
@@ -63,6 +66,7 @@ SMOKE_AUTO_WORLD_MARKER = "mcvulkanrt smoke auto world creating:"
 VANILLA_MODEL_CAPTURE_MARKER = "vanilla model RT capture committed:"
 OPENGL_EXTERNAL_MEMORY_INTEROP_MARKER = "opengl external memory interop probe:"
 OPENGL_EXTERNAL_SEMAPHORE_INTEROP_MARKER = "opengl external semaphore interop probe:"
+MINECRAFT_VULKAN_BACKEND_MARKER = "backendName=Vulkan"
 RT_VISUAL_OUTPUT_DISABLED_MARKER = "rtVisualOutputGate{accepted=false, reason=visualOutputExperimentalDisabled"
 NVIDIA_DEVICE_MARKER = "device=NVIDIA"
 SMOKE_WORLD_ID_PREFIX = "mcvulkanrt-smoke-"
@@ -73,6 +77,7 @@ DEFAULT_SMOKE_WORLD_NAME = "MCVulkanRT Smoke World"
 EARLY_FAILURE_MARKERS = (
     "nativeBackendFailure=",
     "rtCoreState=DISABLED_BACKEND_FAILURE",
+    "backendName=OpenGL",
 )
 FORBIDDEN_RENDER_REPLACEMENT_MARKERS = (
     RT_RENDER_REPLACEMENT_VANILLA_FALLBACK_MARKER,
@@ -90,6 +95,7 @@ SUSTAINED_FORBIDDEN_RENDER_REPLACEMENT_COUNTERS = (
 )
 DEFAULT_EXPECTED_MARKERS = (
     HOOK_AUDIT_MARKER,
+    MINECRAFT_VULKAN_BACKEND_MARKER,
     CAPABILITY_MARKER,
     NATIVE_BACKEND_MARKER,
     ALLOCATOR_MARKER,
@@ -116,6 +122,9 @@ LIST_MODULES_ALL = 0x03
 MAX_PATH_CHARS = 32768
 MINECRAFT_OPTIONS_MAX_FRAMERATE = 260
 REQUIRED_RT_RENDER_DISTANCE_CHUNKS = 32
+MIN_SMOKE_TIMEOUT_SECONDS = 20.0
+MAX_SMOKE_TIMEOUT_SECONDS = 45.0
+MANUAL_ACCEPTANCE_TIMEOUT_SECONDS = 120.0
 HMODULE = getattr(ctypes.wintypes, "HMODULE", ctypes.c_void_p)
 WINDOWS_API_CONFIGURED = False
 
@@ -405,9 +414,62 @@ def dynamic_view_capture_count(args: argparse.Namespace) -> int:
     return max(6, requested) if args.smoke_dynamic_view else requested
 
 
+def requires_runtime_dispatch_evidence(args: argparse.Namespace) -> bool:
+    """Keep a shared-image acceptance claim tied to an RT dispatch from this run."""
+    return (
+        args.require_runtime_dispatch
+        or args.require_world_tlas_dispatch
+        or args.require_gpu_shared_presentation
+    )
+
+
+def requires_opengl_external_interop_evidence(args: argparse.Namespace) -> bool:
+    """Only an explicit OpenGL interop request needs GL extension evidence.
+
+    The production Vulkan backend now copies a completed RT image into
+    Minecraft's Vulkan command encoder on the same logical device, so it does
+    not create or import any OpenGL external-memory handles.
+    """
+    return args.require_opengl_external_interop
+
+
+def apply_production_smoke_contract(args: argparse.Namespace) -> None:
+    """Closes the documented two-switch acceptance command over both main goals."""
+    if not (args.require_gpu_shared_presentation and args.require_gated_presentation):
+        return
+    args.require_sustained_visual_stability = True
+    args.sustained_min_current_fps = max(1000.0, args.sustained_min_current_fps)
+    args.sustained_min_low_fps = max(1000.0, args.sustained_min_low_fps)
+    args.sustained_min_presentation_fps = max(1000.0, args.sustained_min_presentation_fps)
+    # A dedicated present queue is optional Vulkan device-create state, not a
+    # smoke-level assumption. The normal MC single-queue path remains the
+    # visible-frame owner until a driver reports that second queue explicitly.
+
+
+def validate_smoke_timeout(
+        timeout_seconds: float,
+        observation_only: bool,
+        manual_acceptance: bool = False,
+) -> None:
+    if not math.isfinite(timeout_seconds) or timeout_seconds <= 0.0:
+        fail("smoke --timeout must be finite and positive")
+    if manual_acceptance:
+        if timeout_seconds != MANUAL_ACCEPTANCE_TIMEOUT_SECONDS:
+            fail("--manual-acceptance requires --timeout 120")
+        return
+    if not observation_only and not MIN_SMOKE_TIMEOUT_SECONDS <= timeout_seconds <= MAX_SMOKE_TIMEOUT_SECONDS:
+        fail("smoke --timeout must be within 20..45 seconds")
+
+
 def main() -> int:
     force_utf8_stdio()
     args = parse_args()
+    # Normal smoke must traverse the 32-chunk resident window; a still camera
+    # cannot expose gaps caused by moving ownership or build prioritization.
+    if args.smoke_dynamic_view:
+        args.require_smoke_screenshot = True
+    apply_production_smoke_contract(args)
+    validate_smoke_timeout(args.timeout, args.observation_only, args.manual_acceptance)
     if args.disable_render_replacement and args.enable_render_replacement:
         fail("--disable-render-replacement and --enable-render-replacement are mutually exclusive")
     if args.disable_render_replacement and args.require_render_replacement:
@@ -416,8 +478,10 @@ def main() -> int:
         fail("--observation-only cannot prove --require-sustained-visual-stability")
     if args.observation_only and args.detach_after_markers:
         fail("--observation-only and --detach-after-markers are mutually exclusive")
-    if args.observation_only and args.hold_after_markers:
-        fail("--observation-only and --hold-after-markers are mutually exclusive")
+    if args.manual_acceptance and args.observation_only:
+        fail("--manual-acceptance requires the complete smoke gate, not --observation-only")
+    if args.manual_acceptance and args.terminate_launched_client:
+        fail("--manual-acceptance requires --leave-launched-client-running")
     if args.detach_after_markers and args.require_sustained_visual_stability:
         fail("--detach-after-markers cannot prove --require-sustained-visual-stability")
     if args.rt_frame_resource_ring_size != 0 and not 2 <= args.rt_frame_resource_ring_size <= 24:
@@ -427,8 +491,6 @@ def main() -> int:
     if args.smoke_dynamic_view:
         if args.smoke_fullscreen:
             fail("--smoke-dynamic-view is a windowed-only diagnostic; --smoke-fullscreen is forbidden")
-        if args.timeout > 120.0:
-            fail("--smoke-dynamic-view timeout must not exceed 120 seconds")
         if not args.require_smoke_screenshot:
             fail("--smoke-dynamic-view requires --require-smoke-screenshot")
         if not math.isfinite(args.smoke_flight_altitude):
@@ -541,7 +603,10 @@ def main() -> int:
         expand_argument_list(metadata.get("arguments", {}).get("jvm", []), variables, features),
         java_major,
     )
-    game_args = expand_argument_list(metadata.get("arguments", {}).get("game", []), variables, features)
+    game_args = force_graphics_backend(
+        expand_argument_list(metadata.get("arguments", {}).get("game", []), variables, features),
+        "vulkan",
+    )
     if args.smoke_fullscreen:
         game_args.extend(
             [
@@ -581,8 +646,11 @@ def main() -> int:
         or args.require_gpu_shared_presentation
     )
     strict_frame_diagnostics_requested = (
+        args.observation_only
+        or
         args.require_sustained_visual_stability
         or args.require_fast_rt_warmup
+        or args.enable_smoke_causality
     )
     command = [
         str(java_exe),
@@ -594,6 +662,8 @@ def main() -> int:
                 "-Dmcvulkanrt.telemetry.slowFrameLogInterval=1000",
                 "-Dmcvulkanrt.mcFrameTiming.sampleInterval=1",
                 "-Dmcvulkanrt.takeoverFlightRecorder.enabled=true",
+                "-Dmcvulkanrt.takeoverFlightRecorder.capacity=1048576",
+                "-Dmcvulkanrt.takeoverFlightRecorder.traceEvents=4096",
             ]
             if strict_frame_diagnostics_requested
             else []
@@ -606,6 +676,11 @@ def main() -> int:
         *(
             ["-Dmcvulkanrt.presentation.gpuShared.enabled=true"]
             if args.enable_gpu_shared_presentation or args.require_gpu_shared_presentation
+            else []
+        ),
+        *(
+            ["-Dmcvulkanrt.framePacing.asyncVulkanPresent=true"]
+            if args.enable_async_vulkan_present
             else []
         ),
         *(
@@ -651,6 +726,9 @@ def main() -> int:
                 f"-Dmcvulkanrt.smokeScreenshot.maxWaitWorldFrames={args.smoke_screenshot_max_wait_world_frames}",
                 f"-Dmcvulkanrt.smokeScreenshot.captureCount={dynamic_view_capture_count(args)}",
                 f"-Dmcvulkanrt.smokeScreenshot.captureIntervalMillis={args.smoke_screenshot_capture_interval_millis}",
+                "-Dmcvulkanrt.smokeScreenshot.requireCameraBlockHit=true",
+                "-Dmcvulkanrt.smokeCameraRaycast.enabled=true",
+                "-Dmcvulkanrt.smokeCameraRaycast.interval=120",
             ]
             if args.require_smoke_screenshot
             else []
@@ -711,7 +789,7 @@ def main() -> int:
     expected_markers = DEFAULT_EXPECTED_MARKERS
     if args.require_nvidia_device:
         expected_markers = (*expected_markers, NVIDIA_DEVICE_MARKER)
-    if args.require_runtime_dispatch or args.require_world_tlas_dispatch:
+    if requires_runtime_dispatch_evidence(args):
         expected_markers = (*expected_markers, RAY_TRACING_RUNTIME_DISPATCH_MARKER)
     if args.require_world_tlas_dispatch:
         expected_markers = (
@@ -721,7 +799,7 @@ def main() -> int:
         )
     if args.require_runtime_frame or args.require_presentation:
         expected_markers = (*expected_markers, RAY_TRACING_RUNTIME_FRAME_MARKER)
-    if args.require_opengl_external_interop:
+    if requires_opengl_external_interop_evidence(args):
         expected_markers = (
             *expected_markers,
             OPENGL_EXTERNAL_MEMORY_INTEROP_MARKER,
@@ -732,8 +810,7 @@ def main() -> int:
     if args.require_gpu_shared_presentation:
         expected_markers = (
             *expected_markers,
-            RT_PRESENTATION_MARKER,
-            RT_PRESENTATION_SHARED_BLIT_MARKER,
+            RT_PRESENTATION_SAME_DEVICE_COPY_MARKER,
             RT_RENDER_REPLACEMENT_MARKER,
         )
     if args.require_gated_presentation:
@@ -770,8 +847,7 @@ def main() -> int:
             prefer_high_performance_gpu=args.prefer_high_performance_gpu,
             detach_after_markers=args.detach_after_markers,
             observation_only=args.observation_only,
-            hold_after_markers=args.hold_after_markers,
-            continue_after_forbidden_diagnostic=args.continue_after_forbidden_diagnostic,
+            terminate_launched_client=args.terminate_launched_client,
             runtime_audit_enabled=args.runtime_audit_enabled,
             runtime_audit_interval=args.runtime_audit_interval,
             smoke_screenshot_path=smoke_screenshot_path,
@@ -807,7 +883,12 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run a bounded Minecraft client smoke test.")
     parser.add_argument("--version-dir", type=Path, required=True, help="HMCL/Fabric version directory.")
     parser.add_argument("--java", type=Path, default=None, help="Path to java.exe. Defaults to JAVA_HOME or PATH.")
-    parser.add_argument("--timeout", type=float, default=90.0, help="Maximum seconds to wait before terminating.")
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=30.0,
+        help="Total client lifetime from launch through JFR dump in seconds; routine runs are restricted to 20..45.",
+    )
     parser.add_argument("--username", default="CodexSmoke", help="Offline smoke-test username.")
     parser.add_argument(
         "--width",
@@ -907,6 +988,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--keep-natives", action="store_true", help="Keep temporary native extraction directory.")
     parser.add_argument("--dry-run", action="store_true", help="Print the resolved launch command and exit.")
     parser.add_argument(
+        "--enable-smoke-causality",
+        action="store_true",
+        help=(
+            "Enable bounded once-per-second RT admission and native-stage causality aggregates. "
+            "Use for performance diagnosis; it is disabled by default for ordinary smoke runs."
+        ),
+    )
+    parser.add_argument(
         "--enable-presentation",
         action="store_true",
         help=(
@@ -947,12 +1036,20 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--require-gpu-shared-presentation",
         action="store_true",
-        help="Require guarded presentation logs that include the shared-image presentation counters.",
+        help=(
+            "Require guarded shared-image presentation plus a real RT dispatch and both Vulkan/OpenGL "
+            "external-interop probes. This already enables presentation, shared presentation, experimental "
+            "output, and render replacement; do not add their --enable-* switches."
+        ),
     )
     parser.add_argument(
         "--require-gated-presentation",
         action="store_true",
-        help="Require an RT frame plus a scene-readiness gate skip instead of a presented RT overlay.",
+        help=(
+            "Require an RT frame plus a scene-readiness gate skip. Together with "
+            "--require-gpu-shared-presentation this is the production contract and automatically requires "
+            "sustained current, low, and presentation FPS of at least 1000."
+        ),
     )
     parser.add_argument(
         "--require-opengl-external-interop",
@@ -995,10 +1092,11 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--smoke-dynamic-view",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=True,
         help=(
-            "Windowed stress trajectory that enters creative flight at altitude and continuously rotates the "
-            "real player view while collecting at least four framebuffer samples."
+            "Creative-flight trajectory that enters altitude and continuously rotates the real player view. "
+            "Enabled by default; use --no-smoke-dynamic-view only for an explicit static run."
         ),
     )
     parser.add_argument(
@@ -1079,6 +1177,14 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--enable-async-vulkan-present",
+        action="store_true",
+        help=(
+            "Experimental WSI smoke: request a dedicated same-family present queue before Vulkan device "
+            "creation and record acquire/blit/present token lifecycle in JFR. Disabled by default."
+        ),
+    )
+    parser.add_argument(
         "--rt-frame-resource-ring-size",
         type=int,
         default=12,
@@ -1113,16 +1219,20 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
-        "--hold-after-markers",
-        action="store_true",
-        help="Keep Minecraft running after all expected markers until --timeout, then terminate it.",
+        "--leave-launched-client-running",
+        dest="terminate_launched_client",
+        action="store_false",
+        help=(
+            "Diagnostic-only: leave the launched client running after the complete observation window. "
+            "By default the harness closes only its own Popen process at the deadline."
+        ),
     )
     parser.add_argument(
-        "--continue-after-forbidden-diagnostic",
+        "--manual-acceptance",
         action="store_true",
         help=(
-            "Diagnostic-only: keep collecting after forbidden render-replacement evidence. "
-            "The run still fails at exit or timeout and this must not be used for acceptance."
+            "Run exactly 120 seconds for one human acceptance pass and leave only the harness-owned client "
+            "running at the deadline."
         ),
     )
     parser.add_argument(
@@ -1223,7 +1333,11 @@ def parse_args() -> argparse.Namespace:
             "--warmup-max-seconds from world entry. This keeps chunk-load entry spikes separate from RT warmup."
         ),
     )
-    parser.set_defaults(prefer_high_performance_gpu=True, require_nvidia_device=True)
+    parser.set_defaults(
+        prefer_high_performance_gpu=True,
+        require_nvidia_device=True,
+        terminate_launched_client=True,
+    )
     return parser.parse_args()
 
 
@@ -1282,6 +1396,32 @@ def filter_jvm_args_for_java(jvm_args: list[str], java_major: int) -> list[str]:
             continue
         filtered.append(arg)
     return filtered
+
+
+def force_graphics_backend(game_args: list[str], backend: str) -> list[str]:
+    """Return one authoritative MC 26.2 graphics-backend launch option.
+
+    Minecraft falls back from a requested Vulkan backend to OpenGL when Vulkan
+    creation fails. The smoke therefore both forces this launch option and
+    separately requires the runtime interop probe's ``backendName=Vulkan``
+    evidence. Normalizing an existing option here prevents duplicate launcher
+    metadata from making the command-line ownership ambiguous.
+    """
+    if backend != "vulkan":
+        raise ValueError(f"unsupported MCVulkanRT smoke graphics backend: {backend}")
+    normalized: list[str] = []
+    index = 0
+    while index < len(game_args):
+        argument = game_args[index]
+        if argument == "--graphicsBackend":
+            if index + 1 >= len(game_args):
+                raise ValueError("--graphicsBackend is missing its value")
+            index += 2
+            continue
+        normalized.append(argument)
+        index += 1
+    normalized.extend(("--graphicsBackend", backend))
+    return normalized
 
 
 def prepare_native_dirs(natives_dir: Path) -> None:
@@ -1566,8 +1706,7 @@ def run_and_watch(
     prefer_high_performance_gpu: bool,
     detach_after_markers: bool,
     observation_only: bool,
-    hold_after_markers: bool,
-    continue_after_forbidden_diagnostic: bool,
+    terminate_launched_client: bool,
     runtime_audit_enabled: bool,
     runtime_audit_interval: float,
     smoke_screenshot_path: Path | None,
@@ -1606,6 +1745,7 @@ def run_and_watch(
             )
             + "}"
         )
+    assert_no_existing_minecraft_client(java_exe, game_dir)
     with temporary_windows_gpu_preference(java_exe, prefer_high_performance_gpu):
         with output_path.open("w", encoding="utf-8", errors="replace") as output_handle:
             process = subprocess.Popen(
@@ -1630,8 +1770,7 @@ def run_and_watch(
             natives_dir=natives_dir,
             detach_after_markers=detach_after_markers,
             observation_only=observation_only,
-            hold_after_markers=hold_after_markers,
-            continue_after_forbidden_diagnostic=continue_after_forbidden_diagnostic,
+            terminate_launched_client=terminate_launched_client,
             runtime_audit_enabled=runtime_audit_enabled,
             runtime_audit_interval=runtime_audit_interval,
             smoke_screenshot_path=smoke_screenshot_path,
@@ -1668,8 +1807,7 @@ def watch_process(
     natives_dir: Path,
     detach_after_markers: bool,
     observation_only: bool,
-    hold_after_markers: bool,
-    continue_after_forbidden_diagnostic: bool,
+    terminate_launched_client: bool,
     runtime_audit_enabled: bool,
     runtime_audit_interval: float,
     smoke_screenshot_path: Path | None,
@@ -1692,6 +1830,11 @@ def watch_process(
 ) -> int:
     found: set[str] = set()
     markers_reported = False
+    # A routine smoke is a bounded diagnostic transaction.  Startup, world
+    # warmup, observation, JFR dump, and owned-process cleanup must all fit the
+    # caller's 20..45 second budget; otherwise a WARMUP deadlock can occupy the
+    # desktop for the old extra 90-second startup grace period.
+    active_window_started_at: float | None = None
     deadline = start_time + timeout_seconds
     runtime_audit = RuntimeAudit(
         pid=process.pid,
@@ -1701,11 +1844,86 @@ def watch_process(
         interval_seconds=runtime_audit_interval,
         enabled=runtime_audit_enabled,
     )
+    jfr_name = f"MCVulkanRTSmoke_{process.pid}"
+    jfr_path = Path(tempfile.gettempdir()) / f"mcvulkanrt-smoke-{int(start_time)}-{process.pid}.jfr"
+    jfr_started, jfr_error = start_jfr_recording(
+        java_exe,
+        process.pid,
+        jfr_name,
+        jfr_path,
+        timeout_seconds,
+    )
+    print(f"jfr_recording_name={jfr_name}")
+    print(f"jfr_path={jfr_path}")
+    if not jfr_started:
+        print(f"jfr_start_failed={jfr_error}", file=sys.stderr)
+
+    def smoke_failure_reasons(log_text: str) -> list[tuple[str, str]]:
+        reasons: list[tuple[str, str]] = []
+        if not jfr_started:
+            reasons.append(("jfr_smoke_log", jfr_error or "requiredJfrDidNotStart"))
+        if SMOKE_SCREENSHOT_MARKER in found:
+            screenshot_reason = required_screenshot_smoke_reason(
+                smoke_screenshot_path,
+                start_time,
+                expected_screenshot_width,
+                expected_screenshot_height,
+            )
+            if screenshot_reason:
+                reasons.append(("screenshot_smoke_log", screenshot_reason))
+        early_failure = next((marker for marker in EARLY_FAILURE_MARKERS if marker in log_text), "")
+        if early_failure:
+            reasons.append(("early_failure_smoke_log", early_failure))
+        forbidden_reason = forbidden_smoke_reason(log_text)
+        if forbidden_reason:
+            reasons.append(("forbidden_smoke_log", forbidden_reason))
+        warmup_reason = fast_rt_warmup_smoke_reason(
+            log_text,
+            warmup_max_seconds,
+            warmup_min_current_fps,
+            warmup_max_current_frame_millis,
+            warmup_frame_time_min_world_frames,
+        ) if require_fast_rt_warmup else ""
+        if warmup_reason:
+            reasons.append(("fast_rt_warmup_smoke_log", warmup_reason))
+        takeover_reason = rt_takeover_handoff_smoke_reason(log_text)
+        if takeover_reason:
+            reasons.append(("rt_takeover_handoff_smoke_log", takeover_reason))
+        stable_fps_reason = rt_takeover_stable_fps_smoke_reason(log_text)
+        if stable_fps_reason:
+            reasons.append(("rt_takeover_stable_fps_smoke_log", stable_fps_reason))
+        frame_trace_reason = rt_takeover_frame_trace_smoke_reason(log_text) if not stable_fps_reason else ""
+        if frame_trace_reason:
+            reasons.append(("rt_takeover_frame_trace_smoke_log", frame_trace_reason))
+        sustained_reason = sustained_visual_smoke_reason(
+            log_text,
+            sustained_min_current_fps,
+            sustained_min_low_fps,
+            sustained_min_presentation_fps,
+            sustained_max_current_frame_millis,
+            sustained_max_observed_frame_millis,
+            sustained_max_frame_readbacks,
+        ) if require_sustained_visual_stability else ""
+        if sustained_reason:
+            reasons.append(("sustained_visual_smoke_log", sustained_reason))
+        return reasons
+
+    def print_smoke_failures(reasons: list[tuple[str, str]]) -> None:
+        for label, reason in reasons:
+            print(f"{label}={reason}")
+
     try:
         while time.time() < deadline:
             runtime_audit.sample_if_due()
             log_text = read_fresh_log(log_path, start_time)
             found.update(markers_in_log(log_text, expected_markers))
+            if active_window_started_at is None and RT_RENDER_REPLACEMENT_MARKER in log_text:
+                active_window_started_at = time.time()
+                print(
+                    "active_smoke_window_started="
+                    f"elapsedSeconds={active_window_started_at - start_time:.1f}, "
+                    f"remainingSeconds={max(0.0, deadline - active_window_started_at):.1f}"
+                )
             if observation_only:
                 if process.poll() is not None:
                     runtime_audit.sample(force=True)
@@ -1722,16 +1940,11 @@ def watch_process(
                     return 0
                 time.sleep(0.5)
                 continue
-            screenshot_reason = required_screenshot_smoke_reason(
-                smoke_screenshot_path,
-                start_time,
-                expected_screenshot_width,
-                expected_screenshot_height,
-            ) if SMOKE_SCREENSHOT_MARKER in found else ""
-            if screenshot_reason:
+            return_code = process.poll()
+            if return_code is not None:
                 runtime_audit.sample(force=True)
-                return_code = terminate_process(process)
-                print(f"screenshot_smoke_log={screenshot_reason}")
+                failure_reasons = smoke_failure_reasons(log_text)
+                print_smoke_failures(failure_reasons)
                 print_result(
                     found,
                     expected_markers,
@@ -1740,104 +1953,19 @@ def watch_process(
                     read_output_tail(output_path),
                     runtime_audit.summary_lines(),
                     screenshot_summary(smoke_screenshot_path, start_time),
-                    terminated_by_harness=True,
                 )
-                return 1
-            forbidden_reason = forbidden_smoke_reason(log_text)
-            if forbidden_reason and not continue_after_forbidden_diagnostic:
-                runtime_audit.sample(force=True)
-                return_code = terminate_process(process)
-                print(f"forbidden_smoke_log={forbidden_reason}")
-                print_result(
-                    found,
-                    expected_markers,
-                    return_code,
-                    log_text,
-                    read_output_tail(output_path),
-                    runtime_audit.summary_lines(),
-                    screenshot_summary(smoke_screenshot_path, start_time),
-                    terminated_by_harness=True,
-                )
-                return 1
-            warmup_reason = fast_rt_warmup_smoke_reason(
-                log_text,
-                warmup_max_seconds,
-                warmup_min_current_fps,
-                warmup_max_current_frame_millis,
-                warmup_frame_time_min_world_frames,
-            ) if require_fast_rt_warmup else ""
-            if warmup_reason:
-                runtime_audit.sample(force=True)
-                return_code = terminate_process(process)
-                print(f"fast_rt_warmup_smoke_log={warmup_reason}")
-                print_result(
-                    found,
-                    expected_markers,
-                    return_code,
-                    log_text,
-                    read_output_tail(output_path),
-                    runtime_audit.summary_lines(),
-                    screenshot_summary(smoke_screenshot_path, start_time),
-                    terminated_by_harness=True,
-                )
-                return 1
+                return 0 if (
+                    len(found) == len(expected_markers)
+                    and return_code == 0
+                    and not failure_reasons
+                ) else 1
             takeover_hidden_observed = rt_takeover_loading_hidden_observed(log_text)
-            takeover_reason = (
-                rt_takeover_handoff_smoke_reason(log_text)
-                if takeover_hidden_observed and rt_takeover_handoff_telemetry_complete(log_text)
-                else ""
-            )
-            if takeover_reason:
-                runtime_audit.sample(force=True)
-                return_code = terminate_process(process)
-                print(f"rt_takeover_handoff_smoke_log={takeover_reason}")
-                print_result(
-                    found,
-                    expected_markers,
-                    return_code,
-                    log_text,
-                    read_output_tail(output_path),
-                    runtime_audit.summary_lines(),
-                    screenshot_summary(smoke_screenshot_path, start_time),
-                    terminated_by_harness=True,
-                )
-                return 1
             stable_fps_reason = rt_takeover_stable_fps_smoke_reason(log_text) if takeover_hidden_observed else ""
-            if takeover_hidden_observed and stable_fps_reason and stable_fps_reason != "missingStableLowFpsSample":
-                runtime_audit.sample(force=True)
-                return_code = terminate_process(process)
-                print(f"rt_takeover_stable_fps_smoke_log={stable_fps_reason}")
-                print_result(
-                    found,
-                    expected_markers,
-                    return_code,
-                    log_text,
-                    read_output_tail(output_path),
-                    runtime_audit.summary_lines(),
-                    screenshot_summary(smoke_screenshot_path, start_time),
-                    terminated_by_harness=True,
-                )
-                return 1
             frame_trace_reason = (
                 rt_takeover_frame_trace_smoke_reason(log_text)
                 if takeover_hidden_observed and not stable_fps_reason
                 else ""
             )
-            if frame_trace_reason:
-                runtime_audit.sample(force=True)
-                return_code = terminate_process(process)
-                print(f"rt_takeover_frame_trace_smoke_log={frame_trace_reason}")
-                print_result(
-                    found,
-                    expected_markers,
-                    return_code,
-                    log_text,
-                    read_output_tail(output_path),
-                    runtime_audit.summary_lines(),
-                    screenshot_summary(smoke_screenshot_path, start_time),
-                    terminated_by_harness=True,
-                )
-                return 1
             stable_fps_observed = takeover_hidden_observed and not stable_fps_reason and not frame_trace_reason
             if len(found) == len(expected_markers) and (not takeover_hidden_observed or not stable_fps_observed):
                 # The marker can appear at TRACE. Keep the real client alive
@@ -1851,6 +1979,8 @@ def watch_process(
             if len(found) == len(expected_markers):
                 runtime_audit.sample(force=True)
                 if detach_after_markers:
+                    failure_reasons = smoke_failure_reasons(log_text)
+                    print_smoke_failures(failure_reasons)
                     print("all expected markers observed; leaving process running")
                     print_result(
                         found,
@@ -1862,106 +1992,19 @@ def watch_process(
                         screenshot_summary(smoke_screenshot_path, start_time),
                         detached_by_harness=True,
                     )
-                    return 0
-                if hold_after_markers or require_sustained_visual_stability:
-                    if not markers_reported:
-                        print("all expected markers observed; holding process until timeout")
-                        markers_reported = True
-                    return_code = process.poll()
-                    if return_code is not None:
-                        runtime_audit.sample(force=True)
-                        sustained_reason = sustained_visual_smoke_reason(
-                            log_text,
-                            sustained_min_current_fps,
-                            sustained_min_low_fps,
-                            sustained_min_presentation_fps,
-                            sustained_max_current_frame_millis,
-                            sustained_max_observed_frame_millis,
-                            sustained_max_frame_readbacks,
-                        ) if require_sustained_visual_stability else ""
-                        warmup_reason = fast_rt_warmup_smoke_reason(
-                            log_text,
-                            warmup_max_seconds,
-                            warmup_min_current_fps,
-                            warmup_max_current_frame_millis,
-                            warmup_frame_time_min_world_frames,
-                        ) if require_fast_rt_warmup else ""
-                        if sustained_reason:
-                            print(f"sustained_visual_smoke_log={sustained_reason}")
-                        if warmup_reason:
-                            print(f"fast_rt_warmup_smoke_log={warmup_reason}")
-                        print_result(
-                            found,
-                            expected_markers,
-                            return_code,
-                            log_text,
-                            read_output_tail(output_path),
-                            runtime_audit.summary_lines(),
-                            screenshot_summary(smoke_screenshot_path, start_time),
-                        )
-                        return 0 if return_code == 0 and not sustained_reason and not warmup_reason else 1
-                    time.sleep(0.5)
-                    continue
-                print("all expected markers observed")
-                return_code = terminate_process(process)
-                runtime_audit.sample(force=True)
-                print_result(
-                    found,
-                    expected_markers,
-                    return_code,
-                    log_text,
-                    read_output_tail(output_path),
-                    runtime_audit.summary_lines(),
-                    screenshot_summary(smoke_screenshot_path, start_time),
-                    terminated_by_harness=True,
-                    harness_success=True,
-                )
-                return 0
-            if any(marker in log_text for marker in EARLY_FAILURE_MARKERS):
-                runtime_audit.sample(force=True)
-                return_code = terminate_process(process)
-                print_result(
-                    found,
-                    expected_markers,
-                    return_code,
-                    log_text,
-                    read_output_tail(output_path),
-                    runtime_audit.summary_lines(),
-                    screenshot_summary(smoke_screenshot_path, start_time),
-                    terminated_by_harness=True,
-                )
-                return 1
-
-            return_code = process.poll()
-            if return_code is not None:
-                runtime_audit.sample(force=True)
-                takeover_reason = rt_takeover_handoff_smoke_reason(log_text)
-                stable_fps_reason = rt_takeover_stable_fps_smoke_reason(log_text)
-                if takeover_reason:
-                    print(f"rt_takeover_handoff_smoke_log={takeover_reason}")
-                if stable_fps_reason:
-                    print(f"rt_takeover_stable_fps_smoke_log={stable_fps_reason}")
-                print_result(
-                    found,
-                    expected_markers,
-                    return_code,
-                    log_text,
-                    read_output_tail(output_path),
-                    runtime_audit.summary_lines(),
-                    screenshot_summary(smoke_screenshot_path, start_time),
-                )
-                return 0 if (
-                    len(found) == len(expected_markers)
-                    and return_code == 0
-                    and not takeover_reason
-                    and not stable_fps_reason
-                ) else 1
-
+                    return 0 if not failure_reasons else 1
+                if not markers_reported:
+                    print("all expected markers observed; collecting the complete smoke window")
+                    markers_reported = True
+                time.sleep(0.5)
+                continue
             time.sleep(0.5)
 
         log_text = read_fresh_log(log_path, start_time)
         found.update(markers_in_log(log_text, expected_markers))
         runtime_audit.sample(force=True)
+        if active_window_started_at is None:
+            print(f"smoke_total_timeout_seconds={timeout_seconds:g}")
         if observation_only:
             print(f"observation_only_elapsed_seconds={timeout_seconds:g}; leaving process running")
             print_result(
@@ -1975,46 +2018,13 @@ def watch_process(
                 detached_by_harness=True,
             )
             return 0
-        return_code = terminate_process(process)
-        harness_success = len(found) == len(expected_markers)
-        forbidden_reason = forbidden_smoke_reason(log_text)
-        if forbidden_reason:
-            print(f"forbidden_smoke_log={forbidden_reason}")
-            harness_success = False
-        warmup_reason = fast_rt_warmup_smoke_reason(
-            log_text,
-            warmup_max_seconds,
-            warmup_min_current_fps,
-            warmup_max_current_frame_millis,
-            warmup_frame_time_min_world_frames,
-        ) if require_fast_rt_warmup else ""
-        if warmup_reason:
-            print(f"fast_rt_warmup_smoke_log={warmup_reason}")
-            harness_success = False
-        takeover_reason = rt_takeover_handoff_smoke_reason(log_text)
-        if takeover_reason:
-            print(f"rt_takeover_handoff_smoke_log={takeover_reason}")
-            harness_success = False
-        stable_fps_reason = rt_takeover_stable_fps_smoke_reason(log_text)
-        if stable_fps_reason:
-            print(f"rt_takeover_stable_fps_smoke_log={stable_fps_reason}")
-            harness_success = False
-        frame_trace_reason = rt_takeover_frame_trace_smoke_reason(log_text) if not stable_fps_reason else ""
-        if frame_trace_reason:
-            print(f"rt_takeover_frame_trace_smoke_log={frame_trace_reason}")
-            harness_success = False
-        sustained_reason = sustained_visual_smoke_reason(
-            log_text,
-            sustained_min_current_fps,
-            sustained_min_low_fps,
-            sustained_min_presentation_fps,
-            sustained_max_current_frame_millis,
-            sustained_max_observed_frame_millis,
-            sustained_max_frame_readbacks,
-        ) if require_sustained_visual_stability else ""
-        if sustained_reason:
-            print(f"sustained_visual_smoke_log={sustained_reason}")
-            harness_success = False
+        if jfr_started:
+            dump_jfr_recording(java_exe, process.pid, jfr_name, jfr_path)
+        return_code, terminated_by_harness = finish_launched_process(process, terminate_launched_client)
+        failure_reasons = smoke_failure_reasons(log_text)
+        print_smoke_failures(failure_reasons)
+        harness_success = len(found) == len(expected_markers) and not failure_reasons
+        client_alive = process.poll() is None
         print_result(
             found,
             expected_markers,
@@ -2023,19 +2033,41 @@ def watch_process(
             read_output_tail(output_path),
             runtime_audit.summary_lines(),
             screenshot_summary(smoke_screenshot_path, start_time),
-            terminated_by_harness=True,
+            terminated_by_harness=terminated_by_harness,
+            detached_by_harness=client_alive,
             harness_success=harness_success,
         )
         return 0 if harness_success else 1
     finally:
-        if detach_after_markers:
+        if jfr_started:
+            if process.poll() is None:
+                dump_jfr_recording(java_exe, process.pid, jfr_name, jfr_path)
+                stop_jfr_recording(java_exe, process.pid, jfr_name)
+            elif not jfr_path.is_file():
+                print(f"jfr_dump_missing={jfr_path}", file=sys.stderr)
+        if should_cleanup_owned_process(
+            terminate_launched_client=terminate_launched_client,
+            observation_only=observation_only,
+            detach_after_markers=detach_after_markers,
+        ) and process.poll() is None:
+            cleanup_return_code, cleanup_terminated = finish_launched_process(process, True)
+            print(
+                "smoke_finally_cleanup="
+                f"terminated:{str(cleanup_terminated).lower()},returnCode:{cleanup_return_code}"
+            )
+        jfr_artifact_ready = jfr_path.is_file() and jfr_path.stat().st_size > 0
+        print(f"jfr_artifact={jfr_path if jfr_artifact_ready else 'missing'}")
+        client_alive = process.poll() is None
+        if client_alive:
             print(f"launcher_output_path={output_path}")
         else:
             output_path.unlink(missing_ok=True)
-        if not keep_natives and not detach_after_markers:
+        if not keep_natives and not client_alive:
             shutil.rmtree(natives_dir, ignore_errors=True)
-        if not detach_after_markers and cleanup_smoke_world:
+        if not client_alive and cleanup_smoke_world:
             cleanup_auto_smoke_world(log_path.parent.parent, smoke_world_dir)
+        if jfr_started and not jfr_artifact_ready:
+            raise RuntimeError(f"required smoke JFR artifact was not produced: {jfr_path}")
 
 
 @contextlib.contextmanager
@@ -2101,6 +2133,12 @@ def markers_in_log(log_text: str, expected_markers: tuple[str, ...]) -> set[str]
 def marker_present(log_text: str, marker: str) -> bool:
     if marker in log_text:
         return True
+    if marker == CAPABILITY_MARKER:
+        # The backend must be opened by Minecraft's Render thread because it
+        # borrows that thread's VkQueue. Accept the older completion wording
+        # and the newer render-thread activation wording, but never accept the
+        # background probe's merely-published capability result.
+        return RENDER_THREAD_CAPABILITY_MARKER in log_text
     if marker == OPENGL_EXTERNAL_MEMORY_INTEROP_MARKER:
         return structured_probe_ready(log_text, "externalMemoryProbe")
     if marker == OPENGL_EXTERNAL_SEMAPHORE_INTEROP_MARKER:
@@ -2223,7 +2261,7 @@ def sustained_visual_smoke_reason(
         if positive_log_counter(accepted_log, counter):
             return f"{counter}>0AfterRenderReplacementAccepted"
 
-    geometry_cached_sections = latest_int(accepted_log, r"\bgeometryCachedSections=([0-9]+)\b")
+    geometry_cached_sections = latest_int(log_text, r"\bgeometryCachedSections=([0-9]+)\b")
     if geometry_cached_sections is None:
         return "noGeometryRetentionSampleAfterRenderReplacementAccepted"
     if geometry_cached_sections != 0:
@@ -2252,6 +2290,14 @@ def sustained_visual_smoke_reason(
 
     current_fps = latest_float(accepted_log, r"frameRate\{currentFps=([0-9]+(?:\.[0-9]+)?)")
     if current_fps is None:
+        # High-FPS smoke intentionally rate-limits the verbose pipeline status
+        # line. The outer-frame aggregate is emitted once per second and is
+        # the authoritative fallback for the actual render-loop rate.
+        current_fps = latest_float(
+            accepted_log,
+            r"aggregate=minecraftFrameStages[^\n]*\bfps=([0-9]+(?:\.[0-9]+)?)",
+        )
+    if current_fps is None:
         return "noFrameRateSampleAfterRenderReplacementAccepted"
     if min_current_fps > 0.0 and current_fps < min_current_fps:
         return fps_gate_reason(
@@ -2260,6 +2306,11 @@ def sustained_visual_smoke_reason(
         )
 
     low_fps = min_float(accepted_log, r"frameRate\{currentFps=([0-9]+(?:\.[0-9]+)?)")
+    if low_fps is None:
+        low_fps = min_float(
+            accepted_log,
+            r"aggregate=minecraftFrameStages[^\n]*\blow250Fps=([0-9]+(?:\.[0-9]+)?)",
+        )
     if min_low_fps > 0.0:
         if low_fps is None:
             return "noPeriodicFpsSampleAfterRenderReplacementAccepted"
@@ -2273,6 +2324,8 @@ def sustained_visual_smoke_reason(
         accepted_log,
         r"frameRate\{[^}\n]*currentFrameMillis=([0-9]+(?:\.[0-9]+)?)",
     )
+    if current_frame_millis is None and current_fps is not None and current_fps > 0.0:
+        current_frame_millis = 1000.0 / current_fps
     if current_frame_millis is None:
         return "noCurrentFrameMillisSampleAfterRenderReplacementAccepted"
     if max_current_frame_millis > 0.0 and current_frame_millis > max_current_frame_millis:
@@ -2318,8 +2371,13 @@ def sustained_visual_smoke_reason(
 
     presentation_fps = latest_float(
         accepted_log,
-        r"rtPresentation\{[^}\n]*fps=([0-9]+(?:\.[0-9]+)?)",
+        r"aggregate=minecraftSameDevicePresentation[^\n]*\bfps=([0-9]+(?:\.[0-9]+)?)",
     )
+    if presentation_fps is None:
+        presentation_fps = latest_float(
+            accepted_log,
+            r"rtPresentation\{[^}\n]*fps=([0-9]+(?:\.[0-9]+)?)",
+        )
     if presentation_fps is None:
         return "noRtPresentationFpsAfterRenderReplacementAccepted"
     if min_presentation_fps > 0.0 and presentation_fps < min_presentation_fps:
@@ -3006,6 +3064,175 @@ def cleanup_auto_smoke_world(game_dir: Path, smoke_world_dir: Path | None) -> No
         print(f"auto_smoke_world_cleanup=failed path={target} reason={ex}", file=sys.stderr)
 
 
+def start_jfr_recording(
+    java_exe: Path,
+    pid: int,
+    recording_name: str,
+    output_path: Path,
+    timeout_seconds: float,
+) -> tuple[bool, str]:
+    """Attach a bounded profile recording to every smoke JVM before validation starts."""
+    jcmd = java_exe.with_name("jcmd.exe" if sys.platform == "win32" else "jcmd")
+    if not jcmd.is_file():
+        return False, f"jcmdMissing:{jcmd}"
+    duration_seconds = max(30, math.ceil(timeout_seconds) + 15)
+    arguments = [
+        str(jcmd),
+        str(pid),
+        "JFR.start",
+        f"name={recording_name}",
+        "settings=profile",
+        f"duration={duration_seconds}s",
+        "disk=true",
+        "maxsize=256m",
+        "stackdepth=64",
+        "dumponexit=true",
+        f"filename={output_path}",
+    ]
+    last_error = "attachDidNotRun"
+    for attempt in range(20):
+        if not process_exists(pid):
+            return False, "processExitedBeforeJfrAttach"
+        completed = run_jcmd(arguments)
+        combined = jcmd_output(completed)
+        if completed.returncode == 0:
+            print(f"jfr_started=pid:{pid},attempt:{attempt + 1},durationSeconds:{duration_seconds}")
+            return True, ""
+        last_error = combined or f"jcmdExitCode:{completed.returncode}"
+        time.sleep(0.25)
+    return False, last_error
+
+
+def dump_jfr_recording(
+    java_exe: Path,
+    pid: int,
+    recording_name: str,
+    output_path: Path,
+) -> bool:
+    if not process_exists(pid):
+        return output_path.is_file() and output_path.stat().st_size > 0
+    jcmd = java_exe.with_name("jcmd.exe" if sys.platform == "win32" else "jcmd")
+    completed = run_jcmd([
+        str(jcmd),
+        str(pid),
+        "JFR.dump",
+        f"name={recording_name}",
+        f"filename={output_path}",
+    ])
+    artifact_ready = output_path.is_file() and output_path.stat().st_size > 0
+    if completed.returncode == 0 and artifact_ready:
+        print(f"jfr_dumped=path:{output_path},bytes:{output_path.stat().st_size}")
+        return True
+    print(
+        f"jfr_dump_failed=pid:{pid},recording:{recording_name},reason:{jcmd_output(completed)}",
+        file=sys.stderr,
+    )
+    return False
+
+
+def stop_jfr_recording(java_exe: Path, pid: int, recording_name: str) -> None:
+    if not process_exists(pid):
+        return
+    jcmd = java_exe.with_name("jcmd.exe" if sys.platform == "win32" else "jcmd")
+    completed = run_jcmd([str(jcmd), str(pid), "JFR.stop", f"name={recording_name}"])
+    if completed.returncode != 0:
+        print(
+            f"jfr_stop_failed=pid:{pid},recording:{recording_name},reason:{jcmd_output(completed)}",
+            file=sys.stderr,
+        )
+
+
+def run_jcmd(command: list[str]) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15.0,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError) as ex:
+        return subprocess.CompletedProcess(command, 1, "", f"{type(ex).__name__}:{ex}")
+
+
+def assert_no_existing_minecraft_client(java_exe: Path, game_dir: Path) -> None:
+    """Prevents a second client from contaminating the shared latest.log evidence."""
+    jcmd = java_exe.with_name("jcmd.exe" if sys.platform == "win32" else "jcmd")
+    if not jcmd.is_file():
+        fail(f"cannot audit existing Minecraft JVMs because jcmd is missing: {jcmd}")
+    completed = run_jcmd([str(jcmd), "-l"])
+    if completed.returncode != 0:
+        fail(f"cannot audit existing Minecraft JVMs: {jcmd_output(completed)}")
+    existing_pids = minecraft_process_ids_from_jcmd(completed.stdout, game_dir)
+    if existing_pids:
+        fail(
+            "refusing to launch a second Minecraft client for the same game directory; "
+            f"existingPids={','.join(str(pid) for pid in existing_pids)}, gameDir={game_dir.resolve()}"
+        )
+    print(f"existing_minecraft_client_audit=clear gameDir={game_dir.resolve()}")
+
+
+def minecraft_process_ids_from_jcmd(output: str, game_dir: Path) -> tuple[int, ...]:
+    normalized_game_dir = str(game_dir.resolve()).replace("\\", "/").casefold()
+    result: list[int] = []
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        match = re.match(r"^(\d+)\s+(.+)$", line)
+        if match is None:
+            continue
+        command = match.group(2).replace("\\", "/").casefold()
+        if "net.minecraft.client.main.main" not in command or normalized_game_dir not in command:
+            continue
+        result.append(int(match.group(1)))
+    return tuple(sorted(set(result)))
+
+
+def jcmd_output(completed: subprocess.CompletedProcess[str]) -> str:
+    return " ".join(
+        part.strip().replace("\r", " ").replace("\n", " ")
+        for part in (completed.stdout, completed.stderr)
+        if part and part.strip()
+    )
+
+
+def process_exists(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        handle = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)
+        if not handle:
+            return False
+        ctypes.windll.kernel32.CloseHandle(handle)
+        return True
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def finish_launched_process(
+        process: subprocess.Popen[str],
+        terminate_launched_client: bool,
+) -> tuple[int | None, bool]:
+    """Applies the explicit lifecycle policy only to the Popen instance we own."""
+    if process.poll() is not None or not terminate_launched_client:
+        return process.returncode, False
+    return terminate_process(process), True
+
+
+def should_cleanup_owned_process(
+    *,
+    terminate_launched_client: bool,
+    observation_only: bool,
+    detach_after_markers: bool,
+) -> bool:
+    """Makes exceptional-exit cleanup obey the same explicit lifecycle policy as the deadline path."""
+    return terminate_launched_client and not observation_only and not detach_after_markers
+
+
 def terminate_process(process: subprocess.Popen[str]) -> int | None:
     if process.poll() is not None:
         return process.returncode
@@ -3091,6 +3318,9 @@ def interesting_log_lines(log_text: str) -> list[str]:
         "rt render replacement fail-closed",
         "rt render replacement vanilla fallback",
         "rt presentation gated",
+        "rt scene causality evidence:",
+        "rt scene causality coverage:",
+        "rt smoke aggregate:",
         "rtPresentation",
         "mcvulkanrt smoke auto world",
         "mcvulkanrt smoke screenshot",

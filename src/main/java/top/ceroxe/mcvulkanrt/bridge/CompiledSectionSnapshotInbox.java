@@ -1,0 +1,134 @@
+package top.ceroxe.mcvulkanrt.bridge;
+
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+
+/** Worker-produced immutable section payloads awaiting render-thread ownership transfer. */
+final class CompiledSectionSnapshotInbox {
+    static final int DEFAULT_MAX_PENDING_SNAPSHOTS = 4096;
+
+    private final ConcurrentHashMap<SectionKey, PendingSnapshot> latest = new ConcurrentHashMap<>();
+    private final AtomicLong publicationSequence = new AtomicLong();
+    private final int maxPendingSnapshots;
+
+    CompiledSectionSnapshotInbox() {
+        this(DEFAULT_MAX_PENDING_SNAPSHOTS);
+    }
+
+    CompiledSectionSnapshotInbox(int maxPendingSnapshots) {
+        if (maxPendingSnapshots <= 0) {
+            throw new IllegalArgumentException("maxPendingSnapshots must be positive");
+        }
+        this.maxPendingSnapshots = maxPendingSnapshots;
+    }
+
+    boolean publish(SectionVoxelSnapshot snapshot, Set<SectionKey> acceptedKeys) {
+        Objects.requireNonNull(snapshot, "snapshot");
+        Objects.requireNonNull(acceptedKeys, "acceptedKeys");
+        if (acceptedKeys.contains(snapshot.key())) {
+            latest.put(snapshot.key(), new PendingSnapshot(snapshot, publicationSequence.incrementAndGet()));
+            evictOldestOverflow();
+            return true;
+        }
+        return false;
+    }
+
+    boolean publish(SectionVoxelSnapshot snapshot, boolean accepted) {
+        Objects.requireNonNull(snapshot, "snapshot");
+        if (!accepted) {
+            return false;
+        }
+        latest.put(snapshot.key(), new PendingSnapshot(snapshot, publicationSequence.incrementAndGet()));
+        evictOldestOverflow();
+        return true;
+    }
+
+    DrainResult drain(Set<SectionKey> acceptedKeys) {
+        Objects.requireNonNull(acceptedKeys, "acceptedKeys");
+        Map<SectionKey, SectionVoxelSnapshot> drained = new LinkedHashMap<>();
+        int stalePending = 0;
+        int examinedPending = 0;
+        /*
+         * Publication is already filtered by the active build generation. A
+         * generation may still change before the render thread drains, so the
+         * accepted-key check remains mandatory. Iterate actual pending work,
+         * not the full 32-chunk target on every rendered frame. compare-remove
+         * also preserves a newer worker publication racing this drain.
+         */
+        for (Map.Entry<SectionKey, PendingSnapshot> entry : latest.entrySet()) {
+            examinedPending++;
+            SectionKey key = entry.getKey();
+            PendingSnapshot pending = entry.getValue();
+            if (acceptedKeys.contains(key) && latest.remove(key, pending)) {
+                drained.put(key, pending.snapshot());
+            }
+        }
+        int pendingAfter = latest.size();
+        stalePending = pendingAfter;
+        return new DrainResult(Map.copyOf(drained), examinedPending, stalePending, pendingAfter);
+    }
+
+    int pendingSnapshots() {
+        return latest.size();
+    }
+
+    /**
+     * Read-only generation-agnostic probe used to explain a render-thread
+     * fallback.  Callers must still validate ownership with {@link #drain(Set)};
+     * an inbox hit only proves that a worker payload exists, not that its ticket
+     * is still current.
+     */
+    boolean hasPendingSnapshot(SectionKey key) {
+        return latest.containsKey(Objects.requireNonNull(key, "key"));
+    }
+
+    void clear() {
+        latest.clear();
+    }
+
+    private synchronized void evictOldestOverflow() {
+        while (latest.size() > maxPendingSnapshots) {
+            Map.Entry<SectionKey, PendingSnapshot> oldest = null;
+            for (Map.Entry<SectionKey, PendingSnapshot> candidate : latest.entrySet()) {
+                if (oldest == null || candidate.getValue().sequence() < oldest.getValue().sequence()) {
+                    oldest = candidate;
+                }
+            }
+            if (oldest == null) {
+                return;
+            }
+            latest.remove(oldest.getKey(), oldest.getValue());
+        }
+    }
+
+    private record PendingSnapshot(SectionVoxelSnapshot snapshot, long sequence) {
+        private PendingSnapshot {
+            Objects.requireNonNull(snapshot, "snapshot");
+            if (sequence <= 0L) {
+                throw new IllegalArgumentException("sequence must be positive");
+            }
+        }
+    }
+
+    /** Result of one render-thread transfer pass, including retained old-generation work. */
+    record DrainResult(
+            Map<SectionKey, SectionVoxelSnapshot> accepted,
+            int examinedPending,
+            int stalePending,
+            int pendingAfter
+    ) {
+        DrainResult {
+            accepted = Map.copyOf(Objects.requireNonNull(accepted, "accepted"));
+            if (examinedPending < 0 || stalePending < 0 || pendingAfter < 0) {
+                throw new IllegalArgumentException("inbox drain counts must not be negative");
+            }
+        }
+    }
+}

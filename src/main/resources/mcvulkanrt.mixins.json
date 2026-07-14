@@ -4,7 +4,10 @@
   "package": "top.ceroxe.mcvulkanrt.mixin",
   "client": [
     "MinecraftMixin",
+    "RenderSystemFenceTaskMixin",
     "GpuSurfacePresentModeMixin",
+    "VulkanBackendMixin",
+    "VulkanGpuSurfaceMixin",
     "GlSurfaceMixin",
     "GameRendererMixin",
     "GuiMixin",
@@ -17,6 +20,12 @@
     "SubmitNodeCollectionMixin",
     "ParticleEngineMixin",
     "QuadParticleRenderStateMixin",
+    "accessor.GpuDeviceAccessor",
+    "accessor.GpuSurfaceAccessor",
+    "accessor.CommandEncoderAccessor",
+    "accessor.VulkanCommandEncoderAccessor",
+    "accessor.VulkanGpuSurfaceAccessor",
+    "accessor.LevelRendererCompileAccessor",
     "accessor.ItemStackRenderStateAccessor",
     "accessor.ItemStackLayerRenderStateAccessor",
     "accessor.ModelPartAccessor",
@@ -27,6 +36,7 @@
     "ClientChunkCacheMixin",
     "ClientLevelMixin",
     "LevelChunkMixin"
+    ,"SectionRenderDispatcherCompileTaskMixin"
   ],
   "injectors": {
     "defaultRequire": 1

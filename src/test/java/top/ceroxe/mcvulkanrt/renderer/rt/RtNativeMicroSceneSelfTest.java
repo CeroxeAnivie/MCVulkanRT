@@ -26,6 +26,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 public final class RtNativeMicroSceneSelfTest {
@@ -109,7 +110,7 @@ public final class RtNativeMicroSceneSelfTest {
     private static RtFrameSnapshot runDynamicReplacementScene(
             VulkanRtCapabilityProbe.Result capability
     ) throws InterruptedException {
-        try (GuardedRtCore rtCore = GuardedRtCore.production()) {
+        try (GuardedRtCore rtCore = GuardedRtCore.isolatedHardwareTest()) {
             rtCore.acceptCapability(capability);
             require(
                     rtCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES,
@@ -122,7 +123,13 @@ public final class RtNativeMicroSceneSelfTest {
             rtCore.acceptFrameUpdate(scene.replacePreparedMesh(tintedPositiveZQuad(key, 0xD03030), frameState(1L)));
             RtFrameSnapshot first = pumpUntilFreshSnapshot(rtCore, frameState(2L), 2L, "dynamic replacement first");
             rtCore.acceptFrameUpdate(scene.replacePreparedMesh(tintedPositiveZQuad(key, 0x30D060), frameState(100L)));
-            RtFrameSnapshot second = pumpUntilFreshSnapshot(rtCore, frameState(101L), 101L, "dynamic replacement second");
+            RtFrameSnapshot second = pumpUntilFreshSnapshot(
+                    rtCore,
+                    frameState(101L),
+                    101L,
+                    "dynamic replacement second",
+                    snapshot -> snapshot.checksum() != first.checksum() || snapshot.center() != first.center()
+            );
             require(
                     first.checksum() != second.checksum() || first.center() != second.center(),
                     "dynamic replacement did not change RT output: first=" + first.asLogFragment()
@@ -150,7 +157,7 @@ public final class RtNativeMicroSceneSelfTest {
                         solidTexture(32, 192, 96, 255, 2, 2)
                 )
         ));
-             GuardedRtCore rtCore = GuardedRtCore.production()) {
+             GuardedRtCore rtCore = GuardedRtCore.isolatedHardwareTest()) {
             rtCore.acceptCapability(capability);
             require(
                     rtCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES,
@@ -225,7 +232,7 @@ public final class RtNativeMicroSceneSelfTest {
                         solidTexture(48, 176, 224, 255, 2, 2)
                 )
         ));
-             GuardedRtCore rtCore = GuardedRtCore.production()) {
+             GuardedRtCore rtCore = GuardedRtCore.isolatedHardwareTest()) {
             rtCore.acceptCapability(capability);
             require(
                     rtCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES,
@@ -289,7 +296,7 @@ public final class RtNativeMicroSceneSelfTest {
         set(previous, "mcvulkanrt.rt.output.width", Integer.toString(HIGH_RES_OUTPUT_WIDTH));
         set(previous, "mcvulkanrt.rt.output.height", Integer.toString(HIGH_RES_OUTPUT_HEIGHT));
         set(previous, "mcvulkanrt.rt.output.maxPixels", Integer.toString(HIGH_RES_OUTPUT_WIDTH * HIGH_RES_OUTPUT_HEIGHT));
-        try (GuardedRtCore rtCore = GuardedRtCore.production()) {
+        try (GuardedRtCore rtCore = GuardedRtCore.isolatedHardwareTest()) {
             rtCore.acceptCapability(capability);
             require(
                     rtCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES,
@@ -345,7 +352,7 @@ public final class RtNativeMicroSceneSelfTest {
             VulkanRtCapabilityProbe.Result capability,
             RendererFrameUpdate initialUpdate
     ) throws InterruptedException {
-        try (GuardedRtCore rtCore = GuardedRtCore.production()) {
+        try (GuardedRtCore rtCore = GuardedRtCore.isolatedHardwareTest()) {
             rtCore.acceptCapability(capability);
             require(
                     rtCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES,
@@ -396,6 +403,17 @@ public final class RtNativeMicroSceneSelfTest {
             long minimumSequence,
             String label
     ) throws InterruptedException {
+        return pumpUntilFreshSnapshot(rtCore, firstPumpFrameState, minimumSequence, label, snapshot -> true);
+    }
+
+    private static RtFrameSnapshot pumpUntilFreshSnapshot(
+            GuardedRtCore rtCore,
+            RendererFrameState firstPumpFrameState,
+            long minimumSequence,
+            String label,
+            java.util.function.Predicate<RtFrameSnapshot> snapshotPredicate
+    ) throws InterruptedException {
+        Objects.requireNonNull(snapshotPredicate, "snapshotPredicate");
         RtFrameSnapshot lastSnapshot = rtCore.latestFrameSnapshot();
         long firstReadyPumpFrame = -1L;
         for (int frame = 0; frame < MAX_PUMP_FRAMES; frame++) {
@@ -413,7 +431,8 @@ public final class RtNativeMicroSceneSelfTest {
             }
             if (lastSnapshot != null
                     && firstReadyPumpFrame >= 0L
-                    && lastSnapshot.frameStateSequence() >= Math.max(minimumSequence, firstReadyPumpFrame)) {
+                    && lastSnapshot.frameStateSequence() >= Math.max(minimumSequence, firstReadyPumpFrame)
+                    && snapshotPredicate.test(lastSnapshot)) {
                 return lastSnapshot;
             }
             require(

@@ -68,6 +68,8 @@ public final class RtNativeDynamicMeshInstanceStressSelfTest {
             writeSnapshotPng(result.lastSnapshot(), SNAPSHOT_PATH);
             System.out.println("RtNativeDynamicMeshInstanceStressSelfTest passed: instances=" + INSTANCE_COUNT
                     + ", updateCycles=" + UPDATE_CYCLES
+                    + ", completedFrames=" + result.completedFrames()
+                    + ", freshCycleSnapshots=" + result.freshCycleSnapshots()
                     + ", distinctChecksums=" + result.distinctChecksums()
                     + ", averageCompletedFps=" + result.averageCompletedFps()
                     + ", lastSnapshot=" + result.lastSnapshot().asLogFragment()
@@ -80,7 +82,7 @@ public final class RtNativeDynamicMeshInstanceStressSelfTest {
     }
 
     private static StressResult runStress(VulkanRtCapabilityProbe.Result capability) throws InterruptedException {
-        try (GuardedRtCore rtCore = GuardedRtCore.production()) {
+        try (GuardedRtCore rtCore = GuardedRtCore.isolatedHardwareTest()) {
             rtCore.acceptCapability(capability);
             require(
                     rtCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES,
@@ -109,6 +111,8 @@ public final class RtNativeDynamicMeshInstanceStressSelfTest {
             checksums.add(initialSnapshot.checksum());
             RtFrameSnapshot lastSnapshot = initialSnapshot;
             long completedFrames = 0L;
+            long freshCycleSnapshots = 0L;
+            long lastCompletedDispatch = Math.max(0L, rtCore.runtimeActivity().latestCompletedFrameDispatch());
             long phaseStartNanos = System.nanoTime();
 
             for (int cycle = 0; cycle < UPDATE_CYCLES; cycle++) {
@@ -130,7 +134,12 @@ public final class RtNativeDynamicMeshInstanceStressSelfTest {
                 );
                 checksums.add(snapshot.checksum());
                 lastSnapshot = snapshot;
-                completedFrames++;
+                freshCycleSnapshots++;
+                long latestCompletedDispatch = rtCore.runtimeActivity().latestCompletedFrameDispatch();
+                if (latestCompletedDispatch > lastCompletedDispatch) {
+                    completedFrames += latestCompletedDispatch - lastCompletedDispatch;
+                    lastCompletedDispatch = latestCompletedDispatch;
+                }
             }
 
             long elapsedNanos = Math.max(1L, System.nanoTime() - phaseStartNanos);
@@ -139,6 +148,8 @@ public final class RtNativeDynamicMeshInstanceStressSelfTest {
                     averageCompletedFps >= 15.0D,
                     "shared-asset TLAS/material updates fell below the 15 fps readback floor"
                             + ", averageCompletedFps=" + averageCompletedFps
+                            + ", completedFrames=" + completedFrames
+                            + ", freshCycleSnapshots=" + freshCycleSnapshots
                             + ", summary=" + rtCore.summary().asLogFragment()
             );
             require(
@@ -148,6 +159,7 @@ public final class RtNativeDynamicMeshInstanceStressSelfTest {
                             + ", summary=" + rtCore.summary().asLogFragment()
             );
 
+            rtCore.refreshDiagnosticSummary();
             String dynamicBeforeClear = componentSummary(
                     rtCore.summary().asLogFragment(),
                     "dynamicBlasCache"
@@ -169,6 +181,7 @@ public final class RtNativeDynamicMeshInstanceStressSelfTest {
                     )
             ));
             pumpUntilFresh(rtCore, clearSequence, 80_000L, 0, null, "shared-asset clear");
+            rtCore.refreshDiagnosticSummary();
             String dynamicAfterClear = componentSummary(
                     rtCore.summary().asLogFragment(),
                     "dynamicBlasCache"
@@ -195,6 +208,7 @@ public final class RtNativeDynamicMeshInstanceStressSelfTest {
                     Variant.COOL,
                     "shared-asset cache reuse"
             );
+            rtCore.refreshDiagnosticSummary();
             String dynamicAfterReuse = componentSummary(
                     rtCore.summary().asLogFragment(),
                     "dynamicBlasCache"
@@ -205,6 +219,8 @@ public final class RtNativeDynamicMeshInstanceStressSelfTest {
                     lastSnapshot,
                     rtCore.sceneReadiness(),
                     checksums.size(),
+                    completedFrames,
+                    freshCycleSnapshots,
                     averageCompletedFps,
                     dynamicAfterReuse
             );
@@ -692,6 +708,8 @@ public final class RtNativeDynamicMeshInstanceStressSelfTest {
 
     private static Map<String, String> installStressProperties() {
         Map<String, String> previous = new LinkedHashMap<>();
+        set(previous, "mcvulkanrt.takeoverFlightRecorder.enabled", "true");
+        set(previous, "mcvulkanrt.takeoverFlightRecorder.verboseIo", "false");
         set(previous, "mcvulkanrt.rt.output.readback.enabled", "true");
         set(previous, "mcvulkanrt.rt.output.readback.interval", "1");
         set(previous, "mcvulkanrt.rt.output.dispatchInterval", "1");
@@ -904,6 +922,8 @@ public final class RtNativeDynamicMeshInstanceStressSelfTest {
             RtFrameSnapshot lastSnapshot,
             RtSceneReadiness readiness,
             int distinctChecksums,
+            long completedFrames,
+            long freshCycleSnapshots,
             double averageCompletedFps,
             String dynamicCacheSummary
     ) {

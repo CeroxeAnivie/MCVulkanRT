@@ -1,18 +1,27 @@
 package top.ceroxe.mcvulkanrt.diagnostics;
 
+import com.mojang.blaze3d.buffers.GpuBuffer;
+import com.mojang.blaze3d.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.platform.NativeImage;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.textures.GpuTexture;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.renderer.RendererCore;
 import top.ceroxe.mcvulkanrt.renderer.RtPresentationBridge;
+import top.ceroxe.mcvulkanrt.renderer.RtSceneCausalityRecorder;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.IntBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -34,6 +43,8 @@ public final class SmokeScreenshotCapture {
     public static final String REQUIRE_RT_SHARED_FRESHNESS_PROPERTY =
             "mcvulkanrt.smokeScreenshot.requireRtSharedFreshness";
     public static final String MAX_RT_SHARED_LAG_PROPERTY = "mcvulkanrt.smokeScreenshot.maxRtSharedLag";
+    public static final String REQUIRE_CAMERA_BLOCK_HIT_PROPERTY =
+            "mcvulkanrt.smokeScreenshot.requireCameraBlockHit";
 
     private static final String DEFAULT_FILENAME = "mcvulkanrt-smoke.png";
     private static final int DEFAULT_MIN_WORLD_FRAMES = 90;
@@ -47,11 +58,17 @@ public final class SmokeScreenshotCapture {
     private static final AtomicInteger completedCaptures = new AtomicInteger();
     private static final AtomicLong lastCaptureNanos = new AtomicLong();
     private static final AtomicBoolean failureLogged = new AtomicBoolean();
+    private static final ExecutorService IMAGE_WRITE_WORKER = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "mcvulkanrt-smoke-image-writer");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     private SmokeScreenshotCapture() {
     }
 
     public static void afterRenderFrame(Minecraft minecraft) {
+        SmokeRtRayCoverageProbe.afterRenderFrame(minecraft);
         if (!Boolean.getBoolean(ENABLED_PROPERTY) || requested.get() || captureInFlight.get()) {
             return;
         }
@@ -69,12 +86,17 @@ public final class SmokeScreenshotCapture {
         long frames = worldFrames.incrementAndGet();
         boolean renderedAllSections = renderedAllSections(minecraft);
         RtSharedFreshness rtSharedFreshness = rtSharedFreshness();
+        SmokeCameraRaycastProbe.CaptureEligibility cameraEligibility =
+                SmokeCameraRaycastProbe.captureEligibility(
+                        Boolean.parseBoolean(System.getProperty(REQUIRE_CAMERA_BLOCK_HIT_PROPERTY, "false"))
+                );
         int captureCount = positiveIntProperty(CAPTURE_COUNT_PROPERTY, DEFAULT_CAPTURE_COUNT);
         int captureIndex = completedCaptures.get() + 1;
         if (!captureWindowReached(
                 frames,
                 renderedAllSections,
                 rtSharedFreshness.ready(),
+                cameraEligibility.ready(),
                 captureIndex,
                 lastCaptureNanos.get(),
                 System.nanoTime(),
@@ -99,20 +121,175 @@ public final class SmokeScreenshotCapture {
                 captureCount,
                 frames,
                 renderedAllSections,
-                rtSharedFreshness.asLogFragment(),
+                rtSharedFreshness.asLogFragment() + ", cameraRay=" + cameraEligibility.reason(),
                 target.width,
                 target.height
         );
         try {
-            Screenshot.takeScreenshot(
-                    target,
-                    image -> writeScreenshot(screenshotPath, image, captureIndex, captureCount)
-            );
+            captureOriginalResolution(target, screenshotPath, captureIndex, captureCount);
         } catch (RuntimeException | LinkageError ex) {
             captureInFlight.set(false);
             if (failureLogged.compareAndSet(false, true)) {
                 MCVulkanRT.LOGGER.warn("mcvulkanrt smoke screenshot capture failed: path={}", screenshotPath, ex);
             }
+        }
+    }
+
+    /**
+     * Keeps Mojang's asynchronous PBO/fence transfer, but moves the O(width *
+     * height) format conversion and PNG encoding off the render thread. The
+     * fence callback performs only one bulk ownership transfer into a Java
+     * array before releasing the mapped GPU buffer.
+     */
+    private static void captureOriginalResolution(
+            RenderTarget target,
+            Path screenshotPath,
+            int captureIndex,
+            int captureCount
+    ) {
+        int width = target.width;
+        int height = target.height;
+        GpuTexture sourceTexture = target.getColorTexture();
+        if (sourceTexture == null) {
+            throw new IllegalStateException("Tried to capture screenshot of an incomplete framebuffer");
+        }
+        int blockSize = sourceTexture.getFormat().blockSize();
+        if (blockSize < Integer.BYTES) {
+            throw new IllegalStateException("Screenshot texture block size is smaller than one packed pixel: " + blockSize);
+        }
+        long pixelCount = Math.multiplyExact((long) width, (long) height);
+        long bufferBytes = Math.multiplyExact(pixelCount, (long) blockSize);
+        GpuBuffer buffer = RenderSystem.getDevice().createBuffer(
+                () -> "MCVulkanRT smoke screenshot staging buffer",
+                9,
+                bufferBytes
+        );
+        try {
+            RenderSystem.getDevice().createCommandEncoder().copyTextureToBuffer(
+                    sourceTexture,
+                    buffer,
+                    0L,
+                    () -> transferReadbackOwnership(
+                            buffer,
+                            width,
+                            height,
+                            blockSize,
+                            screenshotPath,
+                            captureIndex,
+                            captureCount
+                    ),
+                    0
+            );
+        } catch (RuntimeException | LinkageError failure) {
+            buffer.close();
+            throw failure;
+        }
+    }
+
+    private static void transferReadbackOwnership(
+            GpuBuffer buffer,
+            int width,
+            int height,
+            int blockSize,
+            Path screenshotPath,
+            int captureIndex,
+            int captureCount
+    ) {
+        int[] packedPixels;
+        try (buffer; GpuBufferSlice.MappedView mapped = buffer.map(true, false)) {
+            packedPixels = copyPackedPixels(mapped.data(), width, height, blockSize);
+        } catch (RuntimeException | LinkageError failure) {
+            failCapture("readback transfer", screenshotPath, captureIndex, failure);
+            return;
+        }
+
+        try {
+            IMAGE_WRITE_WORKER.execute(() -> convertAndWriteScreenshot(
+                    packedPixels,
+                    width,
+                    height,
+                    screenshotPath,
+                    captureIndex,
+                    captureCount
+            ));
+        } catch (RuntimeException failure) {
+            failCapture("image worker submission", screenshotPath, captureIndex, failure);
+        }
+    }
+
+    static int[] copyPackedPixels(ByteBuffer source, int width, int height, int blockSize) {
+        Objects.requireNonNull(source, "source");
+        if (width <= 0 || height <= 0 || blockSize < Integer.BYTES) {
+            throw new IllegalArgumentException("invalid screenshot readback layout");
+        }
+        int pixelCount = Math.multiplyExact(width, height);
+        int requiredBytes = Math.multiplyExact(pixelCount, blockSize);
+        if (source.capacity() < requiredBytes) {
+            throw new IllegalArgumentException(
+                    "screenshot readback is truncated: required=" + requiredBytes + ", capacity=" + source.capacity()
+            );
+        }
+        int[] pixels = new int[pixelCount];
+        if (blockSize == Integer.BYTES) {
+            ByteBuffer view = source.duplicate().order(source.order());
+            view.clear();
+            IntBuffer ints = view.asIntBuffer();
+            ints.get(pixels);
+            return pixels;
+        }
+        for (int pixel = 0; pixel < pixelCount; pixel++) {
+            pixels[pixel] = source.getInt(pixel * blockSize);
+        }
+        return pixels;
+    }
+
+    private static void convertAndWriteScreenshot(
+            int[] packedPixels,
+            int width,
+            int height,
+            Path screenshotPath,
+            int captureIndex,
+            int captureCount
+    ) {
+        NativeImage image = null;
+        try {
+            image = new NativeImage(width, height, false);
+            for (int sourceY = 0; sourceY < height; sourceY++) {
+                int destinationY = destinationY(sourceY, height);
+                int rowOffset = sourceY * width;
+                for (int x = 0; x < width; x++) {
+                    image.setPixelABGR(x, destinationY, packedPixels[rowOffset + x] | 0xFF000000);
+                }
+            }
+            writeScreenshot(screenshotPath, image, captureIndex, captureCount);
+            image = null;
+        } catch (RuntimeException | LinkageError failure) {
+            failCapture("image conversion", screenshotPath, captureIndex, failure);
+        } finally {
+            if (image != null) {
+                image.close();
+            }
+        }
+    }
+
+    static int destinationY(int sourceY, int height) {
+        if (height <= 0 || sourceY < 0 || sourceY >= height) {
+            throw new IllegalArgumentException("source row is outside screenshot extent");
+        }
+        return height - sourceY - 1;
+    }
+
+    private static void failCapture(String stage, Path screenshotPath, int captureIndex, Throwable failure) {
+        captureInFlight.set(false);
+        RtSceneCausalityRecorder.dumpOnce("smokeScreenshotFailure:" + stage, captureIndex);
+        if (failureLogged.compareAndSet(false, true)) {
+            MCVulkanRT.LOGGER.warn(
+                    "mcvulkanrt smoke screenshot {} failed: path={}, capture={}",
+                    stage,
+                    screenshotPath,
+                    captureIndex,
+                    failure
+            );
         }
     }
 
@@ -145,12 +322,13 @@ public final class SmokeScreenshotCapture {
             long frames,
             boolean renderedAllSections,
             boolean rtSharedFresh,
+            boolean cameraEligible,
             int captureIndex,
             long lastCaptureNanos,
             long nowNanos,
             int captureIntervalMillis
     ) {
-        if (!rtSharedFresh) {
+        if (!rtSharedFresh || !cameraEligible) {
             return false;
         }
         if (captureIndex > 1) {
@@ -171,12 +349,25 @@ public final class SmokeScreenshotCapture {
                 System.getProperty(REQUIRE_RT_SHARED_FRESHNESS_PROPERTY, Boolean.toString(renderReplacementEnabled))
         );
         RtPresentationBridge.PresentationSummary presentation = MCVulkanRT.renderer().presentationBridge().summary();
+        /*
+         * Vulkan takeover no longer routes a frame through the legacy
+         * OpenGL-import bridge. The native core owns the same-device copy and
+         * only acknowledges its shared slot after that copy was recorded. A
+         * screenshot therefore must judge freshness from that canonical RT
+         * frame sequence, falling back to the bridge only for its legacy path.
+         */
+        long coreSharedSequence = MCVulkanRT.renderer().rtCore().latestSharedFrameState().frameStateSequence();
+        long sharedSequence = coreSharedSequence >= 0L ? coreSharedSequence : presentation.lastSharedSequence();
+        long currentFrameSequence = MCVulkanRT.renderer().latestFrameState().sequence();
+        long expectedSequence = currentFrameSequence >= 0L
+                ? currentFrameSequence
+                : presentation.lastExpectedFrameStateSequence();
         return rtSharedFreshness(
                 renderReplacementEnabled,
                 requireFreshness,
                 MCVulkanRT.renderer().renderReplacementFrames(),
-                presentation.lastSharedSequence(),
-                presentation.lastExpectedFrameStateSequence(),
+                sharedSequence,
+                expectedSequence,
                 positiveLongProperty(MAX_RT_SHARED_LAG_PROPERTY, RtPresentationBridge.MAX_SHARED_FRAME_SEQUENCE_LAG)
         );
     }
@@ -270,6 +461,7 @@ public final class SmokeScreenshotCapture {
             lastCaptureNanos.set(System.nanoTime());
             if (captureIndex == captureCount) {
                 requested.set(true);
+                RtSceneCausalityRecorder.dumpOnce("smokeScreenshotComplete", captureIndex);
                 MCVulkanRT.LOGGER.info(
                         "mcvulkanrt smoke screenshot saved: path={}, capture={}/{}, size={}x{}",
                         screenshotPath,
@@ -289,6 +481,7 @@ public final class SmokeScreenshotCapture {
                 );
             }
         } catch (IOException | RuntimeException ex) {
+            RtSceneCausalityRecorder.dumpOnce("smokeScreenshotWriteFailure", captureIndex);
             if (failureLogged.compareAndSet(false, true)) {
                 MCVulkanRT.LOGGER.warn("mcvulkanrt smoke screenshot write failed: path={}", screenshotPath, ex);
             }

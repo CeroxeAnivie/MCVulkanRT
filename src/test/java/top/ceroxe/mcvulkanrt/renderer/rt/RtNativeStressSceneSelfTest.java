@@ -103,7 +103,7 @@ public final class RtNativeStressSceneSelfTest {
     }
 
     private static StressResult runStressScene(VulkanRtCapabilityProbe.Result capability) throws Exception {
-        try (GuardedRtCore rtCore = GuardedRtCore.production()) {
+        try (GuardedRtCore rtCore = GuardedRtCore.isolatedHardwareTest()) {
             rtCore.acceptCapability(capability);
             require(
                     rtCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES,

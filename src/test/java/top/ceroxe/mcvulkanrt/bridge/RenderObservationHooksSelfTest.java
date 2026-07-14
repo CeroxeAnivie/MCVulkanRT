@@ -9,6 +9,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 public final class RenderObservationHooksSelfTest {
@@ -24,6 +25,7 @@ public final class RenderObservationHooksSelfTest {
         admitsNewSectionInsideAlreadyVisibleChunkColumn();
         admitsFrozenForegroundColumnsAsOneFiniteTransaction();
         coalescesChunkReplacementByKey();
+        preservesSourceRefreshAcrossChunkQueueCoalescing();
         discardsDroppedChunkReplacement();
         prioritizesCameraAdjacentChunksDuringDrain();
         periodicallyDrainsOldestChunkToAvoidStarvation();
@@ -40,12 +42,29 @@ public final class RenderObservationHooksSelfTest {
         admitsNewlyVisibleColumnsOnce();
         keepsSnapshotResidencyStableAcrossViewReentry();
         reextractsVisibleColumnAfterSourceEviction();
+        retiresSupersededFrustumTicketsWithoutInventingContentInvalidation();
+        rejectsPartialVerticalColumnSourceReuse();
+        reusesOnlyCompleteRendererOutputCoverage();
         promotesResidentSnapshotWhenColumnBecomesVisible();
         admitsResidentColumnsWithinThirtyTwoChunks();
+        reusesUnchangedResidentWindowSnapshots();
+        updatesResidentOwnershipFromPacketDeltas();
+        rebuildsResidentOwnershipOnlyForCameraOrRadiusChanges();
+        probesOnlyNewResidentColumnsWhenPlayerMoves();
+        expandsRasterColumnsIntoLoadedRayCoverage();
+        keepsFirstFrontSourceTicketBoundedToRasterFrustum();
         prioritizesPlayerNeighborhoodDuringLoadingPrewarm();
         preservesVanillaLoadingReleaseWhileRtPrewarms();
         doesNotReenterBootstrapWhileVanillaLoadingRemainsVisible();
         pumpsCompletedBootstrapWorkOnlyWhileLoadingNeedsRt();
+        rejectsUnticketedWorkerSectionBeforeExtraction();
+        groupsForegroundTargetsByChunkOnce();
+        reusesUnchangedExtractionTargetColumns();
+        keepsEffectiveExtractionTicketStableUntilCoverageChanges();
+        admitsOnlyEnteredOrSourceMissingRtGenerationColumns();
+        classifiesForegroundPacketGenerationAdmissions();
+        maintainsPersistentDirtyChunkIndexWithImmutableSnapshots();
+        retainsOnlyExactVisibleSectionProfiles();
         defaultsToMinecraftExtremeRenderDistance();
         decodesMinecraftCameraOrientationHandedness();
         System.out.println("RenderObservationHooksSelfTest passed");
@@ -67,10 +86,207 @@ public final class RenderObservationHooksSelfTest {
         for (int x = 0; x < 22; x++) {
             frozen.add(new SectionKey(x, 4, 0));
         }
-        require(RenderObservationHooks.foregroundChunkSnapshotBudget(16, true, frozen) == 22,
-                "bootstrap must not split one frozen foreground transaction at the streaming quota");
+        require(RenderObservationHooks.foregroundChunkSnapshotBudget(16, true, frozen) == 16,
+                "bootstrap must retain the bounded immutable-source capture budget");
         require(RenderObservationHooks.foregroundChunkSnapshotBudget(16, false, frozen) == 16,
                 "steady-state streaming must retain its bounded per-frame quota");
+    }
+
+    private static void rejectsUnticketedWorkerSectionBeforeExtraction() {
+        SectionKey admitted = new SectionKey(-4, 6, 9);
+        SectionKey foreign = new SectionKey(-4, 7, 9);
+        Set<SectionKey> ticket = Set.of(admitted);
+        require(RenderObservationHooks.shouldExtractCompiledSectionSnapshot(admitted, ticket),
+                "the active RT ticket must admit its exact section before worker extraction");
+        require(!RenderObservationHooks.shouldExtractCompiledSectionSnapshot(foreign, ticket),
+                "an unrequested compiled section must be rejected before any voxel scan");
+    }
+
+    private static void maintainsPersistentDirtyChunkIndexWithImmutableSnapshots() {
+        RenderObservationHooks.ChunkKeyIndex index = new RenderObservationHooks.ChunkKeyIndex();
+        ChunkKey first = new ChunkKey(3, -7);
+        ChunkKey second = new ChunkKey(4, -7);
+        require(index.add(first), "first dirty-key insertion must change the persistent index");
+        require(!index.add(first), "duplicate packet invalidation must coalesce without another entry");
+        Set<ChunkKey> firstSnapshot = index.snapshot();
+        require(firstSnapshot.equals(Set.of(first)), "diagnostic snapshot must capture current dirty keys");
+
+        require(index.add(second), "a distinct dirty chunk must be appended");
+        require(index.remove(first), "consumer must atomically claim a dirty chunk");
+        require(firstSnapshot.equals(Set.of(first)),
+                "published ownership snapshots must remain immutable after producer progress");
+        require(index.snapshot().equals(Set.of(second)),
+                "live dirty index must reflect independent add/remove operations");
+        index.clear();
+        require(index.snapshot().isEmpty(), "world reset must clear persistent dirty ownership");
+    }
+
+    private static void retainsOnlyExactVisibleSectionProfiles() {
+        long[] previousNodes = {0x0010_0020_0030L, 0x0040_0050_0060L};
+        boolean[] previousDrawable = {true, false};
+        require(
+                RenderObservationHooks.sameVisibleSectionProfile(
+                        previousNodes,
+                        previousDrawable,
+                        new long[]{0x0010_0020_0030L, 0x0040_0050_0060L},
+                        new boolean[]{true, false}
+                ),
+                "the identical MC frustum profile must reuse its immutable publication"
+        );
+        require(
+                !RenderObservationHooks.sameVisibleSectionProfile(
+                        previousNodes,
+                        previousDrawable,
+                        new long[]{0x0010_0020_0030L, 0x0040_0050_0060L},
+                        new boolean[]{false, false}
+                ),
+                "a compiled-mesh drawable transition must publish a fresh RT view"
+        );
+        require(
+                !RenderObservationHooks.sameVisibleSectionProfile(
+                        previousNodes,
+                        previousDrawable,
+                        new long[]{0x0040_0050_0060L, 0x0010_0020_0030L},
+                        new boolean[]{false, true}
+                ),
+                "a vanilla frustum order transition must not be hidden as a duplicate"
+        );
+    }
+
+    private static void groupsForegroundTargetsByChunkOnce() {
+        SectionKey first = new SectionKey(-2, 3, 7);
+        SectionKey second = new SectionKey(-2, 4, 7);
+        SectionKey third = new SectionKey(9, -1, -5);
+        Map<ChunkKey, Set<SectionKey>> grouped = RenderObservationHooks.targetSectionsByChunk(
+                Set.of(first, second, third)
+        );
+        require(grouped.size() == 2, "target grouping must create exactly one lookup entry per chunk column");
+        require(grouped.get(first.chunkKey()).equals(Set.of(first, second)),
+                "target grouping must retain every vertical section in its chunk column");
+        require(grouped.get(third.chunkKey()).equals(Set.of(third)),
+                "target grouping must preserve negative section coordinates");
+        RenderObservationHooks.ExtractionTarget target = RenderObservationHooks.ExtractionTarget.from(
+                Set.of(first, second, third)
+        );
+        require(target.keys().size() == 3 && target.sectionsByChunk().equals(grouped),
+                "one immutable extraction generation must publish keys and chunk lookup together");
+    }
+
+    private static void reusesUnchangedExtractionTargetColumns() {
+        SectionKey retainedLower = new SectionKey(4, 2, 6);
+        SectionKey retainedUpper = new SectionKey(4, 3, 6);
+        SectionKey replaced = new SectionKey(5, 2, 6);
+        SectionKey entered = new SectionKey(6, 2, 6);
+        RenderObservationHooks.ExtractionTarget previous = RenderObservationHooks.ExtractionTarget.from(
+                Set.of(retainedLower, retainedUpper, replaced)
+        );
+        RenderObservationHooks.ExtractionTarget next = RenderObservationHooks.ExtractionTarget.from(
+                Set.of(retainedLower, retainedUpper, entered),
+                previous
+        );
+        require(next.sectionsByChunk().get(retainedLower.chunkKey())
+                        == previous.sectionsByChunk().get(retainedLower.chunkKey()),
+                "a coverage delta must retain the immutable section set for an unchanged chunk column");
+        require(next.sectionsByChunk().get(entered.chunkKey()) != null,
+                "a changed column must receive its own immutable section set");
+        require(RenderObservationHooks.ExtractionTarget.from(next.keys(), next) == next,
+                "equal extraction coverage must preserve the full ticket identity");
+    }
+
+    private static void rejectsPartialVerticalColumnSourceReuse() {
+        SectionKey lower = new SectionKey(3, 4, -2);
+        SectionKey upper = new SectionKey(3, 5, -2);
+        require(!RenderObservationHooks.hasCompleteForegroundSourceCoverage(
+                        Set.of(lower, upper),
+                        Set.of(lower)),
+                "one resident vertical sibling must not suppress extraction for another requested section");
+        require(RenderObservationHooks.hasCompleteForegroundSourceCoverage(
+                        Set.of(lower, upper),
+                        Set.of(lower, upper)),
+                "all requested sections must be resident before foreground reuse is permitted");
+    }
+
+    private static void reusesOnlyCompleteRendererOutputCoverage() {
+        SectionKey lower = new SectionKey(3, 4, -2);
+        SectionKey upper = new SectionKey(3, 5, -2);
+        require(RenderObservationHooks.hasCompleteForegroundReuseCoverage(
+                        Set.of(lower, upper),
+                        Set.of(),
+                        Set.of(lower, upper)),
+                "a complete published renderer output must survive CPU source eviction");
+        require(!RenderObservationHooks.hasCompleteForegroundReuseCoverage(
+                        Set.of(lower, upper),
+                        Set.of(lower),
+                        Set.of(upper)),
+                "partial source and output lanes must not be combined into a false complete ticket");
+    }
+
+    private static void keepsEffectiveExtractionTicketStableUntilCoverageChanges() {
+        SectionKey first = new SectionKey(-2, 3, 7);
+        SectionKey second = new SectionKey(-2, 4, 7);
+        RenderObservationHooks.ExtractionTarget previous =
+                RenderObservationHooks.ExtractionTarget.from(Set.of(first, second));
+        RenderObservationHooks.ExtractionTarget equalGeneration =
+                RenderObservationHooks.ExtractionTarget.from(Set.of(first, second));
+        RenderObservationHooks.ExtractionTarget visibleSubset =
+                RenderObservationHooks.ExtractionTarget.from(Set.of(first));
+        require(
+                RenderObservationHooks.stableEffectiveExtractionTarget(
+                        previous,
+                        equalGeneration,
+                        visibleSubset
+                ) == previous,
+                "equal coverage must retain the published worker ticket identity"
+        );
+
+        SectionKey entered = new SectionKey(-2, 5, 7);
+        RenderObservationHooks.ExtractionTarget expanded =
+                RenderObservationHooks.stableEffectiveExtractionTarget(
+                        previous,
+                        equalGeneration,
+                        RenderObservationHooks.ExtractionTarget.from(Set.of(first, second, entered))
+                );
+        require(
+                expanded == previous,
+                "an active immutable RT generation must not absorb visible-frustum successor work"
+        );
+    }
+
+    private static void classifiesForegroundPacketGenerationAdmissions() {
+        require(
+                RenderObservationHooks.classifyPacketAdmission(7L, null)
+                        == RenderObservationHooks.PacketAdmissionKind.FRESH,
+                "a first packet generation must be classified as fresh content"
+        );
+        require(
+                RenderObservationHooks.classifyPacketAdmission(8L, 7L)
+                        == RenderObservationHooks.PacketAdmissionKind.FRESH,
+                "a newer packet generation must be classified as fresh content"
+        );
+        require(
+                RenderObservationHooks.classifyPacketAdmission(8L, 8L)
+                        == RenderObservationHooks.PacketAdmissionKind.DUPLICATE,
+                "the same packet generation must not masquerade as fresh content"
+        );
+        require(
+                RenderObservationHooks.classifyPacketAdmission(null, 8L)
+                        == RenderObservationHooks.PacketAdmissionKind.MISSING,
+                "a content refresh without a packet generation must remain explicit"
+        );
+    }
+
+    private static void admitsOnlyEnteredOrSourceMissingRtGenerationColumns() {
+        SectionKey retained = new SectionKey(4, 3, 6);
+        SectionKey enteredSameColumn = new SectionKey(4, 4, 6);
+        SectionKey sourceEvicted = new SectionKey(9, 3, 6);
+        SectionKey stableResident = new SectionKey(12, 3, 6);
+        Set<ChunkKey> admissions = RenderObservationHooks.foregroundColumnsRequiringAdmission(
+                Set.of(retained, sourceEvicted, stableResident),
+                Set.of(retained, enteredSameColumn, sourceEvicted, stableResident),
+                Set.of(retained, stableResident)
+        );
+        require(admissions.equals(Set.of(new ChunkKey(4, 6), new ChunkKey(9, 6))),
+                "RT generation changes must admit only entered sections or source-evicted sections");
     }
 
     private static void coalescesChunkReplacementByKey() {
@@ -78,14 +294,26 @@ public final class RenderObservationHooksSelfTest {
                 new RenderObservationHooks.PendingChunkReplacements<>();
         ChunkKey key = new ChunkKey(4, 5);
 
-        pending.enqueue(key, "old");
-        pending.enqueue(key, "new");
+        pending.enqueue(key, "old", false);
+        pending.enqueue(key, "new", false);
 
         List<RenderObservationHooks.PendingChunk<String>> drained = pending.drain(8, RendererFrameState.unavailable());
         require(drained.size() == 1, "same chunk should be coalesced into one pending replacement");
         require(drained.get(0).key().equals(key), "drained chunk key should match replacement key");
         require(drained.get(0).value().equals("new"), "latest replacement payload should win");
         require(pending.pendingChunks() == 0, "drain should remove selected replacement");
+    }
+
+    private static void preservesSourceRefreshAcrossChunkQueueCoalescing() {
+        RenderObservationHooks.PendingChunkReplacements<String> pending =
+                new RenderObservationHooks.PendingChunkReplacements<>();
+        ChunkKey key = new ChunkKey(4, 5);
+        pending.enqueue(key, "visible", false);
+        pending.enqueue(key, "packet", true);
+        RenderObservationHooks.PendingChunk<String> merged =
+                pending.drain(1, RendererFrameState.unavailable()).getFirst();
+        require(merged.requiresSourceRefresh(),
+                "packet invalidation must survive coalescing with a visibility-only reuse request");
     }
 
     private static void admitsOnlyRelevantChunkColumns() {
@@ -178,6 +406,13 @@ public final class RenderObservationHooksSelfTest {
                 "a key-only background packet invalidation must force current-world re-extraction on visible entry");
     }
 
+    private static void retiresSupersededFrustumTicketsWithoutInventingContentInvalidation() {
+        require(!RenderObservationHooks.shouldCarryForegroundChunkInvalidationToBackground(false),
+                "a superseded frustum ticket must not manufacture a background content refresh");
+        require(RenderObservationHooks.shouldCarryForegroundChunkInvalidationToBackground(true),
+                "a superseded packet ticket must preserve its real content invalidation");
+    }
+
     private static void promotesResidentSnapshotWhenColumnBecomesVisible() {
         require(RenderObservationHooks.shouldPromoteResidentSnapshotToForeground(false, true),
                 "a never-snapshotted resident column must move to the foreground queue when it becomes visible");
@@ -195,6 +430,118 @@ public final class RenderObservationHooksSelfTest {
                 "32 chunk residency must reject columns beyond the horizontal edge");
         require(ChunkColumnAdmission.withinResidentDistance(new ChunkKey(-32, -32), cameraFrame, 32),
                 "32 chunk residency must preserve negative-coordinate symmetry");
+    }
+
+    private static void reusesUnchangedResidentWindowSnapshots() {
+        Set<ChunkKey> previous = Set.of(new ChunkKey(0, 0), new ChunkKey(32, 32));
+        Set<ChunkKey> sameMembers = new java.util.LinkedHashSet<>(previous);
+        require(RenderObservationHooks.reuseResidentSnapshotIfUnchanged(previous, sameMembers) == previous,
+                "unchanged 32-chunk resident membership must reuse the published immutable snapshot");
+        Set<ChunkKey> changed = RenderObservationHooks.reuseResidentSnapshotIfUnchanged(
+                previous,
+                Set.of(new ChunkKey(0, 0), new ChunkKey(31, 32))
+        );
+        require(changed != previous && changed.contains(new ChunkKey(31, 32)),
+                "real resident membership changes must publish a new immutable snapshot");
+    }
+
+    private static void updatesResidentOwnershipFromPacketDeltas() {
+        RenderObservationHooks.ResidentChunkOwnership ownership =
+                new RenderObservationHooks.ResidentChunkOwnership();
+        ChunkKey center = new ChunkKey(0, 0);
+        ChunkKey edge = new ChunkKey(32, -32);
+        ChunkKey outside = new ChunkKey(33, 0);
+        require(ownership.loaded(center), "first packet must create loaded ownership");
+        require(!ownership.loaded(center), "duplicate packet must not create a second dirty key");
+        ownership.loaded(edge);
+        ownership.loaded(outside);
+        RenderObservationHooks.ResidentChunkOwnership.Update seeded = ownership.refresh(center, 32);
+        require(seeded.snapshot().equals(Set.of(center, edge)),
+                "32-distance seed must include the Chebyshev edge and exclude outside columns");
+        require(seeded.enteredChunks() == 2 && seeded.leftChunks() == 0,
+                "initial publication must report exact entered ownership");
+        require(ownership.refresh(center, 32) == null,
+                "stable frames must not scan or republish resident ownership");
+
+        ChunkKey added = new ChunkKey(-7, 11);
+        ownership.loaded(added);
+        ownership.unloaded(edge);
+        RenderObservationHooks.ResidentChunkOwnership.Update delta = ownership.refresh(center, 32);
+        require(delta.snapshot().equals(Set.of(center, added)),
+                "packet/drop deltas must update only their persistent slots");
+        require(delta.enteredChunks() == 1 && delta.leftChunks() == 1,
+                "delta publication must retain exact enter/leave counts");
+        require(!ownership.unloaded(edge), "duplicate drop must be idempotent");
+    }
+
+    private static void rebuildsResidentOwnershipOnlyForCameraOrRadiusChanges() {
+        RenderObservationHooks.ResidentChunkOwnership ownership =
+                new RenderObservationHooks.ResidentChunkOwnership();
+        ChunkKey origin = new ChunkKey(0, 0);
+        ChunkKey east = new ChunkKey(3, 0);
+        ownership.loaded(origin);
+        ownership.loaded(east);
+        Set<ChunkKey> initial = ownership.refresh(origin, 2).snapshot();
+        require(initial.equals(Set.of(origin)), "initial radius must exclude distant loaded slots");
+        RenderObservationHooks.ResidentChunkOwnership.Update moved =
+                ownership.refresh(new ChunkKey(1, 0), 2);
+        require(moved.snapshot().equals(Set.of(origin, east)) && moved.enteredChunks() == 1,
+                "camera chunk movement must rebuild membership from persistent loaded slots");
+        RenderObservationHooks.ResidentChunkOwnership.Update shrunk =
+                ownership.refresh(new ChunkKey(1, 0), 1);
+        require(shrunk.snapshot().equals(Set.of(origin)) && shrunk.leftChunks() == 1,
+                "render-distance changes must rebuild and publish exact departures");
+        ownership.clear();
+        require(ownership.loadedChunksEmpty(), "world reset must clear loaded and resident ownership");
+        require(ownership.refresh(origin, 32).snapshot().isEmpty(),
+                "empty reset must publish an empty startup seed without stale chunks");
+    }
+
+    private static void probesOnlyNewResidentColumnsWhenPlayerMoves() {
+        RenderObservationHooks.ResidentChunkOwnership ownership =
+                new RenderObservationHooks.ResidentChunkOwnership();
+        ChunkKey origin = new ChunkKey(0, 0);
+        Set<ChunkKey> initial = ownership.nextTruthProbeColumns(origin, 2);
+        require(initial.size() == 25 && initial.contains(new ChunkKey(-2, -2)) && initial.contains(new ChunkKey(2, 2)),
+                "initial truth probe must cover the complete resident window");
+
+        Set<ChunkKey> east = ownership.nextTruthProbeColumns(new ChunkKey(1, 0), 2);
+        require(east.equals(Set.of(
+                new ChunkKey(3, -2), new ChunkKey(3, -1), new ChunkKey(3, 0), new ChunkKey(3, 1), new ChunkKey(3, 2)
+        )), "one-chunk player motion must probe only the entering strip");
+
+        Set<ChunkKey> diagonal = ownership.nextTruthProbeColumns(new ChunkKey(2, 1), 2);
+        require(diagonal.size() == 9 && diagonal.contains(new ChunkKey(4, 3)) && diagonal.contains(new ChunkKey(0, 3)),
+                "diagonal motion must cover both entering strips without rescanning the overlap");
+
+        ownership.clear();
+        require(ownership.nextTruthProbeColumns(origin, 2).size() == 25,
+                "world reset must force a complete cache truth probe for the new player window");
+    }
+
+    private static void expandsRasterColumnsIntoLoadedRayCoverage() {
+        ChunkKey center = new ChunkKey(8, -3);
+        ChunkKey east = new ChunkKey(9, -3);
+        ChunkKey northWest = new ChunkKey(7, -4);
+        ChunkKey occludedFar = new ChunkKey(10, -3);
+        Set<ChunkKey> coverage = RenderObservationHooks.rayCoverageChunkColumns(
+                Set.of(center),
+                Set.of(center, east, northWest, occludedFar)
+        );
+        require(coverage.equals(Set.of(center, east, northWest, occludedFar)),
+                "RT ray coverage must retain every loaded resident column, even when raster occlusion excludes it");
+        require(RenderObservationHooks.rayCoverageChunkColumns(Set.of(center), Set.of()).equals(Set.of(center)),
+                "raster coverage must remain available before resident ownership has been published");
+    }
+
+    private static void keepsFirstFrontSourceTicketBoundedToRasterFrustum() {
+        SectionKey rasterFront = new SectionKey(8, 5, -3);
+        SectionKey residentOnly = new SectionKey(10, 5, -3);
+        Set<SectionKey> ticket = RenderObservationHooks.foregroundSourceTicketKeys(Set.of(rasterFront));
+        require(ticket.equals(Set.of(rasterFront)),
+                "first-front source admission must not expand raster frustum with resident-only sections");
+        require(!ticket.contains(residentOnly),
+                "a resident-only section must stay out of the compiler ticket until it becomes visible");
     }
 
     private static void prioritizesPlayerNeighborhoodDuringLoadingPrewarm() {
@@ -264,8 +611,8 @@ public final class RenderObservationHooksSelfTest {
         ChunkKey dropped = new ChunkKey(6, 7);
         ChunkKey retained = new ChunkKey(7, 7);
 
-        pending.enqueue(dropped, "drop");
-        pending.enqueue(retained, "keep");
+        pending.enqueue(dropped, "drop", false);
+        pending.enqueue(retained, "keep", false);
         pending.discard(dropped);
 
         List<RenderObservationHooks.PendingChunk<String>> drained = pending.drain(8, RendererFrameState.unavailable());
@@ -280,9 +627,9 @@ public final class RenderObservationHooksSelfTest {
         ChunkKey middle = new ChunkKey(8, 8);
         ChunkKey near = new ChunkKey(0, 0);
 
-        pending.enqueue(far, "far");
-        pending.enqueue(middle, "middle");
-        pending.enqueue(near, "near");
+        pending.enqueue(far, "far", false);
+        pending.enqueue(middle, "middle", false);
+        pending.enqueue(near, "near", false);
 
         RendererFrameState frameState = frameStateAt(11L, 1.0D, 65.0D, 1.0D);
         List<RenderObservationHooks.PendingChunk<String>> first = pending.drain(1, frameState);
@@ -300,16 +647,16 @@ public final class RenderObservationHooksSelfTest {
         ChunkKey farOld = new ChunkKey(128, 128);
         RendererFrameState frameState = frameStateAt(12L, 1.0D, 65.0D, 1.0D);
 
-        pending.enqueue(farOld, "far-old");
+        pending.enqueue(farOld, "far-old", false);
         for (int index = 0; index < 7; index++) {
-            pending.enqueue(new ChunkKey(index, 0), "near-" + index);
+            pending.enqueue(new ChunkKey(index, 0), "near-" + index, false);
             List<RenderObservationHooks.PendingChunk<String>> drained = pending.drain(1, frameState);
             require(drained.size() == 1, "each pre-fairness drain should select one chunk");
             require(!drained.get(0).key().equals(farOld),
                     "old far chunk should wait while fairness interval has not elapsed");
         }
 
-        pending.enqueue(new ChunkKey(7, 0), "near-7");
+        pending.enqueue(new ChunkKey(7, 0), "near-7", false);
         List<RenderObservationHooks.PendingChunk<String>> fairDrain = pending.drain(1, frameState);
         require(fairDrain.size() == 1 && fairDrain.get(0).key().equals(farOld),
                 "oldest pending chunk should drain at the fairness interval");
@@ -322,7 +669,7 @@ public final class RenderObservationHooksSelfTest {
                 new RenderObservationHooks.PendingSectionRefreshes<>();
         ChunkKey chunkKey = new ChunkKey(2, 3);
         SectionKey sectionKey = new SectionKey(2, 4, 3);
-        chunks.enqueue(chunkKey, "chunk");
+        chunks.enqueue(chunkKey, "chunk", false);
         sections.enqueue(
                 sectionKey,
                 "section",

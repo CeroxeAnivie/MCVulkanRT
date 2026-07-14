@@ -544,6 +544,13 @@ public final class RtPresentationBridge implements AutoCloseable {
                     sharedImage.frameStateSequence(),
                     "required=" + requiredSharedFrameSequence
             );
+            RtSceneCausalityRecorder.recordFrame(
+                    RtSceneCausalityRecorder.SHARED_EXPORTED,
+                    sharedImage.frameStateSequence(),
+                    expectedFrameStateSequence,
+                    requiredSharedFrameSequence,
+                    foregroundEpochCompatible ? 1 : 0
+            );
             if (!sharedFramePresentable(
                     sharedImage.frameStateSequence(),
                     expectedFrameStateSequence,
@@ -674,6 +681,13 @@ public final class RtPresentationBridge implements AutoCloseable {
                 "sharedFramePresented",
                 sharedImage.frameStateSequence(),
                 "target=" + mainWidth + 'x' + mainHeight
+        );
+        RtSceneCausalityRecorder.recordFrame(
+                RtSceneCausalityRecorder.SHARED_PRESENTED,
+                sharedImage.frameStateSequence(),
+                lastExpectedFrameStateSequence,
+                ((long) mainWidth << 32) | (mainHeight & 0xffffffffL),
+                0
         );
         recordCommittedFrontBuffer();
         recordPresentedFrame();

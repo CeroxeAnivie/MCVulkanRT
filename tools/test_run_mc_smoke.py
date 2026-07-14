@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import sys
 import tempfile
 import unittest
@@ -8,6 +9,223 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import run_mc_smoke
+
+
+class _FakeProcess:
+    def __init__(self, returncode: int | None = None) -> None:
+        self.returncode = returncode
+        self.terminate_calls = 0
+        self.kill_calls = 0
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def terminate(self) -> None:
+        self.terminate_calls += 1
+        self.returncode = 0
+
+    def kill(self) -> None:
+        self.kill_calls += 1
+        self.returncode = -9
+
+    def wait(self, timeout: float) -> int:
+        del timeout
+        assert self.returncode is not None
+        return self.returncode
+
+
+class SmokeProcessLifecycleTest(unittest.TestCase):
+    def test_smoke_timeout_is_bounded_to_twenty_through_forty_five_seconds(self) -> None:
+        run_mc_smoke.validate_smoke_timeout(20.0, False)
+        run_mc_smoke.validate_smoke_timeout(45.0, False)
+        with self.assertRaisesRegex(SystemExit, "within 20..45"):
+            run_mc_smoke.validate_smoke_timeout(19.999, False)
+        with self.assertRaisesRegex(SystemExit, "within 20..45"):
+            run_mc_smoke.validate_smoke_timeout(45.001, False)
+        run_mc_smoke.validate_smoke_timeout(120.0, True)
+
+    def test_explicit_leave_running_policy_never_signals_the_launched_client(self) -> None:
+        process = _FakeProcess()
+        return_code, terminated = run_mc_smoke.finish_launched_process(process, False)
+        self.assertIsNone(return_code)
+        self.assertFalse(terminated)
+        self.assertEqual(process.terminate_calls, 0)
+        self.assertEqual(process.kill_calls, 0)
+
+    def test_explicit_policy_terminates_only_the_owned_process(self) -> None:
+        process = _FakeProcess()
+        return_code, terminated = run_mc_smoke.finish_launched_process(process, True)
+        self.assertEqual(return_code, 0)
+        self.assertTrue(terminated)
+        self.assertEqual(process.terminate_calls, 1)
+        self.assertEqual(process.kill_calls, 0)
+
+    def test_deadline_cleanup_is_default_and_leave_running_is_opt_in(self) -> None:
+        parser = run_mc_smoke.parse_args
+        original_argv = sys.argv
+        try:
+            sys.argv = ["run_mc_smoke.py", "--version-dir", "C:/test-version"]
+            self.assertTrue(parser().terminate_launched_client)
+            sys.argv = [
+                "run_mc_smoke.py",
+                "--version-dir",
+                "C:/test-version",
+                "--leave-launched-client-running",
+            ]
+            self.assertFalse(parser().terminate_launched_client)
+        finally:
+            sys.argv = original_argv
+
+    def test_existing_client_audit_matches_only_the_same_game_directory(self) -> None:
+        game_dir = Path("C:/Minecraft/26.2-RT-TEST")
+        output = "\n".join(
+            [
+                "111 org.gradle.launcher.daemon.bootstrap.GradleDaemon 9.5",
+                "222 net.minecraft.client.main.Main --gameDir C:\\Minecraft\\other",
+                "333 net.minecraft.client.main.Main --gameDir C:\\Minecraft\\26.2-RT-TEST",
+                "333 net.minecraft.client.main.Main --gameDir C:/Minecraft/26.2-RT-TEST",
+            ]
+        )
+        self.assertEqual(run_mc_smoke.minecraft_process_ids_from_jcmd(output, game_dir), (333,))
+
+    def test_exceptional_exit_cleanup_matches_explicit_lifecycle_modes(self) -> None:
+        self.assertTrue(run_mc_smoke.should_cleanup_owned_process(
+            terminate_launched_client=True,
+            observation_only=False,
+            detach_after_markers=False,
+        ))
+        self.assertFalse(run_mc_smoke.should_cleanup_owned_process(
+            terminate_launched_client=False,
+            observation_only=False,
+            detach_after_markers=False,
+        ))
+        self.assertFalse(run_mc_smoke.should_cleanup_owned_process(
+            terminate_launched_client=True,
+            observation_only=True,
+            detach_after_markers=False,
+        ))
+        self.assertFalse(run_mc_smoke.should_cleanup_owned_process(
+            terminate_launched_client=True,
+            observation_only=False,
+            detach_after_markers=True,
+        ))
+
+
+class SmokeCausalityLaunchTest(unittest.TestCase):
+    def test_causality_switch_is_opt_in(self) -> None:
+        parser = run_mc_smoke.parse_args
+        original_argv = sys.argv
+        try:
+            sys.argv = ["run_mc_smoke.py", "--version-dir", "C:/test-version"]
+            self.assertFalse(parser().enable_smoke_causality)
+            sys.argv = ["run_mc_smoke.py", "--version-dir", "C:/test-version", "--enable-smoke-causality"]
+            self.assertTrue(parser().enable_smoke_causality)
+        finally:
+            sys.argv = original_argv
+
+    def test_async_vulkan_present_switch_is_explicit(self) -> None:
+        original_argv = sys.argv
+        try:
+            sys.argv = ["run_mc_smoke.py", "--version-dir", "C:/test-version"]
+            self.assertFalse(run_mc_smoke.parse_args().enable_async_vulkan_present)
+            sys.argv = [
+                "run_mc_smoke.py",
+                "--version-dir",
+                "C:/test-version",
+                "--enable-async-vulkan-present",
+            ]
+            self.assertTrue(run_mc_smoke.parse_args().enable_async_vulkan_present)
+        finally:
+            sys.argv = original_argv
+
+
+class SharedPresentationRequirementTest(unittest.TestCase):
+    def test_shared_presentation_requirement_closes_runtime_evidence_dependencies(self) -> None:
+        bare = argparse.Namespace(
+            require_runtime_dispatch=False,
+            require_world_tlas_dispatch=False,
+            require_gpu_shared_presentation=False,
+            require_opengl_external_interop=False,
+        )
+        shared = argparse.Namespace(
+            require_runtime_dispatch=False,
+            require_world_tlas_dispatch=False,
+            require_gpu_shared_presentation=True,
+            require_opengl_external_interop=False,
+        )
+
+        self.assertFalse(run_mc_smoke.requires_runtime_dispatch_evidence(bare))
+        self.assertFalse(run_mc_smoke.requires_opengl_external_interop_evidence(bare))
+        self.assertTrue(run_mc_smoke.requires_runtime_dispatch_evidence(shared))
+        self.assertFalse(run_mc_smoke.requires_opengl_external_interop_evidence(shared))
+
+    def test_documented_two_switch_command_enables_the_full_production_gate(self) -> None:
+        args = argparse.Namespace(
+            require_gpu_shared_presentation=True,
+            require_gated_presentation=True,
+            require_sustained_visual_stability=False,
+            sustained_min_current_fps=90.0,
+            sustained_min_low_fps=10.01,
+            sustained_min_presentation_fps=90.0,
+            enable_async_vulkan_present=False,
+        )
+
+        run_mc_smoke.apply_production_smoke_contract(args)
+
+        self.assertTrue(args.require_sustained_visual_stability)
+        self.assertEqual(args.sustained_min_current_fps, 1000.0)
+        self.assertEqual(args.sustained_min_low_fps, 1000.0)
+        self.assertEqual(args.sustained_min_presentation_fps, 1000.0)
+        self.assertFalse(args.enable_async_vulkan_present)
+        self.assertEqual(run_mc_smoke.required_high_fps_smoke_limit(True, 1000.0), 1200)
+
+    def test_same_device_vulkan_presentation_satisfies_the_production_presentation_fps_metric(self) -> None:
+        log_text = "\n".join(
+            (
+                "rt render replacement frame accepted:",
+                "geometryCachedSections=0, heapMiB=100/500/1000",
+                "rtRuntimeActivity{frameDispatches=1, frameReadbacks=0}",
+                "frameRate{currentFps=1200.0, currentFrameMillis=0.8, maxFrameMillis=0.8}",
+                "rt smoke aggregate: aggregate=minecraftSameDevicePresentation, windowMs=1000, copies=1200, fps=1200.0",
+            )
+        )
+
+        self.assertEqual(
+            "",
+            run_mc_smoke.sustained_visual_smoke_reason(
+                log_text,
+                min_current_fps=1000.0,
+                min_low_fps=1000.0,
+                min_presentation_fps=1000.0,
+                max_current_frame_millis=1.0,
+                max_observed_frame_millis=2.0,
+                max_frame_readbacks=0,
+            ),
+        )
+
+
+class VulkanBackendLaunchContractTest(unittest.TestCase):
+    def test_forces_one_authoritative_vulkan_backend_option(self) -> None:
+        original = ["--username", "CodexSmoke", "--graphicsBackend", "opengl", "--demo"]
+
+        normalized = run_mc_smoke.force_graphics_backend(original, "vulkan")
+
+        self.assertEqual(
+            ["--username", "CodexSmoke", "--demo", "--graphicsBackend", "vulkan"],
+            normalized,
+        )
+        self.assertEqual(
+            ["--username", "CodexSmoke", "--graphicsBackend", "opengl", "--demo"],
+            original,
+        )
+
+    def test_rejects_missing_existing_backend_value(self) -> None:
+        with self.assertRaisesRegex(ValueError, "missing its value"):
+            run_mc_smoke.force_graphics_backend(["--graphicsBackend"], "vulkan")
+
+    def test_rejects_non_vulkan_smoke_backend(self) -> None:
+        with self.assertRaisesRegex(ValueError, "unsupported MCVulkanRT smoke graphics backend"):
+            run_mc_smoke.force_graphics_backend([], "opengl")
 
 
 class WorldWarmupBoundaryTest(unittest.TestCase):

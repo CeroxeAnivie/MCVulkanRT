@@ -1,5 +1,9 @@
 package top.ceroxe.mcvulkanrt.diagnostics;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.Arrays;
+
 public final class SmokeScreenshotCaptureSelfTest {
     private SmokeScreenshotCaptureSelfTest() {
     }
@@ -11,7 +15,49 @@ public final class SmokeScreenshotCaptureSelfTest {
         ignoresRtFreshnessWhenReplacementIsDisabled();
         rejectsImpossibleFutureSharedFrame();
         namesIntermediateSequenceCapturesWithoutMovingTheFinalArtifact();
+        copiesPackedPixelsWithoutChangingByteOrder();
+        preservesPaddedPixelStride();
+        flipsFramebufferRowsExactlyOnce();
+        requiresSameFrameGroundRaycastWhenConfigured();
         System.out.println("SmokeScreenshotCaptureSelfTest passed");
+    }
+
+    private static void copiesPackedPixelsWithoutChangingByteOrder() {
+        ByteBuffer source = ByteBuffer.allocate(4 * Integer.BYTES).order(ByteOrder.nativeOrder());
+        int[] expected = {0x01020304, 0x11223344, 0x55667788, 0x99AABBCC};
+        source.asIntBuffer().put(expected);
+        int[] actual = SmokeScreenshotCapture.copyPackedPixels(source, 2, 2, Integer.BYTES);
+        require(Arrays.equals(expected, actual), "bulk screenshot readback must preserve packed pixel words");
+    }
+
+    private static void preservesPaddedPixelStride() {
+        ByteBuffer source = ByteBuffer.allocate(16).order(ByteOrder.nativeOrder());
+        source.putInt(0, 0x01020304);
+        source.putInt(8, 0x11223344);
+        int[] actual = SmokeScreenshotCapture.copyPackedPixels(source, 2, 1, 8);
+        require(
+                Arrays.equals(new int[]{0x01020304, 0x11223344}, actual),
+                "screenshot readback must honor texture block stride"
+        );
+    }
+
+    private static void flipsFramebufferRowsExactlyOnce() {
+        require(SmokeScreenshotCapture.destinationY(0, 3) == 2, "bottom framebuffer row must become top PNG row");
+        require(SmokeScreenshotCapture.destinationY(1, 3) == 1, "middle framebuffer row must remain centered");
+        require(SmokeScreenshotCapture.destinationY(2, 3) == 0, "top framebuffer row must become bottom source row");
+        expectFailure(() -> SmokeScreenshotCapture.destinationY(-1, 3));
+        expectFailure(() -> SmokeScreenshotCapture.destinationY(3, 3));
+    }
+
+    private static void requiresSameFrameGroundRaycastWhenConfigured() {
+        require(
+                !SmokeCameraRaycastProbe.captureEligibility(true).ready(),
+                "a ground-gated screenshot must reject an unprobed frame"
+        );
+        require(
+                SmokeCameraRaycastProbe.captureEligibility(false).ready(),
+                "explicitly disabling the ground gate must retain sky/medium smoke support"
+        );
     }
 
     private static void sanitizesSmokeScreenshotFilename() {
