@@ -154,7 +154,7 @@ public record RendererFrameCommitPlan(
                 batch.removedSections(),
                 batch.unloadedChunks(),
                 meshes,
-                materialResult.encodedSections().keySet(),
+                materialResult.updatedSections(),
                 sourceFlagsForMeshes(batch, meshes.keySet()),
                 batch.batchSourceFlags(),
                 triangleCount(meshes),
@@ -203,7 +203,7 @@ public record RendererFrameCommitPlan(
                 && unloadedChunks.equals(batch.unloadedChunks())
                 && sectionMeshes.equals(meshResult.builtMeshes())
                 && sectionContentRevisions.keySet().equals(sectionMeshes.keySet())
-                && materialSections.equals(materialResult.encodedSections().keySet())
+                && materialSections.equals(materialResult.updatedSections())
                 && sectionSourceFlags.equals(sourceFlagsForMeshes(batch, sectionMeshes.keySet()))
                 && sourceFlags == sanitizeSourceFlags(batch.batchSourceFlags())
                 && dynamicSceneUpdate == scene.hasSceneUpdate()

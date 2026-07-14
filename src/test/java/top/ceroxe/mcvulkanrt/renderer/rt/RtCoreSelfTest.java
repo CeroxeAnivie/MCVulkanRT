@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.renderer.rt;
 
+import org.lwjgl.vulkan.VK10;
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.CameraFluidMedium;
 import top.ceroxe.mcvulkanrt.renderer.CameraRayMath;
@@ -64,6 +65,8 @@ public final class RtCoreSelfTest {
         acceptsDynamicClearUpdatesAfterCapabilityGate();
         deduplicatesAuthoritativeRendererView();
         partitionsBaseAndFarFieldSectionAdmission();
+        cachesAdmissionOnlyAcrossExplicitStableMembership();
+        keepsAdmissionCachesIndependentAcrossAvailabilityConsumers();
         keepsResidentTlasStableAcrossPureViewRotation();
         keepsResidentTlasStableAcrossLegacyCapacityCliff();
         keepsCompletedPersistentBlasesStableDuringPartialWarmup();
@@ -85,6 +88,7 @@ public final class RtCoreSelfTest {
         disablesWhenNativeBackendUpdateFailsAndClosesResources();
         pumpsReadyBackendOnEmptyFrames();
         throttlesBackendSummaryOnEmptyFramePumps();
+        throttlesBackendSummaryOnChangedFramePumps();
         forwardsFrameStateToReadyBackendOnEmptyFrames();
         forwardsLatestFrameSnapshotFromReadyBackend();
         forwardsLatestSharedFrameSequenceFromReadyBackend();
@@ -137,6 +141,9 @@ public final class RtCoreSelfTest {
         meetsThousandFpsRtClosestHitVanillaLightingParityStressGate();
         rejectsMismatchedTlasMaterialSnapshots();
         packsDynamicSceneWithStableLayout();
+        buildsConservativeParticleTileIndex();
+        mergesDynamicSceneUploadRangesWithoutCrossingAbiGaps();
+        dynamicSceneDirtyRangesInitializeThenSkipIdenticalRecords();
         splitsDynamicModelPrimitivesFromAnalyticFastPath();
         packsFrameUniformsWithStableLayout();
         packsFrameUniformsFromCapturedCameraBasis();
@@ -151,6 +158,15 @@ public final class RtCoreSelfTest {
         boundsFrameResourceRingSizeForGpuToGpuOutput();
         keepsDescriptorGenerationProgressIndependentFromFrameBacklog();
         forcesImmutableMaterialBuffersWhileFramesAreInFlight();
+        gatesStableFrameReadinessBeforeBuildingActiveSceneView();
+        keepsBoundDisplayGenerationLiveUntilConvergenceCadence();
+        gatesPreBuildReadinessToRemovalSafetyChecks();
+        separatesActiveViewMaterialRefreshFromTopologyRebuild();
+        auditsEveryPersistentTlasInputCacheMissCause();
+        invalidatesSectionContentRevisionSnapshotOnEveryOwnershipChange();
+        canonicalizesRendererViewSectionsWithoutRepeatedSorting();
+        promotesReusableMaterialBufferPoolTowardCapacityHighWater();
+        declaresEveryPersistentMaterialBufferCopyRole();
         appliesStableFrameBackpressureOnlyAtSubmissionCapacity();
         gatesPresentationReadbackWithoutDisablingDiagnostics();
         keepsSharedFrameAvailableDuringBackBufferDispatch();
@@ -534,6 +550,117 @@ public final class RtCoreSelfTest {
         require(farFieldSpans.contains(8), "distant FarField sections must use coarse proxy cells");
     }
 
+    private static void cachesAdmissionOnlyAcrossExplicitStableMembership() {
+        List<SectionKey> resident = List.of(
+                new SectionKey(-1, 4, 0),
+                new SectionKey(0, 4, 0),
+                new SectionKey(1, 4, 0)
+        );
+        RtSectionInstanceAdmission planner = new RtSectionInstanceAdmission(4, 8, 1, true, true);
+        RtSectionInstanceAdmission.Admission first = planner.plan(
+                new RendererViewState(1L, true, true, 0, 4, 0, resident),
+                resident,
+                resident,
+                11L,
+                17L
+        );
+        RtSectionInstanceAdmission.Admission stableRotation = planner.plan(
+                new RendererViewState(2L, true, true, 1, 4, 0, resident),
+                resident,
+                resident,
+                11L,
+                17L
+        );
+        require(first == stableRotation,
+                "complete persistent Base membership must reuse its immutable admission across camera movement");
+        require(planner.cachedPlanHits() == 1L && planner.cachedPlanMisses() == 1L,
+                "stable explicit ownership revisions must produce exactly one admission cache hit");
+
+        List<SectionKey> expandedResident = List.of(
+                resident.get(0), resident.get(1), resident.get(2), new SectionKey(2, 4, 0)
+        );
+        RtSectionInstanceAdmission.Admission sourceChanged = planner.plan(
+                new RendererViewState(3L, true, true, 1, 4, 0, expandedResident),
+                expandedResident,
+                expandedResident,
+                12L,
+                18L
+        );
+        require(sourceChanged != first && sourceChanged.baseSections().size() == expandedResident.size(),
+                "a resident membership revision must invalidate the cached slot plan");
+
+        Set<SectionKey> partialBase = Set.of(expandedResident.getFirst());
+        RtSectionInstanceAdmission.Admission warmupWest = planner.plan(
+                new RendererViewState(4L, true, true, -8, 4, 0, expandedResident),
+                expandedResident,
+                partialBase,
+                12L,
+                19L
+        );
+        RtSectionInstanceAdmission.Admission warmupEast = planner.plan(
+                new RendererViewState(5L, true, true, 8, 4, 0, expandedResident),
+                expandedResident,
+                partialBase,
+                12L,
+                19L
+        );
+        require(warmupWest != warmupEast,
+                "incomplete exact BLAS warm-up must remain camera-sensitive because FarField cells are distance-ranked");
+        require(planner.cachedPlanMisses() == 4L,
+                "source, base-availability, and camera-sensitive changes must never reuse a stale admission");
+
+        List<SectionKey> yawOnlyRasterList = List.of(
+                expandedResident.get(3), expandedResident.get(2), expandedResident.get(1)
+        );
+        RtSectionInstanceAdmission.Admission yawOnly = planner.plan(
+                new RendererViewState(6L, true, true, 8, 4, 0, yawOnlyRasterList),
+                expandedResident,
+                partialBase,
+                12L,
+                19L
+        );
+        require(yawOnly == warmupEast,
+                "persistent coverage must not rebuild a FarField plan for a yaw-only raster list change");
+        require(planner.cachedPlanHits() == 2L && planner.cachedPlanMisses() == 4L,
+                "the yaw-only admission must be a cached plan hit");
+        require(planner.cachedMembershipSnapshotHits() == 3L
+                        && planner.cachedMembershipSnapshotMisses() == 3L,
+                "stable source and BLAS revisions must reuse the immutable membership snapshots");
+    }
+
+    private static void keepsAdmissionCachesIndependentAcrossAvailabilityConsumers() {
+        List<SectionKey> resident = List.of(
+                new SectionKey(-1, 4, 0),
+                new SectionKey(0, 4, 0),
+                new SectionKey(1, 4, 0)
+        );
+        RendererViewState view = new RendererViewState(1L, true, true, 0, 4, 0, resident);
+        RtSectionInstanceAdmission warmupPlanner = new RtSectionInstanceAdmission(4, 8, 1, true, true);
+        RtSectionInstanceAdmission activePlanner = new RtSectionInstanceAdmission(4, 8, 1, true, true);
+
+        RtSectionInstanceAdmission.Admission warmupFirst = warmupPlanner.plan(
+                view, resident, resident, 11L, 11L
+        );
+        RtSectionInstanceAdmission.Admission activeFirst = activePlanner.plan(
+                view, resident, resident.subList(0, 2), 11L, 17L
+        );
+        RtSectionInstanceAdmission.Admission warmupStable = warmupPlanner.plan(
+                new RendererViewState(2L, true, true, 1, 4, 0, resident), resident, resident, 11L, 11L
+        );
+        RtSectionInstanceAdmission.Admission activeStable = activePlanner.plan(
+                new RendererViewState(2L, true, true, 0, 4, 0, resident), resident, resident.subList(0, 2), 11L, 17L
+        );
+
+        require(warmupFirst == warmupStable,
+                "source-availability warm-up plan must retain its immutable snapshot across stable ownership");
+        require(activeFirst == activeStable,
+                "completed-BLAS active plan must retain its immutable snapshot across stable ownership");
+        require(warmupPlanner.cachedPlanHits() == 1L && warmupPlanner.cachedPlanMisses() == 1L,
+                "warm-up availability must not be invalidated by active-TLAS availability");
+        require(activePlanner.cachedPlanHits() == 1L && activePlanner.cachedPlanMisses() == 1L,
+                "active-TLAS availability must not be invalidated by warm-up source availability");
+    }
+
     private static void keepsResidentTlasStableAcrossPureViewRotation() {
         SectionKey left = new SectionKey(-1, 4, 0);
         SectionKey center = new SectionKey(0, 4, 0);
@@ -762,6 +889,13 @@ public final class RtCoreSelfTest {
         );
         require(retainedHighWater.baseSections().size() == authoritativeView.size(),
                 "exact Base high-water must not shrink and churn persistent TLAS slots");
+        require(!planner.viewAffectsAdmission(largeView, authoritativeView),
+                "when every resident source has an exact Base slot, view publication must not rebuild admission");
+        require(!planner.viewAffectsAdmission(
+                        new RendererViewState(22L, true, true, 31, 4, -31, smallerView),
+                        authoritativeView
+                ),
+                "camera movement must remain a ray-uniform change while persistent Base covers residency");
     }
 
     private static void countsOnlyAuthoritativeViewCoverageAsUncovered() {
@@ -1051,6 +1185,35 @@ public final class RtCoreSelfTest {
                 "empty frame pumps should refresh backend summary during warmup, then leave it off the per-frame hot path");
         require(rtCore.summary().backendSummary().contains("calls=5"),
                 "cached backend summary should retain the latest throttled refresh");
+    }
+
+    private static void throttlesBackendSummaryOnChangedFramePumps() {
+        int[] summaryCalls = {0};
+        GuardedRtCore rtCore = new GuardedRtCore((capability, scope) -> new GuardedRtCore.NativeBackend() {
+            @Override
+            public void acceptFrameUpdate(RendererFrameUpdate update) {
+                require(update.hasChanges(), "test backend should receive changed frames");
+            }
+
+            @Override
+            public String summary() {
+                summaryCalls[0]++;
+                return "nativeBackend=changedSummaryThrottleProbe,calls=" + summaryCalls[0];
+            }
+        });
+        rtCore.acceptCapability(capability(true));
+
+        for (int index = 0; index < 64; index++) {
+            rtCore.acceptFrameUpdate(buildFrameUpdate(new SectionKey(index, 4, 0), index + 1));
+        }
+
+        require(summaryCalls[0] == 5,
+                "changed frame submissions must not serialize the full backend graph on the hot path");
+        rtCore.refreshDiagnosticSummary();
+        require(summaryCalls[0] == 6,
+                "an explicit diagnostics boundary must refresh the cached backend summary exactly once");
+        require(rtCore.summary().backendSummary().contains("calls=6"),
+                "explicit diagnostics refresh must publish the latest backend summary");
     }
 
     private static void forwardsFrameStateToReadyBackendOnEmptyFrames() {
@@ -1669,11 +1832,11 @@ public final class RtCoreSelfTest {
         require(budget.maxRtPendingMeshBytes() >= 128L * 1024L * 1024L
                         && budget.maxRtPendingMeshBytes() <= 512L * 1024L * 1024L,
                 "default RT pending bytes must bound Java source retention under the smoke heap");
-        require(budget.maxRtCachedMeshSections() >= 512 && budget.maxRtCachedMeshSections() <= 2048,
-                "default RT cache must preserve local residency without pinning all loaded chunks");
+        require(budget.maxRtCachedMeshSections() >= 4096 && budget.maxRtCachedMeshSections() <= 8192,
+                "32-distance RT must retain one complete authoritative generation without the legacy 1024-section cliff");
         require(budget.maxRtCachedBlasBytes() >= 512L * 1024L * 1024L
-                        && budget.maxRtCachedBlasBytes() <= 1024L * 1024L * 1024L,
-                "default BLAS cache must remain a bounded GPU resource pool");
+                        && budget.maxRtCachedBlasBytes() <= 2L * 1024L * 1024L * 1024L,
+                "default BLAS cache must retain the complete generation while preserving a bounded GPU pool");
     }
 
     private static void packsSectionMaterialRecordsForClosestHitLookup() {
@@ -1822,10 +1985,26 @@ public final class RtCoreSelfTest {
         );
 
         List<SectionTriangleMesh> parts = mesh.splitByAlphaCutout();
+        List<float[]> geometryPositions = new java.util.ArrayList<>();
+        List<int[]> geometryIndices = new java.util.ArrayList<>();
+        List<Boolean> geometryOpaque = new java.util.ArrayList<>();
+        mesh.forEachTriangleGeometryByAlphaCutout((positions, indices, opaque) -> {
+            geometryPositions.add(positions);
+            geometryIndices.add(indices);
+            geometryOpaque.add(opaque);
+        });
         RtSceneMaterialTable.SectionMaterial material = RtSceneMaterialTable.SectionMaterial.fromMesh(mesh);
         RtSceneMaterialTable.Snapshot snapshot = RtSceneMaterialTable.Snapshot.fromSectionMaterials(List.of(material));
 
         require(parts.size() == 2, "mixed alpha mesh should become opaque and any-hit geometry segments");
+        require(geometryPositions.size() == 2 && geometryIndices.size() == 2,
+                "BLAS geometry partitioning must preserve opaque and any-hit segments without cloning material payloads");
+        require(geometryOpaque.equals(List.of(true, false)),
+                "BLAS geometry partition order must remain opaque before any-hit");
+        require(geometryPositions.get(0).length == 2 * 4 * 3 && geometryIndices.get(0).length == 2 * 6,
+                "opaque BLAS geometry must contain exactly the two opaque quads");
+        require(geometryPositions.get(1).length == 4 * 3 && geometryIndices.get(1).length == 6,
+                "any-hit BLAS geometry must contain exactly the alpha-cutout quad");
         require(parts.get(0).faceCount() == 2, "opaque geometry segment should contain both non-alpha faces");
         require(parts.get(1).faceCount() == 1, "any-hit geometry segment should contain only alpha faces");
         require(snapshot.sectionRecords()[2] == 2, "section record must store first any-hit face offset");
@@ -2088,6 +2267,10 @@ public final class RtCoreSelfTest {
             int sky = levelRendererSource.indexOf("RenderObservationHooks.skyRenderState", method);
             int environment = levelRendererSource.indexOf("RenderObservationHooks.environmentRenderState", method);
             int featureMethod = levelRendererSource.indexOf("private void mcvulkanrt$afterAuthoritativeFeatureSubmission");
+            int dynamicCollectionEnd = levelRendererSource.indexOf(
+                    "RenderObservationHooks.dynamicFrameCollectionEnd()",
+                    featureMethod
+            );
             int prepareTerrain = levelRendererSource.indexOf("RenderObservationHooks.prepareRtTerrainFrame", featureMethod);
             int sectionCompilePumpMethod = levelRendererSource.indexOf("private void mcvulkanrt$afterVanillaSectionCompilation");
             int sectionCompilePump = levelRendererSource.indexOf(
@@ -2096,6 +2279,37 @@ public final class RtCoreSelfTest {
             );
             int afterRenderMethod = levelRendererSource.indexOf("private void mcvulkanrt$afterRender");
             int tryReplace = levelRendererSource.indexOf("RenderObservationHooks.tryReplaceLevelRender", afterRenderMethod);
+            int worldGraphRedirect = levelRendererSource.indexOf(
+                    "private void mcvulkanrt$executeVanillaWorldFrameGraphOrPresentRt"
+            );
+            int graphPresent = levelRendererSource.indexOf(
+                    "RenderObservationHooks.tryReplaceLevelRenderBeforeVanillaWorldFrameGraph",
+                    worldGraphRedirect
+            );
+            int graphExecute = levelRendererSource.indexOf("frameGraph.execute(resourceAllocator, inspector)", worldGraphRedirect);
+            int fastTail = featureMethod;
+            int fastTailPresent = levelRendererSource.indexOf(
+                    "RenderObservationHooks.tryReplaceLevelRenderBeforeVanillaWorldFrameGraph",
+                    fastTail
+            );
+            int fastTailDrain = levelRendererSource.indexOf(
+                    "VanillaFeatureSubmissionBoundary.complete(true, submitNodeStorage)",
+                    fastTail
+            );
+            int fastTailCompile = levelRendererSource.indexOf(
+                    "mcvulkanrt$compileSections(cameraRenderState)",
+                    fastTail
+            );
+            int fastTailSourcePump = levelRendererSource.indexOf(
+                    "RenderObservationHooks.pumpRtBootstrap()",
+                    fastTailCompile
+            );
+            int fastTailPop = levelRendererSource.indexOf("modelViewStack.popMatrix()", fastTail);
+            int fastTailCancel = levelRendererSource.indexOf("callbackInfo.cancel()", fastTail);
+            int fastTailEnd = levelRendererSource.indexOf("\n    @Inject(", fastTail + 1);
+            String fastTailSource = fastTailEnd < 0
+                    ? levelRendererSource.substring(fastTail)
+                    : levelRendererSource.substring(fastTail, fastTailEnd);
             require(
                     method >= 0
                             && !levelRendererSource.substring(method, sky).contains(
@@ -2104,16 +2318,30 @@ public final class RtCoreSelfTest {
                             && sky > method
                             && environment > sky
                             && featureMethod > environment
+                            && dynamicCollectionEnd > featureMethod
                             && prepareTerrain > featureMethod
                             && sectionCompilePumpMethod > prepareTerrain
                             && sectionCompilePump > sectionCompilePumpMethod
                             && afterRenderMethod > sectionCompilePump
                             && tryReplace > afterRenderMethod
-                            && countOccurrences(levelRendererSource, "RenderObservationHooks.pumpRtBootstrap") == 1
-                            && !levelRendererSource.contains("@Redirect(")
-                            && !levelRendererSource.contains("callbackInfo.cancel();")
+                            && worldGraphRedirect > sectionCompilePumpMethod
+                            && graphPresent > worldGraphRedirect
+                            && graphExecute > graphPresent
+                            && fastTailPresent > fastTail
+                            && fastTailCompile > fastTailPresent
+                            && fastTailSourcePump > fastTailCompile
+                            && fastTailDrain > fastTailPresent
+                            && fastTailDrain > fastTailSourcePump
+                            && fastTailPop > fastTailDrain
+                            && countOccurrences(fastTailSource, "mcvulkanrt$compileSections(cameraRenderState)") == 1
+                            && !fastTailSource.contains("sectionOcclusionGraph.update(")
+                            && !fastTailSource.contains("playerReady.run()")
+                            && fastTailCancel > fastTailPop
+                            && !levelRendererSource.contains("mcvulkanrt$runRtOwnedFastTail")
+                            && countOccurrences(levelRendererSource, "RenderObservationHooks.pumpRtBootstrap") == 2
+                            && !fastTailSource.contains("uploadTerrainBuffersToGpu();")
                             && !levelRendererSource.contains("runVanillaPlayerCompiledSectionCallback"),
-                    "RT must prewarm from authoritative feature data, non-blockingly pump async completion across vanilla work, then present only after vanilla's complete LevelRenderer pass; it must not suppress the vanilla player-section loading callback"
+                    "RT fast-tail must run only Minecraft's immutable-region compile scheduler, then skip frame graph, terrain upload, occlusion, and second presentation ownership"
             );
         } catch (IOException ex) {
             throw new AssertionError("failed to read render replacement source guards", ex);
@@ -2309,10 +2537,8 @@ public final class RtCoreSelfTest {
                 "primitiveCount",
                 "MAX_DYNAMIC_PRIMITIVES"
         );
-        assertShaderUsesEffectiveLoopBound(
-                Path.of("src/main/resources/assets/mcvulkanrt/shaders/bootstrap.rgen"),
-                "particleCount",
-                "MAX_DYNAMIC_PARTICLES"
+        assertShaderUsesIndexedParticleLoopBound(
+                Path.of("src/main/resources/assets/mcvulkanrt/shaders/bootstrap.rgen")
         );
         assertShaderUsesEffectiveLoopBound(
                 Path.of("src/main/resources/assets/mcvulkanrt/shaders/bootstrap.rgen"),
@@ -2348,6 +2574,25 @@ public final class RtCoreSelfTest {
             );
         } catch (IOException ex) {
             throw new AssertionError("failed to read dynamic shader loop source: " + shaderPath, ex);
+        }
+    }
+
+    private static void assertShaderUsesIndexedParticleLoopBound(Path shaderPath) {
+        try {
+            String shader = Files.readString(shaderPath);
+            require(
+                    shader.contains("uint particleCount = min(dynamicScene.counts.y, MAX_DYNAMIC_PARTICLES);")
+                            && shader.contains("particleCandidateCount = fullParticleScan ? particleCount : particleTileRange.y;")
+                            && shader.contains("candidate < particleCandidateCount")
+                            && shader.contains("if (index >= particleCount)"),
+                    shaderPath + " must bound tile candidates and validate every indirection against the uploaded count"
+            );
+            require(
+                    !shader.contains("index < MAX_DYNAMIC_PARTICLES"),
+                    shaderPath + " must not execute the fixed particle capacity per pixel"
+            );
+        } catch (IOException ex) {
+            throw new AssertionError("failed to read indexed particle loop source: " + shaderPath, ex);
         }
     }
 
@@ -3040,6 +3285,7 @@ public final class RtCoreSelfTest {
         final int dynamicTextureSize = 16;
         final int textureMutationsPerFrame = 8;
         final long minimumFps = 1000L;
+        final boolean profileStages = Boolean.getBoolean("mcvulkanrt.rt.materialStreaming.profile");
 
         List<RtTextureCatalog.TestTexture> textures = new java.util.ArrayList<>(dynamicTextureCount);
         for (int texture = 0; texture < dynamicTextureCount; texture++) {
@@ -3094,8 +3340,14 @@ public final class RtCoreSelfTest {
             long materialBufferChanges = 0L;
             long unexpectedFullUploads = 0L;
             long inPlaceUploads = 0L;
+            long sectionMutationNanos = 0L;
+            long textureMutationNanos = 0L;
+            long snapshotNanos = 0L;
+            long diffNanos = 0L;
+            long uploadPlanNanos = 0L;
             long start = System.nanoTime();
             for (int frame = 0; frame < frames; frame++) {
+                long stageStart = profileStages ? System.nanoTime() : 0L;
                 for (int mutation = 0; mutation < mutationsPerFrame; mutation++) {
                     int slot = Math.floorMod(frame * 97 + mutation * 131, sectionSlots);
                     materials.set(slot, stressSectionMaterial(
@@ -3104,12 +3356,20 @@ public final class RtCoreSelfTest {
                             textureIds
                     ));
                 }
+                if (profileStages) {
+                    sectionMutationNanos += System.nanoTime() - stageStart;
+                    stageStart = System.nanoTime();
+                }
                 for (int mutation = 0; mutation < textureMutationsPerFrame; mutation++) {
                     int texture = Math.floorMod(frame * 37 + mutation * 17, dynamicTextureCount);
                     textureScope.replaceTexturePixels(
                             textureIds[texture],
                             stressTexturePixels(texture, frame + 1, dynamicTextureSize)
                     );
+                }
+                if (profileStages) {
+                    textureMutationNanos += System.nanoTime() - stageStart;
+                    stageStart = System.nanoTime();
                 }
                 RtSceneMaterialTable.Snapshot next = RtSceneMaterialTable.Snapshot.fromMaterialSlots(
                         materials,
@@ -3118,7 +3378,15 @@ public final class RtCoreSelfTest {
                         frame + 2L,
                         frame + 2
                 );
+                if (profileStages) {
+                    snapshotNanos += System.nanoTime() - stageStart;
+                    stageStart = System.nanoTime();
+                }
                 RtSceneMaterialTable.MaterialUploadDiff diff = next.uploadDiffFrom(previous, false);
+                if (profileStages) {
+                    diffNanos += System.nanoTime() - stageStart;
+                    stageStart = System.nanoTime();
+                }
                 RtSceneMaterialTable.MaterialBufferUploadPlan uploadPlan =
                         RtSceneMaterialTable.materialBufferUploadPlan(
                                 previous,
@@ -3128,6 +3396,9 @@ public final class RtCoreSelfTest {
                                 currentTextureRecordBufferBytes,
                                 currentTexturePixelBufferBytes
                         );
+                if (profileStages) {
+                    uploadPlanNanos += System.nanoTime() - stageStart;
+                }
                 totalDirtyFaces += diff.dirtyFaceRecords();
                 totalDirtyTexturePixels += diff.dirtyTexturePixels();
                 totalStagedBytes += diff.stagedBytes();
@@ -3180,6 +3451,16 @@ public final class RtCoreSelfTest {
                             + ", fullFrameBytes=" + fullFrameBytes
                             + ", fullRewriteBytes=" + fullRewriteBytes
             );
+            if (profileStages) {
+                System.out.println(
+                        "MaterialStreamingStressGate profile={sectionMutationMs=" + sectionMutationNanos / 1_000_000L
+                                + ", textureMutationMs=" + textureMutationNanos / 1_000_000L
+                                + ", snapshotMs=" + snapshotNanos / 1_000_000L
+                                + ", diffMs=" + diffNanos / 1_000_000L
+                                + ", uploadPlanMs=" + uploadPlanNanos / 1_000_000L
+                                + "}"
+                );
+            }
 
             require(totalDirtyFaces == expectedDirtyFaces,
                     "stress gate dirty face count drifted: expected=" + expectedDirtyFaces
@@ -3486,6 +3767,9 @@ public final class RtCoreSelfTest {
         int weatherColumnBoundsBytes = environmentTimeBytes + 16;
         int weatherColumnDataBytes = weatherColumnBoundsBytes + 256 * 16;
         int weatherColumnMetaBytes = weatherColumnDataBytes + 256 * 16;
+        int particleTileInfoBytes = weatherColumnMetaBytes + 256 * 16;
+        int particleTileRangesBytes = particleTileInfoBytes + 16;
+        int particleTileIndicesBytes = particleTileRangesBytes + 576 * 16;
 
         requireNear(buffer.getFloat(lightmapFactors0Bytes), 1.0F, "default lightmap sky factor mismatch");
         requireNear(buffer.getFloat(lightmapFactors0Bytes + 4), 1.0F, "default lightmap block factor mismatch");
@@ -3561,11 +3845,12 @@ public final class RtCoreSelfTest {
         require(buffer.getInt(environmentInfoBytes + 8) == 7, "environment flags mismatch");
         require(buffer.getInt(environmentInfoBytes + 12) == scene.weatherColumns().size(),
                 "weather column count mismatch");
-        requireNear(buffer.getFloat(environmentTimeBytes), 1234.0F, "environment game time mismatch");
-        requireNear(buffer.getFloat(environmentTimeBytes + 4), environment.partialTicks(),
-                "environment partial ticks mismatch");
-        requireNear(buffer.getFloat(environmentTimeBytes + 8), environment.fogAlpha(),
-                "environment fog alpha mismatch");
+        requireNear(buffer.getFloat(environmentTimeBytes), 0.0F,
+                "persistent dynamic scene must not carry environment game time");
+        requireNear(buffer.getFloat(environmentTimeBytes + 4), 0.0F,
+                "persistent dynamic scene must not carry partial ticks");
+        requireNear(buffer.getFloat(environmentTimeBytes + 8), 0.0F,
+                "persistent dynamic scene must not carry fog alpha");
 
         DynamicRenderScene.WeatherColumn weatherColumn = scene.weatherColumns().get(0);
         requireNear(buffer.getFloat(weatherColumnBoundsBytes), (float) weatherColumn.x(), "weather x mismatch");
@@ -3577,8 +3862,129 @@ public final class RtCoreSelfTest {
         requireNear(buffer.getFloat(weatherColumnDataBytes + 8), weatherColumn.alpha(), "weather alpha mismatch");
         require(buffer.getInt(weatherColumnMetaBytes) == weatherColumn.kind().ordinal(), "weather kind mismatch");
         require(buffer.getInt(weatherColumnMetaBytes + 4) == weatherColumn.lightCoords(), "weather light mismatch");
-        require(weatherColumnMetaBytes + 256 * 16 == packed.length,
+        require(buffer.getInt(particleTileInfoBytes) == 32, "particle tile column count mismatch");
+        require(buffer.getInt(particleTileInfoBytes + 4) == 18, "particle tile row count mismatch");
+        require(buffer.getInt(particleTileInfoBytes + 8) == 0,
+                "unavailable-frame packing must not claim tile references");
+        require(buffer.getInt(particleTileInfoBytes + 12) == 1,
+                "unavailable-frame packing must explicitly request the correctness fallback");
+        require(particleTileIndicesBytes + 4_096 * 16 == packed.length,
                 "dynamic scene packed byte size drifted without updating test offsets");
+    }
+
+    private static void buildsConservativeParticleTileIndex() {
+        RendererFrameState frame = frameState(912L);
+        DynamicRenderScene centered = particleScene(List.of(particleAt(1.0D, 2.0D, -7.0D, 0.2F)));
+        RtRayTracingPipeline.ParticleTileIndex centerIndex =
+                RtRayTracingPipeline.buildParticleTileIndex(centered, frame, 1);
+        require(!centerIndex.fallbackToFullScan(), "a centered visible particle must use the tile index");
+        require(centerIndex.referenceCount() > 0 && centerIndex.referenceCount() < centerIndex.counts().length,
+                "a small centered particle must cover a bounded tile subset");
+        assertParticleTileIndexIntegrity(centerIndex, 1);
+
+        DynamicRenderScene above = particleScene(List.of(particleAt(1.0D, 7.0D, -7.0D, 0.2F)));
+        RtRayTracingPipeline.ParticleTileIndex aboveIndex =
+                RtRayTracingPipeline.buildParticleTileIndex(above, frame, 1);
+        require(weightedParticleTileRow(aboveIndex) < weightedParticleTileRow(centerIndex),
+                "positive camera-up displacement must map toward top-down launch rows");
+
+        DynamicRenderScene offscreen = particleScene(List.of(particleAt(1_001.0D, 2.0D, -7.0D, 0.2F)));
+        RtRayTracingPipeline.ParticleTileIndex offscreenIndex =
+                RtRayTracingPipeline.buildParticleTileIndex(offscreen, frame, 1);
+        require(!offscreenIndex.fallbackToFullScan() && offscreenIndex.referenceCount() == 0,
+                "fully offscreen particles must not consume candidates or force a full scan");
+        assertParticleTileIndexIntegrity(offscreenIndex, 1);
+
+        DynamicRenderScene nearPlane = particleScene(List.of(particleAt(1.0D, 2.0D, 2.95D, 0.2F)));
+        RtRayTracingPipeline.ParticleTileIndex nearIndex =
+                RtRayTracingPipeline.buildParticleTileIndex(nearPlane, frame, 1);
+        require(nearIndex.fallback() == RtRayTracingPipeline.ParticleTileFallback.NEAR_PLANE_INTERSECTION,
+                "a quad crossing the camera plane must retain the correctness-preserving full scan");
+
+        RtRayTracingPipeline.ParticleTileIndex invalidFrame = RtRayTracingPipeline.buildParticleTileIndex(
+                centered, RendererFrameState.unavailable(), 1
+        );
+        require(invalidFrame.fallback() == RtRayTracingPipeline.ParticleTileFallback.INVALID_FRAME,
+                "invalid camera state must expose its full-scan cause");
+
+        RtRayTracingPipeline.ParticleTileIndex empty = RtRayTracingPipeline.buildParticleTileIndex(
+                DynamicRenderScene.empty(), frame, 0
+        );
+        require(!empty.fallbackToFullScan() && empty.referenceCount() == 0,
+                "an empty particle stream must remain an indexed empty stream, not a fallback");
+    }
+
+    private static void assertParticleTileIndexIntegrity(
+            RtRayTracingPipeline.ParticleTileIndex index,
+            int particleCount
+    ) {
+        int countSum = 0;
+        for (int count : index.counts()) {
+            require(count >= 0, "particle tile counts must not be negative");
+            countSum += count;
+        }
+        require(countSum == index.referenceCount(), "particle tile count sum must equal packed references");
+        for (int reference : index.references()) {
+            require(reference >= 0 && reference < particleCount,
+                    "particle tile references must address the uploaded particle prefix");
+        }
+    }
+
+    private static void mergesDynamicSceneUploadRangesWithoutCrossingAbiGaps() {
+        List<RtRayTracingPipeline.UploadRange> merged = RtRayTracingPipeline.mergeUploadRanges(List.of(
+                new RtRayTracingPipeline.UploadRange(0, 16),
+                new RtRayTracingPipeline.UploadRange(16, 32),
+                new RtRayTracingPipeline.UploadRange(64, 16),
+                new RtRayTracingPipeline.UploadRange(80, 16)
+        ));
+        require(merged.equals(List.of(
+                        new RtRayTracingPipeline.UploadRange(0, 48),
+                        new RtRayTracingPipeline.UploadRange(64, 32)
+                )),
+                "dynamic upload planner must merge adjacent prefixes without uploading stale ABI gaps");
+        require(expectFailure(() -> new RtRayTracingPipeline.UploadRange(2, 16)) instanceof IllegalArgumentException,
+                "dynamic upload ranges must reject unaligned offsets");
+    }
+
+    private static void dynamicSceneDirtyRangesInitializeThenSkipIdenticalRecords() {
+        int dynamicSceneBytes = RtRayTracingPipeline.packDynamicScene(DynamicRenderScene.empty()).length;
+        byte[] committed = new byte[dynamicSceneBytes];
+        byte[] current = new byte[dynamicSceneBytes];
+        List<RtRayTracingPipeline.UploadRange> initial = RtRayTracingPipeline.dynamicSceneDirtyUploadRanges(
+                committed,
+                current,
+                false
+        );
+        require(initial.size() == 1 && initial.getFirst().byteCount() == current.length,
+                "first dynamic slot use must initialize its complete ABI buffer");
+        require(RtRayTracingPipeline.dynamicSceneDirtyUploadRanges(committed, current, true).isEmpty(),
+                "identical persistent dynamic scene bytes must not record a Vulkan upload");
+        current[16] = 1;
+        current[17] = 2;
+        current[16 * 3] = 3;
+        List<RtRayTracingPipeline.UploadRange> dirty = RtRayTracingPipeline.dynamicSceneDirtyUploadRanges(
+                committed,
+                current,
+                true
+        );
+        require(
+                dirty.equals(List.of(
+                        new RtRayTracingPipeline.UploadRange(16, 16),
+                        new RtRayTracingPipeline.UploadRange(48, 16)
+                )),
+                "dynamic scene dirty tracking must preserve ABI record gaps"
+        );
+    }
+
+    private static double weightedParticleTileRow(RtRayTracingPipeline.ParticleTileIndex index) {
+        long weightedRows = 0L;
+        long candidates = 0L;
+        for (int tile = 0; tile < index.counts().length; tile++) {
+            int count = index.counts()[tile];
+            weightedRows += (long) (tile / 32) * count;
+            candidates += count;
+        }
+        return candidates == 0L ? Double.POSITIVE_INFINITY : weightedRows / (double) candidates;
     }
 
     private static void splitsDynamicModelPrimitivesFromAnalyticFastPath() {
@@ -3718,7 +4124,7 @@ public final class RtCoreSelfTest {
                 180,
                 0
         );
-        require(uniforms.length == 96, "frame uniform byte size must match shader std430 layout");
+        require(uniforms.length == 112, "frame uniform byte size must match shader std430 layout");
         java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(uniforms).order(java.nio.ByteOrder.LITTLE_ENDIAN);
         require(buffer.getFloat(0) == 1.0f, "camera x should be stored first");
         require(buffer.getFloat(4) == 2.0f, "camera y should be stored first");
@@ -3730,6 +4136,17 @@ public final class RtCoreSelfTest {
         require(buffer.getLong(80) == 123L, "frame sequence should be stored after frameInfo");
         require(buffer.getInt(88) == 0, "air camera medium should not pack a tint color");
         require(buffer.getInt(92) == 0, "air camera medium should not pack a density");
+
+        DynamicRenderScene.EnvironmentState environment = representativeDynamicScene(1L).environmentState();
+        byte[] timedUniforms = RtRayTracingPipeline.packFrameUniforms(
+                frameState(123L), environment, 320, 180, 0
+        );
+        ByteBuffer timedBuffer = ByteBuffer.wrap(timedUniforms).order(ByteOrder.LITTLE_ENDIAN);
+        requireNear(timedBuffer.getFloat(96), 1234.0F, "frame uniform must carry environment game time");
+        requireNear(timedBuffer.getFloat(100), environment.partialTicks(),
+                "frame uniform must carry partial ticks");
+        requireNear(timedBuffer.getFloat(104), environment.fogAlpha(),
+                "frame uniform must carry fog alpha");
 
         int packedRgba = CameraFluidMedium.packRgba8(0xFF5A14, 255);
         byte[] fluidUniforms = RtRayTracingPipeline.packFrameUniforms(
@@ -4346,6 +4763,289 @@ public final class RtCoreSelfTest {
                 "in-flight material updates must publish a new immutable buffer generation");
         require(immutable.copiedPreviousBytes() > 0L,
                 "immutable incremental uploads must preserve unchanged material records");
+    }
+
+    private static void gatesStableFrameReadinessBeforeBuildingActiveSceneView() {
+        require(!VulkanRtDeviceContext.shouldEvaluateStableFramePath(true),
+                "terrain work must enter the dirty scene scheduler without building stable-frame readiness");
+        require(VulkanRtDeviceContext.shouldEvaluateStableFramePath(false),
+                "terrain-clean frames must retain the full stable-frame readiness validation");
+    }
+
+    private static void keepsBoundDisplayGenerationLiveUntilConvergenceCadence() {
+        require(VulkanRtDeviceContext.classifyDisplayLane(
+                        true, true, false, false, false, false,
+                        7L, 7L, 11L, 11L, 100L, 101L)
+                        == VulkanRtDeviceContext.DisplayLaneDecision.ELIGIBLE,
+                "the display lane classifier must expose its eligible result");
+        require(VulkanRtDeviceContext.classifyDisplayLane(
+                        false, false, true, true, true, true,
+                        7L, 8L, 11L, 12L, 101L, 101L)
+                        == VulkanRtDeviceContext.DisplayLaneDecision.TERRAIN_UNSAFE,
+                "display-lane rejection classification must be mutually exclusive and priority ordered");
+        require(VulkanRtDeviceContext.classifyDisplayLane(
+                        true, true, false, true, true, true,
+                        7L, 8L, 11L, 12L, 101L, 101L)
+                        == VulkanRtDeviceContext.DisplayLaneDecision.PENDING_SCENE_BIND,
+                "pending resource publication must outrank later structure and cadence failures");
+        require(VulkanRtDeviceContext.classifyDisplayLane(
+                        true, true, false, false, false, false,
+                        7L, 8L, 11L, 12L, 100L, 101L)
+                        == VulkanRtDeviceContext.DisplayLaneDecision.ELIGIBLE,
+                "a newer dynamic successor must not starve the immutable bound display generation");
+        require(VulkanRtDeviceContext.displayLaneEligible(
+                        true, true, false, false, false, false,
+                        7L, 7L, 11L, 11L, 100L, 101L),
+                "a structure-stable bound scene may dispatch before the next convergence deadline");
+        require(!VulkanRtDeviceContext.displayLaneEligible(
+                        false, true, false, false, false, false,
+                        7L, 7L, 11L, 11L, 100L, 101L),
+                "terrain work must never be hidden behind the display lane");
+        require(!VulkanRtDeviceContext.displayLaneEligible(
+                        true, false, false, false, false, false,
+                        7L, 7L, 11L, 11L, 100L, 101L),
+                "the display lane requires an already-bound world TLAS");
+        require(!VulkanRtDeviceContext.displayLaneEligible(
+                        true, true, true, false, false, false,
+                        7L, 7L, 11L, 11L, 100L, 101L),
+                "interactive world updates must converge immediately");
+        require(!VulkanRtDeviceContext.displayLaneEligible(
+                        true, true, false, true, false, false,
+                        7L, 7L, 11L, 11L, 100L, 101L),
+                "a pending world bind must not be bypassed");
+        require(!VulkanRtDeviceContext.displayLaneEligible(
+                        true, true, false, false, true, false,
+                        7L, 7L, 11L, 11L, 100L, 101L),
+                "a pending material bind must not be bypassed");
+        require(!VulkanRtDeviceContext.displayLaneEligible(
+                        true, true, false, false, false, true,
+                        7L, 7L, 11L, 11L, 100L, 101L),
+                "a deferred world bind must not be bypassed");
+        require(VulkanRtDeviceContext.displayLaneEligible(
+                        true, true, false, false, false, false,
+                        7L, 8L, 11L, 11L, 100L, 101L),
+                "dynamic topology changes must converge in the background without suppressing display");
+        require(VulkanRtDeviceContext.displayLaneEligible(
+                        true, true, false, false, false, false,
+                        7L, 7L, 11L, 12L, 100L, 101L),
+                "dynamic geometry changes must converge in the background without suppressing display");
+        require(!VulkanRtDeviceContext.displayLaneEligible(
+                        true, true, false, false, false, false,
+                        7L, 7L, 11L, 11L, 101L, 101L),
+                "the convergence deadline must force one full scheduler pass");
+    }
+
+    private static void gatesPreBuildReadinessToRemovalSafetyChecks() {
+        SectionKey key = new SectionKey(0, 4, 0);
+        RendererFrameUpdate streaming = frameUpdateForBatch(
+                sourceTaggedBatch(SceneUpdateBatch.sourceFlagsForChunkStreaming(), key),
+                frameState(940L),
+                RendererUpdateLoop.BacklogSnapshot.empty()
+        );
+        require(!VulkanRtDeviceContext.preBuildDispatchRequiresReadiness(streaming),
+                "ordinary chunk streaming must not build the active RT view for a readiness value it never reads");
+
+        RendererFrameUpdate removal = frameUpdateForBatch(
+                streamingRemovalBatch(key),
+                frameState(941L),
+                RendererUpdateLoop.BacklogSnapshot.empty()
+        );
+        require(VulkanRtDeviceContext.preBuildDispatchRequiresReadiness(removal),
+                "section removal must retain world-TLAS coverage validation before pre-build dispatch");
+    }
+
+    private static void separatesActiveViewMaterialRefreshFromTopologyRebuild() {
+        require(RtSectionBlasCache.activeViewRefresh(7L, 7L, 11L, 11L, false)
+                        == RtSectionBlasCache.ActiveViewRefresh.HIT,
+                "unchanged active-view inputs must retain the immutable snapshot");
+        require(RtSectionBlasCache.activeViewRefresh(7L, 7L, 11L, 12L, false)
+                        == RtSectionBlasCache.ActiveViewRefresh.MATERIAL_ONLY,
+                "material-only changes must refresh FarField material state without rebuilding admission topology");
+        require(RtSectionBlasCache.activeViewRefresh(7L, 8L, 11L, 12L, false)
+                        == RtSectionBlasCache.ActiveViewRefresh.TOPOLOGY,
+                "geometry changes must rebuild active BLAS instances and coverage");
+        require(RtSectionBlasCache.activeViewRefresh(7L, 7L, 11L, 12L, true)
+                        == RtSectionBlasCache.ActiveViewRefresh.TOPOLOGY,
+                "view changes must rebuild distance admission and coverage");
+
+        SectionKey center = new SectionKey(0, 4, 0);
+        RendererViewState first = new RendererViewState(13L, true, true, 0, 4, 0, List.of(center));
+        RendererViewState revisionOnly = new RendererViewState(14L, true, true, 0, 4, 0, List.of(center));
+        require(RtSectionBlasCache.sameAdmissionInputs(first, revisionOnly),
+                "publication revision alone must not invalidate active-view admission");
+        RendererViewState movedSection = new RendererViewState(15L, true, true, 1, 4, 0, List.of(center));
+        require(!RtSectionBlasCache.sameAdmissionInputs(first, movedSection),
+                "crossing a camera section boundary must recompute distance admission");
+        RendererViewState changedVisibility = new RendererViewState(
+                16L,
+                true,
+                true,
+                0,
+                4,
+                0,
+                List.of(center, new SectionKey(1, 4, 0))
+        );
+        require(!RtSectionBlasCache.sameAdmissionInputs(first, changedVisibility),
+                "a changed authoritative visible set must recompute admission and coverage");
+    }
+
+    private static void auditsEveryPersistentTlasInputCacheMissCause() {
+        RtSectionBlasCache.TlasBuildInput cachedInput = new RtSectionBlasCache.TlasBuildInput(
+                1L,
+                1L,
+                List.of(),
+                List.of(),
+                RtSceneMaterialTable.Snapshot.empty(),
+                0,
+                0L,
+                0L,
+                0,
+                0,
+                0
+        );
+        Object activeView = new Object();
+        require(RtSectionBlasCache.tlasBuildInputCurrent(
+                        cachedInput, activeView, activeView,
+                        3L, 3L, 5L, 5L, 7L, 7L, 11L, 11L,
+                        13, 13, 17L, 17L, 19L, 19L),
+                "unchanged persistent TLAS input fields must retain the cached immutable snapshot");
+
+        Object successorView = new Object();
+        int[] singleCauseMasks = {
+                RtSectionBlasCache.tlasBuildInputMissMask(
+                        cachedInput, activeView, successorView,
+                        3L, 3L, 5L, 5L, 7L, 7L, 11L, 11L,
+                        13, 13, 17L, 17L, 19L, 19L),
+                RtSectionBlasCache.tlasBuildInputMissMask(
+                        cachedInput, activeView, activeView,
+                        3L, 4L, 5L, 5L, 7L, 7L, 11L, 11L,
+                        13, 13, 17L, 17L, 19L, 19L),
+                RtSectionBlasCache.tlasBuildInputMissMask(
+                        cachedInput, activeView, activeView,
+                        3L, 3L, 5L, 6L, 7L, 7L, 11L, 11L,
+                        13, 13, 17L, 17L, 19L, 19L),
+                RtSectionBlasCache.tlasBuildInputMissMask(
+                        cachedInput, activeView, activeView,
+                        3L, 3L, 5L, 5L, 7L, 8L, 11L, 11L,
+                        13, 13, 17L, 17L, 19L, 19L),
+                RtSectionBlasCache.tlasBuildInputMissMask(
+                        cachedInput, activeView, activeView,
+                        3L, 3L, 5L, 5L, 7L, 7L, 11L, 12L,
+                        13, 13, 17L, 17L, 19L, 19L),
+                RtSectionBlasCache.tlasBuildInputMissMask(
+                        cachedInput, activeView, activeView,
+                        3L, 3L, 5L, 5L, 7L, 7L, 11L, 11L,
+                        13, 14, 17L, 17L, 19L, 19L),
+                RtSectionBlasCache.tlasBuildInputMissMask(
+                        cachedInput, activeView, activeView,
+                        3L, 3L, 5L, 5L, 7L, 7L, 11L, 11L,
+                        13, 13, 17L, 18L, 19L, 19L),
+                RtSectionBlasCache.tlasBuildInputMissMask(
+                        cachedInput, activeView, activeView,
+                        3L, 3L, 5L, 5L, 7L, 7L, 11L, 11L,
+                        13, 13, 17L, 17L, 19L, 20L)
+        };
+        int allCauseMask = 0;
+        for (int causeMask : singleCauseMasks) {
+            require(Integer.bitCount(causeMask) == 1,
+                    "each persistent TLAS input invalidator must own exactly one audit bit");
+            require((allCauseMask & causeMask) == 0,
+                    "persistent TLAS input invalidators must not alias the same audit bit");
+            allCauseMask |= causeMask;
+        }
+        int combinedMask = RtSectionBlasCache.tlasBuildInputMissMask(
+                cachedInput, activeView, successorView,
+                3L, 4L, 5L, 6L, 7L, 8L, 11L, 12L,
+                13, 14, 17L, 18L, 19L, 20L
+        );
+        require(combinedMask == allCauseMask,
+                "one cache miss must preserve every simultaneously changed TLAS input reason");
+        require(Integer.bitCount(RtSectionBlasCache.tlasBuildInputMissMask(
+                        null, activeView, successorView,
+                        3L, 4L, 5L, 6L, 7L, 8L, 11L, 12L,
+                        13, 14, 17L, 18L, 19L, 20L)) == 1,
+                "a cold cache must report one cold-start reason instead of stale field comparisons");
+    }
+
+    private static void invalidatesSectionContentRevisionSnapshotOnEveryOwnershipChange() {
+        Object view = new Object();
+        Object successorView = new Object();
+        require(RtSectionBlasCache.sectionContentRevisionSnapshotCurrent(
+                        view, view, 3L, 3L, 5L, 5L, 7L, 7L),
+                "unchanged active-view and resource generations must reuse the revision map");
+        require(!RtSectionBlasCache.sectionContentRevisionSnapshotCurrent(
+                        view, successorView, 3L, 3L, 5L, 5L, 7L, 7L),
+                "a successor active-view identity must rebuild the revision map");
+        require(!RtSectionBlasCache.sectionContentRevisionSnapshotCurrent(
+                        view, view, 3L, 4L, 5L, 5L, 7L, 7L),
+                "scene topology changes must rebuild the revision map");
+        require(!RtSectionBlasCache.sectionContentRevisionSnapshotCurrent(
+                        view, view, 3L, 3L, 5L, 6L, 7L, 7L),
+                "BLAS geometry changes must rebuild the revision map");
+        require(!RtSectionBlasCache.sectionContentRevisionSnapshotCurrent(
+                        view, view, 3L, 3L, 5L, 5L, 7L, 8L),
+                "material/content changes must rebuild the revision map");
+
+        Map<SectionKey, Long> immutable = Map.of(new SectionKey(0, 4, 0), 9L);
+        require(Map.copyOf(immutable) == immutable,
+                "downstream Map.copyOf contracts must retain the cached JDK immutable map identity");
+    }
+
+    private static void canonicalizesRendererViewSectionsWithoutRepeatedSorting() {
+        SectionKey first = new SectionKey(-1, 4, 0);
+        SectionKey second = new SectionKey(0, 4, 0);
+        List<SectionKey> canonical = RendererViewState.canonicalVisibleSections(List.of(first, second));
+        require(canonical.equals(List.of(first, second)),
+                "already canonical view sections must retain their stable order");
+        List<SectionKey> normalized = RendererViewState.canonicalVisibleSections(
+                List.of(second, first, second)
+        );
+        require(normalized.equals(List.of(first, second)),
+                "non-canonical view sections must still be sorted and deduplicated");
+    }
+
+    private static void promotesReusableMaterialBufferPoolTowardCapacityHighWater() {
+        RtSceneMaterialTable.MaterialBufferCapacity small =
+                new RtSceneMaterialTable.MaterialBufferCapacity(64, 128, 64, 64);
+        RtSceneMaterialTable.MaterialBufferCapacity medium =
+                new RtSceneMaterialTable.MaterialBufferCapacity(128, 256, 64, 128);
+        RtSceneMaterialTable.MaterialBufferCapacity large =
+                new RtSceneMaterialTable.MaterialBufferCapacity(256, 512, 128, 256);
+        require(
+                RtSceneMaterialTable.reusablePoolReplacementIndex(List.of(small, medium), large) == 0,
+                "a full pool must evict its smallest component-wise dominated generation"
+        );
+        require(
+                RtSceneMaterialTable.reusablePoolReplacementIndex(List.of(medium, large), small) == -1,
+                "a smaller retired generation must not evict a more reusable high-water generation"
+        );
+        RtSceneMaterialTable.MaterialBufferCapacity faceHeavy =
+                new RtSceneMaterialTable.MaterialBufferCapacity(64, 1_024, 64, 64);
+        RtSceneMaterialTable.MaterialBufferCapacity textureHeavy =
+                new RtSceneMaterialTable.MaterialBufferCapacity(64, 128, 1_024, 64);
+        require(
+                RtSceneMaterialTable.reusablePoolReplacementIndex(List.of(textureHeavy), faceHeavy) == -1,
+                "total bytes must not hide an incompatible texture-capacity regression"
+        );
+        require(
+                RtSceneMaterialTable.reusablePoolReplacementIndex(List.of(large), large) == -1,
+                "equal generations already provide the same reuse value and must not churn"
+        );
+        require(
+                expectFailure(() -> new RtSceneMaterialTable.MaterialBufferCapacity(0, 1, 1, 1))
+                        instanceof IllegalArgumentException,
+                "zero-sized capacity metadata must be rejected"
+        );
+    }
+
+    private static void declaresEveryPersistentMaterialBufferCopyRole() {
+        int usage = RtSceneMaterialTable.materialStorageBufferUsageFlags();
+        require((usage & VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) != 0,
+                "material generations must remain shader storage buffers");
+        require((usage & VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT) != 0,
+                "material generations must accept incremental staging uploads");
+        require((usage & VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT) != 0,
+                "material generations copied during resize must declare the Vulkan source role");
     }
 
     private static void appliesStableFrameBackpressureOnlyAtSubmissionCapacity() {
@@ -5151,8 +5851,12 @@ public final class RtCoreSelfTest {
 
     private static void keepsBoundDynamicGenerationDispatchingDuringNextGenerationBuild() {
         require(
-                !VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(false, true, true, false),
+                !VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(false, false, true, true, false, false),
                 "first dynamic generation must not dispatch before any world TLAS is bound"
+        );
+        require(
+                !VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(true, false, true, true, false, false),
+                "a terrain front must not impersonate the first pending dynamic generation"
         );
         require(
                 VulkanRtDeviceContext.interactiveWorldSceneBindMustBlockDispatch(false, true),
@@ -5163,20 +5867,28 @@ public final class RtCoreSelfTest {
                 "an urgent next world bind must not starve the complete committed front"
         );
         require(
-                VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(true, true, true, true),
-                "pending next BLAS work must not starve a structurally current bound generation"
+                !VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(true, true, true, true, false, true),
+                "pending next BLAS work must use the old-front display lane, not impersonate the target generation"
         );
         require(
-                VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(true, false, true, true),
-                "a bound dynamic generation must remain dispatchable while transform refit catches up"
+                VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(true, true, false, true, true, true),
+                "a fully bound dynamic generation must remain dispatchable"
         );
         require(
-                VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(true, true, true, false),
-                "a pending replacement generation must not starve the complete committed MODEL/TLAS generation"
+                !VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(true, true, true, true, false, false),
+                "a pending replacement generation must not bypass current-generation freshness"
         );
         require(
-                !VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(true, true, false, false),
-                "a dynamic clear must bind its terrain-only TLAS before the removed MODEL disappears"
+                VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(true, false, true, false, false, false),
+                "a never-bound empty dynamic lane must not freeze a valid terrain-only world TLAS"
+        );
+        require(
+                !VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(true, true, false, false, false, false),
+                "a clear generation must not combine an empty scene payload with the previously bound dynamic TLAS"
+        );
+        require(
+                VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(true, true, false, false, true, true),
+                "a clear generation may dispatch only after its mask-zero dynamic TLAS is bound"
         );
         require(
                 VulkanRtDeviceContext.descriptorGenerationCanDispatch(true, true, true),
@@ -5232,6 +5944,10 @@ public final class RtCoreSelfTest {
         require(
                 VulkanRtDeviceContext.shouldDispatchBeforeBuildBudget(safeStreamingRemoval, safeStreamingReadiness),
                 "camera movement must dispatch from the last safe bound TLAS before streaming removal convergence"
+        );
+        require(
+                VulkanRtDeviceContext.preBuildDispatchRequiresReadiness(safeStreamingRemoval),
+                "removal batches must use the already published readiness contract instead of refreshing scheduler caches"
         );
         require(
                 VulkanRtDeviceContext.isBoundWorldTlasSafeForForegroundStreaming(
@@ -5508,6 +6224,14 @@ public final class RtCoreSelfTest {
                 !VulkanRtDeviceContext.shouldRunWorldTlasScheduler(false, true),
                 "deferred world-scene bind owns the latest world TLAS and must be submitted before another rebuild"
         );
+        require(
+                VulkanRtDeviceContext.shouldRunDynamicTlasScheduler(false),
+                "dynamic TLAS scheduler must run when no descriptor transaction owns its unbound completion"
+        );
+        require(
+                !VulkanRtDeviceContext.shouldRunDynamicTlasScheduler(true),
+                "pending dynamic descriptor transaction must prevent its unbound TLAS from being replaced"
+        );
     }
 
     private static void protectsBoundForegroundCoverageAcrossStreamingTlasUpdates() {
@@ -5773,6 +6497,24 @@ public final class RtCoreSelfTest {
         require(
                 !VulkanRtDeviceContext.shouldSubmitMaterialOnlyUpload(bound, differentTlasLayout),
                 "material-only upload must reject snapshots whose TLAS custom-index layout no longer matches the bound TLAS"
+        );
+        require(
+                !VulkanRtDeviceContext.materialGenerationCanAdvanceWithoutUpload(bound, differentTlasLayout),
+                "a layout mismatch must not publish a material revision before the matching TLAS descriptor generation"
+        );
+        require(
+                VulkanRtDeviceContext.materialGenerationCanAdvanceWithoutUpload(bound, bound),
+                "an identical material generation may advance its ownership token without a redundant upload"
+        );
+        require(
+                !VulkanRtDeviceContext.materialGenerationIsDirty(7L, 11L, 13L, 7L, 11L, 13L),
+                "unchanged generation tokens must bypass material snapshot construction"
+        );
+        require(
+                VulkanRtDeviceContext.materialGenerationIsDirty(8L, 11L, 13L, 7L, 11L, 13L)
+                        && VulkanRtDeviceContext.materialGenerationIsDirty(7L, 12L, 13L, 7L, 11L, 13L)
+                        && VulkanRtDeviceContext.materialGenerationIsDirty(7L, 11L, 14L, 7L, 11L, 13L),
+                "section, dynamic and texture generations must independently invalidate material upload state"
         );
     }
 
@@ -6626,6 +7368,32 @@ public final class RtCoreSelfTest {
 
     private static int clampLightNibble(int value) {
         return Math.max(0, Math.min(15, value));
+    }
+
+    private static DynamicRenderScene particleScene(List<DynamicRenderScene.BillboardParticle> particles) {
+        return new DynamicRenderScene(
+                particles.isEmpty() ? 0L : 1L,
+                List.of(),
+                particles,
+                List.of(),
+                List.of(),
+                List.of()
+        );
+    }
+
+    private static DynamicRenderScene.BillboardParticle particleAt(double x, double y, double z, float size) {
+        return new DynamicRenderScene.BillboardParticle(
+                1L,
+                DynamicRenderScene.ParticleKind.OPAQUE_BILLBOARD,
+                x,
+                y,
+                z,
+                size,
+                0xFFFFFFFF,
+                0,
+                0x00F000F0,
+                0.0F
+        );
     }
 
     private static DynamicRenderScene representativeDynamicScene(long revision) {

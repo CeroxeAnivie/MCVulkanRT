@@ -104,7 +104,7 @@ public final class RtNativeVanillaDynamicLightingSceneSelfTest {
     private static VanillaLightingResult runVanillaDynamicLightingScene(
             VulkanRtCapabilityProbe.Result capability
     ) throws InterruptedException {
-        try (GuardedRtCore rtCore = GuardedRtCore.production()) {
+        try (GuardedRtCore rtCore = GuardedRtCore.isolatedHardwareTest()) {
             rtCore.acceptCapability(capability);
             require(
                     rtCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES,
@@ -242,6 +242,7 @@ public final class RtNativeVanillaDynamicLightingSceneSelfTest {
                             + ", lastSnapshot=" + lastSnapshot.asLogFragment()
                             + ", summary=" + rtCore.summary().asLogFragment()
             );
+            rtCore.refreshDiagnosticSummary();
             String summary = rtCore.summary().asLogFragment();
             require(
                     sumSummaryLong(summary, "dynamicSceneUploads") > 0L,

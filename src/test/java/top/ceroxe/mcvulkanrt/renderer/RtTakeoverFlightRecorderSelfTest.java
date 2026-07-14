@@ -15,6 +15,7 @@ public final class RtTakeoverFlightRecorderSelfTest {
         rejectsInvalidRingCoordinates();
         dumpsExactlyOnceAtFirstFreshPresentationPerWorld();
         recordsOnlyAuthoritativeForegroundSectionsAcrossChunkAndSectionEdges();
+        boundsAsyncDiagnosticBackpressureWithoutBlocking();
         System.out.println("RtTakeoverFlightRecorderSelfTest passed");
     }
 
@@ -65,6 +66,26 @@ public final class RtTakeoverFlightRecorderSelfTest {
         require(events.get(2).stage().equals("cpuTicket"), "CPU ticket must close the admission chain");
         require(events.stream().allMatch(event -> event.key().equals(foreground)),
                 "background work must not consume first-front recorder capacity");
+    }
+
+    private static void boundsAsyncDiagnosticBackpressureWithoutBlocking() {
+        RtTakeoverTimeline.AsyncDiagnosticSink sink = new RtTakeoverTimeline.AsyncDiagnosticSink(2);
+        RtTakeoverTimeline.DiagnosticEntry first =
+                new RtTakeoverTimeline.DiagnosticEntry(false, "first");
+        RtTakeoverTimeline.DiagnosticEntry second =
+                new RtTakeoverTimeline.DiagnosticEntry(true, "second");
+        require(sink.offerWithoutConsumerForTest(first), "first diagnostic must enter the bounded queue");
+        require(sink.offerWithoutConsumerForTest(second), "second diagnostic must fill the bounded queue");
+        require(!sink.offerWithoutConsumerForTest(
+                        new RtTakeoverTimeline.DiagnosticEntry(false, "overflow")),
+                "a full diagnostic queue must drop instead of blocking its producer");
+        require(sink.pending() == 2 && sink.dropped() == 1L,
+                "queue pressure must expose exact pending and dropped counts");
+        require(sink.pollForTest().equals(first) && sink.pollForTest().equals(second),
+                "the single-consumer queue must preserve diagnostic order");
+        expectIllegalArgument(() -> new RtTakeoverTimeline.AsyncDiagnosticSink(0));
+        expectIllegalArgument(() -> sink.offerWithoutConsumerForTest(null));
+        expectIllegalArgument(() -> new RtTakeoverTimeline.DiagnosticEntry(false, " "));
     }
 
     private static void expectIllegalArgument(Runnable action) {

@@ -4,6 +4,7 @@ import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
 import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import com.mojang.blaze3d.pipeline.RenderTarget;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -46,6 +47,23 @@ public interface RtCore extends AutoCloseable {
 
     boolean acknowledgeSharedFramePresented(long frameStateSequence, long vulkanImage);
 
+    /**
+     * Retains one already-gated RT frame until Minecraft owns a swapchain
+     * image at its late Vulkan blit boundary.
+     */
+    default boolean deferMinecraftVulkanPresentation(long frameStateSequence) {
+        return false;
+    }
+
+    /** Releases a deferred frame that was not consumed by a late acquire. */
+    default void discardDeferredMinecraftVulkanPresentation() {
+    }
+
+    /** Copies a completed RT image into Minecraft's same-device Vulkan target. */
+    default boolean presentToMinecraftVulkanTarget(RenderTarget mainTarget, long frameStateSequence) {
+        return false;
+    }
+
     RuntimeActivity runtimeActivity();
 
     /** Latest native accept-frame breakdown; values are non-blocking observations. */
@@ -75,6 +93,14 @@ public interface RtCore extends AutoCloseable {
 
     State state();
 
+    /**
+     * Refreshes expensive human-readable backend state at a diagnostics
+     * boundary. Structured frame/readiness state remains current without this
+     * call; implementations must keep normal frame submission allocation-free.
+     */
+    default void refreshDiagnosticSummary() {
+    }
+
     Summary summary();
 
     @Override
@@ -89,14 +115,21 @@ public interface RtCore extends AutoCloseable {
         CLOSED
     }
 
-    record SharedFrameState(
-            long frameStateSequence,
-            Set<SectionKey> sectionKeys,
-            RendererViewState viewState,
-            Map<SectionKey, Long> sectionContentRevisions
-    ) {
+    /**
+     * Immutable RT presentation coverage published after a submitted frame completes.
+     *
+     * <p>This is deliberately a class rather than a record. Public construction stays
+     * defensive because callers may hand us mutable scene collections, while the
+     * render pipeline can publish the already-frozen submission payload without a
+     * second whole-world collection copy at the GPU-completion boundary.</p>
+     */
+    final class SharedFrameState {
         private static final SharedFrameState UNAVAILABLE =
                 new SharedFrameState(-1L, Set.of(), RendererViewState.allResident(), Map.of());
+        private final long frameStateSequence;
+        private final Set<SectionKey> sectionKeys;
+        private final RendererViewState viewState;
+        private final Map<SectionKey, Long> sectionContentRevisions;
 
         public SharedFrameState(long frameStateSequence, Set<SectionKey> sectionKeys) {
             this(frameStateSequence, sectionKeys, RendererViewState.allResident(), zeroRevisions(sectionKeys));
@@ -106,13 +139,85 @@ public interface RtCore extends AutoCloseable {
             this(frameStateSequence, sectionKeys, viewState, zeroRevisions(sectionKeys));
         }
 
-        public SharedFrameState {
+        /**
+         * Internal fast path for a PendingFrameSubmission which already froze
+         * its section coverage and revision map before GPU submission.
+         *
+         * <p>The public constructors remain defensive. Recopying this same
+         * immutable payload at every completed RT frame was visible in JFR as
+         * render-thread allocation and map-equality work, so only the pipeline
+         * completion boundary may use this trusted factory.</p>
+         */
+        static SharedFrameState trustedFrozen(
+                long frameStateSequence,
+                Set<SectionKey> sectionKeys,
+                RendererViewState viewState,
+                Map<SectionKey, Long> sectionContentRevisions
+        ) {
+            validate(frameStateSequence, sectionKeys, viewState, sectionContentRevisions);
+            return new SharedFrameState(
+                    frameStateSequence,
+                    sectionKeys,
+                    viewState,
+                    sectionContentRevisions,
+                    true
+            );
+        }
+
+        private SharedFrameState(
+                long frameStateSequence,
+                Set<SectionKey> sectionKeys,
+                RendererViewState viewState,
+                Map<SectionKey, Long> sectionContentRevisions,
+                boolean trustedFrozen
+        ) {
+            this.frameStateSequence = frameStateSequence;
+            this.sectionKeys = sectionKeys;
+            this.viewState = viewState;
+            this.sectionContentRevisions = sectionContentRevisions;
+        }
+
+        public SharedFrameState(
+                long frameStateSequence,
+                Set<SectionKey> sectionKeys,
+                RendererViewState viewState,
+                Map<SectionKey, Long> sectionContentRevisions
+        ) {
+            validate(frameStateSequence, sectionKeys, viewState, sectionContentRevisions);
+            this.frameStateSequence = frameStateSequence;
+            this.sectionKeys = Set.copyOf(sectionKeys);
+            this.viewState = viewState;
+            this.sectionContentRevisions = Map.copyOf(sectionContentRevisions);
+        }
+
+        public long frameStateSequence() {
+            return frameStateSequence;
+        }
+
+        public Set<SectionKey> sectionKeys() {
+            return sectionKeys;
+        }
+
+        public RendererViewState viewState() {
+            return viewState;
+        }
+
+        public Map<SectionKey, Long> sectionContentRevisions() {
+            return sectionContentRevisions;
+        }
+
+        private static void validate(
+                long frameStateSequence,
+                Set<SectionKey> sectionKeys,
+                RendererViewState viewState,
+                Map<SectionKey, Long> sectionContentRevisions
+        ) {
             if (frameStateSequence < -1L) {
                 throw new IllegalArgumentException("frameStateSequence must be -1 or greater");
             }
-            sectionKeys = Set.copyOf(sectionKeys);
             viewState = java.util.Objects.requireNonNull(viewState, "viewState");
-            sectionContentRevisions = stableRevisions(sectionContentRevisions, sectionKeys);
+            sectionKeys = java.util.Objects.requireNonNull(sectionKeys, "sectionKeys");
+            stableRevisions(sectionContentRevisions, sectionKeys);
             if (frameStateSequence < 0L && !sectionKeys.isEmpty()) {
                 throw new IllegalArgumentException("unavailable shared frame must not retain section coverage");
             }
@@ -129,6 +234,33 @@ public interface RtCore extends AutoCloseable {
             return frameStateSequence >= 0L;
         }
 
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) {
+                return true;
+            }
+            if (!(other instanceof SharedFrameState state)) {
+                return false;
+            }
+            return frameStateSequence == state.frameStateSequence
+                    && sectionKeys.equals(state.sectionKeys)
+                    && viewState.equals(state.viewState)
+                    && sectionContentRevisions.equals(state.sectionContentRevisions);
+        }
+
+        @Override
+        public int hashCode() {
+            return java.util.Objects.hash(frameStateSequence, sectionKeys, viewState, sectionContentRevisions);
+        }
+
+        @Override
+        public String toString() {
+            return "SharedFrameState[frameStateSequence=" + frameStateSequence
+                    + ", sectionKeys=" + sectionKeys
+                    + ", viewState=" + viewState
+                    + ", sectionContentRevisions=" + sectionContentRevisions + ']';
+        }
+
         private static Map<SectionKey, Long> zeroRevisions(Set<SectionKey> keys) {
             Map<SectionKey, Long> result = new LinkedHashMap<>();
             for (SectionKey key : keys) {
@@ -141,15 +273,20 @@ public interface RtCore extends AutoCloseable {
             if (!java.util.Objects.requireNonNull(revisions, "sectionContentRevisions").keySet().equals(keys)) {
                 throw new IllegalArgumentException("shared-frame section revisions must exactly cover section keys");
             }
-            Map<SectionKey, Long> result = new LinkedHashMap<>();
             for (SectionKey key : keys) {
                 Long revision = revisions.get(key);
                 if (revision == null || revision < 0L) {
                     throw new IllegalArgumentException("shared-frame section revision must be non-negative");
                 }
-                result.put(key, revision);
             }
-            return Map.copyOf(result);
+            /*
+             * PendingFrameSubmission has already frozen this exact map before
+             * GPU completion. Map.copyOf preserves that immutable instance,
+             * while still defensively copying mutable callers of the public
+             * constructor. Rebuilding a LinkedHashMap here once per completed
+             * RT frame was a direct source of G1 allocation stalls.
+             */
+            return revisions;
         }
     }
 

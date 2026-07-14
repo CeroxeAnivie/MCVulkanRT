@@ -6,6 +6,7 @@ import top.ceroxe.mcvulkanrt.renderer.RendererFrameCommitPlan;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
 import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import com.mojang.blaze3d.pipeline.RenderTarget;
 
 import java.util.Objects;
 import java.util.Set;
@@ -20,13 +21,14 @@ import java.util.concurrent.atomic.AtomicReference;
  * mesh/removal update。这样可以把 unsupported hardware 和 backend failure 明确隔离。</p>
  */
 public final class GuardedRtCore implements RtCore {
-    private static final long EMPTY_FRAME_BACKEND_SUMMARY_REFRESH_INTERVAL = 128L;
+    private static final long BACKEND_SUMMARY_SAFETY_REFRESH_INTERVAL = 4_096L;
 
     private final AtomicReference<State> state = new AtomicReference<>(State.WAITING_FOR_CAPABILITY);
     private final RtResourceScope resourceScope = new RtResourceScope();
     private final NativeBackendFactory nativeBackendFactory;
     private final AtomicReference<NativeBackend> nativeBackend = new AtomicReference<>(NoopNativeBackend.INSTANCE);
     private final AtomicReference<String> backendSummary = new AtomicReference<>(NoopNativeBackend.INSTANCE.summary());
+    private final AtomicLong lastBackendSummaryRefreshPump = new AtomicLong(-1L);
     private final AtomicReference<RtFrameSnapshot> latestFrameSnapshot = new AtomicReference<>();
     private final AtomicReference<RuntimeActivity> runtimeActivity =
             new AtomicReference<>(RuntimeActivity.unavailable());
@@ -50,6 +52,16 @@ public final class GuardedRtCore implements RtCore {
 
     public static GuardedRtCore production() {
         return new GuardedRtCore(VulkanRtDeviceContext::open);
+    }
+
+    /**
+     * Opens the isolated Vulkan device used only by MC-free hardware gates.
+     * Production must borrow Minecraft's device so its RT output can enter the
+     * same Vulkan presentation graph; native stress tests have no Minecraft
+     * device to borrow and therefore own their complete test device lifetime.
+     */
+    static GuardedRtCore isolatedHardwareTest() {
+        return new GuardedRtCore(VulkanRtDeviceContext::openIndependentUnsafe);
     }
 
     GuardedRtCore(NativeBackendFactory nativeBackendFactory) {
@@ -124,8 +136,8 @@ public final class GuardedRtCore implements RtCore {
             runtimeActivity.set(backend.runtimeActivity());
             sceneReadiness.set(backend.sceneReadiness());
             long pumps = backendPumps.incrementAndGet();
-            if (shouldRefreshBackendSummary(update, pumps)) {
-                backendSummary.set(backend.summary());
+            if (shouldRefreshBackendSummary(pumps)) {
+                refreshBackendSummary(backend, pumps);
             }
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             backendSummary.set("nativeBackendFailure=" + ex.getClass().getSimpleName() + ": " + ex.getMessage());
@@ -169,8 +181,17 @@ public final class GuardedRtCore implements RtCore {
         }
     }
 
-    private static boolean shouldRefreshBackendSummary(RendererFrameUpdate update, long backendPumps) {
-        return update.hasChanges() || backendPumps <= 4L || backendPumps % EMPTY_FRAME_BACKEND_SUMMARY_REFRESH_INTERVAL == 0L;
+    private static boolean shouldRefreshBackendSummary(long backendPumps) {
+        return backendPumps <= 4L || backendPumps % BACKEND_SUMMARY_SAFETY_REFRESH_INTERVAL == 0L;
+    }
+
+    private void refreshBackendSummary(NativeBackend backend, long backendPumps) {
+        if (lastBackendSummaryRefreshPump.get() == backendPumps) {
+            return;
+        }
+        String refreshed = Objects.requireNonNull(backend.summary(), "backend summary");
+        backendSummary.set(refreshed);
+        lastBackendSummaryRefreshPump.set(backendPumps);
     }
 
     @Override
@@ -271,6 +292,47 @@ public final class GuardedRtCore implements RtCore {
             return nativeBackend.get().acknowledgeSharedFramePresented(frameStateSequence, vulkanImage);
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             backendSummary.set("nativeBackendSharedFramePresentationAckFailure="
+                    + ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""));
+            return false;
+        }
+    }
+
+    @Override
+    public boolean deferMinecraftVulkanPresentation(long frameStateSequence) {
+        if (state.get() != State.READY_FOR_SCENE_UPDATES || frameStateSequence < 0L) {
+            return false;
+        }
+        try {
+            return nativeBackend.get().deferMinecraftVulkanPresentation(frameStateSequence);
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            backendSummary.set("nativeBackendDeferredPresentationFailure="
+                    + ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""));
+            return false;
+        }
+    }
+
+    @Override
+    public void discardDeferredMinecraftVulkanPresentation() {
+        if (state.get() != State.READY_FOR_SCENE_UPDATES) {
+            return;
+        }
+        try {
+            nativeBackend.get().discardDeferredMinecraftVulkanPresentation();
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            backendSummary.set("nativeBackendDeferredPresentationDiscardFailure="
+                    + ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""));
+        }
+    }
+
+    @Override
+    public boolean presentToMinecraftVulkanTarget(RenderTarget mainTarget, long frameStateSequence) {
+        if (state.get() != State.READY_FOR_SCENE_UPDATES || frameStateSequence < 0L) {
+            return false;
+        }
+        try {
+            return nativeBackend.get().presentToMinecraftVulkanTarget(mainTarget, frameStateSequence);
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            backendSummary.set("nativeBackendSameDevicePresentationFailure="
                     + ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""));
             return false;
         }
@@ -381,6 +443,19 @@ public final class GuardedRtCore implements RtCore {
     }
 
     @Override
+    public void refreshDiagnosticSummary() {
+        if (state.get() != State.READY_FOR_SCENE_UPDATES) {
+            return;
+        }
+        try {
+            refreshBackendSummary(nativeBackend.get(), backendPumps.get());
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            backendSummary.set("nativeBackendSummaryFailure="
+                    + ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""));
+        }
+    }
+
+    @Override
     public Summary summary() {
         return new Summary(
                 state(),
@@ -471,6 +546,17 @@ public final class GuardedRtCore implements RtCore {
             if (vulkanImage == 0L) {
                 throw new IllegalArgumentException("vulkanImage must not be null");
             }
+            return false;
+        }
+
+        default boolean deferMinecraftVulkanPresentation(long frameStateSequence) {
+            return false;
+        }
+
+        default void discardDeferredMinecraftVulkanPresentation() {
+        }
+
+        default boolean presentToMinecraftVulkanTarget(RenderTarget mainTarget, long frameStateSequence) {
             return false;
         }
 

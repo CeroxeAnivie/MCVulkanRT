@@ -42,6 +42,42 @@ final class RtSectionInstanceAdmission {
     private int farFieldCellHighWater;
     private Set<SectionKey> retainedBaseSections = Set.of();
     private Set<FarFieldCellKey> retainedFarFieldCells = Set.of();
+    /*
+     * The renderer publishes source and completed-BLAS membership revisions.
+     * Do not use Collection identity as a cache key here: HashMap.keySet()
+     * keeps its identity while its membership changes.  This is the RT
+     * equivalent of UE's cached instance handles: stable slots are retained
+     * until an explicit ownership mutation invalidates them.
+     */
+    private Admission cachedAdmission;
+    private long cachedResidentMembershipRevision = -1L;
+    private long cachedBaseAvailabilityRevision = -1L;
+    /*
+     * Membership ownership is revisioned by RtSectionBlasCache.  Snapshot it
+     * once at that boundary instead of defensively rebuilding Set.copyOf on
+     * every camera publication.  The source collections are mutable map views,
+     * so retaining them directly would let a later enqueue mutate an in-flight
+     * admission.  These immutable snapshots are therefore both the allocation
+     * fix and the renderer/submission lifetime boundary.
+     */
+    private Set<SectionKey> cachedResidentSections = Set.of();
+    private Set<SectionKey> cachedBaseAvailableSections = Set.of();
+    private long cachedResidentSnapshotRevision = -1L;
+    private long cachedBaseAvailabilitySnapshotRevision = -1L;
+    private long cachedMembershipSnapshotHits;
+    private long cachedMembershipSnapshotMisses;
+    /*
+     * A sampled JFR stack proves only that a caller entered the planner. These
+     * counters make the ownership result explicit: invocation, immutable-plan
+     * cache hit, and real Set/sort build are separate facts.
+     */
+    private long planInvocations;
+    private long planBuilds;
+    private int cachedBaseCapacity = -1;
+    private boolean cachedViewSensitive;
+    private RendererViewState cachedViewState = RendererViewState.allResident();
+    private long cachedPlanHits;
+    private long cachedPlanMisses;
 
     RtSectionInstanceAdmission(int baseCapacity, int farFieldCellCapacity, int retentionMargin) {
         this(baseCapacity, farFieldCellCapacity, retentionMargin, false, false, false);
@@ -100,15 +136,93 @@ final class RtSectionInstanceAdmission {
             Collection<SectionKey> residentSectionKeys,
             Collection<SectionKey> baseAvailableSectionKeys
     ) {
+        /*
+         * Compatibility entry point for isolated callers and tests that do
+         * not own a membership revision.  It deliberately does not cache:
+         * a mutable Collection can change without any observable token.
+         */
+        return buildPlan(viewState, residentSectionKeys, baseAvailableSectionKeys);
+    }
+
+    synchronized Admission plan(
+            RendererViewState viewState,
+            Collection<SectionKey> residentSectionKeys,
+            Collection<SectionKey> baseAvailableSectionKeys,
+            long residentMembershipRevision,
+            long baseAvailabilityRevision
+    ) {
         Objects.requireNonNull(viewState, "viewState");
         Objects.requireNonNull(residentSectionKeys, "residentSectionKeys");
         Objects.requireNonNull(baseAvailableSectionKeys, "baseAvailableSectionKeys");
-        Set<SectionKey> residentSections = Set.copyOf(residentSectionKeys);
-        Set<SectionKey> baseAvailableSections = Set.copyOf(baseAvailableSectionKeys);
+        if (residentMembershipRevision < 0L || baseAvailabilityRevision < 0L) {
+            throw new IllegalArgumentException("admission membership revisions must not be negative");
+        }
+        planInvocations++;
+
+        MembershipSnapshot membership = snapshotMembership(
+                residentSectionKeys,
+                baseAvailableSectionKeys,
+                residentMembershipRevision,
+                baseAvailabilityRevision
+        );
+        int baseCapacity = effectiveBaseCapacity(viewState);
+        boolean viewSensitive = viewAffectsAdmission(
+                viewState,
+                membership.residentSections(),
+                membership.baseAvailableSections(),
+                baseCapacity
+        );
+        if (cachedAdmission != null
+                && cachedResidentMembershipRevision == residentMembershipRevision
+                && cachedBaseAvailabilityRevision == baseAvailabilityRevision
+                && cachedBaseCapacity == baseCapacity
+                && cachedViewSensitive == viewSensitive
+                && (!viewSensitive || sameAdmissionView(cachedViewState, viewState))) {
+            cachedPlanHits++;
+            return cachedAdmission;
+        }
+
+        cachedPlanMisses++;
+        Admission admission = buildPlan(
+                viewState,
+                membership.residentSections(),
+                membership.baseAvailableSections(),
+                baseCapacity
+        );
+        cachedAdmission = admission;
+        cachedResidentMembershipRevision = residentMembershipRevision;
+        cachedBaseAvailabilityRevision = baseAvailabilityRevision;
+        cachedBaseCapacity = baseCapacity;
+        cachedViewSensitive = viewSensitive;
+        cachedViewState = viewState;
+        return admission;
+    }
+
+    private Admission buildPlan(
+            RendererViewState viewState,
+            Collection<SectionKey> residentSectionKeys,
+            Collection<SectionKey> baseAvailableSectionKeys
+    ) {
+        return buildPlan(
+                Objects.requireNonNull(viewState, "viewState"),
+                Objects.requireNonNull(residentSectionKeys, "residentSectionKeys"),
+                Objects.requireNonNull(baseAvailableSectionKeys, "baseAvailableSectionKeys"),
+                effectiveBaseCapacity(viewState)
+        );
+    }
+
+    private Admission buildPlan(
+            RendererViewState viewState,
+            Collection<SectionKey> residentSectionKeys,
+            Collection<SectionKey> baseAvailableSectionKeys,
+            int baseCapacity
+    ) {
+        planBuilds++;
+        Set<SectionKey> residentSections = sectionSet(residentSectionKeys);
+        Set<SectionKey> baseAvailableSections = sectionSet(baseAvailableSectionKeys);
         if (!residentSections.containsAll(baseAvailableSections)) {
             throw new IllegalArgumentException("Base-available sections must be resident source sections");
         }
-        int baseCapacity = effectiveBaseCapacity(viewState);
         if (!viewState.authoritative()) {
             List<SectionKey> allResident = baseAvailableSections.stream()
                     .sorted(stableSectionOrder())
@@ -150,6 +264,19 @@ final class RtSectionInstanceAdmission {
                     .sorted(stableSectionOrder())
                     .toList();
             Set<SectionKey> baseSet = Set.copyOf(baseSections);
+            if (baseSet.containsAll(residentSections)) {
+                /*
+                 * Every resident primitive already has an exact Base slot.
+                 * Its active TLAS identity is therefore independent from the
+                 * camera and raster-frustum order; ranking the complete 32
+                 * distance set here merely manufactures CPU work.  This is the
+                 * direct GPUScene case: persistent slot ownership is complete,
+                 * so view relevance has no topology work left to perform.
+                 */
+                retainedBaseSections = baseSet;
+                retainedFarFieldCells = Set.of();
+                return new Admission(baseSections, List.of(), residentSections.size(), 0);
+            }
             List<SectionKey> rankedResidentSections = rankVisibleSections(
                     viewState,
                     List.copyOf(residentSections)
@@ -213,6 +340,139 @@ final class RtSectionInstanceAdmission {
                 coverageSections.size(),
                 coverageSections.size() - coveredSections
         );
+    }
+
+    /**
+     * Returns whether camera/frustum data can change the active instance
+     * topology for the supplied resident source set.  Callers use this to keep
+     * a persistent Base-only snapshot across view publications; source,
+     * geometry and material revisions remain independently invalidating.
+     */
+    synchronized boolean viewAffectsAdmission(
+            RendererViewState viewState,
+            Collection<SectionKey> residentSectionKeys
+    ) {
+        Objects.requireNonNull(viewState, "viewState");
+        Objects.requireNonNull(residentSectionKeys, "residentSectionKeys");
+        return viewAffectsAdmission(
+                viewState,
+                residentSectionKeys,
+                residentSectionKeys,
+                effectiveBaseCapacity(viewState)
+        );
+    }
+
+    synchronized boolean viewAffectsAdmission(
+            RendererViewState viewState,
+            Collection<SectionKey> residentSectionKeys,
+            Collection<SectionKey> baseAvailableSectionKeys
+    ) {
+        Objects.requireNonNull(viewState, "viewState");
+        Objects.requireNonNull(residentSectionKeys, "residentSectionKeys");
+        Objects.requireNonNull(baseAvailableSectionKeys, "baseAvailableSectionKeys");
+        return viewAffectsAdmission(
+                viewState,
+                residentSectionKeys,
+                baseAvailableSectionKeys,
+                effectiveBaseCapacity(viewState)
+        );
+    }
+
+    private boolean viewAffectsAdmission(
+            RendererViewState viewState,
+            Collection<SectionKey> residentSectionKeys,
+            Collection<SectionKey> baseAvailableSectionKeys,
+            int baseCapacity
+    ) {
+        if (!viewState.authoritative()) {
+            return false;
+        }
+        /*
+         * Even below the exact-slot capacity, incomplete BLAS availability
+         * produces camera-ranked FarField cells.  Treating that warm-up state
+         * as view-independent reused a stale proxy plan after rotation.
+         */
+        return residentSectionKeys.size() > baseCapacity
+                || !baseAvailableSectionKeys.containsAll(residentSectionKeys);
+    }
+
+    synchronized int baseCapacityHighWater() {
+        return baseCapacityHighWater;
+    }
+
+    synchronized long cachedPlanHits() {
+        return cachedPlanHits;
+    }
+
+    synchronized long cachedPlanMisses() {
+        return cachedPlanMisses;
+    }
+
+    synchronized long cachedMembershipSnapshotHits() {
+        return cachedMembershipSnapshotHits;
+    }
+
+    synchronized long cachedMembershipSnapshotMisses() {
+        return cachedMembershipSnapshotMisses;
+    }
+
+    synchronized long planInvocations() {
+        return planInvocations;
+    }
+
+    synchronized long planBuilds() {
+        return planBuilds;
+    }
+
+    private MembershipSnapshot snapshotMembership(
+            Collection<SectionKey> residentSectionKeys,
+            Collection<SectionKey> baseAvailableSectionKeys,
+            long residentMembershipRevision,
+            long baseAvailabilityRevision
+    ) {
+        boolean residentStable = cachedResidentSnapshotRevision == residentMembershipRevision;
+        boolean baseAvailableStable = cachedBaseAvailabilitySnapshotRevision == baseAvailabilityRevision;
+        if (residentStable && baseAvailableStable) {
+            cachedMembershipSnapshotHits++;
+            return new MembershipSnapshot(cachedResidentSections, cachedBaseAvailableSections);
+        }
+
+        /*
+         * Rebuild only the ownership domain whose producer revision changed.
+         * Base availability is allowed to change independently while section
+         * source membership remains stable during asynchronous BLAS warm-up.
+         */
+        if (!residentStable) {
+            cachedResidentSections = Set.copyOf(residentSectionKeys);
+            cachedResidentSnapshotRevision = residentMembershipRevision;
+        }
+        if (!baseAvailableStable) {
+            cachedBaseAvailableSections = Set.copyOf(baseAvailableSectionKeys);
+            cachedBaseAvailabilitySnapshotRevision = baseAvailabilityRevision;
+        }
+        if (!cachedResidentSections.containsAll(cachedBaseAvailableSections)) {
+            throw new IllegalArgumentException("Base-available sections must be resident source sections");
+        }
+        cachedMembershipSnapshotMisses++;
+        return new MembershipSnapshot(cachedResidentSections, cachedBaseAvailableSections);
+    }
+
+    private boolean sameAdmissionView(RendererViewState first, RendererViewState second) {
+        return first.authoritative() == second.authoritative()
+                && first.cameraValid() == second.cameraValid()
+                && first.cameraSectionX() == second.cameraSectionX()
+                && first.cameraSectionY() == second.cameraSectionY()
+                && first.cameraSectionZ() == second.cameraSectionZ()
+                /*
+                 * Persistent coverage ranks the renderer-owned resident
+                 * membership, never Minecraft's rotating raster render list.
+                 * Keeping that list in this key made yaw-only updates rebuild
+                 * an identical Base/FarField plan and allocate its complete
+                 * Set/sort graph. Legacy view-owned admission still needs the
+                 * list because it deliberately selects only visible sections.
+                 */
+                && (persistentResidentCoverage
+                || first.visibleSectionKeys().equals(second.visibleSectionKeys()));
     }
 
     private int effectiveBaseCapacity(RendererViewState viewState) {
@@ -407,6 +667,26 @@ final class RtSectionInstanceAdmission {
         } catch (ArithmeticException ignored) {
             return Long.MAX_VALUE;
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Set<SectionKey> sectionSet(Collection<SectionKey> sectionKeys) {
+        /*
+         * The revision-aware path supplies immutable Set snapshots. The
+         * compatibility overload may still receive a List, for which we keep
+         * the old defensive copy. Java erases the generic type of Set, while
+         * every public entry point is statically typed to SectionKey.
+         */
+        if (sectionKeys instanceof Set<?>) {
+            return (Set<SectionKey>) sectionKeys;
+        }
+        return Set.copyOf(sectionKeys);
+    }
+
+    private record MembershipSnapshot(
+            Set<SectionKey> residentSections,
+            Set<SectionKey> baseAvailableSections
+    ) {
     }
 
     record Admission(

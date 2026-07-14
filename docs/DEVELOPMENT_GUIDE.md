@@ -70,15 +70,16 @@ README，也不是营销说明。
 
 用户允许在无人值守时启动 Minecraft 窗口测试，但必须遵守：
 
-- 每次启动必须有硬超时。
-- 每次启动结束后必须自动关闭由 smoke harness 启动的 Java PID。
+- 每次启动必须有硬观察窗口；gate 失败不能提前截断采样。
+- 默认在观察窗口结束后保留客户端，不发送任何终止信号。只有显式传入
+  `--terminate-launched-client` 时，harness 才能通过自己持有的 `Popen` 句柄回收该进程。
 - 不要杀用户无关 Java 进程，特别不要误杀 `WebScreenShare-2.0.1.jar`。
 - 默认使用 `-Xmx2G` 作为单 mod 测试上限；发现明显超出时，先判断是不是本 mod
   引起。
 - 需要屏幕检查时优先用 screenshot 技能或脚本采集图像，不依赖用户盯着窗口。
-- 如果 Codex computer-use 不稳定，不使用它；必要时通过 bounded smoke 和
-  `taskkill` 只清理自己启动的 PID。
-- 开 MC 时尽量使用小窗口、短时间、明确参数，避免打扰用户。
+- 禁止按进程名或通过 `taskkill` 清理 Java；启动前还必须确认同一 game directory
+  没有既有 Minecraft JVM，避免共享 `latest.log` 污染证据。
+- 开 MC 时使用项目规定的真实 2560x1440 视口、明确参数和有界观察窗口。
 
 已验证可用的截图命令：
 
@@ -106,6 +107,60 @@ powershell -ExecutionPolicy Bypass -File <user-home>\.codex\skills\screenshot\sc
 
 这不是退缩，而是避免把诊断输出误当成正式 renderer。后续真正推进方向是补齐
 renderer contract，再逐步放宽 gate。
+
+## Vulkan Validation + JFR 快速用法
+
+- Vulkan Validation 用于查 descriptor、barrier、image layout、BLAS/TLAS、SBT 和
+  native resource 生命周期错误。SDK 位于 `D:\VulkanSDK`，通过
+  `-Dmcvulkanrt.validation.enabled=true` 开启；可用
+  `-Dmcvulkanrt.validation.logPath=<绝对路径>` 指定 JSONL 文件。
+- 先在 `rtNativeMicroSceneSelfTest` 或对应重压测试中开启 Validation。按首个 ERROR/VUID
+  追根因，禁止过滤消息或用 Validation 模式的 FPS 作为性能结果。
+- `tools/run_mc_smoke.py` 会自动通过 `jcmd` 录制 `settings=profile` JFR，并在输出中打印
+  `jfr_artifact=<path>`。JFR 用于查 Render thread、worker、锁等待、native 调用、分配和 GC；
+  它不能单独证明 GPU 执行耗时。
+- 分析 smoke JFR：
+
+```powershell
+java .\tools\AnalyzeSmokeJfr.java `
+  --jfr '<jfr_artifact 路径>' `
+  --log '<本次 latest.log 路径>' `
+  --zone Asia/Shanghai `
+  --top 30
+```
+
+分析器会按首次 RT 接管标记拆分 warmup 与 active 阶段。联合排查时先跑
+`Validation + JFR` 查正确性，再用相同场景关闭 Validation 跑 `JFR-only` 判断真实性能；
+只在 Validation 轮出现的慢帧不能直接认定为性能回归。
+
+## Nsight 快速用法
+
+- Nsight Systems 位于 `D:\NsightSystems\target-windows-x64\nsys.exe`，用于看 Java
+  Render thread、worker、Vulkan queue、fence/semaphore 和 WDDM 时间线。先对 MC-outside
+  场景采集 60 秒，不要一开始采完整 Minecraft：
+
+```powershell
+$nsys = 'D:\NsightSystems\target-windows-x64\nsys.exe'
+New-Item -ItemType Directory -Force .\build\diagnostics | Out-Null
+& $nsys profile `
+  --trace=vulkan,wddm `
+  --vulkan-gpu-workload=batch `
+  --sample=process-tree `
+  --cpuctxsw=process-tree `
+  --duration=60 `
+  --output .\build\diagnostics\nsys-rt `
+  cmd.exe /d /c '.\gradlew.bat rtNativeMicroSceneSelfTest --no-daemon --console=plain'
+```
+
+  用 `D:\NsightSystems\host-windows-x64\nsys-ui.exe` 打开生成的 `.nsys-rep`。Nsight Systems
+  采样会改变时序，只用于找 stall，不用于发布 FPS。
+- Nsight Graphics 位于 `D:\NsightGraphics\host\windows-test-host-x64\ngfx.exe`，用于看
+  单帧 RT dispatch、BLAS/TLAS、descriptor、SBT、shader 和 GPU Trace。启动其 UI 后选择
+  `Graphics Capture` 查画面/资源错误，选择 `GPU Trace Profiler` 查 RT GPU 耗时；优先启动
+  可复现的 MC-outside hardware self-test，确认后再抓 Minecraft。
+- 使用顺序固定为：Validation 清 API 错误 -> JFR 查 Java/GC/锁 -> Nsight Systems 查
+  CPU-GPU stall -> Nsight Graphics 查 RT GPU。Nsight 采集产生的 `.nsys-rep`、capture、trace
+  和导出文件只放 `build\diagnostics`，不得提交。
 
 ## 高性能判断规则
 

@@ -28,6 +28,8 @@ public final class SectionMesher {
     private static final int BLOCKS_PER_SECTION = SectionVoxelSnapshot.BLOCKS_PER_SECTION;
     private static final int SECTION_SIZE = SectionVoxelSnapshot.SECTION_SIZE;
     private static final float VANILLA_MAX_FLUID_HEIGHT = 0.8888889F;
+    private static final ThreadLocal<BuildScratch> BUILD_SCRATCH =
+            ThreadLocal.withInitial(BuildScratch::new);
     private static volatile boolean minecraftFluidOcclusionShapesEnabled;
 
     private final VoxelMaterialClassifier classifier;
@@ -171,25 +173,47 @@ public final class SectionMesher {
             VoxelIntAccessor shadeBrightnesses,
             SectionNeighborhood neighborhood
     ) {
-        boolean[] blockRenderable = new boolean[BLOCKS_PER_SECTION];
-        boolean[] fluidRenderable = new boolean[BLOCKS_PER_SECTION];
-        int[] blockStateValues = new int[BLOCKS_PER_SECTION];
-        int[] fluidBlockStateValues = new int[BLOCKS_PER_SECTION];
-        int[] fluidTypeValues = new int[BLOCKS_PER_SECTION];
-        int[] fluidValues = new int[BLOCKS_PER_SECTION];
-        int[] fluidFlowXValues = new int[BLOCKS_PER_SECTION];
-        int[] fluidFlowZValues = new int[BLOCKS_PER_SECTION];
-        int[] mapColorValues = new int[BLOCKS_PER_SECTION];
-        int[] blockTintLayer0Values = new int[BLOCKS_PER_SECTION];
-        int[] blockTintLayer1Values = new int[BLOCKS_PER_SECTION];
-        int[] blockTintLayer2Values = new int[BLOCKS_PER_SECTION];
-        int[] blockTintLayer3Values = new int[BLOCKS_PER_SECTION];
-        int[] fluidMapColorValues = new int[BLOCKS_PER_SECTION];
-        int[] lightEmissionValues = new int[BLOCKS_PER_SECTION];
-        int[] materialFlagValues = new int[BLOCKS_PER_SECTION];
-        int[] shadeBrightnessValues = new int[BLOCKS_PER_SECTION];
-        Map<Integer, Boolean> bakedModelBlockCache = new HashMap<>();
+        boolean phaseRecording = SectionMesherFlightRecorder.enabled();
+        long totalStartNanos = phaseRecording ? System.nanoTime() : 0L;
+        long totalStartCpuNanos = phaseRecording ? SectionMesherFlightRecorder.currentThreadCpuNanos() : 0L;
+        /*
+         * One worker builds one section at a time, yet the old path allocated
+         * sixteen 4096-element classification arrays for every section. At a
+         * 32-chunk radius this generated enough short-lived arrays to force
+         * repeated old collections before the first RT front converged. Keep
+         * the arena thread-confined and overwrite every slot below; immutable
+         * SectionFace/SectionGeometrySnapshot ownership remains unchanged.
+         */
+        BuildScratch scratch = BUILD_SCRATCH.get();
+        boolean[] blockRenderable = scratch.blockRenderable;
+        boolean[] fluidRenderable = scratch.fluidRenderable;
+        int[] blockStateValues = scratch.blockStateValues;
+        int[] fluidBlockStateValues = scratch.fluidBlockStateValues;
+        int[] fluidTypeValues = scratch.fluidTypeValues;
+        int[] fluidValues = scratch.fluidValues;
+        int[] fluidFlowXValues = scratch.fluidFlowXValues;
+        int[] fluidFlowZValues = scratch.fluidFlowZValues;
+        int[] mapColorValues = scratch.mapColorValues;
+        int[] blockTintLayer0Values = scratch.blockTintLayer0Values;
+        int[] blockTintLayer1Values = scratch.blockTintLayer1Values;
+        int[] blockTintLayer2Values = scratch.blockTintLayer2Values;
+        int[] blockTintLayer3Values = scratch.blockTintLayer3Values;
+        int[] fluidMapColorValues = scratch.fluidMapColorValues;
+        int[] lightEmissionValues = scratch.lightEmissionValues;
+        int[] materialFlagValues = scratch.materialFlagValues;
+        int[] shadeBrightnessValues = scratch.shadeBrightnessValues;
+        Map<Integer, Boolean> bakedModelBlockCache = scratch.bakedModelBlockCache;
+        bakedModelBlockCache.clear();
+        scratch.lightSampler.configure(
+                mapColorValues,
+                lightEmissionValues,
+                materialFlagValues,
+                shadeBrightnessValues,
+                neighborhood
+        );
         int renderableFaceSources = 0;
+        int blockFaceSources = 0;
+        int fluidFaceSources = 0;
 
         /*
          * Classification is the hot section-build path. Cache the per-block material
@@ -229,13 +253,23 @@ public final class SectionMesher {
                     fluidRenderable[index] = voxelFluidRenderable;
                     if (voxelBlockRenderable) {
                         renderableFaceSources++;
+                        blockFaceSources++;
                     }
                     if (voxelFluidRenderable) {
                         renderableFaceSources++;
+                        fluidFaceSources++;
                     }
                 }
             }
         }
+        long classificationNanos = phaseRecording ? System.nanoTime() - totalStartNanos : 0L;
+        long classificationCpuNanos = phaseRecording
+                ? SectionMesherFlightRecorder.currentThreadCpuNanos() - totalStartCpuNanos
+                : 0L;
+        long surfaceEmissionStartNanos = phaseRecording ? System.nanoTime() : 0L;
+        long surfaceEmissionStartCpuNanos = phaseRecording
+                ? SectionMesherFlightRecorder.currentThreadCpuNanos()
+                : 0L;
 
         List<SectionFace> faces = new ArrayList<>(Math.min(renderableFaceSources * FACE_DIRECTIONS.length, 4096));
         for (int y = 0; y < SECTION_SIZE; y++) {
@@ -269,19 +303,17 @@ public final class SectionMesher {
                                         y,
                                         z
                                 );
-                                int[] vertexLighting = vanillaVertexLighting(
-                                        mapColorValues,
-                                        lightEmissionValues,
-                                        materialFlagValues,
-                                        shadeBrightnessValues,
-                                        neighborhood,
+                                int[] vertexLighting = scratch.vertexLighting;
+                                vanillaVertexLighting(
+                                        scratch.lightSampler,
                                         direction,
                                         x,
                                         y,
                                         z,
-                                        true
+                                        true,
+                                        vertexLighting
                                 );
-                                vertexLighting = repairVertexLightingFloor(vertexLighting, faceMapColor);
+                                repairVertexLightingFloorInPlace(vertexLighting, faceMapColor);
                                 faces.add(new SectionFace(
                                         x,
                                         y,
@@ -307,7 +339,8 @@ public final class SectionMesher {
                     }
 
                     if (fluidRenderable[index]) {
-                        int[] fluidCornerHeights = fluidCornerHeights(
+                        int[] fluidCornerHeights = scratch.fluidCornerHeights;
+                        fluidCornerHeights(
                                 fluidValues,
                                 fluidBlockStateValues,
                                 fluidTypeValues,
@@ -318,7 +351,8 @@ public final class SectionMesher {
                                 fluidTypeValues[index],
                                 x,
                                 y,
-                                z
+                                z,
+                                fluidCornerHeights
                         );
                         int fluidBlockStateId = fluidBlockStateValues[index];
                         int fluidFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
@@ -326,7 +360,8 @@ public final class SectionMesher {
                                 | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
                                 | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
                         for (FaceDirection direction : FACE_DIRECTIONS) {
-                            int[] fluidHeights = fluidFaceHeights(direction, fluidCornerHeights);
+                            int[] fluidHeights = scratch.fluidFaceHeights;
+                            fluidFaceHeights(direction, fluidCornerHeights, fluidHeights);
                             if (shouldRenderFluidFace(
                                     blockStateValues[index],
                                     fluidBlockStateId,
@@ -356,10 +391,7 @@ public final class SectionMesher {
                                         y,
                                         z
                                 );
-                                int[] vertexLighting = vanillaFluidVertexLighting(
-                                        faceMapColor,
-                                        direction
-                                );
+                                int packedVertexLighting = VanillaQuadLighting.packFlatVertex(faceMapColor, direction);
                                 faces.add(new SectionFace(
                                         x,
                                         y,
@@ -374,10 +406,10 @@ public final class SectionMesher {
                                         SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
                                         lightEmissionValues[index],
                                         fluidFlags,
-                                        vertexLighting[0],
-                                        vertexLighting[1],
-                                        vertexLighting[2],
-                                        vertexLighting[3]
+                                        packedVertexLighting,
+                                        packedVertexLighting,
+                                        packedVertexLighting,
+                                        packedVertexLighting
                                 ).withFluidHeights(
                                         fluidHeights[0],
                                         fluidHeights[1],
@@ -403,7 +435,95 @@ public final class SectionMesher {
             }
         }
 
-        return new SectionGeometrySnapshot(key, faces, sourcePaletteSize, sourceRunCount);
+        SectionGeometrySnapshot geometry = new SectionGeometrySnapshot(key, faces, sourcePaletteSize, sourceRunCount);
+        if (phaseRecording) {
+            SectionMesherFlightRecorder.record(
+                    key,
+                    faces.size(),
+                    blockFaceSources,
+                    fluidFaceSources,
+                    classificationNanos,
+                    classificationCpuNanos,
+                    System.nanoTime() - surfaceEmissionStartNanos,
+                    SectionMesherFlightRecorder.currentThreadCpuNanos() - surfaceEmissionStartCpuNanos,
+                    System.nanoTime() - totalStartNanos
+            );
+        }
+        return geometry;
+    }
+
+    /** Thread-confined mutable staging; no reference escapes a build call. */
+    private static final class BuildScratch {
+        private final boolean[] blockRenderable = new boolean[BLOCKS_PER_SECTION];
+        private final boolean[] fluidRenderable = new boolean[BLOCKS_PER_SECTION];
+        private final int[] blockStateValues = new int[BLOCKS_PER_SECTION];
+        private final int[] fluidBlockStateValues = new int[BLOCKS_PER_SECTION];
+        private final int[] fluidTypeValues = new int[BLOCKS_PER_SECTION];
+        private final int[] fluidValues = new int[BLOCKS_PER_SECTION];
+        private final int[] fluidFlowXValues = new int[BLOCKS_PER_SECTION];
+        private final int[] fluidFlowZValues = new int[BLOCKS_PER_SECTION];
+        private final int[] mapColorValues = new int[BLOCKS_PER_SECTION];
+        private final int[] blockTintLayer0Values = new int[BLOCKS_PER_SECTION];
+        private final int[] blockTintLayer1Values = new int[BLOCKS_PER_SECTION];
+        private final int[] blockTintLayer2Values = new int[BLOCKS_PER_SECTION];
+        private final int[] blockTintLayer3Values = new int[BLOCKS_PER_SECTION];
+        private final int[] fluidMapColorValues = new int[BLOCKS_PER_SECTION];
+        private final int[] lightEmissionValues = new int[BLOCKS_PER_SECTION];
+        private final int[] materialFlagValues = new int[BLOCKS_PER_SECTION];
+        private final int[] shadeBrightnessValues = new int[BLOCKS_PER_SECTION];
+        private final Map<Integer, Boolean> bakedModelBlockCache = new HashMap<>();
+        private final SectionLightSampler lightSampler = new SectionLightSampler();
+        private final int[] vertexLighting = new int[VanillaQuadLighting.VERTICES_PER_QUAD];
+        private final int[] fluidCornerHeights = new int[4];
+        private final int[] fluidFaceHeights = new int[4];
+    }
+
+    private static final class SectionLightSampler implements VanillaQuadLighting.PackedLightSampler {
+        private int[] packedMapColors;
+        private int[] lightEmissions;
+        private int[] materialFlags;
+        private int[] shadeBrightnesses;
+        private SectionNeighborhood neighborhood;
+
+        private void configure(
+                int[] packedMapColors,
+                int[] lightEmissions,
+                int[] materialFlags,
+                int[] shadeBrightnesses,
+                SectionNeighborhood neighborhood
+        ) {
+            this.packedMapColors = Objects.requireNonNull(packedMapColors, "packedMapColors");
+            this.lightEmissions = Objects.requireNonNull(lightEmissions, "lightEmissions");
+            this.materialFlags = Objects.requireNonNull(materialFlags, "materialFlags");
+            this.shadeBrightnesses = Objects.requireNonNull(shadeBrightnesses, "shadeBrightnesses");
+            this.neighborhood = Objects.requireNonNull(neighborhood, "neighborhood");
+        }
+
+        @Override
+        public long sample(int x, int y, int z) {
+            if (insideSection(x, y, z)) {
+                int index = linearIndex(x, y, z);
+                return VanillaQuadLighting.packLightSample(
+                        SectionVoxelSnapshot.packedLight(packedMapColors[index]),
+                        lightEmissions[index],
+                        shadeBrightnesses[index],
+                        materialFlags[index]
+                );
+            }
+            SectionVoxelSnapshot neighbor = neighborhood.snapshotAtLocalCoordinate(x, y, z);
+            if (neighbor == null) {
+                return 0L;
+            }
+            int wrappedX = neighborhood.wrapLocalX(x);
+            int wrappedY = neighborhood.wrapLocalY(y);
+            int wrappedZ = neighborhood.wrapLocalZ(z);
+            return VanillaQuadLighting.packLightSample(
+                    SectionVoxelSnapshot.packedLight(neighbor.mapColorAt(wrappedX, wrappedY, wrappedZ)),
+                    neighbor.lightEmissionAt(wrappedX, wrappedY, wrappedZ),
+                    neighbor.shadeBrightnessAt(wrappedX, wrappedY, wrappedZ),
+                    neighbor.materialFlagsAt(wrappedX, wrappedY, wrappedZ)
+            );
+        }
     }
 
     private boolean isBakedModelBlock(int blockStateId, Map<Integer, Boolean> bakedModelBlockCache) {
@@ -700,7 +820,7 @@ public final class SectionMesher {
                 && currentFluidBlockStateId == neighborFluidBlockStateId));
     }
 
-    private static int[] fluidCornerHeights(
+    private static void fluidCornerHeights(
             int[] fluidAmounts,
             int[] fluidBlockStates,
             int[] fluidTypes,
@@ -711,31 +831,44 @@ public final class SectionMesher {
             int fluidTypeId,
             int x,
             int y,
-            int z
+            int z,
+            int[] out
     ) {
-        int x0z0 = fluidCornerHeight(fluidAmounts, fluidBlockStates, fluidTypes, blockStates, materialFlags, neighborhood, fluidBlockStateId, fluidTypeId, x, y, z, -1, -1);
-        int x1z0 = fluidCornerHeight(fluidAmounts, fluidBlockStates, fluidTypes, blockStates, materialFlags, neighborhood, fluidBlockStateId, fluidTypeId, x, y, z, 1, -1);
-        int x1z1 = fluidCornerHeight(fluidAmounts, fluidBlockStates, fluidTypes, blockStates, materialFlags, neighborhood, fluidBlockStateId, fluidTypeId, x, y, z, 1, 1);
-        int x0z1 = fluidCornerHeight(fluidAmounts, fluidBlockStates, fluidTypes, blockStates, materialFlags, neighborhood, fluidBlockStateId, fluidTypeId, x, y, z, -1, 1);
-        return new int[]{x0z0, x1z0, x1z1, x0z1};
+        if (out == null || out.length < 4) {
+            throw new IllegalArgumentException("fluid corner height output must contain four entries");
+        }
+        out[0] = fluidCornerHeight(fluidAmounts, fluidBlockStates, fluidTypes, blockStates, materialFlags, neighborhood, fluidBlockStateId, fluidTypeId, x, y, z, -1, -1);
+        out[1] = fluidCornerHeight(fluidAmounts, fluidBlockStates, fluidTypes, blockStates, materialFlags, neighborhood, fluidBlockStateId, fluidTypeId, x, y, z, 1, -1);
+        out[2] = fluidCornerHeight(fluidAmounts, fluidBlockStates, fluidTypes, blockStates, materialFlags, neighborhood, fluidBlockStateId, fluidTypeId, x, y, z, 1, 1);
+        out[3] = fluidCornerHeight(fluidAmounts, fluidBlockStates, fluidTypes, blockStates, materialFlags, neighborhood, fluidBlockStateId, fluidTypeId, x, y, z, -1, 1);
     }
 
-    private static int[] fluidFaceHeights(FaceDirection direction, int[] cornerHeights) {
+    private static void fluidFaceHeights(FaceDirection direction, int[] cornerHeights, int[] out) {
         if (cornerHeights == null || cornerHeights.length != 4) {
             throw new IllegalArgumentException("fluid corner height table must contain four entries");
+        }
+        if (out == null || out.length < 4) {
+            throw new IllegalArgumentException("fluid face height output must contain four entries");
         }
         int x0z0 = cornerHeights[0];
         int x1z0 = cornerHeights[1];
         int x1z1 = cornerHeights[2];
         int x0z1 = cornerHeights[3];
-        return switch (direction) {
-            case NEGATIVE_X -> new int[]{0, 0, x0z1, x0z0};
-            case POSITIVE_X -> new int[]{0, 0, x1z0, x1z1};
-            case NEGATIVE_Y -> new int[]{0, 0, 0, 0};
-            case POSITIVE_Y -> new int[]{x0z1, x1z1, x1z0, x0z0};
-            case NEGATIVE_Z -> new int[]{0, 0, x0z0, x1z0};
-            case POSITIVE_Z -> new int[]{0, 0, x1z1, x0z1};
-        };
+        switch (direction) {
+            case NEGATIVE_X -> set4(out, 0, 0, x0z1, x0z0);
+            case POSITIVE_X -> set4(out, 0, 0, x1z0, x1z1);
+            case NEGATIVE_Y -> set4(out, 0, 0, 0, 0);
+            case POSITIVE_Y -> set4(out, x0z1, x1z1, x1z0, x0z0);
+            case NEGATIVE_Z -> set4(out, 0, 0, x0z0, x1z0);
+            case POSITIVE_Z -> set4(out, 0, 0, x1z1, x0z1);
+        }
+    }
+
+    private static void set4(int[] out, int a, int b, int c, int d) {
+        out[0] = a;
+        out[1] = b;
+        out[2] = c;
+        out[3] = d;
     }
 
     private static int fluidCornerHeight(
@@ -933,78 +1066,16 @@ public final class SectionMesher {
         return targetFluidBlockStateId != 0 && sampleFluidBlockStateId == targetFluidBlockStateId;
     }
 
-    private static int[] vanillaVertexLighting(
-            int[] sectionPackedMapColors,
-            int[] sectionLightEmissions,
-            int[] sectionMaterialFlags,
-            int[] sectionShadeBrightnesses,
-            SectionNeighborhood neighborhood,
+    private static void vanillaVertexLighting(
+            SectionLightSampler sampler,
             FaceDirection direction,
             int x,
             int y,
             int z,
-            boolean applyDirectionalShade
+            boolean applyDirectionalShade,
+            int[] out
     ) {
-        VanillaQuadLighting.LightSample source = lightSample(
-                sectionPackedMapColors,
-                sectionLightEmissions,
-                sectionMaterialFlags,
-                sectionShadeBrightnesses,
-                neighborhood,
-                x,
-                y,
-                z
-        );
-        VanillaQuadLighting.LightSampler sampler = (sampleX, sampleY, sampleZ) -> {
-            VanillaQuadLighting.LightSample sample = lightSample(
-                    sectionPackedMapColors,
-                    sectionLightEmissions,
-                    sectionMaterialFlags,
-                    sectionShadeBrightnesses,
-                    neighborhood,
-                    sampleX,
-                    sampleY,
-                    sampleZ
-            );
-            return sample == null ? source : sample;
-        };
-        return VanillaQuadLighting.fullCubeFace(direction, x, y, z, sampler, applyDirectionalShade);
-    }
-
-    private static VanillaQuadLighting.LightSample lightSample(
-            int[] sectionPackedMapColors,
-            int[] sectionLightEmissions,
-            int[] sectionMaterialFlags,
-            int[] sectionShadeBrightnesses,
-            SectionNeighborhood neighborhood,
-            int x,
-            int y,
-            int z
-    ) {
-        if (insideSection(x, y, z)) {
-            int index = linearIndex(x, y, z);
-            return new VanillaQuadLighting.LightSample(
-                    SectionVoxelSnapshot.packedLight(sectionPackedMapColors[index]),
-                    sectionLightEmissions[index],
-                    sectionShadeBrightnesses[index],
-                    sectionMaterialFlags[index]
-            );
-        }
-
-        SectionVoxelSnapshot neighborSection = neighborhood.snapshotAtLocalCoordinate(x, y, z);
-        if (neighborSection == null) {
-            return null;
-        }
-
-        int wrappedX = neighborhood.wrapLocalX(x);
-        int wrappedY = neighborhood.wrapLocalY(y);
-        int wrappedZ = neighborhood.wrapLocalZ(z);
-        return new VanillaQuadLighting.LightSample(
-                SectionVoxelSnapshot.packedLight(neighborSection.mapColorAt(wrappedX, wrappedY, wrappedZ)),
-                neighborSection.lightEmissionAt(wrappedX, wrappedY, wrappedZ),
-                neighborSection.shadeBrightnessAt(wrappedX, wrappedY, wrappedZ),
-                neighborSection.materialFlagsAt(wrappedX, wrappedY, wrappedZ)
-        );
+        VanillaQuadLighting.fullCubeFacePacked(direction, x, y, z, sampler, applyDirectionalShade, out);
     }
 
     private static int mapColorWithExteriorLight(
@@ -1067,11 +1138,6 @@ public final class SectionMesher {
             abovePackedLight = fallback;
         }
         return maxPackedLight(selfPackedLight, abovePackedLight);
-    }
-
-    private static int[] vanillaFluidVertexLighting(int faceMapColor, FaceDirection direction) {
-        int packedVertex = VanillaQuadLighting.packFlatVertex(faceMapColor, direction);
-        return new int[]{packedVertex, packedVertex, packedVertex, packedVertex};
     }
 
     private static int exteriorPackedLight(
@@ -1163,23 +1229,21 @@ public final class SectionMesher {
         return (sky << 4) | block;
     }
 
-    private static int[] repairVertexLightingFloor(int[] vertexLighting, int faceMapColor) {
+    private static void repairVertexLightingFloorInPlace(int[] vertexLighting, int faceMapColor) {
         int packedLight = SectionVoxelSnapshot.packedLight(faceMapColor);
         int blockFloor = (packedLight & 0x0F) * 16;
         int skyFloor = ((packedLight >>> 4) & 0x0F) * 16;
         if ((blockFloor | skyFloor) == 0) {
-            return vertexLighting;
+            return;
         }
-        int[] repaired = new int[vertexLighting.length];
         for (int index = 0; index < vertexLighting.length; index++) {
             int packedVertex = vertexLighting[index];
-            repaired[index] = VanillaQuadLighting.packVertex(
+            vertexLighting[index] = VanillaQuadLighting.packVertex(
                     Math.max(VanillaQuadLighting.smoothBlock(packedVertex), blockFloor),
                     Math.max(VanillaQuadLighting.smoothSky(packedVertex), skyFloor),
                     VanillaQuadLighting.shadeByte(packedVertex) / 255.0F
             );
         }
-        return repaired;
     }
 
     private static Boolean vanillaShouldRenderFace(

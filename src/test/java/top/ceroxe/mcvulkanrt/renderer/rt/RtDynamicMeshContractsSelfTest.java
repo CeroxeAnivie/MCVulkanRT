@@ -25,7 +25,9 @@ public final class RtDynamicMeshContractsSelfTest {
         sharesGeometryWhileVaryingPerInstanceMaterial();
         keepsOnlyTheNewestQueuedAssetVersion();
         separatesLegacyGeometryRevisionFromInstanceRevision();
+        separatesDynamicMaterialUploadsFromTlasRefits();
         keepsTlasUpdateEligibleForTransformOnlyChanges();
+        keepsTlasTopologyStableInsidePersistentCapacity();
         keepsMaterialLayoutStableForTransformOnlyChanges();
         System.out.println("RtDynamicMeshContractsSelfTest passed");
     }
@@ -265,6 +267,19 @@ public final class RtDynamicMeshContractsSelfTest {
         expectFailure(() -> RtDynamicBlasCache.shouldSubmitLegacyBuild(1L, 0L, -2L));
     }
 
+    private static void separatesDynamicMaterialUploadsFromTlasRefits() {
+        require(!RtDynamicBlasCache.advancesTlasRevision(false, false),
+                "light, tint, texture, and face-material changes must not rebuild or refit the TLAS");
+        require(RtDynamicBlasCache.advancesMaterialRevision(true),
+                "dynamic material changes must retain their independent upload revision");
+        require(RtDynamicBlasCache.advancesTlasRevision(false, true),
+                "object-to-world transform changes must still refit the TLAS");
+        require(RtDynamicBlasCache.advancesTlasRevision(true, false),
+                "instance add/remove or asset replacement must still rebuild the TLAS input");
+        require(!RtDynamicBlasCache.advancesMaterialRevision(false),
+                "an unchanged material payload must not submit an upload");
+    }
+
     private static void keepsTlasUpdateEligibleForTransformOnlyChanges() {
         RtAccelerationStructure.TlasInstance before = new RtAccelerationStructure.TlasInstance(
                 0x1000L,
@@ -293,10 +308,43 @@ public final class RtDynamicMeshContractsSelfTest {
                 7
         );
         int rebuiltTopology = RtWorldTlasCache.instanceTopologyHash(List.of(rebuiltBlas));
-        require(!RtWorldTlasCache.shouldUpdateWorldTlas(true, beforeTopology, rebuiltTopology),
-                "a replacement BLAS address must force a complete TLAS build");
+        require(rebuiltTopology == beforeTopology,
+                "a replacement BLAS must preserve the same persistent TLAS instance slot");
+        require(RtWorldTlasCache.shouldUpdateWorldTlas(true, beforeTopology, rebuiltTopology),
+                "a replacement BLAS address with a stable slot must use TLAS update mode");
         require(!RtWorldTlasCache.shouldUpdateWorldTlas(false, beforeTopology, movedTopology),
                 "TLAS update mode requires a bound source TLAS");
+    }
+
+    private static void keepsTlasTopologyStableInsidePersistentCapacity() {
+        require(RtWorldTlasCache.persistentInstanceCapacity(1, 0) == 1,
+                "first persistent TLAS slot must allocate one physical instance");
+        require(RtWorldTlasCache.persistentInstanceCapacity(3, 1) == 4,
+                "persistent TLAS capacity must grow geometrically");
+        require(RtWorldTlasCache.persistentInstanceCapacity(2, 4) == 4,
+                "persistent TLAS capacity must not shrink when active instances leave");
+
+        RtAccelerationStructure.TlasInstance active = new RtAccelerationStructure.TlasInstance(
+                0x1000L,
+                DynamicMeshInstance.AffineTransform.identity(),
+                7
+        );
+        RtAccelerationStructure.TlasInstance inactive = RtAccelerationStructure.TlasInstance.inactive(0x2000L);
+        require(inactive.visibilityMask() == 0 && inactive.blasDeviceAddress() == 0x2000L,
+                "inactive TLAS slots must keep a valid BLAS address while rejecting every ray mask");
+
+        int sparseTopology = RtWorldTlasCache.instanceTopologyHash(List.of(active, inactive, inactive, inactive));
+        RtAccelerationStructure.TlasInstance replacement = new RtAccelerationStructure.TlasInstance(
+                0x3000L,
+                DynamicMeshInstance.AffineTransform.identity(),
+                19
+        );
+        int denserTopology = RtWorldTlasCache.instanceTopologyHash(List.of(active, replacement, inactive, inactive));
+        require(sparseTopology == denserTopology,
+                "active count, BLAS address, material index, transform and mask changes inside capacity must use UPDATE");
+        require(RtWorldTlasCache.shouldUpdateWorldTlas(true, sparseTopology, denserTopology),
+                "a persistent physical slot table must remain update eligible");
+        expectFailure(() -> RtWorldTlasCache.persistentInstanceCapacity(0, 0));
     }
 
     private static void keepsMaterialLayoutStableForTransformOnlyChanges() {

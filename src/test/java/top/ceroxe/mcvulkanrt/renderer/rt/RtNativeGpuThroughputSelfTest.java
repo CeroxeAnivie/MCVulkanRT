@@ -58,6 +58,7 @@ public final class RtNativeGpuThroughputSelfTest {
             "mcvulkanrt.rt.gpuThroughput.minLowCompletedFps",
             1000.0D
     );
+    private static final int LOW_FPS_COMPLETION_WINDOW_FRAMES = 8;
     private static final int MC_PRESSURE_MUTATION_PERIOD_FRAMES =
             intProperty("mcvulkanrt.rt.gpuThroughput.mcMutationPeriodFrames", 8);
     private static final int MC_PRESSURE_MUTATION_SECTIONS =
@@ -108,7 +109,8 @@ public final class RtNativeGpuThroughputSelfTest {
                     "GPU-only RT throughput has a completed-frame low-FPS stall"
                             + ", lowCompletedFps=" + result.lowCompletedFps()
                             + ", minLowCompletedFps=" + MIN_LOW_COMPLETED_FPS
-                            + ", lowFpsSampleFrames=" + result.lowFpsSampleFrames()
+                            + ", lowFpsSampleWindows=" + result.lowFpsSampleWindows()
+                            + ", maxCompletionGapMillis=" + result.maxCompletionGapNanos() / 1_000_000.0D
                             + ", completedFrames=" + result.completedFrames()
                             + ", activity=" + result.activity().asLogFragment()
                             + ", readiness=" + result.readiness().asLogFragment()
@@ -122,7 +124,8 @@ public final class RtNativeGpuThroughputSelfTest {
                     + ", residentPumpFrames=" + result.residentPumpFrames()
                     + ", averageCompletedFps=" + result.averageCompletedFps()
                     + ", lowCompletedFps=" + result.lowCompletedFps()
-                    + ", lowFpsSampleFrames=" + result.lowFpsSampleFrames()
+                    + ", lowFpsSampleWindows=" + result.lowFpsSampleWindows()
+                    + ", maxCompletionGapMillis=" + result.maxCompletionGapNanos() / 1_000_000.0D
                     + ", terrainMutationSections=" + result.terrainMutationSections()
                     + ", pressureFrameUpdates=" + result.pressureFrameUpdates()
                     + ", pressureElapsedMillis=" + result.pressureElapsedNanos() / 1_000_000L
@@ -138,7 +141,7 @@ public final class RtNativeGpuThroughputSelfTest {
             RtTextureCatalog.TestTextureScope textures
     ) throws InterruptedException {
         Map<String, String> previous = installProperties(true);
-        try (GuardedRtCore rtCore = GuardedRtCore.production()) {
+        try (GuardedRtCore rtCore = GuardedRtCore.isolatedHardwareTest()) {
             McPressureScene scene = new McPressureScene(textures);
             rtCore.acceptCapability(capability);
             requireReady(rtCore, "diagnostic readback");
@@ -154,7 +157,7 @@ public final class RtNativeGpuThroughputSelfTest {
             RtTextureCatalog.TestTextureScope textures
     ) throws InterruptedException {
         Map<String, String> previous = installProperties(false);
-        try (GuardedRtCore rtCore = GuardedRtCore.production()) {
+        try (GuardedRtCore rtCore = GuardedRtCore.isolatedHardwareTest()) {
             McPressureScene scene = new McPressureScene(textures);
             rtCore.acceptCapability(capability);
             requireReady(rtCore, "GPU-only throughput");
@@ -269,7 +272,8 @@ public final class RtNativeGpuThroughputSelfTest {
                     elapsedNanos,
                     completedFrames * 1_000_000_000.0D / elapsedNanos,
                     completionRates.lowestCompletedFps(),
-                    completionRates.completedFrames(),
+                    completionRates.windowSamples(),
+                    completionRates.maxCompletionGapNanos(),
                     residentPumpFrames,
                     terrainMutationSections,
                     pressureFrameUpdates,
@@ -985,7 +989,8 @@ public final class RtNativeGpuThroughputSelfTest {
             long elapsedNanos,
             double averageCompletedFps,
             double lowCompletedFps,
-            long lowFpsSampleFrames,
+            long lowFpsSampleWindows,
+            long maxCompletionGapNanos,
             int residentPumpFrames,
             int terrainMutationSections,
             int pressureFrameUpdates,
@@ -998,14 +1003,22 @@ public final class RtNativeGpuThroughputSelfTest {
 
     /**
      * Samples actual Vulkan completion progress rather than CPU submission rate.
-     * A sample may contain several completed frames because the renderer drains
-     * a bounded ring in batches; dividing that real completion delta by elapsed
-     * time prevents a batch from hiding a no-progress interval.
+     *
+     * <p>A one-frame host poll interval is not a GPU frame time: the Java
+     * thread can be preempted after a completed fence and before the next
+     * {@code vkGetFenceStatus}.  The gate instead evaluates the worst
+     * continuous completed-frame window used by the smoke contract.  A real
+     * queue stall still stretches that window, while a single scheduling gap
+     * remains visible separately through {@link #maxCompletionGapNanos()}.</p>
      */
     private static final class CompletionRateTracker {
         private long completedDispatches;
         private long sampleNanos;
         private long completedFrames;
+        private long completionWindowStartNanos;
+        private long completionWindowFrames;
+        private long windowSamples;
+        private long maxCompletionGapNanos;
         private double lowestCompletedFps = Double.POSITIVE_INFINITY;
 
         private CompletionRateTracker(RtCore.RuntimeActivity activity, long sampleNanos) {
@@ -1021,11 +1034,22 @@ public final class RtNativeGpuThroughputSelfTest {
             long completedDelta = completed - completedDispatches;
             long elapsedNanos = nowNanos - sampleNanos;
             if (completedDelta > 0L && elapsedNanos > 0L) {
-                double completedFps = completedDelta * 1_000_000_000.0D / elapsedNanos;
-                lowestCompletedFps = Math.min(lowestCompletedFps, completedFps);
+                maxCompletionGapNanos = Math.max(maxCompletionGapNanos, elapsedNanos);
+                if (completionWindowFrames == 0L) {
+                    completionWindowStartNanos = sampleNanos;
+                }
+                completionWindowFrames += completedDelta;
                 completedFrames += completedDelta;
                 completedDispatches = completed;
                 sampleNanos = nowNanos;
+                if (completionWindowFrames >= LOW_FPS_COMPLETION_WINDOW_FRAMES) {
+                    long windowElapsedNanos = Math.max(1L, nowNanos - completionWindowStartNanos);
+                    double completedFps = completionWindowFrames * 1_000_000_000.0D / windowElapsedNanos;
+                    lowestCompletedFps = Math.min(lowestCompletedFps, completedFps);
+                    windowSamples++;
+                    completionWindowFrames = 0L;
+                    completionWindowStartNanos = 0L;
+                }
             }
         }
 
@@ -1035,6 +1059,14 @@ public final class RtNativeGpuThroughputSelfTest {
 
         private double lowestCompletedFps() {
             return Double.isFinite(lowestCompletedFps) ? lowestCompletedFps : 0.0D;
+        }
+
+        private long windowSamples() {
+            return windowSamples;
+        }
+
+        private long maxCompletionGapNanos() {
+            return maxCompletionGapNanos;
         }
     }
 }

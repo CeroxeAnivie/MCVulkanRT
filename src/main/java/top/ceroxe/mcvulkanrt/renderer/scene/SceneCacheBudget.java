@@ -30,8 +30,9 @@ public record SceneCacheBudget(
             positiveIntProperty(MAX_COMPLETED_BUILDS_WAITING_PROPERTY, 64),
             positiveIntProperty(MAX_RT_PENDING_MESH_SECTIONS_PROPERTY, 512),
             positiveLongProperty(MAX_RT_PENDING_MESH_BYTES_PROPERTY, 256L * MEBIBYTE),
-            positiveIntProperty(MAX_RT_CACHED_MESH_SECTIONS_PROPERTY, 1024),
-            positiveLongProperty(MAX_RT_CACHED_BLAS_BYTES_PROPERTY, 768L * MEBIBYTE)
+            /* A 32-chunk frustum has several thousand vertical sections. */
+            positiveIntProperty(MAX_RT_CACHED_MESH_SECTIONS_PROPERTY, 4096),
+            positiveLongProperty(MAX_RT_CACHED_BLAS_BYTES_PROPERTY, 1536L * MEBIBYTE)
     );
 
     public SceneCacheBudget(long materialBytes, long geometryBytes, long meshBytes) {

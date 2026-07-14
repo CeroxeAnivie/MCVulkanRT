@@ -308,8 +308,22 @@ public final class RendererTelemetry {
         sceneDatabase.updateResidentChunkPins(residentChunkKeys);
     }
 
+    public void onResidentChunkKeyDelta(Set<ChunkKey> enteredChunks, Set<ChunkKey> leftChunks) {
+        sceneDatabase.applyResidentChunkPinDelta(enteredChunks, leftChunks);
+    }
+
     public boolean hasResidentChunkSource(ChunkKey chunkKey) {
         return sceneDatabase.hasResidentChunkSource(chunkKey);
+    }
+
+    /** Read-only section-level source query used to diagnose fallback duplication. */
+    public boolean hasResidentSectionSource(SectionKey key) {
+        return sceneDatabase.hasResidentSection(key);
+    }
+
+    /** One lock acquisition for one immutable foreground section ticket. */
+    public boolean hasResidentSectionSources(Set<SectionKey> requestedSectionKeys) {
+        return sceneDatabase.hasResidentSectionSources(requestedSectionKeys);
     }
 
     public void onChunkPacketReplacement(int chunkX, int chunkZ) {
@@ -388,7 +402,19 @@ public final class RendererTelemetry {
     ) {
         Objects.requireNonNull(snapshots, "snapshots");
         Objects.requireNonNull(requestedSectionKeys, "requestedSectionKeys");
-        sceneDatabase.replaceForegroundSectionSnapshots(snapshots, requestedSectionKeys);
+        SceneDatabase.ForegroundReplacementResult result =
+                sceneDatabase.replaceForegroundSectionSnapshots(snapshots, requestedSectionKeys);
+        if (RtTakeoverTimeline.edgeLoggingEnabled() && !result.removedResidentSections().isEmpty()) {
+            MCVulkanRT.LOGGER.info(
+                    "rt foreground replacement causality: requested={}, supplied={}, omitted={}, removedResident={}, residentAfter={}, removedFingerprint=0x{}",
+                    result.requestedSectionCount(),
+                    result.suppliedSectionCount(),
+                    result.omittedRequestedSectionCount(),
+                    result.removedResidentSections().size(),
+                    result.residentSectionCountAfter(),
+                    Long.toUnsignedString(sectionKeyFingerprint(result.removedResidentSections()), 16)
+            );
+        }
         for (ChunkSnapshot snapshot : snapshots) {
             RtForegroundAdmissionFlightRecorder.recordChunkSnapshot(
                     snapshot,
@@ -411,6 +437,19 @@ public final class RendererTelemetry {
                     sceneDatabase.summary()
             );
         }
+    }
+
+    private static long sectionKeyFingerprint(Set<SectionKey> sectionKeys) {
+        long fingerprint = 0xcbf29ce484222325L;
+        for (SectionKey key : sectionKeys) {
+            fingerprint ^= key.x();
+            fingerprint *= 0x100000001b3L;
+            fingerprint ^= key.y();
+            fingerprint *= 0x100000001b3L;
+            fingerprint ^= key.z();
+            fingerprint *= 0x100000001b3L;
+        }
+        return fingerprint;
     }
 
     public String summary() {
@@ -449,6 +488,20 @@ public final class RendererTelemetry {
 
     public long slowFrameCount() {
         return slowFrameIntervals.get();
+    }
+
+    /**
+     * Closes the overlay's current 250 ms sample window. Minimum instantaneous
+     * FPS is the reciprocal of the largest frame interval in that window.
+     * getAndSet preserves a concurrently arriving next-window sample instead
+     * of clearing it with a separate read/reset pair.
+     */
+    public String consumeOverlayWindowLowFps() {
+        return MinecraftRenderFrameTiming.latestCompletedWindowLowFps();
+    }
+
+    public String overlayCompletedFrameAverageFps() {
+        return MinecraftRenderFrameTiming.latestCompletedFrameAverageFps();
     }
 
     public HardwarePressureMonitor.Snapshot hardwarePressureSnapshot() {
@@ -494,7 +547,7 @@ public final class RendererTelemetry {
                 + ", " + latestFrameThrottleState.get();
     }
 
-    private static String fpsString(long frameNanos) {
+    static String fpsString(long frameNanos) {
         if (frameNanos <= 0L) {
             return "0.0";
         }

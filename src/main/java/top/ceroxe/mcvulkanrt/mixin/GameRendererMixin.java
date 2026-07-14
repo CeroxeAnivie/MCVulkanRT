@@ -2,15 +2,21 @@ package top.ceroxe.mcvulkanrt.mixin;
 
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import org.joml.Matrix4fc;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import top.ceroxe.mcvulkanrt.bridge.RenderObservationHooks;
+import top.ceroxe.mcvulkanrt.bridge.VanillaSubmitCaptureContext;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftRenderFrameTiming;
 
 @Mixin(value = GameRenderer.class, remap = false)
 public abstract class GameRendererMixin {
+    private static final ThreadLocal<VanillaSubmitCaptureContext.CaptureSession> FIRST_PERSON_HAND_CAPTURE =
+            new ThreadLocal<>();
+
     @Inject(method = "renderLevel(Lnet/minecraft/client/DeltaTracker;)V", at = @At("HEAD"), remap = false)
     private void mcvulkanrt$beforeRenderLevel(DeltaTracker deltaTracker, CallbackInfo callbackInfo) {
         RenderObservationHooks.gameLevelRenderStart();
@@ -48,5 +54,42 @@ public abstract class GameRendererMixin {
     private void mcvulkanrt$afterRenderLevel(DeltaTracker deltaTracker, CallbackInfo callbackInfo) {
         MinecraftRenderFrameTiming.endStage(MinecraftRenderFrameTiming.Stage.GAME_LEVEL_TAIL);
         RenderObservationHooks.gameLevelRenderEnd();
+    }
+
+    @Inject(
+            method = "renderItemInHand(Lnet/minecraft/client/renderer/state/level/CameraRenderState;FLorg/joml/Matrix4fc;)V",
+            at = @At("HEAD"),
+            remap = false
+    )
+    private void mcvulkanrt$openFirstPersonHandDiagnostic(
+            CameraRenderState cameraState,
+            float deltaPartialTick,
+            Matrix4fc modelViewMatrix,
+            CallbackInfo callbackInfo
+    ) {
+        VanillaSubmitCaptureContext.CaptureSession previous = FIRST_PERSON_HAND_CAPTURE.get();
+        if (previous != null) {
+            throw new IllegalStateException("first-person hand diagnostic session re-entered");
+        }
+        FIRST_PERSON_HAND_CAPTURE.set(VanillaSubmitCaptureContext.openFirstPersonHandDiagnostic(cameraState));
+    }
+
+    @Inject(
+            method = "renderItemInHand(Lnet/minecraft/client/renderer/state/level/CameraRenderState;FLorg/joml/Matrix4fc;)V",
+            at = @At("RETURN"),
+            remap = false
+    )
+    private void mcvulkanrt$closeFirstPersonHandDiagnostic(
+            CameraRenderState cameraState,
+            float deltaPartialTick,
+            Matrix4fc modelViewMatrix,
+            CallbackInfo callbackInfo
+    ) {
+        VanillaSubmitCaptureContext.CaptureSession session = FIRST_PERSON_HAND_CAPTURE.get();
+        FIRST_PERSON_HAND_CAPTURE.remove();
+        if (session != null) {
+            session.commit();
+            session.close();
+        }
     }
 }

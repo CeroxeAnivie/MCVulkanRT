@@ -17,6 +17,7 @@ import top.ceroxe.mcvulkanrt.bridge.RenderObservationHooks;
 import top.ceroxe.mcvulkanrt.bridge.VanillaEntityRenderStateAdapter;
 import top.ceroxe.mcvulkanrt.bridge.VanillaItemRenderStateAdapter;
 import top.ceroxe.mcvulkanrt.bridge.VanillaSubmitCaptureContext;
+import top.ceroxe.mcvulkanrt.bridge.RtModelCaptureSubmitCollector;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 
 @Mixin(value = EntityRenderDispatcher.class, remap = false)
@@ -73,7 +74,16 @@ public abstract class EntityRenderDispatcherMixin {
     ) {
         try (VanillaSubmitCaptureContext.CaptureSession session =
                      VanillaSubmitCaptureContext.open(state, camera)) {
-            renderer.submit(state, poseStack, submitNodeCollector, camera);
+            /*
+             * Once RT has committed a front, raster feature phases are no
+             * longer consumers of entity models. Preserve vanilla's submit
+             * evaluation but route it to the persistent RT owner stream before
+             * SubmitNodeStorage can construct transient feature phases.
+             */
+            SubmitNodeCollector target = RenderObservationHooks.renderReplacementOwnsWorldTail()
+                    ? RtModelCaptureSubmitCollector.INSTANCE
+                    : submitNodeCollector;
+            renderer.submit(state, poseStack, target, camera);
             session.commit();
         }
     }

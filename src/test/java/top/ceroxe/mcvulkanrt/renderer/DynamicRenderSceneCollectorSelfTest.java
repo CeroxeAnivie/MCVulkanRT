@@ -9,6 +9,7 @@ public final class DynamicRenderSceneCollectorSelfTest {
 
     public static void main(String[] args) {
         coalescesRepeatedMinecraftFactsByStableId();
+        canonicalizesFrustumTraversalOrderByStablePrimitiveId();
         emitsExplicitPositiveRevisionClearScene();
         frameScopedCollectionClearsRetainedDynamicContent();
         repeatedFrameBeginPreservesAlreadyExtractedFacts();
@@ -42,6 +43,28 @@ public final class DynamicRenderSceneCollectorSelfTest {
         require(scene.celestialBodies().size() == 1, "celestial body should be present");
         require(scene.lights().size() == 1, "light should be present");
         require(collector.drain(frameState).equals(DynamicRenderScene.empty()), "collector should drain once");
+    }
+
+    private static void canonicalizesFrustumTraversalOrderByStablePrimitiveId() {
+        RendererFrameState frameState = frameState(2L, 0.0D, 64.0D, 0.0D);
+        DynamicRenderSceneCollector firstTraversal = new DynamicRenderSceneCollector();
+        DynamicRenderSceneCollector rotatedTraversal = new DynamicRenderSceneCollector();
+
+        firstTraversal.submitPrimitive(primitive(31L, 3.0D, 64.0D, -2.0D, 0xFFAA0000, "entity-31"));
+        firstTraversal.submitPrimitive(primitive(7L, 7.0D, 64.0D, -3.0D, 0xFF00AA00, "entity-7"));
+        firstTraversal.submitPrimitive(primitive(19L, 5.0D, 64.0D, -1.0D, 0xFF0000AA, "entity-19"));
+
+        rotatedTraversal.submitPrimitive(primitive(19L, 5.0D, 64.0D, -1.0D, 0xFF0000AA, "entity-19"));
+        rotatedTraversal.submitPrimitive(primitive(31L, 3.0D, 64.0D, -2.0D, 0xFFAA0000, "entity-31"));
+        rotatedTraversal.submitPrimitive(primitive(7L, 7.0D, 64.0D, -3.0D, 0xFF00AA00, "entity-7"));
+
+        DynamicRenderScene first = firstTraversal.drain(frameState);
+        DynamicRenderScene rotated = rotatedTraversal.drain(frameState);
+        require(first.primitives().equals(rotated.primitives()),
+                "identical stable entity facts must not retain raster traversal order");
+        require(first.primitives().stream().map(DynamicRenderScene.DynamicPrimitive::id).toList()
+                        .equals(java.util.List.of(7L, 19L, 31L)),
+                "TLAS primitive handoff must be sorted by persistent identity");
     }
 
     private static void emitsExplicitPositiveRevisionClearScene() {

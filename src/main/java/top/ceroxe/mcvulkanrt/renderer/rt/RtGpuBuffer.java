@@ -123,6 +123,53 @@ final class RtGpuBuffer implements AutoCloseable {
         writeIntChunksAt(0L, chunks);
     }
 
+    /** Writes immutable buffer views without materializing a second Java array. */
+    synchronized void writeIntBuffers(List<IntBuffer> chunks) {
+        Objects.requireNonNull(chunks, "chunks");
+        if (!hostVisible) {
+            throw new IllegalStateException("buffer was not created as host-visible");
+        }
+        if (closed) {
+            throw new IllegalStateException("buffer is already closed");
+        }
+        long totalInts = 0L;
+        for (IntBuffer chunk : chunks) {
+            Objects.requireNonNull(chunk, "chunk");
+            totalInts += chunk.remaining();
+            if (totalInts > Integer.MAX_VALUE) {
+                throw new IllegalStateException("buffer write is too large for a Java NIO view: "
+                        + checkedMultiply(totalInts, Integer.BYTES));
+            }
+        }
+        long requestedBytes = checkedMultiply(totalInts, Integer.BYTES);
+        if (requestedBytes <= 0L) {
+            throw new IllegalArgumentException("values must not be empty");
+        }
+        if (requestedBytes > sizeBytes || requestedBytes > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException(
+                    "write exceeds buffer size: requested=" + requestedBytes + ", size=" + sizeBytes
+            );
+        }
+
+        long writeStartNanos = System.nanoTime();
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            PointerBuffer mapped = stack.mallocPointer(1);
+            checkVk(Vma.vmaMapMemory(allocator, allocation, mapped), "vmaMapMemory.writeIntBuffers");
+            try {
+                IntBuffer target = MemoryUtil.memByteBuffer(mapped.get(0), (int) requestedBytes)
+                        .order(ByteOrder.nativeOrder())
+                        .asIntBuffer();
+                for (IntBuffer chunk : chunks) {
+                    target.put(chunk.duplicate());
+                }
+                Vma.vmaFlushAllocation(allocator, allocation, 0L, requestedBytes);
+            } finally {
+                Vma.vmaUnmapMemory(allocator, allocation);
+            }
+        }
+        logSlowMemoryStage("writeIntBuffers", requestedBytes, System.nanoTime() - writeStartNanos);
+    }
+
     synchronized void writeIntsAt(long byteOffset, int[] values) {
         Objects.requireNonNull(values, "values");
         writeIntChunksAt(byteOffset, List.of(values));

@@ -345,6 +345,71 @@ public record SectionTriangleMesh(
         return List.copyOf(parts);
     }
 
+    /**
+     * Streams the geometry partitions needed by a Vulkan BLAS without cloning
+     * face material, lighting, texture or UV payload. Those records remain
+     * owned by this mesh's material-table path; duplicating them only to split
+     * opaque from any-hit geometry was the dominant allocation source during
+     * real 32-chunk streaming.
+     */
+    public void forEachTriangleGeometryByAlphaCutout(TriangleGeometryConsumer consumer) {
+        Objects.requireNonNull(consumer, "consumer");
+        int alphaFaces = 0;
+        for (byte flag : faceAlphaCutoutFlags) {
+            if (flag != 0) {
+                alphaFaces++;
+            }
+        }
+        if (alphaFaces == 0 || alphaFaces == faceCount()) {
+            consumer.accept(vertexPositionsAsFloats(), indices, alphaFaces == 0);
+            return;
+        }
+        emitTriangleGeometryPartition(consumer, false, faceCount() - alphaFaces);
+        emitTriangleGeometryPartition(consumer, true, alphaFaces);
+    }
+
+    private void emitTriangleGeometryPartition(
+            TriangleGeometryConsumer consumer,
+            boolean alphaCutout,
+            int copiedFaceCount
+    ) {
+        float[] copiedVertices = new float[copiedFaceCount * VERTICES_PER_FACE * COMPONENTS_PER_VERTEX];
+        int[] copiedIndices = new int[copiedFaceCount * INDICES_PER_FACE];
+        int targetFace = 0;
+        for (int sourceFace = 0; sourceFace < faceCount(); sourceFace++) {
+            if ((faceAlphaCutoutFlags[sourceFace] != 0) != alphaCutout) {
+                continue;
+            }
+            int sourceVertexOffset = sourceFace * VERTICES_PER_FACE * COMPONENTS_PER_VERTEX;
+            int targetVertexOffset = targetFace * VERTICES_PER_FACE * COMPONENTS_PER_VERTEX;
+            for (int component = 0; component < VERTICES_PER_FACE * COMPONENTS_PER_VERTEX; component++) {
+                copiedVertices[targetVertexOffset + component] =
+                        vertexPositions[sourceVertexOffset + component] / (float) POSITION_SCALE;
+            }
+            int sourceVertexBase = sourceFace * VERTICES_PER_FACE;
+            int targetVertexBase = targetFace * VERTICES_PER_FACE;
+            int sourceIndexOffset = sourceFace * INDICES_PER_FACE;
+            int targetIndexOffset = targetFace * INDICES_PER_FACE;
+            for (int index = 0; index < INDICES_PER_FACE; index++) {
+                int localVertex = indices[sourceIndexOffset + index] - sourceVertexBase;
+                if (localVertex < 0 || localVertex >= VERTICES_PER_FACE) {
+                    throw new IllegalStateException("section face indices must reference their own four vertices");
+                }
+                copiedIndices[targetIndexOffset + index] = targetVertexBase + localVertex;
+            }
+            targetFace++;
+        }
+        if (targetFace != copiedFaceCount) {
+            throw new IllegalStateException("copied alpha-cutout face count mismatch");
+        }
+        consumer.accept(copiedVertices, copiedIndices, !alphaCutout);
+    }
+
+    @FunctionalInterface
+    public interface TriangleGeometryConsumer {
+        void accept(float[] vertexPositions, int[] indices, boolean opaque);
+    }
+
     private SectionTriangleMesh copyFaces(boolean alphaCutout, int copiedFaceCount) {
         if (copiedFaceCount <= 0) {
             throw new IllegalArgumentException("copiedFaceCount must be positive");

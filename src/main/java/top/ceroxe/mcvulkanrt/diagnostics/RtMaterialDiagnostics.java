@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.diagnostics;
 
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
+import top.ceroxe.mcvulkanrt.renderer.RtTakeoverTimeline;
 
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicLongArray;
@@ -17,10 +18,17 @@ import java.util.concurrent.atomic.AtomicLongArray;
  * while retaining enough evidence to reconstruct the whole material journey.</p>
  */
 public final class RtMaterialDiagnostics {
-    private static final long INITIAL_DETAIL_EVENTS = 128L;
-    private static final long PERIODIC_DETAIL_EVENTS = 256L;
+    /*
+     * Section extraction fans a single newly observed block state into several
+     * material callbacks.  The old initial-128 policy therefore guaranteed
+     * hundreds of formatted log records during every 32-chunk warmup.  Keep a
+     * small representative sample for the smoke evidence window; the counters
+     * below retain every event and the one-second summary exposes the totals.
+     */
+    private static final long INITIAL_DETAIL_EVENTS = 8L;
+    private static final long PERIODIC_DETAIL_EVENTS = 4_096L;
     private static final long PERIODIC_HOT_DETAIL_EVENTS = 4_096L;
-    private static final long SUMMARY_INTERVAL_NANOS = 10_000_000_000L;
+    private static final long SUMMARY_INTERVAL_NANOS = 1_000_000_000L;
     private static final int MODEL_MATERIAL_FINGERPRINT_SLOTS = 512;
 
     private static final AtomicLong nextSummaryNanos = new AtomicLong();
@@ -54,6 +62,29 @@ public final class RtMaterialDiagnostics {
     private static final AtomicLong materialUploadStagedBytes = new AtomicLong();
     private static final AtomicLong materialUploadFull = new AtomicLong();
     private static final AtomicLong materialUploadInPlace = new AtomicLong();
+    private static final AtomicLong materialBufferDecisions = new AtomicLong();
+    private static final AtomicLong materialBufferInPlaceDisallowed = new AtomicLong();
+    private static final AtomicLong materialBufferCurrentAbsent = new AtomicLong();
+    private static final AtomicLong materialBufferCurrentCapacitySufficient = new AtomicLong();
+    private static final AtomicLong materialBufferSectionCapacityMisses = new AtomicLong();
+    private static final AtomicLong materialBufferFaceCapacityMisses = new AtomicLong();
+    private static final AtomicLong materialBufferTextureRecordCapacityMisses = new AtomicLong();
+    private static final AtomicLong materialBufferTexturePixelCapacityMisses = new AtomicLong();
+    private static final AtomicLong materialBufferReusableHits = new AtomicLong();
+    private static final AtomicLong materialBufferReusablePoolEmptyMisses = new AtomicLong();
+    private static final AtomicLong materialBufferReusablePoolIncompatibleMisses = new AtomicLong();
+    private static final AtomicLong materialBufferAllocations = new AtomicLong();
+    private static final AtomicLong materialBufferOverflowCloses = new AtomicLong();
+    private static final AtomicLong materialBufferOverflowClosedBytes = new AtomicLong();
+    private static final AtomicLong materialBufferOverflowMaxBatchBytes = new AtomicLong();
+    private static final AtomicLong materialBufferLatestRequiredSectionBytes = new AtomicLong();
+    private static final AtomicLong materialBufferLatestRequiredFaceBytes = new AtomicLong();
+    private static final AtomicLong materialBufferLatestRequiredTextureRecordBytes = new AtomicLong();
+    private static final AtomicLong materialBufferLatestRequiredTexturePixelBytes = new AtomicLong();
+    private static final AtomicLong materialBufferLatestCurrentSectionBytes = new AtomicLong();
+    private static final AtomicLong materialBufferLatestCurrentFaceBytes = new AtomicLong();
+    private static final AtomicLong materialBufferLatestCurrentTextureRecordBytes = new AtomicLong();
+    private static final AtomicLong materialBufferLatestCurrentTexturePixelBytes = new AtomicLong();
     private static final AtomicLong materialBufferRetirements = new AtomicLong();
     private static final AtomicLong materialBufferReleases = new AtomicLong();
     private static final AtomicLong materialOnlyDecisions = new AtomicLong();
@@ -879,6 +910,91 @@ public final class RtMaterialDiagnostics {
         maybeLogSummary();
     }
 
+    /** Records the complete allocation decision without formatting on the render thread. */
+    public static void materialBufferDecision(
+            boolean allowInPlaceUpdate,
+            boolean currentBuffersPresent,
+            long requiredSectionBytes,
+            long requiredFaceBytes,
+            long requiredTextureRecordBytes,
+            long requiredTexturePixelBytes,
+            long currentSectionBytes,
+            long currentFaceBytes,
+            long currentTextureRecordBytes,
+            long currentTexturePixelBytes,
+            int reusablePoolSize,
+            boolean reusedBatch,
+            boolean allocatedBatch
+    ) {
+        if (!enabled()) {
+            return;
+        }
+        materialBufferDecisions.incrementAndGet();
+        if (!allowInPlaceUpdate) {
+            materialBufferInPlaceDisallowed.incrementAndGet();
+        }
+        materialBufferLatestRequiredSectionBytes.set(requiredSectionBytes);
+        materialBufferLatestRequiredFaceBytes.set(requiredFaceBytes);
+        materialBufferLatestRequiredTextureRecordBytes.set(requiredTextureRecordBytes);
+        materialBufferLatestRequiredTexturePixelBytes.set(requiredTexturePixelBytes);
+        materialBufferLatestCurrentSectionBytes.set(currentSectionBytes);
+        materialBufferLatestCurrentFaceBytes.set(currentFaceBytes);
+        materialBufferLatestCurrentTextureRecordBytes.set(currentTextureRecordBytes);
+        materialBufferLatestCurrentTexturePixelBytes.set(currentTexturePixelBytes);
+        if (!currentBuffersPresent) {
+            materialBufferCurrentAbsent.incrementAndGet();
+        } else {
+            boolean sufficient = true;
+            if (currentSectionBytes < requiredSectionBytes) {
+                materialBufferSectionCapacityMisses.incrementAndGet();
+                sufficient = false;
+            }
+            if (currentFaceBytes < requiredFaceBytes) {
+                materialBufferFaceCapacityMisses.incrementAndGet();
+                sufficient = false;
+            }
+            if (currentTextureRecordBytes < requiredTextureRecordBytes) {
+                materialBufferTextureRecordCapacityMisses.incrementAndGet();
+                sufficient = false;
+            }
+            if (currentTexturePixelBytes < requiredTexturePixelBytes) {
+                materialBufferTexturePixelCapacityMisses.incrementAndGet();
+                sufficient = false;
+            }
+            if (sufficient) {
+                materialBufferCurrentCapacitySufficient.incrementAndGet();
+            }
+        }
+        if (reusedBatch) {
+            materialBufferReusableHits.incrementAndGet();
+        } else if (allocatedBatch) {
+            materialBufferAllocations.incrementAndGet();
+            if (reusablePoolSize == 0) {
+                materialBufferReusablePoolEmptyMisses.incrementAndGet();
+            } else {
+                materialBufferReusablePoolIncompatibleMisses.incrementAndGet();
+            }
+        }
+        maybeLogSummary();
+    }
+
+    /** Captures only pool-overflow destruction; shutdown cleanup is intentionally excluded. */
+    public static void materialBufferOverflowClosed(
+            long sectionBytes,
+            long faceBytes,
+            long textureRecordBytes,
+            long texturePixelBytes
+    ) {
+        if (!enabled()) {
+            return;
+        }
+        long batchBytes = sectionBytes + faceBytes + textureRecordBytes + texturePixelBytes;
+        materialBufferOverflowCloses.incrementAndGet();
+        materialBufferOverflowClosedBytes.addAndGet(batchBytes);
+        materialBufferOverflowMaxBatchBytes.accumulateAndGet(batchBytes, Math::max);
+        maybeLogSummary();
+    }
+
     public static void materialBuffersReleased(
             long completedDescriptorGeneration,
             int releasedBatches,
@@ -1044,15 +1160,23 @@ public final class RtMaterialDiagnostics {
     }
 
     private static boolean enabled() {
-        return MCVulkanRT.LOGGER.isInfoEnabled();
+        /*
+         * Material extraction runs on section workers and is part of normal
+         * gameplay throughput.  Retain its forensic counters only during an
+         * explicitly requested smoke evidence window; production must not pay
+         * atomic traffic or host I/O for renderer diagnostics.
+         */
+        return RtTakeoverTimeline.edgeLoggingEnabled() && MCVulkanRT.LOGGER.isInfoEnabled();
     }
 
     private static boolean shouldLog(long sequence) {
-        return sequence <= INITIAL_DETAIL_EVENTS || sequence % PERIODIC_DETAIL_EVENTS == 0L;
+        return RtTakeoverTimeline.verboseIoEnabled()
+                && (sequence <= INITIAL_DETAIL_EVENTS || sequence % PERIODIC_DETAIL_EVENTS == 0L);
     }
 
     private static boolean shouldLogHot(long sequence) {
-        return sequence <= 8L || sequence % PERIODIC_HOT_DETAIL_EVENTS == 0L;
+        return RtTakeoverTimeline.verboseIoEnabled()
+                && (sequence <= 8L || sequence % PERIODIC_HOT_DETAIL_EVENTS == 0L);
     }
 
     private static boolean rememberModelMaterialFingerprint(long fingerprint) {
@@ -1113,7 +1237,7 @@ public final class RtMaterialDiagnostics {
             return;
         }
         MCVulkanRT.LOGGER.info(
-                "rt material diagnostics summary: textures={requested={}, decoded={}, fallbacks={}, registered={}, snapshots={}, animationBatches={}, animationChangedTextures={}, animationChangedPixels={}, cacheAccesses={}, cacheHits={}, cacheStores={}, cacheClears={}, blockFaces={}, fluids={}, modelQuads={}}, vanillaModel={passes={}, uniqueSignatures={}, skipped={}, fingerprintCollisions={}}, slots={allocated={}, updated={}, released={}, cleared={}, dirtyBatches={}, trailingTrims={}}, dynamic={meshBuilds={}, materialPacks={}}, snapshots={changed={}}, uploads={deduplicated={}, submitted={}, completed={}, activated={}, committed={}, rolledBack={}, failures={}, stagedBytes={}, full={}, inPlace={}}, buffers={retired={}, released={}}, control={materialOnlyDecisions={}, bindDeferrals={}, awaitingGpu={}}, descriptors={generationBinds={}, setWrites={}}",
+                "rt material diagnostics summary: textures={requested={}, decoded={}, fallbacks={}, registered={}, snapshots={}, animationBatches={}, animationChangedTextures={}, animationChangedPixels={}, cacheAccesses={}, cacheHits={}, cacheStores={}, cacheClears={}, blockFaces={}, fluids={}, modelQuads={}}, vanillaModel={passes={}, uniqueSignatures={}, skipped={}, fingerprintCollisions={}}, slots={allocated={}, updated={}, released={}, cleared={}, dirtyBatches={}, trailingTrims={}}, dynamic={meshBuilds={}, materialPacks={}}, snapshots={changed={}}, uploads={deduplicated={}, submitted={}, completed={}, activated={}, committed={}, rolledBack={}, failures={}, stagedBytes={}, full={}, inPlace={}}, buffers={retired={}, released={}, decisions={}, inPlaceDisallowed={}, currentAbsent={}, currentCapacitySufficient={}, capacityMisses={section={}, face={}, textureRecord={}, texturePixel={}}, reuse={hits={}, emptyMisses={}, incompatibleMisses={}}, allocations={}, overflowCloses={}, overflowClosedBytes={}, overflowMaxBatchBytes={}, latestRequiredBytes={section={}, face={}, textureRecord={}, texturePixel={}}, latestCurrentBytes={section={}, face={}, textureRecord={}, texturePixel={}}}, control={materialOnlyDecisions={}, bindDeferrals={}, awaitingGpu={}}, descriptors={generationBinds={}, setWrites={}}",
                 textureLoadRequests.get(),
                 textureLoadDecoded.get(),
                 textureLoadFallbacks.get(),
@@ -1154,6 +1278,29 @@ public final class RtMaterialDiagnostics {
                 materialUploadInPlace.get(),
                 materialBufferRetirements.get(),
                 materialBufferReleases.get(),
+                materialBufferDecisions.get(),
+                materialBufferInPlaceDisallowed.get(),
+                materialBufferCurrentAbsent.get(),
+                materialBufferCurrentCapacitySufficient.get(),
+                materialBufferSectionCapacityMisses.get(),
+                materialBufferFaceCapacityMisses.get(),
+                materialBufferTextureRecordCapacityMisses.get(),
+                materialBufferTexturePixelCapacityMisses.get(),
+                materialBufferReusableHits.get(),
+                materialBufferReusablePoolEmptyMisses.get(),
+                materialBufferReusablePoolIncompatibleMisses.get(),
+                materialBufferAllocations.get(),
+                materialBufferOverflowCloses.get(),
+                materialBufferOverflowClosedBytes.get(),
+                materialBufferOverflowMaxBatchBytes.get(),
+                materialBufferLatestRequiredSectionBytes.get(),
+                materialBufferLatestRequiredFaceBytes.get(),
+                materialBufferLatestRequiredTextureRecordBytes.get(),
+                materialBufferLatestRequiredTexturePixelBytes.get(),
+                materialBufferLatestCurrentSectionBytes.get(),
+                materialBufferLatestCurrentFaceBytes.get(),
+                materialBufferLatestCurrentTextureRecordBytes.get(),
+                materialBufferLatestCurrentTexturePixelBytes.get(),
                 materialOnlyDecisions.get(),
                 materialBindDeferrals.get(),
                 materialUploadAwaiting.get(),

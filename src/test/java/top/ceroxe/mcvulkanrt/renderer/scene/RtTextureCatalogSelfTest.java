@@ -14,6 +14,7 @@ public final class RtTextureCatalogSelfTest {
         keepsTranslucentLayersOutOfAlphaCutoutAnyHit();
         computesAlphaCutoutFromQuadUvRegion();
         updatesScopedTexturePixelsAndRevision();
+        reusesSnapshotWithinOneTextureRevision();
         advancesAnimatedTexturePixelsOnCatalogTicks();
         preservesLoadedAnimatedTextureMetadataDuringRegistration();
         rejectsMalformedUvReorderInputs();
@@ -235,6 +236,12 @@ public final class RtTextureCatalogSelfTest {
             require(texturePixel(after, textureId, 0) == rgba8(200, 40, 20, 255),
                     "texture pixel replacement must affect the uploaded RT texture snapshot");
         }
+    }
+
+    private static void reusesSnapshotWithinOneTextureRevision() {
+        RtTextureCatalog.Snapshot first = RtTextureCatalog.snapshot();
+        RtTextureCatalog.Snapshot second = RtTextureCatalog.snapshot();
+        require(first == second, "one texture revision must reuse its immutable flattened snapshot");
     }
 
     private static void advancesAnimatedTexturePixelsOnCatalogTicks() {

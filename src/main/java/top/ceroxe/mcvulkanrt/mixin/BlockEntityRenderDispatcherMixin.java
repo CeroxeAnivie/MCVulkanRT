@@ -14,6 +14,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import top.ceroxe.mcvulkanrt.bridge.RenderObservationHooks;
+import top.ceroxe.mcvulkanrt.bridge.RtModelCaptureSubmitCollector;
 import top.ceroxe.mcvulkanrt.bridge.VanillaBlockEntityRenderStateAdapter;
 import top.ceroxe.mcvulkanrt.bridge.VanillaSubmitCaptureContext;
 
@@ -58,7 +59,10 @@ public abstract class BlockEntityRenderDispatcherMixin {
     ) {
         try (VanillaSubmitCaptureContext.CaptureSession session =
                      VanillaSubmitCaptureContext.open(state, camera)) {
-            renderer.submit(state, poseStack, submitNodeCollector, camera);
+            SubmitNodeCollector target = RenderObservationHooks.renderReplacementOwnsWorldTail()
+                    ? RtModelCaptureSubmitCollector.INSTANCE
+                    : submitNodeCollector;
+            renderer.submit(state, poseStack, target, camera);
             session.commit();
         }
     }

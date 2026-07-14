@@ -119,7 +119,7 @@ public final class RtNativeMaskedMaterialStressSelfTest {
             VulkanRtCapabilityProbe.Result capability,
             RtTextureCatalog.TestTextureScope textures
     ) throws Exception {
-        try (GuardedRtCore rtCore = GuardedRtCore.production()) {
+        try (GuardedRtCore rtCore = GuardedRtCore.isolatedHardwareTest()) {
             rtCore.acceptCapability(capability);
             require(
                     rtCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES,

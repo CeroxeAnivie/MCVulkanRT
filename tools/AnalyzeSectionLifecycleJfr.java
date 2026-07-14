@@ -1,0 +1,269 @@
+import jdk.jfr.consumer.RecordedEvent;
+import jdk.jfr.consumer.RecordingFile;
+
+import java.nio.file.Path;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/** Streams smoke section-lifecycle events without materializing JFR JSON. */
+public final class AnalyzeSectionLifecycleJfr {
+    private static final String EVENT_NAME = "top.ceroxe.mcvulkanrt.SectionLifecycle";
+
+    private AnalyzeSectionLifecycleJfr() {
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (args.length != 1) {
+            throw new IllegalArgumentException("usage: AnalyzeSectionLifecycleJfr <recording.jfr>");
+        }
+        Map<StageKey, StageStats> stages = new HashMap<>();
+        Map<SectionKey, SectionStats> sections = new HashMap<>();
+        Map<Integer, SnapshotStats> snapshots = new HashMap<>();
+        long events = 0L;
+        long maxSequence = 0L;
+        long maxDropped = 0L;
+
+        try (RecordingFile recording = new RecordingFile(Path.of(args[0]))) {
+            while (recording.hasMoreEvents()) {
+                RecordedEvent event = recording.readEvent();
+                if (!EVENT_NAME.equals(event.getEventType().getName())) {
+                    continue;
+                }
+                events++;
+                long sequence = event.getLong("sequence");
+                int stage = event.getInt("stage");
+                int source = event.getInt("source");
+                int outcome = event.getInt("outcome");
+                SectionKey key = new SectionKey(
+                        event.getInt("sectionX"), event.getInt("sectionY"), event.getInt("sectionZ")
+                );
+                int identity = event.getInt("snapshotIdentity");
+                long generation = event.getLong("generation");
+                long revision = event.getLong("contentRevision");
+                int sourceFlags = event.getInt("sourceFlags");
+                int queueDepth = event.getInt("queueDepth");
+
+                maxSequence = Math.max(maxSequence, sequence);
+                maxDropped = Math.max(maxDropped, event.getLong("droppedBefore"));
+                stages.computeIfAbsent(new StageKey(stage, source, outcome), ignored -> new StageStats())
+                        .record(key, identity, queueDepth);
+                sections.computeIfAbsent(key, ignored -> new SectionStats())
+                        .record(stage, source, identity, generation, revision, sourceFlags);
+                if (identity != 0) {
+                    snapshots.computeIfAbsent(identity, ignored -> new SnapshotStats(key))
+                            .record(stage, source, generation, revision);
+                }
+            }
+        }
+
+        System.out.printf("lifecycle events=%d maxSequence=%d maxDropped=%d uniqueKeys=%d uniqueSnapshots=%d%n",
+                events, maxSequence, maxDropped, sections.size(), snapshots.size());
+        System.out.println("stage source outcome events uniqueKeys uniqueSnapshots maxQueue");
+        stages.entrySet().stream()
+                .sorted(Map.Entry.comparingByKey())
+                .forEach(entry -> System.out.printf("%d %d %d %d %d %d %d%n",
+                        entry.getKey().stage(), entry.getKey().source(), entry.getKey().outcome(),
+                        entry.getValue().events, entry.getValue().keys.size(),
+                        entry.getValue().snapshotIdentities.size(), entry.getValue().maxQueue));
+
+        Summary summary = new Summary();
+        for (SectionStats section : sections.values()) {
+            summary.record(section);
+        }
+        System.out.println(summary.asLine());
+        System.out.println("top repeated sections: key sourceCapture ticket supersede workStart workComplete "
+                + "workSuperseded commit commitStale blas uniqueSnapshots uniqueRevisions");
+        sections.entrySet().stream()
+                .sorted(Comparator
+                        .<Map.Entry<SectionKey, SectionStats>>comparingInt(entry -> entry.getValue().repeatScore())
+                        .reversed()
+                        .thenComparing(Map.Entry::getKey))
+                .limit(40)
+                .forEach(entry -> System.out.println(entry.getKey() + " " + entry.getValue().asLine()));
+
+        long snapshotsWithMultipleSources = snapshots.values().stream()
+                .filter(SnapshotStats::hasMultipleSources).count();
+        long snapshotsWithMultipleTickets = snapshots.values().stream()
+                .filter(snapshot -> snapshot.tickets > 1).count();
+        long snapshotsReachingBlasMoreThanOnce = snapshots.values().stream()
+                .filter(snapshot -> snapshot.blas > 1).count();
+        System.out.printf("snapshot joins: multipleSources=%d multipleTickets=%d multipleBlas=%d%n",
+                snapshotsWithMultipleSources, snapshotsWithMultipleTickets, snapshotsReachingBlasMoreThanOnce);
+    }
+
+    private record StageKey(int stage, int source, int outcome) implements Comparable<StageKey> {
+        @Override
+        public int compareTo(StageKey other) {
+            int result = Integer.compare(stage, other.stage);
+            if (result == 0) result = Integer.compare(source, other.source);
+            return result == 0 ? Integer.compare(outcome, other.outcome) : result;
+        }
+    }
+
+    private record SectionKey(int x, int y, int z) implements Comparable<SectionKey> {
+        @Override
+        public int compareTo(SectionKey other) {
+            int result = Integer.compare(x, other.x);
+            if (result == 0) result = Integer.compare(y, other.y);
+            return result == 0 ? Integer.compare(z, other.z) : result;
+        }
+
+        @Override
+        public String toString() {
+            return x + "," + y + "," + z;
+        }
+    }
+
+    private static final class StageStats {
+        private long events;
+        private int maxQueue;
+        private final Map<SectionKey, Boolean> keys = new HashMap<>();
+        private final Map<Integer, Boolean> snapshotIdentities = new HashMap<>();
+
+        private void record(SectionKey key, int identity, int queueDepth) {
+            events++;
+            maxQueue = Math.max(maxQueue, queueDepth);
+            keys.put(key, Boolean.TRUE);
+            if (identity != 0) snapshotIdentities.put(identity, Boolean.TRUE);
+        }
+    }
+
+    private static final class SectionStats {
+        private int sourceCapture;
+        private int tickets;
+        private int supersedes;
+        private int workStarts;
+        private int workCompletes;
+        private int workSuperseded;
+        private int commits;
+        private int staleCommits;
+        private int blas;
+        private int directTickets;
+        private int neighborOnlyTickets;
+        private int materialOnlyTickets;
+        private int captureSourceMask;
+        private final Map<Integer, Boolean> snapshotIdentities = new HashMap<>();
+        private final Map<Long, Boolean> revisions = new HashMap<>();
+
+        private void record(
+                int stage,
+                int source,
+                int identity,
+                long generation,
+                long revision,
+                int sourceFlags
+        ) {
+            if (stage == 1) {
+                sourceCapture++;
+                if (source > 0 && source < Integer.SIZE) captureSourceMask |= 1 << source;
+            }
+            else if (stage == 6) {
+                tickets++;
+                if ((sourceFlags & 128) != 0) directTickets++;
+                if ((sourceFlags & 64) != 0 && (sourceFlags & 128) == 0) neighborOnlyTickets++;
+                if ((sourceFlags & 32) != 0) materialOnlyTickets++;
+            }
+            else if (stage == 8) supersedes++;
+            else if (stage == 9) workStarts++;
+            else if (stage == 10) workCompletes++;
+            else if (stage == 11) workSuperseded++;
+            else if (stage == 12) commits++;
+            else if (stage == 13) staleCommits++;
+            else if (stage == 14) blas++;
+            if (identity != 0) snapshotIdentities.put(identity, Boolean.TRUE);
+            if (revision >= 0L) revisions.put(revision, Boolean.TRUE);
+        }
+
+        private int repeatScore() {
+            return sourceCapture + tickets + supersedes * 4 + workStarts + workSuperseded * 4
+                    + staleCommits * 4 + blas;
+        }
+
+        private String asLine() {
+            return sourceCapture + " " + tickets + " " + supersedes + " " + workStarts + " "
+                    + workCompletes + " " + workSuperseded + " " + commits + " " + staleCommits + " "
+                    + blas + " " + snapshotIdentities.size() + " " + revisions.size();
+        }
+    }
+
+    private static final class SnapshotStats {
+        private final SectionKey key;
+        private int sourceMask;
+        private int tickets;
+        private int blas;
+
+        private SnapshotStats(SectionKey key) {
+            this.key = key;
+        }
+
+        private void record(int stage, int source, long generation, long revision) {
+            if (source > 0 && source < Integer.SIZE) sourceMask |= 1 << source;
+            if (stage == 6) tickets++;
+            if (stage == 14) blas++;
+        }
+
+        private boolean hasMultipleSources() {
+            return Integer.bitCount(sourceMask) > 1;
+        }
+    }
+
+    private static final class Summary {
+        private long keysWithMultipleCaptures;
+        private long keysWithMultipleTickets;
+        private long keysWithSupersedes;
+        private long keysWithWorkSuperseded;
+        private long keysWithStaleCommits;
+        private long keysWithMultipleBlas;
+        private long totalCaptures;
+        private long totalTickets;
+        private long totalSupersedes;
+        private long totalWorkSuperseded;
+        private long totalStaleCommits;
+        private long totalBlas;
+        private long directTickets;
+        private long neighborOnlyTickets;
+        private long materialOnlyTickets;
+        private long vanillaAndRenderDirtyCaptureKeys;
+        private long vanillaAndMutationCaptureKeys;
+
+        private void record(SectionStats stats) {
+            if (stats.sourceCapture > 1) keysWithMultipleCaptures++;
+            if (stats.tickets > 1) keysWithMultipleTickets++;
+            if (stats.supersedes > 0) keysWithSupersedes++;
+            if (stats.workSuperseded > 0) keysWithWorkSuperseded++;
+            if (stats.staleCommits > 0) keysWithStaleCommits++;
+            if (stats.blas > 1) keysWithMultipleBlas++;
+            totalCaptures += stats.sourceCapture;
+            totalTickets += stats.tickets;
+            totalSupersedes += stats.supersedes;
+            totalWorkSuperseded += stats.workSuperseded;
+            totalStaleCommits += stats.staleCommits;
+            totalBlas += stats.blas;
+            directTickets += stats.directTickets;
+            neighborOnlyTickets += stats.neighborOnlyTickets;
+            materialOnlyTickets += stats.materialOnlyTickets;
+            if ((stats.captureSourceMask & (1 << 1)) != 0 && (stats.captureSourceMask & (1 << 4)) != 0) {
+                vanillaAndRenderDirtyCaptureKeys++;
+            }
+            if ((stats.captureSourceMask & (1 << 1)) != 0 && (stats.captureSourceMask & (1 << 5)) != 0) {
+                vanillaAndMutationCaptureKeys++;
+            }
+        }
+
+        private String asLine() {
+            return "key repeats: captures=" + totalCaptures + "/keysMultiple=" + keysWithMultipleCaptures
+                    + " tickets=" + totalTickets + "/keysMultiple=" + keysWithMultipleTickets
+                    + " queueSupersedes=" + totalSupersedes + "/keys=" + keysWithSupersedes
+                    + " workSuperseded=" + totalWorkSuperseded + "/keys=" + keysWithWorkSuperseded
+                    + " staleCommits=" + totalStaleCommits + "/keys=" + keysWithStaleCommits
+                    + " blas=" + totalBlas + "/keysMultiple=" + keysWithMultipleBlas
+                    + " ticketSources={direct=" + directTickets
+                    + ",neighborOnly=" + neighborOnlyTickets
+                    + ",materialOnly=" + materialOnlyTickets + '}'
+                    + " captureOverlap={vanillaRenderDirty=" + vanillaAndRenderDirtyCaptureKeys
+                    + ",vanillaMutation=" + vanillaAndMutationCaptureKeys + '}';
+        }
+    }
+}

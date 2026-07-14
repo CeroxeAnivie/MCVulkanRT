@@ -29,10 +29,10 @@ public final class VanillaLightmapLut {
         int[] packed = new int[ENTRY_COUNT];
         for (int skyLight = 0; skyLight < SIZE; skyLight++) {
             for (int blockLight = 0; blockLight < SIZE; blockLight++) {
-                packed[index(skyLight, blockLight)] = packRgba8(color(effectiveState, skyLight, blockLight));
+                packed[index(skyLight, blockLight)] = packRgba8(effectiveState, skyLight, blockLight);
             }
         }
-        return new VanillaLightmapLut(effectiveState, packed);
+        return new VanillaLightmapLut(effectiveState, packed, true);
     }
 
     public VanillaLightmapState state() {
@@ -139,6 +139,47 @@ public final class VanillaLightmapLut {
                 | 0xff000000;
     }
 
+    /*
+     * The frame path bakes this table frequently while Minecraft updates its
+     * lightmap state. Keep the parity-friendly array API above for tests, but
+     * calculate the production entry directly: allocating two float[3] values
+     * per texel caused a GC-driven low-FPS stall even though the final payload
+     * is only one packed RGBA8 integer.
+     */
+    private static int packRgba8(VanillaLightmapState state, int skyLight, int blockLight) {
+        float blockLevel = clampLightNibble(blockLight) / 15.0F;
+        float skyLevel = clampLightNibble(skyLight) / 15.0F;
+        float blockBrightness = brightness(blockLevel) * state.blockFactor();
+        float skyBrightness = brightness(skyLevel) * state.skyFactor();
+
+        float red = Math.max(state.ambientColorRed(), state.nightVisionColorRed() * state.nightVisionFactor());
+        float green = Math.max(state.ambientColorGreen(), state.nightVisionColorGreen() * state.nightVisionFactor());
+        float blue = Math.max(state.ambientColorBlue(), state.nightVisionColorBlue() * state.nightVisionFactor());
+
+        red += state.skyLightColorRed() * skyBrightness;
+        green += state.skyLightColorGreen() * skyBrightness;
+        blue += state.skyLightColorBlue() * skyBrightness;
+
+        float blockMix = 0.9F * parabolicMixFactor(blockLevel);
+        red += mix(state.blockLightTintRed(), 1.0F, blockMix) * blockBrightness;
+        green += mix(state.blockLightTintGreen(), 1.0F, blockMix) * blockBrightness;
+        blue += mix(state.blockLightTintBlue(), 1.0F, blockMix) * blockBrightness;
+
+        float bossDarkening = state.bossOverlayWorldDarkeningFactor();
+        red = clamp01(mix(red, red * 0.7F, bossDarkening) - state.darknessScale());
+        green = clamp01(mix(green, green * 0.6F, bossDarkening) - state.darknessScale());
+        blue = clamp01(mix(blue, blue * 0.6F, bossDarkening) - state.darknessScale());
+        float maxComponent = Math.max(Math.max(red, green), blue);
+        float gammaScale = maxComponent <= 0.0F
+                ? 1.0F
+                : (1.0F - (float) Math.pow(1.0F - maxComponent, 4.0D)) / maxComponent;
+        float brightness = state.brightnessFactor();
+        return quantize(mix(red, red * gammaScale, brightness))
+                | (quantize(mix(green, green * gammaScale, brightness)) << 8)
+                | (quantize(mix(blue, blue * gammaScale, brightness)) << 16)
+                | 0xff000000;
+    }
+
     private static int quantize(float value) {
         return Math.max(0, Math.min(255, Math.round(clamp01(value) * 255.0F)));
     }
@@ -153,6 +194,15 @@ public final class VanillaLightmapLut {
             throw new IllegalArgumentException("lightmap LUT must contain " + ENTRY_COUNT + " entries");
         }
         return Arrays.copyOf(source, source.length);
+    }
+
+    private VanillaLightmapLut(VanillaLightmapState state, int[] packedRgba8, boolean ownedProductionBuffer) {
+        this.state = Objects.requireNonNull(state, "state");
+        Objects.requireNonNull(packedRgba8, "packedRgba8");
+        if (!ownedProductionBuffer || packedRgba8.length != ENTRY_COUNT) {
+            throw new IllegalArgumentException("owned lightmap LUT must contain " + ENTRY_COUNT + " entries");
+        }
+        this.packedRgba8 = packedRgba8;
     }
 
     @FunctionalInterface

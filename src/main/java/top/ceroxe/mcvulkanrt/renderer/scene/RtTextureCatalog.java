@@ -25,14 +25,17 @@ import top.ceroxe.mcvulkanrt.diagnostics.RtMaterialDiagnostics;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.IntBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
@@ -103,6 +106,17 @@ public final class RtTextureCatalog {
     };
     private static long revision;
     private static long animationTicks;
+    /*
+     * A texture generation is immutable once its revision is published.  The
+     * material, section and far-field lanes may all request that generation in
+     * one frame; rebuilding the flattened atlas for every consumer copied the
+     * complete pixel set several times before any dirty decision was made.
+     */
+    private static Snapshot cachedSnapshot;
+    private static long snapshotGeneration;
+    private static long cachedSnapshotGeneration = -1L;
+    /* Texture ids changed since the last published immutable generation. */
+    private static final Set<Integer> dirtyTextureIds = new LinkedHashSet<>();
 
     static {
         int missingTextureId;
@@ -397,12 +411,15 @@ public final class RtTextureCatalog {
     public static Snapshot snapshot() {
         Snapshot snapshot;
         synchronized (LOCK) {
+            if (cachedSnapshot != null && cachedSnapshotGeneration == snapshotGeneration) {
+                return cachedSnapshot;
+            }
             int[] textureRecords = new int[Math.multiplyExact(TEXTURES.size(), INTS_PER_TEXTURE_RECORD)];
+            int[][] pixelSegments = new int[TEXTURES.size()][];
             int totalPixels = 0;
             for (TextureEntry texture : TEXTURES) {
-                totalPixels = Math.addExact(totalPixels, texture.pixels().length);
+                totalPixels = Math.addExact(totalPixels, texture.pixels.length);
             }
-            int[] pixels = new int[totalPixels];
             int pixelCursor = 0;
             for (int index = 0; index < TEXTURES.size(); index++) {
                 TextureEntry texture = TEXTURES.get(index);
@@ -411,11 +428,21 @@ public final class RtTextureCatalog {
                 textureRecords[recordOffset + 1] = texture.width();
                 textureRecords[recordOffset + 2] = texture.height();
                 textureRecords[recordOffset + 3] = texture.hasTransparentTexels() ? TEXTURE_FLAG_HAS_TRANSPARENT_TEXELS : 0;
-                int[] texturePixels = texture.pixels();
-                System.arraycopy(texturePixels, 0, pixels, pixelCursor, texturePixels.length);
+                int[] texturePixels = texture.pixels;
+                pixelSegments[index] = texturePixels;
                 pixelCursor = Math.addExact(pixelCursor, texturePixels.length);
             }
-            snapshot = new Snapshot(textureRecords, pixels, revision);
+            snapshot = Snapshot.fromOwnedSegments(
+                    textureRecords,
+                    pixelSegments,
+                    totalPixels,
+                    revision,
+                    cachedSnapshot,
+                    Set.copyOf(dirtyTextureIds)
+            );
+            cachedSnapshot = snapshot;
+            cachedSnapshotGeneration = snapshotGeneration;
+            dirtyTextureIds.clear();
         }
         RtMaterialDiagnostics.textureCatalogSnapshot(
                 snapshot.revision(),
@@ -447,15 +474,17 @@ public final class RtTextureCatalog {
                 }
                 animatedTextures++;
                 int[] nextPixels = animation.advanceFramePixels();
-                if (nextPixels == null || Arrays.equals(nextPixels, texture.pixels())) {
+                if (nextPixels == null || Arrays.equals(nextPixels, texture.pixels)) {
                     continue;
                 }
                 TEXTURES.set(textureId, texture.withPixels(nextPixels));
+                dirtyTextureIds.add(textureId);
                 changedTextures++;
                 changedPixels = Math.addExact(changedPixels, nextPixels.length);
             }
             if (changedTextures > 0) {
                 revision++;
+                snapshotGeneration++;
             }
             update = new AnimationUpdate(animationTicks, revision, animatedTextures, changedTextures, changedPixels);
         }
@@ -1375,6 +1404,8 @@ public final class RtTextureCatalog {
         TEXTURES.add(texture);
         TEXTURE_IDS.put(texture.name(), textureId);
         revision++;
+        snapshotGeneration++;
+        dirtyTextureIds.add(textureId);
         return textureId;
     }
 
@@ -1978,16 +2009,75 @@ public final class RtTextureCatalog {
         }
     }
 
-    public record Snapshot(int[] textureRecords, int[] texturePixels, long revision) {
-        public Snapshot {
-            textureRecords = Arrays.copyOf(Objects.requireNonNull(textureRecords, "textureRecords"), textureRecords.length);
-            texturePixels = Arrays.copyOf(Objects.requireNonNull(texturePixels, "texturePixels"), texturePixels.length);
-            if (textureRecords.length == 0 || textureRecords.length % INTS_PER_TEXTURE_RECORD != 0) {
+    public static final class Snapshot {
+        private final int[] textureRecords;
+        private final int[][] texturePixelSegments;
+        private final int texturePixelCount;
+        private final long revision;
+        private final int hashCode;
+        private final Snapshot incrementalBase;
+        private final int[] dirtyTextureIds;
+        private volatile int[] flattenedTexturePixels;
+
+        public Snapshot(int[] textureRecords, int[] texturePixels, long revision) {
+            this(textureRecords, new int[][]{texturePixels}, texturePixels.length, revision, null, new int[]{0}, false);
+        }
+
+        private Snapshot(
+                int[] textureRecords,
+                int[][] texturePixelSegments,
+                int texturePixelCount,
+                long revision,
+                Snapshot incrementalBase,
+                int[] dirtyTextureIds,
+                boolean ownsArrays
+        ) {
+            Objects.requireNonNull(textureRecords, "textureRecords");
+            Objects.requireNonNull(texturePixelSegments, "texturePixelSegments");
+            int[] checkedRecords = ownsArrays ? textureRecords : Arrays.copyOf(textureRecords, textureRecords.length);
+            if (checkedRecords.length == 0 || checkedRecords.length % INTS_PER_TEXTURE_RECORD != 0) {
                 throw new IllegalArgumentException("textureRecords must contain std430 uvec4 records");
             }
-            if (texturePixels.length == 0) {
+            if (texturePixelSegments.length != checkedRecords.length / INTS_PER_TEXTURE_RECORD || texturePixelCount <= 0) {
                 throw new IllegalArgumentException("texturePixels must not be empty");
             }
+            if (revision < 0L) {
+                throw new IllegalArgumentException("texture revision must not be negative");
+            }
+            this.textureRecords = checkedRecords;
+            this.texturePixelSegments = ownsArrays ? texturePixelSegments : copyPixelSegments(texturePixelSegments);
+            this.texturePixelCount = texturePixelCount;
+            this.revision = revision;
+            this.incrementalBase = incrementalBase;
+            this.dirtyTextureIds = Arrays.copyOf(Objects.requireNonNull(dirtyTextureIds, "dirtyTextureIds"), dirtyTextureIds.length);
+            this.hashCode = 31 * Arrays.hashCode(checkedRecords) + Long.hashCode(revision);
+        }
+
+        private static Snapshot fromOwnedSegments(
+                int[] textureRecords,
+                int[][] texturePixelSegments,
+                int texturePixelCount,
+                long revision,
+                Snapshot previousSnapshot,
+                Set<Integer> dirtyTextureIds
+        ) {
+            int[] dirtyIds = dirtyTextureIds.stream().mapToInt(Integer::intValue).toArray();
+            boolean sameLayout = previousSnapshot != null
+                    && previousSnapshot.texturePixelSegments.length == texturePixelSegments.length
+                    && previousSnapshot.texturePixelCount == texturePixelCount;
+            return new Snapshot(
+                    textureRecords,
+                    texturePixelSegments,
+                    texturePixelCount,
+                    revision,
+                    sameLayout ? previousSnapshot : null,
+                    dirtyIds,
+                    true
+            );
+        }
+
+        public long revision() {
+            return revision;
         }
 
         public int textureCount() {
@@ -1995,21 +2085,95 @@ public final class RtTextureCatalog {
         }
 
         public int texturePixelCount() {
-            return texturePixels.length;
+            return texturePixelCount;
         }
 
         public int estimatedBytes() {
-            return Math.multiplyExact(textureRecords.length + texturePixels.length, Integer.BYTES);
+            return Math.multiplyExact(textureRecords.length + texturePixelCount, Integer.BYTES);
         }
 
-        @Override
         public int[] textureRecords() {
             return Arrays.copyOf(textureRecords, textureRecords.length);
         }
 
-        @Override
         public int[] texturePixels() {
-            return Arrays.copyOf(texturePixels, texturePixels.length);
+            return Arrays.copyOf(flattenedTexturePixels(), texturePixelCount);
+        }
+
+        /**
+         * Returns a read-only zero-copy view of this immutable generation.
+         * Position and limit belong to the returned view, so consumers may
+         * slice it without mutating either the catalog or another consumer.
+         */
+        public IntBuffer textureRecordBuffer() {
+            return IntBuffer.wrap(textureRecords).asReadOnlyBuffer();
+        }
+
+        /** See {@link #textureRecordBuffer()} for the ownership contract. */
+        public IntBuffer texturePixelBuffer() {
+            return IntBuffer.wrap(flattenedTexturePixels()).asReadOnlyBuffer();
+        }
+
+        /**
+         * Returns immutable texture segments for a GPU upload.  Incremental
+         * successors expose only replacement texture arrays; a non-adjacent
+         * consumer must request a full generation to preserve correctness.
+         */
+        public List<PixelSegment> pixelSegmentsForUpload(Snapshot previousSnapshot, boolean forceFullUpload) {
+            boolean incremental = !forceFullUpload && incrementalBase == previousSnapshot;
+            int[] ids = incremental ? dirtyTextureIds : allTextureIds();
+            List<PixelSegment> segments = new ArrayList<>(ids.length);
+            for (int textureId : ids) {
+                if (textureId < 0 || textureId >= texturePixelSegments.length) {
+                    throw new IllegalStateException("dirty texture id is outside this snapshot: " + textureId);
+                }
+                segments.add(new PixelSegment(
+                        IntBuffer.wrap(texturePixelSegments[textureId]).asReadOnlyBuffer(),
+                        textureRecords[textureId * INTS_PER_TEXTURE_RECORD]
+                ));
+            }
+            return List.copyOf(segments);
+        }
+
+        private int[] flattenedTexturePixels() {
+            int[] flattened = flattenedTexturePixels;
+            if (flattened != null) {
+                return flattened;
+            }
+            int[] built = new int[texturePixelCount];
+            for (int textureId = 0; textureId < texturePixelSegments.length; textureId++) {
+                System.arraycopy(texturePixelSegments[textureId], 0, built,
+                        textureRecords[textureId * INTS_PER_TEXTURE_RECORD], texturePixelSegments[textureId].length);
+            }
+            flattenedTexturePixels = built;
+            return built;
+        }
+
+        private int[] allTextureIds() {
+            int[] ids = new int[texturePixelSegments.length];
+            for (int index = 0; index < ids.length; index++) {
+                ids[index] = index;
+            }
+            return ids;
+        }
+
+        private static int[][] copyPixelSegments(int[][] segments) {
+            int[][] copy = new int[segments.length][];
+            int pixelCount = 0;
+            for (int index = 0; index < segments.length; index++) {
+                copy[index] = Arrays.copyOf(Objects.requireNonNull(segments[index], "texture pixel segment"), segments[index].length);
+                pixelCount = Math.addExact(pixelCount, copy[index].length);
+            }
+            return copy;
+        }
+
+        public record PixelSegment(IntBuffer pixels, int targetOffsetInts) {
+            public PixelSegment {
+                pixels = Objects.requireNonNull(pixels, "pixels").asReadOnlyBuffer();
+                if (targetOffsetInts < 0) {
+                    throw new IllegalArgumentException("targetOffsetInts must not be negative");
+                }
+            }
         }
 
         @Override
@@ -2017,15 +2181,12 @@ public final class RtTextureCatalog {
             return other instanceof Snapshot that
                     && revision == that.revision
                     && Arrays.equals(textureRecords, that.textureRecords)
-                    && Arrays.equals(texturePixels, that.texturePixels);
+                    && texturePixelCount == that.texturePixelCount;
         }
 
         @Override
         public int hashCode() {
-            int result = Arrays.hashCode(textureRecords);
-            result = 31 * result + Arrays.hashCode(texturePixels);
-            result = 31 * result + Long.hashCode(revision);
-            return result;
+            return hashCode;
         }
     }
 
@@ -2182,6 +2343,8 @@ public final class RtTextureCatalog {
                 TextureEntry current = TEXTURES.get(textureId);
                 TEXTURES.set(textureId, current.withPixels(rgba8Pixels));
                 revision++;
+                snapshotGeneration++;
+                dirtyTextureIds.add(textureId);
             }
         }
 
@@ -2202,6 +2365,11 @@ public final class RtTextureCatalog {
                 MODEL_QUAD_CACHE.putAll(previousModelQuadCache);
                 revision = previousRevision;
                 animationTicks = previousAnimationTicks;
+                snapshotGeneration++;
+                dirtyTextureIds.clear();
+                for (int textureId = 0; textureId < TEXTURES.size(); textureId++) {
+                    dirtyTextureIds.add(textureId);
+                }
             }
         }
     }

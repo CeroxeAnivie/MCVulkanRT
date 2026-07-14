@@ -55,6 +55,7 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
             longProperty("mcvulkanrt.rt.dynamicBlasStress.pumpSleepMillis", 4L);
     private static final int BLOCK_STATE_ID = 1;
     private static final int SENTINEL_COUNT = 3;
+    private static final int MINECRAFT_LAYOUT_CHURN_INSTANCES = 58;
     private static final int SAMPLE_RADIUS = 5;
     private static final Path SNAPSHOT_PATH =
             Path.of(System.getProperty("java.io.tmpdir"), "mcvulkanrt-native-dynamic-blas-tlas-stress.png");
@@ -77,6 +78,7 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
                     + ", replacementCycles=" + REPLACEMENT_CYCLES
                     + ", dynamicUpdates=" + result.dynamicUpdates()
                     + ", completedFrames=" + result.completedFrames()
+                    + ", freshCycleSnapshots=" + result.freshCycleSnapshots()
                     + ", averageCompletedFps=" + result.averageCompletedFps()
                     + ", distinctChecksums=" + result.distinctChecksums()
                     + ", lastSnapshot=" + result.lastSnapshot().asLogFragment()
@@ -91,7 +93,7 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
     private static DynamicBlasStressResult runDynamicBlasTlasStress(
             VulkanRtCapabilityProbe.Result capability
     ) throws InterruptedException {
-        try (GuardedRtCore rtCore = GuardedRtCore.production()) {
+        try (GuardedRtCore rtCore = GuardedRtCore.isolatedHardwareTest()) {
             rtCore.acceptCapability(capability);
             require(
                     rtCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES,
@@ -117,8 +119,14 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
             RtNativeStressGuards.assertFrameNotPathological(warmSnapshot, "initial dynamic BLAS warm scene");
 
             long phaseStartNanos = System.nanoTime();
-            long lastCompletedSequence = Math.max(0L, rtCore.runtimeActivity().latestCompletedFrameStateSequence());
+            /*
+             * Frame-state sequence is a Minecraft payload identifier and may
+             * intentionally jump during this stress test.  Dispatch ordinal is
+             * the only monotonic unit that represents one completed GPU frame.
+             */
+            long lastCompletedDispatch = Math.max(0L, rtCore.runtimeActivity().latestCompletedFrameDispatch());
             long completedFrames = 0L;
+            long freshCycleSnapshots = 0L;
             int dynamicUpdates = 1;
             Set<Long> checksums = new HashSet<>();
             checksums.add(warmSnapshot.checksum());
@@ -127,11 +135,14 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
             for (int cycle = 0; cycle < REPLACEMENT_CYCLES; cycle++) {
                 Variant variant = (cycle & 1) == 0 ? Variant.COOL : Variant.WARM;
                 long sequence = 10_000L + cycle * 100L;
+                List<PrimitiveAnchor> cycleAnchors = (cycle & 1) == 0
+                        ? anchors.subList(0, Math.min(anchors.size(), MINECRAFT_LAYOUT_CHURN_INSTANCES))
+                        : anchors;
                 rtCore.acceptFrameUpdate(RendererFrameUpdate.dynamicOnly(
                         emptyBatch(),
                         frameState(sequence),
                         RendererUpdateLoop.BacklogSnapshot.empty(),
-                        dynamicPrimitiveScene(2L + dynamicUpdates, anchors, variant, cycle + 1)
+                        dynamicPrimitiveScene(2L + dynamicUpdates, cycleAnchors, variant, cycle + 1)
                 ));
                 dynamicUpdates++;
 
@@ -145,11 +156,13 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
                 RtNativeStressGuards.assertFrameNotPathological(snapshot, "replacement cycle " + cycle);
                 checksums.add(snapshot.checksum());
                 lastSnapshot = snapshot;
+                freshCycleSnapshots++;
 
                 RtCore.RuntimeActivity activity = rtCore.runtimeActivity();
-                if (activity.latestCompletedFrameStateSequence() > lastCompletedSequence) {
-                    completedFrames++;
-                    lastCompletedSequence = activity.latestCompletedFrameStateSequence();
+                long latestCompletedDispatch = activity.latestCompletedFrameDispatch();
+                if (latestCompletedDispatch > lastCompletedDispatch) {
+                    completedFrames += latestCompletedDispatch - lastCompletedDispatch;
+                    lastCompletedDispatch = latestCompletedDispatch;
                 }
             }
 
@@ -167,10 +180,21 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
                     RendererUpdateLoop.BacklogSnapshot.empty(),
                     clearScene
             ));
-            RtFrameSnapshot clearSnapshot = pumpUntilClearFrame(rtCore, 50_000L, "dynamic BLAS clear");
+            RtFrameSnapshot clearSnapshot = pumpUntilClearFrame(
+                    rtCore,
+                    50_000L,
+                    clearScene.revision(),
+                    "dynamic BLAS clear"
+            );
             RtNativeStressGuards.assertFrameNotPathological(clearSnapshot, "dynamic BLAS clear terrain-only frame");
             checksums.add(clearSnapshot.checksum());
             lastSnapshot = clearSnapshot;
+            RtCore.RuntimeActivity clearActivity = rtCore.runtimeActivity();
+            long latestCompletedDispatch = clearActivity.latestCompletedFrameDispatch();
+            if (latestCompletedDispatch > lastCompletedDispatch) {
+                completedFrames += latestCompletedDispatch - lastCompletedDispatch;
+                lastCompletedDispatch = latestCompletedDispatch;
+            }
 
             long elapsedNanos = Math.max(1L, System.nanoTime() - phaseStartNanos);
             double averageCompletedFps = completedFrames * 1_000_000_000.0D / elapsedNanos;
@@ -179,6 +203,7 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
                     "native dynamic BLAS/TLAS stress completed frames below 15 fps floor"
                             + ", averageCompletedFps=" + averageCompletedFps
                             + ", completedFrames=" + completedFrames
+                            + ", freshCycleSnapshots=" + freshCycleSnapshots
                             + ", activity=" + rtCore.runtimeActivity().asLogFragment()
                             + ", readiness=" + rtCore.sceneReadiness().asLogFragment()
                             + ", summary=" + rtCore.summary().asLogFragment()
@@ -192,6 +217,7 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
                             + ", summary=" + rtCore.summary().asLogFragment()
             );
 
+            rtCore.refreshDiagnosticSummary();
             String summary = rtCore.summary().asLogFragment();
             require(
                     sumSummaryLong(summary, "submittedBuilds") == 1L,
@@ -219,6 +245,7 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
                     rtCore.runtimeActivity(),
                     dynamicUpdates,
                     completedFrames,
+                    freshCycleSnapshots,
                     averageCompletedFps,
                     checksums.size()
             );
@@ -303,13 +330,16 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
     private static RtFrameSnapshot pumpUntilClearFrame(
             GuardedRtCore rtCore,
             long minimumSnapshotSequence,
+            long minimumDynamicSceneRevision,
             String label
     ) throws InterruptedException {
         for (int frame = 0; frame < MAX_FRESH_PUMP_FRAMES; frame++) {
             long sequence = minimumSnapshotSequence + 1L + frame;
             rtCore.acceptFrameUpdate(RendererFrameUpdate.empty(emptyBatch(), frameState(sequence)));
             RtFrameSnapshot snapshot = rtCore.latestFrameSnapshot();
-            if (snapshot != null && snapshot.frameStateSequence() >= minimumSnapshotSequence) {
+            if (snapshot != null
+                    && snapshot.frameStateSequence() >= minimumSnapshotSequence
+                    && snapshot.boundTlasDynamicSceneRevision() >= minimumDynamicSceneRevision) {
                 try {
                     assertNoSentinelColors(snapshot, label);
                 } catch (AssertionError ex) {
@@ -330,6 +360,7 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
         }
         throw new AssertionError(label + " did not produce a fresh terrain-only snapshot"
                 + ", minimumSequence=" + minimumSnapshotSequence
+                + ", minimumDynamicSceneRevision=" + minimumDynamicSceneRevision
                 + ", readiness=" + rtCore.sceneReadiness().asLogFragment()
                 + ", activity=" + rtCore.runtimeActivity().asLogFragment()
                 + ", summary=" + rtCore.summary().asLogFragment());
@@ -653,6 +684,14 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
 
     private static Map<String, String> installStressProperties() {
         Map<String, String> previous = new LinkedHashMap<>();
+        /*
+         * Keep the hardware gate observable without turning it into a logging
+         * benchmark.  The recorder emits each causal edge once and bounded
+         * one-second aggregates; it never enables the per-frame verbose-I/O
+         * path used for forensic captures.
+         */
+        set(previous, "mcvulkanrt.takeoverFlightRecorder.enabled", "true");
+        set(previous, "mcvulkanrt.takeoverFlightRecorder.verboseIo", "false");
         set(previous, "mcvulkanrt.rt.output.readback.enabled", "true");
         set(previous, "mcvulkanrt.rt.output.readback.interval", Integer.toString(READBACK_SAMPLE_INTERVAL));
         set(previous, "mcvulkanrt.rt.output.dispatchInterval", "1");
@@ -905,6 +944,7 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
             RtCore.RuntimeActivity activity,
             int dynamicUpdates,
             long completedFrames,
+            long freshCycleSnapshots,
             double averageCompletedFps,
             int distinctChecksums
     ) {

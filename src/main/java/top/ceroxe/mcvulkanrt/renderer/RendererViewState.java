@@ -3,6 +3,7 @@ package top.ceroxe.mcvulkanrt.renderer;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 
 import java.util.LinkedHashSet;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 
@@ -22,6 +23,10 @@ public record RendererViewState(
         int cameraSectionZ,
         List<SectionKey> visibleSectionKeys
 ) {
+    private static final Comparator<SectionKey> SECTION_ORDER = Comparator
+            .comparingInt(SectionKey::x)
+            .thenComparingInt(SectionKey::y)
+            .thenComparingInt(SectionKey::z);
     private static final RendererViewState ALL_RESIDENT =
             new RendererViewState(0L, false, false, 0, 0, 0, List.of());
 
@@ -30,18 +35,29 @@ public record RendererViewState(
             throw new IllegalArgumentException("view revision must not be negative");
         }
         Objects.requireNonNull(visibleSectionKeys, "visibleSectionKeys");
-        visibleSectionKeys = new LinkedHashSet<>(visibleSectionKeys).stream()
-                .sorted(java.util.Comparator
-                        .comparingInt(SectionKey::x)
-                        .thenComparingInt(SectionKey::y)
-                        .thenComparingInt(SectionKey::z))
-                .toList();
+        visibleSectionKeys = canonicalVisibleSections(visibleSectionKeys);
         if (!authoritative && !visibleSectionKeys.isEmpty()) {
             throw new IllegalArgumentException("non-authoritative view must not carry visible section keys");
         }
         if (!authoritative && cameraValid) {
             throw new IllegalArgumentException("non-authoritative view must not carry a camera section");
         }
+    }
+
+    public static List<SectionKey> canonicalVisibleSections(List<SectionKey> sectionKeys) {
+        Objects.requireNonNull(sectionKeys, "sectionKeys");
+        boolean canonical = true;
+        for (int index = 0; index < sectionKeys.size(); index++) {
+            SectionKey current = Objects.requireNonNull(sectionKeys.get(index), "visible section key");
+            if (index > 0 && SECTION_ORDER.compare(sectionKeys.get(index - 1), current) >= 0) {
+                canonical = false;
+                break;
+            }
+        }
+        if (canonical) {
+            return List.copyOf(sectionKeys);
+        }
+        return new LinkedHashSet<>(sectionKeys).stream().sorted(SECTION_ORDER).toList();
     }
 
     public static RendererViewState allResident() {

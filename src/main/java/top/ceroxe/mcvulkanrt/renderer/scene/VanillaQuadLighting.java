@@ -205,6 +205,173 @@ public final class VanillaQuadLighting {
         return out;
     }
 
+    /**
+     * Allocation-free production variant of {@link #fullCubeFace}.
+     *
+     * <p>The object-based API remains the readable reference contract. Section
+     * workers use this packed form because one 32-chunk bootstrap evaluates
+     * millions of neighboring light samples; allocating a record for every
+     * sample made lighting the second-largest JFR allocation site.</p>
+     */
+    static void fullCubeFacePacked(
+            FaceDirection direction,
+            int x,
+            int y,
+            int z,
+            PackedLightSampler sampler,
+            boolean applyDirectionalShade,
+            int[] out
+    ) {
+        Objects.requireNonNull(direction, "direction");
+        Objects.requireNonNull(sampler, "sampler");
+        if (out == null || out.length < VERTICES_PER_QUAD) {
+            throw new IllegalArgumentException("packed lighting output must contain four entries");
+        }
+
+        long source = sampler.sample(x, y, z);
+        if (!packedSampleAvailable(source)) {
+            throw new IllegalStateException("source light sample is unavailable");
+        }
+        int baseX = x + direction.stepX();
+        int baseY = y + direction.stepY();
+        int baseZ = z + direction.stepZ();
+        long center = packedSampleOrDefault(sampler.sample(baseX, baseY, baseZ), source);
+
+        FaceDirection corner0 = corner(direction, 0);
+        FaceDirection corner1 = corner(direction, 1);
+        FaceDirection corner2 = corner(direction, 2);
+        FaceDirection corner3 = corner(direction, 3);
+        long side0 = packedSampleOrDefault(sampler.sample(
+                baseX + corner0.stepX(), baseY + corner0.stepY(), baseZ + corner0.stepZ()), source);
+        long side1 = packedSampleOrDefault(sampler.sample(
+                baseX + corner1.stepX(), baseY + corner1.stepY(), baseZ + corner1.stepZ()), source);
+        long side2 = packedSampleOrDefault(sampler.sample(
+                baseX + corner2.stepX(), baseY + corner2.stepY(), baseZ + corner2.stepZ()), source);
+        long side3 = packedSampleOrDefault(sampler.sample(
+                baseX + corner3.stepX(), baseY + corner3.stepY(), baseZ + corner3.stepZ()), source);
+
+        long translucentAir = packLightSample(0, 0, 255, SectionVoxelSnapshot.FLAG_AIR
+                | SectionVoxelSnapshot.FLAG_VANILLA_AO_TRANSLUCENT);
+        boolean translucent0 = packedAoTranslucent(packedSampleOrDefault(sampler.sample(
+                baseX + corner0.stepX() + direction.stepX(),
+                baseY + corner0.stepY() + direction.stepY(),
+                baseZ + corner0.stepZ() + direction.stepZ()), translucentAir));
+        boolean translucent1 = packedAoTranslucent(packedSampleOrDefault(sampler.sample(
+                baseX + corner1.stepX() + direction.stepX(),
+                baseY + corner1.stepY() + direction.stepY(),
+                baseZ + corner1.stepZ() + direction.stepZ()), translucentAir));
+        boolean translucent2 = packedAoTranslucent(packedSampleOrDefault(sampler.sample(
+                baseX + corner2.stepX() + direction.stepX(),
+                baseY + corner2.stepY() + direction.stepY(),
+                baseZ + corner2.stepZ() + direction.stepZ()), translucentAir));
+        boolean translucent3 = packedAoTranslucent(packedSampleOrDefault(sampler.sample(
+                baseX + corner3.stepX() + direction.stepX(),
+                baseY + corner3.stepY() + direction.stepY(),
+                baseZ + corner3.stepZ() + direction.stepZ()), translucentAir));
+
+        long corner02 = (!translucent2 && !translucent0) ? side0 : packedSampleOrDefault(sampler.sample(
+                baseX + corner0.stepX() + corner2.stepX(),
+                baseY + corner0.stepY() + corner2.stepY(),
+                baseZ + corner0.stepZ() + corner2.stepZ()), source);
+        long corner03 = (!translucent3 && !translucent0) ? side0 : packedSampleOrDefault(sampler.sample(
+                baseX + corner0.stepX() + corner3.stepX(),
+                baseY + corner0.stepY() + corner3.stepY(),
+                baseZ + corner0.stepZ() + corner3.stepZ()), source);
+        long corner12 = (!translucent2 && !translucent1) ? side0 : packedSampleOrDefault(sampler.sample(
+                baseX + corner1.stepX() + corner2.stepX(),
+                baseY + corner1.stepY() + corner2.stepY(),
+                baseZ + corner1.stepZ() + corner2.stepZ()), source);
+        long corner13 = (!translucent3 && !translucent1) ? side0 : packedSampleOrDefault(sampler.sample(
+                baseX + corner1.stepX() + corner3.stepX(),
+                baseY + corner1.stepY() + corner3.stepY(),
+                baseZ + corner1.stepZ() + corner3.stepZ()), source);
+
+        float shadeScale = applyDirectionalShade ? cardinalShade(direction) : 1.0F;
+        int[] remap = remap(direction);
+        out[remap[0]] = packVertexFromSmooth(
+                smoothBlend(packedLightCoords(side3), packedLightCoords(side0), packedLightCoords(corner03), packedLightCoords(center)),
+                packedAverageShade(side3, side0, corner03, center) * shadeScale);
+        out[remap[1]] = packVertexFromSmooth(
+                smoothBlend(packedLightCoords(side2), packedLightCoords(side0), packedLightCoords(corner02), packedLightCoords(center)),
+                packedAverageShade(side2, side0, corner02, center) * shadeScale);
+        out[remap[2]] = packVertexFromSmooth(
+                smoothBlend(packedLightCoords(side2), packedLightCoords(side1), packedLightCoords(corner12), packedLightCoords(center)),
+                packedAverageShade(side2, side1, corner12, center) * shadeScale);
+        out[remap[3]] = packVertexFromSmooth(
+                smoothBlend(packedLightCoords(side3), packedLightCoords(side1), packedLightCoords(corner13), packedLightCoords(center)),
+                packedAverageShade(side3, side1, corner13, center) * shadeScale);
+    }
+
+    static long packLightSample(int compactLight, int lightEmission, int shadeByte, int materialFlags) {
+        return 1L << 32
+                | (compactLight & 0xFFL)
+                | ((long) clampByte(Math.min(15, Math.max(0, lightEmission))) << 8)
+                | ((long) clampByte(shadeByte) << 16)
+                | ((long) (materialFlags & 0xFF) << 24);
+    }
+
+    private static long packedSampleOrDefault(long sample, long fallback) {
+        return packedSampleAvailable(sample) ? sample : fallback;
+    }
+
+    private static boolean packedSampleAvailable(long sample) {
+        return (sample & (1L << 32)) != 0L;
+    }
+
+    private static int packedLightCoords(long sample) {
+        return lightCoordsFromCompactLight((int) sample & 0xFF, (int) (sample >>> 8) & 0xFF);
+    }
+
+    private static float packedAverageShade(long a, long b, long c, long d) {
+        return (((a >>> 16) & 0xFFL) + ((b >>> 16) & 0xFFL)
+                + ((c >>> 16) & 0xFFL) + ((d >>> 16) & 0xFFL)) / (4.0F * 255.0F);
+    }
+
+    private static boolean packedAoTranslucent(long sample) {
+        return (((int) (sample >>> 24)) & SectionVoxelSnapshot.FLAG_VANILLA_AO_TRANSLUCENT) != 0;
+    }
+
+    private static FaceDirection corner(FaceDirection direction, int index) {
+        return switch (direction) {
+            case NEGATIVE_Y -> switch (index) {
+                case 0 -> FaceDirection.NEGATIVE_X;
+                case 1 -> FaceDirection.POSITIVE_X;
+                case 2 -> FaceDirection.NEGATIVE_Z;
+                default -> FaceDirection.POSITIVE_Z;
+            };
+            case POSITIVE_Y -> switch (index) {
+                case 0 -> FaceDirection.POSITIVE_X;
+                case 1 -> FaceDirection.NEGATIVE_X;
+                case 2 -> FaceDirection.NEGATIVE_Z;
+                default -> FaceDirection.POSITIVE_Z;
+            };
+            case NEGATIVE_Z -> switch (index) {
+                case 0 -> FaceDirection.POSITIVE_Y;
+                case 1 -> FaceDirection.NEGATIVE_Y;
+                case 2 -> FaceDirection.POSITIVE_X;
+                default -> FaceDirection.NEGATIVE_X;
+            };
+            case POSITIVE_Z -> switch (index) {
+                case 0 -> FaceDirection.NEGATIVE_X;
+                case 1 -> FaceDirection.POSITIVE_X;
+                case 2 -> FaceDirection.NEGATIVE_Y;
+                default -> FaceDirection.POSITIVE_Y;
+            };
+            case NEGATIVE_X -> switch (index) {
+                case 0 -> FaceDirection.POSITIVE_Y;
+                case 1 -> FaceDirection.NEGATIVE_Y;
+                case 2 -> FaceDirection.NEGATIVE_Z;
+                default -> FaceDirection.POSITIVE_Z;
+            };
+            case POSITIVE_X -> switch (index) {
+                case 0 -> FaceDirection.NEGATIVE_Y;
+                case 1 -> FaceDirection.POSITIVE_Y;
+                case 2 -> FaceDirection.NEGATIVE_Z;
+                default -> FaceDirection.POSITIVE_Z;
+            };
+        };
+    }
+
     static int lightCoordsFromCompactLight(int compactLight, int lightEmission) {
         int sky = (compactLight >>> 4) & 0x0F;
         int block = Math.max(compactLight & 0x0F, Math.max(0, Math.min(15, lightEmission)));
@@ -321,6 +488,12 @@ public final class VanillaQuadLighting {
             LightSample sample = sample(x, y, z);
             return sample == null ? fallback : sample;
         }
+    }
+
+    @FunctionalInterface
+    interface PackedLightSampler {
+        /** Returns zero when the requested sample is outside known coverage. */
+        long sample(int x, int y, int z);
     }
 
     public record LightSample(int compactLight, int lightEmission, int shadeByte, int materialFlags) {

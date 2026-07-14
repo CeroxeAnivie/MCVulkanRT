@@ -27,6 +27,7 @@ public final class VanillaModelRenderStateAdapterSelfTest {
     public static void main(String[] args) {
         cachesImmutableCubeGeometryByIdentity();
         preservesHierarchyAndWorldCoordinates();
+        removesCameraRotationFromWorldCapture();
         preservesVisibilityAndZeroScaleSemantics();
         preservesPerInstanceMaterialAndUvState();
         sustainsSharedCubeAnimationPressure();
@@ -78,7 +79,11 @@ public final class VanillaModelRenderStateAdapterSelfTest {
         PoseStack submitPose = new PoseStack();
         submitPose.translate(-90.0D, 4.0D, -23.0D);
         Vec3 camera = new Vec3(100.0D, 60.0D, 20.0D);
-        PoseStack worldPose = VanillaModelRenderStateAdapter.worldPose(submitPose.last().copy(), camera);
+        PoseStack worldPose = VanillaModelRenderStateAdapter.worldPose(
+                submitPose.last().copy(),
+                camera,
+                new Matrix4f()
+        );
         ArrayList<VanillaModelRenderStateAdapter.CapturedCube> captured = new ArrayList<>();
         VanillaModelRenderStateAdapter.capturePartTree(
                 root,
@@ -103,6 +108,35 @@ public final class VanillaModelRenderStateAdapterSelfTest {
                 "hierarchy instances referencing one cube must share one BLAS asset");
         require(captured.get(1).partPath().equals("root/child"),
                 "child path must preserve vanilla hierarchy identity");
+    }
+
+    private static void removesCameraRotationFromWorldCapture() {
+        Vec3 camera = new Vec3(100.0D, 60.0D, 20.0D);
+        Matrix4f firstViewRotation = new Matrix4f().rotateY((float) Math.toRadians(25.0D));
+        Matrix4f secondViewRotation = new Matrix4f().rotateY((float) Math.toRadians(-70.0D));
+        Matrix4f worldObject = new Matrix4f().translation(132.0F, 68.0F, -14.0F);
+
+        PoseStack firstSubmit = new PoseStack();
+        firstSubmit.mulPose(firstViewRotation);
+        firstSubmit.translate(32.0F, 8.0F, -34.0F);
+        PoseStack secondSubmit = new PoseStack();
+        secondSubmit.mulPose(secondViewRotation);
+        secondSubmit.translate(32.0F, 8.0F, -34.0F);
+
+        Matrix4f firstWorld = new Matrix4f(VanillaModelRenderStateAdapter.worldPose(
+                firstSubmit.last().copy(),
+                camera,
+                firstViewRotation
+        ).last().pose());
+        Matrix4f secondWorld = new Matrix4f(VanillaModelRenderStateAdapter.worldPose(
+                secondSubmit.last().copy(),
+                camera,
+                secondViewRotation
+        ).last().pose());
+        requireMatrixNear(firstWorld, worldObject,
+                "inverse view rotation must restore the original object-to-world transform");
+        requireMatrixNear(secondWorld, worldObject,
+                "camera yaw must not alter a stationary RT TLAS instance transform");
     }
 
     private static void preservesVisibilityAndZeroScaleSemantics() {
@@ -286,6 +320,16 @@ public final class VanillaModelRenderStateAdapterSelfTest {
     private static void requireNear(float actual, float expected, String message) {
         if (Math.abs(actual - expected) > 1.0E-5F) {
             throw new AssertionError(message + ": expected=" + expected + ", actual=" + actual);
+        }
+    }
+
+    private static void requireMatrixNear(Matrix4f actual, Matrix4f expected, String message) {
+        float[] actualValues = new float[16];
+        float[] expectedValues = new float[16];
+        actual.get(actualValues);
+        expected.get(expectedValues);
+        for (int index = 0; index < actualValues.length; index++) {
+            requireNear(actualValues[index], expectedValues[index], message + " element=" + index);
         }
     }
 

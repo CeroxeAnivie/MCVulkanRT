@@ -18,6 +18,7 @@ import org.lwjgl.vulkan.VkDevice;
 import org.lwjgl.vulkan.VkMemoryBarrier;
 import org.lwjgl.vulkan.VkTransformMatrixKHR;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
+import top.ceroxe.mcvulkanrt.renderer.RtTakeoverTimeline;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
@@ -45,6 +46,7 @@ final class RtAccelerationStructure implements AutoCloseable {
     private static final int FLOAT_POSITION_STRIDE_BYTES = POSITION_COMPONENTS * Float.BYTES;
     private static final int SECTION_EDGE_BLOCKS = 16;
     private static final int INSTANCE_MASK_ALL = 0xFF;
+    private static final int INSTANCE_MASK_NONE = 0x00;
     private static final int MAX_INSTANCE_CUSTOM_INDEX = 0x00FF_FFFF;
     private static final int MAX_UPDATE_BUFFER_BYTES = 65_536;
     // AS writes are consumed by both TLAS builds and the first ray traversal.
@@ -309,17 +311,27 @@ final class RtAccelerationStructure implements AutoCloseable {
                     (commandBuffer, commandStack) -> recordPreparedSectionBlasBatch(commandBuffer, commandStack, preparedBuilds)
             );
             long recordCompleteNanos = System.nanoTime();
-            MCVulkanRT.LOGGER.info(
-                    "rt section BLAS batch recorded: sections={}, triangles={}, meshBytes={}, prepareMs={}, commandRecordMs={}, totalMs={}, slowestSection={}, slowestSectionMs={}",
-                    meshes.size(),
-                    triangles,
-                    meshBytes,
-                    nanosToMillis(prepareCompleteNanos - batchStartNanos),
-                    nanosToMillis(recordCompleteNanos - prepareCompleteNanos),
-                    nanosToMillis(recordCompleteNanos - batchStartNanos),
-                    slowestSectionKey,
-                    nanosToMillis(slowestSectionNanos)
-            );
+            /*
+             * Per-batch text output is not valid benchmark telemetry: a 32
+             * chunk bootstrap can submit thousands of batches and make host
+             * I/O the dominant frame cost.  The caller retains the same
+             * counters and timings in its native summary; opt into this
+             * forensic detail only when explicitly requesting verbose smoke
+             * I/O.
+             */
+            if (RtTakeoverTimeline.verboseIoEnabled()) {
+                MCVulkanRT.LOGGER.info(
+                        "rt section BLAS batch recorded: sections={}, triangles={}, meshBytes={}, prepareMs={}, commandRecordMs={}, totalMs={}, slowestSection={}, slowestSectionMs={}",
+                        meshes.size(),
+                        triangles,
+                        meshBytes,
+                        nanosToMillis(prepareCompleteNanos - batchStartNanos),
+                        nanosToMillis(recordCompleteNanos - prepareCompleteNanos),
+                        nanosToMillis(recordCompleteNanos - batchStartNanos),
+                        slowestSectionKey,
+                        nanosToMillis(slowestSectionNanos)
+                );
+            }
             return new RecordedSectionBlasBuild(recording, preparedBuilds);
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             closePreparedBuildsSuppressing(ex, preparedBuilds);
@@ -376,6 +388,32 @@ final class RtAccelerationStructure implements AutoCloseable {
             RtAccelerationStructure sourceTlas,
             Collection<TlasInstance> instances
     ) {
+        return submitWorldTlasUpdateAsync(
+                device,
+                allocator,
+                commandContext,
+                scratchAlignmentBytes,
+                sourceTlas,
+                null,
+                instances
+        );
+    }
+
+    /**
+     * Records an update into a descriptor-safe recycled TLAS slot when one is
+     * available.  Keeping source and destination separate preserves the
+     * renderer's failure-atomic descriptor swap while avoiding per-update AS
+     * allocation once the bounded world slot ring is warm.
+     */
+    static WorldTlasBuildSubmission submitWorldTlasUpdateAsync(
+            VkDevice device,
+            long allocator,
+            RtCommandContext commandContext,
+            int scratchAlignmentBytes,
+            RtAccelerationStructure sourceTlas,
+            RtAccelerationStructure reusableDestinationTlas,
+            Collection<TlasInstance> instances
+    ) {
         Objects.requireNonNull(commandContext, "commandContext");
         Objects.requireNonNull(sourceTlas, "sourceTlas");
         PreparedTlasBuild preparedBuild = prepareTlas(
@@ -385,7 +423,8 @@ final class RtAccelerationStructure implements AutoCloseable {
                 instances,
                 "world TLAS update",
                 sourceTlas,
-                true
+                true,
+                reusableDestinationTlas
         );
         try {
             RtCommandContext.AsyncSubmission submission = commandContext.submitOneTimeAsync(preparedBuild::record);
@@ -550,18 +589,17 @@ final class RtAccelerationStructure implements AutoCloseable {
             return List.of(prepareTriangleGeometry(device, allocator, vertexPositions, indices, true));
         }
 
-        List<SectionTriangleMesh> geometryMeshes = mesh.splitByAlphaCutout();
-        List<PreparedTriangleGeometry> geometries = new ArrayList<>(geometryMeshes.size());
+        List<PreparedTriangleGeometry> geometries = new ArrayList<>(2);
         try {
-            for (SectionTriangleMesh geometryMesh : geometryMeshes) {
-                geometries.add(prepareTriangleGeometry(
-                        device,
-                        allocator,
-                        geometryMesh.vertexPositionsAsFloats(),
-                        geometryMesh.indices(),
-                        !geometryMesh.hasAlphaCutoutFaces()
-                ));
-            }
+            mesh.forEachTriangleGeometryByAlphaCutout((positions, geometryIndices, opaque) ->
+                    geometries.add(prepareTriangleGeometry(
+                            device,
+                            allocator,
+                            positions,
+                            geometryIndices,
+                            opaque
+                    ))
+            );
             return List.copyOf(geometries);
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             closeTriangleGeometriesSuppressing(ex, geometries);
@@ -954,6 +992,7 @@ final class RtAccelerationStructure implements AutoCloseable {
         private final List<TlasInstance> instances;
         private final RtAccelerationStructure sourceTlas;
         private final boolean update;
+        private final boolean recycledDestination;
         private boolean accelerationStructureReleased;
         private boolean closed;
 
@@ -964,7 +1003,8 @@ final class RtAccelerationStructure implements AutoCloseable {
                 long scratchAddress,
                 List<TlasInstance> instances,
                 RtAccelerationStructure sourceTlas,
-                boolean update
+                boolean update,
+                boolean recycledDestination
         ) {
             this.instanceBuffer = Objects.requireNonNull(instanceBuffer, "instanceBuffer");
             this.scratchBuffer = Objects.requireNonNull(scratchBuffer, "scratchBuffer");
@@ -976,6 +1016,7 @@ final class RtAccelerationStructure implements AutoCloseable {
             this.instances = List.copyOf(instances);
             this.sourceTlas = sourceTlas;
             this.update = update;
+            this.recycledDestination = recycledDestination;
             if (this.instances.isEmpty()) {
                 throw new IllegalArgumentException("prepared TLAS build must contain instances");
             }
@@ -1017,6 +1058,26 @@ final class RtAccelerationStructure implements AutoCloseable {
 
         private int instanceCount() {
             return instances.size();
+        }
+
+        private boolean update() {
+            return update;
+        }
+
+        private long sourceHandle() {
+            return sourceTlas == null ? 0L : sourceTlas.handle();
+        }
+
+        private long instanceBufferBytes() {
+            return instanceBuffer.sizeBytes();
+        }
+
+        private long scratchBufferBytes() {
+            return scratchBuffer.sizeBytes();
+        }
+
+        private boolean recycledDestination() {
+            return recycledDestination;
         }
 
         private RtAccelerationStructure releaseAccelerationStructure() {
@@ -1080,7 +1141,8 @@ final class RtAccelerationStructure implements AutoCloseable {
                 sourceInstances,
                 label,
                 null,
-                false
+                false,
+                null
         );
     }
 
@@ -1091,7 +1153,8 @@ final class RtAccelerationStructure implements AutoCloseable {
             Collection<TlasInstance> sourceInstances,
             String label,
             RtAccelerationStructure sourceTlas,
-            boolean update
+            boolean update,
+            RtAccelerationStructure reusableDestinationTlas
     ) {
         Objects.requireNonNull(device, "device");
         Objects.requireNonNull(sourceInstances, "sourceInstances");
@@ -1099,6 +1162,10 @@ final class RtAccelerationStructure implements AutoCloseable {
         if (update && (sourceTlas == null
                 || sourceTlas.type != KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR)) {
             throw new IllegalArgumentException("TLAS update requires a live top-level source acceleration structure");
+        }
+        if (reusableDestinationTlas != null
+                && reusableDestinationTlas.type != KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR) {
+            throw new IllegalArgumentException("reusable TLAS destination must be top-level");
         }
         if (allocator == 0L) {
             throw new IllegalArgumentException("allocator must not be null");
@@ -1147,14 +1214,23 @@ final class RtAccelerationStructure implements AutoCloseable {
             );
             validateBuildSizes(buildSizes);
 
-            tlas = createTopLevel(
-                    stack,
-                    device,
-                    allocator,
-                    buildSizes.accelerationStructureSize(),
-                    buildSizes.buildScratchSize(),
-                    scratchAlignmentBytes
-            );
+            boolean recycledDestination = reusableDestinationTlas != null
+                    && reusableDestinationTlas.storageBytes() >= buildSizes.accelerationStructureSize();
+            if (recycledDestination) {
+                tlas = reusableDestinationTlas;
+            } else {
+                if (reusableDestinationTlas != null) {
+                    reusableDestinationTlas.close();
+                }
+                tlas = createTopLevel(
+                        stack,
+                        device,
+                        allocator,
+                        buildSizes.accelerationStructureSize(),
+                        buildSizes.buildScratchSize(),
+                        scratchAlignmentBytes
+                );
+            }
             long requiredScratchBytes = update ? buildSizes.updateScratchSize() : buildSizes.buildScratchSize();
             scratchBuffer = RtGpuBuffer.createDeviceAddressBuffer(
                     device,
@@ -1170,7 +1246,8 @@ final class RtAccelerationStructure implements AutoCloseable {
                     scratchAddress,
                     instances,
                     sourceTlas,
-                    update
+                    update,
+                    recycledDestination
             );
             instanceBuffer = null;
             scratchBuffer = null;
@@ -1482,7 +1559,7 @@ final class RtAccelerationStructure implements AutoCloseable {
     private static void writeTlasInstance(VkAccelerationStructureInstanceKHR target, TlasInstance instance) {
         writeAffineTransform(target.transform(), instance.transform());
         target.instanceCustomIndex(instance.customIndex())
-                .mask(INSTANCE_MASK_ALL)
+                .mask(instance.visibilityMask())
                 .instanceShaderBindingTableRecordOffset(0)
                 .flags(KHRAccelerationStructure.VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR)
                 .accelerationStructureReference(instance.blasDeviceAddress());
@@ -1977,6 +2054,11 @@ final class RtAccelerationStructure implements AutoCloseable {
                 return new CompletedWorldTlasBuild(
                         result,
                         preparedBuild.instanceCount(),
+                        preparedBuild.update(),
+                        preparedBuild.sourceHandle(),
+                        preparedBuild.instanceBufferBytes(),
+                        preparedBuild.scratchBufferBytes(),
+                        preparedBuild.recycledDestination(),
                         System.nanoTime() - submittedNanos
                 );
             } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
@@ -2011,12 +2093,23 @@ final class RtAccelerationStructure implements AutoCloseable {
     record CompletedWorldTlasBuild(
             RtAccelerationStructure accelerationStructure,
             int instanceCount,
+            boolean update,
+            long sourceHandle,
+            long instanceBufferBytes,
+            long scratchBufferBytes,
+            boolean recycledDestination,
             long elapsedNanos
     ) {
         CompletedWorldTlasBuild {
             accelerationStructure = Objects.requireNonNull(accelerationStructure, "accelerationStructure");
             if (instanceCount <= 0) {
                 throw new IllegalArgumentException("completed TLAS instance count must be positive");
+            }
+            if (update != (sourceHandle != 0L)) {
+                throw new IllegalArgumentException("completed TLAS update source must match update mode");
+            }
+            if (instanceBufferBytes <= 0L || scratchBufferBytes <= 0L) {
+                throw new IllegalArgumentException("completed TLAS transient buffers must be positive");
             }
             if (elapsedNanos < 0L) {
                 throw new IllegalArgumentException("completed TLAS elapsed time must not be negative");
@@ -2075,7 +2168,8 @@ final class RtAccelerationStructure implements AutoCloseable {
     record TlasInstance(
             long blasDeviceAddress,
             DynamicMeshInstance.AffineTransform transform,
-            int customIndex
+            int customIndex,
+            int visibilityMask
     ) {
         TlasInstance {
             if (blasDeviceAddress == 0L) {
@@ -2085,6 +2179,17 @@ final class RtAccelerationStructure implements AutoCloseable {
             if (customIndex < 0 || customIndex > MAX_INSTANCE_CUSTOM_INDEX) {
                 throw new IllegalArgumentException("TLAS instance custom index outside 24-bit range: " + customIndex);
             }
+            if (visibilityMask < INSTANCE_MASK_NONE || visibilityMask > INSTANCE_MASK_ALL) {
+                throw new IllegalArgumentException("TLAS instance visibility mask outside 8-bit range: " + visibilityMask);
+            }
+        }
+
+        TlasInstance(
+                long blasDeviceAddress,
+                DynamicMeshInstance.AffineTransform transform,
+                int customIndex
+        ) {
+            this(blasDeviceAddress, transform, customIndex, INSTANCE_MASK_ALL);
         }
 
         TlasInstance(
@@ -2101,7 +2206,8 @@ final class RtAccelerationStructure implements AutoCloseable {
                             0.0F, 1.0F, 0.0F, translateY,
                             0.0F, 0.0F, 1.0F, translateZ
                     ),
-                    customIndex
+                    customIndex,
+                    INSTANCE_MASK_ALL
             );
         }
 
@@ -2119,6 +2225,19 @@ final class RtAccelerationStructure implements AutoCloseable {
 
         static TlasInstance identity(long blasDeviceAddress) {
             return new TlasInstance(blasDeviceAddress, 0.0f, 0.0f, 0.0f, 0);
+        }
+
+        static TlasInstance inactive(long placeholderBlasDeviceAddress) {
+            return new TlasInstance(
+                    placeholderBlasDeviceAddress,
+                    new DynamicMeshInstance.AffineTransform(
+                            1.0F, 0.0F, 0.0F, 0.0F,
+                            0.0F, 1.0F, 0.0F, 0.0F,
+                            0.0F, 0.0F, 1.0F, 0.0F
+                    ),
+                    0,
+                    INSTANCE_MASK_NONE
+            );
         }
 
         static TlasInstance section(SectionKey key, long blasDeviceAddress, int customIndex) {

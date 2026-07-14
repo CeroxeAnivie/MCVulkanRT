@@ -2,6 +2,8 @@
 #extension GL_EXT_ray_tracing : require
 
 layout(set = 0, binding = 0) uniform accelerationStructureEXT sceneTlas;
+/* Static terrain and animated ModelPart instances update through separate TLAS lanes. */
+layout(set = 0, binding = 8) uniform accelerationStructureEXT dynamicTlas;
 layout(set = 0, binding = 1, rgba8) uniform writeonly image2D outputImage;
 
 layout(location = 0) rayPayloadEXT vec4 payload;
@@ -15,6 +17,7 @@ layout(set = 0, binding = 4, std430) readonly buffer FrameUniformBuffer
     uvec4 frameInfo;
     uvec2 frameSequence;
     uvec2 reserved;
+    vec4 environmentTime;
 } frame;
 
 layout(set = 0, binding = 7, std430) readonly buffer DynamicSceneBuffer
@@ -51,6 +54,9 @@ layout(set = 0, binding = 7, std430) readonly buffer DynamicSceneBuffer
     vec4 weatherColumnBounds[256];
     vec4 weatherColumnData[256];
     uvec4 weatherColumnMeta[256];
+    uvec4 particleTileInfo;
+    uvec4 particleTileRanges[576];
+    uvec4 particleTileIndices[4096];
 } dynamicScene;
 
 const uint WORLD_MODE = 0u;
@@ -143,7 +149,7 @@ vec3 applyWorldFog(vec3 color, float travelDistance)
         dynamicScene.fogDistances0.w
     );
     float fog = max(terrainFog, renderFog);
-    float alpha = dynamicScene.environmentTime.z > 0.0 ? dynamicScene.environmentTime.z : 1.0;
+    float alpha = frame.environmentTime.z > 0.0 ? frame.environmentTime.z : 1.0;
     return mix(color, dynamicScene.fogColorFlags.rgb, clamp(fog * alpha, 0.0, 1.0));
 }
 
@@ -337,7 +343,25 @@ vec4 shadeDynamicScene(vec3 rayOrigin, vec3 rayDirection, float maxHitT, out flo
     }
 
     uint particleCount = min(dynamicScene.counts.y, MAX_DYNAMIC_PARTICLES);
-    for (uint index = 0u; index < particleCount; index++) {
+    bool fullParticleScan = dynamicScene.particleTileInfo.w != 0u;
+    uvec4 particleTileRange = uvec4(0u);
+    if (!fullParticleScan) {
+        uint tileX = min(gl_LaunchIDEXT.x * dynamicScene.particleTileInfo.x / max(gl_LaunchSizeEXT.x, 1u), dynamicScene.particleTileInfo.x - 1u);
+        uint tileY = min(gl_LaunchIDEXT.y * dynamicScene.particleTileInfo.y / max(gl_LaunchSizeEXT.y, 1u), dynamicScene.particleTileInfo.y - 1u);
+        particleTileRange = dynamicScene.particleTileRanges[tileY * dynamicScene.particleTileInfo.x + tileX];
+    }
+    uint particleCandidateCount = fullParticleScan ? particleCount : particleTileRange.y;
+    for (uint candidate = 0u; candidate < particleCandidateCount; candidate++) {
+        uint index = candidate;
+        if (!fullParticleScan) {
+            uint packedReference = particleTileRange.x + candidate;
+            uvec4 packedIndices = dynamicScene.particleTileIndices[packedReference >> 2u];
+            uint lane = packedReference & 3u;
+            index = lane == 0u ? packedIndices.x : lane == 1u ? packedIndices.y : lane == 2u ? packedIndices.z : packedIndices.w;
+        }
+        if (index >= particleCount) {
+            continue;
+        }
         vec4 positionSize = dynamicScene.particlePositionSize[index];
         uvec4 colorKind = dynamicScene.particleColorKind[index];
         float alpha = unpackAlpha8(colorKind.x);
@@ -455,13 +479,37 @@ void main()
     vec4 terrainPayload = payload;
     float mediumTravelDistance = terrainPayload.a > 0.0 ? terrainPayload.a : rayTMax;
     if (frame.frameInfo.z == WORLD_MODE) {
+        /*
+         * The dynamic traversal is clipped at the terrain hit. This preserves
+         * opaque terrain occlusion while keeping high-churn entity transforms
+         * out of the persistent terrain TLAS.
+         */
+        payload = terrainPayload;
+        traceRayEXT(
+            dynamicTlas,
+            gl_RayFlagsNoneEXT,
+            0xff,
+            0,
+            0,
+            0,
+            rayOrigin,
+            0.001,
+            rayDirection,
+            terrainPayload.a > 0.0 ? terrainPayload.a : rayTMax,
+            0
+        );
+        if (payload.a > 0.0 && (terrainPayload.a <= 0.0 || payload.a < terrainPayload.a)) {
+            terrainPayload = payload;
+        }
         float terrainHitT = terrainPayload.a > 0.0 ? terrainPayload.a : rayTMax;
+#ifndef MCVULKANRT_DISABLE_DYNAMIC_ANALYTIC_LOOP
         float dynamicHitT;
         vec4 dynamicPayload = shadeDynamicScene(rayOrigin, rayDirection, terrainHitT, dynamicHitT);
         if (dynamicPayload.a > 0.0) {
             terrainPayload.rgb = mix(terrainPayload.rgb, dynamicPayload.rgb, clamp(dynamicPayload.a, 0.0, 1.0));
             mediumTravelDistance = min(mediumTravelDistance, dynamicHitT);
         }
+#endif
         terrainPayload.rgb = applyWorldFog(terrainPayload.rgb, mediumTravelDistance);
         terrainPayload.rgb = applyCameraMediumFog(terrainPayload.rgb, mediumTravelDistance);
     }

@@ -92,11 +92,10 @@ public final class DynamicMeshInstance {
             float m20, float m21, float m22, float m23
     ) {
         public AffineTransform {
-            float[] values = {m00, m01, m02, m03, m10, m11, m12, m13, m20, m21, m22, m23};
-            for (float value : values) {
-                if (!Float.isFinite(value)) {
-                    throw new IllegalArgumentException("dynamic mesh instance transform must be finite");
-                }
+            if (!Float.isFinite(m00) || !Float.isFinite(m01) || !Float.isFinite(m02) || !Float.isFinite(m03)
+                    || !Float.isFinite(m10) || !Float.isFinite(m11) || !Float.isFinite(m12) || !Float.isFinite(m13)
+                    || !Float.isFinite(m20) || !Float.isFinite(m21) || !Float.isFinite(m22) || !Float.isFinite(m23)) {
+                throw new IllegalArgumentException("dynamic mesh instance transform must be finite");
             }
             float determinant = m00 * (m11 * m22 - m12 * m21)
                     - m01 * (m10 * m22 - m12 * m20)

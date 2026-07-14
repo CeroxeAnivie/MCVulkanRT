@@ -115,6 +115,19 @@ tasks.register('sceneDatabaseSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabaseSelfTest'
 }
 
+tasks.register('compiledSectionSnapshotInboxSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs worker-to-render-thread compiled section generation transfer checks.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.bridge.CompiledSectionSnapshotInboxSelfTest'
+}
+
+tasks.register('rtStableSceneCoverageSelfTest', JavaExec) {
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RtStableSceneCoverageSelfTest'
+}
+
 tasks.register('rtTextureCatalogSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs dependency-free self checks for RT texture UV vertex-order matching.'
@@ -219,6 +232,15 @@ tasks.register('rtFirstFrontCausalityRecorderSelfTest', JavaExec) {
     jvmArgs '-Dmcvulkanrt.takeoverFlightRecorder.enabled=true'
 }
 
+tasks.register('rtSceneCausalityRecorderSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies allocation-free full terrain-to-presentation smoke causality capture.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RtSceneCausalityRecorderSelfTest'
+    jvmArgs '-Dmcvulkanrt.takeoverFlightRecorder.enabled=true'
+}
+
 tasks.register('dynamicRenderSceneCollectorSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs dependency-free high-pressure self checks for non-terrain dynamic scene collection.'
@@ -305,6 +327,46 @@ tasks.register('rtCoreSelfTest', JavaExec) {
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.RtCoreSelfTest'
+}
+
+tasks.register('renderSystemFenceTaskDiagnosticsSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Checks smoke-only RenderSystem fenced-task causality instrumentation.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.diagnostics.RenderSystemFenceTaskDiagnosticsSelfTest'
+}
+
+tasks.register('frameLowFpsWindowSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies the 200 ms completed-frame HUD average and independent 250 ms JFR low-FPS gate.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.FrameLowFpsWindowSelfTest'
+}
+
+tasks.register('vulkanSurfaceFrameTransactionSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies delayed Vulkan swapchain acquire ownership and recovery contracts.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.VulkanSurfaceFrameTransactionSelfTest'
+}
+
+tasks.register('vulkanPresentImageLedgerSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies WSI present-image credit returns only on subsequent Vulkan acquire.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.VulkanPresentImageLedgerSelfTest'
+}
+
+tasks.register('vulkanSwapchainImagePolicySelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies capability-clamped RT Vulkan swapchain queue-depth policy.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.VulkanSwapchainImagePolicySelfTest'
 }
 
 tasks.register('rtNativeMicroSceneSelfTest', JavaExec) {
@@ -411,7 +473,18 @@ tasks.register('rtPresentationBridgeSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.RtPresentationBridgeSelfTest'
 }
 
+tasks.register('chunkSectionExtractorSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies conservative sparse vanilla-AO light dependency capture.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.bridge.ChunkSectionExtractorSelfTest'
+}
+
 tasks.named('check') {
+    dependsOn tasks.named('chunkSectionExtractorSelfTest')
+    dependsOn tasks.named('compiledSectionSnapshotInboxSelfTest')
+    dependsOn tasks.named('rtStableSceneCoverageSelfTest')
     dependsOn tasks.named('renderObservationHooksSelfTest')
     dependsOn tasks.named('dynamicRenderSceneCollectorSelfTest')
     dependsOn tasks.named('vanillaItemRenderStateAdapterSelfTest')
@@ -427,6 +500,9 @@ tasks.named('check') {
     dependsOn tasks.named('smokeAutoWorldLoaderSelfTest')
     dependsOn tasks.named('rtResourceScopeSelfTest')
     dependsOn tasks.named('rtCoreSelfTest')
+    dependsOn tasks.named('frameLowFpsWindowSelfTest')
+    dependsOn tasks.named('vulkanSurfaceFrameTransactionSelfTest')
+    dependsOn tasks.named('vulkanSwapchainImagePolicySelfTest')
     dependsOn tasks.named('rtPresentationBridgeSelfTest')
     dependsOn tasks.named('sceneDatabaseSelfTest')
     dependsOn tasks.named('rtTextureCatalogSelfTest')

@@ -1,0 +1,254 @@
+package top.ceroxe.mcvulkanrt.bridge;
+
+import net.minecraft.client.renderer.chunk.RenderSectionRegion;
+import net.minecraft.core.SectionPos;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
+import top.ceroxe.mcvulkanrt.renderer.SectionLifecycleFlightRecorder;
+import top.ceroxe.mcvulkanrt.renderer.scene.RtSectionGeometryParityRecorder;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * Persistent immutable-source lane for ACTIVE RT fallback extraction.
+ *
+ * <p>{@code LevelExtractor} already creates the same immutable 3x3x3
+ * {@link RenderSectionRegion} that vanilla's {@code CompileTask} consumes.
+ * This lane receives that existing source and performs only voxel/material/tint
+ * extraction on bounded workers. Recreating a second region from a
+ * {@code ClientLevel} would duplicate SectionCopy allocations on Minecraft's
+ * render thread, which is neither a safe fallback nor a useful correctness
+ * boundary.</p>
+ */
+final class AsyncRtSectionSnapshotPipeline {
+    private static final int WORKERS = 2;
+    private static final int MAX_QUEUED_JOBS = 256;
+
+    private final ChunkSectionExtractor extractor;
+    private final ThreadPoolExecutor workers;
+    private final ConcurrentHashMap<SectionKey, Long> latestVersion = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<SectionKey, CompletedSnapshot> completed = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<SectionKey, Long> failed = new ConcurrentHashMap<>();
+    private final AtomicLong versions = new AtomicLong();
+    private final AtomicLong submitted = new AtomicLong();
+    private final AtomicLong rejected = new AtomicLong();
+    private final AtomicLong workerCompleted = new AtomicLong();
+    private final AtomicLong superseded = new AtomicLong();
+    private final AtomicLong failures = new AtomicLong();
+    private final AtomicLong sourceAdmissionNanos = new AtomicLong();
+    private final AtomicLong workerNanos = new AtomicLong();
+
+    AsyncRtSectionSnapshotPipeline(ChunkSectionExtractor extractor) {
+        this.extractor = extractor;
+        workers = new ThreadPoolExecutor(
+                WORKERS,
+                WORKERS,
+                0L,
+                TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(MAX_QUEUED_JOBS),
+                new SnapshotWorkerFactory(),
+                new ThreadPoolExecutor.AbortPolicy()
+        );
+    }
+
+    /**
+     * Transfers one immutable LevelExtractor source into the renderer-owned
+     * worker queue. The caller has already paid vanilla's mandatory source-copy
+     * cost; this method must remain O(1) and must not inspect ClientLevel.
+     */
+    CaptureSubmission submitExistingRegion(SectionKey key, RenderSectionRegion region) {
+        if (key == null || region == null) {
+            return new CaptureSubmission(Set.of(), key == null ? Set.of() : Set.of(key));
+        }
+        long admissionStart = System.nanoTime();
+        try {
+            if (workers.getQueue().remainingCapacity() == 0) {
+                rejected.incrementAndGet();
+                return new CaptureSubmission(Set.of(), Set.of(key));
+            }
+            long version = versions.incrementAndGet();
+            latestVersion.put(key, version);
+            try {
+                workers.execute(() -> extract(region, key, version));
+                submitted.incrementAndGet();
+                return new CaptureSubmission(Set.of(key), Set.of());
+            } catch (RuntimeException rejectedExecution) {
+                latestVersion.remove(key, version);
+                rejected.incrementAndGet();
+                return new CaptureSubmission(Set.of(), Set.of(key));
+            }
+        } finally {
+            sourceAdmissionNanos.addAndGet(System.nanoTime() - admissionStart);
+        }
+    }
+
+    /** A current worker or completed source owns this key until it is drained or superseded. */
+    boolean hasCurrentSource(SectionKey key) {
+        return key != null && latestVersion.containsKey(key);
+    }
+
+    /**
+     * Returns completed immutable work only for the current target. Results for
+     * temporarily hidden sections deliberately remain owned by this pipeline.
+     */
+    Map<SectionKey, SectionVoxelSnapshot> drainForTarget(Set<SectionKey> target) {
+        if (target == null || target.isEmpty() || completed.isEmpty()) {
+            return Map.of();
+        }
+        List<CompletedSnapshot> drained = new ArrayList<>();
+        for (SectionKey key : target) {
+            CompletedSnapshot candidate = completed.get(key);
+            if (candidate == null || latestVersion.getOrDefault(key, -1L) != candidate.version()) {
+                continue;
+            }
+            if (completed.remove(key, candidate)) {
+                latestVersion.remove(key, candidate.version());
+                drained.add(candidate);
+            }
+        }
+        if (drained.isEmpty()) {
+            return Map.of();
+        }
+        drained.sort(Comparator
+                .comparingInt((CompletedSnapshot snapshot) -> snapshot.key().x())
+                .thenComparingInt(snapshot -> snapshot.key().y())
+                .thenComparingInt(snapshot -> snapshot.key().z()));
+        Map<SectionKey, SectionVoxelSnapshot> result = new LinkedHashMap<>(drained.size());
+        for (CompletedSnapshot snapshot : drained) {
+            result.put(snapshot.key(), snapshot.snapshot());
+        }
+        return Map.copyOf(result);
+    }
+
+    /** Worker failures retain their key until the render thread performs the safe fallback. */
+    Set<SectionKey> drainFailuresForTarget(Set<SectionKey> target) {
+        if (target == null || target.isEmpty() || failed.isEmpty()) {
+            return Set.of();
+        }
+        java.util.LinkedHashSet<SectionKey> result = new java.util.LinkedHashSet<>();
+        for (SectionKey key : target) {
+            Long version = failed.get(key);
+            if (version != null && latestVersion.getOrDefault(key, -1L) == version && failed.remove(key, version)) {
+                latestVersion.remove(key, version);
+                result.add(key);
+            }
+        }
+        return Set.copyOf(result);
+    }
+
+    void reset() {
+        workers.getQueue().clear();
+        latestVersion.clear();
+        completed.clear();
+        failed.clear();
+        versions.set(0L);
+    }
+
+    String exchangeTelemetry() {
+        return "asyncFallbackSnapshot{queued=" + workers.getQueue().size()
+                + ", completedPending=" + completed.size()
+                + ", submitted=" + submitted.getAndSet(0L)
+                + ", rejected=" + rejected.getAndSet(0L)
+                + ", workerCompleted=" + workerCompleted.getAndSet(0L)
+                + ", superseded=" + superseded.getAndSet(0L)
+                + ", failures=" + failures.getAndSet(0L)
+                + ", sourceAdmissionMicros=" + sourceAdmissionNanos.getAndSet(0L) / 1_000L
+                + ", workerMicros=" + workerNanos.getAndSet(0L) / 1_000L + '}';
+    }
+
+    private void extract(RenderSectionRegion region, SectionKey key, long version) {
+        long start = System.nanoTime();
+        try {
+            SectionVoxelSnapshot snapshot = extractor.extractCompiledSection(
+                    region,
+                    SectionPos.of(key.x(), key.y(), key.z())
+            );
+            // The async Region path is the normal RT source lane during takeover.
+            // Record it as the fallback-side payload so smoke can compare source
+            // and generated mesh for the exact section that reaches the worker.
+            RtSectionGeometryParityRecorder.recordFallbackSnapshot(snapshot);
+            SectionLifecycleFlightRecorder.record(
+                    SectionLifecycleFlightRecorder.STAGE_SOURCE_CAPTURED,
+                    SectionLifecycleFlightRecorder.SOURCE_ASYNC_FALLBACK,
+                    SectionLifecycleFlightRecorder.OUTCOME_ACCEPTED,
+                    snapshot, version, -1L, -1L, 0, workers.getQueue().size(), snapshot.primitivePayloadBytes()
+            );
+            if (latestVersion.getOrDefault(key, -1L) != version) {
+                SectionLifecycleFlightRecorder.record(
+                        SectionLifecycleFlightRecorder.STAGE_SOURCE_REJECTED,
+                        SectionLifecycleFlightRecorder.SOURCE_ASYNC_FALLBACK,
+                        SectionLifecycleFlightRecorder.OUTCOME_STALE,
+                        snapshot, version, -1L, latestVersion.getOrDefault(key, -1L),
+                        0, workers.getQueue().size(), 0L
+                );
+                superseded.incrementAndGet();
+                return;
+            }
+            completed.merge(
+                    key,
+                    new CompletedSnapshot(key, version, snapshot),
+                    (left, right) -> left.version() >= right.version() ? left : right
+            );
+            workerCompleted.incrementAndGet();
+            SectionLifecycleFlightRecorder.record(
+                    SectionLifecycleFlightRecorder.STAGE_SOURCE_PUBLISHED,
+                    SectionLifecycleFlightRecorder.SOURCE_ASYNC_FALLBACK,
+                    SectionLifecycleFlightRecorder.OUTCOME_ACCEPTED,
+                    snapshot, version, -1L, -1L, 0, completed.size(), 0L
+            );
+        } catch (RuntimeException | LinkageError failure) {
+            failures.incrementAndGet();
+            if (latestVersion.getOrDefault(key, -1L) == version) {
+                failed.put(key, version);
+            }
+        } finally {
+            workerNanos.addAndGet(System.nanoTime() - start);
+        }
+    }
+
+    private record CompletedSnapshot(SectionKey key, long version, SectionVoxelSnapshot snapshot) {
+    }
+
+    /** Immutable capture decision used to retain rejected work without a render-thread fallback. */
+    record CaptureSubmission(Set<SectionKey> accepted, Set<SectionKey> rejected) {
+        CaptureSubmission {
+            accepted = Set.copyOf(accepted);
+            rejected = Set.copyOf(rejected);
+            for (SectionKey key : accepted) {
+                if (rejected.contains(key)) {
+                    throw new IllegalArgumentException("a section cannot be both accepted and rejected");
+                }
+            }
+        }
+
+        boolean acceptedAny() {
+            return !accepted.isEmpty();
+        }
+
+        boolean rejectedAny() {
+            return !rejected.isEmpty();
+        }
+    }
+
+    private static final class SnapshotWorkerFactory implements ThreadFactory {
+        private final AtomicLong sequence = new AtomicLong();
+
+        @Override
+        public Thread newThread(Runnable runnable) {
+            Thread thread = new Thread(runnable, "MCVulkanRT-Snapshot-" + sequence.incrementAndGet());
+            thread.setDaemon(true);
+            return thread;
+        }
+    }
+}

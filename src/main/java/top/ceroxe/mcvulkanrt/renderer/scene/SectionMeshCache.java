@@ -12,6 +12,9 @@ public final class SectionMeshCache {
     private final SceneCacheBudget budget;
     private final Map<SectionKey, SectionTriangleMesh> sections = new LinkedHashMap<>(16, 0.75f, true);
     private final Set<SectionKey> knownRenderableSections = new LinkedHashSet<>();
+    /* Published only when membership changes; readers must never copy this hot set per frame. */
+    private RenderableSectionsSnapshot publishedRenderableSections =
+            new RenderableSectionsSnapshot(0L, Set.of());
     private long appliedBatches;
     private long builtSections;
     private long removedSections;
@@ -69,6 +72,7 @@ public final class SectionMeshCache {
                 sections.clear();
                 knownRenderableRevision++;
                 knownRenderableSections.clear();
+                publishRenderableSections();
                 cachedEstimatedBytes = 0L;
                 fullResyncClears++;
             } else {
@@ -131,13 +135,38 @@ public final class SectionMeshCache {
 
     public RenderableSectionsSnapshot snapshotKnownRenderableSections() {
         synchronized (lock) {
-            return new RenderableSectionsSnapshot(knownRenderableRevision, knownRenderableSections);
+            return publishedRenderableSections;
         }
     }
 
     public Set<SectionKey> snapshotCachedSectionKeys() {
         synchronized (lock) {
             return Set.copyOf(sections.keySet());
+        }
+    }
+
+    /**
+     * Releases CPU geometry after native exact-BLAS ownership is observable.
+     * The renderable-key ledger intentionally remains: it records that the
+     * section has a valid renderer representation, while RendererCore uses
+     * native ownership (rather than this cache) to decide whether a rebuild is
+     * required after eviction or device loss.
+     */
+    public int releaseTransferredToRt(Set<SectionKey> activeSectionKeys) {
+        Objects.requireNonNull(activeSectionKeys, "activeSectionKeys");
+        if (activeSectionKeys.isEmpty()) {
+            return 0;
+        }
+        synchronized (lock) {
+            int released = 0;
+            for (SectionKey key : activeSectionKeys) {
+                SectionTriangleMesh removed = sections.remove(key);
+                if (removed != null) {
+                    cachedEstimatedBytes = Math.max(0L, cachedEstimatedBytes - removed.estimatedBytes());
+                    released++;
+                }
+            }
+            return released;
         }
     }
 
@@ -227,6 +256,7 @@ public final class SectionMeshCache {
         }
         if (wasRenderable != isRenderable) {
             knownRenderableRevision++;
+            publishRenderableSections();
         }
         cachedEstimatedBytes += mesh.estimatedBytes();
         peakCachedEstimatedBytes = Math.max(peakCachedEstimatedBytes, cachedEstimatedBytes);
@@ -240,11 +270,19 @@ public final class SectionMeshCache {
                 cachedEstimatedBytes -= removed.estimatedBytes();
                 removedInBatch++;
             }
-            if (knownRenderableSections.remove(key)) {
-                knownRenderableRevision++;
+        if (knownRenderableSections.remove(key)) {
+            knownRenderableRevision++;
+            publishRenderableSections();
             }
         }
         return removedInBatch;
+    }
+
+    private void publishRenderableSections() {
+        publishedRenderableSections = new RenderableSectionsSnapshot(
+                knownRenderableRevision,
+                Set.copyOf(knownRenderableSections)
+        );
     }
 
     private int evictUntilWithinBudget(Set<SectionKey> protectedKeys) {
@@ -338,7 +376,7 @@ public final class SectionMeshCache {
             if (revision < 0L) {
                 throw new IllegalArgumentException("renderable section revision must not be negative");
             }
-            sectionKeys = Set.copyOf(sectionKeys);
+            sectionKeys = Objects.requireNonNull(sectionKeys, "sectionKeys");
         }
     }
 
