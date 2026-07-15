@@ -1,20 +1,35 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.mojang.blaze3d.PrimitiveTopology;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.Model;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.font.TextRenderable;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
 import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.util.FormattedCharSequence;
+import net.minecraft.client.resources.model.geometry.BakedQuad;
+import net.minecraft.client.renderer.item.ItemStackRenderState;
+import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.shapes.VoxelShape;
 import org.joml.Matrix4f;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAsset;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
+import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAssetIdAllocator;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftFramePacingPolicy;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverTimeline;
+import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
+import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -34,6 +49,7 @@ public final class VanillaSubmitCaptureContext {
     private static final long ENTITY_MODEL_NAMESPACE = 0x0400_0000_0000_0000L;
     private static final long BLOCK_ENTITY_MODEL_NAMESPACE = 0x0500_0000_0000_0000L;
     private static final int MAX_MODELS_PER_OWNER = 256;
+    private static final int MAX_FEATURES_PER_OWNER = 4_096;
     private static final int MAX_CUBES_PER_MODEL = 65_536;
     private static final Object LOCK = new Object();
     private static final IdentityHashMap<Object, Owner> OWNERS = new IdentityHashMap<>();
@@ -46,6 +62,9 @@ public final class VanillaSubmitCaptureContext {
             RenderObservationHooks::dynamicPrimitive;
     private static Consumer<DynamicRenderScene.DynamicModelInstance> modelInstanceSink =
             RenderObservationHooks::dynamicModelInstance;
+    private static Consumer<DynamicRenderScene.BillboardParticle> particleSink =
+            RenderObservationHooks::dynamicParticle;
+    private static Consumer<DynamicRenderScene.Beam> beamSink = RenderObservationHooks::dynamicBeam;
     private static boolean testSinkInstalled;
     private static long frameEpoch;
     private static long smokeCaptureWindowStartNanos;
@@ -207,6 +226,136 @@ public final class VanillaSubmitCaptureContext {
         }
     }
 
+    /** Adds a raw vanilla item-quad submission to the current owner's stable RT model lane. */
+    public static void captureSubmittedItem(
+            PoseStack poseStack,
+            ItemDisplayContext displayContext,
+            int lightCoords,
+            int[] tintLayers,
+            List<BakedQuad> quads,
+            ItemStackRenderState.FoilType foilType
+    ) {
+        Session session = ACTIVE_SESSIONS.get().peek();
+        if (session == null || session.owner == null || session.handDiagnostic != null) {
+            return;
+        }
+        VanillaItemRenderStateAdapter.SubmittedQuadCapture capture =
+                VanillaItemRenderStateAdapter.captureSubmittedQuads(
+                        displayContext,
+                        poseStack,
+                        tintLayers,
+                        quads,
+                        foilType
+                );
+        if (capture == null) {
+            return;
+        }
+        session.captureSubmittedItem(capture, lightCoords);
+    }
+
+    public static void captureFlame(PoseStack poseStack, EntityRenderState state, float rotationX, float rotationY,
+                                    float rotationZ, float rotationW) {
+        Session session = activeFeatureSession();
+        if (session == null) {
+            return;
+        }
+        session.captureFlame(poseStack, state, rotationX, rotationY, rotationZ, rotationW);
+    }
+
+    public static void captureLeash(EntityRenderState.LeashState leashState) {
+        Session session = activeFeatureSession();
+        if (session != null) {
+            session.captureLeash(leashState);
+        }
+    }
+
+    public static void captureGizmoLine(Vec3 start, Vec3 end, int rgba8, float width) {
+        Session session = activeFeatureSession();
+        if (session != null) {
+            session.captureGizmoLine(start, end, rgba8, width);
+        }
+    }
+
+    public static void captureGizmoPoint(Vec3 position, int rgba8, float size) {
+        Session session = activeFeatureSession();
+        if (session != null) {
+            session.captureGizmoPoint(position, rgba8, size);
+        }
+    }
+
+    public static void captureGizmoQuad(Vec3 a, Vec3 b, Vec3 c, Vec3 d, int rgba8) {
+        CapturingVertexConsumer vertices = new CapturingVertexConsumer();
+        addGizmoVertex(vertices, a, rgba8); addGizmoVertex(vertices, b, rgba8);
+        addGizmoVertex(vertices, c, rgba8); addGizmoVertex(vertices, d, rgba8);
+        Session session = activeFeatureSession();
+        if (session != null) session.captureCustomGeometry(vertices.toMesh(PrimitiveTopology.QUADS));
+    }
+
+    public static void captureGizmoFan(Vec3[] points, int rgba8) {
+        if (points == null || points.length < 3) return;
+        CapturingVertexConsumer vertices = new CapturingVertexConsumer();
+        for (Vec3 point : points) addGizmoVertex(vertices, point, rgba8);
+        Session session = activeFeatureSession();
+        if (session != null) session.captureCustomGeometry(vertices.toMesh(PrimitiveTopology.TRIANGLE_FAN));
+    }
+
+    private static void addGizmoVertex(CapturingVertexConsumer vertices, Vec3 point, int rgba8) {
+        vertices.addVertex((float) point.x, (float) point.y, (float) point.z).setColor(rgba8);
+    }
+
+    public static void captureShapeOutline(PoseStack poseStack, VoxelShape shape, int rgba8, float width) {
+        Session session = activeFeatureSession();
+        if (session != null) {
+            session.captureShapeOutline(poseStack, shape, rgba8, width);
+        }
+    }
+
+    public static void captureCustomGeometry(
+            PoseStack poseStack,
+            RenderType renderType,
+            SubmitNodeCollector.CustomGeometryRenderer renderer
+    ) {
+        Session session = activeFeatureSession();
+        if (session == null || renderType.isOutline()) {
+            return;
+        }
+        CapturingVertexConsumer vertices = new CapturingVertexConsumer();
+        renderer.render(poseStack.last().copy(), vertices);
+        session.captureCustomGeometry(vertices.toMesh(renderType.primitiveTopology()));
+    }
+
+    public static void captureText(
+            PoseStack poseStack,
+            FormattedCharSequence text,
+            float x,
+            float y,
+            boolean dropShadow,
+            Font.DisplayMode displayMode,
+            int lightCoords,
+            int color
+    ) {
+        Session session = activeFeatureSession();
+        if (session == null) {
+            return;
+        }
+        Font font = Minecraft.getInstance().font;
+        Font.PreparedText prepared = font.prepareText(text, x, y, color, dropShadow,
+                displayMode == Font.DisplayMode.SEE_THROUGH, 0);
+        CapturingVertexConsumer vertices = new CapturingVertexConsumer();
+        prepared.visit(new Font.GlyphVisitor() {
+            @Override
+            public void acceptRenderable(TextRenderable renderable) {
+                renderable.render(poseStack.last().pose(), vertices, color, dropShadow);
+            }
+        });
+        session.captureCustomGeometry(vertices.toMesh(PrimitiveTopology.QUADS));
+    }
+
+    private static Session activeFeatureSession() {
+        Session session = ACTIVE_SESSIONS.get().peek();
+        return session == null || session.owner == null || session.handDiagnostic != null ? null : session;
+    }
+
     static int registeredOwnerCount() {
         synchronized (LOCK) {
             return OWNERS.size();
@@ -312,9 +461,13 @@ public final class VanillaSubmitCaptureContext {
         recordSmokeStage(profile, SmokeStage.ID_VALIDATION, stageStart);
         Consumer<DynamicRenderScene.DynamicPrimitive> sink;
         Consumer<DynamicRenderScene.DynamicModelInstance> modelSink;
+        Consumer<DynamicRenderScene.BillboardParticle> particleConsumer;
+        Consumer<DynamicRenderScene.Beam> beamConsumer;
         synchronized (LOCK) {
             sink = primitiveSink;
             modelSink = modelInstanceSink;
+            particleConsumer = particleSink;
+            beamConsumer = beamSink;
         }
         stageStart = profile ? System.nanoTime() : 0L;
         for (DynamicRenderScene.DynamicPrimitive primitive : committed) {
@@ -322,6 +475,12 @@ public final class VanillaSubmitCaptureContext {
         }
         for (DynamicRenderScene.DynamicModelInstance instance : committedModelInstances) {
             modelSink.accept(instance);
+        }
+        for (DynamicRenderScene.BillboardParticle particle : session.pendingParticles) {
+            particleConsumer.accept(particle);
+        }
+        for (DynamicRenderScene.Beam beam : session.pendingBeams) {
+            beamConsumer.accept(beam);
         }
         recordSmokeStage(profile, SmokeStage.SINK, stageStart);
         if (profile) {
@@ -616,6 +775,10 @@ public final class VanillaSubmitCaptureContext {
         private final List<SeenSubmission> submissions = new ArrayList<>();
         private final List<DynamicRenderScene.DynamicPrimitive> pendingPrimitives = new ArrayList<>();
         private final List<DynamicRenderScene.DynamicModelInstance> pendingModelInstances = new ArrayList<>();
+        private final List<DynamicRenderScene.BillboardParticle> pendingParticles = new ArrayList<>();
+        private final List<DynamicRenderScene.Beam> pendingBeams = new ArrayList<>();
+        private int submittedItemOrdinal;
+        private int featureOrdinal;
 
         private Session(Owner owner, CameraRenderState camera, long frameEpoch, boolean legacyTestSink) {
             this.owner = owner;
@@ -677,7 +840,218 @@ public final class VanillaSubmitCaptureContext {
             );
             return (legacyTestSink ? pendingPrimitives.size() : pendingModelInstances.size()) - primitiveStart;
         }
+
+        private void captureSubmittedItem(
+                VanillaItemRenderStateAdapter.SubmittedQuadCapture capture,
+                int lightCoords
+        ) {
+            if (submittedItemOrdinal >= MAX_MODELS_PER_OWNER) {
+                throw new IllegalStateException("raw item submissions exceeded per-owner identity capacity");
+            }
+            long primitiveId = owner.featurePrimitiveId(1, submittedItemOrdinal++);
+            pendingModelInstances.add(new DynamicRenderScene.DynamicModelInstance(
+                    primitiveId,
+                    owner.fallback().kind(),
+                    capture.asset(),
+                    capture.transform(),
+                    capture.faceMaterials(),
+                    lightCoords,
+                    owner.fallback().debugName() + "-item"
+            ));
+        }
+
+        private void captureFlame(
+                PoseStack poseStack,
+                EntityRenderState state,
+                float rotationX,
+                float rotationY,
+                float rotationZ,
+                float rotationW
+        ) {
+            Matrix4f matrix = poseStack.last().pose();
+            float size = Math.max(0.125F, Math.max(state.boundingBoxWidth, state.boundingBoxHeight) * 0.75F);
+            pendingParticles.add(new DynamicRenderScene.BillboardParticle(
+                    owner.featurePrimitiveId(2, nextFeatureOrdinal()),
+                    DynamicRenderScene.ParticleKind.ADDITIVE_BILLBOARD,
+                    matrix.m30(), matrix.m31(), matrix.m32(),
+                    size,
+                    0xC040A0FF,
+                    0,
+                    state.lightCoords,
+                    0.0F,
+                    rotationX, rotationY, rotationZ, rotationW,
+                    0.0F, 1.0F, 0.0F, 1.0F,
+                    0.75F
+            ));
+        }
+
+        private void captureLeash(EntityRenderState.LeashState leashState) {
+            Objects.requireNonNull(leashState, "leashState");
+            if (leashState.start.equals(leashState.end)) {
+                return;
+            }
+            pendingBeams.add(new DynamicRenderScene.Beam(
+                    owner.featurePrimitiveId(3, nextFeatureOrdinal()),
+                    DynamicRenderScene.BeamKind.GENERIC,
+                    leashState.start.x, leashState.start.y, leashState.start.z,
+                    leashState.end.x, leashState.end.y, leashState.end.z,
+                    0.025F,
+                    0xFFB08060,
+                    0,
+                    false
+            ));
+        }
+
+        private void captureGizmoLine(Vec3 start, Vec3 end, int rgba8, float width) {
+            if (start.equals(end) || !Float.isFinite(width) || width <= 0.0F) {
+                return;
+            }
+            pendingBeams.add(new DynamicRenderScene.Beam(
+                    owner.featurePrimitiveId(6, nextFeatureOrdinal()),
+                    DynamicRenderScene.BeamKind.GENERIC,
+                    start.x, start.y, start.z, end.x, end.y, end.z,
+                    width * 0.5F, rgba8, 0, false
+            ));
+        }
+
+        private void captureGizmoPoint(Vec3 position, int rgba8, float size) {
+            if (!Float.isFinite(size) || size <= 0.0F) {
+                return;
+            }
+            pendingParticles.add(new DynamicRenderScene.BillboardParticle(
+                    owner.featurePrimitiveId(7, nextFeatureOrdinal()),
+                    DynamicRenderScene.ParticleKind.OPAQUE_BILLBOARD,
+                    position.x, position.y, position.z, size, rgba8, 0,
+                    owner.fallback().packedLight(), 0.0F,
+                    0.0F, 0.0F, 0.0F, 1.0F,
+                    0.0F, 1.0F, 0.0F, 1.0F, ((rgba8 >>> 24) & 0xFF) / 255.0F
+            ));
+        }
+
+        private void captureShapeOutline(PoseStack poseStack, VoxelShape shape, int rgba8, float width) {
+            Objects.requireNonNull(poseStack, "poseStack");
+            Objects.requireNonNull(shape, "shape");
+            if (!Float.isFinite(width) || width <= 0.0F) {
+                return;
+            }
+            Matrix4f matrix = poseStack.last().pose();
+            for (AABB box : shape.toAabbs()) {
+                Vec3[] corners = new Vec3[]{
+                        transformPoint(matrix, box.minX, box.minY, box.minZ),
+                        transformPoint(matrix, box.maxX, box.minY, box.minZ),
+                        transformPoint(matrix, box.maxX, box.maxY, box.minZ),
+                        transformPoint(matrix, box.minX, box.maxY, box.minZ),
+                        transformPoint(matrix, box.minX, box.minY, box.maxZ),
+                        transformPoint(matrix, box.maxX, box.minY, box.maxZ),
+                        transformPoint(matrix, box.maxX, box.maxY, box.maxZ),
+                        transformPoint(matrix, box.minX, box.maxY, box.maxZ)
+                };
+                int[][] edges = {{0, 1}, {1, 2}, {2, 3}, {3, 0}, {4, 5}, {5, 6}, {6, 7}, {7, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+                for (int[] edge : edges) {
+                    Vec3 start = corners[edge[0]];
+                    Vec3 end = corners[edge[1]];
+                    pendingBeams.add(new DynamicRenderScene.Beam(
+                            owner.featurePrimitiveId(4, nextFeatureOrdinal()),
+                            DynamicRenderScene.BeamKind.GENERIC,
+                            start.x, start.y, start.z, end.x, end.y, end.z,
+                            width * 0.5F, rgba8, 0, false
+                    ));
+                }
+            }
+        }
+
+        private void captureCustomGeometry(CapturedCustomMesh mesh) {
+            if (mesh == null) {
+                return;
+            }
+            pendingModelInstances.add(new DynamicRenderScene.DynamicModelInstance(
+                    owner.featurePrimitiveId(5, nextFeatureOrdinal()),
+                    owner.fallback().kind(),
+                    mesh.asset(),
+                    DynamicMeshInstance.AffineTransform.identity(),
+                    mesh.faceMaterials(),
+                    owner.fallback().packedLight(),
+                    owner.fallback().debugName() + "-custom"
+            ));
+        }
+
+        private static Vec3 transformPoint(Matrix4f matrix, double x, double y, double z) {
+            return new Vec3(
+                    matrix.m00() * x + matrix.m10() * y + matrix.m20() * z + matrix.m30(),
+                    matrix.m01() * x + matrix.m11() * y + matrix.m21() * z + matrix.m31(),
+                    matrix.m02() * x + matrix.m12() * y + matrix.m22() * z + matrix.m32()
+            );
+        }
+
+        private int nextFeatureOrdinal() {
+            if (featureOrdinal >= MAX_FEATURES_PER_OWNER) {
+                throw new IllegalStateException("feature submissions exceeded per-owner identity capacity");
+            }
+            return featureOrdinal++;
+        }
     }
+
+    private static final class CapturingVertexConsumer implements VertexConsumer {
+        private final ArrayList<Vertex> vertices = new ArrayList<>();
+
+        @Override
+        public VertexConsumer addVertex(float x, float y, float z) {
+            vertices.add(new Vertex(x, y, z, 0xFFFF_FFFF, 0.0F, 0.0F));
+            return this;
+        }
+
+        @Override public VertexConsumer setColor(int red, int green, int blue, int alpha) {
+            return setColor(red | green << 8 | blue << 16 | alpha << 24);
+        }
+        @Override public VertexConsumer setColor(int rgba8) { replace(vertices.size() - 1, rgba8, null); return this; }
+        @Override public VertexConsumer setUv(float u, float v) { replace(vertices.size() - 1, null, new float[]{u, v}); return this; }
+        @Override public VertexConsumer setUv1(int u, int v) { return this; }
+        @Override public VertexConsumer setUv2(int u, int v) { return this; }
+        @Override public VertexConsumer setNormal(float x, float y, float z) { return this; }
+        @Override public VertexConsumer setLineWidth(float width) { return this; }
+
+        private void replace(int index, Integer rgba8, float[] uv) {
+            if (index < 0) throw new IllegalStateException("vertex attribute submitted before a vertex");
+            Vertex previous = vertices.get(index);
+            vertices.set(index, new Vertex(previous.x(), previous.y(), previous.z(),
+                    rgba8 == null ? previous.rgba8() : rgba8,
+                    uv == null ? previous.u() : uv[0], uv == null ? previous.v() : uv[1]));
+        }
+
+        private CapturedCustomMesh toMesh(PrimitiveTopology topology) {
+            if (vertices.size() < topology.primitiveLength || topology == PrimitiveTopology.LINES
+                    || topology == PrimitiveTopology.DEBUG_LINES || topology == PrimitiveTopology.DEBUG_LINE_STRIP
+                    || topology == PrimitiveTopology.POINTS) return null;
+            ArrayList<Integer> indices = new ArrayList<>();
+            ArrayList<DynamicMeshAsset.Face> faces = new ArrayList<>();
+            ArrayList<DynamicMeshInstance.FaceMaterial> materials = new ArrayList<>();
+            if (topology == PrimitiveTopology.QUADS) {
+                for (int base = 0; base + 3 < vertices.size(); base += 4) addQuad(indices, faces, materials, base, base + 1, base + 2, base + 3);
+            } else {
+                for (int index = 2; index < vertices.size(); index += topology == PrimitiveTopology.TRIANGLES ? 3 : 1) {
+                    int first = topology == PrimitiveTopology.TRIANGLE_FAN ? 0 : topology == PrimitiveTopology.TRIANGLE_STRIP ? index - 2 : index - 2;
+                    int second = topology == PrimitiveTopology.TRIANGLE_FAN ? index - 1 : index - 1;
+                    if (topology == PrimitiveTopology.TRIANGLES) { first = index - 2; second = index - 1; }
+                    addQuad(indices, faces, materials, first, second, index, index);
+                }
+            }
+            if (faces.isEmpty()) return null;
+            float[] positions = new float[vertices.size() * 3];
+            for (int i = 0; i < vertices.size(); i++) { Vertex v = vertices.get(i); positions[i * 3] = v.x(); positions[i * 3 + 1] = v.y(); positions[i * 3 + 2] = v.z(); }
+            int[] packedIndices = indices.stream().mapToInt(Integer::intValue).toArray();
+            return new CapturedCustomMesh(new DynamicMeshAsset(DynamicMeshAssetIdAllocator.next(DynamicMeshAssetIdAllocator.Domain.PROCEDURAL_MODEL), 1L, positions, packedIndices, faces), materials);
+        }
+
+        private void addQuad(ArrayList<Integer> indices, ArrayList<DynamicMeshAsset.Face> faces, ArrayList<DynamicMeshInstance.FaceMaterial> materials, int a, int b, int c, int d) {
+            indices.add(a); indices.add(b); indices.add(c); indices.add(a); indices.add(c); indices.add(d);
+            faces.add(new DynamicMeshAsset.Face(FaceDirection.POSITIVE_Y.ordinal(), true));
+            Vertex vertex = vertices.get(a);
+            materials.add(new DynamicMeshInstance.FaceMaterial(0, RtTextureCatalog.packUv16(vertex.u(), vertex.v()), RtTextureCatalog.packUv16(vertex.u(), vertex.v()), RtTextureCatalog.packUv16(vertex.u(), vertex.v()), RtTextureCatalog.packUv16(vertex.u(), vertex.v()), vertex.rgba8(), true, false, false, 0, 0));
+        }
+    }
+
+    private record Vertex(float x, float y, float z, int rgba8, float u, float v) { }
+    private record CapturedCustomMesh(DynamicMeshAsset asset, List<DynamicMeshInstance.FaceMaterial> faceMaterials) { }
 
     /** Binds one vanilla submitModel call to its stable owner/model namespace. */
     private static final class ModelSubmissionSink implements VanillaModelRenderStateAdapter.CubeSink {
@@ -902,6 +1276,16 @@ public final class VanillaSubmitCaptureContext {
                     ^ (long) modelOrdinal * 0x9E37_79B9_7F4A_7C15L
                     ^ (long) cubeOrdinal * 0xD1B5_4A32_D192_ED03L);
             return BLOCK_ENTITY_MODEL_NAMESPACE | (mixed & 0x00FF_FFFF_FFFF_FFFFL);
+        }
+
+        private long featurePrimitiveId(int featureKind, int ordinal) {
+            if (featureKind < 0 || featureKind > 255 || ordinal < 0 || ordinal >= MAX_FEATURES_PER_OWNER) {
+                throw new IllegalArgumentException("feature primitive identity outside encoded range");
+            }
+            long mixed = mix64(stableId
+                    ^ (long) featureKind * 0x9E37_79B9_7F4A_7C15L
+                    ^ (long) ordinal * 0xD1B5_4A32_D192_ED03L);
+            return 0x0600_0000_0000_0000L | (mixed & 0x00FF_FFFF_FFFF_FFFFL);
         }
     }
 

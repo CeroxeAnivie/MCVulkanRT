@@ -89,6 +89,7 @@ public final class RtCoreIntegrationSelfTest {
         countsOnlyAuthoritativeViewCoverageAsUncovered();
         preservesAllResidentAdmissionForNativeDiagnostics();
         buildsBoundedFarFieldProxyFromAuthoritativeFaces();
+        defersFarFieldProxyUntilEverySourceMeshIsPublished();
         preservesFarFieldCutoutAndCoverageContracts();
         rejectsInvalidDynamicRenderSceneInputs();
         disablesWhenNativeBackendUpdateFailsAndClosesResources();
@@ -930,6 +931,26 @@ public final class RtCoreIntegrationSelfTest {
                         instanceof IllegalStateException,
                 "proxy generation must fail closed when an admitted source mesh is missing"
         );
+    }
+
+    private static void defersFarFieldProxyUntilEverySourceMeshIsPublished() {
+        SectionKey firstSource = new SectionKey(0, 0, 0);
+        SectionKey secondSource = new SectionKey(1, 0, 0);
+        RtSectionInstanceAdmission.FarFieldCell cell = new RtSectionInstanceAdmission.FarFieldCell(
+                new RtSectionInstanceAdmission.FarFieldCellKey(0, 0, 2),
+                List.of(firstSource, secondSource),
+                0L
+        );
+        SectionTriangleMesh firstMesh = twoUpwardFaceMesh(firstSource, 1, 5);
+        SectionTriangleMesh secondMesh = twoUpwardFaceMesh(secondSource, 1, 5);
+
+        require(!RtFarFieldBlasCache.sourceMeshesCoverCell(cell, Map.of(firstSource, firstMesh)),
+                "a FarField cell must remain deferred while any asynchronously published source mesh is absent");
+        require(RtFarFieldBlasCache.sourceMeshesCoverCell(
+                        cell,
+                        Map.of(firstSource, firstMesh, secondSource, secondMesh)
+                ),
+                "a FarField cell may build only after one coherent source-mesh snapshot covers every source section");
     }
 
     private static void preservesFarFieldCutoutAndCoverageContracts() {
@@ -2696,7 +2717,10 @@ public final class RtCoreIntegrationSelfTest {
         int primitiveColorBytes = primitivePositionBytes + 64 * 16;
         int particlePositionBytes = primitiveColorBytes + 64 * 16;
         int particleColorBytes = particlePositionBytes + 256 * 16;
-        int beamStartBytes = particleColorBytes + 256 * 16;
+        int particleRotationBytes = particleColorBytes + 256 * 16;
+        int particleUvBytes = particleRotationBytes + 256 * 16;
+        int particleLifecycleBytes = particleUvBytes + 256 * 16;
+        int beamStartBytes = particleLifecycleBytes + 256 * 16;
         int beamEndBytes = beamStartBytes + 32 * 16;
         int beamColorBytes = beamEndBytes + 32 * 16;
         int localLightPositionBytes = beamColorBytes + 32 * 16;
@@ -2743,6 +2767,17 @@ public final class RtCoreIntegrationSelfTest {
         requireNear(buffer.getFloat(particlePositionBytes + 12), particle.size(), "particle size mismatch");
         require(buffer.getInt(particleColorBytes) == particle.rgba8(), "particle rgba mismatch");
         require(buffer.getInt(particleColorBytes + 4) == particle.kind().ordinal(), "particle kind mismatch");
+        requireNear(buffer.getFloat(particleRotationBytes), particle.rotationX(), "particle rotation x mismatch");
+        requireNear(buffer.getFloat(particleRotationBytes + 4), particle.rotationY(), "particle rotation y mismatch");
+        requireNear(buffer.getFloat(particleRotationBytes + 8), particle.rotationZ(), "particle rotation z mismatch");
+        requireNear(buffer.getFloat(particleRotationBytes + 12), particle.rotationW(), "particle rotation w mismatch");
+        requireNear(buffer.getFloat(particleUvBytes), particle.u0(), "particle atlas u0 mismatch");
+        requireNear(buffer.getFloat(particleUvBytes + 4), particle.u1(), "particle atlas u1 mismatch");
+        requireNear(buffer.getFloat(particleUvBytes + 8), particle.v0(), "particle atlas v0 mismatch");
+        requireNear(buffer.getFloat(particleUvBytes + 12), particle.v1(), "particle atlas v1 mismatch");
+        requireNear(buffer.getFloat(particleLifecycleBytes), particle.ageFraction(), "particle age mismatch");
+        requireNear(buffer.getFloat(particleLifecycleBytes + 4), particle.lifecycleAlpha(), "particle alpha mismatch");
+        requireNear(buffer.getFloat(particleLifecycleBytes + 8), particle.packedLight(), "particle packed light mismatch");
 
         DynamicRenderScene.Beam beam = scene.beams().get(0);
         requireNear(buffer.getFloat(beamStartBytes), (float) beam.startX(), "beam start x mismatch");

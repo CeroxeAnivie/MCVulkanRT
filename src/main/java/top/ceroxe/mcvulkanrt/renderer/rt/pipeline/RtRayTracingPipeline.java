@@ -174,7 +174,8 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     private static final int DYNAMIC_SCENE_VEC4_RECORDS = DYNAMIC_SCENE_HEADER_VEC4_RECORDS
             + MAX_DYNAMIC_CELESTIAL_BODIES * 2
             + MAX_DYNAMIC_PRIMITIVES * 2
-            + MAX_DYNAMIC_PARTICLES * 2
+            /* position, color, quaternion, atlas UV, and lifecycle/light */
+            + MAX_DYNAMIC_PARTICLES * 5
             + MAX_DYNAMIC_BEAMS * 3
             + MAX_DYNAMIC_LIGHTS * 2
             + DYNAMIC_SCENE_ENVIRONMENT_VEC4_RECORDS
@@ -189,7 +190,10 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     private static final int PRIMITIVE_COLOR_RECORD = PRIMITIVE_POSITION_RECORD + MAX_DYNAMIC_PRIMITIVES;
     private static final int PARTICLE_POSITION_RECORD = PRIMITIVE_COLOR_RECORD + MAX_DYNAMIC_PRIMITIVES;
     private static final int PARTICLE_COLOR_RECORD = PARTICLE_POSITION_RECORD + MAX_DYNAMIC_PARTICLES;
-    private static final int BEAM_START_RECORD = PARTICLE_COLOR_RECORD + MAX_DYNAMIC_PARTICLES;
+    private static final int PARTICLE_ROTATION_RECORD = PARTICLE_COLOR_RECORD + MAX_DYNAMIC_PARTICLES;
+    private static final int PARTICLE_UV_RECORD = PARTICLE_ROTATION_RECORD + MAX_DYNAMIC_PARTICLES;
+    private static final int PARTICLE_LIFECYCLE_RECORD = PARTICLE_UV_RECORD + MAX_DYNAMIC_PARTICLES;
+    private static final int BEAM_START_RECORD = PARTICLE_LIFECYCLE_RECORD + MAX_DYNAMIC_PARTICLES;
     private static final int BEAM_END_RECORD = BEAM_START_RECORD + MAX_DYNAMIC_BEAMS;
     private static final int BEAM_COLOR_RECORD = BEAM_END_RECORD + MAX_DYNAMIC_BEAMS;
     private static final int LOCAL_LIGHT_POSITION_RECORD = BEAM_COLOR_RECORD + MAX_DYNAMIC_BEAMS;
@@ -2926,7 +2930,8 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                             : null;
                     frameSlotUniformBuffer = createFrameUniformBuffer(device, allocator);
                     dynamicSceneBuffer = createDynamicSceneBuffer(device, allocator);
-                    for (long descriptorSet : frameDescriptorSets) {
+                    for (int descriptorIndex = 0; descriptorIndex < frameDescriptorSets.length; descriptorIndex++) {
+                        long descriptorSet = frameDescriptorSets[descriptorIndex];
                         updateDescriptors(
                                 stack,
                                 device,
@@ -2940,7 +2945,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                         );
                         RtMaterialDiagnostics.descriptorSetWritten(
                                 descriptorGeneration,
-                                -1,
+                                descriptorIndex,
                                 descriptorSet,
                                 topLevelAccelerationStructure,
                                 sceneMaterialTable.sectionRecordBuffer(),
@@ -3605,6 +3610,27 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                         Float.floatToRawIntBits(particle.ageFraction())
                 );
         }
+        buffer.position(PARTICLE_ROTATION_RECORD * 16);
+        for (int index = 0; index < particleCount; index++) {
+            DynamicRenderScene.BillboardParticle particle = dynamicScene.particles().get(index);
+            putVec4(
+                    buffer,
+                    particle.rotationX(),
+                    particle.rotationY(),
+                    particle.rotationZ(),
+                    particle.rotationW()
+            );
+        }
+        buffer.position(PARTICLE_UV_RECORD * 16);
+        for (int index = 0; index < particleCount; index++) {
+            DynamicRenderScene.BillboardParticle particle = dynamicScene.particles().get(index);
+            putVec4(buffer, particle.u0(), particle.u1(), particle.v0(), particle.v1());
+        }
+        buffer.position(PARTICLE_LIFECYCLE_RECORD * 16);
+        for (int index = 0; index < particleCount; index++) {
+            DynamicRenderScene.BillboardParticle particle = dynamicScene.particles().get(index);
+            putVec4(buffer, particle.ageFraction(), particle.lifecycleAlpha(), particle.packedLight(), 0.0F);
+        }
         buffer.position(BEAM_START_RECORD * 16);
         for (int index = 0; index < beamCount; index++) {
                 DynamicRenderScene.Beam beam = dynamicScene.beams().get(index);
@@ -3803,6 +3829,9 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         addRecordRange(ranges, PRIMITIVE_COLOR_RECORD, primitiveCount);
         addRecordRange(ranges, PARTICLE_POSITION_RECORD, particleCount);
         addRecordRange(ranges, PARTICLE_COLOR_RECORD, particleCount);
+        addRecordRange(ranges, PARTICLE_ROTATION_RECORD, particleCount);
+        addRecordRange(ranges, PARTICLE_UV_RECORD, particleCount);
+        addRecordRange(ranges, PARTICLE_LIFECYCLE_RECORD, particleCount);
         addRecordRange(ranges, BEAM_START_RECORD, beamCount);
         addRecordRange(ranges, BEAM_END_RECORD, beamCount);
         addRecordRange(ranges, BEAM_COLOR_RECORD, beamCount);
@@ -3923,7 +3952,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 new DynamicSceneRange("lightmapLut", 12, DYNAMIC_SCENE_LIGHTMAP_RGBA_RECORDS),
                 new DynamicSceneRange("celestial", CELESTIAL_DIRECTION_RECORD, MAX_DYNAMIC_CELESTIAL_BODIES * 2),
                 new DynamicSceneRange("analytic", PRIMITIVE_POSITION_RECORD, MAX_DYNAMIC_PRIMITIVES * 2),
-                new DynamicSceneRange("particles", PARTICLE_POSITION_RECORD, MAX_DYNAMIC_PARTICLES * 2),
+                new DynamicSceneRange("particles", PARTICLE_POSITION_RECORD, MAX_DYNAMIC_PARTICLES * 5),
                 new DynamicSceneRange("beams", BEAM_START_RECORD, MAX_DYNAMIC_BEAMS * 3),
                 new DynamicSceneRange("localLights", LOCAL_LIGHT_POSITION_RECORD, MAX_DYNAMIC_LIGHTS * 2),
                 new DynamicSceneRange("environment", ENVIRONMENT_RECORD, DYNAMIC_SCENE_ENVIRONMENT_VEC4_RECORDS),

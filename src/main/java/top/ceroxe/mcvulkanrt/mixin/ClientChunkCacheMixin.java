@@ -28,6 +28,16 @@ public abstract class ClientChunkCacheMixin {
         RenderObservationHooks.chunkDropped(pos);
     }
 
+    @Inject(method = "updateViewCenter(II)V", at = @At("RETURN"), remap = false)
+    private void mcvulkanrt$afterViewCenterUpdate(int chunkX, int chunkZ, CallbackInfo callbackInfo) {
+        RenderObservationHooks.clientChunkCacheCenterUpdated(chunkX, chunkZ);
+    }
+
+    @Inject(method = "updateViewRadius(I)V", at = @At("RETURN"), remap = false)
+    private void mcvulkanrt$afterViewRadiusUpdate(int radius, CallbackInfo callbackInfo) {
+        RenderObservationHooks.clientChunkCacheRadiusUpdated(radius);
+    }
+
     @Inject(
             method = "onLightUpdate(Lnet/minecraft/world/level/LightLayer;Lnet/minecraft/core/SectionPos;)V",
             at = @At("RETURN"),

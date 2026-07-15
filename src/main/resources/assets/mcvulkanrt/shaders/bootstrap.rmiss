@@ -36,6 +36,9 @@ layout(set = 0, binding = 7, std430) readonly buffer DynamicSceneBuffer
     uvec4 primitiveColorKind[64];
     vec4 particlePositionSize[256];
     uvec4 particleColorKind[256];
+    vec4 particleRotation[256];
+    vec4 particleUv[256];
+    vec4 particleLifecycle[256];
     vec4 beamStartRadius[32];
     vec4 beamEndFlags[32];
     uvec4 beamColorKind[32];

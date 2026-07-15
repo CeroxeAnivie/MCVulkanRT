@@ -1025,7 +1025,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         return Snapshot.fromSectionMaterials(List.of(tombstoneSectionMaterial()), 0L);
     }
 
-    static SectionMaterial tombstoneSectionMaterial() {
+    public static SectionMaterial tombstoneSectionMaterial() {
         return new SectionMaterial(new int[]{
                 BOOTSTRAP_SENTINEL_BLOCK_STATE_ID,
                 packFaceMetadata(

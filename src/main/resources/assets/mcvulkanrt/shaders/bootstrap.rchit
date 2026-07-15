@@ -45,6 +45,9 @@ layout(set = 0, binding = 7, std430) readonly buffer DynamicSceneBuffer
     uvec4 primitiveColorKind[64];
     vec4 particlePositionSize[256];
     uvec4 particleColorKind[256];
+    vec4 particleRotation[256];
+    vec4 particleUv[256];
+    vec4 particleLifecycle[256];
     vec4 beamStartRadius[32];
     vec4 beamEndFlags[32];
     uvec4 beamColorKind[32];
@@ -63,6 +66,10 @@ layout(set = 0, binding = 7, std430) readonly buffer DynamicSceneBuffer
 const uint BOOTSTRAP_SENTINEL_DIRECTION = 255u;
 const uint FLAG_LIQUID = 4u;
 const uint FLAG_VANILLA_LIGHT_KNOWN = 32u;
+const uint DYNAMIC_FACE_MARKER = 0x02000000u;
+const uint DYNAMIC_FACE_MARKER_MASK = 0xff000000u;
+const uint DYNAMIC_FOIL_MODE_MASK = 24u;
+const uint DYNAMIC_FOIL_MODE_SHIFT = 3u;
 const uint MAX_DYNAMIC_LIGHTS = 64u;
 const uint TEXTURE_INFO_TEXTURE_ID_MASK = 0x3fffffffu;
 const uint TEXTURE_INFO_ALPHA_CUTOUT_BIT = 0x40000000u;
@@ -364,6 +371,9 @@ void main()
     uint lightEmission = (face.y >> 16u) & 0xffu;
     uint materialFlags = (face.y >> 24u) & 0xffu;
     bool liquid = (materialFlags & FLAG_LIQUID) != 0u && fluidAmount > 0u;
+    uint foilMode = (face.x & DYNAMIC_FACE_MARKER_MASK) == DYNAMIC_FACE_MARKER
+        ? (materialFlags & DYNAMIC_FOIL_MODE_MASK) >> DYNAMIC_FOIL_MODE_SHIFT
+        : 0u;
 
     if (direction == BOOTSTRAP_SENTINEL_DIRECTION) {
         payload = vec4(32.0 / 255.0, 128.0 / 255.0, 1.0, gl_HitTEXT);
@@ -391,6 +401,20 @@ void main()
     if (liquid && textureId != 0u && mapRgb != 0u && lightEmission == 0u) {
         vec3 liquidTint = unpackMapColor(face.z);
         baseColor = liquidTint * liquidTextureDetail(baseColor);
+    }
+    if (foilMode != 0u) {
+        float facing = clamp(dot(normalize(faceNormal(direction)), normalize(-gl_WorldRayDirectionEXT)), 0.0, 1.0);
+        float sheen = pow(1.0 - facing, 4.0);
+        vec3 foilColor = vec3(0.62, 0.30, 0.95);
+        /* Continuous RT shading approximates Vanilla's sparse glint texture by its mean energy. */
+        float foilStrength = (foilMode == 2u ? 0.85 : 1.0) * (0.015 + 0.045 * sheen);
+        /*
+         * Vanilla renders glint as a depth-equal overlay with GLINT's
+         * SRC_COLOR/ONE blend. Preserve the material albedo and approximate
+         * that additive source-color-squared contribution in closest-hit;
+         * replacing albedo with a purple mix destroys tint identity.
+         */
+        baseColor = clamp(baseColor + foilColor * foilColor * foilStrength, vec3(0.0), vec3(1.0));
     }
     float emissive = clamp(float(lightEmission) / 15.0, 0.0, 1.0);
     payload = vec4(

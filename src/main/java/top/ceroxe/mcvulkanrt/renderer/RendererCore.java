@@ -152,10 +152,14 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
     private long cachedResidentSourceRevision = Long.MIN_VALUE;
     private long cachedResidentWindowRevision = Long.MIN_VALUE;
     private Set<SectionKey> cachedResidentSourceSections = Set.of();
-    private final AtomicReference<List<SectionKey>> latestRasterVisibleSections =
-            new AtomicReference<>(List.of());
-    private final AtomicReference<List<SectionKey>> latestRasterDrawableSections =
-            new AtomicReference<>(List.of());
+    /*
+     * A raster visibility observation is one transaction. Publishing its two
+     * sets independently lets a resident-window replay combine different MC
+     * frames, which violates the drawable-is-visible ownership contract.
+     */
+    private final AtomicLong rasterObservationRevisions = new AtomicLong();
+    private final AtomicReference<RasterSectionObservation> latestRasterSectionObservation =
+            new AtomicReference<>(RasterSectionObservation.empty());
     private final RtVisualStabilityTracker presentationStability = takeoverControl.postVanillaStability();
     private final RtVisualStabilityTracker renderReplacementStability = takeoverControl.replacementStability();
     private final RendererUpdateLoop updateLoop = new RendererUpdateLoop(
@@ -848,17 +852,10 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
             maybeLogRenderReplacementHeld("retainCommittedRtTarget:" + reason);
             return true;
         }
-        /*
-         * Before the first committed RT front exists, clearing the main target
-         * converts a correct fail-closed policy into a user-visible blue/blank
-         * interval after Minecraft releases LevelLoadingScreen. Keep the last
-         * opaque loading-screen image as a bootstrap cover while vanilla world
-         * rendering remains cancelled. Once RT owns a committed front, all
-         * transient rejects continue through the RT-only visual hold path.
-         */
+        /* Never reveal a vanilla world frame while RT replacement is warming up. */
         deferredPreTakeoverRenderReplacementFrames.incrementAndGet();
         maybeLogRenderReplacementPreTakeoverDeferred(reason);
-        return false;
+        return failClosedRenderReplacementFrame(mainRenderTarget, "preTakeover:" + reason);
     }
 
     /**
@@ -1218,11 +1215,26 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
             List<SectionKey> visibleSectionKeys,
             List<SectionKey> drawableSectionKeys
     ) {
+        onObservedVisibleSections(RasterSectionObservation.capture(
+                rasterObservationRevisions.incrementAndGet(),
+                visibleSectionKeys,
+                drawableSectionKeys
+        ));
+    }
+
+    /**
+     * Processes one immutable bridge observation, including resident-window replays.
+     *
+     * <p>The observation is deliberately the unit of publication. A replay may
+     * revisit an older frustum after a cache-window change, but it must never
+     * synthesize a hybrid from two independently observed raster frames.</p>
+     */
+    private void onObservedVisibleSections(RasterSectionObservation observation) {
         long stageStartNanos = System.nanoTime();
-        Objects.requireNonNull(visibleSectionKeys, "visibleSectionKeys");
-        Objects.requireNonNull(drawableSectionKeys, "drawableSectionKeys");
-        latestRasterVisibleSections.set(List.copyOf(visibleSectionKeys));
-        latestRasterDrawableSections.set(List.copyOf(drawableSectionKeys));
+        Objects.requireNonNull(observation, "observation");
+        latestRasterSectionObservation.set(observation);
+        List<SectionKey> visibleSectionKeys = observation.visibleSectionKeys();
+        List<SectionKey> drawableSectionKeys = observation.drawableSectionKeys();
         Set<ChunkKey> residentChunks = latestResidentChunkWindow.get();
         long residentWindowRevision = residentChunkWindowRevision.get();
         Set<SectionKey> residentSourceSections = residentSourceSectionsForCoverage(
@@ -1371,10 +1383,40 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
              * Reuse the last observation solely as discovery input; the owner
              * set is still filtered by the just-published cache window.
              */
-            onObservedVisibleSections(
-                    latestRasterVisibleSections.get(),
-                    latestRasterDrawableSections.get()
-            );
+            onObservedVisibleSections(latestRasterSectionObservation.get());
+        }
+    }
+
+    /**
+     * Immutable handoff unit for visibility ownership facts received from Minecraft.
+     *
+     * <p>The revision is diagnostic evidence rather than a scheduling dependency:
+     * the atomic reference already guarantees that a reader observes both lists
+     * from the same bridge publication.</p>
+     */
+    static record RasterSectionObservation(
+            long revision,
+            List<SectionKey> visibleSectionKeys,
+            List<SectionKey> drawableSectionKeys
+    ) {
+        RasterSectionObservation {
+            if (revision < 0L) {
+                throw new IllegalArgumentException("raster observation revision must be non-negative");
+            }
+            visibleSectionKeys = List.copyOf(Objects.requireNonNull(visibleSectionKeys, "visibleSectionKeys"));
+            drawableSectionKeys = List.copyOf(Objects.requireNonNull(drawableSectionKeys, "drawableSectionKeys"));
+        }
+
+        static RasterSectionObservation empty() {
+            return new RasterSectionObservation(0L, List.of(), List.of());
+        }
+
+        static RasterSectionObservation capture(
+                long revision,
+                List<SectionKey> visibleSectionKeys,
+                List<SectionKey> drawableSectionKeys
+        ) {
+            return new RasterSectionObservation(revision, visibleSectionKeys, drawableSectionKeys);
         }
     }
 

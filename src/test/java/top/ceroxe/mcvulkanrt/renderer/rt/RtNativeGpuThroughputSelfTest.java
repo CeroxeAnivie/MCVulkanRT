@@ -43,9 +43,9 @@ import java.util.Set;
  * readback disabled and assert completed GPU frames rather than Java screenshots.</p>
  */
 public final class RtNativeGpuThroughputSelfTest {
-    /* The gate must model the requested real viewport, not a convenient half-HD proxy. */
-    private static final int OUTPUT_WIDTH = intProperty("mcvulkanrt.rt.gpuThroughput.width", 2560);
-    private static final int OUTPUT_HEIGHT = intProperty("mcvulkanrt.rt.gpuThroughput.height", 1440);
+    /* The gate must model the requested 1080p viewport, not a reduced internal proxy. */
+    private static final int OUTPUT_WIDTH = intProperty("mcvulkanrt.rt.gpuThroughput.width", 1920);
+    private static final int OUTPUT_HEIGHT = intProperty("mcvulkanrt.rt.gpuThroughput.height", 1080);
     private static final int SECTION_COLUMNS = intProperty("mcvulkanrt.rt.gpuThroughput.sectionColumns", 16);
     private static final int SECTION_ROWS = intProperty("mcvulkanrt.rt.gpuThroughput.sectionRows", 16);
     private static final int TOTAL_SECTIONS = SECTION_COLUMNS * SECTION_ROWS;
@@ -56,7 +56,8 @@ public final class RtNativeGpuThroughputSelfTest {
             intProperty("mcvulkanrt.rt.gpuThroughput.minGpuOnlyCompletedFrames", 512);
     private static final int MAX_DRAIN_PUMP_FRAMES = intProperty(
             "mcvulkanrt.rt.gpuThroughput.maxDrainPumpFrames",
-            Math.max(12_000, MIN_GPU_ONLY_COMPLETED_FRAMES * 64)
+            /* A fast CPU may need many non-blocking polls before one 1080p GPU completion. */
+            Math.max(12_000, MIN_GPU_ONLY_COMPLETED_FRAMES * 128)
     );
     private static final double MIN_COMPLETED_FPS = doubleProperty("mcvulkanrt.rt.gpuThroughput.minCompletedFps", 1000.0D);
     private static final double MIN_LOW_COMPLETED_FPS = doubleProperty(

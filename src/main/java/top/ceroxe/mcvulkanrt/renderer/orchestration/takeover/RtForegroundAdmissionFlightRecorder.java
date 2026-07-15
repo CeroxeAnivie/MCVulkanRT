@@ -9,8 +9,11 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.StringJoiner;
+import java.util.TreeMap;
 
 /**
  * Bounded, smoke-only causality recorder for the gap between Minecraft visibility and a CPU build ticket.
@@ -21,6 +24,12 @@ import java.util.Set;
  */
 public final class RtForegroundAdmissionFlightRecorder {
     private static final int DEFAULT_CAPACITY = 8_192;
+    /*
+     * Preserve the admission origin and terminal state while bounding the
+     * diagnostic itself. A tail alone hides the first causal transition.
+     */
+    private static final int DUMP_HEAD_EVENT_LIMIT = 16;
+    private static final int DUMP_TAIL_EVENT_LIMIT = 48;
     private static final Recorder RECORDER = new Recorder(
             Boolean.getBoolean("mcvulkanrt.takeoverFlightRecorder.enabled"),
             DEFAULT_CAPACITY
@@ -133,19 +142,40 @@ public final class RtForegroundAdmissionFlightRecorder {
             List<Event> retained = snapshotEvents();
             long totalEvents = nextSequence - 1L;
             long overwritten = Math.max(0L, totalEvents - ring.length);
-            StringBuilder trace = new StringBuilder(Math.max(256, retained.size() * 96));
+            Map<String, Integer> foregroundStageCounts = new TreeMap<>();
+            List<Event> head = new ArrayList<>(DUMP_HEAD_EVENT_LIMIT);
+            List<Event> tail = new ArrayList<>(DUMP_TAIL_EVENT_LIMIT);
+            int foregroundEventCount = 0;
             for (Event event : retained) {
                 if (!foregroundKeys.contains(event.key())) {
                     continue;
                 }
-                if (!trace.isEmpty()) {
-                    trace.append(" | ");
+                foregroundEventCount++;
+                foregroundStageCounts.merge(event.stage(), 1, Integer::sum);
+                if (head.size() < DUMP_HEAD_EVENT_LIMIT) {
+                    head.add(event);
                 }
-                trace.append(event.asLogFragment());
+                if (tail.size() == DUMP_TAIL_EVENT_LIMIT) {
+                    tail.removeFirst();
+                }
+                tail.add(event);
             }
+            StringJoiner headTrace = new StringJoiner(" | ");
+            for (Event event : head) {
+                headTrace.add(event.asLogFragment());
+            }
+            int headTailOverlap = Math.max(0, head.size() + tail.size() - foregroundEventCount);
+            List<Event> distinctTail = tail.subList(headTailOverlap, tail.size());
+            StringJoiner tailTrace = new StringJoiner(" | ");
+            for (Event event : distinctTail) {
+                tailTrace.add(event.asLogFragment());
+            }
+            int emittedEvents = head.size() + distinctTail.size();
             MCVulkanRT.LOGGER.warn(
-                    "rt first-front admission flight recorder: foreground={}, events={}, retained={}, overwritten={}, trace={}",
-                    foregroundKeys.size(), totalEvents, retained.size(), overwritten, trace
+                    "rt first-front admission flight recorder: foreground={}, events={}, retained={}, overwritten={}, foregroundEvents={}, stageCounts={}, headEvents={}, tailEvents={}, omitted={}, head={}, tail={}",
+                    foregroundKeys.size(), totalEvents, retained.size(), overwritten,
+                    foregroundEventCount, foregroundStageCounts, head.size(), distinctTail.size(),
+                    foregroundEventCount - emittedEvents, headTrace, tailTrace
             );
         }
 

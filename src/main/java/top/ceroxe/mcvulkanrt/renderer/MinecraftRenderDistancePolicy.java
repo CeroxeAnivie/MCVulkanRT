@@ -11,6 +11,7 @@ public final class MinecraftRenderDistancePolicy {
     public static final int DEFAULT_RENDER_DISTANCE_CHUNKS = 32;
 
     private static final AtomicReference<Options> appliedOptions = new AtomicReference<>();
+    private static final AtomicReference<Object> refreshedLevelExtractor = new AtomicReference<>();
 
     private MinecraftRenderDistancePolicy() {
     }
@@ -20,30 +21,31 @@ public final class MinecraftRenderDistancePolicy {
             return;
         }
         Options options = minecraft.options;
-        if (options.renderDistance().get() == DEFAULT_RENDER_DISTANCE_CHUNKS) {
-            appliedOptions.compareAndSet(null, options);
-            return;
-        }
-        if (appliedOptions.get() == options) {
-            return;
-        }
-
-        options.renderDistance().set(DEFAULT_RENDER_DISTANCE_CHUNKS);
+        boolean optionsChanged = false;
         if (options.renderDistance().get() != DEFAULT_RENDER_DISTANCE_CHUNKS) {
-            throw new IllegalStateException(
-                    "Minecraft rejected the required 32 chunk RT render distance; current="
-                            + options.renderDistance().get()
+            options.renderDistance().set(DEFAULT_RENDER_DISTANCE_CHUNKS);
+            if (options.renderDistance().get() != DEFAULT_RENDER_DISTANCE_CHUNKS) {
+                throw new IllegalStateException(
+                        "Minecraft rejected the required 32 chunk RT render distance; current="
+                                + options.renderDistance().get()
+                );
+            }
+            options.save();
+            optionsChanged = true;
+            MCVulkanRT.LOGGER.info(
+                    "applied Minecraft-native RT render distance: chunks={}",
+                    DEFAULT_RENDER_DISTANCE_CHUNKS
             );
         }
-        options.save();
-        if (minecraft.levelExtractor != null) {
+        boolean optionsInstanceChanged = appliedOptions.getAndSet(options) != options;
+        Object extractor = minecraft.levelExtractor;
+        if (extractor != null && (optionsChanged
+                || optionsInstanceChanged
+                || refreshedLevelExtractor.get() != extractor)) {
+            /* Persisted 32-distance options may predate extractor construction. */
             minecraft.levelExtractor.allChanged();
+            refreshedLevelExtractor.set(extractor);
         }
-        appliedOptions.set(options);
-        MCVulkanRT.LOGGER.info(
-                "applied Minecraft-native RT render distance: chunks={}",
-                DEFAULT_RENDER_DISTANCE_CHUNKS
-        );
     }
 
     static boolean shouldApply(int configuredRenderDistance) {
