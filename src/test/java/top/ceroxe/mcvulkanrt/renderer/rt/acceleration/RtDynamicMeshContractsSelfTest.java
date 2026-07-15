@@ -25,6 +25,7 @@ public final class RtDynamicMeshContractsSelfTest {
         preservesFullAffineTransformForTlas();
         sharesGeometryWhileVaryingPerInstanceMaterial();
         keepsOnlyTheNewestQueuedAssetVersion();
+        keepsResidentBlasVisibleDuringVersionBuild();
         separatesLegacyGeometryRevisionFromInstanceRevision();
         separatesDynamicMaterialUploadsFromTlasRefits();
         keepsTlasUpdateEligibleForTransformOnlyChanges();
@@ -32,6 +33,9 @@ public final class RtDynamicMeshContractsSelfTest {
         keepsMaterialLayoutStableForTransformOnlyChanges();
         keepsSurvivingPersistentSlotsStableAcrossRemovalAndReuse();
         serializesDynamicFoilModeIntoFaceMetadata();
+        serializesDynamicBlendModeIntoFaceIdentity();
+        serializesVanillaOverlayIntoVertexLighting();
+        serializesVanillaTintAlphaIntoVertexLighting();
         validatesDynamicTlasPhysicalSlotAccounting();
         System.out.println("RtDynamicMeshContractsSelfTest passed");
     }
@@ -258,6 +262,22 @@ public final class RtDynamicMeshContractsSelfTest {
                 "inactive queued assets must be removable without disturbing active ids");
     }
 
+    private static void keepsResidentBlasVisibleDuringVersionBuild() {
+        DynamicMeshAsset resident = meshAsset(30L, 1L, 0.0F);
+        DynamicMeshAsset desired = meshAsset(30L, 2L, 0.25F);
+        require(RtDynamicBlasCache.residentAssetUsableDuringReplacement(desired, resident),
+                "a completed older revision must remain visible while its replacement BLAS builds");
+        require(RtDynamicBlasCache.residentAssetUsableDuringReplacement(desired, desired),
+                "the completed desired revision must remain directly renderable");
+        require(!RtDynamicBlasCache.residentAssetUsableDuringReplacement(
+                        meshAsset(31L, 1L, 0.0F), resident),
+                "an unrelated asset id must never borrow resident BLAS geometry");
+        expectFailure(() -> RtDynamicBlasCache.residentAssetUsableDuringReplacement(resident, desired));
+        expectFailure(() -> RtDynamicBlasCache.residentAssetUsableDuringReplacement(
+                meshAsset(30L, 1L, 0.5F), resident
+        ));
+    }
+
     private static void separatesLegacyGeometryRevisionFromInstanceRevision() {
         require(RtDynamicBlasCache.shouldSubmitLegacyBuild(7L, 0L, -1L),
                 "first legacy mesh revision must submit");
@@ -436,18 +456,66 @@ public final class RtDynamicMeshContractsSelfTest {
                 "foil mode must survive into the RT face record consumed by closest-hit shading");
     }
 
+    private static void serializesVanillaOverlayIntoVertexLighting() {
+        int lighting = 0x007F_8040;
+        int noOverlay = RtDynamicTriangleMesh.packDynamicOverlay(
+                lighting,
+                DynamicMeshInstance.FaceMaterial.NO_OVERLAY_COORDS
+        );
+        require((noOverlay & 0x00FF_FFFF) == lighting,
+                "overlay packing must preserve block, sky, and shade lighting bytes");
+        require((noOverlay >>> 24) == 0xA0,
+                "no-overlay state must retain vanilla's exact 16x16 lookup coordinate");
+
+        int hurtOverlay = RtDynamicTriangleMesh.packDynamicOverlay(lighting, 3 << 16);
+        require((hurtOverlay >>> 24) == 0x30,
+                "hurt overlay must retain vanilla's red-overlay row");
+        int whiteOverlay = RtDynamicTriangleMesh.packDynamicOverlay(lighting, 15 | (10 << 16));
+        require((whiteOverlay >>> 24) == 0xAF,
+                "white overlay progress must retain both four-bit coordinates");
+        expectFailure(() -> RtDynamicTriangleMesh.packDynamicOverlay(0x0100_0000, 0));
+        expectFailure(() -> RtDynamicTriangleMesh.packDynamicOverlay(lighting, 16));
+    }
+
+    private static void serializesDynamicBlendModeIntoFaceIdentity() {
+        int outlineRgba8 = 0x7FAB_CDEF;
+        for (DynamicMeshInstance.BlendMode blendMode : DynamicMeshInstance.BlendMode.values()) {
+            int packed = RtDynamicTriangleMesh.packDynamicFaceIdentity(outlineRgba8, blendMode);
+            require((packed & 0x00FF_FFFF) == (outlineRgba8 & 0x00FF_FFFF),
+                    "blend encoding must preserve the dynamic outline RGB payload");
+            require(RtDynamicTriangleMesh.unpackDynamicBlendMode(packed) == blendMode,
+                    "every renderer-owned blend mode must round-trip through face metadata");
+        }
+        expectFailure(() -> RtDynamicTriangleMesh.unpackDynamicBlendMode(0x0100_0000));
+        expectFailure(() -> DynamicMeshInstance.BlendMode.fromFaceCode(15));
+    }
+
+    private static void serializesVanillaTintAlphaIntoVertexLighting() {
+        int lighting = 0x007F_8040;
+        int packed = RtDynamicTriangleMesh.packDynamicTintAlpha(lighting, 0x3C11_2233);
+        require((packed & 0x00FF_FFFF) == lighting,
+                "tint-alpha packing must preserve block, sky, and shade lighting bytes");
+        require((packed >>> 24) == 0x3C,
+                "dynamic tint alpha must retain all eight vanilla color-alpha bits");
+        int outline = RtDynamicTriangleMesh.packDynamicOutlineAlpha(lighting, 0x5A44_3322);
+        require((outline >>> 24) == 0x5A,
+                "dynamic outline alpha must retain all eight vanilla color-alpha bits");
+        expectFailure(() -> RtDynamicTriangleMesh.packDynamicTintAlpha(0x0100_0000, 0));
+        expectFailure(() -> RtDynamicTriangleMesh.packDynamicOutlineAlpha(0x0100_0000, 0));
+    }
+
     private static void validatesDynamicTlasPhysicalSlotAccounting() {
         RtAccelerationStructure.TlasInstance inactive = RtAccelerationStructure.TlasInstance.inactive(0x1000L);
         RtSceneMaterialTable.SectionMaterial tombstone = RtSceneMaterialTable.tombstoneSectionMaterial();
         RtDynamicBlasCache.TlasBuildInput input = new RtDynamicBlasCache.TlasBuildInput(
                 1L, 1L, 0L, 0L, 1L, 1L, DynamicRenderScene.empty(),
-                List.of(inactive), List.of(tombstone), false, 0, 0L, 0L, 0L
+                List.of(inactive), List.of(tombstone), new int[]{0}, false, 0, 0L, 0L, 0L
         );
         require(input.instances().size() == 1 && input.activeInstanceCount() == 0,
                 "inactive physical slots must remain represented without inflating active-instance telemetry");
         expectFailure(() -> new RtDynamicBlasCache.TlasBuildInput(
                 1L, 1L, 0L, 0L, 1L, 1L, DynamicRenderScene.empty(),
-                List.of(inactive), List.of(tombstone), false, 2, 0L, 0L, 0L
+                List.of(inactive), List.of(tombstone), new int[]{0}, false, 2, 0L, 0L, 0L
         ));
     }
 
@@ -516,9 +584,13 @@ public final class RtDynamicMeshContractsSelfTest {
                 tintRgba8,
                 true,
                 false,
-                false,
+                DynamicMeshInstance.BlendMode.OPAQUE,
                 0,
-                foilMode
+                foilMode,
+                0,
+                false,
+                false,
+                DynamicMeshInstance.FaceMaterial.NO_OVERLAY_COORDS
         );
     }
 

@@ -1,4 +1,4 @@
-package top.ceroxe.mcvulkanrt.renderer.orchestration.framegraph;
+package top.ceroxe.mcvulkanrt.renderer.orchestration.transaction;
 
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
 import top.ceroxe.mcvulkanrt.renderer.RendererTelemetry;
@@ -20,20 +20,20 @@ import java.util.Objects;
 public final class RendererFrameEndCoordinator {
     private final RendererTelemetry telemetry;
     private final RtFrameEndTelemetry frameEndTelemetry;
-    private final RendererFrameGraph frameGraph;
+    private final RendererFrameTransactionExecutor transactionExecutor;
     private final RtCore rtCore;
     private final Hooks hooks;
 
     public RendererFrameEndCoordinator(
             RendererTelemetry telemetry,
             RtFrameEndTelemetry frameEndTelemetry,
-            RendererFrameGraph frameGraph,
+            RendererFrameTransactionExecutor transactionExecutor,
             RtCore rtCore,
             Hooks hooks
     ) {
         this.telemetry = Objects.requireNonNull(telemetry, "telemetry");
         this.frameEndTelemetry = Objects.requireNonNull(frameEndTelemetry, "frameEndTelemetry");
-        this.frameGraph = Objects.requireNonNull(frameGraph, "frameGraph");
+        this.transactionExecutor = Objects.requireNonNull(transactionExecutor, "transactionExecutor");
         this.rtCore = Objects.requireNonNull(rtCore, "rtCore");
         this.hooks = Objects.requireNonNull(hooks, "hooks");
     }
@@ -56,7 +56,10 @@ public final class RendererFrameEndCoordinator {
         frameEndTelemetry.timing().drain().record(System.nanoTime() - stageStart);
 
         stageStart = System.nanoTime();
-        RendererFrameGraph.Execution execution = frameGraph.submit(RendererFrameGraph.Source.FRAME_END, update);
+        RendererFrameTransactionExecutor.Execution execution = transactionExecutor.submit(
+                RendererFrameTransactionExecutor.Source.FRAME_END,
+                update
+        );
         boolean readyBeforeSubmission = execution.readyForSceneUpdatesBeforeSubmission();
         boolean accepted = execution.accepted();
         if (!accepted) {
@@ -96,7 +99,7 @@ public final class RendererFrameEndCoordinator {
         hooks.finishFrameEnd(frameEnds, totalNanos);
     }
 
-    /** Domain callbacks deliberately kept outside generic frame-graph mechanics. */
+    /** Domain callbacks deliberately kept outside generic transaction-execution mechanics. */
     public interface Hooks {
         void consumePendingCapability();
 

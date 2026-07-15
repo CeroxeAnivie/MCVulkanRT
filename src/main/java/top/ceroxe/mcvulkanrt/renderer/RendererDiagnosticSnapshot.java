@@ -1,7 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
 import top.ceroxe.mcvulkanrt.renderer.orchestration.telemetry.FrameEndTimingSnapshot;
-import top.ceroxe.mcvulkanrt.renderer.orchestration.framegraph.RendererFrameGraph;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.transaction.RendererFrameTransactionExecutor;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverBridgeTelemetry;
 import top.ceroxe.mcvulkanrt.renderer.presentation.RtPresentationBridge;
 import top.ceroxe.mcvulkanrt.renderer.rt.RtSceneReadiness;
@@ -27,7 +27,7 @@ public record RendererDiagnosticSnapshot(
         String completedFrameAverageFps,
         String completedWindowLowFps,
         FrameEndTimingSnapshot frameEndTiming,
-        RendererFrameGraph.Snapshot frameGraph,
+        RendererFrameTransactionExecutor.Snapshot frameTransaction,
         RendererUpdateLoop.BacklogSnapshot backlog,
         RtTakeoverBridgeTelemetry.Snapshot bridgeTelemetry,
         RtTakeoverBridgeTelemetry.OwnershipSnapshot bridgeOwnership,
@@ -53,7 +53,7 @@ public record RendererDiagnosticSnapshot(
         completedFrameAverageFps = Objects.requireNonNull(completedFrameAverageFps, "completedFrameAverageFps");
         completedWindowLowFps = Objects.requireNonNull(completedWindowLowFps, "completedWindowLowFps");
         Objects.requireNonNull(frameEndTiming, "frameEndTiming");
-        Objects.requireNonNull(frameGraph, "frameGraph");
+        Objects.requireNonNull(frameTransaction, "frameTransaction");
         Objects.requireNonNull(backlog, "backlog");
         Objects.requireNonNull(bridgeTelemetry, "bridgeTelemetry");
         Objects.requireNonNull(bridgeOwnership, "bridgeOwnership");

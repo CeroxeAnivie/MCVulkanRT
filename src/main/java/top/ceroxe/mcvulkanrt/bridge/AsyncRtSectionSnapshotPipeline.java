@@ -33,7 +33,13 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 final class AsyncRtSectionSnapshotPipeline {
     private static final int WORKERS = 2;
-    private static final int MAX_QUEUED_JOBS = 256;
+    /*
+     * A queued job owns a 3x3x3 RenderSectionRegion, not a small key. Keeping
+     * hundreds of jobs therefore retains thousands of copied paletted
+     * sections. Two workers need only a short prefetch runway; further source
+     * production must remain with Minecraft until renderer backlog drains.
+     */
+    private static final int MAX_QUEUED_JOBS = WORKERS * 8;
 
     private final ChunkSectionExtractor extractor;
     private final ThreadPoolExecutor workers;
@@ -45,6 +51,7 @@ final class AsyncRtSectionSnapshotPipeline {
     private final AtomicLong rejected = new AtomicLong();
     private final AtomicLong workerCompleted = new AtomicLong();
     private final AtomicLong superseded = new AtomicLong();
+    private final AtomicLong cancelledOutsideTarget = new AtomicLong();
     private final AtomicLong failures = new AtomicLong();
     private final AtomicLong sourceAdmissionNanos = new AtomicLong();
     private final AtomicLong workerNanos = new AtomicLong();
@@ -85,7 +92,7 @@ final class AsyncRtSectionSnapshotPipeline {
             long version = versions.incrementAndGet();
             latestVersion.put(key, version);
             try {
-                workers.execute(() -> extract(region, key, version));
+                workers.execute(new SnapshotTask(region, key, version));
                 submitted.incrementAndGet();
                 return new SourceAdmission(
                         key,
@@ -111,6 +118,39 @@ final class AsyncRtSectionSnapshotPipeline {
     /** A current worker or completed source owns this key until it is drained or superseded. */
     boolean hasCurrentSource(SectionKey key) {
         return key != null && latestVersion.containsKey(key);
+    }
+
+    int availableAdmissionSlots() {
+        return workers.getQueue().remainingCapacity();
+    }
+
+    /**
+     * Drops source objects belonging to a superseded RT generation.
+     *
+     * <p>Running jobs are invalidated through {@code latestVersion}; queued
+     * jobs are removed eagerly so their 27-section region becomes collectable
+     * immediately. Completed dense snapshots are also generation-scoped and
+     * must not survive solely because a later target never asks for them.</p>
+     */
+    void reconcileTarget(Set<SectionKey> target) {
+        Set<SectionKey> retained = target == null ? Set.of() : Set.copyOf(target);
+        workers.getQueue().removeIf(runnable -> {
+            if (!(runnable instanceof SnapshotTask task) || retained.contains(task.key)) {
+                return false;
+            }
+            latestVersion.remove(task.key, task.version);
+            cancelledOutsideTarget.incrementAndGet();
+            return true;
+        });
+        completed.keySet().removeIf(key -> !retained.contains(key));
+        failed.keySet().removeIf(key -> !retained.contains(key));
+        latestVersion.entrySet().removeIf(entry -> {
+            if (retained.contains(entry.getKey())) {
+                return false;
+            }
+            cancelledOutsideTarget.incrementAndGet();
+            return true;
+        });
     }
 
     /**
@@ -167,7 +207,7 @@ final class AsyncRtSectionSnapshotPipeline {
         latestVersion.clear();
         completed.clear();
         failed.clear();
-        versions.set(0L);
+        /* Keep versions monotonic so a worker from the old world cannot collide with a new admission. */
     }
 
     String exchangeTelemetry() {
@@ -177,6 +217,7 @@ final class AsyncRtSectionSnapshotPipeline {
                 + ", rejected=" + rejected.getAndSet(0L)
                 + ", workerCompleted=" + workerCompleted.getAndSet(0L)
                 + ", superseded=" + superseded.getAndSet(0L)
+                + ", cancelledOutsideTarget=" + cancelledOutsideTarget.getAndSet(0L)
                 + ", failures=" + failures.getAndSet(0L)
                 + ", sourceAdmissionMicros=" + sourceAdmissionNanos.getAndSet(0L) / 1_000L
                 + ", workerMicros=" + workerNanos.getAndSet(0L) / 1_000L + '}';
@@ -233,6 +274,23 @@ final class AsyncRtSectionSnapshotPipeline {
     }
 
     private record CompletedSnapshot(SectionKey key, long version, SectionVoxelSnapshot snapshot) {
+    }
+
+    private final class SnapshotTask implements Runnable {
+        private final RenderSectionRegion region;
+        private final SectionKey key;
+        private final long version;
+
+        private SnapshotTask(RenderSectionRegion region, SectionKey key, long version) {
+            this.region = region;
+            this.key = key;
+            this.version = version;
+        }
+
+        @Override
+        public void run() {
+            extract(region, key, version);
+        }
     }
 
     enum AdmissionOutcome {

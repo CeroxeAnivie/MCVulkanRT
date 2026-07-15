@@ -5,6 +5,8 @@
   "client": [
     "MinecraftMixin",
     "RenderSystemFenceTaskMixin",
+    "CommandEncoderTextureMirrorMixin",
+    "FontTextureMirrorMixin",
     "GpuSurfacePresentModeMixin",
     "VulkanBackendMixin",
     "VulkanGpuSurfaceMixin",
@@ -19,7 +21,9 @@
     "BlockEntityRenderDispatcherMixin",
     "SubmitNodeCollectionMixin",
     "ParticleEngineMixin",
+    "ParticleAccessor",
     "QuadParticleRenderStateMixin",
+    "SingleQuadParticleMixin",
     "accessor.GpuDeviceAccessor",
     "accessor.GpuSurfaceAccessor",
     "accessor.CommandEncoderAccessor",

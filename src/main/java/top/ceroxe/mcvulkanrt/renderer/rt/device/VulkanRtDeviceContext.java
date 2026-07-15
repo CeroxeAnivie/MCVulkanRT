@@ -279,8 +279,9 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
     private String lastDynamicWorldTlasDispatchBlockReason = "none";
     private long lastSlowPreBuildDiagnosticNanos;
     private long lastSlowPreBuildPolicyDiagnosticNanos;
-    private final AcceptFrameTiming acceptFrameTiming = new AcceptFrameTiming();
+    private final VulkanAcceptFrameTiming acceptFrameTiming = new VulkanAcceptFrameTiming();
     private long minecraftSameDevicePresentationCopies;
+    private long minecraftSameDevicePresentationHoldCopies;
     private long minecraftSameDevicePresentationFailures;
     private long minecraftSameDevicePresentationWindowStartNanos;
     private long minecraftSameDevicePresentationWindowCopies;
@@ -919,7 +920,11 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         finishAcceptStage(acceptFrameTiming.dispatch, stageStartNanos, acceptStartNanos);
     }
 
-    private void finishAcceptStage(NanoTiming stage, long stageStartNanos, long acceptStartNanos) {
+    private void finishAcceptStage(
+            VulkanAcceptNanoTiming stage,
+            long stageStartNanos,
+            long acceptStartNanos
+    ) {
         stage.record(System.nanoTime() - stageStartNanos);
         acceptFrameTiming.total.record(System.nanoTime() - acceptStartNanos);
         acceptFrameTiming.maybeLogSmokeWindow();
@@ -1022,43 +1027,36 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             boolean deferredWorldSceneBindPresent,
             boolean materialRevisionPending
     ) {
-        Objects.requireNonNull(readiness, "readiness");
-        if (pendingWorldSceneBindPresent || deferredWorldSceneBindPresent || materialRevisionPending) {
-            return true;
-        }
-        if (readiness.observedSectionInstances() <= 0) {
-            return false;
-        }
-        if (!readiness.worldTlasReady()) {
-            return true;
-        }
-        if (!readiness.builtRevisionIsCurrent()) {
-            return true;
-        }
-        return readiness.builtSectionInstances() < readiness.observedSectionInstances();
+        return RtWorldSceneConvergencePolicy.shouldContinue(
+                readiness,
+                pendingWorldSceneBindPresent,
+                deferredWorldSceneBindPresent,
+                materialRevisionPending
+        );
     }
 
     static boolean sectionMaterialRevisionOutranBoundSnapshot(
             long sectionMaterialRevision,
             RtSceneMaterialTable.Snapshot boundMaterialSnapshot
     ) {
-        Objects.requireNonNull(boundMaterialSnapshot, "boundMaterialSnapshot");
-        if (sectionMaterialRevision < 0L) {
-            throw new IllegalArgumentException("sectionMaterialRevision must not be negative");
-        }
-        return boundMaterialSnapshot.sectionCount() > 0
-                && sectionMaterialRevision > boundMaterialSnapshot.revision();
+        return RtWorldSceneConvergencePolicy.sectionMaterialRevisionOutranBoundSnapshot(
+                sectionMaterialRevision,
+                boundMaterialSnapshot
+        );
     }
 
     static boolean shouldRunWorldTlasScheduler(
             boolean pendingWorldSceneBindPresent,
             boolean deferredWorldSceneBindPresent
     ) {
-        return !pendingWorldSceneBindPresent && !deferredWorldSceneBindPresent;
+        return RtWorldSceneConvergencePolicy.shouldRunWorldTlasScheduler(
+                pendingWorldSceneBindPresent,
+                deferredWorldSceneBindPresent
+        );
     }
 
     static boolean shouldRunDynamicTlasScheduler(boolean pendingDynamicTlasBindPresent) {
-        return !pendingDynamicTlasBindPresent;
+        return RtWorldSceneConvergencePolicy.shouldRunDynamicTlasScheduler(pendingDynamicTlasBindPresent);
     }
 
     static boolean initialWorldFrontBuildReady(
@@ -1067,9 +1065,12 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             boolean authoritativeForegroundEstablished,
             boolean foregroundCoverageIncomplete
     ) {
-        return currentWorldTlasPresent
-                || !authoritativeViewEstablished
-                || (authoritativeForegroundEstablished && !foregroundCoverageIncomplete);
+        return RtWorldSceneConvergencePolicy.initialWorldFrontBuildReady(
+                currentWorldTlasPresent,
+                authoritativeViewEstablished,
+                authoritativeForegroundEstablished,
+                foregroundCoverageIncomplete
+        );
     }
 
     private boolean tryDispatchStableFrameFastPath(RendererFrameUpdate update) {
@@ -1173,22 +1174,18 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             long nowNanos,
             long nextConvergenceNanos
     ) {
-        if (!terrainSafe) {
-            return DisplayLaneDecision.TERRAIN_UNSAFE;
-        }
-        if (!hasBoundWorld) {
-            return DisplayLaneDecision.NO_BOUND_WORLD;
-        }
-        if (interactiveUrgency) {
-            return DisplayLaneDecision.INTERACTIVE_URGENCY;
-        }
-        if (pendingWorldBind || pendingMaterialBind || deferredWorldBind) {
-            return DisplayLaneDecision.PENDING_SCENE_BIND;
-        }
-        if (nowNanos >= nextConvergenceNanos) {
-            return DisplayLaneDecision.CADENCE_EXPIRED;
-        }
-        return DisplayLaneDecision.ELIGIBLE;
+        RtWorldSceneConvergencePolicy.DisplayLaneDecision decision =
+                RtWorldSceneConvergencePolicy.classifyDisplayLane(
+                        terrainSafe,
+                        hasBoundWorld,
+                        interactiveUrgency,
+                        pendingWorldBind,
+                        pendingMaterialBind,
+                        deferredWorldBind,
+                        nowNanos,
+                        nextConvergenceNanos
+                );
+        return DisplayLaneDecision.valueOf(decision.name());
     }
 
     enum DisplayLaneDecision {
@@ -1204,18 +1201,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
     }
 
     static boolean displayLaneTerrainSafe(RendererFrameUpdate update) {
-        Objects.requireNonNull(update, "update");
-        RendererFrameCommitPlan commitPlan = update.commitPlan();
-        if (!commitPlan.hasTerrainWork()) {
-            return true;
-        }
-        SceneUpdateBatch batch = update.batch();
-        return !commitPlan.fullResyncRequested()
-                && commitPlan.removedSections().isEmpty()
-                && commitPlan.unloadedChunks().isEmpty()
-                && !batch.hasBatchSectionRemovalSource()
-                && !batch.hasBatchBlockMutationSource()
-                && batch.hasBatchChunkStreamingSource();
+        return RtWorldSceneConvergencePolicy.displayLaneTerrainSafe(update);
     }
 
     private boolean shouldSkipStableFrameWhileGpuFramePending(RendererFrameUpdate update) {
@@ -1243,7 +1229,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
 
     /** Dirty terrain frames belong to the scene scheduler, never the stable-frame path. */
     static boolean shouldEvaluateStableFramePath(boolean terrainWork) {
-        return !terrainWork;
+        return RtWorldSceneConvergencePolicy.shouldEvaluateStableFramePath(terrainWork);
     }
 
     static boolean shouldApplyStableFrameSubmissionBackpressure(
@@ -1252,12 +1238,12 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             long pendingFrameAgeMillis,
             long maxPendingFrameAgeBeforeBuildMillis
     ) {
-        if (pendingFrameAgeMillis < 0L || maxPendingFrameAgeBeforeBuildMillis < 0L) {
-            throw new IllegalArgumentException("pending frame ages must not be negative");
-        }
-        return !hasSubmissionCapacity
-                && pendingFrame
-                && pendingFrameAgeMillis < maxPendingFrameAgeBeforeBuildMillis;
+        return RtWorldSceneConvergencePolicy.shouldApplyStableFrameSubmissionBackpressure(
+                hasSubmissionCapacity,
+                pendingFrame,
+                pendingFrameAgeMillis,
+                maxPendingFrameAgeBeforeBuildMillis
+        );
     }
 
     private boolean isStableFrameFastPathEligible(RendererFrameUpdate update, RtSceneReadiness readiness) {
@@ -1296,32 +1282,14 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             RtSceneMaterialTable.Snapshot boundMaterialSnapshot,
             long textureCatalogRevision
     ) {
-        Objects.requireNonNull(boundMaterialSnapshot, "boundMaterialSnapshot");
-        if (textureCatalogRevision < 0L) {
-            throw new IllegalArgumentException("textureCatalogRevision must not be negative");
-        }
-        return boundMaterialSnapshot.sectionCount() > 0
-                && textureCatalogRevision > boundMaterialSnapshot.textureSnapshot().revision();
+        return RtWorldSceneConvergencePolicy.textureCatalogRevisionOutranBoundSnapshot(
+                boundMaterialSnapshot,
+                textureCatalogRevision
+        );
     }
 
     static boolean shouldDispatchBeforeBuildBudget(RendererFrameUpdate update, RtSceneReadiness readiness) {
-        Objects.requireNonNull(update, "update");
-        Objects.requireNonNull(readiness, "readiness");
-        RendererFrameCommitPlan commitPlan = update.commitPlan();
-        if (!commitPlan.hasTerrainWork()) {
-            return true;
-        }
-        SceneUpdateBatch batch = update.batch();
-        if (commitPlan.fullResyncRequested()) {
-            return false;
-        }
-        boolean removalOrUnload = !commitPlan.removedSections().isEmpty()
-                || !commitPlan.unloadedChunks().isEmpty()
-                || batch.hasBatchSectionRemovalSource();
-        if (removalOrUnload) {
-            return isBoundWorldTlasSafeForForegroundStreaming(update, readiness);
-        }
-        return !batch.hasBatchBlockMutationSource() || batch.hasBatchChunkStreamingSource();
+        return RtWorldSceneConvergencePolicy.shouldDispatchBeforeBuildBudget(update, readiness);
     }
 
     private boolean shouldDispatchBeforeBuildBudget(RendererFrameUpdate update) {
@@ -1440,28 +1408,14 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
     }
 
     static boolean preBuildDispatchRequiresReadiness(RendererFrameUpdate update) {
-        Objects.requireNonNull(update, "update");
-        RendererFrameCommitPlan commitPlan = update.commitPlan();
-        if (!commitPlan.hasTerrainWork() || commitPlan.fullResyncRequested()) {
-            return false;
-        }
-        SceneUpdateBatch batch = update.batch();
-        return !commitPlan.removedSections().isEmpty()
-                || !commitPlan.unloadedChunks().isEmpty()
-                || batch.hasBatchSectionRemovalSource();
+        return RtWorldSceneConvergencePolicy.preBuildDispatchRequiresReadiness(update);
     }
 
     static boolean isBoundWorldTlasSafeForForegroundStreaming(
             RendererFrameUpdate update,
             RtSceneReadiness readiness
     ) {
-        Objects.requireNonNull(update, "update");
-        Objects.requireNonNull(readiness, "readiness");
-        return readiness.isWorldTlasDispatchUseful()
-                && !update.backlogSnapshot().hasUnaccountedRtCoverageGap(
-                readiness.builtSectionInstances(),
-                readiness.pendingRtSectionBuilds()
-        );
+        return RtWorldSceneConvergencePolicy.isBoundWorldTlasSafeForForegroundStreaming(update, readiness);
     }
 
     private void releaseRetiredFrameBoundResourcesIfFrameIdle() {
@@ -3340,12 +3294,27 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
 
     @Override
     public boolean presentToMinecraftVulkanTarget(RenderTarget mainTarget, long frameStateSequence) {
-        if (!(Objects.requireNonNull(mainTarget, "mainTarget").getColorTexture() instanceof VulkanGpuTexture target)) {
-            return false;
-        }
         RtRayTracingPipeline.DirectCopySource source =
                 rayTracingPipeline.completedOutputForMinecraftPresentation(frameStateSequence);
-        if (source == null) {
+        return copyToMinecraftVulkanTarget(mainTarget, source, false);
+    }
+
+    @Override
+    public boolean presentLastPresentedToMinecraftVulkanTarget(RenderTarget mainTarget) {
+        return copyToMinecraftVulkanTarget(
+                mainTarget,
+                rayTracingPipeline.presentedOutputForMinecraftPresentation(),
+                true
+        );
+    }
+
+    private boolean copyToMinecraftVulkanTarget(
+            RenderTarget mainTarget,
+            RtRayTracingPipeline.DirectCopySource source,
+            boolean visualHold
+    ) {
+        if (!(Objects.requireNonNull(mainTarget, "mainTarget").getColorTexture() instanceof VulkanGpuTexture target)
+                || source == null) {
             return false;
         }
         if (source.image().width() <= 0 || source.image().height() <= 0
@@ -3363,10 +3332,16 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 recordSameDevicePresentationBlit(commandBuffer, stack, source, target);
             }
-            if (!rayTracingPipeline.acknowledgeSharedFramePresented(frameStateSequence, source.image().image())) {
+            if (!rayTracingPipeline.acknowledgeSharedFramePresented(
+                    source.frameStateSequence(),
+                    source.image().image()
+            )) {
                 throw new IllegalStateException("direct-copy source slot acknowledgement rejected");
             }
             long copyOrdinal = ++minecraftSameDevicePresentationCopies;
+            if (visualHold) {
+                minecraftSameDevicePresentationHoldCopies++;
+            }
             recordMinecraftSameDevicePresentation(copyOrdinal);
             if (copyOrdinal <= 4L) {
                 MCVulkanRT.LOGGER.info(
@@ -3374,7 +3349,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                                 + "srcOffsets=(0,0)->({},{}) target={}x{} dstOffsets=(0,{})->({},0); "
                                 + "mainTargetToSwapchainOwnsFinalYFlip=true",
                         copyOrdinal,
-                        frameStateSequence,
+                        source.frameStateSequence(),
                         source.image().width(),
                         source.image().height(),
                         source.image().width(),
@@ -3385,12 +3360,21 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                         target.getWidth(0)
                 );
             }
+            if (visualHold && (copyOrdinal <= 4L || copyOrdinal % 128L == 0L)) {
+                MCVulkanRT.LOGGER.info(
+                        "rt same-device presentation hold: ordinal={}, sequence={}, target={}x{}",
+                        copyOrdinal,
+                        source.frameStateSequence(),
+                        target.getWidth(0),
+                        target.getHeight(0)
+                );
+            }
             return true;
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             minecraftSameDevicePresentationFailures++;
             MCVulkanRT.LOGGER.error(
                     "rt same-device Vulkan presentation failed: sequence={}, source=0x{}, target=0x{}",
-                    frameStateSequence,
+                    source.frameStateSequence(),
                     Long.toHexString(source.image().image()),
                     Long.toHexString(target.vkImage()),
                     ex
@@ -3423,6 +3407,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 )
                         + ", totalCopies=" + copyOrdinal
                         + ", failures=" + minecraftSameDevicePresentationFailures
+                        + ", heldCopies=" + minecraftSameDevicePresentationHoldCopies
         );
         minecraftSameDevicePresentationWindowStartNanos = nowNanos;
         minecraftSameDevicePresentationWindowCopies = 0L;
@@ -3681,6 +3666,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 + ", allocator=0x" + Long.toHexString(allocator)
                 + ", presentationOwnership=minecraftVulkanCommandEncoder"
                 + ", sameDevicePresentationCopies=" + minecraftSameDevicePresentationCopies
+                + ", sameDevicePresentationHoldCopies=" + minecraftSameDevicePresentationHoldCopies
                 + ", sameDevicePresentationFailures=" + minecraftSameDevicePresentationFailures
                 + ", gpuSharedReady=" + sharedPresentationReady()
                 + ", pendingWorldSceneBind=" + (pendingWorldSceneBind != null)
@@ -3766,380 +3752,6 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             boolean externalSemaphoreProbeSuccessful
     ) {
         return gpuInteropCandidate && externalMemoryProbeSuccessful && externalSemaphoreProbeSuccessful;
-    }
-
-    private static final class AcceptFrameTiming {
-        private final NanoTiming total = new NanoTiming("total");
-        private final NanoTiming ingest = new NanoTiming("ingest");
-        private final NanoTiming preBuild = new NanoTiming("preBuild");
-        private final NanoTiming buildBudget = new NanoTiming("buildBudget");
-        private final NanoTiming postBuild = new NanoTiming("postBuild");
-        private final NanoTiming worldTlas = new NanoTiming("worldTlas");
-        private final NanoTiming worldTlasScheduler = new NanoTiming("worldTlasScheduler");
-        private final NanoTiming worldTlasBind = new NanoTiming("worldTlasBind");
-        private final NanoTiming dispatch = new NanoTiming("dispatch");
-        private final NanoTiming framePoll = new NanoTiming("framePoll");
-        private final NanoTiming dynamicPipelineIngest = new NanoTiming("dynamicPipelineIngest");
-        private final NanoTiming dynamicBlasIngest = new NanoTiming("dynamicBlasIngest");
-        private final NanoTiming sectionEnqueue = new NanoTiming("sectionEnqueue");
-        private final NanoTiming descriptorPoll = new NanoTiming("descriptorPoll");
-        private final NanoTiming preBuildRetirement = new NanoTiming("preBuildRetirement");
-        private final NanoTiming pendingBindCompletion = new NanoTiming("pendingBindCompletion");
-        private final NanoTiming deferredBindSubmit = new NanoTiming("deferredBindSubmit");
-        private final NanoTiming textureCatchUp = new NanoTiming("textureCatchUp");
-        private final NanoTiming stableBackpressure = new NanoTiming("stableBackpressure");
-        private final NanoTiming stableFastPath = new NanoTiming("stableFastPath");
-        private final NanoTiming preBuildPolicy = new NanoTiming("preBuildPolicy");
-        private final NanoTiming preBuildDispatch = new NanoTiming("preBuildDispatch");
-        private final NanoTiming preBuildRetry = new NanoTiming("preBuildRetry");
-        private final NanoTiming buildDeferPolicy = new NanoTiming("buildDeferPolicy");
-        private final NanoTiming buildRemainingBudget = new NanoTiming("buildRemainingBudget");
-        private final NanoTiming buildFirstFront = new NanoTiming("buildFirstFront");
-        private final NanoTiming buildCoverage = new NanoTiming("buildCoverage");
-        private final NanoTiming buildSection = new NanoTiming("buildSection");
-        private final NanoTiming buildPostSectionPolicy = new NanoTiming("buildPostSectionPolicy");
-        private final NanoTiming buildDynamic = new NanoTiming("buildDynamic");
-        private final NanoTiming buildPostDynamicPolicy = new NanoTiming("buildPostDynamicPolicy");
-        private final NanoTiming dispatchReadiness = new NanoTiming("dispatchReadiness");
-        private final NanoTiming dispatchCapacity = new NanoTiming("dispatchCapacity");
-        private final NanoTiming dispatchDescriptor = new NanoTiming("dispatchDescriptor");
-        private final NanoTiming dispatchReadinessPolicy = new NanoTiming("dispatchReadinessPolicy");
-        private final NanoTiming dispatchDynamicPolicy = new NanoTiming("dispatchDynamicPolicy");
-        private final NanoTiming dispatchInteractivePolicy = new NanoTiming("dispatchInteractivePolicy");
-        private final NanoTiming dispatchPipeline = new NanoTiming("dispatchPipeline");
-        private final NanoTiming dispatchRecorders = new NanoTiming("dispatchRecorders");
-        private final NanoTiming displayLane = new NanoTiming("displayLane");
-        private long smokeWindowStartNanos;
-        private long smokeLastSamples;
-        private long smokeLastTotalMicros;
-        private long smokeLastIngestMicros;
-        private long smokeLastPreBuildMicros;
-        private long smokeLastBuildBudgetMicros;
-        private long smokeLastPostBuildMicros;
-        private long smokeLastWorldTlasMicros;
-        private long smokeLastWorldTlasSchedulerMicros;
-        private long smokeLastWorldTlasBindMicros;
-        private long smokeLastDispatchMicros;
-        private long smokeLastFramePollMicros;
-        private long smokeLastDynamicPipelineIngestMicros;
-        private long smokeLastDynamicBlasIngestMicros;
-        private long smokeLastSectionEnqueueMicros;
-        private long smokeLastDescriptorPollMicros;
-        private long smokeLastPreBuildRetirementMicros;
-        private long smokeLastPendingBindCompletionMicros;
-        private long smokeLastDeferredBindSubmitMicros;
-        private long smokeLastTextureCatchUpMicros;
-        private long smokeLastStableBackpressureMicros;
-        private long smokeLastStableFastPathMicros;
-        private long smokeLastPreBuildPolicyMicros;
-        private long smokeLastPreBuildDispatchMicros;
-        private long smokeLastPreBuildRetryMicros;
-        private long smokeLastBuildDeferPolicyMicros;
-        private long smokeLastBuildRemainingBudgetMicros;
-        private long smokeLastBuildFirstFrontMicros;
-        private long smokeLastBuildCoverageMicros;
-        private long smokeLastBuildSectionMicros;
-        private long smokeLastBuildPostSectionPolicyMicros;
-        private long smokeLastBuildDynamicMicros;
-        private long smokeLastBuildPostDynamicPolicyMicros;
-        private long smokeLastDispatchReadinessMicros;
-        private long smokeLastDispatchCapacityMicros;
-        private long smokeLastDispatchDescriptorMicros;
-        private long smokeLastDispatchReadinessPolicyMicros;
-        private long smokeLastDispatchDynamicPolicyMicros;
-        private long smokeLastDispatchInteractivePolicyMicros;
-        private long smokeLastDispatchPipelineMicros;
-        private long smokeLastDispatchRecordersMicros;
-        private long smokeLastDisplayLaneMicros;
-        private long smokeLastDisplayLaneSamples;
-        private long dispatchAttempts;
-        private long dispatchCapacityRejects;
-        private long dispatchDescriptorRejects;
-        private long dispatchReadinessRejects;
-        private long dispatchDynamicRejects;
-        private long dispatchInteractiveRejects;
-        private long dispatchPipelineNoSubmits;
-        private long dispatchSubmissions;
-        private long dynamicShadowCurrent;
-        private long dynamicShadowTransformLagEligible;
-        private long dynamicShadowTopologyBlocked;
-        private long dynamicShadowGeometryBlocked;
-        private long dynamicShadowNoBoundWorld;
-        private long dynamicShadowMaxRevisionLag;
-        private final long[] displayLaneDecisions = new long[DisplayLaneDecision.values().length];
-        private final long[] smokeLastDisplayLaneDecisions = new long[DisplayLaneDecision.values().length];
-        private long displayLaneDispatches;
-        private long displayLaneConvergenceDeferrals;
-        private long smokeLastDisplayLaneDispatches;
-        private long smokeLastDisplayLaneConvergenceDeferrals;
-        private long smokeLastDispatchAttempts;
-        private long smokeLastDispatchCapacityRejects;
-        private long smokeLastDispatchDescriptorRejects;
-        private long smokeLastDispatchReadinessRejects;
-        private long smokeLastDispatchDynamicRejects;
-        private long smokeLastDispatchInteractiveRejects;
-        private long smokeLastDispatchPipelineNoSubmits;
-        private long smokeLastDispatchSubmissions;
-
-        private String summary() {
-            return "acceptFrameTiming{" + total.summary()
-                    + ", " + ingest.summary()
-                    + ", " + preBuild.summary()
-                    + ", " + buildBudget.summary()
-                    + ", " + postBuild.summary()
-                    + ", " + worldTlas.summary()
-                    + ", " + dispatch.summary()
-                    + "}";
-        }
-
-        private RtCore.NativeFrameTiming snapshot() {
-            return new RtCore.NativeFrameTiming(
-                    total.lastMicros,
-                    ingest.lastMicros,
-                    preBuild.lastMicros,
-                    buildBudget.lastMicros,
-                    postBuild.lastMicros,
-                    worldTlas.lastMicros,
-                    dispatch.lastMicros
-            );
-        }
-
-        private void maybeLogSmokeWindow() {
-            if (!RtTakeoverTimeline.edgeLoggingEnabled()) {
-                return;
-            }
-            long now = System.nanoTime();
-            if (smokeWindowStartNanos == 0L) {
-                smokeWindowStartNanos = now;
-                rememberSmokeTotals();
-                return;
-            }
-            if (now - smokeWindowStartNanos < 1_000_000_000L) {
-                return;
-            }
-            RtTakeoverTimeline.logSmokeAggregate(
-                    "nativeAcceptStages",
-                    "windowMs=" + (now - smokeWindowStartNanos) / 1_000_000L
-                            + ", frames=" + Math.max(0L, total.samples - smokeLastSamples)
-                            + ", totalMicros=" + delta(total.totalMicros, smokeLastTotalMicros)
-                            + ", ingestMicros=" + delta(ingest.totalMicros, smokeLastIngestMicros)
-                            + ", preBuildMicros=" + delta(preBuild.totalMicros, smokeLastPreBuildMicros)
-                            + ", buildBudgetMicros=" + delta(buildBudget.totalMicros, smokeLastBuildBudgetMicros)
-                            + ", postBuildMicros=" + delta(postBuild.totalMicros, smokeLastPostBuildMicros)
-                            + ", worldTlasMicros=" + delta(worldTlas.totalMicros, smokeLastWorldTlasMicros)
-                            + ", worldTlasDetail={scheduler="
-                            + delta(worldTlasScheduler.totalMicros, smokeLastWorldTlasSchedulerMicros)
-                            + ", bind=" + delta(worldTlasBind.totalMicros, smokeLastWorldTlasBindMicros) + "}"
-                            + ", dispatchMicros=" + delta(dispatch.totalMicros, smokeLastDispatchMicros)
-                            + ", detail={framePoll=" + delta(framePoll.totalMicros, smokeLastFramePollMicros)
-                            + ", dynamicPipelineIngest=" + delta(dynamicPipelineIngest.totalMicros, smokeLastDynamicPipelineIngestMicros)
-                            + ", dynamicBlasIngest=" + delta(dynamicBlasIngest.totalMicros, smokeLastDynamicBlasIngestMicros)
-                            + ", sectionEnqueue=" + delta(sectionEnqueue.totalMicros, smokeLastSectionEnqueueMicros)
-                            + ", descriptorPoll=" + delta(descriptorPoll.totalMicros, smokeLastDescriptorPollMicros)
-                            + ", preBuildRetirement=" + delta(preBuildRetirement.totalMicros, smokeLastPreBuildRetirementMicros)
-                            + ", pendingBindCompletion=" + delta(pendingBindCompletion.totalMicros, smokeLastPendingBindCompletionMicros)
-                            + ", deferredBindSubmit=" + delta(deferredBindSubmit.totalMicros, smokeLastDeferredBindSubmitMicros)
-                            + ", textureCatchUp=" + delta(textureCatchUp.totalMicros, smokeLastTextureCatchUpMicros) + "}"
-                            + ", preBuildDetail={stableBackpressure="
-                            + delta(stableBackpressure.totalMicros, smokeLastStableBackpressureMicros)
-                            + ", stableFastPath=" + delta(stableFastPath.totalMicros, smokeLastStableFastPathMicros)
-                            + ", policy=" + delta(preBuildPolicy.totalMicros, smokeLastPreBuildPolicyMicros)
-                            + ", dispatch=" + delta(preBuildDispatch.totalMicros, smokeLastPreBuildDispatchMicros)
-                            + ", retry=" + delta(preBuildRetry.totalMicros, smokeLastPreBuildRetryMicros) + "}"
-                            + ", buildBudgetDetail={deferPolicy=" + delta(buildDeferPolicy.totalMicros, smokeLastBuildDeferPolicyMicros)
-                            + ", remainingBudget=" + delta(buildRemainingBudget.totalMicros, smokeLastBuildRemainingBudgetMicros)
-                            + ", firstFront=" + delta(buildFirstFront.totalMicros, smokeLastBuildFirstFrontMicros)
-                            + ", coverage=" + delta(buildCoverage.totalMicros, smokeLastBuildCoverageMicros)
-                            + ", section=" + delta(buildSection.totalMicros, smokeLastBuildSectionMicros)
-                            + ", postSectionPolicy=" + delta(buildPostSectionPolicy.totalMicros, smokeLastBuildPostSectionPolicyMicros)
-                            + ", dynamic=" + delta(buildDynamic.totalMicros, smokeLastBuildDynamicMicros)
-                            + ", postDynamicPolicy=" + delta(buildPostDynamicPolicy.totalMicros, smokeLastBuildPostDynamicPolicyMicros) + "}"
-                            + ", dispatchDetail={readiness="
-                            + delta(dispatchReadiness.totalMicros, smokeLastDispatchReadinessMicros)
-                            + ", capacity=" + delta(dispatchCapacity.totalMicros, smokeLastDispatchCapacityMicros)
-                            + ", descriptor=" + delta(dispatchDescriptor.totalMicros, smokeLastDispatchDescriptorMicros)
-                            + ", readinessPolicy=" + delta(dispatchReadinessPolicy.totalMicros, smokeLastDispatchReadinessPolicyMicros)
-                            + ", dynamicPolicy=" + delta(dispatchDynamicPolicy.totalMicros, smokeLastDispatchDynamicPolicyMicros)
-                            + ", interactivePolicy=" + delta(dispatchInteractivePolicy.totalMicros, smokeLastDispatchInteractivePolicyMicros)
-                            + ", pipeline=" + delta(dispatchPipeline.totalMicros, smokeLastDispatchPipelineMicros)
-                            + ", recorders=" + delta(dispatchRecorders.totalMicros, smokeLastDispatchRecordersMicros) + "}"
-                            + ", dispatchResults={attempts=" + delta(dispatchAttempts, smokeLastDispatchAttempts)
-                            + ", capacityRejects=" + delta(dispatchCapacityRejects, smokeLastDispatchCapacityRejects)
-                            + ", descriptorRejects=" + delta(dispatchDescriptorRejects, smokeLastDispatchDescriptorRejects)
-                            + ", readinessRejects=" + delta(dispatchReadinessRejects, smokeLastDispatchReadinessRejects)
-                            + ", dynamicRejects=" + delta(dispatchDynamicRejects, smokeLastDispatchDynamicRejects)
-                            + ", interactiveRejects=" + delta(dispatchInteractiveRejects, smokeLastDispatchInteractiveRejects)
-                            + ", pipelineNoSubmits=" + delta(dispatchPipelineNoSubmits, smokeLastDispatchPipelineNoSubmits)
-                            + ", submissions=" + delta(dispatchSubmissions, smokeLastDispatchSubmissions) + "}"
-                            + ", dynamicLaneShadow={current=" + dynamicShadowCurrent
-                            + ", transformLagEligible=" + dynamicShadowTransformLagEligible
-                            + ", topologyBlocked=" + dynamicShadowTopologyBlocked
-                            + ", geometryBlocked=" + dynamicShadowGeometryBlocked
-                            + ", noBoundWorld=" + dynamicShadowNoBoundWorld
-                            + ", maxRevisionLag=" + dynamicShadowMaxRevisionLag + "}"
-                            + ", displayLane={dispatches="
-                            + delta(displayLaneDispatches, smokeLastDisplayLaneDispatches)
-                            + ", convergenceDeferrals="
-                            + delta(displayLaneConvergenceDeferrals, smokeLastDisplayLaneConvergenceDeferrals)
-                            + ", decisions=" + displayLaneDecisionWindowSummary()
-                            + ", micros=" + delta(displayLane.totalMicros, smokeLastDisplayLaneMicros) + "}"
-            );
-            smokeWindowStartNanos = now;
-            rememberSmokeTotals();
-            dynamicShadowCurrent = 0L;
-            dynamicShadowTransformLagEligible = 0L;
-            dynamicShadowTopologyBlocked = 0L;
-            dynamicShadowGeometryBlocked = 0L;
-            dynamicShadowNoBoundWorld = 0L;
-            dynamicShadowMaxRevisionLag = 0L;
-        }
-
-        private void recordDisplayLaneDecision(DisplayLaneDecision decision) {
-            displayLaneDecisions[Objects.requireNonNull(decision, "decision").ordinal()]++;
-        }
-
-        private void recordDisplayLaneDispatchAndDeferral() {
-            displayLaneDispatches++;
-            displayLaneConvergenceDeferrals++;
-        }
-
-        private String displayLaneDecisionWindowSummary() {
-            StringBuilder summary = new StringBuilder("{");
-            DisplayLaneDecision[] decisions = DisplayLaneDecision.values();
-            for (int index = 0; index < decisions.length; index++) {
-                if (index > 0) {
-                    summary.append(',');
-                }
-                summary.append(decisions[index].name().toLowerCase())
-                        .append('=')
-                        .append(delta(displayLaneDecisions[index], smokeLastDisplayLaneDecisions[index]));
-            }
-            return summary.append('}').toString();
-        }
-
-        private void recordDynamicLaneShadow(
-                boolean hasBoundWorld,
-                long boundRevision,
-                long boundTopologyRevision,
-                long boundGeometryRevision,
-                long currentRevision,
-                long currentTopologyRevision,
-                long currentGeometryRevision
-        ) {
-            if (!hasBoundWorld || boundRevision < 0L) {
-                dynamicShadowNoBoundWorld++;
-                return;
-            }
-            if (boundGeometryRevision != currentGeometryRevision) {
-                dynamicShadowGeometryBlocked++;
-                return;
-            }
-            if (boundTopologyRevision != currentTopologyRevision) {
-                dynamicShadowTopologyBlocked++;
-                return;
-            }
-            long lag = Math.max(0L, currentRevision - boundRevision);
-            dynamicShadowMaxRevisionLag = Math.max(dynamicShadowMaxRevisionLag, lag);
-            if (lag == 0L) {
-                dynamicShadowCurrent++;
-            } else {
-                dynamicShadowTransformLagEligible++;
-            }
-        }
-
-        private void rememberSmokeTotals() {
-            smokeLastSamples = total.samples;
-            smokeLastTotalMicros = total.totalMicros;
-            smokeLastIngestMicros = ingest.totalMicros;
-            smokeLastPreBuildMicros = preBuild.totalMicros;
-            smokeLastBuildBudgetMicros = buildBudget.totalMicros;
-            smokeLastPostBuildMicros = postBuild.totalMicros;
-            smokeLastWorldTlasMicros = worldTlas.totalMicros;
-            smokeLastWorldTlasSchedulerMicros = worldTlasScheduler.totalMicros;
-            smokeLastWorldTlasBindMicros = worldTlasBind.totalMicros;
-            smokeLastDispatchMicros = dispatch.totalMicros;
-            smokeLastFramePollMicros = framePoll.totalMicros;
-            smokeLastDynamicPipelineIngestMicros = dynamicPipelineIngest.totalMicros;
-            smokeLastDynamicBlasIngestMicros = dynamicBlasIngest.totalMicros;
-            smokeLastSectionEnqueueMicros = sectionEnqueue.totalMicros;
-            smokeLastDescriptorPollMicros = descriptorPoll.totalMicros;
-            smokeLastPreBuildRetirementMicros = preBuildRetirement.totalMicros;
-            smokeLastPendingBindCompletionMicros = pendingBindCompletion.totalMicros;
-            smokeLastDeferredBindSubmitMicros = deferredBindSubmit.totalMicros;
-            smokeLastTextureCatchUpMicros = textureCatchUp.totalMicros;
-            smokeLastStableBackpressureMicros = stableBackpressure.totalMicros;
-            smokeLastStableFastPathMicros = stableFastPath.totalMicros;
-            smokeLastPreBuildPolicyMicros = preBuildPolicy.totalMicros;
-            smokeLastPreBuildDispatchMicros = preBuildDispatch.totalMicros;
-            smokeLastPreBuildRetryMicros = preBuildRetry.totalMicros;
-            smokeLastBuildDeferPolicyMicros = buildDeferPolicy.totalMicros;
-            smokeLastBuildRemainingBudgetMicros = buildRemainingBudget.totalMicros;
-            smokeLastBuildFirstFrontMicros = buildFirstFront.totalMicros;
-            smokeLastBuildCoverageMicros = buildCoverage.totalMicros;
-            smokeLastBuildSectionMicros = buildSection.totalMicros;
-            smokeLastBuildPostSectionPolicyMicros = buildPostSectionPolicy.totalMicros;
-            smokeLastBuildDynamicMicros = buildDynamic.totalMicros;
-            smokeLastBuildPostDynamicPolicyMicros = buildPostDynamicPolicy.totalMicros;
-            smokeLastDispatchReadinessMicros = dispatchReadiness.totalMicros;
-            smokeLastDispatchCapacityMicros = dispatchCapacity.totalMicros;
-            smokeLastDispatchDescriptorMicros = dispatchDescriptor.totalMicros;
-            smokeLastDispatchReadinessPolicyMicros = dispatchReadinessPolicy.totalMicros;
-            smokeLastDispatchDynamicPolicyMicros = dispatchDynamicPolicy.totalMicros;
-            smokeLastDispatchInteractivePolicyMicros = dispatchInteractivePolicy.totalMicros;
-            smokeLastDispatchPipelineMicros = dispatchPipeline.totalMicros;
-            smokeLastDispatchRecordersMicros = dispatchRecorders.totalMicros;
-            smokeLastDisplayLaneMicros = displayLane.totalMicros;
-            smokeLastDisplayLaneSamples = displayLane.samples;
-            smokeLastDisplayLaneDispatches = displayLaneDispatches;
-            smokeLastDisplayLaneConvergenceDeferrals = displayLaneConvergenceDeferrals;
-            System.arraycopy(
-                    displayLaneDecisions,
-                    0,
-                    smokeLastDisplayLaneDecisions,
-                    0,
-                    displayLaneDecisions.length
-            );
-            smokeLastDispatchAttempts = dispatchAttempts;
-            smokeLastDispatchCapacityRejects = dispatchCapacityRejects;
-            smokeLastDispatchDescriptorRejects = dispatchDescriptorRejects;
-            smokeLastDispatchReadinessRejects = dispatchReadinessRejects;
-            smokeLastDispatchDynamicRejects = dispatchDynamicRejects;
-            smokeLastDispatchInteractiveRejects = dispatchInteractiveRejects;
-            smokeLastDispatchPipelineNoSubmits = dispatchPipelineNoSubmits;
-            smokeLastDispatchSubmissions = dispatchSubmissions;
-        }
-
-        private static long delta(long current, long previous) {
-            return Math.max(0L, current - previous);
-        }
-    }
-
-    private static final class NanoTiming {
-        private final String name;
-        private long samples;
-        private long lastMicros;
-        private long maxMicros;
-        private long totalMicros;
-
-        private NanoTiming(String name) {
-            this.name = Objects.requireNonNull(name, "name");
-        }
-
-        private void record(long elapsedNanos) {
-            long elapsedMicros = Math.max(0L, elapsedNanos / 1_000L);
-            samples++;
-            lastMicros = elapsedMicros;
-            maxMicros = Math.max(maxMicros, elapsedMicros);
-            totalMicros += elapsedMicros;
-        }
-
-        private String summary() {
-            return name + "{samples=" + samples
-                    + ", lastMicros=" + lastMicros
-                    + ", maxMicros=" + maxMicros
-                    + ", avgMicros=" + (samples == 0L ? 0L : totalMicros / samples)
-                    + "}";
-        }
     }
 
     private static long positiveLongProperty(String name, long defaultValue) {

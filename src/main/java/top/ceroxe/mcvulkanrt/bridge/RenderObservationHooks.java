@@ -68,6 +68,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionMesher;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
+import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -253,6 +254,8 @@ public final class RenderObservationHooks {
     private static final ThreadLocal<Boolean> RT_OWNED_WORLD_FRAME_GRAPH = ThreadLocal.withInitial(() -> false);
     private static final AtomicReference<ResidentWindowSnapshot> RESIDENT_WINDOW_SNAPSHOT =
             new AtomicReference<>(ResidentWindowSnapshot.empty());
+    private static final AtomicReference<ResidentOnlyChunkCountCache> RESIDENT_ONLY_CHUNK_COUNT_CACHE =
+            new AtomicReference<>();
     /* Server packets, not the local Options slider, own this cache window. */
     private static final AtomicReference<ClientChunkCacheWindow> CLIENT_CHUNK_CACHE_WINDOW =
             new AtomicReference<>(ClientChunkCacheWindow.empty());
@@ -272,14 +275,13 @@ public final class RenderObservationHooks {
      */
     private static final AtomicReference<ExtractionTarget> EFFECTIVE_EXTRACTION_TARGET =
             new AtomicReference<>(ExtractionTarget.empty());
+    /* Bounded, camera-prioritized source production ticket for this extraction frame. */
+    private static final AtomicReference<Set<SectionKey>> IMMUTABLE_SOURCE_ADMISSION_TARGET =
+            new AtomicReference<>(Set.of());
     private static final AtomicReference<Set<ChunkKey>> VISIBLE_CHUNK_KEYS =
             new AtomicReference<>(Set.of());
-    private static final AtomicReference<Set<ChunkKey>> RESIDENT_CHUNK_KEYS =
-            new AtomicReference<>(Set.of());
-    /* Publishes cache residency changes even when raster occlusion stays unchanged. */
-    private static final AtomicLong RESIDENT_RAY_COVERAGE_REVISION = new AtomicLong();
     private static final AtomicLong lastImmutableSourceRequestFrame = new AtomicLong(Long.MIN_VALUE);
-    private static final int MAX_VISIBLE_SOURCE_DIRTY_REQUESTS_PER_FRAME = 96;
+    private static final int MAX_VISIBLE_SOURCE_DIRTY_REQUESTS_PER_FRAME = 16;
     /*
      * Packet/drop notifications are the cheap steady-state source of truth.
      * The cache probe closes the gap when a packet was observed before a mixin
@@ -287,7 +289,7 @@ public final class RenderObservationHooks {
      * only newly-entered camera columns after the initial window, so player
      * motion never turns into a full 65x65 cache walk every render frame.
      */
-    private static final ResidentChunkOwnership RESIDENT_CHUNK_OWNERSHIP = new ResidentChunkOwnership();
+    private static final TerrainResidencyCoordinator TERRAIN_RESIDENCY = new TerrainResidencyCoordinator();
     /*
      * Packet ingress is an append-heavy dirty stream. Keep its producer side
      * O(1), like UE5's persistent primitive dirty list, and materialize an
@@ -367,10 +369,9 @@ public final class RenderObservationHooks {
         VISIBLE_SECTION_TARGET.set(ExtractionTarget.empty());
         RT_BUILD_GENERATION_TARGET.set(ExtractionTarget.empty());
         EFFECTIVE_EXTRACTION_TARGET.set(ExtractionTarget.empty());
+        IMMUTABLE_SOURCE_ADMISSION_TARGET.set(Set.of());
         VISIBLE_CHUNK_KEYS.set(Set.of());
-        RESIDENT_CHUNK_KEYS.set(Set.of());
-        RESIDENT_RAY_COVERAGE_REVISION.incrementAndGet();
-        RESIDENT_CHUNK_OWNERSHIP.clear();
+        TERRAIN_RESIDENCY.clear();
         SNAPSHOTTED_CHUNK_KEYS.clear();
         BACKGROUND_CHUNK_INVALIDATION_KEYS.clear();
         latestPacketGenerationByChunk.clear();
@@ -384,6 +385,7 @@ public final class RenderObservationHooks {
         PENDING_RESIDENT_CHUNK_REPLACEMENTS.clear();
         PENDING_UNCLASSIFIED_CHUNK_REPLACEMENTS.clear();
         RESIDENT_WINDOW_SNAPSHOT.set(ResidentWindowSnapshot.empty());
+        RESIDENT_ONLY_CHUNK_COUNT_CACHE.set(null);
         CLIENT_CHUNK_CACHE_WINDOW.set(ClientChunkCacheWindow.empty());
         PENDING_SECTION_REFRESHES.clear();
         COMPILED_SECTION_SNAPSHOT_INBOX.clear();
@@ -496,6 +498,7 @@ public final class RenderObservationHooks {
 
     private static void flushCompiledForegroundSectionSnapshots() {
         Set<SectionKey> target = extractionTargetSectionKeys();
+        ASYNC_FALLBACK_SNAPSHOT_PIPELINE.reconcileTarget(target);
         CompiledSectionSnapshotInbox.DrainResult drainResult = COMPILED_SECTION_SNAPSHOT_INBOX.drain(target);
         Map<SectionKey, SectionVoxelSnapshot> asyncCompleted =
                 ASYNC_FALLBACK_SNAPSHOT_PIPELINE.drainForTarget(target);
@@ -755,10 +758,23 @@ public final class RenderObservationHooks {
          * real Minecraft frustum update.  The vanilla source is a reusable
          * ObjectArrayList; for an unfamiliar one-shot Iterable, retain the
          * conservative allocation path rather than assuming it can be replayed.
+        */
+        boolean bootstrapPending = renderReplacementBootstrapPending();
+        /*
+         * Before takeover, a live-geometry change can alter the bounded first
+         * front even when Minecraft republishes the same section-node profile.
+         * After takeover, RendererSceneAuthority consumes terrain residency as
+         * its own coherent publication and replays the last raster observation.
+         * Including that revision here would make the bridge rebuild the same
+         * 32-view resident set a second time for every residency delta.
          */
-        long residentRayCoverageRevision = RESIDENT_RAY_COVERAGE_REVISION.get();
+        long residentRayCoverageRevision = bootstrapPending
+                ? TERRAIN_RESIDENCY.snapshot().revision()
+                : Long.MIN_VALUE;
         if (visibleSections instanceof List<?> sectionList
-                && lastVisibleSectionPublication.matches(sectionList, residentRayCoverageRevision)) {
+                && lastVisibleSectionPublication.matches(
+                        sectionList, residentRayCoverageRevision, bootstrapPending
+                )) {
             VISIBLE_SECTIONS_TIMING.collectMicros += elapsedMicros(stageStartNanos);
             VISIBLE_SECTIONS_TIMING.exactDuplicates++;
             VISIBLE_SECTIONS_TIMING.calls++;
@@ -808,7 +824,13 @@ public final class RenderObservationHooks {
          * by an RDG-style scene update: a cache membership change cannot expand
          * the synchronous first-present dependency graph.
          */
-        Set<SectionKey> nextVisibleKeys = foregroundSourceTicketKeys(rasterVisibleKeys);
+        /*
+         * This publication is Minecraft's raster/foreground fact. Persistent
+         * resident geometry is combined exactly once by RendererSceneAuthority;
+         * duplicating it here made bridge and renderer own competing full-scene
+         * snapshots and turned each residency delta into O(view-distance) work.
+         */
+        Set<SectionKey> nextVisibleKeys = foregroundRayGeometrySectionKeys(rasterVisibleKeys);
         List<SectionKey> immutableKeys = List.copyOf(nextVisibleKeys);
         /* RT source readiness has its own lifetime and must not inherit raster occlusion retirement. */
         List<SectionKey> immutableDrawableKeys = immutableKeys;
@@ -818,7 +840,8 @@ public final class RenderObservationHooks {
                 sectionNodes,
                 drawableByNode,
                 sectionCount,
-                residentRayCoverageRevision
+                residentRayCoverageRevision,
+                bootstrapPending
         );
         if (publication.hasSameProfile(lastVisibleSectionPublication)) {
             VISIBLE_SECTIONS_TIMING.exactDuplicates++;
@@ -1004,13 +1027,24 @@ public final class RenderObservationHooks {
         return true;
     }
 
+    static boolean sameVisibleAuthorityEpoch(
+            long previousResidentRevision,
+            boolean previousBootstrapPending,
+            long currentResidentRevision,
+            boolean currentBootstrapPending
+    ) {
+        return previousResidentRevision == currentResidentRevision
+                && previousBootstrapPending == currentBootstrapPending;
+    }
+
     private record VisibleSectionPublication(
             Set<SectionKey> visible,
             Set<SectionKey> drawable,
             long[] sectionNodes,
             boolean[] drawableByNode,
             int sectionCount,
-            long residentRayCoverageRevision
+            long residentRayCoverageRevision,
+            boolean bootstrapPending
     ) {
         private VisibleSectionPublication {
             visible = Set.copyOf(visible);
@@ -1023,11 +1057,22 @@ public final class RenderObservationHooks {
         }
 
         private static VisibleSectionPublication empty() {
-            return new VisibleSectionPublication(Set.of(), Set.of(), new long[0], new boolean[0], 0, Long.MIN_VALUE);
+            return new VisibleSectionPublication(
+                    Set.of(), Set.of(), new long[0], new boolean[0], 0, Long.MIN_VALUE, true
+            );
         }
 
-        private boolean matches(List<?> sections, long currentResidentRayCoverageRevision) {
-            if (residentRayCoverageRevision != currentResidentRayCoverageRevision) {
+        private boolean matches(
+                List<?> sections,
+                long currentResidentRayCoverageRevision,
+                boolean currentBootstrapPending
+        ) {
+            if (!sameVisibleAuthorityEpoch(
+                    residentRayCoverageRevision,
+                    bootstrapPending,
+                    currentResidentRayCoverageRevision,
+                    currentBootstrapPending
+            )) {
                 return false;
             }
             if (sections.size() != sectionCount) {
@@ -1054,7 +1099,12 @@ public final class RenderObservationHooks {
 
         private boolean hasSameProfile(VisibleSectionPublication other) {
             Objects.requireNonNull(other, "other");
-            if (residentRayCoverageRevision != other.residentRayCoverageRevision
+            if (!sameVisibleAuthorityEpoch(
+                    residentRayCoverageRevision,
+                    bootstrapPending,
+                    other.residentRayCoverageRevision,
+                    other.bootstrapPending
+            )
                     || sectionCount != other.sectionCount) {
                 return false;
             }
@@ -1068,31 +1118,18 @@ public final class RenderObservationHooks {
         }
     }
 
-    /**
-     * Builds RT source coverage from client-cache residency rather than from
-     * Minecraft's opaque-raster occlusion result. A cutout canopy can hide its
-     * ground section from {@code visibleSections()}, while an RT primary ray can
-     * still pass through that canopy. Every loaded client-cache column inside
-     * the resident window therefore owns RT geometry; raster visibility is only
-     * a scheduling priority and has no authority to retire world coverage.
-     */
-    private static Set<SectionKey> rayCoverageSectionKeys(Set<SectionKey> rasterVisibleKeys) {
+    private static Set<SectionKey> foregroundRayGeometrySectionKeys(Set<SectionKey> rasterVisibleKeys) {
         Objects.requireNonNull(rasterVisibleKeys, "rasterVisibleKeys");
-        Set<ChunkKey> residentChunks = RESIDENT_CHUNK_KEYS.get();
-        Set<ChunkKey> coverageColumns = rayCoverageChunkColumns(
-                ChunkColumnAdmission.visibleColumns(rasterVisibleKeys),
-                residentChunks
-        );
-        if (coverageColumns.isEmpty()) {
-            return rasterVisibleKeys;
+        if (rasterVisibleKeys.isEmpty()) {
+            return Set.of();
         }
         Minecraft minecraft = Minecraft.getInstance();
         ClientLevel level = minecraft == null ? null : minecraft.level;
         if (level == null) {
-            return rasterVisibleKeys;
+            return Set.of();
         }
-        LinkedHashSet<SectionKey> coverage = new LinkedHashSet<>(rasterVisibleKeys);
-        for (ChunkKey column : coverageColumns) {
+        LinkedHashSet<SectionKey> coverage = new LinkedHashSet<>();
+        for (ChunkKey column : ChunkColumnAdmission.visibleColumns(rasterVisibleKeys)) {
             LevelChunk chunk = level.getChunkSource().getChunk(column.x(), column.z(), ChunkStatus.FULL, false);
             if (chunk == null) {
                 continue;
@@ -1101,12 +1138,59 @@ public final class RenderObservationHooks {
             int minSectionY = chunk.getMinSectionY();
             for (int index = 0; index < sections.length; index++) {
                 LevelChunkSection section = sections[index];
-                if (section != null && (!section.hasOnlyAir() || section.hasFluid())) {
-                    coverage.add(new SectionKey(column.x(), minSectionY + index, column.z()));
+                SectionKey key = new SectionKey(column.x(), minSectionY + index, column.z());
+                if (rasterVisibleKeys.contains(key)
+                        && section != null
+                        && sectionOwnsRayGeometry(section.hasOnlyAir(), section.hasFluid())) {
+                    coverage.add(key);
                 }
             }
         }
         return Set.copyOf(coverage);
+    }
+
+    /** Pure ray-geometry ownership contract shared by live coverage and tests. */
+    static boolean sectionOwnsRayGeometry(boolean hasOnlyAir, boolean hasFluid) {
+        return !hasOnlyAir || hasFluid;
+    }
+
+    private static Set<SectionKey> rayGeometrySectionKeys(ChunkKey chunkKey, LevelChunk chunk) {
+        Objects.requireNonNull(chunkKey, "chunkKey");
+        Objects.requireNonNull(chunk, "chunk");
+        LinkedHashSet<SectionKey> geometry = new LinkedHashSet<>();
+        LevelChunkSection[] sections = chunk.getSections();
+        int minSectionY = chunk.getMinSectionY();
+        for (int index = 0; index < sections.length; index++) {
+            LevelChunkSection section = sections[index];
+            if (section != null && sectionOwnsRayGeometry(section.hasOnlyAir(), section.hasFluid())) {
+                geometry.add(new SectionKey(chunkKey.x(), minSectionY + index, chunkKey.z()));
+            }
+        }
+        return Set.copyOf(geometry);
+    }
+
+    private static void recordResidentRayGeometry(ChunkKey chunkKey, LevelChunk chunk) {
+        TERRAIN_RESIDENCY.replaceChunkGeometry(chunkKey, rayGeometrySectionKeys(chunkKey, chunk));
+    }
+
+    private static void refreshResidentRayGeometrySection(ClientLevel level, SectionKey key) {
+        if (level == null || key == null) {
+            return;
+        }
+        LevelChunk chunk = level.getChunkSource().getChunk(key.x(), key.z(), ChunkStatus.FULL, false);
+        if (chunk == null) {
+            return;
+        }
+        int sectionIndex = chunk.getSectionIndexFromSectionY(key.y());
+        LevelChunkSection[] sections = chunk.getSections();
+        boolean ownsGeometry = sectionIndex >= 0
+                && sectionIndex < sections.length
+                && sections[sectionIndex] != null
+                && sectionOwnsRayGeometry(
+                        sections[sectionIndex].hasOnlyAir(),
+                        sections[sectionIndex].hasFluid()
+                );
+        TERRAIN_RESIDENCY.updateSectionGeometry(key, ownsGeometry);
     }
 
     /**
@@ -1129,7 +1213,10 @@ public final class RenderObservationHooks {
         return Set.copyOf(coverage);
     }
 
-    /** Captures format facts before vanilla uploads and closes its transient MeshData. */
+    /**
+     * Captures authoritative region facts and, when present, samples transient
+     * vanilla MeshData before the CompileTask closes it.
+     */
     public static void compiledSectionMeshProduced(
             SectionPos sectionPos,
             RenderSectionRegion region,
@@ -1147,7 +1234,7 @@ public final class RenderObservationHooks {
          * The immutable target snapshot is the ticket: check it before copying,
          * then validate the same key against the latest ticket after copying.
          */
-        Set<SectionKey> extractionTicket = extractionTargetSectionKeys();
+        Set<SectionKey> extractionTicket = IMMUTABLE_SOURCE_ADMISSION_TARGET.get();
         if (shouldExtractCompiledSectionSnapshot(key, extractionTicket)
                 && !ASYNC_FALLBACK_SNAPSHOT_PIPELINE.hasCurrentSource(key)) {
             long snapshotStartNanos = System.nanoTime();
@@ -1160,7 +1247,7 @@ public final class RenderObservationHooks {
                         snapshot, -1L, -1L, -1L, 0,
                         COMPILED_SECTION_SNAPSHOT_INBOX.pendingSnapshots(), snapshot.primitivePayloadBytes()
                 );
-                Set<SectionKey> completionTicket = extractionTargetSectionKeys();
+                Set<SectionKey> completionTicket = IMMUTABLE_SOURCE_ADMISSION_TARGET.get();
                 boolean ticketChanged = completionTicket != extractionTicket;
                 boolean published = COMPILED_SECTION_SNAPSHOT_INBOX.publish(
                         snapshot,
@@ -1286,8 +1373,12 @@ public final class RenderObservationHooks {
             return ImmutableSourceAdmission.RETRY_REQUIRED;
         }
         SectionKey key = new SectionKey(SectionPos.x(sectionNode), SectionPos.y(sectionNode), SectionPos.z(sectionNode));
-        if (!shouldExtractCompiledSectionSnapshot(key, extractionTargetSectionKeys())) {
+        Set<SectionKey> extractionTarget = extractionTargetSectionKeys();
+        if (!shouldExtractCompiledSectionSnapshot(key, extractionTarget)) {
             return ImmutableSourceAdmission.NOT_REQUIRED;
+        }
+        if (!IMMUTABLE_SOURCE_ADMISSION_TARGET.get().contains(key)) {
+            return ImmutableSourceAdmission.RETRY_REQUIRED;
         }
         AsyncRtSectionSnapshotPipeline.SourceAdmission admission =
                 ASYNC_FALLBACK_SNAPSHOT_PIPELINE.submitExistingRegion(key, region);
@@ -1342,21 +1433,38 @@ public final class RenderObservationHooks {
         }
         Set<SectionKey> target = extractionTargetSectionKeys();
         if (target.isEmpty()) {
+            IMMUTABLE_SOURCE_ADMISSION_TARGET.set(Set.of());
             return;
         }
-        int requested = 0;
+        ASYNC_FALLBACK_SNAPSHOT_PIPELINE.reconcileTarget(target);
+        RendererUpdateLoop.BacklogSnapshot backlog = rendererBacklogSnapshot();
+        int admissionSlots = Math.min(
+                MAX_VISIBLE_SOURCE_DIRTY_REQUESTS_PER_FRAME,
+                ASYNC_FALLBACK_SNAPSHOT_PIPELINE.availableAdmissionSlots()
+        );
+        if (admissionSlots <= 0 || backlog.isCpuBackpressured()) {
+            IMMUTABLE_SOURCE_ADMISSION_TARGET.set(Set.of());
+            return;
+        }
+        List<SectionKey> candidates = new ArrayList<>();
         for (SectionKey key : target) {
             if (hasResidentSectionSource(key)
                     || ASYNC_FALLBACK_SNAPSHOT_PIPELINE.hasCurrentSource(key)
                     || COMPILED_SECTION_SNAPSHOT_INBOX.hasPendingSnapshot(key)) {
                 continue;
             }
-            tracker.setDirty(key.x(), key.y(), key.z(), false);
-            requested++;
-            if (requested == MAX_VISIBLE_SOURCE_DIRTY_REQUESTS_PER_FRAME) {
-                break;
-            }
+            candidates.add(key);
         }
+        candidates.sort(immutableSourcePriority(frameState));
+        LinkedHashSet<SectionKey> admitted = new LinkedHashSet<>();
+        for (int index = 0; index < Math.min(admissionSlots, candidates.size()); index++) {
+            SectionKey key = candidates.get(index);
+            admitted.add(key);
+            tracker.setDirty(key.x(), key.y(), key.z(), false);
+        }
+        Set<SectionKey> publication = Set.copyOf(admitted);
+        IMMUTABLE_SOURCE_ADMISSION_TARGET.set(publication);
+        int requested = publication.size();
         if (requested != 0) {
             RtTakeoverTimeline.logEdgeOnce(
                     "rtImmutableSourceRequest:" + frameSequence + ':' + requested,
@@ -1366,20 +1474,28 @@ public final class RenderObservationHooks {
         }
     }
 
-    /**
-     * Returns the complete RT source contract for the current frame.
-     *
-     * <p>This is intentionally broader than Minecraft's raster frustum list.
-     * {@code LevelExtractor} normally creates immutable {@code RenderSectionRegion}
-     * instances only for {@code LevelRenderer.visibleSections()}; that is correct
-     * for raster occlusion, but insufficient for ray traversal because an RT ray
-     * can reach a resident section through a cutout or a raster-occluded path.
-     * The extractor mixin consumes this set while it still owns vanilla's region
-     * creation lifecycle.  It must not be used as permission for a render-thread
-     * {@code ClientLevel} scan.</p>
-     */
+    /** Returns the bounded source-production ticket selected for this extraction frame. */
     public static Set<SectionKey> immutableSourceTargetSectionKeys() {
-        return extractionTargetSectionKeys();
+        return IMMUTABLE_SOURCE_ADMISSION_TARGET.get();
+    }
+
+    static Comparator<SectionKey> immutableSourcePriority(RendererFrameState frameState) {
+        Comparator<SectionKey> stable = Comparator.comparingInt(SectionKey::x)
+                .thenComparingInt(SectionKey::y)
+                .thenComparingInt(SectionKey::z);
+        if (frameState == null || !frameState.valid()) {
+            return stable;
+        }
+        int cameraX = blockToSectionCoord(frameState.cameraX());
+        int cameraY = blockToSectionCoord(frameState.cameraY());
+        int cameraZ = blockToSectionCoord(frameState.cameraZ());
+        return Comparator
+                .comparingLong((SectionKey key) -> Math.max(
+                        Math.abs((long) key.x() - cameraX),
+                        Math.abs((long) key.z() - cameraZ)
+                ))
+                .thenComparingLong(key -> Math.abs((long) key.y() - cameraY))
+                .thenComparing(stable);
     }
 
     public static void frustumVisibleSectionsPublished(
@@ -2013,6 +2129,7 @@ public final class RenderObservationHooks {
         ChunkPos pos = chunk.getPos();
         ChunkKey chunkKey = new ChunkKey(pos.x(), pos.z());
         recordLoadedChunk(chunkKey);
+        recordResidentRayGeometry(chunkKey, chunk);
         recordPacketGeneration(chunkKey);
         RendererFrameState frameState = LATEST_FRAME_STATE.get();
         if (frameState == null || !frameState.valid()) {
@@ -2046,6 +2163,7 @@ public final class RenderObservationHooks {
         PENDING_UNCLASSIFIED_CHUNK_REPLACEMENTS.discard(chunkKey);
         removeBackgroundChunkInvalidation(chunkKey);
         forgetLoadedChunk(chunkKey);
+        TERRAIN_RESIDENCY.removeChunkGeometry(chunkKey);
         removeResidentChunkKey(chunkKey);
         removeSnapshottedChunkKey(chunkKey);
         mutateScene(ingress -> ingress.onChunkUnload(pos.x(), pos.z()));
@@ -2065,13 +2183,6 @@ public final class RenderObservationHooks {
                 bootstrapIngestionActive,
                 extractionTargetKeys
         );
-        for (ChunkKey key : PENDING_CHUNK_REPLACEMENTS.snapshotKeys()) {
-            RtForegroundAdmissionFlightRecorder.recordChunk(
-                    key,
-                    "chunkFlushCandidate",
-                    "bootstrap=" + bootstrapIngestionActive + ", pending=" + before + ", maxChunks=" + maxChunks
-            );
-        }
         long deadlineNanos = flushDeadlineNanos(
                 bootstrapIngestionActive
                         ? DEFAULT_LOADING_MAX_CHUNK_FLUSH_MICROS_PER_FRAME
@@ -2080,13 +2191,11 @@ public final class RenderObservationHooks {
         RendererFrameState frameState = LATEST_FRAME_STATE.get();
         int processedChunks = 0;
         boolean deadlineReached = false;
-        boolean drainReturnedNoCandidate = false;
         List<PendingChunk<LevelChunk>> drainedChunks = new ArrayList<>();
         long selectionStartNanos = RtTakeoverTimeline.edgeLoggingEnabled() ? System.nanoTime() : 0L;
         while (processedChunks < maxChunks) {
             PendingChunk<LevelChunk> chunk = PENDING_CHUNK_REPLACEMENTS.drainOne(frameState);
             if (chunk == null) {
-                drainReturnedNoCandidate = true;
                 break;
             }
             drainedChunks.add(chunk);
@@ -2099,18 +2208,15 @@ public final class RenderObservationHooks {
         if (selectionStartNanos != 0L) {
             smokeForegroundSelectionNanos += System.nanoTime() - selectionStartNanos;
         }
-        flushPendingChunkReplacementBatch(drainedChunks, extractionTarget);
-        String deferredReason = deadlineReached
-                ? "timeBudget"
-                : (processedChunks >= maxChunks ? "chunkCountBudget" : "drainReturnedNoCandidate");
-        for (ChunkKey key : PENDING_CHUNK_REPLACEMENTS.snapshotKeys()) {
+        for (PendingChunk<LevelChunk> chunk : drainedChunks) {
             RtForegroundAdmissionFlightRecorder.recordChunk(
-                    key,
-                    "chunkFlushDeferred",
-                    "reason=" + deferredReason + ", processed=" + processedChunks
-                            + ", maxChunks=" + maxChunks + ", drainReturnedNoCandidate=" + drainReturnedNoCandidate
+                    chunk.key(),
+                    "chunkFlushSelected",
+                    "bootstrap=" + bootstrapIngestionActive + ", pending=" + before
+                            + ", selected=" + drainedChunks.size() + ", maxChunks=" + maxChunks
             );
         }
+        flushPendingChunkReplacementBatch(drainedChunks, extractionTarget);
         TAKEOVER_BRIDGE_TELEMETRY.recordForegroundChunkFlush(
                 System.nanoTime() - start,
                 before,
@@ -2645,6 +2751,7 @@ public final class RenderObservationHooks {
             return;
         }
         SectionKey key = new SectionKey(sectionX, sectionY, sectionZ);
+        refreshResidentRayGeometrySection(level, key);
         if (!VISIBLE_SECTION_TARGET.get().keys().contains(key)) {
             return;
         }
@@ -2776,9 +2883,18 @@ public final class RenderObservationHooks {
             next = VISIBLE_SECTION_TARGET.get().keys();
         }
         ExtractionTarget previousTarget = RT_BUILD_GENERATION_TARGET.get();
+        if (previousTarget.keys() == next) {
+            return;
+        }
         ExtractionTarget nextTarget;
         if (previousTarget.keys().equals(next)) {
-            nextTarget = previousTarget;
+            /*
+             * Adopt the renderer's stable Set identity once. Without this
+             * rebind, a content-equal final successor would rescan the full
+             * resident set on every stationary frame.
+             */
+            RT_BUILD_GENERATION_TARGET.set(previousTarget.withKeysIdentity(next));
+            return;
         } else if (next == VISIBLE_SECTION_TARGET.get().keys()) {
             /* The empty-generation fallback is exactly the published frustum ticket. */
             nextTarget = VISIBLE_SECTION_TARGET.get();
@@ -2927,7 +3043,7 @@ public final class RenderObservationHooks {
             }
             return;
         }
-        if (RESIDENT_CHUNK_KEYS.get().contains(key.chunkKey())) {
+        if (TERRAIN_RESIDENCY.snapshot().residentChunks().contains(key.chunkKey())) {
             compiledSnapshotRejectedResident.incrementAndGet();
         } else {
             compiledSnapshotRejectedOutsideRtRange.incrementAndGet();
@@ -3033,6 +3149,17 @@ public final class RenderObservationHooks {
             return new ExtractionTarget(frozenKeys, Map.copyOf(frozenColumns));
         }
 
+        ExtractionTarget withKeysIdentity(Set<SectionKey> equalFrozenKeys) {
+            Objects.requireNonNull(equalFrozenKeys, "equalFrozenKeys");
+            if (keys == equalFrozenKeys) {
+                return this;
+            }
+            if (!keys.equals(equalFrozenKeys)) {
+                throw new IllegalArgumentException("extraction target key membership must remain unchanged");
+            }
+            return new ExtractionTarget(equalFrozenKeys, sectionsByChunk);
+        }
+
         @Override
         public boolean equals(Object other) {
             if (this == other) {
@@ -3051,7 +3178,8 @@ public final class RenderObservationHooks {
     }
 
     private static Set<ChunkKey> extractionTargetChunkColumns() {
-        return ChunkColumnAdmission.visibleColumns(extractionTargetSectionKeys());
+        /* ExtractionTarget already freezes this index with the section ticket. */
+        return extractionTarget().sectionsByChunk().keySet();
     }
 
     static Set<ChunkKey> newlyVisibleChunkColumns(
@@ -3265,7 +3393,7 @@ public final class RenderObservationHooks {
         ClientChunkCacheWindow cacheWindow = CLIENT_CHUNK_CACHE_WINDOW.get();
         int radius = cacheWindow.effectiveResidentRadius(requestedRadius);
         ExtractionTarget target = extractionTarget();
-        for (ChunkKey key : RESIDENT_CHUNK_OWNERSHIP.nextTruthProbeColumns(cameraChunk, radius)) {
+        for (ChunkKey key : TERRAIN_RESIDENCY.nextTruthProbeColumns(cameraChunk, radius)) {
             try {
                 /*
                  * ClientLevel.hasChunk() always returns true in 26.2 and
@@ -3279,7 +3407,8 @@ public final class RenderObservationHooks {
                 if (loadedChunk == null) {
                     continue;
                 }
-                if (RESIDENT_CHUNK_OWNERSHIP.loaded(key)) {
+                recordResidentRayGeometry(key, loadedChunk);
+                if (TERRAIN_RESIDENCY.loaded(key)) {
                     scannedLoadedChunks++;
                     if (target.sectionsByChunk().containsKey(key)) {
                         enqueueForegroundChunkReplacement(
@@ -3299,23 +3428,16 @@ public final class RenderObservationHooks {
             }
         }
         Set<ChunkKey> visibleChunkKeys = VISIBLE_CHUNK_KEYS.get();
-        ResidentChunkOwnership.Update ownershipUpdate = RESIDENT_CHUNK_OWNERSHIP.refresh(cameraChunk, radius);
-        if (ownershipUpdate == null) {
-            return;
-        }
-        Set<ChunkKey> immutableResidentChunkKeys = ownershipUpdate.snapshot();
-        boolean residentMembershipChanged = ownershipUpdate.membershipChanged();
-        int residentOnlyChunks = differenceSize(immutableResidentChunkKeys, visibleChunkKeys);
-        RESIDENT_CHUNK_KEYS.set(immutableResidentChunkKeys);
-        if (residentMembershipChanged) {
-            RESIDENT_RAY_COVERAGE_REVISION.incrementAndGet();
-        }
+        TerrainResidencyCoordinator.Publication publication = TERRAIN_RESIDENCY.refresh(cameraChunk, radius);
+        TerrainResidencySnapshot terrainResidency = publication.snapshot();
+        Set<ChunkKey> immutableResidentChunkKeys = terrainResidency.residentChunks();
+        int residentOnlyChunks = residentOnlyChunkCount(terrainResidency, visibleChunkKeys);
         RESIDENT_WINDOW_SNAPSHOT.set(new ResidentWindowSnapshot(
                 scannedLoadedChunks,
                 visibleChunkKeys.size(),
                 residentOnlyChunks,
-                ownershipUpdate.enteredChunks(),
-                ownershipUpdate.leftChunks(),
+                terrainResidency.enteredChunks().size(),
+                terrainResidency.retiredChunks().size(),
                 newlyQueuedResidentChunks,
                 requestedRadius,
                 cacheWindow.known(),
@@ -3323,26 +3445,19 @@ public final class RenderObservationHooks {
                 cacheWindow.cameraOffsetX(cameraChunk),
                 cacheWindow.cameraOffsetZ(cameraChunk)
         ));
-        if (residentMembershipChanged) {
-            mutateScene(ingress -> ingress.onResidentChunkKeyDelta(
-                    ownershipUpdate.enteredKeys(), ownershipUpdate.leftKeys()
-            ));
+        if (publication.changed()) {
             invokeCore(
-                    "residentChunkWindow",
-                    observation -> observation.onResidentChunkKeyDelta(
-                            ownershipUpdate.enteredKeys(), ownershipUpdate.leftKeys()
-                    )
+                    "terrainResidency",
+                    observation -> observation.onTerrainResidency(terrainResidency)
             );
         }
-    }
-
-    static Set<ChunkKey> reuseResidentSnapshotIfUnchanged(
-            Set<ChunkKey> previous,
-            Set<ChunkKey> candidate
-    ) {
-        Objects.requireNonNull(previous, "previous");
-        Objects.requireNonNull(candidate, "candidate");
-        return previous.equals(candidate) ? previous : Set.copyOf(candidate);
+        /*
+         * Presentation can advance to the next bounded successor while the
+         * player and cache window remain stationary. Polling the immutable
+         * generation here publishes that new extraction ticket on the next
+         * frame; a residency delta still reaches Core first in the block above.
+         */
+        refreshRtBuildGenerationExtractionTarget();
     }
 
     /** Records the server-authoritative cache center after vanilla has applied its packet. */
@@ -3364,11 +3479,12 @@ public final class RenderObservationHooks {
 
     public static BridgeOwnershipSnapshot bridgeOwnershipSnapshot() {
         Set<ChunkKey> visible = VISIBLE_CHUNK_KEYS.get();
-        Set<ChunkKey> resident = RESIDENT_CHUNK_KEYS.get();
+        TerrainResidencySnapshot terrainResidency = TERRAIN_RESIDENCY.snapshot();
+        Set<ChunkKey> resident = terrainResidency.residentChunks();
         return new BridgeOwnershipSnapshot(
                 visible.size(),
                 resident.size(),
-                differenceSize(resident, visible),
+                residentOnlyChunkCount(terrainResidency, visible),
                 SNAPSHOTTED_CHUNK_KEYS.size(),
                 BACKGROUND_CHUNK_INVALIDATION_KEYS.size(),
                 PENDING_CHUNK_REPLACEMENTS.pendingChunks(),
@@ -3436,14 +3552,42 @@ public final class RenderObservationHooks {
         );
     }
 
-    private static int differenceSize(Set<ChunkKey> left, Set<ChunkKey> right) {
+    private static int residentOnlyChunkCount(
+            TerrainResidencySnapshot terrainResidency,
+            Set<ChunkKey> visibleChunkKeys
+    ) {
+        Objects.requireNonNull(terrainResidency, "terrainResidency");
+        Objects.requireNonNull(visibleChunkKeys, "visibleChunkKeys");
+        ResidentOnlyChunkCountCache cached = RESIDENT_ONLY_CHUNK_COUNT_CACHE.get();
+        if (cached != null
+                && cached.terrainResidency() == terrainResidency
+                && cached.visibleChunkKeys() == visibleChunkKeys) {
+            return cached.count();
+        }
         int count = 0;
-        for (ChunkKey key : left) {
-            if (!right.contains(key)) {
+        for (ChunkKey key : terrainResidency.residentChunks()) {
+            if (!visibleChunkKeys.contains(key)) {
                 count++;
             }
         }
+        RESIDENT_ONLY_CHUNK_COUNT_CACHE.set(
+                new ResidentOnlyChunkCountCache(terrainResidency, visibleChunkKeys, count)
+        );
         return count;
+    }
+
+    private record ResidentOnlyChunkCountCache(
+            TerrainResidencySnapshot terrainResidency,
+            Set<ChunkKey> visibleChunkKeys,
+            int count
+    ) {
+        private ResidentOnlyChunkCountCache {
+            Objects.requireNonNull(terrainResidency, "terrainResidency");
+            Objects.requireNonNull(visibleChunkKeys, "visibleChunkKeys");
+            if (count < 0) {
+                throw new IllegalArgumentException("resident-only chunk count must not be negative");
+            }
+        }
     }
 
     private static void classifyDeferredChunkPackets(RendererFrameState frameState) {
@@ -3508,15 +3652,15 @@ public final class RenderObservationHooks {
     }
 
     private static void removeResidentChunkKey(ChunkKey chunkKey) {
-        RESIDENT_CHUNK_OWNERSHIP.unloaded(Objects.requireNonNull(chunkKey, "chunkKey"));
+        TERRAIN_RESIDENCY.unloaded(Objects.requireNonNull(chunkKey, "chunkKey"));
     }
 
     private static void recordLoadedChunk(ChunkKey chunkKey) {
-        RESIDENT_CHUNK_OWNERSHIP.loaded(Objects.requireNonNull(chunkKey, "chunkKey"));
+        TERRAIN_RESIDENCY.loaded(Objects.requireNonNull(chunkKey, "chunkKey"));
     }
 
     private static void forgetLoadedChunk(ChunkKey chunkKey) {
-        RESIDENT_CHUNK_OWNERSHIP.unloaded(Objects.requireNonNull(chunkKey, "chunkKey"));
+        TERRAIN_RESIDENCY.unloaded(Objects.requireNonNull(chunkKey, "chunkKey"));
     }
 
     private static void addSnapshottedChunkKey(ChunkKey chunkKey) {
@@ -4238,172 +4382,10 @@ public final class RenderObservationHooks {
         }
     }
 
-    /**
-     * Persistent client-chunk ownership with an O(1) packet/drop producer path.
-     * Camera/radius changes rebuild the bounded resident window; otherwise only
-     * keys changed since the previous render-frame publication are evaluated.
-     */
-    static final class ResidentChunkOwnership {
-        private final LinkedHashSet<ChunkKey> loadedChunks = new LinkedHashSet<>();
-        private final Set<ChunkKey> residentChunks = ConcurrentHashMap.newKeySet();
-        private final LinkedHashMap<ChunkKey, Boolean> pendingMembership = new LinkedHashMap<>();
-        /* A stable weakly-consistent view avoids cloning the whole radius on every packet delta. */
-        private final Set<ChunkKey> publishedSnapshot = Collections.unmodifiableSet(residentChunks);
-        private ChunkKey cameraChunk;
-        private int radius = -1;
-        private ChunkKey truthProbeCameraChunk;
-        private int truthProbeRadius = -1;
-        private boolean initialized;
-
-        synchronized boolean loaded(ChunkKey key) {
-            Objects.requireNonNull(key, "key");
-            if (!loadedChunks.add(key)) {
-                return false;
-            }
-            pendingMembership.put(key, Boolean.TRUE);
-            return true;
-        }
-
-        synchronized boolean unloaded(ChunkKey key) {
-            Objects.requireNonNull(key, "key");
-            if (!loadedChunks.remove(key)) {
-                return false;
-            }
-            pendingMembership.put(key, Boolean.FALSE);
-            return true;
-        }
-
-        synchronized boolean loadedChunksEmpty() {
-            return loadedChunks.isEmpty();
-        }
-
-        synchronized void clear() {
-            loadedChunks.clear();
-            residentChunks.clear();
-            pendingMembership.clear();
-            cameraChunk = null;
-            radius = -1;
-            truthProbeCameraChunk = null;
-            truthProbeRadius = -1;
-            initialized = false;
-        }
-
-        /**
-         * Returns exact cache columns newly covered by the resident window. The
-         * probe is deliberately independent from packet bookkeeping: a missed
-         * callback must be repairable as soon as the player reaches that column.
-         */
-        synchronized Set<ChunkKey> nextTruthProbeColumns(ChunkKey nextCameraChunk, int nextRadius) {
-            Objects.requireNonNull(nextCameraChunk, "nextCameraChunk");
-            if (nextRadius < 1) {
-                throw new IllegalArgumentException("resident radius must be positive");
-            }
-            LinkedHashSet<ChunkKey> columns = new LinkedHashSet<>();
-            for (int chunkZ = nextCameraChunk.z() - nextRadius; chunkZ <= nextCameraChunk.z() + nextRadius; chunkZ++) {
-                for (int chunkX = nextCameraChunk.x() - nextRadius; chunkX <= nextCameraChunk.x() + nextRadius; chunkX++) {
-                    ChunkKey key = new ChunkKey(chunkX, chunkZ);
-                    if (truthProbeCameraChunk == null
-                            || !withinDistance(key, truthProbeCameraChunk, truthProbeRadius)) {
-                        columns.add(key);
-                    }
-                }
-            }
-            truthProbeCameraChunk = nextCameraChunk;
-            truthProbeRadius = nextRadius;
-            return Set.copyOf(columns);
-        }
-
-        synchronized Update refresh(ChunkKey nextCameraChunk, int nextRadius) {
-            Objects.requireNonNull(nextCameraChunk, "nextCameraChunk");
-            if (nextRadius < 1) {
-                throw new IllegalArgumentException("resident radius must be positive");
-            }
-            boolean rebuild = !initialized
-                    || !nextCameraChunk.equals(cameraChunk)
-                    || nextRadius != radius;
-            if (!rebuild && pendingMembership.isEmpty()) {
-                return null;
-            }
-
-            int entered = 0;
-            int left = 0;
-            Set<ChunkKey> enteredKeys = new LinkedHashSet<>();
-            Set<ChunkKey> leftKeys = new LinkedHashSet<>();
-            if (rebuild) {
-                LinkedHashSet<ChunkKey> nextResident = new LinkedHashSet<>();
-                for (ChunkKey key : loadedChunks) {
-                    if (withinDistance(key, nextCameraChunk, nextRadius)) {
-                        nextResident.add(key);
-                    }
-                }
-                for (ChunkKey key : nextResident) {
-                    if (!residentChunks.contains(key)) {
-                        enteredKeys.add(key);
-                    }
-                }
-                for (ChunkKey key : residentChunks) {
-                    if (!nextResident.contains(key)) {
-                        leftKeys.add(key);
-                    }
-                }
-                entered = enteredKeys.size();
-                left = leftKeys.size();
-                residentChunks.clear();
-                residentChunks.addAll(nextResident);
-            } else {
-                for (Map.Entry<ChunkKey, Boolean> change : pendingMembership.entrySet()) {
-                    ChunkKey key = change.getKey();
-                    boolean shouldBeResident = change.getValue()
-                            && withinDistance(key, nextCameraChunk, nextRadius);
-                    if (shouldBeResident) {
-                        if (residentChunks.add(key)) {
-                            entered++;
-                            enteredKeys.add(key);
-                        }
-                    } else if (residentChunks.remove(key)) {
-                        left++;
-                        leftKeys.add(key);
-                    }
-                }
-            }
-
-            pendingMembership.clear();
-            cameraChunk = nextCameraChunk;
-            radius = nextRadius;
-            initialized = true;
-            boolean changed = entered != 0 || left != 0;
-            return new Update(publishedSnapshot, enteredKeys, leftKeys, entered, left, changed);
-        }
-
-        private static boolean withinDistance(ChunkKey key, ChunkKey camera, int radius) {
-            return Math.abs((long) key.x() - camera.x()) <= radius
-                    && Math.abs((long) key.z() - camera.z()) <= radius;
-        }
-
-        record Update(
-                Set<ChunkKey> snapshot,
-                Set<ChunkKey> enteredKeys,
-                Set<ChunkKey> leftKeys,
-                int enteredChunks,
-                int leftChunks,
-                boolean membershipChanged
-        ) {
-            Update {
-            Objects.requireNonNull(snapshot, "snapshot");
-            enteredKeys = Set.copyOf(Objects.requireNonNull(enteredKeys, "enteredKeys"));
-            leftKeys = Set.copyOf(Objects.requireNonNull(leftKeys, "leftKeys"));
-            if (enteredChunks < 0 || leftChunks < 0) {
-                throw new IllegalArgumentException("resident deltas must not be negative");
-            }
-            if (enteredChunks != enteredKeys.size() || leftChunks != leftKeys.size()) {
-                throw new IllegalArgumentException("resident chunk delta counts must match their keys");
-            }
-        }
-        }
-    }
-
     static final class PendingChunkReplacements<T> {
         private final LinkedHashMap<ChunkKey, PendingChunk<T>> pendingChunks = new LinkedHashMap<>();
+        private Set<ChunkKey> cachedKeySnapshot = Set.of();
+        private boolean keySnapshotDirty;
         private long nextPendingSequence = 1L;
         private long cameraPriorityDrainFrames;
 
@@ -4431,13 +4413,16 @@ public final class RenderObservationHooks {
                             previous == null ? System.nanoTime() : previous.queuedNanos()
                     )
             );
+            keySnapshotDirty |= previous == null;
         }
 
         synchronized void discard(ChunkKey key) {
             if (key == null) {
                 return;
             }
-            pendingChunks.remove(key);
+            if (pendingChunks.remove(key) != null) {
+                keySnapshotDirty = true;
+            }
         }
 
         synchronized List<PendingChunk<T>> drain(int maxChunks, RendererFrameState frameState) {
@@ -4457,6 +4442,7 @@ public final class RenderObservationHooks {
                     selectedChunks.add(pending);
                 }
             }
+            keySnapshotDirty |= !selectedChunks.isEmpty();
             return selectedChunks;
         }
 
@@ -4470,7 +4456,11 @@ public final class RenderObservationHooks {
         }
 
         synchronized Set<ChunkKey> snapshotKeys() {
-            return Set.copyOf(pendingChunks.keySet());
+            if (keySnapshotDirty) {
+                cachedKeySnapshot = Set.copyOf(pendingChunks.keySet());
+                keySnapshotDirty = false;
+            }
+            return cachedKeySnapshot;
         }
 
         synchronized boolean hasPending() {
@@ -4483,6 +4473,8 @@ public final class RenderObservationHooks {
 
         synchronized void clear() {
             pendingChunks.clear();
+            cachedKeySnapshot = Set.of();
+            keySnapshotDirty = false;
             nextPendingSequence = 1L;
             cameraPriorityDrainFrames = 0L;
         }
@@ -4595,6 +4587,8 @@ public final class RenderObservationHooks {
 
     static final class PendingSectionRefreshes<T> {
         private final LinkedHashMap<SectionKey, PendingSectionRefresh<T>> pendingSections = new LinkedHashMap<>();
+        private Set<SectionKey> cachedKeySnapshot = Set.of();
+        private boolean keySnapshotDirty;
         private long nextPendingSequence = 1L;
         private long cameraPriorityDrainFrames;
 
@@ -4612,6 +4606,7 @@ public final class RenderObservationHooks {
                     key,
                     new PendingSectionRefresh<>(key, value, sectionY, mergedSourceFlags, sequence)
             );
+            keySnapshotDirty |= previous == null;
         }
 
         synchronized List<PendingSectionRefresh<T>> drain(int maxSections, RendererFrameState frameState) {
@@ -4631,6 +4626,7 @@ public final class RenderObservationHooks {
                     selectedSections.add(pending);
                 }
             }
+            keySnapshotDirty |= !selectedSections.isEmpty();
             return selectedSections;
         }
 
@@ -4644,7 +4640,11 @@ public final class RenderObservationHooks {
         }
 
         synchronized Set<SectionKey> snapshotKeys() {
-            return Set.copyOf(pendingSections.keySet());
+            if (keySnapshotDirty) {
+                cachedKeySnapshot = Set.copyOf(pendingSections.keySet());
+                keySnapshotDirty = false;
+            }
+            return cachedKeySnapshot;
         }
 
         synchronized boolean hasPending() {
@@ -4653,6 +4653,8 @@ public final class RenderObservationHooks {
 
         synchronized void clear() {
             pendingSections.clear();
+            cachedKeySnapshot = Set.of();
+            keySnapshotDirty = false;
             nextPendingSequence = 1L;
             cameraPriorityDrainFrames = 0L;
         }

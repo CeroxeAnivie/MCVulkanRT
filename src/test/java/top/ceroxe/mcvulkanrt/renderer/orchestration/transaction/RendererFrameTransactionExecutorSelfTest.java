@@ -1,4 +1,4 @@
-package top.ceroxe.mcvulkanrt.renderer.orchestration.framegraph;
+package top.ceroxe.mcvulkanrt.renderer.orchestration.transaction;
 
 import top.ceroxe.mcvulkanrt.renderer.CameraFluidMedium;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
@@ -11,8 +11,8 @@ import java.util.Map;
 import java.util.Set;
 
 /** Dependency-free contract checks for renderer frame-transaction admission. */
-public final class RendererFrameGraphSelfTest {
-    private RendererFrameGraphSelfTest() {
+public final class RendererFrameTransactionExecutorSelfTest {
+    private RendererFrameTransactionExecutorSelfTest() {
     }
 
     public static void main(String[] args) {
@@ -20,25 +20,25 @@ public final class RendererFrameGraphSelfTest {
         acceptsValidFrameState();
         exposesExplicitSnapshotAvailability();
         restoresNestedNativeTraceContext();
-        System.out.println("RendererFrameGraphSelfTest passed");
+        System.out.println("RendererFrameTransactionExecutorSelfTest passed");
     }
 
     private static void rejectsEmptyCameraLessUpdate() {
         RendererFrameUpdate update = RendererFrameUpdate.empty(emptyBatch(), RendererFrameState.unavailable());
-        require(!RendererFrameGraph.accepts(update), "empty update without a frame state must not enter RT ownership");
+        require(!RendererFrameTransactionExecutor.accepts(update), "empty update without a frame state must not enter RT ownership");
     }
 
     private static void acceptsValidFrameState() {
         RendererFrameUpdate update = RendererFrameUpdate.empty(emptyBatch(), validFrameState(73L));
-        require(RendererFrameGraph.accepts(update), "valid frame state must advance the native frame lifecycle");
+        require(RendererFrameTransactionExecutor.accepts(update), "valid frame state must advance the native frame lifecycle");
     }
 
     private static void exposesExplicitSnapshotAvailability() {
-        RendererFrameGraph.Snapshot unavailable = RendererFrameGraph.Snapshot.unavailable();
+        RendererFrameTransactionExecutor.Snapshot unavailable = RendererFrameTransactionExecutor.Snapshot.unavailable();
         require(!unavailable.available(), "unavailable snapshot must not impersonate a transaction");
-        RendererFrameGraph.Snapshot accepted = new RendererFrameGraph.Snapshot(
+        RendererFrameTransactionExecutor.Snapshot accepted = new RendererFrameTransactionExecutor.Snapshot(
                 9L,
-                RendererFrameGraph.Source.FRAME_END,
+                RendererFrameTransactionExecutor.Source.FRAME_END,
                 73L,
                 RtCore.State.READY_FOR_SCENE_UPDATES,
                 RtCore.State.READY_FOR_SCENE_UPDATES,

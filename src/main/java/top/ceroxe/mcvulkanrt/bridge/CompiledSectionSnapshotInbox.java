@@ -12,7 +12,8 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /** Worker-produced immutable section payloads awaiting render-thread ownership transfer. */
 final class CompiledSectionSnapshotInbox {
-    static final int DEFAULT_MAX_PENDING_SNAPSHOTS = 4096;
+    /* Dense snapshots are transient handoff payloads, not a second scene DB. */
+    static final int DEFAULT_MAX_PENDING_SNAPSHOTS = 128;
 
     private final ConcurrentHashMap<SectionKey, PendingSnapshot> latest = new ConcurrentHashMap<>();
     private final AtomicLong publicationSequence = new AtomicLong();
@@ -66,12 +67,15 @@ final class CompiledSectionSnapshotInbox {
             examinedPending++;
             SectionKey key = entry.getKey();
             PendingSnapshot pending = entry.getValue();
-            if (acceptedKeys.contains(key) && latest.remove(key, pending)) {
-                drained.put(key, pending.snapshot());
+            if (acceptedKeys.contains(key)) {
+                if (latest.remove(key, pending)) {
+                    drained.put(key, pending.snapshot());
+                }
+            } else if (latest.remove(key, pending)) {
+                stalePending++;
             }
         }
         int pendingAfter = latest.size();
-        stalePending = pendingAfter;
         return new DrainResult(Map.copyOf(drained), examinedPending, stalePending, pendingAfter);
     }
 

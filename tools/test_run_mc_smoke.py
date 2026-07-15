@@ -410,6 +410,61 @@ class ScreenshotSizeGateTest(unittest.TestCase):
 
 
 class HighFpsSmokeContractTest(unittest.TestCase):
+    def test_global_forbidden_counter_keeps_absolute_positive_semantics(self) -> None:
+        self.assertEqual(
+            "vanillaFallback>0",
+            run_mc_smoke.forbidden_smoke_reason("rt status: vanillaFallback=1"),
+        )
+        self.assertEqual(
+            "",
+            run_mc_smoke.forbidden_smoke_reason("rt status: vanillaFallback=0, visualHeldStaleBlits=0"),
+        )
+
+    @staticmethod
+    def sustained_log(*extra_lines: str) -> str:
+        return "\n".join((
+            "rt render replacement frame accepted: "
+            "failClosed=12, clearedFailClosed=12, vanillaFallback=0, visualHeldStaleBlits=0",
+            *extra_lines,
+            "hardwarePressure{heapMiB=512/1024/2048}",
+            "geometryCachedSections=0",
+            "frameRate{currentFps=20.0,lowFps=20.0,currentFrameMillis=50.0,maxFrameMillis=50.0}",
+            "rtPresentation{fps=20.0}",
+        ))
+
+    @staticmethod
+    def sustained_reason(log_text: str) -> str:
+        return run_mc_smoke.sustained_visual_smoke_reason(
+            log_text, 10.0, 10.0, 10.0, 100.0, 250.0, 4
+        )
+
+    def test_pre_takeover_fail_closed_total_remains_a_baseline(self) -> None:
+        log_text = self.sustained_log(
+            "rt runtime status: failClosed=12, clearedFailClosed=12, "
+            "vanillaFallback=0, visualHeldStaleBlits=0"
+        )
+
+        self.assertEqual("", self.sustained_reason(log_text))
+
+    def test_post_takeover_fail_closed_increment_fails(self) -> None:
+        log_text = self.sustained_log(
+            "rt runtime status: failClosed=13, clearedFailClosed=12, "
+            "vanillaFallback=0, visualHeldStaleBlits=0"
+        )
+
+        self.assertEqual(
+            "failClosed>0AfterRenderReplacementAccepted",
+            self.sustained_reason(log_text),
+        )
+
+    def test_explicit_post_takeover_fail_closed_marker_fails(self) -> None:
+        log_text = self.sustained_log("rt render replacement fail-closed: reason=test")
+
+        self.assertEqual(
+            "failClosedAfterRenderReplacementAccepted",
+            self.sustained_reason(log_text),
+        )
+
     def test_sustained_1000_fps_gate_enables_benchmark_limit(self) -> None:
         self.assertEqual(1200, run_mc_smoke.required_high_fps_smoke_limit(True, 1000.0))
 
@@ -514,6 +569,39 @@ class HighFpsSmokeContractTest(unittest.TestCase):
 
 
 class DynamicViewSmokeContractTest(unittest.TestCase):
+    def test_dynamic_view_is_opt_in_and_never_steals_manual_control_by_default(self) -> None:
+        original_argv = sys.argv
+        try:
+            sys.argv = ["run_mc_smoke.py", "--version-dir", "C:/test-version"]
+            defaults = run_mc_smoke.parse_args()
+            self.assertFalse(defaults.smoke_dynamic_view)
+            self.assertFalse(defaults.smoke_residency_traverse)
+            sys.argv = [
+                "run_mc_smoke.py",
+                "--version-dir",
+                "C:/test-version",
+                "--smoke-dynamic-view",
+            ]
+            self.assertTrue(run_mc_smoke.parse_args().smoke_dynamic_view)
+            sys.argv = [
+                "run_mc_smoke.py",
+                "--version-dir",
+                "C:/test-version",
+                "--no-smoke-dynamic-view",
+            ]
+            self.assertFalse(run_mc_smoke.parse_args().smoke_dynamic_view)
+            sys.argv = [
+                "run_mc_smoke.py",
+                "--version-dir",
+                "C:/test-version",
+                "--smoke-residency-traverse",
+            ]
+            traversal = run_mc_smoke.parse_args()
+            self.assertTrue(traversal.smoke_residency_traverse)
+            self.assertFalse(traversal.smoke_dynamic_view)
+        finally:
+            sys.argv = original_argv
+
     def test_dynamic_view_enforces_multiple_temporal_samples(self) -> None:
         args = type("Args", (), {"smoke_dynamic_view": True, "smoke_screenshot_capture_count": 1})()
         self.assertEqual(6, run_mc_smoke.dynamic_view_capture_count(args))
@@ -521,6 +609,18 @@ class DynamicViewSmokeContractTest(unittest.TestCase):
     def test_regular_screenshot_preserves_requested_capture_count(self) -> None:
         args = type("Args", (), {"smoke_dynamic_view": False, "smoke_screenshot_capture_count": 3})()
         self.assertEqual(3, run_mc_smoke.dynamic_view_capture_count(args))
+
+    def test_residency_traversal_enforces_multiple_temporal_samples(self) -> None:
+        args = type(
+            "Args",
+            (),
+            {
+                "smoke_dynamic_view": False,
+                "smoke_residency_traverse": True,
+                "smoke_screenshot_capture_count": 1,
+            },
+        )()
+        self.assertEqual(6, run_mc_smoke.dynamic_view_capture_count(args))
 
 
 class SmokeOptionsContractTest(unittest.TestCase):

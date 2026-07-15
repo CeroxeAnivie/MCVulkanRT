@@ -10,6 +10,7 @@ public final class SmokeCameraPoseControllerSelfTest {
         explicitReleaseOptOutKeepsDeterministicSmokePose();
         rotationUsesElapsedTimeInsteadOfFrameCount();
         flightTrajectoryClimbsWithoutOvershooting();
+        horizontalTraversalCrossesChunksAndStopsAtTarget();
         System.out.println("SmokeCameraPoseControllerSelfTest passed");
     }
 
@@ -71,6 +72,27 @@ public final class SmokeCameraPoseControllerSelfTest {
                 "flight trajectory must settle at the target without oscillation"
         );
         expectFailure(() -> SmokeCameraPoseController.flightVerticalVelocity(64.0D, 192.0D, 0.0F));
+    }
+
+    private static void horizontalTraversalCrossesChunksAndStopsAtTarget() {
+        SmokeCameraPoseController.HorizontalTraversalVelocity east =
+                SmokeCameraPoseController.horizontalTraversalVelocity(0.0D, 0.0D, 0.0D, 0.0D, 0.0F, 12.0F, 96.0F);
+        require(approximatelyEqual((float) east.xPerTick(), 0.6F)
+                        && approximatelyEqual((float) east.zPerTick(), 0.0F)
+                        && !east.complete(),
+                "zero-degree traversal must move +X at blocks-per-second / 20 without FPS coupling");
+        SmokeCameraPoseController.HorizontalTraversalVelocity south =
+                SmokeCameraPoseController.horizontalTraversalVelocity(0.0D, 0.0D, 0.0D, 0.0D, 90.0F, 20.0F, 64.0F);
+        require(approximatelyEqual((float) south.xPerTick(), 0.0F)
+                        && approximatelyEqual((float) south.zPerTick(), 1.0F),
+                "90-degree traversal must move +Z");
+        SmokeCameraPoseController.HorizontalTraversalVelocity complete =
+                SmokeCameraPoseController.horizontalTraversalVelocity(95.9D, 0.0D, 0.0D, 0.0D, 0.0F, 12.0F, 96.0F);
+        require(complete.complete() && complete.xPerTick() == 0.0D && complete.zPerTick() == 0.0D,
+                "bounded residency traversal must stop instead of moving the player forever");
+        expectFailure(() -> SmokeCameraPoseController.horizontalTraversalVelocity(
+                0.0D, 0.0D, 0.0D, 0.0D, 0.0F, 0.0F, 96.0F
+        ));
     }
 
     private static boolean approximatelyEqual(float left, float right) {

@@ -1,4 +1,4 @@
-package top.ceroxe.mcvulkanrt.renderer.orchestration.framegraph;
+package top.ceroxe.mcvulkanrt.renderer.orchestration.transaction;
 
 import jdk.jfr.Category;
 import jdk.jfr.Event;
@@ -28,14 +28,14 @@ import java.util.concurrent.atomic.AtomicReference;
  * and {@link RendererFrameCommitPlan}, while this class owns the transition
  * from immutable CPU work to RT ownership.</p>
  */
-public final class RendererFrameGraph {
+public final class RendererFrameTransactionExecutor {
     private static final EventType TRANSACTION_EVENT_TYPE = EventType.getEventType(RendererFrameTransactionEvent.class);
     private final AtomicLong nextTraceId = new AtomicLong();
     private final AtomicReference<Snapshot> latestSnapshot = new AtomicReference<>(Snapshot.unavailable());
     private final RtCore rtCore;
     private final RtTakeoverTelemetry takeoverTelemetry;
 
-    public RendererFrameGraph(RtCore rtCore, RtTakeoverTelemetry takeoverTelemetry) {
+    public RendererFrameTransactionExecutor(RtCore rtCore, RtTakeoverTelemetry takeoverTelemetry) {
         this.rtCore = Objects.requireNonNull(rtCore, "rtCore");
         this.takeoverTelemetry = Objects.requireNonNull(takeoverTelemetry, "takeoverTelemetry");
     }
@@ -246,7 +246,7 @@ public final class RendererFrameGraph {
 
     @Name("top.ceroxe.mcvulkanrt.RendererFrameTransaction")
     @Label("MCVulkanRT Renderer Frame Transaction")
-    @Category({"MCVulkanRT", "Renderer", "FrameGraph"})
+    @Category({"MCVulkanRT", "Renderer", "FrameTransaction"})
     @StackTrace(false)
     static final class RendererFrameTransactionEvent extends Event {
         long traceId;

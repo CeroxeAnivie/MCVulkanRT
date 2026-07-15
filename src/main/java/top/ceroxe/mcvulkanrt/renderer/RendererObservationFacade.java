@@ -5,6 +5,7 @@ import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverBridgeTel
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
 
 import java.util.List;
 import java.util.Objects;
@@ -57,7 +58,7 @@ public final class RendererObservationFacade implements RendererObservationPort 
     @Override public void onBlockMutation(int x, int y, int z, boolean changed) { core.sceneIngress().onBlockMutation(x, y, z, changed); }
     @Override public void onChunkPacketReplacement(int x, int z) { core.sceneIngress().onChunkPacketReplacement(x, z); }
     @Override public void onChunkUnload(int x, int z) { core.sceneIngress().onChunkUnload(x, z); }
-    @Override public void onResidentChunkKeyDelta(Set<ChunkKey> entered, Set<ChunkKey> left) { core.onObservedResidentChunkWindowDelta(entered, left); }
+    @Override public void onTerrainResidency(TerrainResidencySnapshot snapshot) { core.onObservedTerrainResidency(snapshot); }
     @Override public boolean tryReplaceLevelRender(RenderTarget target) { return core.tryReplaceLevelRender(target); }
     @Override public boolean presentDeferredMinecraftVulkanFrame(RenderTarget target) { return core.presentDeferredMinecraftVulkanFrame(target); }
     @Override public boolean retainRtOwnershipAfterBridgeFailure(RenderTarget target, String stage) { return core.retainRtOwnershipAfterBridgeFailure(target, stage); }

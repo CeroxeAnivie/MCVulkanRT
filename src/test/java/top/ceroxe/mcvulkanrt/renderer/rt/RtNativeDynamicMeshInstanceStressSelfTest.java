@@ -541,9 +541,13 @@ public final class RtNativeDynamicMeshInstanceStressSelfTest {
                 tintRgba8,
                 true,
                 false,
-                false,
+                DynamicMeshInstance.BlendMode.OPAQUE,
                 0,
-                foilMode
+                foilMode,
+                0,
+                false,
+                false,
+                DynamicMeshInstance.FaceMaterial.NO_OVERLAY_COORDS
         );
         return java.util.Collections.nCopies(faceCount, material);
     }

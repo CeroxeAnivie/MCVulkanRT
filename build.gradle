@@ -69,6 +69,7 @@ java {
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
     options.release = project.java_version as int
+    options.compilerArgs.addAll(['-Xlint:deprecation', '-Xlint:unchecked'])
 }
 
 tasks.withType(ProcessResources).configureEach {
@@ -410,12 +411,12 @@ tasks.register('frameTelemetryFormattingSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.FrameTelemetryFormattingSelfTest'
 }
 
-tasks.register('rendererFrameGraphSelfTest', JavaExec) {
+tasks.register('rendererFrameTransactionExecutorSelfTest', JavaExec) {
     group = 'verification'
     description = 'Verifies renderer frame-transaction admission and trace-snapshot contracts.'
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.orchestration.framegraph.RendererFrameGraphSelfTest'
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.orchestration.transaction.RendererFrameTransactionExecutorSelfTest'
 }
 
 tasks.register('vulkanSurfaceFrameTransactionSelfTest', JavaExec) {
@@ -614,7 +615,7 @@ tasks.named('check') {
     dependsOn tasks.named('rtCoreIntegrationSelfTest')
     dependsOn tasks.named('frameLowFpsWindowSelfTest')
     dependsOn tasks.named('frameTelemetryFormattingSelfTest')
-    dependsOn tasks.named('rendererFrameGraphSelfTest')
+    dependsOn tasks.named('rendererFrameTransactionExecutorSelfTest')
     dependsOn tasks.named('vulkanSurfaceFrameTransactionSelfTest')
     dependsOn tasks.named('vulkanSwapchainImagePolicySelfTest')
     dependsOn tasks.named('rtPresentationBridgeSelfTest')

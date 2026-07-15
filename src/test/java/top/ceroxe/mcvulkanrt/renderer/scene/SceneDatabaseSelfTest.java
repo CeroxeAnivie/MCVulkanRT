@@ -30,9 +30,13 @@ public final class SceneDatabaseSelfTest {
         distinguishesDirectStreamingFromNeighborDependencyRebuilds();
         omittedChunkSnapshotSectionsRemoveStaleSections();
         evictsNonVisibleResidentSourcesWithinBudget();
+        protectsPendingSourcesUntilAtomicDrain();
         reportsBlockedEvictionOwnershipExactly();
         requiresEveryRequestedSectionForSourceReuse();
         requeuesResidentSourcesAfterCpuMeshStagingEviction();
+        distinguishesResidentCountFromCapacityLimit();
+        derivesBuildFrontWithoutOwningResidency();
+        reportsSceneLockTelemetryByStage();
         replacesSingleBlockMutationSectionSnapshot();
         removesSingleBlockMutationSectionSnapshotWhenItTurnsEmpty();
         protectsSectionVoxelSnapshotImmutability();
@@ -92,6 +96,7 @@ public final class SceneDatabaseSelfTest {
         tracksMeshCacheBudgetPressure();
         retainsRenderableMeshStagingWhenBudgetIsExceeded();
         tracksKnownRenderableMeshSectionsAcrossBudgetPressure();
+        tracksResolvedEmptyTopologyAcrossStagingRelease();
         snapshotsRenderableMeshBackfillFromRetainedCpuStaging();
         releasesTransferredCpuMeshWithoutForgettingRenderableOwnership();
         appliesSectionRemovalsAcrossCaches();
@@ -556,6 +561,71 @@ public final class SceneDatabaseSelfTest {
                 "source eviction is CPU cache pressure and must not retire an already-renderable RT world section");
         require(database.ownershipSnapshot().removalProvenance().sourceEviction() == 1L,
                 "source eviction must remain observable without being promoted to a world removal");
+    }
+
+    private static void distinguishesResidentCountFromCapacityLimit() {
+        SceneDatabase database = new SceneDatabase(3);
+        database.replaceRenderDirtySectionSnapshot(filledSection(new SectionKey(1, 2, 3), 41));
+        require(database.residentSectionCount() == 1,
+                "resident count must report current source ownership rather than configured capacity");
+        require(database.residentSectionCapacityLimit() == 3,
+                "capacity limit must report the configured source ownership bound");
+        expectFailure(() -> database.updateRetainedGenerationSectionPins(java.util.Set.of(
+                new SectionKey(0, 0, 0),
+                new SectionKey(1, 0, 0),
+                new SectionKey(2, 0, 0),
+                new SectionKey(3, 0, 0)
+        )));
+        require(database.residentSectionCapacityLimit() == 3,
+                "RT generation size must never grow the dense source cache");
+    }
+
+    private static void protectsPendingSourcesUntilAtomicDrain() {
+        SceneDatabase database = new SceneDatabase(1);
+        SectionKey first = new SectionKey(1, 2, 3);
+        SectionKey second = new SectionKey(10, 2, 3);
+        database.replaceRenderDirtySectionSnapshot(filledSection(first, 41));
+        database.replaceRenderDirtySectionSnapshot(filledSection(second, 42));
+
+        require(database.residentSectionCount() == 2,
+                "pending source payloads must survive cache pressure until the consumer drains them");
+        SceneUpdateBatch drained = database.drainPendingUpdates();
+        require(drained.sectionSnapshots().keySet().equals(java.util.Set.of(first, second)),
+                "atomic drain must transfer every source protected during admission");
+
+        database.replaceRenderDirtySectionSnapshot(filledSection(new SectionKey(20, 2, 3), 43));
+        require(database.residentSectionCount() == 1,
+                "drained, unpinned sources must become evictable on the next admission");
+    }
+
+    private static void derivesBuildFrontWithoutOwningResidency() {
+        SectionKey ready = new SectionKey(4, 5, 6);
+        SectionKey pending = new SectionKey(4, 6, 6);
+        TerrainBuildFront front = TerrainBuildFront.derive(7L, java.util.Set.of(ready, pending), java.util.Set.of(ready));
+        require(front.requiredSections().equals(java.util.Set.of(ready, pending)),
+                "build front must preserve the complete required generation");
+        require(front.sourceReadySectionCount() == 1 && front.pendingSectionCount() == 1,
+                "build front readiness must be a strict partition of required terrain");
+    }
+
+    private static void reportsSceneLockTelemetryByStage() {
+        SceneDatabase database = new SceneDatabase();
+        database.hasPendingUpdates();
+        database.markSectionDirty(1, 2, 3);
+        database.snapshotPendingUpdates();
+        database.drainPendingUpdates();
+        database.clear();
+        SceneDatabaseLock.Snapshot telemetry = database.lockTelemetrySnapshot();
+        for (SceneDatabaseLock.Stage stage : SceneDatabaseLock.Stage.values()) {
+            SceneDatabaseLock.StageSnapshot stageSnapshot = telemetry.stages().stream()
+                    .filter(candidate -> candidate.stage() == stage)
+                    .findFirst()
+                    .orElseThrow();
+            require(stageSnapshot.acquisitions() > 0L,
+                    "lock telemetry must aggregate every database stage: " + stage);
+            require(stageSnapshot.waitP95Nanos() >= 0L && stageSnapshot.holdP95Nanos() >= 0L,
+                    "lock telemetry percentiles must remain non-negative");
+        }
     }
 
     private static void reportsBlockedEvictionOwnershipExactly() {
@@ -2883,6 +2953,34 @@ public final class SceneDatabaseSelfTest {
         require(cache.summary().knownRenderableSections() == 0, "full resync must clear known renderable coverage");
     }
 
+    private static void tracksResolvedEmptyTopologyAcrossStagingRelease() {
+        SectionKey renderable = new SectionKey(14, 2, 15);
+        SectionKey empty = new SectionKey(14, 3, 15);
+        SectionMeshCache cache = new SectionMeshCache();
+
+        cache.applyPrepared(
+                java.util.Map.of(renderable, singleFaceMesh(renderable, 63), empty, emptyMesh(empty)),
+                java.util.Set.of(),
+                false
+        );
+        SectionMeshCache.RenderableSectionsSnapshot built = cache.snapshotKnownRenderableSections();
+        require(built.sectionKeys().equals(java.util.Set.of(renderable)),
+                "zero-triangle topology must not become renderable coverage");
+        require(built.resolvedSectionKeys().equals(java.util.Set.of(renderable, empty)),
+                "both renderable and empty mesh results must publish resolved topology");
+
+        cache.releaseTransferredToRt(java.util.Set.of(renderable, empty));
+        require(cache.snapshotKnownRenderableSections().resolvedSectionKeys().equals(java.util.Set.of(renderable, empty)),
+                "CPU staging release must not forget completed topology");
+
+        cache.applyPrepared(java.util.Map.of(), java.util.Set.of(empty), false);
+        require(cache.snapshotKnownRenderableSections().resolvedSectionKeys().equals(java.util.Set.of(renderable)),
+                "explicit removal must retire resolved empty topology");
+        cache.applyPrepared(java.util.Map.of(), java.util.Set.of(), true);
+        require(cache.snapshotKnownRenderableSections().resolvedSectionKeys().isEmpty(),
+                "full resync must clear resolved topology");
+    }
+
     private static void snapshotsRenderableMeshBackfillFromRetainedCpuStaging() {
         SectionKey first = new SectionKey(15, 0, 16);
         SectionKey empty = new SectionKey(15, 1, 16);
@@ -3162,6 +3260,15 @@ public final class SceneDatabaseSelfTest {
         if (!condition) {
             throw new AssertionError(message);
         }
+    }
+
+    private static void expectFailure(Runnable operation) {
+        try {
+            operation.run();
+        } catch (IllegalArgumentException expected) {
+            return;
+        }
+        throw new AssertionError("expected source cache ownership contract failure");
     }
 
     private static void restoreProperty(String name, String value) {

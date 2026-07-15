@@ -47,18 +47,22 @@ public final class RenderObservationHooksSelfTest {
         reusesOnlyCompleteRendererOutputCoverage();
         promotesResidentSnapshotWhenColumnBecomesVisible();
         admitsResidentColumnsWithinThirtyTwoChunks();
-        reusesUnchangedResidentWindowSnapshots();
         updatesResidentOwnershipFromPacketDeltas();
         rebuildsResidentOwnershipOnlyForCameraOrRadiusChanges();
         probesOnlyNewResidentColumnsWhenPlayerMoves();
         boundsRequestedResidencyByServerChunkCacheAuthority();
         expandsRasterColumnsIntoLoadedRayCoverage();
         keepsFirstFrontSourceTicketBoundedToRasterFrustum();
+        classifiesRayGeometryWithoutTreatingPureAirAsARequiredBuild();
+        advancesResidentRayGeometryByEnteringAndLeavingColumns();
+        coalescesResidentGeometryPublicationAtSnapshotBoundary();
+        cancelsOppositeGeometryDeltasBeforePublication();
         prioritizesPlayerNeighborhoodDuringLoadingPrewarm();
         preservesVanillaLoadingReleaseWhileRtPrewarms();
         doesNotReenterBootstrapWhileVanillaLoadingRemainsVisible();
         pumpsCompletedBootstrapWorkOnlyWhileLoadingNeedsRt();
         rejectsUnticketedWorkerSectionBeforeExtraction();
+        prioritizesImmutableSourcesAroundCurrentCamera();
         groupsForegroundTargetsByChunkOnce();
         reusesUnchangedExtractionTargetColumns();
         keepsEffectiveExtractionTicketStableUntilCoverageChanges();
@@ -66,9 +70,114 @@ public final class RenderObservationHooksSelfTest {
         classifiesForegroundPacketGenerationAdmissions();
         maintainsPersistentDirtyChunkIndexWithImmutableSnapshots();
         retainsOnlyExactVisibleSectionProfiles();
+        republishesUnchangedRasterProfileWhenBootstrapCommits();
         defaultsToMinecraftExtremeRenderDistance();
         decodesMinecraftCameraOrientationHandedness();
         System.out.println("RenderObservationHooksSelfTest passed");
+    }
+
+    private static void classifiesRayGeometryWithoutTreatingPureAirAsARequiredBuild() {
+        require(!RenderObservationHooks.sectionOwnsRayGeometry(true, false),
+                "a pure-air section must not enter successor completeness");
+        require(RenderObservationHooks.sectionOwnsRayGeometry(false, false),
+                "a section containing blocks must own RT geometry");
+        require(RenderObservationHooks.sectionOwnsRayGeometry(true, true),
+                "fluid geometry must remain present even when the section reports only air blocks");
+    }
+
+    private static void prioritizesImmutableSourcesAroundCurrentCamera() {
+        RendererFrameState frame = frameStateAt(7L, 32.0, 80.0, -16.0);
+        List<SectionKey> keys = new java.util.ArrayList<>(List.of(
+                new SectionKey(12, 5, -1),
+                new SectionKey(2, 8, -1),
+                new SectionKey(2, 5, -1),
+                new SectionKey(1, 5, -1)
+        ));
+        keys.sort(RenderObservationHooks.immutableSourcePriority(frame));
+        require(keys.equals(List.of(
+                new SectionKey(2, 5, -1),
+                        new SectionKey(2, 8, -1),
+                        new SectionKey(1, 5, -1),
+                        new SectionKey(12, 5, -1)
+                )),
+                "immutable source admission must prioritize horizontal camera distance, then vertical distance");
+    }
+
+    private static void republishesUnchangedRasterProfileWhenBootstrapCommits() {
+        require(RenderObservationHooks.sameVisibleAuthorityEpoch(7L, true, 7L, true),
+                "an unchanged bootstrap publication epoch should remain deduplicated");
+        require(!RenderObservationHooks.sameVisibleAuthorityEpoch(7L, true, 7L, false),
+                "the first committed frame must invalidate raster deduplication and publish resident authority");
+        require(!RenderObservationHooks.sameVisibleAuthorityEpoch(7L, false, 8L, false),
+                "resident membership changes must invalidate the publication epoch");
+    }
+
+    private static void advancesResidentRayGeometryByEnteringAndLeavingColumns() {
+        TerrainResidencyCoordinator coordinator = new TerrainResidencyCoordinator();
+        SectionKey current = new SectionKey(0, 4, 0);
+        SectionKey entering = new SectionKey(1, 4, 0);
+
+        require(!coordinator.replaceChunkGeometry(current.chunkKey(), Set.of(current)),
+                "cached geometry outside the active window must not publish prematurely");
+        coordinator.loaded(current.chunkKey());
+        require(coordinator.refresh(current.chunkKey(), 1).changed(),
+                "activating a loaded column must publish its geometry");
+        require(coordinator.snapshot().geometrySections().equals(Set.of(current)),
+                "the active resident snapshot must contain the current column");
+
+        require(coordinator.updateSectionGeometry(current, false),
+                "a non-air to air transition must remove the active section");
+        require(coordinator.snapshot().geometrySections().isEmpty(),
+                "air retirement must be visible in the immutable snapshot");
+
+        coordinator.replaceChunkGeometry(entering.chunkKey(), Set.of(entering));
+        coordinator.loaded(entering.chunkKey());
+        coordinator.unloaded(current.chunkKey());
+        require(coordinator.refresh(entering.chunkKey(), 1).changed(),
+                "a one-column move must apply entering and leaving strips incrementally");
+        require(coordinator.snapshot().geometrySections().equals(Set.of(entering)),
+                "movement must publish entering geometry without retaining the departed column");
+    }
+
+    private static void coalescesResidentGeometryPublicationAtSnapshotBoundary() {
+        TerrainResidencyCoordinator coordinator = new TerrainResidencyCoordinator();
+        SectionKey first = new SectionKey(0, 4, 0);
+        SectionKey second = new SectionKey(1, 4, 0);
+        coordinator.replaceChunkGeometry(first.chunkKey(), Set.of(first));
+        coordinator.replaceChunkGeometry(second.chunkKey(), Set.of(second));
+        coordinator.loaded(first.chunkKey());
+        coordinator.loaded(second.chunkKey());
+        TerrainResidencyCoordinator.Publication seeded = coordinator.refresh(first.chunkKey(), 2);
+        long seedRevision = seeded.snapshot().revision();
+        Set<SectionKey> immutableSeedGeometry = seeded.snapshot().geometrySections();
+
+        require(coordinator.removeChunkGeometry(first.chunkKey()),
+                "the first resident chunk removal must mutate live geometry");
+        require(coordinator.removeChunkGeometry(second.chunkKey()),
+                "the second resident chunk removal must mutate live geometry");
+        require(coordinator.snapshot().revision() == seedRevision + 1L,
+                "multiple packet mutations before one read must freeze exactly one immutable publication");
+        require(coordinator.snapshot().retiredSections().equals(Set.of(first, second)),
+                "the coalesced publication must preserve every net retired section");
+        require(immutableSeedGeometry.equals(Set.of(first, second)),
+                "a later delta must not mutate an earlier chunk-shared geometry snapshot");
+    }
+
+    private static void cancelsOppositeGeometryDeltasBeforePublication() {
+        TerrainResidencyCoordinator coordinator = new TerrainResidencyCoordinator();
+        SectionKey transientSection = new SectionKey(0, 4, 0);
+        coordinator.loaded(transientSection.chunkKey());
+        TerrainResidencyCoordinator.Publication seeded = coordinator.refresh(transientSection.chunkKey(), 1);
+        long seedRevision = seeded.snapshot().revision();
+
+        require(coordinator.updateSectionGeometry(transientSection, true),
+                "a resident section addition must update mutable ownership");
+        require(coordinator.updateSectionGeometry(transientSection, false),
+                "retiring the same section must update mutable ownership");
+        require(coordinator.snapshot().revision() == seedRevision,
+                "an enter-retire pair before publication must cancel instead of publishing a false delta");
+        require(coordinator.snapshot().geometrySections().isEmpty(),
+                "cancelled deltas must leave the published geometry truth unchanged");
     }
 
     private static void admitsNewSectionInsideAlreadyVisibleChunkColumn() {
@@ -192,6 +301,14 @@ public final class RenderObservationHooksSelfTest {
                 "a changed column must receive its own immutable section set");
         require(RenderObservationHooks.ExtractionTarget.from(next.keys(), next) == next,
                 "equal extraction coverage must preserve the full ticket identity");
+        Set<SectionKey> equalKeysWithRendererIdentity = java.util.Collections.unmodifiableSet(
+                new java.util.LinkedHashSet<>(next.keys())
+        );
+        RenderObservationHooks.ExtractionTarget rebound = next.withKeysIdentity(equalKeysWithRendererIdentity);
+        require(rebound.keys() == equalKeysWithRendererIdentity,
+                "an equal renderer generation must become the O(1) steady-state key identity");
+        require(rebound.sectionsByChunk() == next.sectionsByChunk(),
+                "key identity rebinding must retain the immutable chunk lookup without rebuilding it");
     }
 
     private static void rejectsPartialVerticalColumnSourceReuse() {
@@ -433,22 +550,8 @@ public final class RenderObservationHooksSelfTest {
                 "32 chunk residency must preserve negative-coordinate symmetry");
     }
 
-    private static void reusesUnchangedResidentWindowSnapshots() {
-        Set<ChunkKey> previous = Set.of(new ChunkKey(0, 0), new ChunkKey(32, 32));
-        Set<ChunkKey> sameMembers = new java.util.LinkedHashSet<>(previous);
-        require(RenderObservationHooks.reuseResidentSnapshotIfUnchanged(previous, sameMembers) == previous,
-                "unchanged 32-chunk resident membership must reuse the published immutable snapshot");
-        Set<ChunkKey> changed = RenderObservationHooks.reuseResidentSnapshotIfUnchanged(
-                previous,
-                Set.of(new ChunkKey(0, 0), new ChunkKey(31, 32))
-        );
-        require(changed != previous && changed.contains(new ChunkKey(31, 32)),
-                "real resident membership changes must publish a new immutable snapshot");
-    }
-
     private static void updatesResidentOwnershipFromPacketDeltas() {
-        RenderObservationHooks.ResidentChunkOwnership ownership =
-                new RenderObservationHooks.ResidentChunkOwnership();
+        TerrainResidencyCoordinator ownership = new TerrainResidencyCoordinator();
         ChunkKey center = new ChunkKey(0, 0);
         ChunkKey edge = new ChunkKey(32, -32);
         ChunkKey outside = new ChunkKey(33, 0);
@@ -456,51 +559,52 @@ public final class RenderObservationHooksSelfTest {
         require(!ownership.loaded(center), "duplicate packet must not create a second dirty key");
         ownership.loaded(edge);
         ownership.loaded(outside);
-        RenderObservationHooks.ResidentChunkOwnership.Update seeded = ownership.refresh(center, 32);
-        require(seeded.snapshot().equals(Set.of(center, edge)),
+        TerrainResidencyCoordinator.Publication seeded = ownership.refresh(center, 32);
+        require(seeded.snapshot().residentChunks().equals(Set.of(center, edge)),
                 "32-distance seed must include the Chebyshev edge and exclude outside columns");
-        require(seeded.enteredChunks() == 2 && seeded.leftChunks() == 0,
+        require(seeded.snapshot().enteredChunks().size() == 2 && seeded.snapshot().retiredChunks().isEmpty(),
                 "initial publication must report exact entered ownership");
-        require(ownership.refresh(center, 32) == null,
+        require(!ownership.refresh(center, 32).changed(),
                 "stable frames must not scan or republish resident ownership");
 
         ChunkKey added = new ChunkKey(-7, 11);
         ownership.loaded(added);
         ownership.unloaded(edge);
-        RenderObservationHooks.ResidentChunkOwnership.Update delta = ownership.refresh(center, 32);
-        require(delta.snapshot().equals(Set.of(center, added)),
+        TerrainResidencyCoordinator.Publication delta = ownership.refresh(center, 32);
+        require(delta.snapshot().residentChunks().equals(Set.of(center, added)),
                 "packet/drop deltas must update only their persistent slots");
-        require(delta.enteredChunks() == 1 && delta.leftChunks() == 1,
+        require(delta.snapshot().enteredChunks().size() == 1 && delta.snapshot().retiredChunks().size() == 1,
                 "delta publication must retain exact enter/leave counts");
         require(!ownership.unloaded(edge), "duplicate drop must be idempotent");
     }
 
     private static void rebuildsResidentOwnershipOnlyForCameraOrRadiusChanges() {
-        RenderObservationHooks.ResidentChunkOwnership ownership =
-                new RenderObservationHooks.ResidentChunkOwnership();
+        TerrainResidencyCoordinator ownership = new TerrainResidencyCoordinator();
         ChunkKey origin = new ChunkKey(0, 0);
         ChunkKey east = new ChunkKey(3, 0);
         ownership.loaded(origin);
         ownership.loaded(east);
-        Set<ChunkKey> initial = ownership.refresh(origin, 2).snapshot();
+        Set<ChunkKey> initial = ownership.refresh(origin, 2).snapshot().residentChunks();
         require(initial.equals(Set.of(origin)), "initial radius must exclude distant loaded slots");
-        RenderObservationHooks.ResidentChunkOwnership.Update moved =
+        TerrainResidencyCoordinator.Publication moved =
                 ownership.refresh(new ChunkKey(1, 0), 2);
-        require(moved.snapshot().equals(Set.of(origin, east)) && moved.enteredChunks() == 1,
+        require(moved.snapshot().residentChunks().equals(Set.of(origin, east))
+                        && moved.snapshot().enteredChunks().size() == 1,
                 "camera chunk movement must rebuild membership from persistent loaded slots");
-        RenderObservationHooks.ResidentChunkOwnership.Update shrunk =
+        TerrainResidencyCoordinator.Publication shrunk =
                 ownership.refresh(new ChunkKey(1, 0), 1);
-        require(shrunk.snapshot().equals(Set.of(origin)) && shrunk.leftChunks() == 1,
+        require(shrunk.snapshot().residentChunks().equals(Set.of(origin))
+                        && shrunk.snapshot().retiredChunks().size() == 1,
                 "render-distance changes must rebuild and publish exact departures");
         ownership.clear();
-        require(ownership.loadedChunksEmpty(), "world reset must clear loaded and resident ownership");
-        require(ownership.refresh(origin, 32).snapshot().isEmpty(),
+        require(ownership.snapshot().residentChunks().isEmpty(),
+                "world reset must clear loaded and resident ownership");
+        require(ownership.refresh(origin, 32).snapshot().residentChunks().isEmpty(),
                 "empty reset must publish an empty startup seed without stale chunks");
     }
 
     private static void probesOnlyNewResidentColumnsWhenPlayerMoves() {
-        RenderObservationHooks.ResidentChunkOwnership ownership =
-                new RenderObservationHooks.ResidentChunkOwnership();
+        TerrainResidencyCoordinator ownership = new TerrainResidencyCoordinator();
         ChunkKey origin = new ChunkKey(0, 0);
         Set<ChunkKey> initial = ownership.nextTruthProbeColumns(origin, 2);
         require(initial.size() == 25 && initial.contains(new ChunkKey(-2, -2)) && initial.contains(new ChunkKey(2, 2)),
@@ -699,6 +803,18 @@ public final class RenderObservationHooksSelfTest {
         Set<SectionKey> sectionSnapshot = sections.snapshotKeys();
         require(chunkSnapshot.equals(Set.of(chunkKey)), "foreground gate must see exact pending bridge chunks");
         require(sectionSnapshot.equals(Set.of(sectionKey)), "foreground gate must see exact pending section refreshes");
+        require(chunks.snapshotKeys() == chunkSnapshot && sections.snapshotKeys() == sectionSnapshot,
+                "unchanged queue membership must reuse its immutable key publication");
+
+        chunks.enqueue(chunkKey, "chunk-newer", true);
+        sections.enqueue(
+                sectionKey,
+                "section-newer",
+                sectionKey.y(),
+                SceneUpdateBatch.sourceFlagsForBlockMutation()
+        );
+        require(chunks.snapshotKeys() == chunkSnapshot && sections.snapshotKeys() == sectionSnapshot,
+                "payload coalescing must not invalidate an unchanged key publication");
 
         chunks.drainOne(RendererFrameState.unavailable());
         sections.drainOne(RendererFrameState.unavailable());

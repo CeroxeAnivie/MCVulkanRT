@@ -1,8 +1,10 @@
 package top.ceroxe.mcvulkanrt.diagnostics;
 
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
+import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverTimeline;
 
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicLongArray;
 
@@ -593,9 +595,14 @@ public final class RtMaterialDiagnostics {
             int tintRgba8,
             boolean tinted,
             boolean alphaCutout,
-            boolean translucent,
+            DynamicMeshInstance.BlendMode blendMode,
             int lightEmission,
             int foilMode,
+            int outlineRgba8,
+            boolean outlineOnly,
+            boolean alwaysOnTop,
+            boolean overlayEnabled,
+            int overlayCoords,
             boolean uvTransformWrapped
     ) {
         if (!enabled()) {
@@ -609,9 +616,14 @@ public final class RtMaterialDiagnostics {
                 tintRgba8,
                 tinted,
                 alphaCutout,
-                translucent,
+                blendMode,
                 lightEmission,
                 foilMode,
+                outlineRgba8,
+                outlineOnly,
+                alwaysOnTop,
+                overlayEnabled,
+                overlayCoords,
                 uvTransformWrapped
         );
         if (!rememberModelMaterialFingerprint(fingerprint)) {
@@ -620,7 +632,7 @@ public final class RtMaterialDiagnostics {
         long sequence = vanillaModelMaterialUniquePasses.incrementAndGet();
         if (shouldLog(sequence)) {
             logInfo(
-                    "rt material vanilla model pass resolved: sequence={}, renderType={}, textureSourceKind={}, textureSource={}, textureId={}, tintRgba8=0x{}, tinted={}, alphaCutout={}, translucent={}, lightEmission={}, foilMode={}, uvTransformWrapped={}",
+                    "rt material vanilla model pass resolved: sequence={}, renderType={}, textureSourceKind={}, textureSource={}, textureId={}, tintRgba8=0x{}, tinted={}, alphaCutout={}, blendMode={}, lightEmission={}, foilMode={}, outlineRgba8=0x{}, outlineOnly={}, alwaysOnTop={}, overlayEnabled={}, overlayCoords=0x{}, uvTransformWrapped={}",
                     sequence,
                     renderTypeName,
                     textureSourceKind,
@@ -629,9 +641,14 @@ public final class RtMaterialDiagnostics {
                     Integer.toUnsignedString(tintRgba8, 16),
                     tinted,
                     alphaCutout,
-                    translucent,
+                    blendMode,
                     lightEmission,
                     foilMode,
+                    Integer.toUnsignedString(outlineRgba8, 16),
+                    outlineOnly,
+                    alwaysOnTop,
+                    overlayEnabled,
+                    Integer.toUnsignedString(overlayCoords, 16),
                     uvTransformWrapped
             );
         }
@@ -1268,9 +1285,14 @@ public final class RtMaterialDiagnostics {
             int tintRgba8,
             boolean tinted,
             boolean alphaCutout,
-            boolean translucent,
+            DynamicMeshInstance.BlendMode blendMode,
             int lightEmission,
             int foilMode,
+            int outlineRgba8,
+            boolean outlineOnly,
+            boolean alwaysOnTop,
+            boolean overlayEnabled,
+            int overlayCoords,
             boolean uvTransformWrapped
     ) {
         long fingerprint = 0x9E3779B97F4A7C15L;
@@ -1280,9 +1302,17 @@ public final class RtMaterialDiagnostics {
         fingerprint = mixFingerprint(fingerprint, tintRgba8);
         fingerprint = mixFingerprint(fingerprint, tinted ? 1L : 0L);
         fingerprint = mixFingerprint(fingerprint, alphaCutout ? 1L : 0L);
-        fingerprint = mixFingerprint(fingerprint, translucent ? 1L : 0L);
+        fingerprint = mixFingerprint(
+                fingerprint,
+                Objects.requireNonNull(blendMode, "blendMode").faceCode()
+        );
         fingerprint = mixFingerprint(fingerprint, lightEmission);
         fingerprint = mixFingerprint(fingerprint, foilMode);
+        fingerprint = mixFingerprint(fingerprint, outlineRgba8);
+        fingerprint = mixFingerprint(fingerprint, outlineOnly ? 1L : 0L);
+        fingerprint = mixFingerprint(fingerprint, alwaysOnTop ? 1L : 0L);
+        fingerprint = mixFingerprint(fingerprint, overlayEnabled ? 1L : 0L);
+        fingerprint = mixFingerprint(fingerprint, overlayCoords);
         fingerprint = mixFingerprint(fingerprint, uvTransformWrapped ? 1L : 0L);
         return fingerprint == 0L ? 1L : fingerprint;
     }

@@ -5,6 +5,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -14,12 +15,13 @@ import java.util.Set;
 /**
  * Owns persistent RT section slots independently from Minecraft's raster frustum.
  *
- * <p>Minecraft's visible-section list is deliberately camera-direction
- * dependent.  It may discover a newly drawable section, but it has no authority
- * to retire a persistent RT slot.  Retirement belongs exclusively to the
- * direction-independent, client-cache-backed resident chunk window.  This is
- * the Minecraft equivalent of UE5 GPUScene persistent primitive ownership:
- * visibility is a consumer of slots, not the producer of their lifetime.</p>
+ * <p>Before takeover, Minecraft's raster-visible list is the bounded bootstrap
+ * authority. After takeover, the bridge expands it into a direction-independent
+ * live-geometry snapshot from the client-cache resident window. That snapshot
+ * owns section lifetime; source readiness only decides whether an owned slot is
+ * pending. This is the Minecraft equivalent of UE5 GPUScene persistent primitive
+ * ownership: visibility prioritizes slots, while live scene data creates and
+ * retires them.</p>
  */
 public final class RtStableSceneCoverage {
     private static final Comparator<SectionKey> SECTION_ORDER = Comparator
@@ -34,14 +36,14 @@ public final class RtStableSceneCoverage {
     public Decision observe(
             boolean replacementCommitted,
             RendererFrameState frameState,
-            List<SectionKey> rasterVisibleSections,
+            Collection<SectionKey> liveGeometrySections,
             Set<SectionKey> residentSourceSections,
             Set<ChunkKey> observedResidentChunks,
             long observedResidentWindowRevision,
             long nowNanos
     ) {
         Objects.requireNonNull(frameState, "frameState");
-        Objects.requireNonNull(rasterVisibleSections, "rasterVisibleSections");
+        Objects.requireNonNull(liveGeometrySections, "liveGeometrySections");
         Objects.requireNonNull(residentSourceSections, "residentSourceSections");
         Objects.requireNonNull(observedResidentChunks, "observedResidentChunks");
         if (nowNanos < 0L) {
@@ -52,7 +54,7 @@ public final class RtStableSceneCoverage {
         }
         if (!replacementCommitted || !frameState.valid()) {
             reset();
-            return Decision.publish(canonical(rasterVisibleSections), true, "bootstrapOrInvalidFrame");
+            return Decision.publish(canonical(liveGeometrySections), true, "bootstrapOrInvalidFrame");
         }
 
         /*
@@ -61,42 +63,51 @@ public final class RtStableSceneCoverage {
          * into an allocation proportional to render distance. The revision is
          * the ownership event; the live view is only consumed on that event.
          */
-        boolean ownerWindowChanged = residentWindowRevision != observedResidentWindowRevision;
-        if (ownerWindowChanged) {
-            residentChunks = observedResidentChunks;
-            residentWindowRevision = observedResidentWindowRevision;
+        boolean terrainResidencyChanged = residentWindowRevision != observedResidentWindowRevision;
+        if (!terrainResidencyChanged) {
+            return Decision.hold("terrainResidencyUnchanged");
         }
+        residentChunks = observedResidentChunks;
+        residentWindowRevision = observedResidentWindowRevision;
 
-        boolean retired = ownerWindowChanged && ownedSections.removeIf(
+        Set<SectionKey> liveGeometry = Set.copyOf(liveGeometrySections);
+        boolean retiredByWindow = ownedSections.removeIf(
                 sectionKey -> !residentChunks.contains(sectionKey.chunkKey())
         );
+        boolean retiredByGeometry = ownedSections.removeIf(
+                sectionKey -> residentChunks.contains(sectionKey.chunkKey())
+                        && !liveGeometry.contains(sectionKey)
+        );
         boolean admitted = false;
+        boolean admittedPendingSource = false;
         /*
-         * Source-ready sections become persistent RT slots.  A source-missing
-         * section in Minecraft's resident frustum must also enter the view
-         * contract immediately: it is an explicit pending build, never an
-         * absent world section. The successor completeness gate will reject a
-         * frame until SceneDatabase/BLAS/TLAS coverage catches up.
+         * Live geometry becomes persistent immediately, even if its renderer
+         * source is still pending. Conversely, a source cache entry has no
+         * authority to resurrect geometry that current chunk state classifies
+         * as air. The successor completeness gate rejects presentation until
+         * every pending live slot reaches SceneDatabase/BLAS/TLAS coverage.
          */
-        for (SectionKey sectionKey : residentSourceSections) {
+        for (SectionKey sectionKey : liveGeometry) {
             SectionKey key = Objects.requireNonNull(sectionKey, "section key");
             if (residentChunks.contains(key.chunkKey())) {
-                admitted |= ownedSections.add(key);
+                boolean added = ownedSections.add(key);
+                admitted |= added;
+                admittedPendingSource |= added && !residentSourceSections.contains(key);
             }
         }
-        for (SectionKey sectionKey : rasterVisibleSections) {
-            SectionKey key = Objects.requireNonNull(sectionKey, "section key");
-            if (residentChunks.contains(key.chunkKey())) {
-                admitted |= ownedSections.add(key);
-            }
-        }
-        if (!retired && !admitted) {
-            return Decision.hold("frustumOnlyChange");
+        if (!retiredByWindow && !retiredByGeometry && !admitted) {
+            return Decision.hold("terrainResidencyChangedWithoutCoverageDelta");
         }
         return Decision.publish(
                 canonical(ownedSections),
                 false,
-                retired ? "residentWindowRetiredSlots" : "frustumDiscoveredResidentSlots"
+                retiredByWindow
+                        ? "residentWindowRetiredSlots"
+                        : retiredByGeometry
+                                ? "liveGeometryRetiredSlots"
+                                : admittedPendingSource
+                                        ? "liveGeometryAdmittedPendingSource"
+                                        : "liveGeometryAdmittedReadySource"
         );
     }
 

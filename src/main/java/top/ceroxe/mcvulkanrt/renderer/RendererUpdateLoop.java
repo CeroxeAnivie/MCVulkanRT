@@ -281,12 +281,18 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 completedDrainBudgetThisFrame,
                 bootstrapPrewarm
         );
+        Set<SectionKey> foregroundKeys = foregroundSectionKeys.get();
+        boolean coalesceForegroundNeighborWork = bootstrapPrewarm || !foregroundKeys.isEmpty();
         SceneUpdateBatch submissionBatch = pendingSceneWork.drainFrame(
                 sectionBudgetThisFrame,
                 frameState,
-                foregroundSectionKeys.get(),
-                bootstrapPrewarm,
-                bootstrapPrewarm && hasDirectCpuBuildsInFlight()
+                foregroundKeys,
+                coalesceForegroundNeighborWork,
+                coalesceForegroundNeighborWork && hasDirectCpuBuildsInFlight(
+                        foregroundKeys,
+                        bootstrapPrewarm
+                ),
+                bootstrapPrewarm
         );
         invalidateStaleBuilds(submissionBatch);
         CompletedBuildBatch completedBuildBatch = drainCompletedBuilds(
@@ -1132,9 +1138,13 @@ public final class RendererUpdateLoop implements AutoCloseable {
         );
     }
 
-    private boolean hasDirectCpuBuildsInFlight() {
-        for (SectionBuildTicket ticket : sectionBuildGenerations.values()) {
-            if ((ticket.sourceFlags() & SceneUpdateBatch.SOURCE_DIRECT_CONTENT) != 0) {
+    private boolean hasDirectCpuBuildsInFlight(
+            Set<SectionKey> foregroundKeys,
+            boolean includeBackground
+    ) {
+        for (Map.Entry<SectionKey, SectionBuildTicket> entry : sectionBuildGenerations.entrySet()) {
+            if ((includeBackground || foregroundKeys.contains(entry.getKey()))
+                    && (entry.getValue().sourceFlags() & SceneUpdateBatch.SOURCE_DIRECT_CONTENT) != 0) {
                 return true;
             }
         }
@@ -1591,8 +1601,26 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 int maxSectionSnapshots,
                 RendererFrameState frameState,
                 Set<SectionKey> foregroundKeys,
-                boolean bootstrapDirectFirst,
+                boolean directFirst,
                 boolean directBuildInFlight
+        ) {
+            return drainFrame(
+                    maxSectionSnapshots,
+                    frameState,
+                    foregroundKeys,
+                    directFirst,
+                    directBuildInFlight,
+                    directFirst
+            );
+        }
+
+        SceneUpdateBatch drainFrame(
+                int maxSectionSnapshots,
+                RendererFrameState frameState,
+                Set<SectionKey> foregroundKeys,
+                boolean directFirst,
+                boolean directBuildInFlight,
+                boolean includeBackgroundDirect
         ) {
             if (maxSectionSnapshots < 0) {
                 throw new IllegalArgumentException("maxSectionSnapshots must not be negative");
@@ -1606,8 +1634,9 @@ public final class RendererUpdateLoop implements AutoCloseable {
                     maxSectionSnapshots,
                     frameState,
                     foregroundKeys,
-                    bootstrapDirectFirst,
-                    directBuildInFlight
+                    directFirst,
+                    directBuildInFlight,
+                    includeBackgroundDirect
             );
             Set<SectionKey> selectedKeySet = Set.copyOf(selectedKeys);
             for (SectionKey foregroundKey : foregroundKeys) {
@@ -1823,8 +1852,9 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 int maxSectionSnapshots,
                 RendererFrameState frameState,
                 Set<SectionKey> foregroundKeys,
-                boolean bootstrapDirectFirst,
-                boolean directBuildInFlight
+                boolean directFirst,
+                boolean directBuildInFlight,
+                boolean includeBackgroundDirect
         ) {
             int selectedCount = Math.min(maxSectionSnapshots, pendingSnapshots.size());
             if (selectedCount <= 0) {
@@ -1840,9 +1870,11 @@ public final class RendererUpdateLoop implements AutoCloseable {
              * once the finite foreground transaction is complete.
              */
             LinkedHashSet<SectionKey> selected = new LinkedHashSet<>(selectedCount);
-            if (bootstrapDirectFirst) {
+            if (directFirst) {
                 addPendingDirectSnapshotKeys(selected, foregroundKeys, selectedCount);
-                addPendingDirectSnapshotKeys(selected, pendingSnapshots.keySet(), selectedCount);
+                if (includeBackgroundDirect) {
+                    addPendingDirectSnapshotKeys(selected, pendingSnapshots.keySet(), selectedCount);
+                }
                 if (!selected.isEmpty() || directBuildInFlight) {
                     return new ArrayList<>(selected);
                 }

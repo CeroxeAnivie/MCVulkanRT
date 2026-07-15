@@ -20,6 +20,8 @@ import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
 import net.minecraft.util.FormattedCharSequence;
+import net.minecraft.util.ARGB;
+import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.core.Direction;
 import net.minecraft.util.RandomSource;
@@ -38,10 +40,12 @@ import java.util.ArrayList;
  * texture state. Creating {@code SubmitNodeCollection} feature phases only to
  * discard them after capture, however, duplicates the complete raster-side
  * allocation graph. This singleton keeps the model boundary intact and sends
- * it directly to the RT capture session. All other feature node categories are
- * intentionally ignored because the RT world path has separate ownership for
- * them or does not yet render them. It has no mutable per-frame state, so it
- * cannot retain Minecraft render states across frames.</p>
+ * it directly to the RT capture session. Feature submissions that carry unique
+ * vanilla material semantics, including shadows, text, flames, outlines, block
+ * models, custom geometry, leashes, and gizmos, are translated at this same
+ * boundary so no deferred raster node remains authoritative. It has no mutable
+ * per-frame state and therefore cannot retain Minecraft render states across
+ * frames.</p>
  */
 public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
     INSTANCE;
@@ -53,21 +57,7 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
 
     @Override
     public void submitShadow(PoseStack poseStack, float radius, List<EntityRenderState.ShadowPiece> pieces) {
-        for (EntityRenderState.ShadowPiece piece : pieces) {
-            poseStack.pushPose();
-            try {
-                poseStack.translate(piece.relativeX(), piece.relativeY(), piece.relativeZ());
-                int alpha = Math.max(0, Math.min(255, Math.round(piece.alpha() * 255.0F)));
-                VanillaSubmitCaptureContext.captureShapeOutline(
-                        poseStack,
-                        piece.shapeBelow(),
-                        alpha << 24,
-                        Math.max(0.01F, radius * 0.02F)
-                );
-            } finally {
-                poseStack.popPose();
-            }
-        }
+        VanillaSubmitCaptureContext.captureShadow(poseStack, radius, pieces);
     }
 
     @Override
@@ -80,16 +70,62 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
             int lightCoords,
             CameraRenderState camera
     ) {
-        VanillaSubmitCaptureContext.captureText(
-                poseStack,
-                name.getVisualOrderText(),
-                0.0F,
-                offset,
-                false,
-                seeThrough ? Font.DisplayMode.SEE_THROUGH : Font.DisplayMode.NORMAL,
-                lightCoords,
-                0xFFFF_FFFF
-        );
+        if (nameTagAttachment == null) {
+            return;
+        }
+        Minecraft minecraft = Minecraft.getInstance();
+        poseStack.pushPose();
+        try {
+            poseStack.translate(nameTagAttachment.x, nameTagAttachment.y + 0.5D, nameTagAttachment.z);
+            poseStack.mulPose(camera.orientation);
+            poseStack.scale(0.025F, -0.025F, 0.025F);
+            float x = -minecraft.font.width(name) / 2.0F;
+            int backgroundColor = ARGB.color(
+                    minecraft.gameRenderer.gameRenderState().optionsRenderState.getBackgroundOpacity(0.25F),
+                    0xFF00_0000
+            );
+            if (seeThrough) {
+                VanillaSubmitCaptureContext.captureText(
+                        poseStack,
+                        name.getVisualOrderText(),
+                        x,
+                        offset,
+                        false,
+                        Font.DisplayMode.NORMAL,
+                        LightCoordsUtil.lightCoordsWithEmission(lightCoords, 2),
+                        0xFFFF_FFFF,
+                        0,
+                        0
+                );
+                VanillaSubmitCaptureContext.captureText(
+                        poseStack,
+                        name.getVisualOrderText(),
+                        x,
+                        offset,
+                        false,
+                        Font.DisplayMode.SEE_THROUGH,
+                        lightCoords,
+                        0x80FF_FFFF,
+                        backgroundColor,
+                        0
+                );
+            } else {
+                VanillaSubmitCaptureContext.captureText(
+                        poseStack,
+                        name.getVisualOrderText(),
+                        x,
+                        offset,
+                        false,
+                        Font.DisplayMode.NORMAL,
+                        lightCoords,
+                        0x80FF_FFFF,
+                        backgroundColor,
+                        0
+                );
+            }
+        } finally {
+            poseStack.popPose();
+        }
     }
 
     @Override
@@ -105,7 +141,18 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
             int backgroundColor,
             int outlineColor
     ) {
-        VanillaSubmitCaptureContext.captureText(poseStack, string, x, y, dropShadow, displayMode, lightCoords, color);
+        VanillaSubmitCaptureContext.captureText(
+                poseStack,
+                string,
+                x,
+                y,
+                dropShadow,
+                displayMode,
+                lightCoords,
+                color,
+                backgroundColor,
+                outlineColor
+        );
     }
 
     @Override
@@ -138,9 +185,17 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
             int outlineColor,
             ModelFeatureRenderer.CrumblingOverlay crumblingOverlay
     ) {
-        if (!renderType.isOutline()) {
-            VanillaSubmitCaptureContext.captureModel(model, state, poseStack, renderType, lightCoords, tintedColor, sprite);
-        }
+        VanillaSubmitCaptureContext.captureModel(
+                model,
+                state,
+                poseStack,
+                renderType,
+                lightCoords,
+                overlayCoords,
+                tintedColor,
+                sprite,
+                outlineColor
+        );
     }
 
     @Override
@@ -270,7 +325,9 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
                     false,
                     Font.DisplayMode.NORMAL,
                     0x00F0_00F0,
-                    text.style().color()
+                    text.style().color(),
+                    0,
+                    0
             );
         }
     }

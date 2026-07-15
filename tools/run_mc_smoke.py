@@ -411,7 +411,8 @@ def required_high_fps_smoke_limit(
 
 def dynamic_view_capture_count(args: argparse.Namespace) -> int:
     requested = args.smoke_screenshot_capture_count
-    return max(6, requested) if args.smoke_dynamic_view else requested
+    moving_camera = args.smoke_dynamic_view or getattr(args, "smoke_residency_traverse", False)
+    return max(6, requested) if moving_camera else requested
 
 
 def requires_runtime_dispatch_evidence(args: argparse.Namespace) -> bool:
@@ -464,9 +465,9 @@ def validate_smoke_timeout(
 def main() -> int:
     force_utf8_stdio()
     args = parse_args()
-    # Normal smoke must traverse the 32-chunk resident window; a still camera
-    # cannot expose gaps caused by moving ownership or build prioritization.
-    if args.smoke_dynamic_view:
+    # Camera motion is always explicit. Ordinary/manual smoke must never take
+    # creative-flight ownership away from the person performing acceptance.
+    if args.smoke_dynamic_view or args.smoke_residency_traverse:
         args.require_smoke_screenshot = True
     apply_production_smoke_contract(args)
     validate_smoke_timeout(args.timeout, args.observation_only, args.manual_acceptance)
@@ -505,6 +506,23 @@ def main() -> int:
             or args.smoke_flight_ascent_blocks_per_second <= 0.0
         ):
             fail("--smoke-flight-ascent-blocks-per-second must be finite and positive")
+    if args.smoke_residency_traverse:
+        if args.smoke_fullscreen:
+            fail("--smoke-residency-traverse is a windowed-only diagnostic; --smoke-fullscreen is forbidden")
+        if not args.require_smoke_screenshot:
+            fail("--smoke-residency-traverse requires --require-smoke-screenshot")
+        if not math.isfinite(args.smoke_residency_traverse_direction_degrees):
+            fail("--smoke-residency-traverse-direction-degrees must be finite")
+        if (
+            not math.isfinite(args.smoke_residency_traverse_speed)
+            or args.smoke_residency_traverse_speed <= 0.0
+        ):
+            fail("--smoke-residency-traverse-speed must be finite and positive")
+        if (
+            not math.isfinite(args.smoke_residency_traverse_distance)
+            or args.smoke_residency_traverse_distance <= 0.0
+        ):
+            fail("--smoke-residency-traverse-distance must be finite and positive")
     if args.smoke_screenshot_capture_count <= 0:
         fail("--smoke-screenshot-capture-count must be positive")
     if args.smoke_screenshot_capture_interval_millis <= 0:
@@ -767,9 +785,21 @@ def main() -> int:
                     if args.smoke_dynamic_view
                     else []
                 ),
+                *(
+                    [
+                        "-Dmcvulkanrt.smokeCameraPose.residencyTraverse=true",
+                        f"-Dmcvulkanrt.smokeCameraPose.traverseDirectionDegrees={args.smoke_residency_traverse_direction_degrees}",
+                        f"-Dmcvulkanrt.smokeCameraPose.traverseSpeedBlocksPerSecond={args.smoke_residency_traverse_speed}",
+                        f"-Dmcvulkanrt.smokeCameraPose.traverseDistanceBlocks={args.smoke_residency_traverse_distance}",
+                        "-Dmcvulkanrt.smokeCameraPose.releaseAfterScreenshot=false",
+                    ]
+                    if args.smoke_residency_traverse
+                    else []
+                ),
                 *(["-Dmcvulkanrt.smokeCameraPose.thirdPerson=true"] if args.smoke_third_person else []),
             ]
             if args.smoke_dynamic_view
+            or args.smoke_residency_traverse
             or args.smoke_camera_pitch is not None
             or args.smoke_camera_yaw is not None
             or args.smoke_third_person
@@ -1082,22 +1112,50 @@ def parse_args() -> argparse.Namespace:
         "--smoke-screenshot-capture-count",
         type=int,
         default=1,
-        help="Number of in-game framebuffer samples; dynamic-view smoke enforces at least four.",
+        help="Number of in-game framebuffer samples; moving-camera smoke enforces at least six.",
     )
     parser.add_argument(
         "--smoke-screenshot-capture-interval-millis",
         type=int,
         default=1000,
-        help="Minimum wall-clock spacing between dynamic-view framebuffer samples.",
+        help="Minimum wall-clock spacing between moving-camera framebuffer samples.",
     )
     parser.add_argument(
         "--smoke-dynamic-view",
         action=argparse.BooleanOptionalAction,
-        default=True,
+        default=False,
         help=(
             "Creative-flight trajectory that enters altitude and continuously rotates the real player view. "
-            "Enabled by default; use --no-smoke-dynamic-view only for an explicit static run."
+            "Disabled by default so ordinary and manual-acceptance smoke runs never take over player input; "
+            "enable it explicitly for automated dynamic-view coverage."
         ),
+    )
+    parser.add_argument(
+        "--smoke-residency-traverse",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "Explicit bounded horizontal creative-flight traversal for resident-window validation. "
+            "Disabled by default and independent from rotating dynamic-view smoke."
+        ),
+    )
+    parser.add_argument(
+        "--smoke-residency-traverse-direction-degrees",
+        type=float,
+        default=0.0,
+        help="Horizontal traversal direction where 0 is +X and 90 is +Z.",
+    )
+    parser.add_argument(
+        "--smoke-residency-traverse-speed",
+        type=float,
+        default=12.0,
+        help="Horizontal traversal speed in blocks per second.",
+    )
+    parser.add_argument(
+        "--smoke-residency-traverse-distance",
+        type=float,
+        default=96.0,
+        help="Bounded horizontal traversal distance in blocks.",
     )
     parser.add_argument(
         "--smoke-flight-altitude",
@@ -2259,8 +2317,13 @@ def sustained_visual_smoke_reason(
     accepted_log = log_text[accepted_index:]
     if RT_RENDER_REPLACEMENT_FAIL_CLOSED_MARKER in accepted_log:
         return "failClosedAfterRenderReplacementAccepted"
+    accepted_line_end = log_text.find("\n", accepted_index)
+    if accepted_line_end < 0:
+        accepted_line_end = len(log_text)
+    accepted_line = log_text[accepted_index:accepted_line_end]
+    post_accepted_log = log_text[accepted_line_end:]
     for counter in SUSTAINED_FORBIDDEN_RENDER_REPLACEMENT_COUNTERS:
-        if positive_log_counter(accepted_log, counter):
+        if log_counter_increased_after_baseline(accepted_line, post_accepted_log, counter):
             return f"{counter}>0AfterRenderReplacementAccepted"
 
     geometry_cached_sections = latest_int(log_text, r"\bgeometryCachedSections=([0-9]+)\b")
@@ -2668,7 +2731,19 @@ def elapsed_log_seconds(start_seconds: int, end_seconds: int) -> int:
     return end_seconds - start_seconds
 
 
+def log_counter_increased_after_baseline(
+    baseline_log: str,
+    observed_log: str,
+    counter: str,
+) -> bool:
+    pattern = rf"\b{re.escape(counter)}=([0-9]+)\b"
+    baseline = latest_int(baseline_log, pattern)
+    baseline_value = 0 if baseline is None else baseline
+    return any(int(value) > baseline_value for value in re.findall(pattern, observed_log))
+
+
 def positive_log_counter(log_text: str, counter: str) -> bool:
+    """Returns whether a non-baselined lifetime counter ever became positive."""
     return re.search(rf"\b{re.escape(counter)}=([1-9][0-9]*)\b", log_text) is not None
 
 

@@ -143,7 +143,7 @@ Minecraft 26.2 world hooks
   -> SectionGeometryCache
   -> SectionMeshCache
   -> RendererFrameUpdate
-  -> RendererFrameGraph transaction (trace + resource epoch)
+  -> RendererFrameTransactionExecutor (trace + resource epoch)
   -> GuardedRtCore / RtCore
   -> VulkanRtDeviceContext
   -> Section BLAS cache

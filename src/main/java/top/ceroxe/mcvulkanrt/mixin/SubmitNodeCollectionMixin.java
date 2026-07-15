@@ -32,16 +32,16 @@ public abstract class SubmitNodeCollectionMixin {
             ModelFeatureRenderer.CrumblingOverlay crumblingOverlay,
             CallbackInfo callbackInfo
     ) {
-        if (!renderType.isOutline()) {
-            VanillaSubmitCaptureContext.captureModel(
-                    model,
-                    state,
-                    poseStack,
-                    renderType,
-                    lightCoords,
-                    tintedColor,
-                    sprite
-            );
-        }
+        VanillaSubmitCaptureContext.captureModel(
+                model,
+                state,
+                poseStack,
+                renderType,
+                lightCoords,
+                overlayCoords,
+                tintedColor,
+                sprite,
+                outlineColor
+        );
     }
 }

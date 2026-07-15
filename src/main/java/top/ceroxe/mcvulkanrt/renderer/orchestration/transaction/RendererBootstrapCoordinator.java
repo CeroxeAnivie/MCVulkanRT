@@ -1,4 +1,4 @@
-package top.ceroxe.mcvulkanrt.renderer.orchestration.framegraph;
+package top.ceroxe.mcvulkanrt.renderer.orchestration.transaction;
 
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
@@ -17,23 +17,23 @@ import java.util.Set;
  * <p>Minecraft's loading UI and early frustum are platform facts, while
  * foreground epoch settlement and native submission are renderer facts. This
  * coordinator preserves that distinction: hooks decide epoch policy, but all
- * drained updates travel through the same frame graph as steady-state work.</p>
+ * drained updates travel through the same transaction executor as steady-state work.</p>
  */
 public final class RendererBootstrapCoordinator {
     private final RendererUpdateLoop updateLoop;
     private final SectionMeshCache sectionMeshCache;
-    private final RendererFrameGraph frameGraph;
+    private final RendererFrameTransactionExecutor transactionExecutor;
     private final Hooks hooks;
 
     public RendererBootstrapCoordinator(
             RendererUpdateLoop updateLoop,
             SectionMeshCache sectionMeshCache,
-            RendererFrameGraph frameGraph,
+            RendererFrameTransactionExecutor transactionExecutor,
             Hooks hooks
     ) {
         this.updateLoop = Objects.requireNonNull(updateLoop, "updateLoop");
         this.sectionMeshCache = Objects.requireNonNull(sectionMeshCache, "sectionMeshCache");
-        this.frameGraph = Objects.requireNonNull(frameGraph, "frameGraph");
+        this.transactionExecutor = Objects.requireNonNull(transactionExecutor, "transactionExecutor");
         this.hooks = Objects.requireNonNull(hooks, "hooks");
     }
 
@@ -72,7 +72,7 @@ public final class RendererBootstrapCoordinator {
         );
         hooks.publishForegroundEpoch();
         hooks.updateForegroundSectionKeys(hooks.bootstrapPrioritySectionKeys());
-        advance(RendererFrameGraph.Source.TERRAIN_PREPARATION, false, !hooks.hasCommittedReplacementFrame());
+        advance(RendererFrameTransactionExecutor.Source.TERRAIN_PREPARATION, false, !hooks.hasCommittedReplacementFrame());
     }
 
     /** Performs a non-waiting bootstrap advancement around existing vanilla work. */
@@ -80,17 +80,17 @@ public final class RendererBootstrapCoordinator {
         if (!hooks.bootstrapPumpRequired()) {
             return;
         }
-        advance(RendererFrameGraph.Source.BOOTSTRAP_PUMP, true, true);
+        advance(RendererFrameTransactionExecutor.Source.BOOTSTRAP_PUMP, true, true);
     }
 
-    private void advance(RendererFrameGraph.Source source, boolean logPump, boolean bootstrapMode) {
+    private void advance(RendererFrameTransactionExecutor.Source source, boolean logPump, boolean bootstrapMode) {
         RendererFrameUpdate update = updateLoop.drainFrameUpdates(bootstrapMode);
         if (logPump) {
             hooks.logBootstrapPump(update);
         }
         hooks.observeUpdateStages(update);
         hooks.publishBootstrapGeneration(update);
-        RendererFrameGraph.Execution execution = frameGraph.submit(source, update);
+        RendererFrameTransactionExecutor.Execution execution = transactionExecutor.submit(source, update);
         if (execution.readyForSceneUpdatesBeforeSubmission() && execution.accepted()) {
             hooks.rememberSubmittedUpdate(update);
         }

@@ -314,6 +314,7 @@ public final class RtMaterialStateSelfTest {
         RtSceneMaterialTable.Snapshot next = RtSceneMaterialTable.Snapshot.fromSectionMaterialsIncremental(
                 previous,
                 List.of(stable, changedNext),
+                new int[]{1},
                 11L,
                 0x2000
         );
@@ -334,12 +335,27 @@ public final class RtMaterialStateSelfTest {
                 "dynamic material-only updates must stage only the changed mesh material faces");
         require(next.instanceLayoutHash() == 0x2000,
                 "dynamic transform-only TLAS layout changes must remain outside material upload state");
+
+        RtSceneMaterialTable.SectionMaterial tombstone =
+                RtSceneMaterialTable.tombstoneSectionMaterial(changedNext.faceCount());
+        RtSceneMaterialTable.Snapshot removed = RtSceneMaterialTable.Snapshot.fromSectionMaterialsIncremental(
+                next,
+                List.of(stable, tombstone),
+                new int[]{1},
+                12L,
+                0x2000
+        );
+        RtSceneMaterialTable.MaterialUploadDiff removalDiff = removed.uploadDiffFrom(next, false);
+        require(removalDiff.dirtySectionRecords() == 0L,
+                "same-capacity dynamic tombstones must preserve later material offsets");
+        require(removalDiff.dirtyFaceRecords() == tombstone.faceCount(),
+                "dynamic slot removal must upload only the removed slot face range");
     }
 
     private static void dirtiesSameSlotFirstMaskedFaceTextureReplacement() {
         RtSceneMaterialTable.SectionMaterial initial = maskedSlotMaterial(41, 7, 11, 13);
         RtSceneMaterialTable.SectionMaterial replacement = maskedSlotMaterial(41, 17, 11, 13);
-        MaterialSlotAllocator materialSlots = new MaterialSlotAllocator();
+        MaterialSlotAllocator<SectionKey> materialSlots = new MaterialSlotAllocator<>();
         SectionKey key = new SectionKey(12, 5, 9);
         int slot = materialSlots.update(key, initial);
         RtSceneMaterialTable.Snapshot previous = RtSceneMaterialTable.Snapshot.fromMaterialSlots(
@@ -457,8 +473,8 @@ public final class RtMaterialStateSelfTest {
         require(bestFit.firstFace() == 0 && bestFit.capacity() == 192,
                 "material face allocator must best-fit a coalesced free range before tail growth");
 
-        MaterialSlotAllocator materialSlots =
-                new MaterialSlotAllocator();
+        MaterialSlotAllocator<SectionKey> materialSlots =
+                new MaterialSlotAllocator<>();
         SectionKey firstKey = new SectionKey(0, 0, 0);
         SectionKey secondKey = new SectionKey(1, 0, 0);
         SectionKey recycledKey = new SectionKey(2, 0, 0);
@@ -488,8 +504,8 @@ public final class RtMaterialStateSelfTest {
         final int recycledSectionsPerFrame = 16;
         final long minimumFps = 1000L;
 
-        MaterialSlotAllocator materialSlots =
-                new MaterialSlotAllocator();
+        MaterialSlotAllocator<SectionKey> materialSlots =
+                new MaterialSlotAllocator<>();
         SectionKey[] activeKeys = new SectionKey[sectionSlots];
         for (int index = 0; index < sectionSlots; index++) {
             SectionKey key = stressSectionKey(index);
@@ -1010,7 +1026,7 @@ public final class RtMaterialStateSelfTest {
     }
 
     private static int stressMaterialSlotLayoutHash(
-            MaterialSlotAllocator materialSlots,
+            MaterialSlotAllocator<SectionKey> materialSlots,
             SectionKey[] activeKeys
     ) {
         int result = 1;

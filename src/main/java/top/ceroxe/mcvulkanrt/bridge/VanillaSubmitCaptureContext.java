@@ -10,9 +10,14 @@ import net.minecraft.client.gui.font.TextRenderable;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
 import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.renderer.Sheets;
+import net.minecraft.client.resources.model.ModelBakery;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.client.renderer.item.ItemStackRenderState;
@@ -22,6 +27,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import org.joml.Matrix4f;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
+import top.ceroxe.mcvulkanrt.bridge.material.RtRuntimeTextureMirror;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAsset;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAssetIdAllocator;
@@ -48,12 +54,16 @@ import java.util.function.Consumer;
 public final class VanillaSubmitCaptureContext {
     private static final long ENTITY_MODEL_NAMESPACE = 0x0400_0000_0000_0000L;
     private static final long BLOCK_ENTITY_MODEL_NAMESPACE = 0x0500_0000_0000_0000L;
+    private static final int CUSTOM_GEOMETRY_FEATURE_KIND = 5;
     private static final int MAX_MODELS_PER_OWNER = 256;
     private static final int MAX_FEATURES_PER_OWNER = 4_096;
+    private static final int MAX_OWNER_SCOPED_CUSTOM_ASSETS = 16_384;
     private static final int MAX_CUBES_PER_MODEL = 65_536;
     private static final Object LOCK = new Object();
     private static final IdentityHashMap<Object, Owner> OWNERS = new IdentityHashMap<>();
     private static final Set<Long> COMMITTED_PRIMITIVE_IDS = new HashSet<>();
+    private static final LinkedHashMap<CustomGeometrySlotKey, VersionedCustomAsset> OWNER_CUSTOM_ASSETS =
+            new LinkedHashMap<>(256, 0.75F, true);
     private static final ThreadLocal<ArrayDeque<Session>> ACTIVE_SESSIONS =
             ThreadLocal.withInitial(ArrayDeque::new);
     private static final AtomicLong COMMITTED_MODEL_BATCHES = new AtomicLong();
@@ -166,8 +176,10 @@ public final class VanillaSubmitCaptureContext {
             PoseStack poseStack,
             RenderType renderType,
             int lightCoords,
+            int overlayCoords,
             int tintedColor,
-            TextureAtlasSprite sprite
+            TextureAtlasSprite sprite,
+            int outlineColor
     ) {
         Objects.requireNonNull(model, "model");
         Objects.requireNonNull(poseStack, "poseStack");
@@ -195,7 +207,10 @@ public final class VanillaSubmitCaptureContext {
         }
         stageStart = profile ? System.nanoTime() : 0L;
         PoseStack.Pose submitPose = poseStack.last().copy();
-        if (!session.markSubmission(model, state, submitPose.pose())) {
+        VanillaModelRenderStateAdapter.MaterialPass material = resolvedMaterial.get()
+                .withOverlayCoords(overlayCoords)
+                .withOutlineColor(outlineColor, renderType.isOutline());
+        if (!session.markSubmission(model, state, submitPose.pose(), material)) {
             recordSmokeStage(profile, SmokeStage.DEDUP, stageStart);
             return;
         }
@@ -205,7 +220,6 @@ public final class VanillaSubmitCaptureContext {
             throw new IllegalStateException("vanilla model submissions exceeded per-owner identity capacity");
         }
 
-        VanillaModelRenderStateAdapter.MaterialPass material = resolvedMaterial.get();
         stageStart = profile ? System.nanoTime() : 0L;
         int capturedCubes = session.captureModelIntoPendingPrimitives(
                 model,
@@ -260,6 +274,45 @@ public final class VanillaSubmitCaptureContext {
             return;
         }
         session.captureFlame(poseStack, state, rotationX, rotationY, rotationZ, rotationW);
+    }
+
+    public static void captureShadow(
+            PoseStack poseStack,
+            float radius,
+            List<EntityRenderState.ShadowPiece> pieces
+    ) {
+        Session session = activeFeatureSession();
+        if (session == null || radius <= 0.0F || pieces.isEmpty()) {
+            return;
+        }
+        RenderType renderType = RenderTypes.entityShadow(
+                Identifier.withDefaultNamespace("textures/misc/shadow.png")
+        );
+        VanillaModelRenderStateAdapter.MaterialPass material = VanillaModelMaterialResolver
+                .resolve(renderType, null, -1)
+                .orElseThrow(() -> new IllegalStateException("vanilla shadow material did not resolve"));
+        CapturingVertexConsumer vertices = new CapturingVertexConsumer();
+        for (EntityRenderState.ShadowPiece piece : pieces) {
+            AABB bounds = piece.shapeBelow().bounds();
+            float x0 = piece.relativeX() + (float) bounds.minX;
+            float x1 = piece.relativeX() + (float) bounds.maxX;
+            float y = piece.relativeY() + (float) bounds.minY;
+            float z0 = piece.relativeZ() + (float) bounds.minZ;
+            float z1 = piece.relativeZ() + (float) bounds.maxZ;
+            float u0 = -x0 / (2.0F * radius) + 0.5F;
+            float u1 = -x1 / (2.0F * radius) + 0.5F;
+            float v0 = -z0 / (2.0F * radius) + 0.5F;
+            float v1 = -z1 / (2.0F * radius) + 0.5F;
+            int alpha = Math.max(0, Math.min(255, Math.round(piece.alpha() * 255.0F)));
+            addFeatureVertex(vertices, x0, y, z0, 255, 255, 255, alpha, u0, v0);
+            addFeatureVertex(vertices, x0, y, z1, 255, 255, 255, alpha, u0, v1);
+            addFeatureVertex(vertices, x1, y, z1, 255, 255, 255, alpha, u1, v1);
+            addFeatureVertex(vertices, x1, y, z0, 255, 255, 255, alpha, u1, v0);
+        }
+        session.captureCustomGeometry(
+                vertices.toMesh(PrimitiveTopology.QUADS, affine(poseStack.last().pose()), material),
+                0x00F0_00F0
+        );
     }
 
     public static void captureLeash(EntityRenderState.LeashState leashState) {
@@ -320,8 +373,16 @@ public final class VanillaSubmitCaptureContext {
             return;
         }
         CapturingVertexConsumer vertices = new CapturingVertexConsumer();
-        renderer.render(poseStack.last().copy(), vertices);
-        session.captureCustomGeometry(vertices.toMesh(renderType.primitiveTopology()));
+        PoseStack localPoseStack = new PoseStack();
+        renderer.render(localPoseStack.last().copy(), vertices);
+        VanillaModelRenderStateAdapter.MaterialPass material = VanillaModelMaterialResolver
+                .resolve(renderType, null, -1)
+                .orElseGet(() -> untexturedMaterial(renderType.hasBlending()));
+        session.captureCustomGeometry(vertices.toMesh(
+                renderType.primitiveTopology(),
+                affine(poseStack.last().pose()),
+                material
+        ));
     }
 
     public static void captureText(
@@ -332,23 +393,89 @@ public final class VanillaSubmitCaptureContext {
             boolean dropShadow,
             Font.DisplayMode displayMode,
             int lightCoords,
-            int color
+            int color,
+            int backgroundColor,
+            int outlineColor
     ) {
         Session session = activeFeatureSession();
         if (session == null) {
             return;
         }
         Font font = Minecraft.getInstance().font;
-        Font.PreparedText prepared = font.prepareText(text, x, y, color, dropShadow,
-                displayMode == Font.DisplayMode.SEE_THROUGH, 0);
-        CapturingVertexConsumer vertices = new CapturingVertexConsumer();
-        prepared.visit(new Font.GlyphVisitor() {
+        DynamicMeshInstance.AffineTransform transform = affine(poseStack.last().pose());
+        if (outlineColor == 0) {
+            capturePreparedText(
+                    session,
+                    font.prepareText(text, x, y, color, dropShadow, false, backgroundColor),
+                    displayMode,
+                    lightCoords,
+                    transform
+            );
+            return;
+        }
+        capturePreparedText(
+                session,
+                font.prepare8xTextOutline(text, x, y, outlineColor),
+                Font.DisplayMode.NORMAL,
+                lightCoords,
+                transform
+        );
+        capturePreparedText(
+                session,
+                font.prepareText(text, x, y, color, false, false, 0),
+                Font.DisplayMode.POLYGON_OFFSET,
+                lightCoords,
+                transform
+        );
+    }
+
+    private static void capturePreparedText(
+            Session session,
+            Font.PreparedText preparedText,
+            Font.DisplayMode displayMode,
+            int lightCoords,
+            DynamicMeshInstance.AffineTransform transform
+    ) {
+        preparedText.visit(new Font.GlyphVisitor() {
             @Override
             public void acceptRenderable(TextRenderable renderable) {
-                renderable.render(poseStack.last().pose(), vertices, color, dropShadow);
+                RtRuntimeTextureMirror.RegisteredTexture texture =
+                        RtRuntimeTextureMirror.publishFontTexture(renderable.textureView());
+                RenderType renderType = renderable.renderType(displayMode);
+                VanillaModelRenderStateAdapter.MaterialPass material = texture.textureId()
+                        != RtTextureCatalog.MISSING_TEXTURE_ID
+                        ? VanillaModelMaterialResolver.materialPass(
+                                renderType,
+                                texture.textureId(),
+                                texture.hasTransparentTexels(),
+                                -1
+                        )
+                        : VanillaModelMaterialResolver.resolve(renderType, null, -1)
+                                .orElseGet(() -> untexturedMaterial(renderType.hasBlending()));
+                material = material.withAlwaysOnTop(displayMode == Font.DisplayMode.SEE_THROUGH);
+                CapturingVertexConsumer vertices = new CapturingVertexConsumer();
+                renderable.render(new Matrix4f(), vertices, lightCoords, false);
+                session.captureCustomGeometry(
+                        vertices.toMesh(renderType.primitiveTopology(), transform, material),
+                        lightCoords
+                );
             }
         });
-        session.captureCustomGeometry(vertices.toMesh(PrimitiveTopology.QUADS));
+    }
+
+    private static void addFeatureVertex(
+            CapturingVertexConsumer vertices,
+            float x,
+            float y,
+            float z,
+            int red,
+            int green,
+            int blue,
+            int alpha,
+            float u,
+            float v
+    ) {
+        vertices.addVertex(x, y, z).setColor(red, green, blue, alpha).setUv(u, v);
     }
 
     private static Session activeFeatureSession() {
@@ -431,10 +558,7 @@ public final class VanillaSubmitCaptureContext {
                 throw new IllegalStateException("vanilla submit capture crossed a frame boundary");
             }
         }
-        List<DynamicRenderScene.DynamicPrimitive> committed = session.pendingPrimitives.isEmpty()
-                && session.pendingModelInstances.isEmpty()
-                ? List.of(session.owner.fallback())
-                : List.copyOf(session.pendingPrimitives);
+        List<DynamicRenderScene.DynamicPrimitive> committed = List.copyOf(session.pendingPrimitives);
         List<DynamicRenderScene.DynamicModelInstance> committedModelInstances =
                 List.copyOf(session.pendingModelInstances);
         if (profile) {
@@ -779,6 +903,7 @@ public final class VanillaSubmitCaptureContext {
         private final List<DynamicRenderScene.Beam> pendingBeams = new ArrayList<>();
         private int submittedItemOrdinal;
         private int featureOrdinal;
+        private int customGeometryOrdinal;
 
         private Session(Owner owner, CameraRenderState camera, long frameEpoch, boolean legacyTestSink) {
             this.owner = owner;
@@ -806,8 +931,13 @@ public final class VanillaSubmitCaptureContext {
             return new Session(camera, frameEpoch, new HandDiagnostic(camera.yRot, frameEpoch));
         }
 
-        private boolean markSubmission(Model<?> model, Object state, Matrix4f pose) {
-            SeenSubmission candidate = SeenSubmission.of(model, state, pose);
+        private boolean markSubmission(
+                Model<?> model,
+                Object state,
+                Matrix4f pose,
+                VanillaModelRenderStateAdapter.MaterialPass material
+        ) {
+            SeenSubmission candidate = SeenSubmission.of(model, state, pose, material);
             for (SeenSubmission submission : submissions) {
                 if (submission.sameSubmission(candidate)) {
                     return false;
@@ -868,21 +998,49 @@ public final class VanillaSubmitCaptureContext {
                 float rotationZ,
                 float rotationW
         ) {
-            Matrix4f matrix = poseStack.last().pose();
-            float size = Math.max(0.125F, Math.max(state.boundingBoxWidth, state.boundingBoxHeight) * 0.75F);
-            pendingParticles.add(new DynamicRenderScene.BillboardParticle(
-                    owner.featurePrimitiveId(2, nextFeatureOrdinal()),
-                    DynamicRenderScene.ParticleKind.ADDITIVE_BILLBOARD,
-                    matrix.m30(), matrix.m31(), matrix.m32(),
-                    size,
-                    0xC040A0FF,
-                    0,
-                    state.lightCoords,
-                    0.0F,
-                    rotationX, rotationY, rotationZ, rotationW,
-                    0.0F, 1.0F, 0.0F, 1.0F,
-                    0.75F
-            ));
+            float scale = state.boundingBoxWidth * 1.4F;
+            if (!Float.isFinite(scale) || scale <= 0.0F || state.boundingBoxHeight <= 0.0F) {
+                return;
+            }
+            TextureAtlasSprite fire0 = Minecraft.getInstance().getAtlasManager().get(ModelBakery.FIRE_0);
+            TextureAtlasSprite fire1 = Minecraft.getInstance().getAtlasManager().get(ModelBakery.FIRE_1);
+            Matrix4f transformMatrix = new Matrix4f(poseStack.last().pose())
+                    .scale(scale)
+                    .rotate(new org.joml.Quaternionf(rotationX, rotationY, rotationZ, rotationW));
+            float remainingHeight = state.boundingBoxHeight / scale;
+            transformMatrix.translate(0.0F, 0.0F, 0.3F - (int) remainingHeight * 0.02F);
+            float halfWidth = 0.5F;
+            float yOffset = 0.0F;
+            float zOffset = 0.0F;
+            int layer = 0;
+            int lightCoords = LightCoordsUtil.withBlock(state.lightCoords, 15);
+            while (remainingHeight > 0.0F) {
+                TextureAtlasSprite sprite = (layer & 1) == 0 ? fire0 : fire1;
+                boolean mirrored = (layer / 2 & 1) == 0;
+                float u0 = mirrored ? 1.0F : 0.0F;
+                float u1 = mirrored ? 0.0F : 1.0F;
+                VanillaModelRenderStateAdapter.MaterialPass material = VanillaModelMaterialResolver
+                        .resolve(
+                                RenderTypes.entityCutoutCull(Sheets.BLOCKS_MAPPER.sheet()),
+                                sprite,
+                                -1
+                        )
+                        .orElseThrow(() -> new IllegalStateException("vanilla fire material did not resolve"));
+                CapturingVertexConsumer vertices = new CapturingVertexConsumer();
+                addFeatureVertex(vertices, -halfWidth, -yOffset, zOffset, 255, 255, 255, 255, u1, 1.0F);
+                addFeatureVertex(vertices, halfWidth, -yOffset, zOffset, 255, 255, 255, 255, u0, 1.0F);
+                addFeatureVertex(vertices, halfWidth, 1.4F - yOffset, zOffset, 255, 255, 255, 255, u0, 0.0F);
+                addFeatureVertex(vertices, -halfWidth, 1.4F - yOffset, zOffset, 255, 255, 255, 255, u1, 0.0F);
+                captureCustomGeometry(
+                        vertices.toMesh(PrimitiveTopology.QUADS, affine(transformMatrix), material),
+                        lightCoords
+                );
+                remainingHeight -= 0.45F;
+                yOffset -= 0.45F;
+                halfWidth *= 0.9F;
+                zOffset -= 0.03F;
+                layer++;
+            }
         }
 
         private void captureLeash(EntityRenderState.LeashState leashState) {
@@ -898,6 +1056,7 @@ public final class VanillaSubmitCaptureContext {
                     0.025F,
                     0xFFB08060,
                     0,
+                    owner.fallback().packedLight(),
                     false
             ));
         }
@@ -910,7 +1069,7 @@ public final class VanillaSubmitCaptureContext {
                     owner.featurePrimitiveId(6, nextFeatureOrdinal()),
                     DynamicRenderScene.BeamKind.GENERIC,
                     start.x, start.y, start.z, end.x, end.y, end.z,
-                    width * 0.5F, rgba8, 0, false
+                    width * 0.5F, rgba8, 0, 0x00F0_00F0, false
             ));
         }
 
@@ -954,23 +1113,29 @@ public final class VanillaSubmitCaptureContext {
                             owner.featurePrimitiveId(4, nextFeatureOrdinal()),
                             DynamicRenderScene.BeamKind.GENERIC,
                             start.x, start.y, start.z, end.x, end.y, end.z,
-                            width * 0.5F, rgba8, 0, false
+                            width * 0.5F, rgba8, 0, 0x00F0_00F0, false
                     ));
                 }
             }
         }
 
         private void captureCustomGeometry(CapturedCustomMesh mesh) {
+            captureCustomGeometry(mesh, owner.fallback().packedLight());
+        }
+
+        private void captureCustomGeometry(CapturedCustomMesh mesh, int packedLight) {
             if (mesh == null) {
                 return;
             }
+            int ordinal = nextCustomGeometryOrdinal();
+            DynamicMeshAsset asset = customGeometryAsset(owner, ordinal, mesh.geometry());
             pendingModelInstances.add(new DynamicRenderScene.DynamicModelInstance(
-                    owner.featurePrimitiveId(5, nextFeatureOrdinal()),
+                    owner.featurePrimitiveId(CUSTOM_GEOMETRY_FEATURE_KIND, ordinal),
                     owner.fallback().kind(),
-                    mesh.asset(),
-                    DynamicMeshInstance.AffineTransform.identity(),
+                    asset,
+                    mesh.transform(),
                     mesh.faceMaterials(),
-                    owner.fallback().packedLight(),
+                    packedLight,
                     owner.fallback().debugName() + "-custom"
             ));
         }
@@ -989,6 +1154,13 @@ public final class VanillaSubmitCaptureContext {
             }
             return featureOrdinal++;
         }
+
+        private int nextCustomGeometryOrdinal() {
+            if (customGeometryOrdinal >= MAX_FEATURES_PER_OWNER) {
+                throw new IllegalStateException("custom geometry submissions exceeded per-owner identity capacity");
+            }
+            return customGeometryOrdinal++;
+        }
     }
 
     private static final class CapturingVertexConsumer implements VertexConsumer {
@@ -1001,14 +1173,19 @@ public final class VanillaSubmitCaptureContext {
         }
 
         @Override public VertexConsumer setColor(int red, int green, int blue, int alpha) {
-            return setColor(red | green << 8 | blue << 16 | alpha << 24);
+            return setRgba8(red | green << 8 | blue << 16 | alpha << 24);
         }
-        @Override public VertexConsumer setColor(int rgba8) { replace(vertices.size() - 1, rgba8, null); return this; }
+        @Override public VertexConsumer setColor(int argb) { return setRgba8(argbToRgba8(argb)); }
         @Override public VertexConsumer setUv(float u, float v) { replace(vertices.size() - 1, null, new float[]{u, v}); return this; }
         @Override public VertexConsumer setUv1(int u, int v) { return this; }
         @Override public VertexConsumer setUv2(int u, int v) { return this; }
         @Override public VertexConsumer setNormal(float x, float y, float z) { return this; }
         @Override public VertexConsumer setLineWidth(float width) { return this; }
+
+        private VertexConsumer setRgba8(int rgba8) {
+            replace(vertices.size() - 1, rgba8, null);
+            return this;
+        }
 
         private void replace(int index, Integer rgba8, float[] uv) {
             if (index < 0) throw new IllegalStateException("vertex attribute submitted before a vertex");
@@ -1019,6 +1196,18 @@ public final class VanillaSubmitCaptureContext {
         }
 
         private CapturedCustomMesh toMesh(PrimitiveTopology topology) {
+            return toMesh(
+                    topology,
+                    DynamicMeshInstance.AffineTransform.identity(),
+                    untexturedMaterial(false)
+            );
+        }
+
+        private CapturedCustomMesh toMesh(
+                PrimitiveTopology topology,
+                DynamicMeshInstance.AffineTransform transform,
+                VanillaModelRenderStateAdapter.MaterialPass material
+        ) {
             if (vertices.size() < topology.primitiveLength || topology == PrimitiveTopology.LINES
                     || topology == PrimitiveTopology.DEBUG_LINES || topology == PrimitiveTopology.DEBUG_LINE_STRIP
                     || topology == PrimitiveTopology.POINTS) return null;
@@ -1026,32 +1215,213 @@ public final class VanillaSubmitCaptureContext {
             ArrayList<DynamicMeshAsset.Face> faces = new ArrayList<>();
             ArrayList<DynamicMeshInstance.FaceMaterial> materials = new ArrayList<>();
             if (topology == PrimitiveTopology.QUADS) {
-                for (int base = 0; base + 3 < vertices.size(); base += 4) addQuad(indices, faces, materials, base, base + 1, base + 2, base + 3);
+                for (int base = 0; base + 3 < vertices.size(); base += 4) {
+                    addQuad(indices, faces, materials, material, base, base + 1, base + 2, base + 3);
+                }
             } else {
                 for (int index = 2; index < vertices.size(); index += topology == PrimitiveTopology.TRIANGLES ? 3 : 1) {
                     int first = topology == PrimitiveTopology.TRIANGLE_FAN ? 0 : topology == PrimitiveTopology.TRIANGLE_STRIP ? index - 2 : index - 2;
                     int second = topology == PrimitiveTopology.TRIANGLE_FAN ? index - 1 : index - 1;
                     if (topology == PrimitiveTopology.TRIANGLES) { first = index - 2; second = index - 1; }
-                    addQuad(indices, faces, materials, first, second, index, index);
+                    addQuad(indices, faces, materials, material, first, second, index, index);
                 }
             }
             if (faces.isEmpty()) return null;
             float[] positions = new float[vertices.size() * 3];
             for (int i = 0; i < vertices.size(); i++) { Vertex v = vertices.get(i); positions[i * 3] = v.x(); positions[i * 3 + 1] = v.y(); positions[i * 3 + 2] = v.z(); }
             int[] packedIndices = indices.stream().mapToInt(Integer::intValue).toArray();
-            return new CapturedCustomMesh(new DynamicMeshAsset(DynamicMeshAssetIdAllocator.next(DynamicMeshAssetIdAllocator.Domain.PROCEDURAL_MODEL), 1L, positions, packedIndices, faces), materials);
+            return new CapturedCustomMesh(new CustomGeometryKey(positions, packedIndices, faces), transform, materials);
         }
 
-        private void addQuad(ArrayList<Integer> indices, ArrayList<DynamicMeshAsset.Face> faces, ArrayList<DynamicMeshInstance.FaceMaterial> materials, int a, int b, int c, int d) {
+        private void addQuad(
+                ArrayList<Integer> indices,
+                ArrayList<DynamicMeshAsset.Face> faces,
+                ArrayList<DynamicMeshInstance.FaceMaterial> materials,
+                VanillaModelRenderStateAdapter.MaterialPass material,
+                int a,
+                int b,
+                int c,
+                int d
+        ) {
             indices.add(a); indices.add(b); indices.add(c); indices.add(a); indices.add(c); indices.add(d);
             faces.add(new DynamicMeshAsset.Face(FaceDirection.POSITIVE_Y.ordinal(), true));
-            Vertex vertex = vertices.get(a);
-            materials.add(new DynamicMeshInstance.FaceMaterial(0, RtTextureCatalog.packUv16(vertex.u(), vertex.v()), RtTextureCatalog.packUv16(vertex.u(), vertex.v()), RtTextureCatalog.packUv16(vertex.u(), vertex.v()), RtTextureCatalog.packUv16(vertex.u(), vertex.v()), vertex.rgba8(), true, false, false, 0, 0));
+            Vertex vertexA = vertices.get(a);
+            Vertex vertexB = vertices.get(b);
+            Vertex vertexC = vertices.get(c);
+            Vertex vertexD = vertices.get(d);
+            materials.add(new DynamicMeshInstance.FaceMaterial(
+                    material.textureId(),
+                    material.uvTransform().pack(vertexA.u(), vertexA.v()),
+                    material.uvTransform().pack(vertexB.u(), vertexB.v()),
+                    material.uvTransform().pack(vertexC.u(), vertexC.v()),
+                    material.uvTransform().pack(vertexD.u(), vertexD.v()),
+                    vertexA.rgba8(),
+                    true,
+                    material.alphaCutout(),
+                    material.blendMode(),
+                    material.lightEmission(),
+                    material.foilMode(),
+                    material.outlineRgba8(),
+                    material.outlineOnly(),
+                    material.alwaysOnTop(),
+                    material.overlayCoords()
+            ));
         }
     }
 
     private record Vertex(float x, float y, float z, int rgba8, float u, float v) { }
-    private record CapturedCustomMesh(DynamicMeshAsset asset, List<DynamicMeshInstance.FaceMaterial> faceMaterials) { }
+    private record CapturedCustomMesh(
+            CustomGeometryKey geometry,
+            DynamicMeshInstance.AffineTransform transform,
+            List<DynamicMeshInstance.FaceMaterial> faceMaterials
+    ) {
+        private CapturedCustomMesh {
+            geometry = Objects.requireNonNull(geometry, "geometry");
+            transform = Objects.requireNonNull(transform, "transform");
+            faceMaterials = List.copyOf(Objects.requireNonNull(faceMaterials, "faceMaterials"));
+        }
+    }
+
+    private static DynamicMeshInstance.AffineTransform affine(Matrix4f matrix) {
+        return new DynamicMeshInstance.AffineTransform(
+                matrix.m00(), matrix.m10(), matrix.m20(), matrix.m30(),
+                matrix.m01(), matrix.m11(), matrix.m21(), matrix.m31(),
+                matrix.m02(), matrix.m12(), matrix.m22(), matrix.m32()
+        );
+    }
+
+    private static VanillaModelRenderStateAdapter.MaterialPass untexturedMaterial(boolean translucent) {
+        return new VanillaModelRenderStateAdapter.MaterialPass(
+                RtTextureCatalog.MISSING_TEXTURE_ID,
+                0xFFFF_FFFF,
+                false,
+                false,
+                translucent
+                        ? DynamicMeshInstance.BlendMode.TRANSLUCENT
+                        : DynamicMeshInstance.BlendMode.OPAQUE,
+                0,
+                0,
+                0,
+                false,
+                false,
+                false,
+                DynamicMeshInstance.FaceMaterial.NO_OVERLAY_COORDS,
+                VanillaModelRenderStateAdapter.UvTransform.identity()
+        );
+    }
+
+    private static int argbToRgba8(int argb) {
+        return ((argb >>> 16) & 0xFF)
+                | (((argb >>> 8) & 0xFF) << 8)
+                | ((argb & 0xFF) << 16)
+                | (argb & 0xFF00_0000);
+    }
+
+    static DynamicMeshAsset customGeometryAsset(
+            OwnerKind ownerKind,
+            long ownerStableId,
+            int ordinal,
+            float[] positions,
+            int[] indices,
+            List<DynamicMeshAsset.Face> faces
+    ) {
+        return customGeometryAsset(
+                new CustomGeometrySlotKey(ownerKind, ownerStableId, ordinal),
+                new CustomGeometryKey(positions, indices, faces)
+        );
+    }
+
+    private static DynamicMeshAsset customGeometryAsset(
+            Owner owner,
+            int ordinal,
+            CustomGeometryKey geometry
+    ) {
+        return customGeometryAsset(
+                new CustomGeometrySlotKey(owner.kind(), owner.stableId(), ordinal),
+                geometry
+        );
+    }
+
+    private static DynamicMeshAsset customGeometryAsset(
+            CustomGeometrySlotKey slot,
+            CustomGeometryKey geometry
+    ) {
+        synchronized (LOCK) {
+            VersionedCustomAsset current = OWNER_CUSTOM_ASSETS.get(slot);
+            if (current != null && current.geometry().equals(geometry)) {
+                return current.asset();
+            }
+            long assetId = current == null
+                    ? DynamicMeshAssetIdAllocator.next(DynamicMeshAssetIdAllocator.Domain.PROCEDURAL_MODEL)
+                    : current.asset().id();
+            long revision = current == null ? 1L : Math.addExact(current.asset().revision(), 1L);
+            DynamicMeshAsset asset = geometry.createAsset(assetId, revision);
+            OWNER_CUSTOM_ASSETS.put(slot, new VersionedCustomAsset(geometry, asset));
+            while (OWNER_CUSTOM_ASSETS.size() > MAX_OWNER_SCOPED_CUSTOM_ASSETS) {
+                OWNER_CUSTOM_ASSETS.remove(OWNER_CUSTOM_ASSETS.keySet().iterator().next());
+            }
+            return asset;
+        }
+    }
+
+    private static final class CustomGeometryKey {
+        private final int[] positionBits;
+        private final int[] indices;
+        private final List<DynamicMeshAsset.Face> faces;
+        private final int hashCode;
+
+        private CustomGeometryKey(float[] positions, int[] indices, List<DynamicMeshAsset.Face> faces) {
+            this.positionBits = new int[positions.length];
+            for (int index = 0; index < positions.length; index++) {
+                this.positionBits[index] = Float.floatToRawIntBits(positions[index]);
+            }
+            this.indices = java.util.Arrays.copyOf(indices, indices.length);
+            this.faces = List.copyOf(faces);
+            int hash = java.util.Arrays.hashCode(positionBits);
+            hash = 31 * hash + java.util.Arrays.hashCode(this.indices);
+            this.hashCode = 31 * hash + this.faces.hashCode();
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof CustomGeometryKey that
+                    && java.util.Arrays.equals(positionBits, that.positionBits)
+                    && java.util.Arrays.equals(indices, that.indices)
+                    && faces.equals(that.faces);
+        }
+
+        @Override
+        public int hashCode() {
+            return hashCode;
+        }
+
+        private DynamicMeshAsset createAsset(long assetId, long revision) {
+            float[] positions = new float[positionBits.length];
+            for (int index = 0; index < positionBits.length; index++) {
+                positions[index] = Float.intBitsToFloat(positionBits[index]);
+            }
+            return new DynamicMeshAsset(assetId, revision, positions, indices, faces);
+        }
+    }
+
+    private record CustomGeometrySlotKey(OwnerKind ownerKind, long ownerStableId, int ordinal) {
+        private CustomGeometrySlotKey {
+            ownerKind = Objects.requireNonNull(ownerKind, "ownerKind");
+            if (ownerStableId < 0L) {
+                throw new IllegalArgumentException("custom geometry owner id must not be negative");
+            }
+            if (ordinal < 0 || ordinal >= MAX_FEATURES_PER_OWNER) {
+                throw new IllegalArgumentException("custom geometry ordinal outside encoded range");
+            }
+        }
+    }
+
+    private record VersionedCustomAsset(CustomGeometryKey geometry, DynamicMeshAsset asset) {
+        private VersionedCustomAsset {
+            geometry = Objects.requireNonNull(geometry, "geometry");
+            asset = Objects.requireNonNull(asset, "asset");
+        }
+    }
 
     /** Binds one vanilla submitModel call to its stable owner/model namespace. */
     private static final class ModelSubmissionSink implements VanillaModelRenderStateAdapter.CubeSink {
@@ -1223,15 +1593,24 @@ public final class VanillaSubmitCaptureContext {
 
     /** Exact pose identity without a per-submit int[16] clone. */
     private record SeenSubmission(
-            Model<?> model, Object state,
+            Model<?> model,
+            Object state,
+            VanillaModelRenderStateAdapter.MaterialPass material,
             int m00, int m01, int m02, int m03,
             int m10, int m11, int m12, int m13,
             int m20, int m21, int m22, int m23,
             int m30, int m31, int m32, int m33
     ) {
-        private static SeenSubmission of(Model<?> model, Object state, Matrix4f matrix) {
+        private static SeenSubmission of(
+                Model<?> model,
+                Object state,
+                Matrix4f matrix,
+                VanillaModelRenderStateAdapter.MaterialPass material
+        ) {
             return new SeenSubmission(
-                    Objects.requireNonNull(model, "model"), state,
+                    Objects.requireNonNull(model, "model"),
+                    state,
+                    Objects.requireNonNull(material, "material"),
                     Float.floatToRawIntBits(matrix.m00()), Float.floatToRawIntBits(matrix.m01()),
                     Float.floatToRawIntBits(matrix.m02()), Float.floatToRawIntBits(matrix.m03()),
                     Float.floatToRawIntBits(matrix.m10()), Float.floatToRawIntBits(matrix.m11()),
@@ -1244,7 +1623,7 @@ public final class VanillaSubmitCaptureContext {
         }
 
         private boolean sameSubmission(SeenSubmission other) {
-            return model == other.model && state == other.state
+            return model == other.model && state == other.state && material.equals(other.material)
                     && m00 == other.m00 && m01 == other.m01 && m02 == other.m02 && m03 == other.m03
                     && m10 == other.m10 && m11 == other.m11 && m12 == other.m12 && m13 == other.m13
                     && m20 == other.m20 && m21 == other.m21 && m22 == other.m22 && m23 == other.m23
@@ -1305,7 +1684,7 @@ public final class VanillaSubmitCaptureContext {
         }
     }
 
-    private enum OwnerKind {
+    enum OwnerKind {
         ENTITY,
         BLOCK_ENTITY
     }

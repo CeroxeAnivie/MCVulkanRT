@@ -341,6 +341,19 @@ public final class GuardedRtCore implements RtCore {
     }
 
     @Override
+    public boolean presentLastPresentedToMinecraftVulkanTarget(RenderTarget mainTarget) {
+        if (state.get() != State.READY_FOR_SCENE_UPDATES) {
+            return false;
+        }
+        try {
+            return nativeBackend.get().presentLastPresentedToMinecraftVulkanTarget(mainTarget);
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            recordFailure(FailureKind.PRESENTATION, "presentLastPresentedToMinecraftVulkanTarget", ex);
+            return false;
+        }
+    }
+
+    @Override
     public RuntimeActivity runtimeActivity() {
         return runtimeActivity.get();
     }
@@ -625,6 +638,10 @@ public final class GuardedRtCore implements RtCore {
         }
 
         default boolean presentToMinecraftVulkanTarget(RenderTarget mainTarget, long frameStateSequence) {
+            return false;
+        }
+
+        default boolean presentLastPresentedToMinecraftVulkanTarget(RenderTarget mainTarget) {
             return false;
         }
 

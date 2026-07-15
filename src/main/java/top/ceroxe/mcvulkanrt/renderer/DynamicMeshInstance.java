@@ -68,10 +68,16 @@ public final class DynamicMeshInstance {
             int tintRgba8,
             boolean tinted,
             boolean alphaCutout,
-            boolean translucent,
+            BlendMode blendMode,
             int lightEmission,
-            int foilMode
+            int foilMode,
+            int outlineRgba8,
+            boolean outlineOnly,
+            boolean alwaysOnTop,
+            int overlayCoords
     ) {
+        public static final int NO_OVERLAY_COORDS = 10 << 16;
+
         public FaceMaterial {
             if (textureId < 0) {
                 throw new IllegalArgumentException("dynamic mesh texture id must not be negative");
@@ -82,6 +88,60 @@ public final class DynamicMeshInstance {
             if (foilMode < 0 || foilMode > 2) {
                 throw new IllegalArgumentException("dynamic mesh foil mode must be in [0, 2]");
             }
+            blendMode = Objects.requireNonNull(blendMode, "blendMode");
+            if (outlineOnly && ((outlineRgba8 >>> 24) & 0xFF) == 0) {
+                throw new IllegalArgumentException("outline-only material requires a visible outline color");
+            }
+            requireValidOverlayCoords(overlayCoords);
+        }
+
+        public boolean translucent() {
+            return blendMode.translucent();
+        }
+
+        public static int requireValidOverlayCoords(int overlayCoords) {
+            if ((overlayCoords & 0xFFF0_FFF0) != 0) {
+                throw new IllegalArgumentException("dynamic mesh overlay coordinates must both be in [0, 15]");
+            }
+            return overlayCoords;
+        }
+    }
+
+    /** Renderer-owned equivalents of Minecraft's distinct color-target blend equations. */
+    public enum BlendMode {
+        OPAQUE(0, false),
+        TRANSLUCENT(1, true),
+        PREMULTIPLIED_ALPHA(2, true),
+        ADDITIVE(3, true),
+        LIGHTNING(4, true),
+        OVERLAY(5, true),
+        OUTLINE_BLIT(6, true),
+        INVERT(7, true),
+        MULTIPLY(8, true);
+
+        private final int faceCode;
+        private final boolean translucent;
+
+        BlendMode(int faceCode, boolean translucent) {
+            this.faceCode = faceCode;
+            this.translucent = translucent;
+        }
+
+        public int faceCode() {
+            return faceCode;
+        }
+
+        public boolean translucent() {
+            return translucent;
+        }
+
+        public static BlendMode fromFaceCode(int faceCode) {
+            for (BlendMode mode : values()) {
+                if (mode.faceCode == faceCode) {
+                    return mode;
+                }
+            }
+            throw new IllegalArgumentException("unknown dynamic face blend mode: " + faceCode);
         }
     }
 

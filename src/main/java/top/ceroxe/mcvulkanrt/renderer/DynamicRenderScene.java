@@ -577,7 +577,7 @@ public record DynamicRenderScene(
             double z,
             float size,
             int rgba8,
-            int textureKey,
+            int textureId,
             int packedLight,
             float ageFraction,
             float rotationX,
@@ -626,12 +626,12 @@ public record DynamicRenderScene(
                 double z,
                 float size,
                 int rgba8,
-                int textureKey,
+                int textureId,
                 int packedLight,
                 float ageFraction
         ) {
             this(
-                    id, kind, x, y, z, size, rgba8, textureKey, packedLight, ageFraction,
+                    id, kind, x, y, z, size, rgba8, textureId, packedLight, ageFraction,
                     0.0F, 0.0F, 0.0F, 1.0F,
                     0.0F, 1.0F, 0.0F, 1.0F,
                     ((rgba8 >>> 24) & 0xFF) / 255.0F
@@ -678,6 +678,7 @@ public record DynamicRenderScene(
             float radius,
             int rgba8,
             int textureKey,
+            int packedLight,
             boolean additive
     ) {
         public Beam {

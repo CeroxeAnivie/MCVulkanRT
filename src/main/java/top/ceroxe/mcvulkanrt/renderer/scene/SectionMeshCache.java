@@ -12,9 +12,15 @@ public final class SectionMeshCache {
     private final SceneCacheBudget budget;
     private final Map<SectionKey, SectionTriangleMesh> sections = new LinkedHashMap<>(16, 0.75f, true);
     private final Set<SectionKey> knownRenderableSections = new LinkedHashSet<>();
-    /* Published only when membership changes; readers must never copy this hot set per frame. */
+    /*
+     * A built zero-triangle mesh is a completed topology result, not missing
+     * work. Keep that fact after CPU staging eviction/transfer so generation
+     * admission can omit the section from TLAS membership without rebuilding it.
+     */
+    private final Set<SectionKey> knownResolvedSections = new LinkedHashSet<>();
+    /* Published only when either membership changes; readers never copy these hot sets per frame. */
     private RenderableSectionsSnapshot publishedRenderableSections =
-            new RenderableSectionsSnapshot(0L, Set.of());
+            new RenderableSectionsSnapshot(0L, Set.of(), Set.of());
     private long appliedBatches;
     private long builtSections;
     private long removedSections;
@@ -24,7 +30,7 @@ public final class SectionMeshCache {
     private long cachedEstimatedBytes;
     private long peakCachedEstimatedBytes;
     private long fullResyncClears;
-    private long knownRenderableRevision;
+    private long knownTopologyRevision;
 
     public SectionMeshCache() {
         this(new SectionMeshBuilder(), SceneCacheBudget.DEFAULT);
@@ -61,6 +67,11 @@ public final class SectionMeshCache {
     ) {
         Objects.requireNonNull(builtMeshesInBatch, "builtMeshesInBatch");
         Objects.requireNonNull(removedSectionKeys, "removedSectionKeys");
+        for (Map.Entry<SectionKey, SectionTriangleMesh> entry : builtMeshesInBatch.entrySet()) {
+            if (!entry.getKey().equals(entry.getValue().key())) {
+                throw new IllegalArgumentException("builtMeshesInBatch key must match mesh key");
+            }
+        }
 
         int builtInBatch = 0;
         int removedInBatch = 0;
@@ -68,11 +79,12 @@ public final class SectionMeshCache {
         int trianglesInBatch = 0;
         long estimatedBytesInBatch = 0L;
         synchronized (lock) {
+            long topologyRevisionBefore = knownTopologyRevision;
             if (fullResyncRequested) {
                 sections.clear();
-                knownRenderableRevision++;
+                knownTopologyRevision++;
                 knownRenderableSections.clear();
-                publishRenderableSections();
+                knownResolvedSections.clear();
                 cachedEstimatedBytes = 0L;
                 fullResyncClears++;
             } else {
@@ -81,15 +93,15 @@ public final class SectionMeshCache {
 
             for (Map.Entry<SectionKey, SectionTriangleMesh> entry : builtMeshesInBatch.entrySet()) {
                 SectionTriangleMesh mesh = entry.getValue();
-                if (!entry.getKey().equals(mesh.key())) {
-                    throw new IllegalArgumentException("builtMeshesInBatch key must match mesh key");
-                }
                 replaceSection(entry.getKey(), mesh);
                 builtInBatch++;
                 trianglesInBatch += mesh.triangleCount();
                 estimatedBytesInBatch += mesh.estimatedBytes();
             }
             evictedInBatch = evictUntilWithinBudget(builtMeshesInBatch.keySet());
+            if (knownTopologyRevision != topologyRevisionBefore) {
+                publishRenderableSections();
+            }
 
             if (fullResyncRequested || !builtMeshesInBatch.isEmpty() || !removedSectionKeys.isEmpty()) {
                 appliedBatches++;
@@ -127,9 +139,9 @@ public final class SectionMeshCache {
         }
     }
 
-    public long knownRenderableSectionRevision() {
+    public long knownTopologyRevision() {
         synchronized (lock) {
-            return knownRenderableRevision;
+            return knownTopologyRevision;
         }
     }
 
@@ -249,14 +261,17 @@ public final class SectionMeshCache {
         }
         boolean wasRenderable = knownRenderableSections.contains(key);
         boolean isRenderable = mesh.triangleCount() > 0;
+        boolean topologyChanged = knownResolvedSections.add(key);
         if (isRenderable) {
             knownRenderableSections.add(key);
         } else {
             knownRenderableSections.remove(key);
         }
         if (wasRenderable != isRenderable) {
-            knownRenderableRevision++;
-            publishRenderableSections();
+            topologyChanged = true;
+        }
+        if (topologyChanged) {
+            knownTopologyRevision++;
         }
         cachedEstimatedBytes += mesh.estimatedBytes();
         peakCachedEstimatedBytes = Math.max(peakCachedEstimatedBytes, cachedEstimatedBytes);
@@ -264,24 +279,27 @@ public final class SectionMeshCache {
 
     private int removeSections(Set<SectionKey> removedSectionKeys) {
         int removedInBatch = 0;
+        boolean topologyChanged = false;
         for (SectionKey key : removedSectionKeys) {
             SectionTriangleMesh removed = sections.remove(key);
             if (removed != null) {
                 cachedEstimatedBytes -= removed.estimatedBytes();
                 removedInBatch++;
             }
-        if (knownRenderableSections.remove(key)) {
-            knownRenderableRevision++;
-            publishRenderableSections();
-            }
+            topologyChanged |= knownRenderableSections.remove(key);
+            topologyChanged |= knownResolvedSections.remove(key);
+        }
+        if (topologyChanged) {
+            knownTopologyRevision++;
         }
         return removedInBatch;
     }
 
     private void publishRenderableSections() {
         publishedRenderableSections = new RenderableSectionsSnapshot(
-                knownRenderableRevision,
-                Set.copyOf(knownRenderableSections)
+                knownTopologyRevision,
+                Set.copyOf(knownRenderableSections),
+                Set.copyOf(knownResolvedSections)
         );
     }
 
@@ -371,12 +389,21 @@ public final class SectionMeshCache {
         }
     }
 
-    public record RenderableSectionsSnapshot(long revision, Set<SectionKey> sectionKeys) {
+    /** One immutable topology publication: renderable is always a subset of resolved. */
+    public record RenderableSectionsSnapshot(
+            long revision,
+            Set<SectionKey> sectionKeys,
+            Set<SectionKey> resolvedSectionKeys
+    ) {
         public RenderableSectionsSnapshot {
             if (revision < 0L) {
                 throw new IllegalArgumentException("renderable section revision must not be negative");
             }
-            sectionKeys = Objects.requireNonNull(sectionKeys, "sectionKeys");
+            sectionKeys = Set.copyOf(Objects.requireNonNull(sectionKeys, "sectionKeys"));
+            resolvedSectionKeys = Set.copyOf(Objects.requireNonNull(resolvedSectionKeys, "resolvedSectionKeys"));
+            if (!resolvedSectionKeys.containsAll(sectionKeys)) {
+                throw new IllegalArgumentException("renderable sections must be resolved");
+            }
         }
     }
 

@@ -1047,6 +1047,22 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         });
     }
 
+    public static SectionMaterial tombstoneSectionMaterial(int faceCount) {
+        if (faceCount <= 0) {
+            throw new IllegalArgumentException("tombstone face count must be positive");
+        }
+        SectionMaterial singleFace = tombstoneSectionMaterial();
+        if (faceCount == 1) {
+            return singleFace;
+        }
+        int[] singleRecord = singleFace.faceRecords();
+        int[] faceRecords = new int[Math.multiplyExact(faceCount, singleRecord.length)];
+        for (int face = 0; face < faceCount; face++) {
+            System.arraycopy(singleRecord, 0, faceRecords, face * singleRecord.length, singleRecord.length);
+        }
+        return new SectionMaterial(faceRecords);
+    }
+
     public static int bootstrapHitRgba8() {
         return rgba8(32, 128, 255, 255);
     }
@@ -2502,6 +2518,102 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                     revision,
                     instanceLayoutHash,
                     dirtySlots,
+                    fallbackColorFaces,
+                    fluidFaces,
+                    emissiveFaces,
+                    sectionRecordHash,
+                    faceRecordHash
+            );
+        }
+
+        public static Snapshot fromSectionMaterialsIncremental(
+                Snapshot previousSnapshot,
+                List<SectionMaterial> sectionMaterials,
+                int[] dirtySlotHints,
+                long revision,
+                int instanceLayoutHash
+        ) {
+            Objects.requireNonNull(previousSnapshot, "previousSnapshot");
+            Objects.requireNonNull(sectionMaterials, "sectionMaterials");
+            Objects.requireNonNull(dirtySlotHints, "dirtySlotHints");
+            if (revision < 0L) {
+                throw new IllegalArgumentException("revision must not be negative");
+            }
+            if (sectionMaterials.isEmpty()) {
+                return empty();
+            }
+            if (previousSnapshot.sectionRecords != null
+                    || previousSnapshot.sectionCount != sectionMaterials.size()) {
+                return fromSectionMaterials(sectionMaterials, revision, instanceLayoutHash);
+            }
+
+            int previousHint = -1;
+            for (int slot : dirtySlotHints) {
+                if (slot <= previousHint || slot >= sectionMaterials.size()) {
+                    throw new IllegalArgumentException("material dirty slot hints must be sorted, unique, and in range");
+                }
+                previousHint = slot;
+                SectionMaterial previousMaterial = previousSnapshot.sectionMaterials.get(slot);
+                SectionMaterial nextMaterial = Objects.requireNonNull(sectionMaterials.get(slot), "section material");
+                if (previousMaterial.faceCount() != nextMaterial.faceCount()) {
+                    return fromSectionMaterials(sectionMaterials, revision, instanceLayoutHash);
+                }
+            }
+
+            List<SectionMaterial> nextMaterials = previousSnapshot.sectionMaterials;
+            int fallbackColorFaces = previousSnapshot.signature.fallbackColorFaceCount();
+            int fluidFaces = previousSnapshot.signature.fluidFaceCount();
+            int emissiveFaces = previousSnapshot.signature.emissiveFaceCount();
+            int sectionRecordHash = previousSnapshot.signature.sectionRecordHash();
+            int faceRecordHash = previousSnapshot.signature.faceRecordHash();
+            int[] actualDirtySlots = new int[dirtySlotHints.length];
+            int actualDirtyCount = 0;
+            for (int slot : dirtySlotHints) {
+                SectionMaterial previousMaterial = previousSnapshot.sectionMaterials.get(slot);
+                SectionMaterial nextMaterial = sectionMaterials.get(slot);
+                if (previousMaterial.equals(nextMaterial)) {
+                    continue;
+                }
+                actualDirtySlots[actualDirtyCount++] = slot;
+                if (nextMaterials == previousSnapshot.sectionMaterials) {
+                    nextMaterials = new ArrayList<>(previousSnapshot.sectionMaterials);
+                }
+                nextMaterials.set(slot, nextMaterial);
+                fallbackColorFaces = checkedIntAdd(
+                        fallbackColorFaces - previousMaterial.fallbackColorFaceCount(),
+                        nextMaterial.fallbackColorFaceCount()
+                );
+                fluidFaces = checkedIntAdd(
+                        fluidFaces - previousMaterial.fluidFaceCount(),
+                        nextMaterial.fluidFaceCount()
+                );
+                emissiveFaces = checkedIntAdd(
+                        emissiveFaces - previousMaterial.emissiveFaceCount(),
+                        nextMaterial.emissiveFaceCount()
+                );
+                int sectionExponent = checkedIntMultiply(
+                        previousSnapshot.sectionCount - slot - 1,
+                        INTS_PER_SECTION_RECORD
+                );
+                int firstFace = previousSnapshot.sectionFirstFaces[slot];
+                sectionRecordHash += (sectionRecordBlockHash(firstFace, nextMaterial)
+                        - sectionRecordBlockHash(firstFace, previousMaterial)) * powerOf31(sectionExponent);
+                int faceExponent = checkedIntMultiply(previousSnapshot.sectionCount - slot - 1, 2);
+                faceRecordHash += (faceRecordBlockHash(firstFace, nextMaterial)
+                        - faceRecordBlockHash(firstFace, previousMaterial)) * powerOf31(faceExponent);
+            }
+            actualDirtySlots = actualDirtyCount == actualDirtySlots.length
+                    ? actualDirtySlots
+                    : Arrays.copyOf(actualDirtySlots, actualDirtyCount);
+            return new Snapshot(
+                    previousSnapshot,
+                    nextMaterials,
+                    previousSnapshot.sectionFirstFaces,
+                    previousSnapshot.faceCount,
+                    RtTextureCatalog.snapshot(),
+                    revision,
+                    instanceLayoutHash,
+                    actualDirtySlots,
                     fallbackColorFaces,
                     fluidFaces,
                     emissiveFaces,
