@@ -17,7 +17,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionMaterialCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
-import top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog;
+import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
 import top.ceroxe.mcvulkanrt.renderer.scene.VanillaQuadLighting;
 
 import javax.imageio.ImageIO;

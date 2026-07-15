@@ -9,7 +9,7 @@ import top.ceroxe.mcvulkanrt.diagnostics.RtMaterialDiagnostics;
 import top.ceroxe.mcvulkanrt.mixin.accessor.RenderSetupAccessor;
 import top.ceroxe.mcvulkanrt.mixin.accessor.RenderTypeAccessor;
 import top.ceroxe.mcvulkanrt.mixin.accessor.TextureBindingAccessor;
-import top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog;
+import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractor;
 
 import java.util.Locale;
 import java.util.Map;
@@ -34,11 +34,11 @@ public final class VanillaModelMaterialResolver {
         RenderSetupAccessor stateAccessor = (RenderSetupAccessor) (Object) state;
         String renderTypeName = Objects.requireNonNull(renderTypeAccessor.mcvulkanrt$name(), "renderType.name");
 
-        RtTextureCatalog.RegisteredTexture texture;
+        VanillaMaterialExtractor.RegisteredTexture texture;
         String textureSourceKind;
         String textureSource;
         if (sprite != null) {
-            texture = RtTextureCatalog.registerDynamicTexture(sprite);
+            texture = VanillaMaterialExtractor.registerDynamicTexture(sprite);
             textureSourceKind = "sprite";
             textureSource = sprite.contents() == null || sprite.contents().name() == null
                     ? "unidentifiedSprite"
@@ -54,7 +54,7 @@ public final class VanillaModelMaterialResolver {
                     textureLocation,
                     "renderType Sampler0 location"
             );
-            texture = RtTextureCatalog.registerDynamicTexture(
+            texture = VanillaMaterialExtractor.registerDynamicTexture(
                     checkedTextureLocation
             );
             textureSourceKind = "renderTypeSampler0";

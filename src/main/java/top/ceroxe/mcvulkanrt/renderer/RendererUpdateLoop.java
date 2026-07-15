@@ -1,6 +1,9 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtFirstFrontCausalityRecorder;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtForegroundAdmissionFlightRecorder;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtSceneCausalityRecorder;
 import top.ceroxe.mcvulkanrt.renderer.scene.AsyncSectionBuildPipeline;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;

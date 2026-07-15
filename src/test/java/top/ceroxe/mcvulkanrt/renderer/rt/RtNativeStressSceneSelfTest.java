@@ -958,10 +958,10 @@ public final class RtNativeStressSceneSelfTest {
             lightEmissions.add((byte) 0);
             materialFlags.add((byte) SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE);
             textureIds.add(0);
-            uv0.add(top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(0.0F, 0.0F));
-            uv1.add(top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(1.0F, 0.0F));
-            uv2.add(top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(1.0F, 1.0F));
-            uv3.add(top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog.packUv16(0.0F, 1.0F));
+            uv0.add(top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog.packUv16(0.0F, 0.0F));
+            uv1.add(top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog.packUv16(1.0F, 0.0F));
+            uv2.add(top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog.packUv16(1.0F, 1.0F));
+            uv3.add(top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog.packUv16(0.0F, 1.0F));
             tintFlags.add((byte) 1);
             alphaCutoutFlags.add((byte) (alphaCutout ? 1 : 0));
         }

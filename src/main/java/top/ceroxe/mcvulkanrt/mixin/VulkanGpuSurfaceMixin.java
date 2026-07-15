@@ -20,9 +20,9 @@ import org.lwjgl.vulkan.KHRSurface;
 import org.lwjgl.vulkan.VkSurfaceCapabilitiesKHR;
 import org.lwjgl.vulkan.VkSwapchainCreateInfoKHR;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftFramePacingPolicy;
-import top.ceroxe.mcvulkanrt.renderer.VulkanPresentScheduler;
-import top.ceroxe.mcvulkanrt.renderer.VulkanPresentFlightRecorder;
-import top.ceroxe.mcvulkanrt.renderer.VulkanSurfaceFrameTransaction;
+import top.ceroxe.mcvulkanrt.renderer.presentation.wsi.VulkanPresentScheduler;
+import top.ceroxe.mcvulkanrt.renderer.presentation.wsi.VulkanPresentFlightRecorder;
+import top.ceroxe.mcvulkanrt.renderer.presentation.wsi.VulkanSurfaceFrameTransaction;
 import top.ceroxe.mcvulkanrt.mixin.accessor.VulkanGpuSurfaceAccessor;
 
 import java.nio.IntBuffer;

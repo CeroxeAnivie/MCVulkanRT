@@ -30,8 +30,8 @@ import top.ceroxe.mcvulkanrt.bridge.RenderObservationHooks;
 import top.ceroxe.mcvulkanrt.bridge.VanillaFeatureSubmissionBoundary;
 import top.ceroxe.mcvulkanrt.mixin.accessor.LevelRendererCompileAccessor;
 import top.ceroxe.mcvulkanrt.renderer.LevelRendererStageTiming;
-import top.ceroxe.mcvulkanrt.renderer.MinecraftRenderFrameTiming;
-import top.ceroxe.mcvulkanrt.renderer.RtOwnedVanillaTailTelemetry;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.MinecraftRenderFrameTiming;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtOwnedVanillaTailTelemetry;
 
 @Mixin(value = LevelRenderer.class, remap = false)
 public abstract class LevelRendererMixin {

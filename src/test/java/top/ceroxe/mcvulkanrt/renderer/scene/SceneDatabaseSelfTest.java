@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
+import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
 import net.minecraft.world.phys.shapes.Shapes;
 
 import java.util.concurrent.CountDownLatch;

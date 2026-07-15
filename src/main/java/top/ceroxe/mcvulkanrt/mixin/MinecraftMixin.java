@@ -15,9 +15,9 @@ import top.ceroxe.mcvulkanrt.diagnostics.SmokeAutoWorldLoader;
 import top.ceroxe.mcvulkanrt.diagnostics.SmokeCameraPoseController;
 import top.ceroxe.mcvulkanrt.diagnostics.SmokeScreenshotCapture;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftFramePacingPolicy;
-import top.ceroxe.mcvulkanrt.renderer.MinecraftRenderFrameTiming;
-import top.ceroxe.mcvulkanrt.renderer.VulkanSurfaceFrameTransaction;
-import top.ceroxe.mcvulkanrt.renderer.VulkanPresentScheduler;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.MinecraftRenderFrameTiming;
+import top.ceroxe.mcvulkanrt.renderer.presentation.wsi.VulkanSurfaceFrameTransaction;
+import top.ceroxe.mcvulkanrt.renderer.presentation.wsi.VulkanPresentScheduler;
 import top.ceroxe.mcvulkanrt.mixin.accessor.GpuSurfaceAccessor;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 

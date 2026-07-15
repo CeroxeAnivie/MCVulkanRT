@@ -125,7 +125,7 @@ tasks.register('compiledSectionSnapshotInboxSelfTest', JavaExec) {
 
 tasks.register('rtStableSceneCoverageSelfTest', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RtStableSceneCoverageSelfTest'
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.presentation.RtStableSceneCoverageSelfTest'
 }
 
 tasks.register('rtTextureCatalogSelfTest', JavaExec) {
@@ -133,7 +133,7 @@ tasks.register('rtTextureCatalogSelfTest', JavaExec) {
     description = 'Runs dependency-free self checks for RT texture UV vertex-order matching.'
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalogSelfTest'
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalogSelfTest'
 }
 
 tasks.register('materialSlotAllocatorSelfTest', JavaExec) {
@@ -141,7 +141,15 @@ tasks.register('materialSlotAllocatorSelfTest', JavaExec) {
     description = 'Runs failure-atomicity and MC-like high-pressure checks for persistent RT material slots.'
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.MaterialSlotAllocatorSelfTest'
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.material.MaterialSlotAllocatorSelfTest'
+}
+
+tasks.register('rtMaterialStateSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs material snapshot, dirty-range, stable-slot, and MC-like churn contracts.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.material.RtMaterialStateSelfTest'
 }
 
 tasks.register('vanillaEntityRenderStateAdapterSelfTest', JavaExec) {
@@ -189,7 +197,7 @@ tasks.register('rtDynamicMeshContractsSelfTest', JavaExec) {
     description = 'Runs dynamic mesh ownership, TLAS transform, material-instance, and BLAS queue checks.'
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.RtDynamicMeshContractsSelfTest'
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtDynamicMeshContractsSelfTest'
 }
 
 tasks.register('vanillaParticleRenderStateAdapterSelfTest', JavaExec) {
@@ -318,15 +326,55 @@ tasks.register('rtResourceScopeSelfTest', JavaExec) {
     description = 'Runs dependency-free self checks for RT native resource close ordering and failure aggregation.'
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.RtResourceScopeSelfTest'
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.device.RtResourceScopeSelfTest'
 }
 
-tasks.register('rtCoreSelfTest', JavaExec) {
+tasks.register('rtRuntimeSelfTest', JavaExec) {
     group = 'verification'
-    description = 'Runs dependency-free self checks for guarded RTCore update ingestion.'
+    description = 'Runs focused self checks for the guarded RT runtime capability and backend state machine.'
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.RtCoreSelfTest'
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtRuntimeSelfTest'
+}
+
+tasks.register('vulkanRtDeviceCapabilitySelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs focused self checks for production Vulkan RT device admission.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.device.VulkanRtDeviceCapabilitySelfTest'
+}
+
+tasks.register('rtDeviceFrameAdmissionSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs focused self checks for device-owned stable-frame submission admission.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.device.RtDeviceFrameAdmissionSelfTest'
+}
+
+tasks.register('rtShaderBindingTableSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs focused self checks for ray-tracing pipeline SBT layout and handle packing.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtShaderBindingTableSelfTest'
+}
+
+tasks.register('rtPipelineFrameLifecycleSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs focused self checks for RT pipeline dispatch cadence, frame slots, and shared-frame synchronization.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtPipelineFrameLifecycleSelfTest'
+}
+
+tasks.register('rtCoreIntegrationSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs only RT scenarios that intentionally cross acceleration, material, runtime, device, and pipeline boundaries.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.RtCoreIntegrationSelfTest'
 }
 
 tasks.register('renderSystemFenceTaskDiagnosticsSelfTest', JavaExec) {
@@ -350,7 +398,7 @@ tasks.register('vulkanSurfaceFrameTransactionSelfTest', JavaExec) {
     description = 'Verifies delayed Vulkan swapchain acquire ownership and recovery contracts.'
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.VulkanSurfaceFrameTransactionSelfTest'
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.presentation.wsi.VulkanSurfaceFrameTransactionSelfTest'
 }
 
 tasks.register('vulkanPresentImageLedgerSelfTest', JavaExec) {
@@ -358,7 +406,7 @@ tasks.register('vulkanPresentImageLedgerSelfTest', JavaExec) {
     description = 'Verifies WSI present-image credit returns only on subsequent Vulkan acquire.'
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.VulkanPresentImageLedgerSelfTest'
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.presentation.wsi.VulkanPresentImageLedgerSelfTest'
 }
 
 tasks.register('vulkanSwapchainImagePolicySelfTest', JavaExec) {
@@ -499,13 +547,20 @@ tasks.named('check') {
     dependsOn tasks.named('smokeCameraPoseControllerSelfTest')
     dependsOn tasks.named('smokeAutoWorldLoaderSelfTest')
     dependsOn tasks.named('rtResourceScopeSelfTest')
-    dependsOn tasks.named('rtCoreSelfTest')
+    dependsOn tasks.named('rtRuntimeSelfTest')
+    dependsOn tasks.named('vulkanRtDeviceCapabilitySelfTest')
+    dependsOn tasks.named('rtDeviceFrameAdmissionSelfTest')
+    dependsOn tasks.named('rtShaderBindingTableSelfTest')
+    dependsOn tasks.named('rtPipelineFrameLifecycleSelfTest')
+    dependsOn tasks.named('rtCoreIntegrationSelfTest')
     dependsOn tasks.named('frameLowFpsWindowSelfTest')
     dependsOn tasks.named('vulkanSurfaceFrameTransactionSelfTest')
     dependsOn tasks.named('vulkanSwapchainImagePolicySelfTest')
     dependsOn tasks.named('rtPresentationBridgeSelfTest')
     dependsOn tasks.named('sceneDatabaseSelfTest')
     dependsOn tasks.named('rtTextureCatalogSelfTest')
+    dependsOn tasks.named('materialSlotAllocatorSelfTest')
+    dependsOn tasks.named('rtMaterialStateSelfTest')
     dependsOn tasks.named('rendererUpdateLoopSelfTest')
     dependsOn tasks.named('rtTakeoverFlightRecorderSelfTest')
     dependsOn tasks.named('rtFirstFrontCausalityRecorderSelfTest')

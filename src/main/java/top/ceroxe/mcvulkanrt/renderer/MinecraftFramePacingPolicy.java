@@ -218,7 +218,7 @@ public final class MinecraftFramePacingPolicy {
         }
     }
 
-    static boolean booleanProperty(String property, boolean defaultValue) {
+    public static boolean booleanProperty(String property, boolean defaultValue) {
         String value = System.getProperty(property);
         if (value == null || value.isBlank()) {
             return defaultValue;

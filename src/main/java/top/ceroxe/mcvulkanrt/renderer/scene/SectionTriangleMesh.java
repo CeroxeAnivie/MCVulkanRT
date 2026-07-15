@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
+import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
 import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.List;

@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
+import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractor;
 import top.ceroxe.mcvulkanrt.diagnostics.RuntimeProbe;
 
 import java.nio.file.Path;
@@ -19,6 +20,7 @@ public final class MinecraftBridge {
     public MinecraftBridge(Path configDir, RuntimeProbe runtimeProbe) {
         this.configDir = Objects.requireNonNull(configDir, "configDir");
         this.runtimeProbe = Objects.requireNonNull(runtimeProbe, "runtimeProbe");
+        VanillaMaterialExtractor.install();
     }
 
     public Path configDir() {
