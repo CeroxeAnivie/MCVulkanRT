@@ -226,11 +226,12 @@ public abstract class LevelRendererMixin {
          * is reached. That made RT active frames pay the complete OpenGL terrain
          * compiler/upload cost even though the frame graph was already skipped.
          * RT owns its immutable section source through the renderer bridge's
-         * bounded snapshot pipeline.  The scheduler is still Minecraft's only
-         * legal producer of new RenderSectionRegion instances.  Keep its
-         * compile pass and its occlusion-graph update, but skip the raster
-         * upload/presentation work.  The occlusion update is not an OpenGL
-         * render operation: it advances Minecraft's next-frame visible-column
+         * bounded snapshot pipeline. The scheduler is still Minecraft's only
+         * legal producer of new RenderSectionRegion instances, so keep its
+         * compile pass and occlusion update. Once RT owns the world, the compile
+         * redirect retains exact visibility/block-entity metadata but omits
+         * raster tessellation and MeshData upload. The occlusion update is not a
+         * raster render operation: it advances Minecraft's next-frame visible-column
          * and client-streaming lifecycle.  Cancelling it leaves RT permanently
          * confined to the initially resident subset even after every currently
          * admitted section has a BLAS and TLAS instance.

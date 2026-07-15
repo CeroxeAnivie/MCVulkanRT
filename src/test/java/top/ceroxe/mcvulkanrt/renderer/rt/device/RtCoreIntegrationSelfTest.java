@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer.rt.device;
 
 import org.lwjgl.vulkan.VK10;
+import com.mojang.blaze3d.pipeline.RenderTarget;
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.CameraFluidMedium;
 import top.ceroxe.mcvulkanrt.renderer.CameraRayMath;
@@ -99,6 +100,7 @@ public final class RtCoreIntegrationSelfTest {
         forwardsLatestFrameSnapshotFromReadyBackend();
         forwardsLatestSharedFrameSequenceFromReadyBackend();
         forwardsSharedFramePresentationAcknowledgement();
+        forwardsLastPresentedVulkanFrameReplay();
         forwardsRuntimeActivityFromReadyBackend();
         forwardsSceneReadinessFromReadyBackend();
         queuesSectionBlasBuildsWithBackpressure();
@@ -121,6 +123,7 @@ public final class RtCoreIntegrationSelfTest {
         keepsEmissiveFluidsOutOfWaterTintFallback();
         keepsTranslucentLiquidClosestHitDataDriven();
         keepsShaderTextureSamplingInSpriteLocalHalfOpenDomain();
+        preservesBoundedMultilayerMaterialComposition();
         keepsRenderReplacementOutsideVanillaLoadingReleasePath();
         keepsMaskedEmittersOutOfFullWhiteEmissivePath();
         bakesVanillaLightmapLutFromOriginalShaderFormula();
@@ -432,6 +435,7 @@ public final class RtCoreIntegrationSelfTest {
                 0.0F,
                 0x80FFFFFF,
                 10,
+                0x00F0_00F0,
                 true
         ));
         require(zeroBeamRadius instanceof IllegalArgumentException,
@@ -1246,6 +1250,32 @@ public final class RtCoreIntegrationSelfTest {
                         instanceof IllegalArgumentException,
                 "null shared presentation image must be rejected"
         );
+    }
+
+    private static void forwardsLastPresentedVulkanFrameReplay() {
+        boolean[] replayed = {false};
+        GuardedRtCore rtCore = new GuardedRtCore((capability, scope) -> new GuardedRtCore.NativeBackend() {
+            @Override
+            public void acceptFrameUpdate(RendererFrameUpdate update) {
+            }
+
+            @Override
+            public boolean presentLastPresentedToMinecraftVulkanTarget(RenderTarget mainTarget) {
+                replayed[0] = true;
+                return true;
+            }
+
+            @Override
+            public String summary() {
+                return "nativeBackend=lastPresentedReplayProbe";
+            }
+        });
+        require(!rtCore.presentLastPresentedToMinecraftVulkanTarget(null),
+                "not-ready RT core must not replay a presented Vulkan frame");
+        rtCore.acceptCapability(capability(true));
+        require(rtCore.presentLastPresentedToMinecraftVulkanTarget(null),
+                "ready RT core must forward the retained Vulkan-frame replay");
+        require(replayed[0], "retained Vulkan-frame replay must reach the native presentation owner");
     }
 
     private static void forwardsRuntimeActivityFromReadyBackend() {
@@ -2095,6 +2125,53 @@ public final class RtCoreIntegrationSelfTest {
         assertShaderSamplesSpriteLocalHalfOpenDomain("src/main/resources/assets/mcvulkanrt/shaders/bootstrap.rahit");
     }
 
+    private static void preservesBoundedMultilayerMaterialComposition() {
+        try {
+            String raygen = Files.readString(
+                    Path.of("src/main/resources/assets/mcvulkanrt/shaders/bootstrap.rgen")
+            );
+            String closestHit = Files.readString(
+                    Path.of("src/main/resources/assets/mcvulkanrt/shaders/bootstrap.rchit")
+            );
+            String miss = Files.readString(
+                    Path.of("src/main/resources/assets/mcvulkanrt/shaders/bootstrap.rmiss")
+            );
+            String anyHit = Files.readString(
+                    Path.of("src/main/resources/assets/mcvulkanrt/shaders/bootstrap.rahit")
+            );
+            require(raygen.contains("const uint MAX_TRANSPARENCY_LAYERS = 12u;")
+                            && raygen.contains("for (uint layer = 0u; layer < MAX_TRANSPARENCY_LAYERS; layer++)"),
+                    "raygen translucency traversal must be explicitly bounded");
+            require(raygen.contains("RtPayload terrainSample = payload;")
+                            && raygen.contains("RtPayload dynamicSample = payload;")
+                            && raygen.contains("analyticColorAlpha = shadeDynamicScene("),
+                    "raygen must depth-merge terrain TLAS, dynamic TLAS, and analytic feature samples");
+            require(raygen.contains("BLEND_PREMULTIPLIED_ALPHA")
+                            && raygen.contains("BLEND_ADDITIVE")
+                            && raygen.contains("BLEND_LIGHTNING")
+                            && raygen.contains("BLEND_INVERT")
+                            && raygen.contains("BLEND_MULTIPLY"),
+                    "raygen must retain every renderer-owned vanilla blend equation");
+            require(raygen.contains("for (int layer = int(layerCount) - 1; layer >= 0; layer--)"),
+                    "non-commutative vanilla blend equations must compose back-to-front");
+            require(raygen.contains("const uint WORLD_VISIBILITY_MASK = 0x7fu;")
+                            && raygen.contains("const uint OVERLAY_VISIBILITY_MASK = 0x80u;")
+                            && raygen.contains("uint overlayCount = 0u;"),
+                    "see-through text must use a dedicated TLAS visibility lane and final overlay composition");
+            require(closestHit.contains("float tintAlpha = dynamicFace")
+                            && closestHit.contains("float outlineAlpha = outlineEnabled")
+                            && closestHit.contains("payload.blendMode = dynamicFace"),
+                    "closest-hit must export exact dynamic alpha, outline, and blend metadata");
+            require(raygen.contains("struct RtPayload")
+                            && closestHit.contains("struct RtPayload")
+                            && miss.contains("struct RtPayload")
+                            && anyHit.contains("struct RtPayload"),
+                    "all ray stages must agree on the structured payload ABI");
+        } catch (IOException ex) {
+            throw new AssertionError("failed to read multilayer material shader sources", ex);
+        }
+    }
+
     private static void assertShaderSamplesSpriteLocalHalfOpenDomain(String shaderPath) {
         try {
             String source = Files.readString(Path.of(shaderPath));
@@ -2115,6 +2192,8 @@ public final class RtCoreIntegrationSelfTest {
         String gameRendererMixin = "src/main/java/top/ceroxe/mcvulkanrt/mixin/GameRendererMixin.java";
         String levelExtractorMixin = "src/main/java/top/ceroxe/mcvulkanrt/mixin/LevelExtractorMixin.java";
         String levelRendererMixin = "src/main/java/top/ceroxe/mcvulkanrt/mixin/LevelRendererMixin.java";
+        String sectionCompileMixin =
+                "src/main/java/top/ceroxe/mcvulkanrt/mixin/SectionRenderDispatcherCompileTaskMixin.java";
         try {
             String gameRendererSource = Files.readString(Path.of(gameRendererMixin));
             require(
@@ -2219,6 +2298,24 @@ public final class RtCoreIntegrationSelfTest {
                             && !fastTailSource.contains("uploadTerrainBuffersToGpu();")
                             && !levelRendererSource.contains("runVanillaPlayerCompiledSectionCallback"),
                     "RT fast-tail must preserve Minecraft's immutable-region compile and visibility producers, then skip frame graph, terrain upload, player callback, and second presentation ownership"
+            );
+
+            String sectionCompileSource = Files.readString(Path.of(sectionCompileMixin));
+            int ownershipDecision = sectionCompileSource.indexOf(
+                    "RenderObservationHooks.renderReplacementOwnsWorldTail()"
+            );
+            int metadataCompile = sectionCompileSource.indexOf("mcvulkanrt$compileRtOwnedMetadata(");
+            int vanillaCompile = sectionCompileSource.indexOf("compiler.compile(");
+            require(
+                    ownershipDecision >= 0
+                            && metadataCompile > ownershipDecision
+                            && vanillaCompile > metadataCompile
+                            && sectionCompileSource.contains("VisGraph visibility = new VisGraph()")
+                            && sectionCompileSource.contains("visibility.setOpaque(cursor)")
+                            && sectionCompileSource.contains("results.blockEntities.add(blockEntity)")
+                            && sectionCompileSource.contains("results.visibilitySet = visibility.resolve()")
+                            && countOccurrences(sectionCompileSource, "compiler.compile(") == 1,
+                    "RT-owned section compile must preserve visibility and block-entity metadata while bypassing exactly one vanilla raster tessellation call"
             );
         } catch (IOException ex) {
             throw new AssertionError("failed to read render replacement source guards", ex);
@@ -2370,7 +2467,7 @@ public final class RtCoreIntegrationSelfTest {
                     "raygen shader must carry dynamic-object hit distance into camera medium fog"
             );
             require(
-                    source.contains("terrainPayload.rgb = applyCameraMediumFog(terrainPayload.rgb, mediumTravelDistance);"),
+                    source.contains("composedColor = applyCameraMediumFog(composedColor, firstHitT);"),
                     "raygen shader must apply camera medium fog after terrain/dynamic composition"
             );
         } catch (IOException ex) {
@@ -2789,6 +2886,8 @@ public final class RtCoreIntegrationSelfTest {
         requireNear(buffer.getFloat(beamEndBytes + 8), (float) beam.endZ(), "beam end z mismatch");
         require(buffer.getInt(beamColorBytes) == beam.rgba8(), "beam rgba mismatch");
         require(buffer.getInt(beamColorBytes + 4) == beam.kind().ordinal(), "beam kind mismatch");
+        require(buffer.getInt(beamColorBytes + 8) == beam.textureKey(), "beam texture mismatch");
+        require(buffer.getInt(beamColorBytes + 12) == beam.packedLight(), "beam packed light mismatch");
 
         DynamicRenderScene.SceneLight light = scene.lights().get(0);
         requireNear(buffer.getFloat(localLightPositionBytes), (float) light.x(), "local light x mismatch");
@@ -5692,6 +5791,7 @@ public final class RtCoreIntegrationSelfTest {
                         0.35F,
                         0x80AAFFFF,
                         51,
+                        0x00E0_00E0,
                         true
                 )),
                 List.of(new DynamicRenderScene.CelestialBody(

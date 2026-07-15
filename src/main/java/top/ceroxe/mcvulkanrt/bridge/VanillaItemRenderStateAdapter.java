@@ -209,9 +209,13 @@ public final class VanillaItemRenderStateAdapter {
                     tint,
                     template.tinted(),
                     template.alphaCutout(),
-                    template.translucent(),
+                    blendMode(template.translucent()),
                     template.lightEmission(),
-                    Byte.toUnsignedInt(layer.foilMode())
+                    Byte.toUnsignedInt(layer.foilMode()),
+                    0,
+                    false,
+                    false,
+                    DynamicMeshInstance.FaceMaterial.NO_OVERLAY_COORDS
             ));
         }
         return new SubmittedQuadCapture(
@@ -287,9 +291,13 @@ public final class VanillaItemRenderStateAdapter {
                     tint,
                     template.tinted(),
                     template.alphaCutout(),
-                    template.translucent(),
+                    blendMode(template.translucent()),
                     template.lightEmission(),
-                    Byte.toUnsignedInt(foilModes[template.materialLayer()])
+                    Byte.toUnsignedInt(foilModes[template.materialLayer()]),
+                    0,
+                    false,
+                    false,
+                    DynamicMeshInstance.FaceMaterial.NO_OVERLAY_COORDS
             ));
         }
         return new CapturedItem(geometry.asset(), faceMaterials);
@@ -359,6 +367,12 @@ public final class VanillaItemRenderStateAdapter {
             }
         }
         return required;
+    }
+
+    private static DynamicMeshInstance.BlendMode blendMode(boolean translucent) {
+        return translucent
+                ? DynamicMeshInstance.BlendMode.TRANSLUCENT
+                : DynamicMeshInstance.BlendMode.OPAQUE;
     }
 
     private static float signedOffset(RandomSource random, float scale) {

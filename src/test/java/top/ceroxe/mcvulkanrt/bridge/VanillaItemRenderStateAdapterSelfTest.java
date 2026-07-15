@@ -210,9 +210,13 @@ public final class VanillaItemRenderStateAdapterSelfTest {
                 0xFFFF_FFFF,
                 false,
                 false,
-                false,
+                DynamicMeshInstance.BlendMode.OPAQUE,
                 0,
-                0
+                0,
+                0,
+                false,
+                false,
+                DynamicMeshInstance.FaceMaterial.NO_OVERLAY_COORDS
         ));
     }
 

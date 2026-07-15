@@ -148,6 +148,22 @@ public final class RtMaterialState<K> {
 
         public RtSceneMaterialTable.Snapshot submit(
                 List<RtSceneMaterialTable.SectionMaterial> materials,
+                int[] dirtySlots,
+                long materialRevision,
+                int instanceLayoutHash
+        ) {
+            snapshot = RtSceneMaterialTable.Snapshot.fromSectionMaterialsIncremental(
+                    snapshot,
+                    List.copyOf(Objects.requireNonNull(materials, "materials")),
+                    Objects.requireNonNull(dirtySlots, "dirtySlots"),
+                    materialRevision,
+                    instanceLayoutHash
+            );
+            return snapshot;
+        }
+
+        public RtSceneMaterialTable.Snapshot submit(
+                List<RtSceneMaterialTable.SectionMaterial> materials,
                 long materialRevision,
                 int instanceLayoutHash
         ) {

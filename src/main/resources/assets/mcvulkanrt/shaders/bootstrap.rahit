@@ -1,7 +1,16 @@
 #version 460
 #extension GL_EXT_ray_tracing : require
 
-layout(location = 0) rayPayloadInEXT vec4 payload;
+struct RtPayload
+{
+    vec4 colorAlpha;
+    float hitT;
+    uint blendMode;
+    uint hit;
+    uint reserved;
+};
+
+layout(location = 0) rayPayloadInEXT RtPayload payload;
 hitAttributeEXT vec2 hitAttributes;
 
 layout(set = 0, binding = 2, std430) readonly buffer SectionRecords

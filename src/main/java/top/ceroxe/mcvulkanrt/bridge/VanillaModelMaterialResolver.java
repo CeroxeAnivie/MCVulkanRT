@@ -1,5 +1,10 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
+import com.mojang.blaze3d.pipeline.BlendFunction;
+import com.mojang.blaze3d.pipeline.ColorTargetState;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.platform.BlendFactor;
+import net.minecraft.client.renderer.ShaderDefines;
 import net.minecraft.client.renderer.rendertype.RenderSetup;
 import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
@@ -10,8 +15,8 @@ import top.ceroxe.mcvulkanrt.mixin.accessor.RenderSetupAccessor;
 import top.ceroxe.mcvulkanrt.mixin.accessor.RenderTypeAccessor;
 import top.ceroxe.mcvulkanrt.mixin.accessor.TextureBindingAccessor;
 import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractor;
+import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
 
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -19,6 +24,12 @@ import java.util.Optional;
 /** Resolves a vanilla model submit pass into renderer-owned RT material state. */
 public final class VanillaModelMaterialResolver {
     private static final String PRIMARY_SAMPLER = "Sampler0";
+    private static final BlendFunction MULTIPLY = new BlendFunction(
+            BlendFactor.DST_COLOR,
+            BlendFactor.SRC_COLOR,
+            BlendFactor.ONE,
+            BlendFactor.ZERO
+    );
 
     private VanillaModelMaterialResolver() {
     }
@@ -61,45 +72,123 @@ public final class VanillaModelMaterialResolver {
             textureSource = checkedTextureLocation.toString();
         }
 
-        String normalizedRenderTypeName = renderTypeName.toLowerCase(Locale.ROOT);
-        boolean translucent = renderType.hasBlending();
-        boolean alphaCutout = texture.hasTransparentTexels()
-                && (normalizedRenderTypeName.contains("cutout") || normalizedRenderTypeName.contains("dissolve"));
-        int lightEmission = normalizedRenderTypeName.contains("eyes")
-                || normalizedRenderTypeName.contains("emissive") ? 15 : 0;
-        int foilMode = normalizedRenderTypeName.contains("glint") ? 1 : 0;
-        boolean tinted = tintedColor != -1;
-        int tintRgba8 = tinted ? argbToRgba8(tintedColor) : 0xFFFF_FFFF;
-        Matrix4f textureTransform = Objects.requireNonNull(
-                stateAccessor.mcvulkanrt$textureTransform(),
-                "renderType.textureTransform"
-        ).createMatrix();
-
-        VanillaModelRenderStateAdapter.UvTransform uvTransform = uvTransform(textureTransform);
-        VanillaModelRenderStateAdapter.MaterialPass materialPass = new VanillaModelRenderStateAdapter.MaterialPass(
+        VanillaModelRenderStateAdapter.MaterialPass materialPass = materialPass(
+                renderType,
                 texture.textureId(),
-                tintRgba8,
-                tinted,
-                alphaCutout,
-                translucent,
-                lightEmission,
-                foilMode,
-                uvTransform
+                texture.hasTransparentTexels(),
+                tintedColor
         );
         RtMaterialDiagnostics.vanillaModelMaterialResolved(
                 renderTypeName,
                 textureSourceKind,
                 textureSource,
                 texture.textureId(),
-                tintRgba8,
-                tinted,
-                alphaCutout,
-                translucent,
-                lightEmission,
-                foilMode,
-                uvTransform.wrap()
+                materialPass.tintRgba8(),
+                materialPass.tinted(),
+                materialPass.alphaCutout(),
+                materialPass.blendMode(),
+                materialPass.lightEmission(),
+                materialPass.foilMode(),
+                materialPass.outlineRgba8(),
+                materialPass.outlineOnly(),
+                materialPass.alwaysOnTop(),
+                materialPass.overlayEnabled(),
+                DynamicMeshInstance.FaceMaterial.NO_OVERLAY_COORDS,
+                materialPass.uvTransform().wrap()
         );
         return Optional.of(materialPass);
+    }
+
+    static VanillaModelRenderStateAdapter.MaterialPass materialPass(
+            RenderType renderType,
+            int textureId,
+            boolean hasTransparentTexels,
+            int tintedColor
+    ) {
+        Objects.requireNonNull(renderType, "renderType");
+        if (textureId < 0) {
+            throw new IllegalArgumentException("model texture id must not be negative");
+        }
+        RenderSetup state = Objects.requireNonNull(
+                ((RenderTypeAccessor) renderType).mcvulkanrt$state(),
+                "renderType.state"
+        );
+        RenderSetupAccessor stateAccessor = (RenderSetupAccessor) (Object) state;
+        RenderPipeline pipeline = Objects.requireNonNull(stateAccessor.mcvulkanrt$pipeline(), "renderType.pipeline");
+        ShaderDefines shaderDefines = Objects.requireNonNull(pipeline.getShaderDefines(), "pipeline.shaderDefines");
+        Optional<BlendFunction> blendFunction = primaryBlendFunction(pipeline);
+        boolean glint = blendFunction.filter(BlendFunction.GLINT::equals).isPresent();
+        boolean alphaCutout = hasTransparentTexels
+                && (hasShaderDefine(shaderDefines, "ALPHA_CUTOUT")
+                || hasShaderDefine(shaderDefines, "DISSOLVE"));
+        boolean tinted = tintedColor != -1;
+        Matrix4f textureTransform = Objects.requireNonNull(
+                stateAccessor.mcvulkanrt$textureTransform(),
+                "renderType.textureTransform"
+        ).createMatrix();
+        return new VanillaModelRenderStateAdapter.MaterialPass(
+                textureId,
+                tinted ? argbToRgba8(tintedColor) : 0xFFFF_FFFF,
+                tinted,
+                alphaCutout,
+                classifyBlendFunction(blendFunction),
+                hasShaderDefine(shaderDefines, "EMISSIVE") ? 15 : 0,
+                glint ? 1 : 0,
+                0,
+                false,
+                false,
+                stateAccessor.mcvulkanrt$useOverlay(),
+                DynamicMeshInstance.FaceMaterial.NO_OVERLAY_COORDS,
+                uvTransform(textureTransform)
+        );
+    }
+
+    static DynamicMeshInstance.BlendMode classifyBlendFunction(Optional<BlendFunction> blendFunction) {
+        Objects.requireNonNull(blendFunction, "blendFunction");
+        if (blendFunction.isEmpty() || BlendFunction.GLINT.equals(blendFunction.get())) {
+            return DynamicMeshInstance.BlendMode.OPAQUE;
+        }
+        BlendFunction function = blendFunction.get();
+        if (BlendFunction.TRANSLUCENT.equals(function)) {
+            return DynamicMeshInstance.BlendMode.TRANSLUCENT;
+        }
+        if (BlendFunction.TRANSLUCENT_PREMULTIPLIED_ALPHA.equals(function)) {
+            return DynamicMeshInstance.BlendMode.PREMULTIPLIED_ALPHA;
+        }
+        if (BlendFunction.ADDITIVE.equals(function)) {
+            return DynamicMeshInstance.BlendMode.ADDITIVE;
+        }
+        if (BlendFunction.LIGHTNING.equals(function)) {
+            return DynamicMeshInstance.BlendMode.LIGHTNING;
+        }
+        if (BlendFunction.OVERLAY.equals(function)) {
+            return DynamicMeshInstance.BlendMode.OVERLAY;
+        }
+        if (BlendFunction.ENTITY_OUTLINE_BLIT.equals(function)) {
+            return DynamicMeshInstance.BlendMode.OUTLINE_BLIT;
+        }
+        if (BlendFunction.INVERT.equals(function)) {
+            return DynamicMeshInstance.BlendMode.INVERT;
+        }
+        if (MULTIPLY.equals(function)) {
+            return DynamicMeshInstance.BlendMode.MULTIPLY;
+        }
+        throw new IllegalArgumentException("unsupported vanilla blend function: " + function);
+    }
+
+    static Optional<BlendFunction> primaryBlendFunction(RenderPipeline pipeline) {
+        Objects.requireNonNull(pipeline, "pipeline");
+        ColorTargetState[] colorTargets = pipeline.getColorTargetStates();
+        if (colorTargets == null || colorTargets.length == 0 || colorTargets[0] == null) {
+            return Optional.empty();
+        }
+        return colorTargets[0].blendFunction();
+    }
+
+    static boolean hasShaderDefine(ShaderDefines shaderDefines, String name) {
+        Objects.requireNonNull(shaderDefines, "shaderDefines");
+        Objects.requireNonNull(name, "name");
+        return shaderDefines.flags().contains(name) || shaderDefines.values().containsKey(name);
     }
 
     static VanillaModelRenderStateAdapter.UvTransform uvTransform(Matrix4f matrix) {

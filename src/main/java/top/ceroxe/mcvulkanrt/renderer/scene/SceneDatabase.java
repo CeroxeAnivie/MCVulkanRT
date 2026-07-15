@@ -27,7 +27,7 @@ public final class SceneDatabase {
     private static final String MAX_RESIDENT_SECTION_SNAPSHOTS_PROPERTY =
             "mcvulkanrt.scene.maxResidentSectionSnapshots";
 
-    private final Object lock = new Object();
+    private final SceneDatabaseLock lock = new SceneDatabaseLock();
     private final Set<SectionKey> dirtySections = new HashSet<>();
     private final Set<ChunkKey> dirtyChunks = new HashSet<>();
     private final Set<SectionKey> removedSections = new HashSet<>();
@@ -36,8 +36,8 @@ public final class SceneDatabase {
             new LinkedHashMap<>(16, 0.75f, true);
     private final Map<SectionKey, Long> sectionGeometryRevisions = new HashMap<>();
     private final Map<SectionKey, Integer> sectionSourceFlags = new HashMap<>();
-    /* Persistent source ownership grows to the largest active RT generation. */
-    private int maxResidentSectionSnapshots;
+    /* Dense source ownership is a bounded cache, never the RT generation authority. */
+    private final int maxResidentSectionSnapshots;
     private Set<SectionKey> visibleResidentSections = Set.of();
     private Set<SectionKey> retainedGenerationSections = Set.of();
     private Set<ChunkKey> visibleResidentChunks = Set.of();
@@ -85,28 +85,37 @@ public final class SceneDatabase {
     }
 
     public boolean hasPendingUpdates() {
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.QUERY);
+        try {
             return fullResyncRequested
                     || !dirtySections.isEmpty()
                     || !dirtyChunks.isEmpty()
                     || !removedSections.isEmpty()
                     || !unloadedChunks.isEmpty();
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.QUERY, stamp);
         }
     }
 
     public void markSectionDirty(int sectionX, int sectionY, int sectionZ) {
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.MUTATION);
+        try {
             markSectionDirtyLocked(sectionX, sectionY, sectionZ, SceneUpdateBatch.sourceFlagsForRenderDirty());
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.MUTATION, stamp);
         }
     }
 
     public void markRenderSectionDirty(int sectionX, int sectionY, int sectionZ) {
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.MUTATION);
+        try {
             if (rebuildOnRenderDirtyEnabled()) {
                 markSectionDirtyLocked(sectionX, sectionY, sectionZ, SceneUpdateBatch.sourceFlagsForRenderDirty());
                 return;
             }
             sectionDirtyMarks++;
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.MUTATION, stamp);
         }
     }
 
@@ -128,7 +137,8 @@ public final class SceneDatabase {
             return;
         }
 
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.MUTATION);
+        try {
             for (long x = minX; x <= maxX; x++) {
                 for (long y = minY; y <= maxY; y++) {
                     for (long z = minZ; z <= maxZ; z++) {
@@ -141,6 +151,8 @@ public final class SceneDatabase {
                     }
                 }
             }
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.MUTATION, stamp);
         }
     }
 
@@ -157,13 +169,17 @@ public final class SceneDatabase {
         int maxX = Math.max(sectionMinX, sectionMaxX);
         int maxY = Math.max(sectionMinY, sectionMaxY);
         int maxZ = Math.max(sectionMinZ, sectionMaxZ);
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.MUTATION);
+        try {
             sectionDirtyMarks += cappedSectionRangeVolume(minX, minY, minZ, maxX, maxY, maxZ);
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.MUTATION, stamp);
         }
     }
 
     public void markBlockMutation(int blockX, int blockY, int blockZ) {
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.MUTATION);
+        try {
             markSectionDirtyLocked(
                     Math.floorDiv(blockX, 16),
                     Math.floorDiv(blockY, 16),
@@ -172,52 +188,71 @@ public final class SceneDatabase {
             );
             blockMutationMarks++;
             pendingSourceFlags |= SceneUpdateBatch.sourceFlagsForBlockMutation();
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.MUTATION, stamp);
         }
     }
 
     public void replaceBlockMutationSectionSnapshot(SectionVoxelSnapshot snapshot) {
         Objects.requireNonNull(snapshot, "snapshot");
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.MUTATION);
+        try {
             blockMutationMarks++;
             replaceSectionSnapshotLocked(snapshot, SceneUpdateBatch.sourceFlagsForBlockMutation());
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.MUTATION, stamp);
         }
     }
 
     public void replaceRenderDirtySectionSnapshot(SectionVoxelSnapshot snapshot) {
         Objects.requireNonNull(snapshot, "snapshot");
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.MUTATION);
+        try {
             replaceSectionSnapshotLocked(snapshot, SceneUpdateBatch.sourceFlagsForRenderDirty());
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.MUTATION, stamp);
         }
     }
 
     public void removeBlockMutationSectionSnapshot(SectionKey key) {
         Objects.requireNonNull(key, "key");
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.MUTATION);
+        try {
             blockMutationMarks++;
             removeSectionSnapshotLocked(key, SceneUpdateBatch.sourceFlagsForBlockMutation());
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.MUTATION, stamp);
         }
     }
 
     public void removeRenderDirtySectionSnapshot(SectionKey key) {
         Objects.requireNonNull(key, "key");
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.MUTATION);
+        try {
             removeSectionSnapshotLocked(key, SceneUpdateBatch.sourceFlagsForRenderDirty());
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.MUTATION, stamp);
         }
     }
 
     public void markChunkPacketReplacement(int chunkX, int chunkZ) {
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.MUTATION);
+        try {
             ChunkKey chunkKey = new ChunkKey(chunkX, chunkZ);
             if (!unloadedChunks.contains(chunkKey)) {
                 dirtyChunks.add(chunkKey);
             }
             chunkPacketReplacementMarks++;
             pendingSourceFlags |= SceneUpdateBatch.sourceFlagsForChunkStreaming();
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.MUTATION, stamp);
         }
     }
 
     public void replaceChunkSnapshot(ChunkSnapshot snapshot) {
-        synchronized (lock) {
+        Objects.requireNonNull(snapshot, "snapshot");
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.MUTATION);
+        try {
             ChunkKey chunkKey = snapshot.chunkKey();
             unloadedChunks.remove(chunkKey);
             Set<SectionKey> incomingSections = new HashSet<>();
@@ -236,11 +271,15 @@ public final class SceneDatabase {
                 dirtyChunks.add(chunkKey);
             }
             chunkSnapshotReplacements++;
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.MUTATION, stamp);
         }
     }
 
     public void replaceStreamingChunkSnapshot(ChunkSnapshot snapshot) {
-        synchronized (lock) {
+        Objects.requireNonNull(snapshot, "snapshot");
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.MUTATION);
+        try {
             ChunkKey chunkKey = snapshot.chunkKey();
             unloadedChunks.remove(chunkKey);
             Set<SectionKey> incomingSections = new HashSet<>();
@@ -259,6 +298,8 @@ public final class SceneDatabase {
                 dirtyChunks.add(chunkKey);
             }
             chunkSnapshotReplacements++;
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.MUTATION, stamp);
         }
     }
 
@@ -267,7 +308,8 @@ public final class SceneDatabase {
         if (snapshots.isEmpty()) {
             return;
         }
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.MUTATION);
+        try {
             Set<SectionKey> neighborDirtySources = new HashSet<>();
             for (ChunkSnapshot snapshot : snapshots) {
                 Objects.requireNonNull(snapshot, "snapshot");
@@ -303,6 +345,8 @@ public final class SceneDatabase {
                 markExistingNeighborSectionsDirtyLocked(key, SceneUpdateBatch.sourceFlagsForChunkStreaming());
             }
             evictNonResidentSourcesLocked();
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.MUTATION, stamp);
         }
     }
 
@@ -333,7 +377,8 @@ public final class SceneDatabase {
         if (snapshots.isEmpty() && requestedSectionKeys.isEmpty()) {
             return ForegroundReplacementResult.empty();
         }
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.MUTATION);
+        try {
             Set<SectionKey> suppliedSectionKeys = new HashSet<>();
             Set<SectionKey> neighborDirtySources = new HashSet<>();
             Set<ChunkKey> touchedChunks = new HashSet<>();
@@ -384,6 +429,8 @@ public final class SceneDatabase {
                     Set.copyOf(removedRequestedSectionKeys),
                     sectionSnapshots.size()
             );
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.MUTATION, stamp);
         }
     }
 
@@ -417,7 +464,8 @@ public final class SceneDatabase {
     }
 
     public void unloadChunk(int chunkX, int chunkZ) {
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.MUTATION);
+        try {
             ChunkKey chunkKey = new ChunkKey(chunkX, chunkZ);
             dirtyChunks.remove(chunkKey);
             removeDirtySectionsLocked(chunkKey);
@@ -429,33 +477,45 @@ public final class SceneDatabase {
             );
             chunkUnloadMarks++;
             pendingSourceFlags |= SceneUpdateBatch.sourceFlagsForChunkStreaming();
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.MUTATION, stamp);
         }
     }
 
     public void requestFullResync() {
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.MUTATION);
+        try {
             fullResyncRequested = true;
             fullResyncRequests++;
             pendingSourceFlags = SceneUpdateBatch.sourceFlagsForFullResync(pendingSourceFlags);
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.MUTATION, stamp);
         }
     }
 
     public SceneUpdateBatch snapshotPendingUpdates() {
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.SNAPSHOT);
+        try {
             return batchLocked();
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.SNAPSHOT, stamp);
         }
     }
 
     public Set<SectionKey> snapshotPendingSectionKeys() {
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.SNAPSHOT);
+        try {
             Set<SectionKey> pendingKeys = new HashSet<>(dirtySections);
             pendingKeys.addAll(removedSections);
             return Set.copyOf(pendingKeys);
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.SNAPSHOT, stamp);
         }
     }
 
     public Map<SectionKey, Integer> snapshotPendingSectionSourceFlags() {
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.SNAPSHOT);
+        try {
             Map<SectionKey, Integer> pending = new HashMap<>();
             for (SectionKey key : dirtySections) {
                 pending.put(key, sectionSourceFlags.getOrDefault(key, 0));
@@ -468,11 +528,14 @@ public final class SceneDatabase {
                 );
             }
             return Map.copyOf(pending);
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.SNAPSHOT, stamp);
         }
     }
 
     public OwnershipSnapshot ownershipSnapshot() {
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.SNAPSHOT);
+        try {
             Set<SectionKey> residentKeys = Set.copyOf(sectionSnapshots.keySet());
             long primitivePayloadBytes = 0L;
             for (SectionVoxelSnapshot snapshot : sectionSnapshots.values()) {
@@ -499,12 +562,16 @@ public final class SceneDatabase {
                             chunkUnloadRemovals
                     )
             );
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.SNAPSHOT, stamp);
         }
     }
 
     public void updateResidentSectionPins(Set<SectionKey> visibleSectionKeys) {
         Objects.requireNonNull(visibleSectionKeys, "visibleSectionKeys");
-        synchronized (lock) {
+        requireBoundedSourcePins(visibleSectionKeys, "visibleSectionKeys");
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.MUTATION);
+        try {
             Set<ChunkKey> visibleChunkKeys = new HashSet<>();
             for (SectionKey visibleSectionKey : visibleSectionKeys) {
                 visibleChunkKeys.add(visibleSectionKey.chunkKey());
@@ -512,52 +579,38 @@ public final class SceneDatabase {
             visibleResidentSections = Set.copyOf(visibleSectionKeys);
             visibleResidentChunks = Set.copyOf(visibleChunkKeys);
             evictNonResidentSourcesLocked();
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.MUTATION, stamp);
         }
     }
 
     /**
-     * Pins the immutable RT generations that remain valid across a moving
-     * Minecraft frustum: the currently built successor and the committed
-     * shared front. This is section-granular on purpose. A chunk-column pin
-     * would either evict required vertical siblings or retain an unbounded
-     * column union at 32 chunks.
+     * Pins only the finite source transaction that cannot be reconstructed
+     * without delaying the currently displayed front. The complete successor
+     * generation remains authoritative in renderer orchestration, but it must
+     * not turn this dense CPU cache into an unbounded copy of a 32-chunk world.
      */
     public void updateRetainedGenerationSectionPins(Set<SectionKey> sectionKeys) {
         Objects.requireNonNull(sectionKeys, "sectionKeys");
-        synchronized (lock) {
+        requireBoundedSourcePins(sectionKeys, "sectionKeys");
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.MUTATION);
+        try {
             retainedGenerationSections = Set.copyOf(sectionKeys);
-            if (retainedGenerationSections.size() > maxResidentSectionSnapshots) {
-                maxResidentSectionSnapshots = grownSectionCapacity(
-                        maxResidentSectionSnapshots,
-                        retainedGenerationSections.size()
-                );
-            }
             evictNonResidentSourcesLocked();
-        }
-    }
-
-    /**
-     * Grows source-snapshot ownership for an immutable RT generation.  This is
-     * intentionally independent of byte budgets and does not pin a later MC
-     * frustum over the generation currently being built.
-     */
-    public void ensureResidentSectionCapacity(int requiredSections) {
-        if (requiredSections < 0) {
-            throw new IllegalArgumentException("requiredSections must not be negative");
-        }
-        synchronized (lock) {
-            if (requiredSections > maxResidentSectionSnapshots) {
-                maxResidentSectionSnapshots = grownSectionCapacity(maxResidentSectionSnapshots, requiredSections);
-            }
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.MUTATION, stamp);
         }
     }
 
     public void updateResidentChunkPins(Set<ChunkKey> residentChunkKeys) {
         Objects.requireNonNull(residentChunkKeys, "residentChunkKeys");
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.MUTATION);
+        try {
             streamingResidentChunks.clear();
             streamingResidentChunks.addAll(residentChunkKeys);
             evictNonResidentSourcesLocked();
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.MUTATION, stamp);
         }
     }
 
@@ -573,16 +626,22 @@ public final class SceneDatabase {
         if (enteredChunks.isEmpty() && leftChunks.isEmpty()) {
             return;
         }
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.MUTATION);
+        try {
             streamingResidentChunks.addAll(enteredChunks);
             streamingResidentChunks.removeAll(leftChunks);
             evictNonResidentSourcesLocked();
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.MUTATION, stamp);
         }
     }
 
-    int residentSectionCount() {
-        synchronized (lock) {
+    public int residentSectionCount() {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.QUERY);
+        try {
             return sectionSnapshots.size();
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.QUERY, stamp);
         }
     }
 
@@ -593,8 +652,11 @@ public final class SceneDatabase {
      */
     public boolean hasResidentSection(SectionKey key) {
         Objects.requireNonNull(key, "key");
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.QUERY);
+        try {
             return sectionSnapshots.containsKey(key);
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.QUERY, stamp);
         }
     }
 
@@ -605,8 +667,11 @@ public final class SceneDatabase {
      */
     public SectionVoxelSnapshot snapshotResidentSection(SectionKey key) {
         Objects.requireNonNull(key, "key");
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.QUERY);
+        try {
             return sectionSnapshots.get(key);
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.QUERY, stamp);
         }
     }
 
@@ -621,7 +686,8 @@ public final class SceneDatabase {
         if (sectionKeys.isEmpty()) {
             return Set.of();
         }
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.MUTATION);
+        try {
             Set<SectionKey> accepted = new HashSet<>();
             for (SectionKey key : sectionKeys) {
                 Objects.requireNonNull(key, "section key");
@@ -634,6 +700,8 @@ public final class SceneDatabase {
                 accepted.add(key);
             }
             return Set.copyOf(accepted);
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.MUTATION, stamp);
         }
     }
 
@@ -645,7 +713,8 @@ public final class SceneDatabase {
      */
     public Set<SectionKey> snapshotResidentSectionKeys(Set<ChunkKey> residentChunkKeys) {
         Objects.requireNonNull(residentChunkKeys, "residentChunkKeys");
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.SNAPSHOT);
+        try {
             Set<SectionKey> result = new HashSet<>();
             for (SectionKey key : sectionSnapshots.keySet()) {
                 if (residentChunkKeys.contains(key.chunkKey())) {
@@ -653,6 +722,8 @@ public final class SceneDatabase {
                 }
             }
             return Set.copyOf(result);
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.SNAPSHOT, stamp);
         }
     }
 
@@ -662,15 +733,21 @@ public final class SceneDatabase {
      * frustum work.
      */
     public long residentSectionSourceRevision() {
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.QUERY);
+        try {
             return residentSectionSourceRevision;
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.QUERY, stamp);
         }
     }
 
-    /** Lightweight alternative to ownershipSnapshot() for aggregate diagnostics. */
-    public int residentSectionCapacity() {
-        synchronized (lock) {
-            return sectionSnapshots.size();
+    /** Configured upper bound, distinct from the current resident section count. */
+    public int residentSectionCapacityLimit() {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.QUERY);
+        try {
+            return maxResidentSectionSnapshots;
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.QUERY, stamp);
         }
     }
 
@@ -680,13 +757,16 @@ public final class SceneDatabase {
      */
     public boolean hasResidentChunkSource(ChunkKey chunkKey) {
         Objects.requireNonNull(chunkKey, "chunkKey");
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.QUERY);
+        try {
             for (SectionKey key : sectionSnapshots.keySet()) {
                 if (chunkKey.equals(key.chunkKey())) {
                     return true;
                 }
             }
             return false;
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.QUERY, stamp);
         }
     }
 
@@ -698,19 +778,23 @@ public final class SceneDatabase {
      */
     public boolean hasResidentSectionSources(Set<SectionKey> requestedSectionKeys) {
         Objects.requireNonNull(requestedSectionKeys, "requestedSectionKeys");
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.QUERY);
+        try {
             for (SectionKey key : requestedSectionKeys) {
                 if (!sectionSnapshots.containsKey(key)) {
                     return false;
                 }
             }
             return true;
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.QUERY, stamp);
         }
     }
 
     public SectionNeighborhood snapshotSectionNeighborhood(SectionKey key) {
         Objects.requireNonNull(key, "key");
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.SNAPSHOT);
+        try {
             Map<SectionKey, SectionVoxelSnapshot> neighbors = new HashMap<>();
             for (int dx = -1; dx <= 1; dx++) {
                 for (int dy = -1; dy <= 1; dy++) {
@@ -727,6 +811,8 @@ public final class SceneDatabase {
                 }
             }
             return SectionNeighborhood.fromSnapshots(key, neighbors);
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.SNAPSHOT, stamp);
         }
     }
 
@@ -741,7 +827,8 @@ public final class SceneDatabase {
      */
     public SectionBuildInput snapshotSectionBuildInput(SectionKey key) {
         Objects.requireNonNull(key, "key");
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.SNAPSHOT);
+        try {
             SectionVoxelSnapshot center = sectionSnapshots.get(key);
             if (center == null) {
                 return null;
@@ -769,6 +856,8 @@ public final class SceneDatabase {
                     SectionNeighborhood.fromSnapshots(key, neighbors),
                     new SectionNeighborhoodRevision(revisions)
             );
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.SNAPSHOT, stamp);
         }
     }
 
@@ -777,7 +866,8 @@ public final class SceneDatabase {
     }
 
     public SceneUpdateBatch drainPendingUpdates() {
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.DRAIN);
+        try {
             SceneUpdateBatch batch = batchLocked();
             dirtySections.clear();
             dirtyChunks.clear();
@@ -787,11 +877,14 @@ public final class SceneDatabase {
             fullResyncRequested = false;
             pendingSourceFlags = 0;
             return batch;
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.DRAIN, stamp);
         }
     }
 
     public void clear() {
-        synchronized (lock) {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.RESET);
+        try {
             dirtySections.clear();
             dirtyChunks.clear();
             removedSections.clear();
@@ -816,11 +909,17 @@ public final class SceneDatabase {
             explicitBlockMutationRemovals = 0L;
             sourceEvictionRemovals = 0L;
             chunkUnloadRemovals = 0L;
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.RESET, stamp);
         }
     }
 
     public String summary() {
-        return snapshotPendingUpdates().summary();
+        return snapshotPendingUpdates().summary() + ", " + lock.snapshot().asLogFragment();
+    }
+
+    SceneDatabaseLock.Snapshot lockTelemetrySnapshot() {
+        return lock.snapshot();
     }
 
     private void markSectionDirtyLocked(int sectionX, int sectionY, int sectionZ, int sourceFlags) {
@@ -894,7 +993,8 @@ public final class SceneDatabase {
             while (iterator.hasNext()) {
                 SectionKey key = iterator.next().getKey();
                 if (visibleResidentSections.contains(key)
-                        || retainedGenerationSections.contains(key)) {
+                        || retainedGenerationSections.contains(key)
+                        || dirtySections.contains(key)) {
                     continue;
                 }
                 iterator.remove();
@@ -922,20 +1022,13 @@ public final class SceneDatabase {
         }
     }
 
-    static int grownSectionCapacity(int currentCapacity, int requiredSections) {
-        if (currentCapacity <= 0) {
-            throw new IllegalArgumentException("currentCapacity must be positive");
+    private void requireBoundedSourcePins(Set<SectionKey> sectionKeys, String name) {
+        if (sectionKeys.size() > maxResidentSectionSnapshots) {
+            throw new IllegalArgumentException(
+                    name + " exceeds dense source cache capacity: "
+                            + sectionKeys.size() + " > " + maxResidentSectionSnapshots
+            );
         }
-        if (requiredSections < 0) {
-            throw new IllegalArgumentException("requiredSections must not be negative");
-        }
-        if (requiredSections <= currentCapacity) {
-            return currentCapacity;
-        }
-        if (requiredSections > (1 << 30)) {
-            return Integer.MAX_VALUE;
-        }
-        return 1 << (32 - Integer.numberOfLeadingZeros(requiredSections - 1));
     }
 
     private EvictionClassification classifyEvictionOwnershipLocked() {

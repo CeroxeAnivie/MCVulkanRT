@@ -39,7 +39,7 @@ Fabric Loader entrypoint
 
 ### FrameGraph 与资源 epoch
 
-`RendererFrameGraph` 是 CPU scene commit 到 RT owner 的唯一执行入口。它不模仿 UE5
+`RendererFrameTransactionExecutor` 是 CPU scene commit 到 RT owner 的唯一执行入口。它不模仿 UE5
 的通用 RDG API，也不在 Minecraft render thread 上建立隐式任务依赖；每个 pass 的资源
 合同仍由不可变 `RendererFrameUpdate` / `RendererFrameCommitPlan` 明确表达。这个边界翻译
 了 UE5 GPUScene 的关键纪律：平台适配层只发布事实，持久 GPU scene 只接受版本化事务，
@@ -48,7 +48,7 @@ Fabric Loader entrypoint
 ```text
 Minecraft observation fact
   -> RendererUpdateLoop drains immutable RendererFrameUpdate
-  -> RendererFrameGraph Transaction(traceId, source, frame sequence)
+  -> RendererFrameTransactionExecutor(traceId, source, frame sequence)
   -> RtCore accepts or rejects exactly once
   -> RtCore.ScenePublicationState(resource epoch)
        publication generation + descriptor generation + world TLAS revision
@@ -62,7 +62,7 @@ callback boundary in `RendererCore`, so the coordinator adds no per-frame closur
 
 `RendererBootstrapCoordinator` owns the early terrain preparation and bounded warmup pump. It can
 consult Minecraft loading/frustum facts only through its policy hooks, but always drains into the
-same `RendererFrameGraph` transaction as frame-end. A committed RT front therefore returns terrain
+same `RendererFrameTransactionExecutor` transaction as frame-end. A committed RT front therefore returns terrain
 preparation to steady-state mode instead of accidentally re-enabling bootstrap admission.
 
 - `traceId` 是单调 transaction join key；同一更新不能由 frame-end、terrain preparation
@@ -71,7 +71,7 @@ preparation to steady-state mode instead of accidentally re-enabling bootstrap a
   publication/descriptor/TLAS generation，避免诊断层从多个缓存反推 GPU 可见状态。
 - `RendererDiagnosticSnapshot` 由 `RendererDiagnosticsPublisher` 在显式 render boundary 原子发布，
   并带 capture sequence/time；消费者必须把跨 capture 的差异视为时间推进，而不是同一瞬间的
-  矛盾状态。`frameGraph()` 只能说明最近一次 admission，不能替代
+  矛盾状态。`frameTransaction()` 只能说明最近一次 admission，不能替代
   `RtCore.ScenePublicationState` 或 GPU completion 的所有权。
 - JFR `RendererFrameTransaction` 保留 trace、source、admission、backlog 和 resource epoch。
   smoke 分析器必须报告 trace gap、accepted/rejected 数以及 JFR data loss，缺失证据不得被

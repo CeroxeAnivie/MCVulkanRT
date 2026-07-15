@@ -67,6 +67,11 @@ public interface RtCore extends AutoCloseable {
         return false;
     }
 
+    /** Replays the last successfully presented RT image during a transient scene-generation hold. */
+    default boolean presentLastPresentedToMinecraftVulkanTarget(RenderTarget mainTarget) {
+        return false;
+    }
+
     RuntimeActivity runtimeActivity();
 
     /** Latest native accept-frame breakdown; values are non-blocking observations. */

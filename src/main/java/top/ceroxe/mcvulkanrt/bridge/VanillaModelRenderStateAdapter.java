@@ -470,9 +470,13 @@ public final class VanillaModelRenderStateAdapter {
                     material.tintRgba8(),
                     material.tinted(),
                     material.alphaCutout(),
-                    material.translucent(),
+                    material.blendMode(),
                     material.lightEmission(),
-                    material.foilMode()
+                    material.foilMode(),
+                    material.outlineRgba8(),
+                    material.outlineOnly(),
+                    material.alwaysOnTop(),
+                    material.overlayCoords()
             ));
         }
         return List.copyOf(materials);
@@ -631,9 +635,14 @@ public final class VanillaModelRenderStateAdapter {
             int tintRgba8,
             boolean tinted,
             boolean alphaCutout,
-            boolean translucent,
+            DynamicMeshInstance.BlendMode blendMode,
             int lightEmission,
             int foilMode,
+            int outlineRgba8,
+            boolean outlineOnly,
+            boolean alwaysOnTop,
+            boolean overlayEnabled,
+            int overlayCoords,
             UvTransform uvTransform
     ) {
         public MaterialPass {
@@ -646,7 +655,91 @@ public final class VanillaModelRenderStateAdapter {
             if (foilMode < 0 || foilMode > 2) {
                 throw new IllegalArgumentException("model foil mode must be in [0, 2]");
             }
+            blendMode = Objects.requireNonNull(blendMode, "blendMode");
+            if (outlineOnly && ((outlineRgba8 >>> 24) & 0xFF) == 0) {
+                throw new IllegalArgumentException("outline-only model pass requires a visible outline color");
+            }
+            DynamicMeshInstance.FaceMaterial.requireValidOverlayCoords(overlayCoords);
             uvTransform = Objects.requireNonNull(uvTransform, "uvTransform");
+        }
+
+        public MaterialPass withOverlayCoords(int nextOverlayCoords) {
+            DynamicMeshInstance.FaceMaterial.requireValidOverlayCoords(nextOverlayCoords);
+            int effectiveOverlayCoords = overlayEnabled
+                    ? nextOverlayCoords
+                    : DynamicMeshInstance.FaceMaterial.NO_OVERLAY_COORDS;
+            if (overlayCoords == effectiveOverlayCoords) {
+                return this;
+            }
+            return new MaterialPass(
+                    textureId,
+                    tintRgba8,
+                    tinted,
+                    alphaCutout,
+                    blendMode,
+                    lightEmission,
+                    foilMode,
+                    outlineRgba8,
+                    outlineOnly,
+                    alwaysOnTop,
+                    overlayEnabled,
+                    effectiveOverlayCoords,
+                    uvTransform
+            );
+        }
+
+        public boolean translucent() {
+            return blendMode.translucent();
+        }
+
+        public MaterialPass withOutlineColor(int argb, boolean nextOutlineOnly) {
+            int nextOutlineRgba8 = argb == 0 ? 0 : argbToRgba8(argb);
+            if (outlineRgba8 == nextOutlineRgba8 && outlineOnly == nextOutlineOnly) {
+                return this;
+            }
+            return new MaterialPass(
+                    textureId,
+                    tintRgba8,
+                    tinted,
+                    alphaCutout,
+                    blendMode,
+                    lightEmission,
+                    foilMode,
+                    nextOutlineRgba8,
+                    nextOutlineOnly,
+                    alwaysOnTop,
+                    overlayEnabled,
+                    overlayCoords,
+                    uvTransform
+            );
+        }
+
+        private static int argbToRgba8(int argb) {
+            return ((argb >>> 16) & 0xFF)
+                    | (((argb >>> 8) & 0xFF) << 8)
+                    | ((argb & 0xFF) << 16)
+                    | (argb & 0xFF00_0000);
+        }
+
+        public MaterialPass withAlwaysOnTop(boolean nextAlwaysOnTop) {
+            if (alwaysOnTop == nextAlwaysOnTop) {
+                return this;
+            }
+            return new MaterialPass(
+                    textureId,
+                    tintRgba8,
+                    tinted,
+                    alphaCutout,
+                    blendMode,
+                    lightEmission,
+                    foilMode,
+                    outlineRgba8,
+                    outlineOnly,
+                    nextAlwaysOnTop,
+                    overlayEnabled,
+                    overlayCoords,
+                    uvTransform
+            );
         }
     }
 

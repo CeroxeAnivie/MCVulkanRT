@@ -35,6 +35,12 @@ public final class RtDynamicTriangleMesh {
     /* Dynamic faces reserve terrain-unused material flag bits 3-4 for Vanilla foil mode. */
     private static final int DYNAMIC_FOIL_MODE_SHIFT = 3;
     private static final int DYNAMIC_FOIL_MODE_MASK = 0b11 << DYNAMIC_FOIL_MODE_SHIFT;
+    private static final int DYNAMIC_FACE_MARKER = 0x0200_0000;
+    private static final int DYNAMIC_FACE_MARKER_MASK = 0x0F00_0000;
+    private static final int DYNAMIC_BLEND_MODE_SHIFT = 28;
+    private static final int DYNAMIC_BLEND_MODE_MASK = 0xF000_0000;
+    private static final int DYNAMIC_OUTLINE_ENABLED_BIT = 1 << 1;
+    private static final int DYNAMIC_OUTLINE_ONLY_BIT = 1 << 2;
     private static final DynamicMeshAsset LEGACY_MODEL_CUBE = createLegacyModelCube();
 
     private final long assetId;
@@ -168,9 +174,13 @@ public final class RtDynamicTriangleMesh {
                 tintRgba8,
                 true,
                 false,
-                false,
+                DynamicMeshInstance.BlendMode.OPAQUE,
                 0,
-                0
+                0,
+                0,
+                false,
+                false,
+                DynamicMeshInstance.FaceMaterial.NO_OVERLAY_COORDS
         );
         DynamicMeshInstance meshInstance = new DynamicMeshInstance(
                 LEGACY_MODEL_CUBE,
@@ -617,9 +627,14 @@ public final class RtDynamicTriangleMesh {
             if (material.translucent()) {
                 materialFlags |= SectionVoxelSnapshot.FLAG_VANILLA_AO_TRANSLUCENT;
             }
+            if (((material.outlineRgba8() >>> 24) & 0xFF) != 0) {
+                materialFlags |= DYNAMIC_OUTLINE_ENABLED_BIT;
+                if (material.outlineOnly()) {
+                    materialFlags |= DYNAMIC_OUTLINE_ONLY_BIT;
+                }
+            }
             materialFlags = encodeDynamicFoilMode(materialFlags, material.foilMode());
-            long idFold = primitiveId ^ (primitiveId >>> 32);
-            faceRecords[recordOffset] = 0x0200_0000 | ((int) idFold & 0x00FF_FFFF);
+            faceRecords[recordOffset] = packDynamicFaceIdentity(material.outlineRgba8(), material.blendMode());
             faceRecords[recordOffset + 1] = packFaceMetadata(
                     0,
                     direction.ordinal(),
@@ -637,11 +652,18 @@ public final class RtDynamicTriangleMesh {
             faceRecords[recordOffset + 6] = material.uv2();
             faceRecords[recordOffset + 7] = material.uv3();
             FaceDirection lightingDirection = face.shade() ? direction : FaceDirection.POSITIVE_Y;
-            int vertexLighting = VanillaQuadLighting.packFlatVertex(packedMapColorAndLight, lightingDirection);
+            int vertexLighting = packDynamicOverlay(
+                    VanillaQuadLighting.packFlatVertex(packedMapColorAndLight, lightingDirection),
+                    material.overlayCoords()
+            );
             faceRecords[recordOffset + 8] = vertexLighting;
-            faceRecords[recordOffset + 9] = vertexLighting;
-            faceRecords[recordOffset + 10] = vertexLighting;
-            faceRecords[recordOffset + 11] = vertexLighting;
+            int rawVertexLighting = vertexLighting & 0x00FF_FFFF;
+            faceRecords[recordOffset + 9] = packDynamicTintAlpha(rawVertexLighting, tintRgba8);
+            faceRecords[recordOffset + 10] = packDynamicOutlineAlpha(
+                    rawVertexLighting,
+                    material.outlineRgba8()
+            );
+            faceRecords[recordOffset + 11] = rawVertexLighting;
         }
         RtSceneMaterialTable.SectionMaterial packedMaterial = new RtSceneMaterialTable.SectionMaterial(faceRecords);
         if (diagnosticsEnabled) {
@@ -677,6 +699,49 @@ public final class RtDynamicTriangleMesh {
         return materialFlags | (foilMode << DYNAMIC_FOIL_MODE_SHIFT);
     }
 
+    static int packDynamicOverlay(int packedVertexLighting, int overlayCoords) {
+        if ((packedVertexLighting & 0xFF00_0000) != 0) {
+            throw new IllegalArgumentException("dynamic vertex lighting high byte is already occupied");
+        }
+        DynamicMeshInstance.FaceMaterial.requireValidOverlayCoords(overlayCoords);
+        int overlayByte = (overlayCoords & 0x0F) | (((overlayCoords >>> 16) & 0x0F) << 4);
+        return packedVertexLighting | (overlayByte << 24);
+    }
+
+    static int packDynamicTintAlpha(int packedVertexLighting, int tintRgba8) {
+        if ((packedVertexLighting & 0xFF00_0000) != 0) {
+            throw new IllegalArgumentException("dynamic vertex lighting high byte is already occupied");
+        }
+        return packedVertexLighting | (tintRgba8 & 0xFF00_0000);
+    }
+
+    static int packDynamicOutlineAlpha(int packedVertexLighting, int outlineRgba8) {
+        if ((packedVertexLighting & 0xFF00_0000) != 0) {
+            throw new IllegalArgumentException("dynamic vertex lighting high byte is already occupied");
+        }
+        return packedVertexLighting | (outlineRgba8 & 0xFF00_0000);
+    }
+
+    static int packDynamicFaceIdentity(int outlineRgba8, DynamicMeshInstance.BlendMode blendMode) {
+        Objects.requireNonNull(blendMode, "blendMode");
+        int blendCode = blendMode.faceCode();
+        if ((blendCode & ~0xF) != 0) {
+            throw new IllegalArgumentException("dynamic blend mode must fit the face marker nibble: " + blendCode);
+        }
+        return DYNAMIC_FACE_MARKER
+                | (blendCode << DYNAMIC_BLEND_MODE_SHIFT)
+                | (outlineRgba8 & 0x00FF_FFFF);
+    }
+
+    static DynamicMeshInstance.BlendMode unpackDynamicBlendMode(int packedFaceIdentity) {
+        if ((packedFaceIdentity & DYNAMIC_FACE_MARKER_MASK) != DYNAMIC_FACE_MARKER) {
+            throw new IllegalArgumentException("face identity is not a dynamic face marker");
+        }
+        return DynamicMeshInstance.BlendMode.fromFaceCode(
+                (packedFaceIdentity & DYNAMIC_BLEND_MODE_MASK) >>> DYNAMIC_BLEND_MODE_SHIFT
+        );
+    }
+
     private static List<DynamicMeshInstance.FaceMaterial> defaultFaceMaterials(int faceCount) {
         DynamicMeshInstance.FaceMaterial material = new DynamicMeshInstance.FaceMaterial(
                 0,
@@ -687,9 +752,13 @@ public final class RtDynamicTriangleMesh {
                 0xFFFF_FFFF,
                 false,
                 false,
-                false,
+                DynamicMeshInstance.BlendMode.OPAQUE,
                 0,
-                0
+                0,
+                0,
+                false,
+                false,
+                DynamicMeshInstance.FaceMaterial.NO_OVERLAY_COORDS
         );
         return java.util.Collections.nCopies(faceCount, material);
     }

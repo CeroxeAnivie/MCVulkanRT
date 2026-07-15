@@ -1,7 +1,16 @@
 #version 460
 #extension GL_EXT_ray_tracing : require
 
-layout(location = 0) rayPayloadInEXT vec4 payload;
+struct RtPayload
+{
+    vec4 colorAlpha;
+    float hitT;
+    uint blendMode;
+    uint hit;
+    uint reserved;
+};
+
+layout(location = 0) rayPayloadInEXT RtPayload payload;
 
 layout(set = 0, binding = 4, std430) readonly buffer FrameUniformBuffer
 {
@@ -181,5 +190,8 @@ void main()
     vec3 color = dynamicSkyColor(rayDirection);
     color = applyCloudLayer(color, rayDirection);
     color = applySkyFog(color, rayDirection);
-    payload = vec4(color, -1.0);
+    payload.colorAlpha = vec4(color, 1.0);
+    payload.hitT = -1.0;
+    payload.blendMode = 0u;
+    payload.hit = 0u;
 }

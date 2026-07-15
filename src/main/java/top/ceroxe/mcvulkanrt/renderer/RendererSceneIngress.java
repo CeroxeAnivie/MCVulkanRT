@@ -12,6 +12,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
+import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
 
 import java.util.List;
 import java.util.Objects;
@@ -60,6 +61,8 @@ public final class RendererSceneIngress {
     private final AtomicLong blockMutationEvents = new AtomicLong();
     private final AtomicLong chunkPacketReplacementEvents = new AtomicLong();
     private final AtomicLong chunkUnloadEvents = new AtomicLong();
+    private TerrainResidencySnapshot lastTerrainResidency = TerrainResidencySnapshot.empty();
+    private boolean terrainResidencyInitialized;
 
     public RendererSceneIngress(SceneDatabase sceneDatabase) {
         this.sceneDatabase = Objects.requireNonNull(sceneDatabase, "sceneDatabase");
@@ -132,7 +135,12 @@ public final class RendererSceneIngress {
 
     public void onVisibleSectionKeys(Set<SectionKey> visibleSectionKeys) {
         Objects.requireNonNull(visibleSectionKeys, "visibleSectionKeys");
-        sceneDatabase.updateResidentSectionPins(visibleSectionKeys);
+        /*
+         * Visibility is renderer authority, not dense source-cache ownership.
+         * RendererCore publishes the finite source-critical transaction after
+         * the foreground epoch is resolved; pinning this full set made a
+         * 32-chunk frustum retain tens of thousands of 4096-voxel payloads.
+         */
         record(VISIBLE_PINS, 0, 0, 0, visibleSectionKeys.size(), 0L);
     }
 
@@ -142,11 +150,35 @@ public final class RendererSceneIngress {
         record(RESIDENT_CHUNK_PINS, 0, 0, 0, residentChunkKeys.size(), 0L);
     }
 
-    public void onResidentChunkKeyDelta(Set<ChunkKey> enteredChunks, Set<ChunkKey> leftChunks) {
-        Objects.requireNonNull(enteredChunks, "enteredChunks");
-        Objects.requireNonNull(leftChunks, "leftChunks");
-        sceneDatabase.applyResidentChunkPinDelta(enteredChunks, leftChunks);
-        record(RESIDENT_CHUNK_DELTA, 0, 0, 0, enteredChunks.size(), leftChunks.size());
+    public synchronized ResidencyApplyResult onTerrainResidency(TerrainResidencySnapshot snapshot) {
+        Objects.requireNonNull(snapshot, "snapshot");
+        if (terrainResidencyInitialized && snapshot.revision() < lastTerrainResidency.revision()) {
+            return ResidencyApplyResult.STALE;
+        }
+        if (terrainResidencyInitialized && snapshot.revision() == lastTerrainResidency.revision()) {
+            if (!snapshot.equals(lastTerrainResidency)) {
+                throw new IllegalStateException("terrain residency revision collision: " + snapshot.revision());
+            }
+            return ResidencyApplyResult.UNCHANGED;
+        }
+
+        boolean sequential = terrainResidencyInitialized
+                && snapshot.revision() == lastTerrainResidency.revision() + 1L;
+        if (!sequential) {
+            /* Full truth repairs a skipped or first bridge publication without replaying stale deltas. */
+            sceneDatabase.updateResidentChunkPins(snapshot.residentChunks());
+        } else if (snapshot.hasChunkMembershipDelta()) {
+            sceneDatabase.applyResidentChunkPinDelta(snapshot.enteredChunks(), snapshot.retiredChunks());
+        }
+        lastTerrainResidency = snapshot;
+        terrainResidencyInitialized = true;
+        recordTerrainResidency(snapshot, !sequential);
+        return ResidencyApplyResult.APPLIED;
+    }
+
+    public synchronized void resetTerrainResidency() {
+        lastTerrainResidency = TerrainResidencySnapshot.empty();
+        terrainResidencyInitialized = false;
     }
 
     public boolean hasResidentChunkSource(ChunkKey chunkKey) {
@@ -305,6 +337,25 @@ public final class RendererSceneIngress {
         event.commit();
     }
 
+    private void recordTerrainResidency(TerrainResidencySnapshot snapshot, boolean fullReconciliation) {
+        SceneIngressEvent event = new SceneIngressEvent();
+        if (!event.isEnabled()) {
+            return;
+        }
+        event.sessionId = RtSceneCausalityRecorder.sessionId();
+        event.ingressSequence = ingressEvents.incrementAndGet();
+        event.frameSequence = UNKNOWN_FRAME_SEQUENCE;
+        event.sectionRevision = UNKNOWN_SECTION_REVISION;
+        event.operation = RESIDENT_CHUNK_DELTA;
+        event.terrainResidencyRevision = snapshot.revision();
+        event.enteredChunkCount = snapshot.enteredChunks().size();
+        event.retiredChunkCount = snapshot.retiredChunks().size();
+        event.enteredSectionCount = snapshot.enteredSections().size();
+        event.retiredSectionCount = snapshot.retiredSections().size();
+        event.fullReconciliation = fullReconciliation;
+        event.commit();
+    }
+
     private static long sectionKeyFingerprint(Set<SectionKey> sectionKeys) {
         long fingerprint = 0xcbf29ce484222325L;
         for (SectionKey key : sectionKeys) {
@@ -339,5 +390,17 @@ public final class RendererSceneIngress {
         long removedResidentSectionCount;
         long residentSectionCountAfter;
         long removedSectionFingerprint;
+        long terrainResidencyRevision;
+        int enteredChunkCount;
+        int retiredChunkCount;
+        int enteredSectionCount;
+        int retiredSectionCount;
+        boolean fullReconciliation;
+    }
+
+    public enum ResidencyApplyResult {
+        APPLIED,
+        UNCHANGED,
+        STALE
     }
 }

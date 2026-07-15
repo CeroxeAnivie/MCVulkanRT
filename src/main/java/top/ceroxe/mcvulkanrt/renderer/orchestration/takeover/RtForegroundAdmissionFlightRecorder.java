@@ -7,6 +7,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -66,6 +67,7 @@ public final class RtForegroundAdmissionFlightRecorder {
         private final boolean enabled;
         private final Event[] ring;
         private final Set<SectionKey> trackedSections = new HashSet<>();
+        private final Map<ChunkKey, Set<SectionKey>> trackedSectionsByChunk = new HashMap<>();
         private final Set<SectionKey> visibleRecorded = new HashSet<>();
         private long nextSequence = 1L;
         private boolean dumped;
@@ -81,6 +83,7 @@ public final class RtForegroundAdmissionFlightRecorder {
         synchronized void reset() {
             java.util.Arrays.fill(ring, null);
             trackedSections.clear();
+            trackedSectionsByChunk.clear();
             visibleRecorded.clear();
             nextSequence = 1L;
             dumped = false;
@@ -90,8 +93,10 @@ public final class RtForegroundAdmissionFlightRecorder {
             if (!enabled || dumped || sectionKeys == null || sectionKeys.isEmpty()) {
                 return;
             }
-            trackedSections.addAll(sectionKeys);
             for (SectionKey key : sectionKeys) {
+                if (trackedSections.add(key)) {
+                    trackedSectionsByChunk.computeIfAbsent(key.chunkKey(), ignored -> new HashSet<>()).add(key);
+                }
                 if (visibleRecorded.add(key)) {
                     append(key, "visibleAuthority", "visibleCount=" + sectionKeys.size());
                 }
@@ -109,10 +114,8 @@ public final class RtForegroundAdmissionFlightRecorder {
             if (!enabled || dumped || key == null) {
                 return;
             }
-            for (SectionKey sectionKey : trackedSections) {
-                if (sectionKey.chunkKey().equals(key)) {
-                    append(sectionKey, stage, details);
-                }
+            for (SectionKey sectionKey : trackedSectionsByChunk.getOrDefault(key, Set.of())) {
+                append(sectionKey, stage, details);
             }
         }
 
@@ -122,10 +125,7 @@ public final class RtForegroundAdmissionFlightRecorder {
             }
             Set<SectionKey> extracted = new HashSet<>();
             snapshot.sections().forEach(section -> extracted.add(section.key()));
-            for (SectionKey key : trackedSections) {
-                if (!key.chunkKey().equals(snapshot.chunkKey())) {
-                    continue;
-                }
+            for (SectionKey key : trackedSectionsByChunk.getOrDefault(snapshot.chunkKey(), Set.of())) {
                 append(
                         key,
                         extracted.contains(key) ? stage : stage + "Omitted",

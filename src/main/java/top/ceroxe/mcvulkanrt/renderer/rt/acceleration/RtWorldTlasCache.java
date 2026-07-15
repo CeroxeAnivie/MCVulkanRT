@@ -986,6 +986,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
         int instanceLayoutHash = instanceLayoutHash(materialLayoutInstances);
         RtSceneMaterialTable.Snapshot dynamicMaterialSnapshot = dynamicMaterialFacts.submit(
                 dynamicInput.materials(),
+                dynamicInput.materialDirtySlots(),
                 dynamicInput.materialRevision(),
                 sectionMaterialSnapshot.sectionCount() == 0 ? instanceLayoutHash : 0
         );

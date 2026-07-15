@@ -1,7 +1,16 @@
 #version 460
 #extension GL_EXT_ray_tracing : require
 
-layout(location = 0) rayPayloadInEXT vec4 payload;
+struct RtPayload
+{
+    vec4 colorAlpha;
+    float hitT;
+    uint blendMode;
+    uint hit;
+    uint reserved;
+};
+
+layout(location = 0) rayPayloadInEXT RtPayload payload;
 hitAttributeEXT vec2 hitAttributes;
 
 layout(set = 0, binding = 2, std430) readonly buffer SectionRecords
@@ -66,10 +75,15 @@ layout(set = 0, binding = 7, std430) readonly buffer DynamicSceneBuffer
 const uint BOOTSTRAP_SENTINEL_DIRECTION = 255u;
 const uint FLAG_LIQUID = 4u;
 const uint FLAG_VANILLA_LIGHT_KNOWN = 32u;
+const uint FLAG_VANILLA_AO_TRANSLUCENT = 64u;
+const uint DYNAMIC_OUTLINE_ENABLED_BIT = 2u;
+const uint DYNAMIC_OUTLINE_ONLY_BIT = 4u;
 const uint DYNAMIC_FACE_MARKER = 0x02000000u;
-const uint DYNAMIC_FACE_MARKER_MASK = 0xff000000u;
+const uint DYNAMIC_FACE_MARKER_MASK = 0x0f000000u;
+const uint DYNAMIC_BLEND_MODE_SHIFT = 28u;
 const uint DYNAMIC_FOIL_MODE_MASK = 24u;
 const uint DYNAMIC_FOIL_MODE_SHIFT = 3u;
+const uint DYNAMIC_NO_OVERLAY = 0xa0u;
 const uint MAX_DYNAMIC_LIGHTS = 64u;
 const uint TEXTURE_INFO_TEXTURE_ID_MASK = 0x3fffffffu;
 const uint TEXTURE_INFO_ALPHA_CUTOUT_BIT = 0x40000000u;
@@ -130,6 +144,11 @@ vec3 faceNormal(uint direction)
         return vec3(0.0, 0.0, 1.0);
     }
     return vec3(0.0, 1.0, 0.0);
+}
+
+vec3 worldFaceNormal(uint direction)
+{
+    return normalize(gl_ObjectToWorldEXT * vec4(faceNormal(direction), 0.0));
 }
 
 vec3 unpackMapColor(uint packedRgb)
@@ -246,6 +265,17 @@ vec3 unpackRgba8(uint packedRgba)
 float unpackAlpha8(uint packedRgba)
 {
     return float((packedRgba >> 24u) & 0xffu) / 255.0;
+}
+
+vec3 applyVanillaEntityOverlay(vec3 color, uint packedOverlay)
+{
+    uint overlayU = packedOverlay & 0x0fu;
+    uint overlayV = (packedOverlay >> 4u) & 0x0fu;
+    if (overlayV < 8u) {
+        return mix(vec3(1.0, 0.0, 0.0), color, 178.0 / 255.0);
+    }
+    float overlayAlpha = 1.0 - (float(overlayU) / 15.0) * 0.75;
+    return mix(vec3(1.0), color, overlayAlpha);
 }
 
 vec2 primitiveUv(uint primitiveId, uvec4 faceUv)
@@ -371,18 +401,25 @@ void main()
     uint lightEmission = (face.y >> 16u) & 0xffu;
     uint materialFlags = (face.y >> 24u) & 0xffu;
     bool liquid = (materialFlags & FLAG_LIQUID) != 0u && fluidAmount > 0u;
-    uint foilMode = (face.x & DYNAMIC_FACE_MARKER_MASK) == DYNAMIC_FACE_MARKER
+    bool dynamicFace = (face.x & DYNAMIC_FACE_MARKER_MASK) == DYNAMIC_FACE_MARKER;
+    uint foilMode = dynamicFace
         ? (materialFlags & DYNAMIC_FOIL_MODE_MASK) >> DYNAMIC_FOIL_MODE_SHIFT
         : 0u;
+    bool outlineEnabled = dynamicFace && (materialFlags & DYNAMIC_OUTLINE_ENABLED_BIT) != 0u;
+    bool outlineOnly = dynamicFace && (materialFlags & DYNAMIC_OUTLINE_ONLY_BIT) != 0u;
 
     if (direction == BOOTSTRAP_SENTINEL_DIRECTION) {
-        payload = vec4(32.0 / 255.0, 128.0 / 255.0, 1.0, gl_HitTEXT);
+        payload.colorAlpha = vec4(32.0 / 255.0, 128.0 / 255.0, 1.0, 1.0);
+        payload.hitT = gl_HitTEXT;
+        payload.blendMode = 0u;
+        payload.hit = 1u;
         return;
     }
 
     uint textureInfo = face.w;
     uint textureId = textureInfo & TEXTURE_INFO_TEXTURE_ID_MASK;
     bool tinted = (textureInfo & TEXTURE_INFO_TINT_BIT) != 0u;
+    bool alphaCutout = (textureInfo & TEXTURE_INFO_ALPHA_CUTOUT_BIT) != 0u;
     uint mapRgb = face.z & 0x00ffffffu;
     vec3 baseColor;
     float textureAlpha = 1.0;
@@ -402,8 +439,23 @@ void main()
         vec3 liquidTint = unpackMapColor(face.z);
         baseColor = liquidTint * liquidTextureDetail(baseColor);
     }
+    uint packedOverlay = dynamicFace ? ((vertexLighting.x >> 24u) & 0xffu) : DYNAMIC_NO_OVERLAY;
+    baseColor = applyVanillaEntityOverlay(baseColor, packedOverlay);
+    float outlineAlpha = outlineEnabled
+        ? float((vertexLighting.z >> 24u) & 0xffu) / 255.0
+        : 0.0;
+    if (outlineEnabled) {
+        vec3 outlineColor = unpackMapColor(face.x);
+        if (outlineOnly) {
+            baseColor = outlineColor;
+        } else {
+            float facing = abs(dot(worldFaceNormal(direction), normalize(-gl_WorldRayDirectionEXT)));
+            float rim = smoothstep(0.32, 0.04, facing) * outlineAlpha;
+            baseColor = mix(baseColor, outlineColor, rim);
+        }
+    }
     if (foilMode != 0u) {
-        float facing = clamp(dot(normalize(faceNormal(direction)), normalize(-gl_WorldRayDirectionEXT)), 0.0, 1.0);
+        float facing = clamp(dot(worldFaceNormal(direction), normalize(-gl_WorldRayDirectionEXT)), 0.0, 1.0);
         float sheen = pow(1.0 - facing, 4.0);
         vec3 foilColor = vec3(0.62, 0.30, 0.95);
         /* Continuous RT shading approximates Vanilla's sparse glint texture by its mean energy. */
@@ -416,9 +468,17 @@ void main()
          */
         baseColor = clamp(baseColor + foilColor * foilColor * foilStrength, vec3(0.0), vec3(1.0));
     }
-    float emissive = clamp(float(lightEmission) / 15.0, 0.0, 1.0);
-    payload = vec4(
+    float emissive = outlineOnly ? 1.0 : clamp(float(lightEmission) / 15.0, 0.0, 1.0);
+    float tintAlpha = dynamicFace
+        ? float((vertexLighting.y >> 24u) & 0xffu) / 255.0
+        : 1.0;
+    payload.colorAlpha = vec4(
         shadeWithVanillaVertexLighting(baseColor, emissive, materialFlags, vertexLighting),
-        gl_HitTEXT
+        clamp(textureAlpha * (outlineOnly ? outlineAlpha : tintAlpha), 0.0, 1.0)
     );
+    payload.hitT = gl_HitTEXT;
+    payload.blendMode = dynamicFace
+        ? (face.x >> DYNAMIC_BLEND_MODE_SHIFT) & 0x0fu
+        : (liquid || ((materialFlags & FLAG_VANILLA_AO_TRANSLUCENT) != 0u && !alphaCutout) ? 1u : 0u);
+    payload.hit = 1u;
 }

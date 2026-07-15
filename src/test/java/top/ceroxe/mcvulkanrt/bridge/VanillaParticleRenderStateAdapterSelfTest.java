@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.bridge;
 
 import net.minecraft.client.particle.SingleQuadParticle;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
+import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
 
 public final class VanillaParticleRenderStateAdapterSelfTest {
     private VanillaParticleRenderStateAdapterSelfTest() {
@@ -39,6 +40,8 @@ public final class VanillaParticleRenderStateAdapterSelfTest {
             requireNear(particle.size(), 0.8F, "vanilla quad half-size must become full RT billboard size");
             require(particle.rgba8() == 0x80102040, "particle ARGB to RGBA packing mismatch");
             require(particle.packedLight() == 0x00C00090, "particle packed light mismatch");
+            require(particle.textureId() == RtTextureCatalog.MISSING_TEXTURE_ID,
+                    "particle capture without source sprite metadata must use the no-I/O missing texture");
             require(particle.kind() == DynamicRenderScene.ParticleKind.TRANSLUCENT_BILLBOARD,
                     "translucent vanilla layer kind mismatch");
         } finally {

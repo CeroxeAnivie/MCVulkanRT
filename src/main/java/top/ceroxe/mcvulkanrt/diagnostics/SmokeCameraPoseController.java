@@ -31,17 +31,32 @@ public final class SmokeCameraPoseController {
             "mcvulkanrt.smokeCameraPose.flightAscentBlocksPerSecond";
     public static final String RELEASE_AFTER_SCREENSHOT_PROPERTY =
             "mcvulkanrt.smokeCameraPose.releaseAfterScreenshot";
+    public static final String RESIDENCY_TRAVERSE_PROPERTY =
+            "mcvulkanrt.smokeCameraPose.residencyTraverse";
+    public static final String TRAVERSE_DIRECTION_DEGREES_PROPERTY =
+            "mcvulkanrt.smokeCameraPose.traverseDirectionDegrees";
+    public static final String TRAVERSE_SPEED_BLOCKS_PER_SECOND_PROPERTY =
+            "mcvulkanrt.smokeCameraPose.traverseSpeedBlocksPerSecond";
+    public static final String TRAVERSE_DISTANCE_BLOCKS_PROPERTY =
+            "mcvulkanrt.smokeCameraPose.traverseDistanceBlocks";
 
     private static final float DEFAULT_PITCH = 60.0F;
     private static final float DEFAULT_YAW = 0.0F;
     private static final float DEFAULT_YAW_DEGREES_PER_SECOND = 90.0F;
     private static final float DEFAULT_FLIGHT_ALTITUDE = 192.0F;
     private static final float DEFAULT_FLIGHT_ASCENT_BLOCKS_PER_SECOND = 20.0F;
+    private static final float DEFAULT_TRAVERSE_DIRECTION_DEGREES = 0.0F;
+    private static final float DEFAULT_TRAVERSE_SPEED_BLOCKS_PER_SECOND = 12.0F;
+    private static final float DEFAULT_TRAVERSE_DISTANCE_BLOCKS = 96.0F;
     private static final AtomicBoolean logged = new AtomicBoolean();
     private static final AtomicBoolean releaseLogged = new AtomicBoolean();
     private static final AtomicBoolean flightConfigured = new AtomicBoolean();
     private static final AtomicBoolean flightAltitudeReached = new AtomicBoolean();
+    private static final AtomicBoolean traversalStartCaptured = new AtomicBoolean();
+    private static final AtomicBoolean traversalReached = new AtomicBoolean();
     private static final AtomicLong rotationStartNanos = new AtomicLong();
+    private static volatile double traversalStartX;
+    private static volatile double traversalStartZ;
 
     private SmokeCameraPoseController() {
     }
@@ -70,9 +85,15 @@ public final class SmokeCameraPoseController {
         float pitch = clampedFloatProperty(PITCH_PROPERTY, DEFAULT_PITCH, -90.0F, 90.0F);
         float initialYaw = normalizedYaw(floatProperty(YAW_PROPERTY, DEFAULT_YAW));
         boolean rotate = Boolean.getBoolean(ROTATE_PROPERTY);
+        boolean residencyTraverse = Boolean.getBoolean(RESIDENCY_TRAVERSE_PROPERTY);
+        if (rotate || residencyTraverse) {
+            configureFlight(player, rotate);
+        }
         if (rotate) {
-            configureFlight(player);
             advanceFlight(player);
+        }
+        if (residencyTraverse) {
+            advanceResidencyTraversal(player);
         }
         float yaw = rotate
                 ? rotatingYaw(
@@ -93,11 +114,12 @@ public final class SmokeCameraPoseController {
 
         if (logged.compareAndSet(false, true)) {
             MCVulkanRT.LOGGER.info(
-                    "mcvulkanrt smoke camera pose applied: pitch={}, yaw={}, rotate={}, yawDegreesPerSecond={}, "
-                            + "flightAltitude={}, thirdPerson={}, player=({}, {}, {})",
+                    "mcvulkanrt smoke camera pose applied: pitch={}, yaw={}, rotate={}, residencyTraverse={}, "
+                            + "yawDegreesPerSecond={}, flightAltitude={}, thirdPerson={}, player=({}, {}, {})",
                     format(pitch),
                     format(yaw),
                     rotate,
+                    residencyTraverse,
                     format(positiveFloatProperty(
                             YAW_DEGREES_PER_SECOND_PROPERTY,
                             DEFAULT_YAW_DEGREES_PER_SECOND
@@ -116,18 +138,20 @@ public final class SmokeCameraPoseController {
         }
     }
 
-    private static void configureFlight(LocalPlayer player) {
+    private static void configureFlight(LocalPlayer player, boolean altitudeFlight) {
         if (!flightConfigured.compareAndSet(false, true)) {
             return;
         }
         player.getAbilities().flying = true;
         player.onUpdateAbilities();
-        MCVulkanRT.LOGGER.info(
-                "mcvulkanrt smoke camera flight started: targetAltitude={}, ascentBlocksPerSecond={}, sourceY={}",
-                format(flightAltitude()),
-                format(flightAscentBlocksPerSecond()),
-                format(player.getY())
-        );
+        if (altitudeFlight) {
+            MCVulkanRT.LOGGER.info(
+                    "mcvulkanrt smoke camera flight started: targetAltitude={}, ascentBlocksPerSecond={}, sourceY={}",
+                    format(flightAltitude()),
+                    format(flightAscentBlocksPerSecond()),
+                    format(player.getY())
+            );
+        }
     }
 
     private static void advanceFlight(LocalPlayer player) {
@@ -153,6 +177,68 @@ public final class SmokeCameraPoseController {
                 verticalVelocity,
                 player.getDeltaMovement().z
         );
+    }
+
+    private static void advanceResidencyTraversal(LocalPlayer player) {
+        if (traversalStartCaptured.compareAndSet(false, true)) {
+            traversalStartX = player.getX();
+            traversalStartZ = player.getZ();
+            MCVulkanRT.LOGGER.info(
+                    "mcvulkanrt smoke residency traversal started: directionDegrees={}, speedBlocksPerSecond={}, "
+                            + "distanceBlocks={}, source=({}, {})",
+                    format(traverseDirectionDegrees()),
+                    format(traverseSpeedBlocksPerSecond()),
+                    format(traverseDistanceBlocks()),
+                    format(traversalStartX),
+                    format(traversalStartZ)
+            );
+        }
+        HorizontalTraversalVelocity velocity = horizontalTraversalVelocity(
+                player.getX(),
+                player.getZ(),
+                traversalStartX,
+                traversalStartZ,
+                traverseDirectionDegrees(),
+                traverseSpeedBlocksPerSecond(),
+                traverseDistanceBlocks()
+        );
+        player.setDeltaMovement(velocity.xPerTick(), player.getDeltaMovement().y, velocity.zPerTick());
+        if (velocity.complete() && traversalReached.compareAndSet(false, true)) {
+            MCVulkanRT.LOGGER.info(
+                    "mcvulkanrt smoke residency traversal reached: distanceBlocks={}, player=({}, {})",
+                    format(traverseDistanceBlocks()),
+                    format(player.getX()),
+                    format(player.getZ())
+            );
+        }
+    }
+
+    static HorizontalTraversalVelocity horizontalTraversalVelocity(
+            double currentX,
+            double currentZ,
+            double startX,
+            double startZ,
+            float directionDegrees,
+            float speedBlocksPerSecond,
+            float distanceBlocks
+    ) {
+        if (!Double.isFinite(currentX) || !Double.isFinite(currentZ)
+                || !Double.isFinite(startX) || !Double.isFinite(startZ)
+                || !Float.isFinite(directionDegrees)
+                || !Float.isFinite(speedBlocksPerSecond) || speedBlocksPerSecond <= 0.0F
+                || !Float.isFinite(distanceBlocks) || distanceBlocks <= 0.0F) {
+            throw new IllegalArgumentException("horizontal traversal inputs must be finite and distances positive");
+        }
+        double radians = Math.toRadians(directionDegrees);
+        double unitX = Math.cos(radians);
+        double unitZ = Math.sin(radians);
+        double progress = (currentX - startX) * unitX + (currentZ - startZ) * unitZ;
+        double remaining = distanceBlocks - Math.max(0.0D, progress);
+        if (remaining <= 0.25D) {
+            return HorizontalTraversalVelocity.completeTraversal();
+        }
+        double step = Math.min(remaining, speedBlocksPerSecond / 20.0D);
+        return new HorizontalTraversalVelocity(unitX * step, unitZ * step, false);
     }
 
     static double flightVerticalVelocity(double currentY, double targetY, float ascentBlocksPerSecond) {
@@ -185,6 +271,21 @@ public final class SmokeCameraPoseController {
                 FLIGHT_ASCENT_BLOCKS_PER_SECOND_PROPERTY,
                 DEFAULT_FLIGHT_ASCENT_BLOCKS_PER_SECOND
         );
+    }
+
+    private static float traverseDirectionDegrees() {
+        return floatProperty(TRAVERSE_DIRECTION_DEGREES_PROPERTY, DEFAULT_TRAVERSE_DIRECTION_DEGREES);
+    }
+
+    private static float traverseSpeedBlocksPerSecond() {
+        return positiveFloatProperty(
+                TRAVERSE_SPEED_BLOCKS_PER_SECOND_PROPERTY,
+                DEFAULT_TRAVERSE_SPEED_BLOCKS_PER_SECOND
+        );
+    }
+
+    private static float traverseDistanceBlocks() {
+        return positiveFloatProperty(TRAVERSE_DISTANCE_BLOCKS_PROPERTY, DEFAULT_TRAVERSE_DISTANCE_BLOCKS);
     }
 
     private static long elapsedRotationNanos(long nowNanos) {
@@ -268,5 +369,20 @@ public final class SmokeCameraPoseController {
 
     private static String format(double value) {
         return String.format(Locale.ROOT, "%.3f", value);
+    }
+
+    record HorizontalTraversalVelocity(double xPerTick, double zPerTick, boolean complete) {
+        HorizontalTraversalVelocity {
+            if (!Double.isFinite(xPerTick) || !Double.isFinite(zPerTick)) {
+                throw new IllegalArgumentException("horizontal traversal velocity must be finite");
+            }
+            if (complete && (xPerTick != 0.0D || zPerTick != 0.0D)) {
+                throw new IllegalArgumentException("completed traversal must have zero horizontal velocity");
+            }
+        }
+
+        static HorizontalTraversalVelocity completeTraversal() {
+            return new HorizontalTraversalVelocity(0.0D, 0.0D, true);
+        }
     }
 }

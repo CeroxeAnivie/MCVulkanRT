@@ -1,7 +1,9 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
+import com.mojang.blaze3d.pipeline.BlendFunction;
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.renderer.ShaderDefines;
 import net.minecraft.core.Direction;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
@@ -13,6 +15,7 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 
@@ -30,6 +33,8 @@ public final class VanillaModelRenderStateAdapterSelfTest {
         removesCameraRotationFromWorldCapture();
         preservesVisibilityAndZeroScaleSemantics();
         preservesPerInstanceMaterialAndUvState();
+        classifiesShaderDefinesWithoutRenderTypeNames();
+        preservesExactVanillaBlendEquations();
         sustainsSharedCubeAnimationPressure();
         System.out.println("VanillaModelRenderStateAdapterSelfTest passed");
     }
@@ -184,9 +189,14 @@ public final class VanillaModelRenderStateAdapterSelfTest {
                         0xCC33_2211,
                         true,
                         true,
-                        false,
+                        DynamicMeshInstance.BlendMode.OPAQUE,
                         12,
                         2,
+                        0xFF44_3322,
+                        false,
+                        false,
+                        true,
+                        3 << 16,
                         uvTransform
                 );
         FakePart root = new FakePart(true, false, pose -> {
@@ -200,8 +210,50 @@ public final class VanillaModelRenderStateAdapterSelfTest {
         require(faceMaterial.alphaCutout() && faceMaterial.lightEmission() == 12,
                 "model alpha and emission semantics must remain instance data");
         require(faceMaterial.foilMode() == 2, "model foil semantics must remain instance data");
+        require(faceMaterial.outlineRgba8() == 0xFF44_3322 && !faceMaterial.outlineOnly(),
+                "model outline semantics must remain instance data");
+        require(faceMaterial.overlayCoords() == (3 << 16),
+                "model hurt overlay coordinates must remain instance data");
+        require(material().withOverlayCoords(3 << 16).overlayCoords()
+                        == DynamicMeshInstance.FaceMaterial.NO_OVERLAY_COORDS,
+                "a pipeline without Sampler1 overlay ownership must ignore submitted overlay coordinates");
         require(faceMaterial.uv0() == uvTransform.pack(sourceVertex.u(), sourceVertex.v()),
                 "model UV transform must be evaluated without changing geometry identity");
+    }
+
+    private static void classifiesShaderDefinesWithoutRenderTypeNames() {
+        ShaderDefines defines = ShaderDefines.builder()
+                .define("ALPHA_CUTOUT", "0.1")
+                .define("EMISSIVE")
+                .build();
+        require(VanillaModelMaterialResolver.hasShaderDefine(defines, "ALPHA_CUTOUT"),
+                "valued shader defines must drive alpha-cutout semantics");
+        require(VanillaModelMaterialResolver.hasShaderDefine(defines, "EMISSIVE"),
+                "flag shader defines must drive emissive semantics");
+        require(!VanillaModelMaterialResolver.hasShaderDefine(defines, "DISSOLVE"),
+                "absent shader defines must not be inferred from render-type names");
+    }
+
+    private static void preservesExactVanillaBlendEquations() {
+        require(VanillaModelMaterialResolver.classifyBlendFunction(Optional.empty())
+                        == DynamicMeshInstance.BlendMode.OPAQUE,
+                "a pipeline without blending must remain opaque");
+        require(VanillaModelMaterialResolver.classifyBlendFunction(Optional.of(BlendFunction.TRANSLUCENT))
+                        == DynamicMeshInstance.BlendMode.TRANSLUCENT,
+                "straight-alpha translucency must retain its equation");
+        require(VanillaModelMaterialResolver.classifyBlendFunction(
+                        Optional.of(BlendFunction.TRANSLUCENT_PREMULTIPLIED_ALPHA))
+                        == DynamicMeshInstance.BlendMode.PREMULTIPLIED_ALPHA,
+                "premultiplied-alpha translucency must not collapse into straight alpha");
+        require(VanillaModelMaterialResolver.classifyBlendFunction(Optional.of(BlendFunction.ADDITIVE))
+                        == DynamicMeshInstance.BlendMode.ADDITIVE,
+                "additive material passes must remain additive");
+        require(VanillaModelMaterialResolver.classifyBlendFunction(Optional.of(BlendFunction.LIGHTNING))
+                        == DynamicMeshInstance.BlendMode.LIGHTNING,
+                "source-alpha additive lightning must remain distinct from one-plus-one additive");
+        require(VanillaModelMaterialResolver.classifyBlendFunction(Optional.of(BlendFunction.GLINT))
+                        == DynamicMeshInstance.BlendMode.OPAQUE,
+                "glint remains a foil layer rather than replacing the base blend mode");
     }
 
     private static void sustainsSharedCubeAnimationPressure() {
@@ -275,9 +327,14 @@ public final class VanillaModelRenderStateAdapterSelfTest {
                 0xFFFF_FFFF,
                 false,
                 false,
+                DynamicMeshInstance.BlendMode.OPAQUE,
+                0,
+                0,
+                0,
                 false,
-                0,
-                0,
+                false,
+                false,
+                DynamicMeshInstance.FaceMaterial.NO_OVERLAY_COORDS,
                 VanillaModelRenderStateAdapter.UvTransform.identity()
         );
     }

@@ -6,7 +6,26 @@ layout(set = 0, binding = 0) uniform accelerationStructureEXT sceneTlas;
 layout(set = 0, binding = 8) uniform accelerationStructureEXT dynamicTlas;
 layout(set = 0, binding = 1, rgba8) uniform writeonly image2D outputImage;
 
-layout(location = 0) rayPayloadEXT vec4 payload;
+layout(set = 0, binding = 5, std430) readonly buffer TextureRecords
+{
+    uvec4 textures[];
+} textureRecords;
+
+layout(set = 0, binding = 6, std430) readonly buffer TexturePixels
+{
+    uint pixels[];
+} texturePixels;
+
+struct RtPayload
+{
+    vec4 colorAlpha;
+    float hitT;
+    uint blendMode;
+    uint hit;
+    uint reserved;
+};
+
+layout(location = 0) rayPayloadEXT RtPayload payload;
 
 layout(set = 0, binding = 4, std430) readonly buffer FrameUniformBuffer
 {
@@ -72,6 +91,19 @@ const uint MAX_DYNAMIC_LIGHTS = 64u;
 const uint MAX_WEATHER_COLUMNS = 256u;
 const uint ENVIRONMENT_FLAG_FOG_KNOWN = 1u;
 const float DYNAMIC_ALPHA_CUTOFF = 1.0 / 255.0;
+const uint BLEND_OPAQUE = 0u;
+const uint BLEND_TRANSLUCENT = 1u;
+const uint BLEND_PREMULTIPLIED_ALPHA = 2u;
+const uint BLEND_ADDITIVE = 3u;
+const uint BLEND_LIGHTNING = 4u;
+const uint BLEND_OVERLAY = 5u;
+const uint BLEND_OUTLINE_BLIT = 6u;
+const uint BLEND_INVERT = 7u;
+const uint BLEND_MULTIPLY = 8u;
+const uint MAX_TRANSPARENCY_LAYERS = 12u;
+const float NEXT_LAYER_EPSILON = 0.0005;
+const uint WORLD_VISIBILITY_MASK = 0x7fu;
+const uint OVERLAY_VISIBILITY_MASK = 0x80u;
 
 vec3 unpackRgba8(uint packedRgba)
 {
@@ -85,6 +117,35 @@ vec3 unpackRgba8(uint packedRgba)
 float unpackAlpha8(uint packedRgba)
 {
     return float((packedRgba >> 24u) & 0xffu) / 255.0;
+}
+
+uint vanillaLightmapPackedRgba(uint skyLight, uint blockLight)
+{
+    uint tableIndex = min(skyLight, 15u) * 16u + min(blockLight, 15u);
+    uvec4 packed = dynamicScene.lightmapPackedRgba[tableIndex >> 2u];
+    uint lane = tableIndex & 3u;
+    return lane == 0u ? packed.x : lane == 1u ? packed.y : lane == 2u ? packed.z : packed.w;
+}
+
+vec3 vanillaLightmapForPackedLight(uint packedLight, bool emissive)
+{
+    uint blockLight = (packedLight >> 4u) & 0x0fu;
+    uint skyLight = (packedLight >> 20u) & 0x0fu;
+    if (emissive) {
+        blockLight = 15u;
+    }
+    return unpackRgba8(vanillaLightmapPackedRgba(skyLight, blockLight));
+}
+
+vec4 sampleTextureNearest(uint textureId, vec2 uv)
+{
+    uvec4 textureRecord = textureRecords.textures[textureId];
+    uint width = max(textureRecord.y, 1u);
+    uint height = max(textureRecord.z, 1u);
+    vec2 clampedUv = clamp(uv, vec2(0.0), vec2(0.99999994));
+    uvec2 pixel = min(uvec2(floor(clampedUv * vec2(width, height))), uvec2(width - 1u, height - 1u));
+    uint packed = texturePixels.pixels[textureRecord.x + pixel.y * width + pixel.x];
+    return vec4(unpackRgba8(packed), unpackAlpha8(packed));
 }
 
 float cameraMediumDensity()
@@ -330,9 +391,17 @@ bool intersectWeatherColumn(
     return true;
 }
 
-vec4 shadeDynamicScene(vec3 rayOrigin, vec3 rayDirection, float maxHitT, out float dynamicHitT)
+vec4 shadeDynamicScene(
+    vec3 rayOrigin,
+    vec3 rayDirection,
+    float minHitT,
+    float maxHitT,
+    out float dynamicHitT,
+    out uint dynamicBlendMode
+)
 {
     dynamicHitT = maxHitT;
+    dynamicBlendMode = BLEND_OPAQUE;
     if (dynamicScene.info.w == 0u) {
         return vec4(0.0);
     }
@@ -352,12 +421,14 @@ vec4 shadeDynamicScene(vec3 rayOrigin, vec3 rayDirection, float maxHitT, out flo
         }
         float hitT;
         vec3 normal;
-        if (intersectEllipsoid(rayOrigin, rayDirection, positionRadius.xyz, radii, hitT, normal) && hitT < bestT) {
+        if (intersectEllipsoid(rayOrigin, rayDirection, positionRadius.xyz, radii, hitT, normal)
+                && hitT >= minHitT && hitT < bestT) {
             float shade = 0.45 + 0.55 * clamp(dot(normal, normalize(vec3(-0.35, 0.8, 0.45))), 0.0, 1.0);
             shade += 0.18 * localLightScalar(rayOrigin + rayDirection * hitT);
             bestT = hitT;
             bestColor = shadeDynamicColor(colorKind.x, shade);
             bestAlpha = alpha;
+            dynamicBlendMode = BLEND_OPAQUE;
         }
     }
 
@@ -386,8 +457,7 @@ vec4 shadeDynamicScene(vec3 rayOrigin, vec3 rayDirection, float maxHitT, out flo
         vec4 particleRotation = dynamicScene.particleRotation[index];
         vec4 particleUv = dynamicScene.particleUv[index];
         vec4 particleLifecycle = dynamicScene.particleLifecycle[index];
-        float alpha = unpackAlpha8(colorKind.x) * particleLifecycle.y;
-        if (positionSize.w <= 0.0 || alpha <= DYNAMIC_ALPHA_CUTOFF) {
+        if (positionSize.w <= 0.0 || particleLifecycle.y <= DYNAMIC_ALPHA_CUTOFF) {
             continue;
         }
         float hitT;
@@ -400,13 +470,32 @@ vec4 shadeDynamicScene(vec3 rayOrigin, vec3 rayDirection, float maxHitT, out flo
                 particleRotation,
                 hitT,
                 localUv
-        ) && hitT < bestT) {
+        ) && hitT >= minHitT && hitT < bestT) {
+            vec2 atlasUv = mix(particleUv.xz, particleUv.yw, localUv);
+            vec4 textureColor = sampleTextureNearest(colorKind.z, atlasUv);
+            float alpha = textureColor.a * particleLifecycle.y;
+            if (alpha <= DYNAMIC_ALPHA_CUTOFF) {
+                continue;
+            }
             vec2 cutout = abs(localUv - vec2(0.5));
             float crossMask = min(cutout.x, cutout.y);
             if (crossMask <= 0.18 || length(localUv - vec2(0.5)) <= 0.38) {
                 bestT = hitT;
-                bestColor = shadeDynamicColor(colorKind.x, 1.0);
+                uint packedLight = uint(round(max(particleLifecycle.z, 0.0)));
+                bestColor = clamp(
+                    textureColor.rgb
+                        * unpackRgba8(colorKind.x)
+                        * vanillaLightmapForPackedLight(packedLight, false),
+                    vec3(0.0),
+                    vec3(1.0)
+                );
                 bestAlpha = alpha;
+                uint particleKind = colorKind.y;
+                dynamicBlendMode = particleKind == 3u
+                    ? BLEND_ADDITIVE
+                    : particleKind == 2u
+                        ? BLEND_TRANSLUCENT
+                        : BLEND_OPAQUE;
             }
         }
     }
@@ -421,10 +510,17 @@ vec4 shadeDynamicScene(vec3 rayOrigin, vec3 rayDirection, float maxHitT, out flo
             continue;
         }
         float hitT;
-        if (intersectBeam(rayOrigin, rayDirection, startRadius.xyz, endFlags.xyz, startRadius.w, hitT) && hitT < bestT) {
+        if (intersectBeam(rayOrigin, rayDirection, startRadius.xyz, endFlags.xyz, startRadius.w, hitT)
+                && hitT >= minHitT && hitT < bestT) {
             bestT = hitT;
-            bestColor = shadeDynamicColor(colorKind.x, endFlags.w > 0.5 ? 1.25 : 1.0);
+            bestColor = clamp(
+                shadeDynamicColor(colorKind.x, endFlags.w > 0.5 ? 1.25 : 1.0)
+                    * vanillaLightmapForPackedLight(colorKind.w, endFlags.w > 0.5),
+                vec3(0.0),
+                vec3(1.0)
+            );
             bestAlpha = alpha;
+            dynamicBlendMode = endFlags.w > 0.5 ? BLEND_ADDITIVE : BLEND_TRANSLUCENT;
         }
     }
 
@@ -438,7 +534,8 @@ vec4 shadeDynamicScene(vec3 rayOrigin, vec3 rayDirection, float maxHitT, out flo
         }
         float hitT;
         float verticalT;
-        if (intersectWeatherColumn(rayOrigin, rayDirection, bounds, hitT, verticalT) && hitT < bestT) {
+        if (intersectWeatherColumn(rayOrigin, rayDirection, bounds, hitT, verticalT)
+                && hitT >= minHitT && hitT < bestT) {
             uint kind = dynamicScene.weatherColumnMeta[index].x;
             float streak = kind == 0u
                 ? smoothstep(0.20, 0.0, abs(fract(verticalT * 14.0 + columnData.y) - 0.5))
@@ -446,11 +543,49 @@ vec4 shadeDynamicScene(vec3 rayOrigin, vec3 rayDirection, float maxHitT, out flo
             bestT = hitT;
             bestColor = kind == 0u ? vec3(0.62, 0.68, 0.78) : vec3(0.90, 0.94, 1.0);
             bestAlpha = clamp(alpha * mix(0.35, 1.0, streak), 0.0, 1.0);
+            dynamicBlendMode = BLEND_TRANSLUCENT;
         }
     }
 
     dynamicHitT = bestT;
     return vec4(bestColor, bestAlpha);
+}
+
+void resetPayload()
+{
+    payload.colorAlpha = vec4(0.0);
+    payload.hitT = -1.0;
+    payload.blendMode = BLEND_OPAQUE;
+    payload.hit = 0u;
+    payload.reserved = 0u;
+}
+
+vec3 blendMaterialLayer(vec4 source, uint blendMode, vec3 destination)
+{
+    float alpha = clamp(source.a, 0.0, 1.0);
+    if (blendMode == BLEND_OPAQUE) {
+        return source.rgb;
+    }
+    if (blendMode == BLEND_TRANSLUCENT || blendMode == BLEND_OUTLINE_BLIT) {
+        return source.rgb * alpha + destination * (1.0 - alpha);
+    }
+    if (blendMode == BLEND_PREMULTIPLIED_ALPHA) {
+        return source.rgb + destination * (1.0 - alpha);
+    }
+    if (blendMode == BLEND_ADDITIVE) {
+        return source.rgb + destination;
+    }
+    if (blendMode == BLEND_LIGHTNING || blendMode == BLEND_OVERLAY) {
+        return source.rgb * alpha + destination;
+    }
+    if (blendMode == BLEND_INVERT) {
+        return source.rgb * (vec3(1.0) - destination)
+            + destination * (vec3(1.0) - source.rgb);
+    }
+    if (blendMode == BLEND_MULTIPLY) {
+        return 2.0 * source.rgb * destination;
+    }
+    return vec3(1.0, 0.0, 1.0);
 }
 
 void main()
@@ -486,37 +621,10 @@ void main()
     }
     float rayTMax = frame.frameInfo.z == BOOTSTRAP_MODE ? 10.0 : 1024.0;
 
-    payload = vec4(0.0, 0.0, 1.0, 1.0);
-    /*
-     * The hit group uses global descriptor tables, not per-segment SBT records.
-     * Keep hitSbtRecordStride at 0 so opaque and alpha-cutout geometry segments
-     * share the single default hit record while hit shaders still read
-     * gl_GeometryIndexEXT for face-table remapping.
-     */
-    traceRayEXT(
-        sceneTlas,
-        gl_RayFlagsNoneEXT,
-        0xff,
-        0,
-        0,
-        0,
-        rayOrigin,
-        0.001,
-        rayDirection,
-        rayTMax,
-        0
-    );
-    vec4 terrainPayload = payload;
-    float mediumTravelDistance = terrainPayload.a > 0.0 ? terrainPayload.a : rayTMax;
-    if (frame.frameInfo.z == WORLD_MODE) {
-        /*
-         * The dynamic traversal is clipped at the terrain hit. This preserves
-         * opaque terrain occlusion while keeping high-churn entity transforms
-         * out of the persistent terrain TLAS.
-         */
-        payload = terrainPayload;
+    resetPayload();
+    if (frame.frameInfo.z == BOOTSTRAP_MODE) {
         traceRayEXT(
-            dynamicTlas,
+            sceneTlas,
             gl_RayFlagsNoneEXT,
             0xff,
             0,
@@ -525,24 +633,158 @@ void main()
             rayOrigin,
             0.001,
             rayDirection,
-            terrainPayload.a > 0.0 ? terrainPayload.a : rayTMax,
+            rayTMax,
             0
         );
-        if (payload.a > 0.0 && (terrainPayload.a <= 0.0 || payload.a < terrainPayload.a)) {
-            terrainPayload = payload;
+        imageStore(outputImage, ivec2(x, y), vec4(payload.colorAlpha.rgb, 1.0));
+        return;
+    }
+
+    vec4 layerColorAlpha[MAX_TRANSPARENCY_LAYERS];
+    uint layerBlendMode[MAX_TRANSPARENCY_LAYERS];
+    uint layerCount = 0u;
+    float nextHitT = 0.001;
+    float firstHitT = rayTMax;
+    vec3 background = vec3(0.0);
+
+    for (uint layer = 0u; layer < MAX_TRANSPARENCY_LAYERS; layer++) {
+        resetPayload();
+        traceRayEXT(
+            sceneTlas,
+            gl_RayFlagsNoneEXT,
+            0xff,
+            0,
+            0,
+            0,
+            rayOrigin,
+            nextHitT,
+            rayDirection,
+            rayTMax,
+            0
+        );
+        RtPayload terrainSample = payload;
+
+        resetPayload();
+        traceRayEXT(
+            dynamicTlas,
+            gl_RayFlagsNoneEXT,
+            WORLD_VISIBILITY_MASK,
+            0,
+            0,
+            0,
+            rayOrigin,
+            nextHitT,
+            rayDirection,
+            rayTMax,
+            0
+        );
+        RtPayload dynamicSample = payload;
+
+        bool selected = false;
+        vec4 selectedColorAlpha = vec4(0.0);
+        float selectedHitT = rayTMax;
+        uint selectedBlendMode = BLEND_OPAQUE;
+        if (terrainSample.hit != 0u) {
+            selected = true;
+            selectedColorAlpha = terrainSample.colorAlpha;
+            selectedHitT = terrainSample.hitT;
+            selectedBlendMode = terrainSample.blendMode;
+        } else {
+            background = terrainSample.colorAlpha.rgb;
         }
-        float terrainHitT = terrainPayload.a > 0.0 ? terrainPayload.a : rayTMax;
+        if (dynamicSample.hit != 0u && (!selected || dynamicSample.hitT < selectedHitT)) {
+            selected = true;
+            selectedColorAlpha = dynamicSample.colorAlpha;
+            selectedHitT = dynamicSample.hitT;
+            selectedBlendMode = dynamicSample.blendMode;
+        } else if (dynamicSample.hit == 0u && terrainSample.hit != 0u) {
+            background = dynamicSample.colorAlpha.rgb;
+        }
+
 #ifndef MCVULKANRT_DISABLE_DYNAMIC_ANALYTIC_LOOP
-        float dynamicHitT;
-        vec4 dynamicPayload = shadeDynamicScene(rayOrigin, rayDirection, terrainHitT, dynamicHitT);
-        if (dynamicPayload.a > 0.0) {
-            terrainPayload.rgb = mix(terrainPayload.rgb, dynamicPayload.rgb, clamp(dynamicPayload.a, 0.0, 1.0));
-            mediumTravelDistance = min(mediumTravelDistance, dynamicHitT);
+        float analyticHitT;
+        uint analyticBlendMode;
+        vec4 analyticColorAlpha = shadeDynamicScene(
+            rayOrigin,
+            rayDirection,
+            nextHitT,
+            rayTMax,
+            analyticHitT,
+            analyticBlendMode
+        );
+        if (analyticColorAlpha.a > DYNAMIC_ALPHA_CUTOFF
+                && (!selected || analyticHitT < selectedHitT)) {
+            selected = true;
+            selectedColorAlpha = analyticColorAlpha;
+            selectedHitT = analyticHitT;
+            selectedBlendMode = analyticBlendMode;
         }
 #endif
-        terrainPayload.rgb = applyWorldFog(terrainPayload.rgb, mediumTravelDistance);
-        terrainPayload.rgb = applyCameraMediumFog(terrainPayload.rgb, mediumTravelDistance);
+
+        if (!selected) {
+            break;
+        }
+        firstHitT = min(firstHitT, selectedHitT);
+        layerColorAlpha[layerCount] = selectedColorAlpha;
+        layerBlendMode[layerCount] = selectedBlendMode;
+        layerCount++;
+        if (selectedBlendMode == BLEND_OPAQUE) {
+            break;
+        }
+        nextHitT = max(selectedHitT + NEXT_LAYER_EPSILON, nextHitT + NEXT_LAYER_EPSILON);
+        if (nextHitT >= rayTMax) {
+            break;
+        }
     }
-    payload = vec4(terrainPayload.rgb, 1.0);
-    imageStore(outputImage, ivec2(x, y), payload);
+
+    vec3 composedColor = background;
+    for (int layer = int(layerCount) - 1; layer >= 0; layer--) {
+        composedColor = blendMaterialLayer(
+            layerColorAlpha[layer],
+            layerBlendMode[layer],
+            composedColor
+        );
+    }
+    composedColor = applyWorldFog(composedColor, firstHitT);
+    composedColor = applyCameraMediumFog(composedColor, firstHitT);
+
+    uint overlayCount = 0u;
+    float nextOverlayHitT = 0.001;
+    for (uint layer = 0u; layer < MAX_TRANSPARENCY_LAYERS; layer++) {
+        resetPayload();
+        traceRayEXT(
+            dynamicTlas,
+            gl_RayFlagsNoneEXT,
+            OVERLAY_VISIBILITY_MASK,
+            0,
+            0,
+            0,
+            rayOrigin,
+            nextOverlayHitT,
+            rayDirection,
+            rayTMax,
+            0
+        );
+        if (payload.hit == 0u) {
+            break;
+        }
+        layerColorAlpha[overlayCount] = payload.colorAlpha;
+        layerBlendMode[overlayCount] = payload.blendMode;
+        overlayCount++;
+        nextOverlayHitT = max(
+            payload.hitT + NEXT_LAYER_EPSILON,
+            nextOverlayHitT + NEXT_LAYER_EPSILON
+        );
+        if (nextOverlayHitT >= rayTMax) {
+            break;
+        }
+    }
+    for (int layer = int(overlayCount) - 1; layer >= 0; layer--) {
+        composedColor = blendMaterialLayer(
+            layerColorAlpha[layer],
+            layerBlendMode[layer],
+            composedColor
+        );
+    }
+    imageStore(outputImage, ivec2(x, y), vec4(clamp(composedColor, vec3(0.0), vec3(1.0)), 1.0));
 }

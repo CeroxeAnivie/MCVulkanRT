@@ -40,7 +40,7 @@ public final class MaterialSlotAllocatorSelfTest {
         final int replacementsPerFrame = 24;
         final int mutationsPerFrame = 96;
         SectionKey[] keys = new SectionKey[sectionCount];
-        MaterialSlotAllocator allocator = new MaterialSlotAllocator();
+        MaterialSlotAllocator<SectionKey> allocator = new MaterialSlotAllocator<>();
         SplittableRandom random = new SplittableRandom(0x4D435654_52544C41L);
         RtSceneMaterialTable.SectionMaterial[] materials = materialSamples();
 

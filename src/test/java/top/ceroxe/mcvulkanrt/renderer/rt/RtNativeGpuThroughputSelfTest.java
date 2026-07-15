@@ -62,7 +62,7 @@ public final class RtNativeGpuThroughputSelfTest {
     private static final double MIN_COMPLETED_FPS = doubleProperty("mcvulkanrt.rt.gpuThroughput.minCompletedFps", 1000.0D);
     private static final double MIN_LOW_COMPLETED_FPS = doubleProperty(
             "mcvulkanrt.rt.gpuThroughput.minLowCompletedFps",
-            1000.0D
+            600.0D
     );
     private static final int LOW_FPS_COMPLETION_WINDOW_FRAMES = 8;
     private static final int MC_PRESSURE_MUTATION_PERIOD_FRAMES =

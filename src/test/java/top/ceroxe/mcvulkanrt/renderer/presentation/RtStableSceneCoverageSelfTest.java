@@ -18,34 +18,51 @@ public final class RtStableSceneCoverageSelfTest {
         SectionKey north = new SectionKey(0, 5, -1);
         SectionKey east = new SectionKey(1, 5, 0);
         SectionKey south = new SectionKey(0, 5, 1);
+        SectionKey entering = new SectionKey(2, 5, 0);
 
         Set<ChunkKey> localWindow = Set.of(north.chunkKey(), east.chunkKey(), south.chunkKey());
         RtStableSceneCoverage.Decision initial = coverage.observe(true, camera, List.of(north), Set.of(north), localWindow, 0L, 1L);
         require(initial.publish() && !initial.resetGeneration(), "first resident discovery must establish persistent ownership");
         require(initial.coverage().equals(List.of(north)), "initial coverage must retain raster source");
 
-        RtStableSceneCoverage.Decision turn = coverage.observe(true, camera, List.of(east), Set.of(north, east), localWindow, 0L, 2L);
-        require(turn.publish(), "a turn may discover another resident section");
-        require(turn.coverage().equals(List.of(north, east)), "turn discovery must retain the north persistent slot");
+        RtStableSceneCoverage.Decision turn = coverage.observe(
+                true, camera, List.of(north, east), Set.of(north, east), localWindow, 1L, 2L
+        );
+        require(turn.publish(), "resident geometry authority may discover another section");
+        require(turn.coverage().equals(List.of(north, east)), "resident geometry authority must retain both slots");
 
-        RtStableSceneCoverage.Decision southTurn = coverage.observe(true, camera, List.of(south), Set.of(north, east, south), localWindow, 0L, 3L);
-        require(southTurn.publish(), "another resident frustum may discover its section");
-        require(southTurn.coverage().equals(List.of(north, south, east)), "frustum changes must only grow owner coverage");
+        RtStableSceneCoverage.Decision southTurn = coverage.observe(
+                true, camera, List.of(north, south, east), Set.of(north, east, south), localWindow, 2L, 3L
+        );
+        require(southTurn.publish(), "resident geometry authority may discover another column");
+        require(southTurn.coverage().equals(List.of(north, south, east)), "all resident geometry must own stable slots");
 
-        RtStableSceneCoverage.Decision stableTurn = coverage.observe(true, camera, List.of(east), Set.of(north, east, south), localWindow, 0L, 4L);
-        require(!stableTurn.publish(), "a yaw-only frustum change must not retire RT slots");
+        RtStableSceneCoverage.Decision airRemoval = coverage.observe(
+                true, camera, List.of(north, south), Set.of(north, east, south), localWindow, 3L, 4L
+        );
+        require(airRemoval.publish(), "live geometry removal must retire a stable slot inside the resident window");
+        require(airRemoval.coverage().equals(List.of(north, south)),
+                "a stale source must not re-admit a section that live chunk state now classifies as air");
 
+        Set<ChunkKey> movedWindow = Set.of(south.chunkKey(), east.chunkKey(), entering.chunkKey());
         RtStableSceneCoverage.Decision move = coverage.observe(
                 true,
                 frame(16.0D, 80.0D, 0.0D),
-                List.of(east),
-                Set.of(east),
-                Set.of(east.chunkKey()),
-                1L,
+                List.of(south, east, entering),
+                Set.of(south, east),
+                movedWindow,
+                4L,
                 5L
         );
-        require(move.publish() && !move.resetGeneration(), "owner-window exit must update slots incrementally");
-        require(move.coverage().equals(List.of(east)), "only a real resident-window exit may retire north and south");
+        require(move.publish() && !move.resetGeneration(), "owner-window movement must update slots incrementally");
+        require(move.coverage().equals(List.of(south, east, entering)),
+                "movement must retire departed geometry and admit entering geometry before its source is ready");
+
+        RtStableSceneCoverage.Decision stable = coverage.observe(
+                true, frame(16.0D, 80.0D, 0.0D), List.of(south, east, entering),
+                Set.of(south, east, entering), movedWindow, 4L, 6L
+        );
+        require(!stable.publish(), "an unchanged resident geometry authority must not republish its generation");
         System.out.println("RtStableSceneCoverageSelfTest passed");
     }
 

@@ -55,12 +55,10 @@ public final class CompiledSectionSnapshotInboxSelfTest {
         require(staleDrain.examinedPending() == 1,
                 "drain telemetry must count actual pending work rather than the full target");
         require(staleDrain.stalePending() == 1,
-                "drain telemetry must expose the retained old-generation payload");
-        require(inbox.pendingSnapshots() == 1, "filtered work remains available to its owning generation");
+                "drain telemetry must count discarded old-generation payloads");
+        require(inbox.pendingSnapshots() == 0, "changed generations must release dense payloads immediately");
         Map<SectionKey, SectionVoxelSnapshot> drained = inbox.drain(Set.of(accepted)).accepted();
-        require(drained.size() == 1 && drained.get(accepted).blockStateIds()[0] == 2,
-                "drain must transfer the latest immutable payload");
-        require(inbox.pendingSnapshots() == 0, "drain must release the inbox reference");
+        require(drained.isEmpty(), "discarded old-generation work must not be resurrected");
         require(!inbox.hasPendingSnapshot(accepted), "drain must clear the read-only fallback probe");
 
         CompiledSectionSnapshotInbox bounded = new CompiledSectionSnapshotInbox(2);
@@ -72,7 +70,7 @@ public final class CompiledSectionSnapshotInboxSelfTest {
         bounded.publish(snapshot(middle, 2), prefetch);
         bounded.publish(snapshot(newest, 3), prefetch);
         require(bounded.pendingSnapshots() == 2, "prefetch inbox must enforce its hard capacity");
-        require(bounded.drain(Set.of(oldest)).accepted().isEmpty(), "capacity overflow must evict the oldest payload");
+        require(!bounded.hasPendingSnapshot(oldest), "capacity overflow must evict the oldest payload");
         require(bounded.drain(Set.of(middle, newest)).accepted().size() == 2,
                 "capacity overflow must retain the newest payloads");
         System.out.println("CompiledSectionSnapshotInboxSelfTest passed");

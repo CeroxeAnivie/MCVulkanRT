@@ -3,6 +3,7 @@ package top.ceroxe.mcvulkanrt.renderer.rt;
 import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtFrameSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.rt.runtime.GuardedRtCore;
 import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
+import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
 
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.CameraRayMath;
@@ -99,7 +100,16 @@ public final class RtNativeDynamicObjectSceneSelfTest {
     private static DynamicObjectResult runDynamicObjectScene(
             VulkanRtCapabilityProbe.Result capability
     ) throws InterruptedException {
-        try (GuardedRtCore rtCore = GuardedRtCore.isolatedHardwareTest()) {
+        String particleTextureName = "native-dynamic-object-white-particle";
+        try (RtTextureCatalog.TestTextureScope textures = RtTextureCatalog.installTestTexturesForSelfTest(
+                List.of(new RtTextureCatalog.TestTexture(
+                        particleTextureName,
+                        1,
+                        1,
+                        new int[]{rgba8(255, 255, 255, 255)}
+                ))
+        ); GuardedRtCore rtCore = GuardedRtCore.isolatedHardwareTest()) {
+            int particleTextureId = textures.textureId(particleTextureName);
             rtCore.acceptCapability(capability);
             require(
                     rtCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES,
@@ -112,14 +122,14 @@ public final class RtNativeDynamicObjectSceneSelfTest {
             rtCore.acceptFrameUpdate(initialUpdate(
                     terrainDepthAnchor(new SectionKey(0, 0, 0)),
                     baseFrameState,
-                    dynamicObjectScene(1L, anchors, 0.0F)
+                    dynamicObjectScene(1L, anchors, 0.0F, particleTextureId)
             ));
 
             RtFrameSnapshot readySnapshot = pumpUntilFreshSnapshot(rtCore, 2L, "dynamic object initial ready");
             RtNativeStressGuards.assertFrameNotPathological(readySnapshot, "initial native dynamic object frame");
             assertRedPrimitiveAt(readySnapshot, PRIMITIVE_SAMPLE_X, PRIMITIVE_SAMPLE_Y, "initial dynamic object");
             assertGreenParticleAt(readySnapshot, PARTICLE_SAMPLE_X, PARTICLE_SAMPLE_Y, "initial dynamic object");
-            assertAmberBeamAt(readySnapshot, BEAM_SAMPLE_X, BEAM_SAMPLE_Y, "initial dynamic object");
+            assertAdditiveAmberBeamAt(readySnapshot, BEAM_SAMPLE_X, BEAM_SAMPLE_Y, "initial dynamic object");
 
             long phaseStartNanos = System.nanoTime();
             long lastCompletedSequence = Math.max(0L, rtCore.runtimeActivity().latestCompletedFrameStateSequence());
@@ -139,7 +149,7 @@ public final class RtNativeDynamicObjectSceneSelfTest {
                             emptyBatch(),
                             currentFrameState,
                             RendererUpdateLoop.BacklogSnapshot.empty(),
-                            dynamicObjectScene(2L + dynamicUpdates, anchors, phase)
+                            dynamicObjectScene(2L + dynamicUpdates, anchors, phase, particleTextureId)
                     );
                     dynamicUpdates++;
                 } else {
@@ -219,7 +229,7 @@ public final class RtNativeDynamicObjectSceneSelfTest {
             );
             require(
                     countMatching(clearSnapshot, BEAM_SAMPLE_X, BEAM_SAMPLE_Y, 4,
-                            RtNativeDynamicObjectSceneSelfTest::isAmberBeam) == 0,
+                            RtNativeDynamicObjectSceneSelfTest::isAdditiveAmberBeam) == 0,
                     "dynamic clear left stale beam pixels"
                             + ", snapshot=" + clearSnapshot.asLogFragment()
                             + ", colors=" + sampleWindow(clearSnapshot, BEAM_SAMPLE_X, BEAM_SAMPLE_Y, 2)
@@ -383,7 +393,8 @@ public final class RtNativeDynamicObjectSceneSelfTest {
     private static DynamicRenderScene dynamicObjectScene(
             long revision,
             DynamicAnchors anchors,
-            float phase
+            float phase,
+            int particleTextureId
     ) {
         double bob = Math.sin(phase * Math.PI * 2.0D) * 0.04D;
         return new DynamicRenderScene(
@@ -418,7 +429,7 @@ public final class RtNativeDynamicObjectSceneSelfTest {
                                 anchors.particleZ(),
                                 1.10F,
                                 rgba8(48, 224, 96, 255),
-                                0,
+                                particleTextureId,
                                 0x00F000F0,
                                 clamp01(phase)
                         )
@@ -436,6 +447,7 @@ public final class RtNativeDynamicObjectSceneSelfTest {
                                 0.24F,
                                 rgba8(255, 214, 48, 255),
                                 0,
+                                0x00F0_00F0,
                                 true
                         )
                 ),
@@ -565,10 +577,10 @@ public final class RtNativeDynamicObjectSceneSelfTest {
         );
     }
 
-    private static void assertAmberBeamAt(RtFrameSnapshot snapshot, int x, int y, String label) {
+    private static void assertAdditiveAmberBeamAt(RtFrameSnapshot snapshot, int x, int y, String label) {
         require(
-                countMatching(snapshot, x, y, 5, RtNativeDynamicObjectSceneSelfTest::isAmberBeam) >= 5,
-                label + " did not render amber dynamic beam near sample"
+                countMatching(snapshot, x, y, 5, RtNativeDynamicObjectSceneSelfTest::isAdditiveAmberBeam) >= 5,
+                label + " did not render additive amber dynamic beam near sample"
                         + ", sample=(" + x + "," + y + ")"
                         + ", snapshot=" + snapshot.asLogFragment()
                         + ", colors=" + sampleWindow(snapshot, x, y, 2)
@@ -602,11 +614,13 @@ public final class RtNativeDynamicObjectSceneSelfTest {
         return red <= 120 && green >= 150 && blue <= 150;
     }
 
-    private static boolean isAmberBeam(int rgba8) {
+    private static boolean isAdditiveAmberBeam(int rgba8) {
         int red = rgba8 & 0xff;
         int green = (rgba8 >>> 8) & 0xff;
         int blue = (rgba8 >>> 16) & 0xff;
-        return red >= 180 && green >= 140 && blue <= 100;
+        /* Additive beacon blending preserves the background blue while amber saturates red/green. */
+        return red >= 220 && green >= 190 && blue <= 210
+                && red - blue >= 35 && green - blue >= 20;
     }
 
     private static String sampleWindow(RtFrameSnapshot snapshot, int centerX, int centerY, int radius) {

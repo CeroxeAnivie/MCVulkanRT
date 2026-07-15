@@ -74,11 +74,6 @@ public final class RtSectionBlasCache implements AutoCloseable {
     private static final long HIGH_BUILD_NANOS = 8_000_000L;
     private static final int MIN_ADAPTIVE_BUILDS_PER_FRAME = 1;
     private static final long MIN_ADAPTIVE_TRIANGLES_PER_FRAME = 12_000L;
-    private static final int WARMUP_BUILD_DIVISOR = 4;
-    private static final int MIN_WARMUP_BUILDS = 8;
-    private static final int MAX_WARMUP_BUILDS = 32;
-    private static final long WARMUP_TRIANGLE_DIVISOR = 4L;
-    private static final long MAX_WARMUP_TRIANGLES = 768_000L;
     private static final String MAX_BUILDS_PER_FRAME_PROPERTY = "mcvulkanrt.rt.sectionBlas.maxBuildsPerFrame";
     private static final String MAX_TRIANGLES_PER_FRAME_PROPERTY = "mcvulkanrt.rt.sectionBlas.maxTrianglesPerFrame";
     private static final String MAX_ASYNC_BUILDS_IN_FLIGHT_PROPERTY =
@@ -133,7 +128,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
             DEFAULT_VIEW_INSTANCE_RETENTION_MARGIN
     );
     private final AdaptiveBuildBudget adaptiveBuildBudget;
-    private final PendingBuildQueue pendingBuilds;
+    private final RtPendingBlasBuildQueue pendingBuilds;
     private final PendingBuildOwnership pendingBuildOwnership = new PendingBuildOwnership();
     private final Map<SectionKey, RtAccelerationStructure> sections = new LinkedHashMap<>(16, 0.75f, true);
     private final Map<SectionKey, Integer> sectionTriangleCounts = new HashMap<>();
@@ -484,7 +479,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
                 TARGET_BUILD_NANOS,
                 HIGH_BUILD_NANOS
         );
-        this.pendingBuilds = new PendingBuildQueue(maxPendingSections, maxPendingBytes);
+        this.pendingBuilds = new RtPendingBlasBuildQueue(maxPendingSections, maxPendingBytes);
         this.warmupInstanceAdmission = new RtSectionInstanceAdmission(
                 maxViewInstances,
                 maxFarFieldInstances,
@@ -3440,18 +3435,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
     }
 
     public static final class AdaptiveBuildBudget {
-        private final int maxBuilds;
-        private final long maxTriangles;
-        private final int minBuilds;
-        private final long minTriangles;
-        private final long targetNanos;
-        private final long highNanos;
-        private final int baselineBuilds;
-        private final long baselineTriangles;
-        private final int rampBuilds;
-        private final long rampTriangles;
-        private int currentBuilds;
-        private long currentTriangles;
+        private final RtBlasBuildBudgetController controller;
 
         public AdaptiveBuildBudget(
                 int maxBuilds,
@@ -3461,71 +3445,27 @@ public final class RtSectionBlasCache implements AutoCloseable {
                 long targetNanos,
                 long highNanos
         ) {
-            if (maxBuilds <= 0) {
-                throw new IllegalArgumentException("maxBuilds must be positive");
-            }
-            if (maxTriangles <= 0L) {
-                throw new IllegalArgumentException("maxTriangles must be positive");
-            }
-            if (minBuilds <= 0 || minBuilds > maxBuilds) {
-                throw new IllegalArgumentException("minBuilds must be in range 1..maxBuilds");
-            }
-            if (minTriangles <= 0L || minTriangles > maxTriangles) {
-                throw new IllegalArgumentException("minTriangles must be in range 1..maxTriangles");
-            }
-            if (targetNanos <= 0L) {
-                throw new IllegalArgumentException("targetNanos must be positive");
-            }
-            if (highNanos < targetNanos) {
-                throw new IllegalArgumentException("highNanos must be greater than or equal to targetNanos");
-            }
-            this.maxBuilds = maxBuilds;
-            this.maxTriangles = maxTriangles;
-            this.minBuilds = minBuilds;
-            this.minTriangles = minTriangles;
-            this.targetNanos = targetNanos;
-            this.highNanos = highNanos;
-            this.baselineBuilds = maxBuilds;
-            this.baselineTriangles = maxTriangles;
-            this.rampBuilds = Math.max(
+            this.controller = new RtBlasBuildBudgetController(
+                    maxBuilds,
+                    maxTriangles,
                     minBuilds,
-                    Math.min(MAX_WARMUP_BUILDS, Math.max(MIN_WARMUP_BUILDS, maxBuilds / WARMUP_BUILD_DIVISOR))
-            );
-            this.rampTriangles = Math.max(
                     minTriangles,
-                    Math.min(
-                            MAX_WARMUP_TRIANGLES,
-                            Math.max(1L, maxTriangles / WARMUP_TRIANGLE_DIVISOR)
-                    )
+                    targetNanos,
+                    highNanos
             );
-            this.currentBuilds = rampBuilds;
-            this.currentTriangles = rampTriangles;
         }
 
         public Limits currentLimits() {
-            return new Limits(currentBuilds, currentTriangles);
+            RtBlasBuildBudgetController.Limits limits = controller.currentLimits();
+            return new Limits(limits.maxBuilds(), limits.maxTriangles());
         }
 
         public void recordBuild(long elapsedNanos, boolean hasBacklog) {
-            if (elapsedNanos < 0L) {
-                throw new IllegalArgumentException("elapsedNanos must not be negative");
-            }
-            if (elapsedNanos > highNanos) {
-                currentBuilds = Math.max(minBuilds, Math.max(1, currentBuilds / 2));
-                currentTriangles = Math.max(minTriangles, Math.max(1L, currentTriangles / 2L));
-                return;
-            }
-            if (hasBacklog && elapsedNanos < targetNanos) {
-                currentBuilds = Math.min(maxBuilds, currentBuilds + rampBuilds);
-                currentTriangles = Math.min(maxTriangles, currentTriangles + rampTriangles);
-            }
+            controller.recordBuild(elapsedNanos, hasBacklog);
         }
 
         public void recordIdle(boolean hasBacklog) {
-            if (!hasBacklog) {
-                currentBuilds = rampBuilds;
-                currentTriangles = rampTriangles;
-            }
+            controller.recordIdle(hasBacklog);
         }
 
         public record Limits(int maxBuilds, long maxTriangles) {
@@ -4371,256 +4311,14 @@ public final class RtSectionBlasCache implements AutoCloseable {
         return priorityOrder != 0 ? priorityOrder : Long.compare(leftSequence, rightSequence);
     }
 
-    public static final class PendingBuildQueue {
-        private final LinkedHashMap<SectionKey, SectionTriangleMesh> meshes = new LinkedHashMap<>();
-        private final int initialSectionCapacity;
-        private final long maxBytes;
-        private int sectionCapacity;
-        private long pendingTriangles;
-        private long pendingBytes;
-        private long enqueuedSections;
-        private long replacedSections;
-        private long cancelledSections;
-        private long evictedSections;
-
+    /** Compatibility facade; production and tests share one queue implementation. */
+    public static final class PendingBuildQueue extends RtPendingBlasBuildQueue {
         public PendingBuildQueue() {
-            this(Integer.MAX_VALUE, Long.MAX_VALUE);
+            super();
         }
 
         public PendingBuildQueue(int maxSections, long maxBytes) {
-            if (maxSections <= 0) {
-                throw new IllegalArgumentException("maxSections must be positive");
-            }
-            if (maxBytes <= 0L) {
-                throw new IllegalArgumentException("maxBytes must be positive");
-            }
-            this.initialSectionCapacity = maxSections;
-            this.sectionCapacity = maxSections;
-            this.maxBytes = maxBytes;
-        }
-
-        public void ensureSectionCapacity(int requiredSections) {
-            if (requiredSections < 0) {
-                throw new IllegalArgumentException("requiredSections must not be negative");
-            }
-            if (requiredSections <= sectionCapacity) {
-                return;
-            }
-            sectionCapacity = nextPowerOfTwoSaturated(requiredSections);
-        }
-
-        public int sectionCapacity() {
-            return sectionCapacity;
-        }
-
-        public int initialSectionCapacity() {
-            return initialSectionCapacity;
-        }
-
-        public void enqueue(SectionTriangleMesh mesh) {
-            Objects.requireNonNull(mesh, "mesh");
-            if (mesh.triangleCount() <= 0) {
-                throw new IllegalArgumentException("pending BLAS build mesh must contain triangles");
-            }
-            SectionTriangleMesh previous = meshes.put(mesh.key(), mesh);
-            enqueuedSections++;
-            pendingTriangles += mesh.triangleCount();
-            pendingBytes += mesh.estimatedBytes();
-            if (previous != null) {
-                replacedSections++;
-                pendingTriangles -= previous.triangleCount();
-                pendingBytes -= previous.estimatedBytes();
-            }
-            evictOldestUntilWithinBudget(mesh.key());
-        }
-
-        public boolean owns(SectionTriangleMesh mesh) {
-            Objects.requireNonNull(mesh, "mesh");
-            return meshes.get(mesh.key()) == mesh;
-        }
-
-        public boolean contains(SectionKey key) {
-            return meshes.containsKey(Objects.requireNonNull(key, "key"));
-        }
-
-        public SectionTriangleMesh pollNext(
-                int builtInPass,
-                long trianglesInPass,
-                int maxBuildsPerFrame,
-                long maxTrianglesPerFrame
-        ) {
-            return pollNext(
-                    builtInPass,
-                    trianglesInPass,
-                    maxBuildsPerFrame,
-                    maxTrianglesPerFrame,
-                    0L,
-                    Long.MAX_VALUE,
-                    Set.of()
-            );
-        }
-
-        public SectionTriangleMesh pollNext(
-                int builtInPass,
-                long trianglesInPass,
-                int maxBuildsPerFrame,
-                long maxTrianglesPerFrame,
-                long bytesInPass,
-                long maxBytesPerBatch
-        ) {
-            return pollNext(
-                    builtInPass,
-                    trianglesInPass,
-                    maxBuildsPerFrame,
-                    maxTrianglesPerFrame,
-                    bytesInPass,
-                    maxBytesPerBatch,
-                    Set.of()
-            );
-        }
-
-        public SectionTriangleMesh pollNext(
-                int builtInPass,
-                long trianglesInPass,
-                int maxBuildsPerFrame,
-                long maxTrianglesPerFrame,
-                long bytesInPass,
-                long maxBytesPerBatch,
-                Set<SectionKey> preferredSectionKeys
-        ) {
-            if (builtInPass >= maxBuildsPerFrame || meshes.isEmpty()) {
-                return null;
-            }
-            if (bytesInPass < 0L || maxBytesPerBatch <= 0L) {
-                throw new IllegalArgumentException("pending BLAS byte budget must be positive");
-            }
-            Objects.requireNonNull(preferredSectionKeys, "preferredSectionKeys");
-
-            SectionTriangleMesh mesh = preferredMesh(preferredSectionKeys);
-            if (mesh == null) {
-                mesh = meshes.entrySet().iterator().next().getValue();
-            }
-            if (builtInPass > 0 && trianglesInPass + mesh.triangleCount() > maxTrianglesPerFrame) {
-                return null;
-            }
-            if (builtInPass > 0 && bytesInPass + mesh.estimatedBytes() > maxBytesPerBatch) {
-                return null;
-            }
-
-            meshes.remove(mesh.key());
-            pendingTriangles -= mesh.triangleCount();
-            pendingBytes -= mesh.estimatedBytes();
-            return mesh;
-        }
-
-        boolean hasPreferred(Set<SectionKey> preferredSectionKeys) {
-            return preferredCount(preferredSectionKeys) > 0;
-        }
-
-        int preferredCount(Set<SectionKey> preferredSectionKeys) {
-            Objects.requireNonNull(preferredSectionKeys, "preferredSectionKeys");
-            int preferred = 0;
-            for (SectionKey key : preferredSectionKeys) {
-                if (meshes.containsKey(key)) {
-                    preferred++;
-                }
-            }
-            return preferred;
-        }
-
-        private SectionTriangleMesh preferredMesh(Set<SectionKey> preferredSectionKeys) {
-            for (SectionKey key : preferredSectionKeys) {
-                SectionTriangleMesh mesh = meshes.get(key);
-                if (mesh != null) {
-                    return mesh;
-                }
-            }
-            return null;
-        }
-
-        public boolean cancel(SectionKey key) {
-            Objects.requireNonNull(key, "key");
-            SectionTriangleMesh removed = meshes.remove(key);
-            if (removed == null) {
-                return false;
-            }
-            cancelledSections++;
-            pendingTriangles -= removed.triangleCount();
-            pendingBytes -= removed.estimatedBytes();
-            return true;
-        }
-
-        void clear() {
-            if (!meshes.isEmpty()) {
-                cancelledSections += meshes.size();
-            }
-            meshes.clear();
-            pendingTriangles = 0L;
-            pendingBytes = 0L;
-        }
-
-        public boolean isEmpty() {
-            return meshes.isEmpty();
-        }
-
-        public int size() {
-            return meshes.size();
-        }
-
-        Set<SectionKey> snapshotKeys() {
-            return Set.copyOf(meshes.keySet());
-        }
-
-        public long pendingTriangles() {
-            return pendingTriangles;
-        }
-
-        public long pendingBytes() {
-            return pendingBytes;
-        }
-
-        public long enqueuedSections() {
-            return enqueuedSections;
-        }
-
-        public long replacedSections() {
-            return replacedSections;
-        }
-
-        public long cancelledSections() {
-            return cancelledSections;
-        }
-
-        public long evictedSections() {
-            return evictedSections;
-        }
-
-        private void evictOldestUntilWithinBudget(SectionKey newestKey) {
-            while ((meshes.size() > sectionCapacity || pendingBytes > maxBytes) && meshes.size() > 1) {
-                Iterator<Map.Entry<SectionKey, SectionTriangleMesh>> iterator = meshes.entrySet().iterator();
-                if (!iterator.hasNext()) {
-                    return;
-                }
-                Map.Entry<SectionKey, SectionTriangleMesh> eldest = iterator.next();
-                if (eldest.getKey().equals(newestKey) && iterator.hasNext()) {
-                    eldest = iterator.next();
-                }
-                SectionTriangleMesh evicted = eldest.getValue();
-                iterator.remove();
-                pendingTriangles -= evicted.triangleCount();
-                pendingBytes -= evicted.estimatedBytes();
-                evictedSections++;
-            }
-        }
-
-        private static int nextPowerOfTwoSaturated(int value) {
-            if (value <= 1) {
-                return 1;
-            }
-            if (value > 1 << 30) {
-                return Integer.MAX_VALUE;
-            }
-            return 1 << (32 - Integer.numberOfLeadingZeros(value - 1));
+            super(maxSections, maxBytes);
         }
     }
 
@@ -4877,6 +4575,10 @@ public final class RtSectionBlasCache implements AutoCloseable {
         private final Map<SectionKey, SectionTriangleMesh> asyncOwners = new HashMap<>();
 
         public boolean enqueueIfUnowned(SectionTriangleMesh mesh, PendingBuildQueue queue) {
+            return enqueueIfUnowned(mesh, (RtPendingBlasBuildQueue) queue);
+        }
+
+        boolean enqueueIfUnowned(SectionTriangleMesh mesh, RtPendingBlasBuildQueue queue) {
             Objects.requireNonNull(mesh, "mesh");
             Objects.requireNonNull(queue, "queue");
             if (queue.owns(mesh) || asyncOwners.get(mesh.key()) == mesh) {
@@ -4887,6 +4589,10 @@ public final class RtSectionBlasCache implements AutoCloseable {
         }
 
         public boolean ownsSection(SectionKey key, PendingBuildQueue queue) {
+            return ownsSection(key, (RtPendingBlasBuildQueue) queue);
+        }
+
+        boolean ownsSection(SectionKey key, RtPendingBlasBuildQueue queue) {
             Objects.requireNonNull(key, "key");
             Objects.requireNonNull(queue, "queue");
             return queue.contains(key) || asyncOwners.containsKey(key);

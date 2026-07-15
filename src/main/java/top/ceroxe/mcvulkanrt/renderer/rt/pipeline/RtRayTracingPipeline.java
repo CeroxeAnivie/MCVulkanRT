@@ -95,35 +95,46 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     private static final int HIT_GROUPS = 1;
     private static final int CALLABLE_GROUPS = 0;
     private static final int GROUP_COUNT = RAYGEN_GROUPS + MISS_GROUPS + HIT_GROUPS + CALLABLE_GROUPS;
-    private static final int MIN_FRAME_RESOURCE_RING_SIZE = 2;
-    private static final int DEFAULT_FRAME_RESOURCE_RING_SIZE = 3;
-    private static final int DEFAULT_GPU_SHARED_FRAME_RESOURCE_RING_SIZE = 12;
-    private static final int MAX_FRAME_RESOURCE_RING_SIZE = 24;
-    private static final int DESCRIPTOR_SETS_PER_FRAME_SLOT = 2;
+    private static final int MIN_FRAME_RESOURCE_RING_SIZE =
+            RtFrameDispatchPolicy.MIN_FRAME_RESOURCE_RING_SIZE;
+    private static final int DESCRIPTOR_SETS_PER_FRAME_SLOT =
+            RtFrameDispatchPolicy.DESCRIPTOR_SETS_PER_FRAME_SLOT;
     private static final int MAX_UPDATE_BUFFER_BYTES = 65_536;
     private static final int BOOTSTRAP_OUTPUT_WIDTH = 64;
     private static final int BOOTSTRAP_OUTPUT_HEIGHT = 64;
-    private static final int DEFAULT_FRAME_OUTPUT_WIDTH = 320;
-    private static final int DEFAULT_FRAME_OUTPUT_HEIGHT = 180;
-    private static final int DEFAULT_VISIBLE_FRAME_OUTPUT_WIDTH = 854;
-    private static final int DEFAULT_VISIBLE_FRAME_OUTPUT_HEIGHT = 480;
+    private static final int DEFAULT_FRAME_OUTPUT_WIDTH = RtFrameDispatchPolicy.DEFAULT_FRAME_OUTPUT_WIDTH;
+    private static final int DEFAULT_FRAME_OUTPUT_HEIGHT = RtFrameDispatchPolicy.DEFAULT_FRAME_OUTPUT_HEIGHT;
+    private static final int DEFAULT_VISIBLE_FRAME_OUTPUT_WIDTH =
+            RtFrameDispatchPolicy.DEFAULT_VISIBLE_FRAME_OUTPUT_WIDTH;
+    private static final int DEFAULT_VISIBLE_FRAME_OUTPUT_HEIGHT =
+            RtFrameDispatchPolicy.DEFAULT_VISIBLE_FRAME_OUTPUT_HEIGHT;
+    private static final int DEFAULT_FRAME_MAX_PIXELS = RtFrameDispatchPolicy.DEFAULT_FRAME_MAX_PIXELS;
+    private static final int DEFAULT_BACKGROUND_PRIMARY_RAY_UPSCALE_FACTOR =
+            RtFrameDispatchPolicy.DEFAULT_BACKGROUND_PRIMARY_RAY_UPSCALE_FACTOR;
+    private static final int DEFAULT_VISIBLE_PRIMARY_RAY_UPSCALE_FACTOR =
+            RtFrameDispatchPolicy.DEFAULT_VISIBLE_PRIMARY_RAY_UPSCALE_FACTOR;
+    private static final int MAX_PRIMARY_RAY_UPSCALE_FACTOR =
+            RtFrameDispatchPolicy.MAX_PRIMARY_RAY_UPSCALE_FACTOR;
     /*
      * The shared presentation target and visible primary rays must have the
      * same extent. Upscaling a quarter-resolution trace makes the RT takeover
      * visibly blurry even when Vulkan/OpenGL interop is otherwise correct.
      */
-    private static final int DEFAULT_FRAME_MAX_PIXELS = Integer.MAX_VALUE;
-    private static final int DEFAULT_BACKGROUND_PRIMARY_RAY_UPSCALE_FACTOR = 1;
-    private static final int DEFAULT_VISIBLE_PRIMARY_RAY_UPSCALE_FACTOR = 1;
-    private static final int MAX_PRIMARY_RAY_UPSCALE_FACTOR = 8;
-    static final int DEFAULT_FRAME_DISPATCH_INTERVAL = 8;
-    static final int DEFAULT_VISUAL_EXPERIMENT_FRAME_DISPATCH_INTERVAL = 1;
-    static final int DEFAULT_GPU_SHARED_PRESENTATION_FRAME_DISPATCH_INTERVAL = 1;
-    static final int DEFAULT_GPU_SHARED_PRESENTATION_MAX_PENDING_FRAMES = 3;
-    static final int DEFAULT_EXPLICIT_FRAME_READBACK_INTERVAL = 1;
-    static final int DEFAULT_PRESENTATION_DIAGNOSTIC_READBACK_INTERVAL = 4;
-    static final int DEFAULT_VISUAL_EXPERIMENT_READBACK_INTERVAL = 1;
-    static final int DEFAULT_GPU_SHARED_VISUAL_DIAGNOSTIC_READBACK_INTERVAL = 1_000_000;
+    static final int DEFAULT_FRAME_DISPATCH_INTERVAL = RtFrameDispatchPolicy.DEFAULT_FRAME_DISPATCH_INTERVAL;
+    static final int DEFAULT_VISUAL_EXPERIMENT_FRAME_DISPATCH_INTERVAL =
+            RtFrameDispatchPolicy.DEFAULT_VISUAL_EXPERIMENT_FRAME_DISPATCH_INTERVAL;
+    static final int DEFAULT_GPU_SHARED_PRESENTATION_FRAME_DISPATCH_INTERVAL =
+            RtFrameDispatchPolicy.DEFAULT_GPU_SHARED_PRESENTATION_FRAME_DISPATCH_INTERVAL;
+    static final int DEFAULT_GPU_SHARED_PRESENTATION_MAX_PENDING_FRAMES =
+            RtFrameDispatchPolicy.DEFAULT_GPU_SHARED_PRESENTATION_MAX_PENDING_FRAMES;
+    static final int DEFAULT_EXPLICIT_FRAME_READBACK_INTERVAL =
+            RtFrameDispatchPolicy.DEFAULT_EXPLICIT_FRAME_READBACK_INTERVAL;
+    static final int DEFAULT_PRESENTATION_DIAGNOSTIC_READBACK_INTERVAL =
+            RtFrameDispatchPolicy.DEFAULT_PRESENTATION_DIAGNOSTIC_READBACK_INTERVAL;
+    static final int DEFAULT_VISUAL_EXPERIMENT_READBACK_INTERVAL =
+            RtFrameDispatchPolicy.DEFAULT_VISUAL_EXPERIMENT_READBACK_INTERVAL;
+    static final int DEFAULT_GPU_SHARED_VISUAL_DIAGNOSTIC_READBACK_INTERVAL =
+            RtFrameDispatchPolicy.DEFAULT_GPU_SHARED_VISUAL_DIAGNOSTIC_READBACK_INTERVAL;
     private static final int PRESENTATION_GATE_PROBE_INTERVAL = 60;
     private static final boolean TAKEOVER_FLIGHT_RECORDER_ENABLED =
             Boolean.getBoolean("mcvulkanrt.takeoverFlightRecorder.enabled");
@@ -206,7 +217,8 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     private static final int PARTICLE_TILE_RANGES_RECORD = PARTICLE_TILE_INFO_RECORD + 1;
     private static final int PARTICLE_TILE_INDICES_RECORD = PARTICLE_TILE_RANGES_RECORD + PARTICLE_TILE_COUNT;
     private static final int MATERIAL_LOOKUP_STAGE_FLAGS =
-            KHRRayTracingPipeline.VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR
+            KHRRayTracingPipeline.VK_SHADER_STAGE_RAYGEN_BIT_KHR
+                    | KHRRayTracingPipeline.VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR
                     | KHRRayTracingPipeline.VK_SHADER_STAGE_ANY_HIT_BIT_KHR;
     private static final int DYNAMIC_SCENE_STAGE_FLAGS =
             KHRRayTracingPipeline.VK_SHADER_STAGE_RAYGEN_BIT_KHR
@@ -1441,12 +1453,29 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         if (closed || slot == null || latestCompletedFrameStateSequence != requiredFrameStateSequence) {
             return null;
         }
+        return directCopySource(slot, requiredFrameStateSequence);
+    }
+
+    /**
+     * Returns the slot protected by presentation ownership, not the newest
+     * completed slot. The renderer may keep producing later incomplete scene
+     * generations while this image remains the only valid visual front.
+     */
+    public synchronized DirectCopySource presentedOutputForMinecraftPresentation() {
+        FrameSlot slot = presentedFrameSlot;
+        if (closed || slot == null || slot.completedFrameStateSequence() < 0L) {
+            return null;
+        }
+        return directCopySource(slot, slot.completedFrameStateSequence());
+    }
+
+    private static DirectCopySource directCopySource(FrameSlot slot, long frameStateSequence) {
         int layout = slot.imageLayout();
         if (layout != VK10.VK_IMAGE_LAYOUT_GENERAL && layout != VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
             throw new IllegalStateException("completed RT output is not in GENERAL layout: "
                     + imageLayoutName(layout));
         }
-        return new DirectCopySource(requiredFrameStateSequence, slot.outputImage(), layout);
+        return new DirectCopySource(frameStateSequence, slot.outputImage(), layout);
     }
 
     public synchronized boolean deferMinecraftVulkanPresentation(long requiredFrameStateSequence) {
@@ -3606,7 +3635,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                         buffer,
                         particle.rgba8(),
                         particle.kind().ordinal(),
-                        particle.textureKey(),
+                        particle.textureId(),
                         Float.floatToRawIntBits(particle.ageFraction())
                 );
         }
@@ -3661,7 +3690,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                         beam.rgba8(),
                         beam.kind().ordinal(),
                         beam.textureKey(),
-                        beam.additive() ? 1 : 0
+                        beam.packedLight()
                 );
         }
         buffer.position(LOCAL_LIGHT_POSITION_RECORD * 16);
@@ -4665,54 +4694,21 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     }
 
     static int descriptorSetCountForFrameSlots(int frameSlotCount) {
-        if (frameSlotCount <= 0) {
-            throw new IllegalArgumentException("frameSlotCount must be positive");
-        }
-        return Math.multiplyExact(frameSlotCount, DESCRIPTOR_SETS_PER_FRAME_SLOT);
+        return RtFrameDispatchPolicy.descriptorSetCountForFrameSlots(frameSlotCount);
     }
 
     static long frameBoundResourceRetirementGeneration(
             long activeDescriptorGeneration,
             long oldestPendingDescriptorGeneration
     ) {
-        if (activeDescriptorGeneration <= 0L) {
-            throw new IllegalArgumentException("activeDescriptorGeneration must be positive");
-        }
-        if (oldestPendingDescriptorGeneration < -1L || oldestPendingDescriptorGeneration == 0L) {
-            throw new IllegalArgumentException("oldestPendingDescriptorGeneration must be -1 or positive");
-        }
-        if (oldestPendingDescriptorGeneration > activeDescriptorGeneration) {
-            throw new IllegalArgumentException("pending descriptor generation cannot exceed the active generation");
-        }
-        return oldestPendingDescriptorGeneration < 0L
-                ? activeDescriptorGeneration
-                : oldestPendingDescriptorGeneration - 1L;
+        return RtFrameDispatchPolicy.frameBoundResourceRetirementGeneration(
+                activeDescriptorGeneration,
+                oldestPendingDescriptorGeneration
+        );
     }
 
     static int stageableDescriptorIndex(long[] descriptorGenerations, int inFlightDescriptorIndex) {
-        Objects.requireNonNull(descriptorGenerations, "descriptorGenerations");
-        if (descriptorGenerations.length < DESCRIPTOR_SETS_PER_FRAME_SLOT) {
-            throw new IllegalArgumentException("descriptor generation bank must be double buffered");
-        }
-        if (inFlightDescriptorIndex < -1 || inFlightDescriptorIndex >= descriptorGenerations.length) {
-            throw new IllegalArgumentException("inFlightDescriptorIndex is outside the descriptor generation bank");
-        }
-        int selectedIndex = -1;
-        long oldestGeneration = Long.MAX_VALUE;
-        for (int descriptorIndex = 0; descriptorIndex < descriptorGenerations.length; descriptorIndex++) {
-            long generation = descriptorGenerations[descriptorIndex];
-            if (generation <= 0L) {
-                throw new IllegalArgumentException("descriptor generations must be positive");
-            }
-            if (descriptorIndex == inFlightDescriptorIndex) {
-                continue;
-            }
-            if (selectedIndex < 0 || generation < oldestGeneration) {
-                selectedIndex = descriptorIndex;
-                oldestGeneration = generation;
-            }
-        }
-        return selectedIndex;
+        return RtFrameDispatchPolicy.stageableDescriptorIndex(descriptorGenerations, inFlightDescriptorIndex);
     }
 
     static int frameResourceRingSizeByProperties() {
@@ -4724,35 +4720,12 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             boolean renderReplacementEnabled,
             boolean visualOutputExperimentEnabled
     ) {
-        int configuredRingSize = positiveOptionalIntProperty(FRAME_RESOURCE_RING_SIZE_PROPERTY);
-        int requestedRingSize = configuredRingSize == 0
-                ? defaultFrameResourceRingSize(
-                        gpuSharedPresentationEnabled,
-                        renderReplacementEnabled,
-                        visualOutputExperimentEnabled
-                )
-                : configuredRingSize;
-        return Math.max(MIN_FRAME_RESOURCE_RING_SIZE, Math.min(MAX_FRAME_RESOURCE_RING_SIZE, requestedRingSize));
-    }
-
-    private static int defaultFrameResourceRingSize(
-            boolean gpuSharedPresentationEnabled,
-            boolean renderReplacementEnabled,
-            boolean visualOutputExperimentEnabled
-    ) {
-        if (gpuSharedPresentationEnabled && (renderReplacementEnabled || visualOutputExperimentEnabled)) {
-            /*
-             * The visible GPU-shared path has three independent consumers of the
-             * same resource family: the GPU writer, the OpenGL presenter, and the
-             * stable front buffer held across transient scene gates. A shallow
-             * ring makes those roles fight each other and turns normal MC chunk or
-             * material churn into skipped submissions. Keep the non-presentation
-             * default small, but give the real replacement path enough resident
-             * images to behave like an RDG external-resource queue.
-             */
-            return DEFAULT_GPU_SHARED_FRAME_RESOURCE_RING_SIZE;
-        }
-        return DEFAULT_FRAME_RESOURCE_RING_SIZE;
+        return RtFrameDispatchPolicy.frameResourceRingSize(
+                positiveOptionalIntProperty(FRAME_RESOURCE_RING_SIZE_PROPERTY),
+                gpuSharedPresentationEnabled,
+                renderReplacementEnabled,
+                visualOutputExperimentEnabled
+        );
     }
 
     static int maxPendingFrameSubmissionsByProperties(
@@ -4761,37 +4734,13 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             boolean visualOutputExperimentEnabled,
             int frameResourceRingSize
     ) {
-        if (frameResourceRingSize <= 0) {
-            throw new IllegalArgumentException("frameResourceRingSize must be positive");
-        }
-        int configuredMaxPending = positiveOptionalIntProperty(FRAME_MAX_PENDING_SUBMISSIONS_PROPERTY);
-        int requestedMaxPending = configuredMaxPending == 0
-                ? defaultMaxPendingFrameSubmissions(
-                        gpuSharedPresentationEnabled,
-                        renderReplacementEnabled,
-                        visualOutputExperimentEnabled,
-                        frameResourceRingSize
-                )
-                : configuredMaxPending;
-        return Math.max(1, Math.min(frameResourceRingSize, requestedMaxPending));
-    }
-
-    private static int defaultMaxPendingFrameSubmissions(
-            boolean gpuSharedPresentationEnabled,
-            boolean renderReplacementEnabled,
-            boolean visualOutputExperimentEnabled,
-            int frameResourceRingSize
-    ) {
-        if (gpuSharedPresentationEnabled && (renderReplacementEnabled || visualOutputExperimentEnabled)) {
-            /*
-             * Match UE's bounded render/RHI overlap rather than serializing the
-             * producer behind one outstanding image. Three resident submissions
-             * keep N, N-1, and the next writable frame independent while the
-             * presentation bridge always selects the latest completed image.
-             */
-            return Math.min(DEFAULT_GPU_SHARED_PRESENTATION_MAX_PENDING_FRAMES, frameResourceRingSize);
-        }
-        return frameResourceRingSize;
+        return RtFrameDispatchPolicy.maxPendingFrameSubmissions(
+                positiveOptionalIntProperty(FRAME_MAX_PENDING_SUBMISSIONS_PROPERTY),
+                gpuSharedPresentationEnabled,
+                renderReplacementEnabled,
+                visualOutputExperimentEnabled,
+                frameResourceRingSize
+        );
     }
 
     static FrameOutputConfig frameOutputConfigByProperties(boolean followsRenderTarget) {
@@ -4828,39 +4777,19 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             boolean followsRenderTarget,
             int primaryRayUpscaleFactor
     ) {
-        if (configuredWidth < 0 || configuredHeight < 0) {
-            throw new IllegalArgumentException("configured output dimensions must not be negative");
-        }
-        if (maxPixels <= 0) {
-            throw new IllegalArgumentException("maxPixels must be positive");
-        }
-        if (primaryRayUpscaleFactor <= 0 || primaryRayUpscaleFactor > MAX_PRIMARY_RAY_UPSCALE_FACTOR) {
-            throw new IllegalArgumentException(
-                    "primaryRayUpscaleFactor must be within 1.." + MAX_PRIMARY_RAY_UPSCALE_FACTOR
-            );
-        }
-        if (followsRenderTarget && primaryRayUpscaleFactor != 1) {
-            throw new IllegalArgumentException(
-                    "visible RT output must trace at native resolution; primaryRayUpscaleFactor must be 1"
-            );
-        }
-        int fixedWidth = configuredWidth;
-        int fixedHeight = configuredHeight;
-        if (fixedWidth > 0 && fixedHeight == 0) {
-            fixedHeight = Math.max(1, Math.round(fixedWidth * (DEFAULT_FRAME_OUTPUT_HEIGHT / (float) DEFAULT_FRAME_OUTPUT_WIDTH)));
-        } else if (fixedHeight > 0 && fixedWidth == 0) {
-            fixedWidth = Math.max(1, Math.round(fixedHeight * (DEFAULT_FRAME_OUTPUT_WIDTH / (float) DEFAULT_FRAME_OUTPUT_HEIGHT)));
-        }
-
-        boolean fixed = fixedWidth > 0 && fixedHeight > 0;
-        int defaultWidth = followsRenderTarget ? DEFAULT_VISIBLE_FRAME_OUTPUT_WIDTH : DEFAULT_FRAME_OUTPUT_WIDTH;
-        int defaultHeight = followsRenderTarget ? DEFAULT_VISIBLE_FRAME_OUTPUT_HEIGHT : DEFAULT_FRAME_OUTPUT_HEIGHT;
-        return new FrameOutputConfig(
-                fixed ? fixedWidth : defaultWidth,
-                fixed ? fixedHeight : defaultHeight,
+        RtFrameDispatchPolicy.OutputConfig config = RtFrameDispatchPolicy.outputConfig(
+                configuredWidth,
+                configuredHeight,
                 maxPixels,
-                followsRenderTarget && !fixed,
+                followsRenderTarget,
                 primaryRayUpscaleFactor
+        );
+        return new FrameOutputConfig(
+                config.width(),
+                config.height(),
+                config.maxPixels(),
+                config.followsRenderTarget(),
+                config.primaryRayUpscaleFactor()
         );
     }
 
@@ -4883,11 +4812,13 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             boolean renderReplacementEnabled,
             boolean visualOutputExperimentEnabled
     ) {
-        return frameReadbackEnabled
-                || presentationEnabled
-                || gpuSharedPresentationEnabled
-                || renderReplacementEnabled
-                || visualOutputExperimentEnabled;
+        return RtFrameDispatchPolicy.shouldFollowRenderTargetForOutput(
+                frameReadbackEnabled,
+                presentationEnabled,
+                gpuSharedPresentationEnabled,
+                renderReplacementEnabled,
+                visualOutputExperimentEnabled
+        );
     }
 
     static int frameDispatchIntervalByProperties(
@@ -4896,26 +4827,13 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             boolean visualOutputExperimentEnabled,
             boolean gpuSharedPresentationEnabled
     ) {
-        int configuredInterval = positiveOptionalIntProperty(FRAME_DISPATCH_INTERVAL_PROPERTY);
-        if (configuredInterval > 0) {
-            return configuredInterval;
-        }
-        if (gpuSharedPresentationEnabled && (renderReplacementEnabled || visualOutputExperimentEnabled)) {
-            /*
-             * Render replacement is the actual visible world path.  It may reuse
-             * a completed shared image while the one-slot async producer is busy,
-             * but it still needs to attempt a fresh frame for every camera sample
-             * so mouse motion cannot age the front buffer into the stale fence.
-             */
-            return DEFAULT_GPU_SHARED_PRESENTATION_FRAME_DISPATCH_INTERVAL;
-        }
-        if (gpuSharedPresentationEnabled) {
-            return DEFAULT_GPU_SHARED_PRESENTATION_FRAME_DISPATCH_INTERVAL;
-        }
-        if (frameReadbackEnabled && (renderReplacementEnabled || visualOutputExperimentEnabled)) {
-            return DEFAULT_VISUAL_EXPERIMENT_FRAME_DISPATCH_INTERVAL;
-        }
-        return DEFAULT_FRAME_DISPATCH_INTERVAL;
+        return RtFrameDispatchPolicy.frameDispatchInterval(
+                positiveOptionalIntProperty(FRAME_DISPATCH_INTERVAL_PROPERTY),
+                frameReadbackEnabled,
+                renderReplacementEnabled,
+                visualOutputExperimentEnabled,
+                gpuSharedPresentationEnabled
+        );
     }
 
     static boolean shouldBypassFrameDispatchInterval(boolean presentationEligible) {
@@ -4936,31 +4854,16 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             long newestPendingFrameStateSequence,
             int frameDispatchInterval
     ) {
-        if (frameStateSequence < 0L) {
-            throw new IllegalArgumentException("frameStateSequence must not be negative");
-        }
-        if (latestCompletedFrameStateSequence < -1L) {
-            throw new IllegalArgumentException("latestCompletedFrameStateSequence must be -1 or greater");
-        }
-        if (newestPendingFrameStateSequence < -1L) {
-            throw new IllegalArgumentException("newestPendingFrameStateSequence must be -1 or greater");
-        }
-        long newestSubmittedSequence = Math.max(latestCompletedFrameStateSequence, newestPendingFrameStateSequence);
-        if (newestSubmittedSequence < 0L) {
-            return true;
-        }
-        if (newestSubmittedSequence > frameStateSequence) {
-            return false;
-        }
-        return frameStateSequence - newestSubmittedSequence >= presentationFreshnessDispatchWatermark(frameDispatchInterval);
+        return RtFrameDispatchPolicy.shouldDispatchForPresentationFreshness(
+                frameStateSequence,
+                latestCompletedFrameStateSequence,
+                newestPendingFrameStateSequence,
+                frameDispatchInterval
+        );
     }
 
     static long presentationFreshnessDispatchWatermark(int frameDispatchInterval) {
-        if (frameDispatchInterval <= 0) {
-            throw new IllegalArgumentException("frameDispatchInterval must be positive");
-        }
-        long safetyFrames = Math.max(2L, Math.min(6L, frameDispatchInterval * 2L));
-        return Math.max(1L, RtPresentationBridge.MAX_SHARED_FRAME_SEQUENCE_LAG - safetyFrames);
+        return RtFrameDispatchPolicy.presentationFreshnessDispatchWatermark(frameDispatchInterval);
     }
 
     static int frameReadbackIntervalByProperties(
@@ -4970,31 +4873,14 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             boolean renderReplacementEnabled,
             boolean visualOutputExperimentEnabled
     ) {
-        int configuredInterval = positiveOptionalIntProperty(FRAME_READBACK_INTERVAL_PROPERTY);
-        if (configuredInterval > 0) {
-            return configuredInterval;
-        }
-        if (explicitReadbackEnabled
-                && gpuSharedPresentationEnabled
-                && (visualOutputExperimentEnabled || renderReplacementEnabled)) {
-            /*
-             * Requiring a runtime snapshot should prove the diagnostic path once,
-             * not turn the real GPU-shared presentation path into a per-frame
-             * PCIe/JVM readback loop. Sustained visual smoke is judged from the
-             * shared-image present counters and frame timing.
-             */
-            return DEFAULT_GPU_SHARED_VISUAL_DIAGNOSTIC_READBACK_INTERVAL;
-        }
-        if (explicitReadbackEnabled) {
-            return DEFAULT_EXPLICIT_FRAME_READBACK_INTERVAL;
-        }
-        if (visualOutputExperimentEnabled || renderReplacementEnabled) {
-            return DEFAULT_VISUAL_EXPERIMENT_READBACK_INTERVAL;
-        }
-        if (presentationEnabled && !gpuSharedPresentationEnabled) {
-            return DEFAULT_PRESENTATION_DIAGNOSTIC_READBACK_INTERVAL;
-        }
-        return DEFAULT_EXPLICIT_FRAME_READBACK_INTERVAL;
+        return RtFrameDispatchPolicy.frameReadbackInterval(
+                positiveOptionalIntProperty(FRAME_READBACK_INTERVAL_PROPERTY),
+                explicitReadbackEnabled,
+                presentationEnabled,
+                gpuSharedPresentationEnabled,
+                renderReplacementEnabled,
+                visualOutputExperimentEnabled
+        );
     }
 
     static boolean shouldCaptureFrameReadback(
@@ -5002,15 +4888,11 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             long completedFrameDispatches,
             int frameReadbackInterval
     ) {
-        if (completedFrameDispatches < 0L) {
-            throw new IllegalArgumentException("completedFrameDispatches must not be negative");
-        }
-        if (frameReadbackInterval <= 0) {
-            throw new IllegalArgumentException("frameReadbackInterval must be positive");
-        }
-        return frameReadbackEnabled
-                && (completedFrameDispatches == 0L
-                || completedFrameDispatches % frameReadbackInterval == frameReadbackInterval - 1L);
+        return RtFrameDispatchPolicy.shouldCaptureFrameReadback(
+                frameReadbackEnabled,
+                completedFrameDispatches,
+                frameReadbackInterval
+        );
     }
 
     static boolean shouldCaptureFrameReadback(
@@ -5020,36 +4902,13 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             long frameStateSequence,
             long lastReadbackFrameStateSequence
     ) {
-        if (completedFrameDispatches < 0L) {
-            throw new IllegalArgumentException("completedFrameDispatches must not be negative");
-        }
-        if (frameReadbackInterval <= 0) {
-            throw new IllegalArgumentException("frameReadbackInterval must be positive");
-        }
-        if (lastReadbackFrameStateSequence < -1L) {
-            throw new IllegalArgumentException("lastReadbackFrameStateSequence must be -1 or greater");
-        }
-        if (!frameReadbackEnabled) {
-            return false;
-        }
-        if (completedFrameDispatches == 0L) {
-            return true;
-        }
-        if (lastReadbackFrameStateSequence < 0L) {
-            return true;
-        }
-        if (frameStateSequence >= 0L
-                && frameStateSequence - lastReadbackFrameStateSequence >= frameReadbackInterval) {
-            /*
-             * Dispatch-count cadence is cheap, but MC frame-state sequences can jump
-             * after long initial readiness pumps or scene mutation bursts. Without
-             * this sequence-age guard, the completed GPU frame can be current while
-             * the diagnostic snapshot remains thousands of gameplay frames behind.
-             */
-            return true;
-        }
-        return frameReadbackEnabled
-                && completedFrameDispatches % frameReadbackInterval == frameReadbackInterval - 1L;
+        return RtFrameDispatchPolicy.shouldCaptureFrameReadback(
+                frameReadbackEnabled,
+                completedFrameDispatches,
+                frameReadbackInterval,
+                frameStateSequence,
+                lastReadbackFrameStateSequence
+        );
     }
 
     static boolean shouldEnableFrameReadback(
@@ -5058,9 +4917,12 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             boolean gpuSharedPresentationEnabled,
             boolean renderReplacementEnabled
     ) {
-        return explicitReadbackEnabled
-                || (presentationEnabled && !gpuSharedPresentationEnabled)
-                || (renderReplacementEnabled && !gpuSharedPresentationEnabled);
+        return RtFrameDispatchPolicy.shouldEnableFrameReadback(
+                explicitReadbackEnabled,
+                presentationEnabled,
+                gpuSharedPresentationEnabled,
+                renderReplacementEnabled
+        );
     }
 
     static boolean shouldRequirePresentationEligibleForFrameDispatch(
@@ -5069,19 +4931,16 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             boolean gpuSharedPresentationEnabled,
             boolean renderReplacementEnabled
     ) {
-        return !explicitReadbackEnabled
-                && !renderReplacementEnabled
-                && (presentationEnabled || gpuSharedPresentationEnabled);
+        return RtFrameDispatchPolicy.shouldRequirePresentationEligibleForFrameDispatch(
+                explicitReadbackEnabled,
+                presentationEnabled,
+                gpuSharedPresentationEnabled,
+                renderReplacementEnabled
+        );
     }
 
     static boolean shouldDispatchPresentationGateProbe(long observedFrameStates, int probeInterval) {
-        if (observedFrameStates <= 0L) {
-            throw new IllegalArgumentException("observedFrameStates must be positive");
-        }
-        if (probeInterval <= 0) {
-            throw new IllegalArgumentException("probeInterval must be positive");
-        }
-        return observedFrameStates == 1L || observedFrameStates % probeInterval == 0L;
+        return RtFrameDispatchPolicy.shouldDispatchPresentationGateProbe(observedFrameStates, probeInterval);
     }
 
     static boolean externalFrameSemaphoreEnabled() {

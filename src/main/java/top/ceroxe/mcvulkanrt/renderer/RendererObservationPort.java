@@ -5,6 +5,7 @@ import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverBridgeTel
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
 
 import java.util.List;
 import java.util.Set;
@@ -58,7 +59,7 @@ public interface RendererObservationPort {
     void onBlockMutation(int blockX, int blockY, int blockZ, boolean changed);
     void onChunkPacketReplacement(int chunkX, int chunkZ);
     void onChunkUnload(int chunkX, int chunkZ);
-    void onResidentChunkKeyDelta(Set<ChunkKey> enteredChunks, Set<ChunkKey> leftChunks);
+    void onTerrainResidency(TerrainResidencySnapshot snapshot);
 
     boolean tryReplaceLevelRender(RenderTarget mainRenderTarget);
     boolean presentDeferredMinecraftVulkanFrame(RenderTarget mainRenderTarget);

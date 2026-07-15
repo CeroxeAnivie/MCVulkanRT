@@ -456,6 +456,7 @@ public final class DynamicRenderSceneCollectorSelfTest {
                 0.08F,
                 rgba8,
                 0,
+                0x00F0_00F0,
                 true
         );
     }

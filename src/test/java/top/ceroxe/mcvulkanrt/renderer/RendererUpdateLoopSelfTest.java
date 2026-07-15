@@ -39,6 +39,8 @@ public final class RendererUpdateLoopSelfTest {
         periodicallyDrainsOldestSectionToAvoidCameraPriorityStarvation();
         keepsBackpressuredRequeuesEligibleForFairDrain();
         coalescesBootstrapNeighborLaneUntilDirectWorkSettles();
+        coalescesSuccessorNeighborLaneWithoutStarvingBackgroundDirectWork();
+        backfillAccountsForPendingAndSubmittedTerrainWork();
         streamsGeometryBeforePendingChunkNeighborsSettle();
         preservesBatchSourceAcrossPendingWorkSplitsAndRequeues();
         keepsPumpingPendingWorkOnEmptySceneFrames();
@@ -665,6 +667,56 @@ public final class RendererUpdateLoopSelfTest {
                 "settled neighbor lane must publish only the latest coalesced source");
         require(work.pendingSectionSnapshots() == 0,
                 "settled neighbor lane must make forward progress after direct work clears");
+    }
+
+    private static void coalescesSuccessorNeighborLaneWithoutStarvingBackgroundDirectWork() {
+        RendererUpdateLoop.PendingSceneWork work = new RendererUpdateLoop.PendingSceneWork();
+        SectionVoxelSnapshot foregroundDirect = filledSection(new SectionKey(4, 4, 4), 123);
+        SectionVoxelSnapshot foregroundNeighbor = filledSection(new SectionKey(5, 4, 4), 124);
+        SectionVoxelSnapshot backgroundDirect = filledSection(new SectionKey(20, 4, 20), 125);
+        work.ingest(batchWithSectionSources(Map.of(
+                foregroundDirect, SceneUpdateBatch.sourceFlagsForDirectContent(
+                        SceneUpdateBatch.sourceFlagsForChunkStreaming()
+                ),
+                foregroundNeighbor, SceneUpdateBatch.sourceFlagsForNeighborDependency(
+                        SceneUpdateBatch.sourceFlagsForChunkStreaming()
+                ),
+                backgroundDirect, SceneUpdateBatch.sourceFlagsForDirectContent(
+                        SceneUpdateBatch.sourceFlagsForChunkStreaming()
+                )
+        )));
+
+        Set<SectionKey> successor = Set.of(foregroundDirect.key(), foregroundNeighbor.key());
+        RendererFrameState frame = frameStateAt(48L, 64.0D, 72.0D, 64.0D);
+        SceneUpdateBatch direct = work.drainFrame(8, frame, successor, true, false, false);
+        require(direct.sectionSnapshots().keySet().equals(Set.of(foregroundDirect.key())),
+                "successor scheduling must build direct foreground content before transitional neighbors");
+
+        SceneUpdateBatch held = work.drainFrame(8, frame, successor, true, true, false);
+        require(held.sectionSnapshots().isEmpty(),
+                "an in-flight direct successor build must retain neighbor-only work for coalescing");
+        require(work.pendingSectionSnapshots() == 2,
+                "foreground neighbor and unrelated background direct work must remain queued");
+
+        SceneUpdateBatch settled = work.drainFrame(8, frame, successor, true, false, false);
+        require(settled.sectionSnapshots().containsKey(foregroundNeighbor.key()),
+                "successor neighbor work must progress once its direct foreground build settles");
+        require(settled.sectionSnapshots().containsKey(backgroundDirect.key()),
+                "background direct work must resume in the same settled drain instead of starving");
+    }
+
+    private static void backfillAccountsForPendingAndSubmittedTerrainWork() {
+        SectionKey nativeOwned = new SectionKey(30, 4, 30);
+        SectionKey pending = new SectionKey(31, 4, 30);
+        SectionKey submitted = new SectionKey(32, 4, 30);
+        SectionKey missing = new SectionKey(33, 4, 30);
+        Set<SectionKey> accounted = RendererCore.accountedTerrainSections(
+                Set.of(nativeOwned), Set.of(pending), Set.of(submitted)
+        );
+        require(RendererCore.missingNativeTerrainSections(
+                        Set.of(nativeOwned, pending, submitted, missing), accounted
+                ).equals(Set.of(missing)),
+                "backfill must not requeue work already owned by native, pending in CPU, or submitted to native");
     }
 
     private static void streamsGeometryBeforePendingChunkNeighborsSettle() {

@@ -3,12 +3,14 @@ package top.ceroxe.mcvulkanrt.bridge;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
+import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAsset;
+import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
-/** Locks frame ownership, nesting, abort, and fallback commit semantics. */
+/** Locks frame ownership, nesting, abort, and real-geometry-only commit semantics. */
 public final class VanillaSubmitCaptureContextSelfTest {
     private static final int PRESSURE_FRAMES = 4096;
     private static final int OWNERS_PER_FRAME = 96;
@@ -17,16 +19,17 @@ public final class VanillaSubmitCaptureContextSelfTest {
     }
 
     public static void main(String[] args) {
-        commitsFallbackOnlyAfterSuccessfulSubmit();
+        doesNotPublishAnalyticFallbackWithoutGeometry();
         abortsFailedSubmitsWithoutLeakingFacts();
         preservesNestedSubmitOrdering();
         rejectsDuplicateRegistrationAndClearsAtFrameStart();
         sustainsFrameLocalOwnerPressure();
         keepsSmokeAggregateWindowsIndependentAndBounded();
+        versionsCustomGeometryPerOwnerSlot();
         System.out.println("VanillaSubmitCaptureContextSelfTest passed");
     }
 
-    private static void commitsFallbackOnlyAfterSuccessfulSubmit() {
+    private static void doesNotPublishAnalyticFallbackWithoutGeometry() {
         ArrayList<DynamicRenderScene.DynamicPrimitive> committed = new ArrayList<>();
         try (VanillaSubmitCaptureContext.TestSinkScope ignored =
                      VanillaSubmitCaptureContext.installTestSink(committed::add)) {
@@ -41,8 +44,8 @@ public final class VanillaSubmitCaptureContextSelfTest {
                 require(committed.isEmpty(), "opening submit must not publish fallback early");
                 session.commit();
             }
-            require(committed.equals(List.of(fallback)),
-                    "successful submit without model geometry must publish exactly one RT fallback");
+            require(committed.isEmpty(),
+                    "successful submit without real geometry must not publish an analytic placeholder");
             require(VanillaSubmitCaptureContext.registeredOwnerCount() == 0,
                     "submit must consume its owner registration");
         }
@@ -82,8 +85,8 @@ public final class VanillaSubmitCaptureContextSelfTest {
                 }
                 outerSession.commit();
             }
-            require(committedIds.equals(List.of(fallbackId(11L), fallbackId(10L))),
-                    "nested submits must close in stack order without owner cross-contamination");
+            require(committedIds.isEmpty(),
+                    "nested submits without real geometry must not leak analytic placeholders");
         }
     }
 
@@ -129,12 +132,12 @@ public final class VanillaSubmitCaptureContextSelfTest {
                         "pressure frame leaked owner registrations");
             }
         }
-        long expected = (long) PRESSURE_FRAMES * OWNERS_PER_FRAME;
-        require(committed.get() == expected, "pressure test lost committed owner facts");
+        long expectedSessions = (long) PRESSURE_FRAMES * OWNERS_PER_FRAME;
+        require(committed.get() == 0L, "pressure test published analytic owner placeholders");
         double elapsedSeconds = (System.nanoTime() - started) / 1_000_000_000.0D;
         System.out.println("Vanilla submit pressure: frames=" + PRESSURE_FRAMES
                 + ", ownersPerFrame=" + OWNERS_PER_FRAME
-                + ", sessionsPerSecond=" + Math.round(expected / elapsedSeconds));
+                + ", sessionsPerSecond=" + Math.round(expectedSessions / elapsedSeconds));
     }
 
     private static void keepsSmokeAggregateWindowsIndependentAndBounded() {
@@ -153,6 +156,52 @@ public final class VanillaSubmitCaptureContextSelfTest {
                 "resetting the owner window after emit must suppress per-frame log storms");
         require(!VanillaSubmitCaptureContext.smokeWindowElapsed(ownerStart, ownerStart - 1L),
                 "a non-monotonic test clock must fail closed");
+    }
+
+    private static void versionsCustomGeometryPerOwnerSlot() {
+        float[] positions = {
+                0.0F, 0.0F, 0.0F,
+                1.0F, 0.0F, 0.0F,
+                1.0F, 1.0F, 0.0F,
+                0.0F, 1.0F, 0.0F
+        };
+        int[] indices = {0, 1, 2, 0, 2, 3};
+        List<DynamicMeshAsset.Face> faces = List.of(
+                new DynamicMeshAsset.Face(FaceDirection.POSITIVE_Z.ordinal(), true)
+        );
+        DynamicMeshAsset first = VanillaSubmitCaptureContext.customGeometryAsset(
+                VanillaSubmitCaptureContext.OwnerKind.ENTITY, 41L, 0, positions, indices, faces
+        );
+        DynamicMeshAsset second = VanillaSubmitCaptureContext.customGeometryAsset(
+                VanillaSubmitCaptureContext.OwnerKind.ENTITY, 41L, 0,
+                positions.clone(), indices.clone(), faces
+        );
+        require(first == second, "unchanged owner geometry slot must reuse its persistent asset object");
+
+        float[] changedPositions = positions.clone();
+        changedPositions[3] = 2.0F;
+        DynamicMeshAsset changed = VanillaSubmitCaptureContext.customGeometryAsset(
+                VanillaSubmitCaptureContext.OwnerKind.ENTITY, 41L, 0,
+                changedPositions, indices, faces
+        );
+        require(changed.id() == first.id(), "changed owner geometry must preserve its persistent asset id");
+        require(changed.revision() == first.revision() + 1L,
+                "changed owner geometry must advance exactly one asset revision");
+
+        DynamicMeshAsset otherOwner = VanillaSubmitCaptureContext.customGeometryAsset(
+                VanillaSubmitCaptureContext.OwnerKind.ENTITY, 42L, 0,
+                changedPositions, indices, faces
+        );
+        require(otherOwner.id() != changed.id(),
+                "different owners must never share mutable custom asset identity");
+        require(otherOwner.revision() == 1L, "a different owner's custom slot must start at revision one");
+
+        DynamicMeshAsset otherOrdinal = VanillaSubmitCaptureContext.customGeometryAsset(
+                VanillaSubmitCaptureContext.OwnerKind.ENTITY, 41L, 1,
+                changedPositions, indices, faces
+        );
+        require(otherOrdinal.id() != changed.id(),
+                "different custom ordinals for one owner must remain independent assets");
     }
 
     private static CameraRenderState camera() {
