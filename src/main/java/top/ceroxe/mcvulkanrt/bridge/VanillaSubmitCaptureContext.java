@@ -14,7 +14,7 @@ import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAsset;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftFramePacingPolicy;
-import top.ceroxe.mcvulkanrt.renderer.RtTakeoverTimeline;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverTimeline;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;

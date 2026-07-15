@@ -7,7 +7,7 @@ import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
-import top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog;
+import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionGeometryCache;

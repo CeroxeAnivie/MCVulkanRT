@@ -10,8 +10,8 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.renderer.RendererCore;
-import top.ceroxe.mcvulkanrt.renderer.RtPresentationBridge;
-import top.ceroxe.mcvulkanrt.renderer.RtSceneCausalityRecorder;
+import top.ceroxe.mcvulkanrt.renderer.presentation.RtPresentationBridge;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtSceneCausalityRecorder;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;

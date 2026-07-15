@@ -2,6 +2,9 @@ package top.ceroxe.mcvulkanrt.renderer;
 
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.diagnostics.HardwarePressureMonitor;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.MinecraftRenderFrameTiming;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtForegroundAdmissionFlightRecorder;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverTimeline;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
@@ -547,7 +550,7 @@ public final class RendererTelemetry {
                 + ", " + latestFrameThrottleState.get();
     }
 
-    static String fpsString(long frameNanos) {
+    public static String fpsString(long frameNanos) {
         if (frameNanos <= 0L) {
             return "0.0";
         }

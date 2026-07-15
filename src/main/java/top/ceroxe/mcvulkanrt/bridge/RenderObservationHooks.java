@@ -37,6 +37,7 @@ import org.joml.Quaternionfc;
 import org.joml.Vector3f;
 import org.joml.Vector4fc;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
+import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractor;
 import top.ceroxe.mcvulkanrt.diagnostics.SmokeCameraRaycastProbe;
 import top.ceroxe.mcvulkanrt.diagnostics.SmokeRtRayCoverageProbe;
 import top.ceroxe.mcvulkanrt.renderer.CameraRayMath;
@@ -44,7 +45,7 @@ import top.ceroxe.mcvulkanrt.renderer.CameraFluidMedium;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.FastInverseSqrt;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftEnvironmentSceneAdapter;
-import top.ceroxe.mcvulkanrt.renderer.MinecraftRenderFrameTiming;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.MinecraftRenderFrameTiming;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftRenderDistancePolicy;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftFramePacingPolicy;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftSkySceneAdapter;
@@ -53,16 +54,15 @@ import top.ceroxe.mcvulkanrt.renderer.RendererCore;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.RendererCore.ForegroundReuseCoverage;
 import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
-import top.ceroxe.mcvulkanrt.renderer.RtForegroundAdmissionFlightRecorder;
-import top.ceroxe.mcvulkanrt.renderer.RtFirstFrontCausalityRecorder;
-import top.ceroxe.mcvulkanrt.renderer.RtSceneCausalityRecorder;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtForegroundAdmissionFlightRecorder;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtFirstFrontCausalityRecorder;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtSceneCausalityRecorder;
 import top.ceroxe.mcvulkanrt.renderer.SectionLifecycleFlightRecorder;
-import top.ceroxe.mcvulkanrt.renderer.RtTakeoverBridgeTelemetry;
-import top.ceroxe.mcvulkanrt.renderer.RtTakeoverTimeline;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverBridgeTelemetry;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverTimeline;
 import top.ceroxe.mcvulkanrt.renderer.VanillaLightmapState;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
-import top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog;
 import top.ceroxe.mcvulkanrt.renderer.scene.RtSectionGeometryParityRecorder;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMesher;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
@@ -402,7 +402,7 @@ public final class RenderObservationHooks {
 
     public static void textureAnimationsTick() {
         try {
-            RtTextureCatalog.advanceAnimations();
+            VanillaMaterialExtractor.advanceAnimations();
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {

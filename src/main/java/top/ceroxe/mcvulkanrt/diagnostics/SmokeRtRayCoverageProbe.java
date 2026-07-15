@@ -10,7 +10,7 @@ import net.minecraft.world.phys.Vec3;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.renderer.CameraRayMath;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
-import top.ceroxe.mcvulkanrt.renderer.rt.RtFrameSnapshot;
+import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtFrameSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 
 import java.util.LinkedHashMap;

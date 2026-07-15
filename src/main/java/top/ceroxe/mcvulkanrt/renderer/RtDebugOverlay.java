@@ -4,7 +4,9 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.diagnostics.HardwarePressureMonitor;
-import top.ceroxe.mcvulkanrt.renderer.rt.RtCore;
+import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.telemetry.FrameEndTimingSnapshot;
+import top.ceroxe.mcvulkanrt.renderer.presentation.RtPresentationBridge;
 
 /**
  * Temporary in-game diagnostics drawn through Minecraft 26.2's GUI extraction
@@ -62,7 +64,7 @@ public final class RtDebugOverlay {
             HardwarePressureMonitor.Snapshot pressure =
                     MCVulkanRT.renderer().telemetry().hardwarePressureSnapshot();
             RtPresentationBridge.PresentationSummary presentation = MCVulkanRT.renderer().presentationBridge().summary();
-            RendererCore.FrameEndTimingSnapshot frameEndTiming = MCVulkanRT.renderer().frameEndTimingSnapshot();
+            FrameEndTimingSnapshot frameEndTiming = MCVulkanRT.renderer().frameEndTimingSnapshot();
             RtCore.RuntimeActivity runtimeActivity = MCVulkanRT.renderer().rtCore().runtimeActivity();
             long replacementFrames = MCVulkanRT.renderer().renderReplacementFrames();
             long failClosedFrames = MCVulkanRT.renderer().failClosedRenderReplacementFrames();

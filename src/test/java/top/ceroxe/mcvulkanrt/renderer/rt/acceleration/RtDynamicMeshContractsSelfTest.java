@@ -1,0 +1,480 @@
+package top.ceroxe.mcvulkanrt.renderer.rt.acceleration;
+
+import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAsset;
+import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAssetIdAllocator;
+import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
+import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
+import top.ceroxe.mcvulkanrt.renderer.rt.material.RtSceneMaterialTable;
+import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Set;
+
+/** Locks the renderer-owned geometry/instance boundary without requiring a Vulkan device. */
+public final class RtDynamicMeshContractsSelfTest {
+    private RtDynamicMeshContractsSelfTest() {
+    }
+
+    public static void main(String[] args) {
+        deeplyOwnsDynamicMeshData();
+        rejectsInvalidGeometryAndMaterialReferences();
+        separatesAssetIdDomains();
+        promotesLegacyModelsIntoStableInstances();
+        preservesFullAffineTransformForTlas();
+        sharesGeometryWhileVaryingPerInstanceMaterial();
+        keepsOnlyTheNewestQueuedAssetVersion();
+        separatesLegacyGeometryRevisionFromInstanceRevision();
+        separatesDynamicMaterialUploadsFromTlasRefits();
+        keepsTlasUpdateEligibleForTransformOnlyChanges();
+        keepsTlasTopologyStableInsidePersistentCapacity();
+        keepsMaterialLayoutStableForTransformOnlyChanges();
+        System.out.println("RtDynamicMeshContractsSelfTest passed");
+    }
+
+    private static void deeplyOwnsDynamicMeshData() {
+        float[] sourcePositions = quadPositions(0.0F);
+        int[] sourceIndices = quadIndices();
+        ArrayList<DynamicMeshAsset.Face> sourceFaces = new ArrayList<>(List.of(tintedFace()));
+        DynamicMeshAsset asset = new DynamicMeshAsset(1L, 1L, sourcePositions, sourceIndices, sourceFaces);
+
+        sourcePositions[0] = 999.0F;
+        sourceIndices[0] = 3;
+        sourceFaces.clear();
+        requireNear(asset.vertexPositions()[0], -0.5F, "asset must copy source positions");
+        require(asset.indices()[0] == 0, "asset must copy source indices");
+        require(asset.faceCount() == 1, "asset must copy the source face list");
+
+        float[] returnedPositions = asset.vertexPositions();
+        int[] returnedIndices = asset.indices();
+        returnedPositions[0] = 123.0F;
+        returnedIndices[0] = 2;
+        requireNear(asset.vertexPositions()[0], -0.5F, "position getter must be defensive");
+        require(asset.indices()[0] == 0, "index getter must be defensive");
+        expectFailure(() -> asset.faces().clear());
+
+        ArrayList<DynamicMeshInstance.FaceMaterial> sourceMaterials =
+                new ArrayList<>(List.of(faceMaterial(0xFF332211, 1)));
+        DynamicMeshInstance instance = new DynamicMeshInstance(
+                asset,
+                DynamicMeshInstance.AffineTransform.identity(),
+                sourceMaterials
+        );
+        sourceMaterials.clear();
+        require(instance.faceMaterial(0).tintRgba8() == 0xFF332211,
+                "instance must copy face material data");
+        require(instance.faceMaterial(0).foilMode() == 1, "instance must preserve foil data");
+        expectFailure(() -> instance.faceMaterials().clear());
+    }
+
+    private static void rejectsInvalidGeometryAndMaterialReferences() {
+        expectFailure(() -> new DynamicMeshAsset(0L, 1L, quadPositions(0.0F), quadIndices(), List.of(tintedFace())));
+        expectFailure(() -> new DynamicMeshAsset(1L, 0L, quadPositions(0.0F), quadIndices(), List.of(tintedFace())));
+
+        float[] nonFinitePositions = quadPositions(0.0F);
+        nonFinitePositions[4] = Float.NaN;
+        expectFailure(() -> new DynamicMeshAsset(1L, 1L, nonFinitePositions, quadIndices(), List.of(tintedFace())));
+        expectFailure(() -> new DynamicMeshAsset(
+                1L,
+                1L,
+                quadPositions(0.0F),
+                new int[]{0, 1, 8, 0, 8, 3},
+                List.of(tintedFace())
+        ));
+        expectFailure(() -> new DynamicMeshAsset(
+                1L,
+                1L,
+                quadPositions(0.0F),
+                new int[]{0, 1, 2},
+                List.of(tintedFace())
+        ));
+
+        DynamicMeshAsset asset = meshAsset(2L, 1L, 0.0F);
+        expectFailure(() -> new DynamicMeshInstance(
+                asset,
+                DynamicMeshInstance.AffineTransform.identity(),
+                List.of()
+        ));
+        expectFailure(() -> new DynamicMeshInstance(
+                asset,
+                DynamicMeshInstance.AffineTransform.identity(),
+                List.of(faceMaterial(0xFFFF_FFFF, 0), faceMaterial(0xFFFF_FFFF, 0))
+        ));
+        expectFailure(() -> faceMaterial(0xFFFF_FFFF, 3));
+        expectFailure(() -> new DynamicMeshInstance.AffineTransform(
+                0.0F, 0.0F, 0.0F, 0.0F,
+                0.0F, 0.0F, 0.0F, 0.0F,
+                0.0F, 0.0F, 0.0F, 0.0F
+        ));
+    }
+
+    private static void separatesAssetIdDomains() {
+        long itemId = DynamicMeshAssetIdAllocator.next(DynamicMeshAssetIdAllocator.Domain.ITEM);
+        long cubeId = DynamicMeshAssetIdAllocator.next(DynamicMeshAssetIdAllocator.Domain.MODEL_CUBE);
+        require(itemId != cubeId, "asset ID domains must never collide");
+        require(DynamicMeshAssetIdAllocator.domain(itemId) == DynamicMeshAssetIdAllocator.Domain.ITEM,
+                "item asset ID must retain its domain");
+        require(DynamicMeshAssetIdAllocator.domain(cubeId) == DynamicMeshAssetIdAllocator.Domain.MODEL_CUBE,
+                "model cube asset ID must retain its domain");
+        expectFailure(() -> DynamicMeshAssetIdAllocator.domain(0L));
+    }
+
+    private static void promotesLegacyModelsIntoStableInstances() {
+        DynamicRenderScene.DynamicPrimitive first = new DynamicRenderScene.DynamicPrimitive(
+                51L,
+                DynamicRenderScene.PrimitiveKind.ENTITY,
+                DynamicRenderScene.PrimitiveGeometryKind.MODEL,
+                2.0D,
+                3.0D,
+                4.0D,
+                0.0F,
+                0.0F,
+                0.0F,
+                0.8F,
+                0xFF33_2211,
+                7,
+                0x00F0_00F0,
+                true,
+                "legacy"
+        );
+        DynamicRenderScene.DynamicPrimitive moved = new DynamicRenderScene.DynamicPrimitive(
+                51L,
+                first.kind(),
+                first.geometryKind(),
+                8.0D,
+                3.0D,
+                4.0D,
+                first.yaw(),
+                first.pitch(),
+                first.roll(),
+                first.radius(),
+                0xFF66_5544,
+                first.textureKey(),
+                first.packedLight(),
+                first.castsShadow(),
+                first.debugName()
+        );
+
+        DynamicRenderScene.DynamicPrimitive firstInstance = RtDynamicTriangleMesh.promoteLegacyModelPrimitive(first);
+        DynamicRenderScene.DynamicPrimitive movedInstance = RtDynamicTriangleMesh.promoteLegacyModelPrimitive(moved);
+        require(firstInstance.meshInstance() != null, "legacy MODEL must become a real mesh instance");
+        require(firstInstance.meshInstance().asset() == movedInstance.meshInstance().asset(),
+                "legacy MODEL frames must share one immutable BLAS asset");
+        requireNear(firstInstance.meshInstance().transform().translateX(), 2.0F,
+                "legacy instance translation must preserve world position");
+        requireNear(movedInstance.meshInstance().transform().translateX(), 8.0F,
+                "legacy movement must update only the instance transform");
+        require(!firstInstance.meshInstance().faceMaterials().equals(movedInstance.meshInstance().faceMaterials()),
+                "legacy color changes must remain per-instance material state");
+    }
+
+    private static void preservesFullAffineTransformForTlas() {
+        DynamicMeshInstance.AffineTransform transform = new DynamicMeshInstance.AffineTransform(
+                0.0F, -2.0F, 0.0F, 10.0F,
+                3.0F, 0.0F, 0.0F, 20.0F,
+                0.0F, 0.0F, 4.0F, 30.0F
+        );
+        RtAccelerationStructure.TlasInstance instance =
+                new RtAccelerationStructure.TlasInstance(0x1000L, transform, 17);
+        float[] expected = {
+                0.0F, -2.0F, 0.0F, 10.0F,
+                3.0F, 0.0F, 0.0F, 20.0F,
+                0.0F, 0.0F, 4.0F, 30.0F
+        };
+        for (int index = 0; index < expected.length; index++) {
+            requireNear(instance.transform().value(index), expected[index],
+                    "TLAS affine element " + index + " mismatch");
+        }
+        requireNear(instance.translateX(), 10.0F, "TLAS translation X mismatch");
+        requireNear(instance.translateY(), 20.0F, "TLAS translation Y mismatch");
+        requireNear(instance.translateZ(), 30.0F, "TLAS translation Z mismatch");
+        expectFailure(() -> transform.value(12));
+    }
+
+    private static void sharesGeometryWhileVaryingPerInstanceMaterial() {
+        DynamicMeshAsset asset = meshAsset(10L, 1L, 0.0F);
+        DynamicMeshInstance firstInstance = new DynamicMeshInstance(
+                asset,
+                DynamicMeshInstance.AffineTransform.identity(),
+                List.of(faceMaterial(0xFF0000FF, 0))
+        );
+        DynamicMeshInstance secondInstance = new DynamicMeshInstance(
+                asset,
+                new DynamicMeshInstance.AffineTransform(
+                        1.0F, 0.0F, 0.0F, 4.0F,
+                        0.0F, 1.0F, 0.0F, 5.0F,
+                        0.0F, 0.0F, 1.0F, 6.0F
+                ),
+                List.of(faceMaterial(0xFF00FF00, 1))
+        );
+        require(firstInstance.asset() == asset && secondInstance.asset() == asset,
+                "instances must retain the same immutable asset identity");
+
+        DynamicRenderScene.DynamicPrimitive first = primitive(100L, firstInstance, 0x0000_0000);
+        DynamicRenderScene.DynamicPrimitive second = primitive(101L, secondInstance, 0x00F0_00F0);
+        RtSceneMaterialTable.SectionMaterial firstMaterial = RtDynamicTriangleMesh.materialFor(first);
+        RtSceneMaterialTable.SectionMaterial secondMaterial = RtDynamicTriangleMesh.materialFor(second);
+        require(!Arrays.equals(firstMaterial.faceRecords(), secondMaterial.faceRecords()),
+                "tint and packed light must remain per-instance material data");
+
+        RtDynamicTriangleMesh geometry = RtDynamicTriangleMesh.fromAsset(asset);
+        require(Arrays.equals(geometry.vertexPositions(), asset.vertexPositions()),
+                "shared BLAS geometry must be sourced only from the asset");
+        require(Arrays.equals(geometry.indices(), asset.indices()),
+                "instance material changes must not alter BLAS indices");
+
+        RtDynamicBlasCache.AssetBuildQueue queue = new RtDynamicBlasCache.AssetBuildQueue();
+        queue.offer(asset, null, asset);
+        require(queue.isEmpty(), "an already cached asset must not schedule a BLAS rebuild");
+    }
+
+    private static void keepsOnlyTheNewestQueuedAssetVersion() {
+        DynamicMeshAsset revisionOne = meshAsset(20L, 1L, 0.0F);
+        DynamicMeshAsset revisionTwo = meshAsset(20L, 2L, 0.1F);
+        DynamicMeshAsset revisionThree = meshAsset(20L, 3L, 0.2F);
+        RtDynamicBlasCache.AssetBuildQueue queue = new RtDynamicBlasCache.AssetBuildQueue();
+
+        queue.offer(revisionOne, null, null);
+        queue.offer(revisionTwo, null, null);
+        queue.offer(revisionThree, revisionOne, null);
+        require(queue.size() == 1, "one asset id must occupy one queue slot");
+        require(queue.asset(20L).equals(revisionThree), "newest desired asset version must replace older queue data");
+        require(queue.poll().equals(revisionThree), "queue must submit the newest desired version");
+        require(queue.isEmpty(), "poll must remove the queued asset");
+
+        expectFailure(() -> queue.offer(revisionTwo, null, revisionThree));
+        DynamicMeshAsset divergentRevisionThree = meshAsset(20L, 3L, 0.3F);
+        queue.offer(revisionThree, null, null);
+        expectFailure(() -> queue.offer(divergentRevisionThree, null, null));
+
+        DynamicMeshAsset otherAsset = meshAsset(21L, 1L, 0.0F);
+        queue.offer(otherAsset, null, null);
+        queue.retainAssetIds(Set.of(21L));
+        require(queue.size() == 1 && queue.asset(21L).equals(otherAsset),
+                "inactive queued assets must be removable without disturbing active ids");
+    }
+
+    private static void separatesLegacyGeometryRevisionFromInstanceRevision() {
+        require(RtDynamicBlasCache.shouldSubmitLegacyBuild(7L, 0L, -1L),
+                "first legacy mesh revision must submit");
+        require(!RtDynamicBlasCache.shouldSubmitLegacyBuild(7L, 7L, -1L),
+                "active legacy revision must suppress duplicate builds");
+        require(!RtDynamicBlasCache.shouldSubmitLegacyBuild(8L, 7L, 9L),
+                "newer pending legacy build must suppress an older candidate");
+        require(RtDynamicBlasCache.shouldSubmitLegacyBuild(10L, 7L, 9L),
+                "newest legacy geometry revision must replace an older pending build");
+        expectFailure(() -> RtDynamicBlasCache.shouldSubmitLegacyBuild(0L, 0L, -1L));
+        expectFailure(() -> RtDynamicBlasCache.shouldSubmitLegacyBuild(1L, 0L, -2L));
+    }
+
+    private static void separatesDynamicMaterialUploadsFromTlasRefits() {
+        require(!RtDynamicBlasCache.advancesTlasRevision(false, false),
+                "light, tint, texture, and face-material changes must not rebuild or refit the TLAS");
+        require(RtDynamicBlasCache.advancesMaterialRevision(true),
+                "dynamic material changes must retain their independent upload revision");
+        require(RtDynamicBlasCache.advancesTlasRevision(false, true),
+                "object-to-world transform changes must still refit the TLAS");
+        require(RtDynamicBlasCache.advancesTlasRevision(true, false),
+                "instance add/remove or asset replacement must still rebuild the TLAS input");
+        require(!RtDynamicBlasCache.advancesMaterialRevision(false),
+                "an unchanged material payload must not submit an upload");
+    }
+
+    private static void keepsTlasUpdateEligibleForTransformOnlyChanges() {
+        RtAccelerationStructure.TlasInstance before = new RtAccelerationStructure.TlasInstance(
+                0x1000L,
+                DynamicMeshInstance.AffineTransform.identity(),
+                7
+        );
+        RtAccelerationStructure.TlasInstance moved = new RtAccelerationStructure.TlasInstance(
+                0x1000L,
+                new DynamicMeshInstance.AffineTransform(
+                        1.0F, 0.0F, 0.0F, 12.0F,
+                        0.0F, 1.0F, 0.0F, 4.0F,
+                        0.0F, 0.0F, 1.0F, -3.0F
+                ),
+                7
+        );
+        int beforeTopology = RtWorldTlasCache.instanceTopologyHash(List.of(before));
+        int movedTopology = RtWorldTlasCache.instanceTopologyHash(List.of(moved));
+        require(beforeTopology == movedTopology,
+                "transform-only updates must preserve TLAS acceleration-structure topology");
+        require(RtWorldTlasCache.shouldUpdateWorldTlas(true, beforeTopology, movedTopology),
+                "a stable BLAS address and custom index must use TLAS update mode");
+
+        RtAccelerationStructure.TlasInstance rebuiltBlas = new RtAccelerationStructure.TlasInstance(
+                0x2000L,
+                moved.transform(),
+                7
+        );
+        int rebuiltTopology = RtWorldTlasCache.instanceTopologyHash(List.of(rebuiltBlas));
+        require(rebuiltTopology == beforeTopology,
+                "a replacement BLAS must preserve the same persistent TLAS instance slot");
+        require(RtWorldTlasCache.shouldUpdateWorldTlas(true, beforeTopology, rebuiltTopology),
+                "a replacement BLAS address with a stable slot must use TLAS update mode");
+        require(!RtWorldTlasCache.shouldUpdateWorldTlas(false, beforeTopology, movedTopology),
+                "TLAS update mode requires a bound source TLAS");
+    }
+
+    private static void keepsTlasTopologyStableInsidePersistentCapacity() {
+        require(RtWorldTlasCache.persistentInstanceCapacity(1, 0) == 1,
+                "first persistent TLAS slot must allocate one physical instance");
+        require(RtWorldTlasCache.persistentInstanceCapacity(3, 1) == 4,
+                "persistent TLAS capacity must grow geometrically");
+        require(RtWorldTlasCache.persistentInstanceCapacity(2, 4) == 4,
+                "persistent TLAS capacity must not shrink when active instances leave");
+
+        RtAccelerationStructure.TlasInstance active = new RtAccelerationStructure.TlasInstance(
+                0x1000L,
+                DynamicMeshInstance.AffineTransform.identity(),
+                7
+        );
+        RtAccelerationStructure.TlasInstance inactive = RtAccelerationStructure.TlasInstance.inactive(0x2000L);
+        require(inactive.visibilityMask() == 0 && inactive.blasDeviceAddress() == 0x2000L,
+                "inactive TLAS slots must keep a valid BLAS address while rejecting every ray mask");
+
+        int sparseTopology = RtWorldTlasCache.instanceTopologyHash(List.of(active, inactive, inactive, inactive));
+        RtAccelerationStructure.TlasInstance replacement = new RtAccelerationStructure.TlasInstance(
+                0x3000L,
+                DynamicMeshInstance.AffineTransform.identity(),
+                19
+        );
+        int denserTopology = RtWorldTlasCache.instanceTopologyHash(List.of(active, replacement, inactive, inactive));
+        require(sparseTopology == denserTopology,
+                "active count, BLAS address, material index, transform and mask changes inside capacity must use UPDATE");
+        require(RtWorldTlasCache.shouldUpdateWorldTlas(true, sparseTopology, denserTopology),
+                "a persistent physical slot table must remain update eligible");
+        expectFailure(() -> RtWorldTlasCache.persistentInstanceCapacity(0, 0));
+    }
+
+    private static void keepsMaterialLayoutStableForTransformOnlyChanges() {
+        RtAccelerationStructure.TlasInstance first = new RtAccelerationStructure.TlasInstance(
+                0x1000L,
+                DynamicMeshInstance.AffineTransform.identity(),
+                7
+        );
+        RtAccelerationStructure.TlasInstance moved = new RtAccelerationStructure.TlasInstance(
+                0x1000L,
+                new DynamicMeshInstance.AffineTransform(
+                        1.0F, 0.0F, 0.0F, 12.0F,
+                        0.0F, 1.0F, 0.0F, 4.0F,
+                        0.0F, 0.0F, 1.0F, -3.0F
+                ),
+                7
+        );
+        RtAccelerationStructure.TlasInstance second = new RtAccelerationStructure.TlasInstance(
+                0x2000L,
+                DynamicMeshInstance.AffineTransform.identity(),
+                11
+        );
+
+        int stableLayout = RtWorldTlasCache.instanceLayoutHash(List.of(first, second));
+        require(stableLayout == RtWorldTlasCache.instanceLayoutHash(List.of(moved, second)),
+                "transform-only animation must not invalidate the material layout");
+        require(stableLayout != RtWorldTlasCache.instanceLayoutHash(List.of(second, first)),
+                "instance reordering must invalidate the material layout");
+        require(stableLayout != RtWorldTlasCache.instanceLayoutHash(List.of(
+                        new RtAccelerationStructure.TlasInstance(0x3000L, first.transform(), first.customIndex()),
+                        second
+                )),
+                "BLAS identity changes must invalidate the material layout");
+        require(stableLayout != RtWorldTlasCache.instanceLayoutHash(List.of(
+                        new RtAccelerationStructure.TlasInstance(first.blasDeviceAddress(), first.transform(), 13),
+                        second
+                )),
+                "custom-index changes must invalidate the material layout");
+    }
+
+    private static DynamicRenderScene.DynamicPrimitive primitive(
+            long id,
+            DynamicMeshInstance instance,
+            int packedLight
+    ) {
+        DynamicMeshInstance.AffineTransform transform = instance.transform();
+        return new DynamicRenderScene.DynamicPrimitive(
+                id,
+                DynamicRenderScene.PrimitiveKind.DROPPED_ITEM,
+                DynamicRenderScene.PrimitiveGeometryKind.MODEL,
+                transform.translateX(),
+                transform.translateY(),
+                transform.translateZ(),
+                0.0F,
+                0.0F,
+                0.0F,
+                0.5F,
+                0.5F,
+                0.5F,
+                0,
+                0,
+                packedLight,
+                true,
+                "dynamic-mesh-contract",
+                instance
+        );
+    }
+
+    private static DynamicMeshAsset meshAsset(long id, long revision, float xOffset) {
+        return new DynamicMeshAsset(
+                id,
+                revision,
+                quadPositions(xOffset),
+                quadIndices(),
+                List.of(tintedFace())
+        );
+    }
+
+    private static float[] quadPositions(float xOffset) {
+        return new float[]{
+                -0.5F + xOffset, 0.0F, -0.5F,
+                0.5F + xOffset, 0.0F, -0.5F,
+                0.5F + xOffset, 0.0F, 0.5F,
+                -0.5F + xOffset, 0.0F, 0.5F
+        };
+    }
+
+    private static int[] quadIndices() {
+        return new int[]{0, 1, 2, 0, 2, 3};
+    }
+
+    private static DynamicMeshAsset.Face tintedFace() {
+        return new DynamicMeshAsset.Face(FaceDirection.POSITIVE_Y.ordinal(), true);
+    }
+
+    private static DynamicMeshInstance.FaceMaterial faceMaterial(int tintRgba8, int foilMode) {
+        return new DynamicMeshInstance.FaceMaterial(
+                7,
+                0,
+                1,
+                2,
+                3,
+                tintRgba8,
+                true,
+                false,
+                false,
+                0,
+                foilMode
+        );
+    }
+
+    private static RuntimeException expectFailure(Runnable runnable) {
+        try {
+            runnable.run();
+        } catch (RuntimeException ex) {
+            return ex;
+        }
+        throw new AssertionError("expected failure");
+    }
+
+    private static void requireNear(float actual, float expected, String message) {
+        if (Math.abs(actual - expected) > 1.0E-6F) {
+            throw new AssertionError(message + ": expected=" + expected + ", actual=" + actual);
+        }
+    }
+
+    private static void require(boolean condition, String message) {
+        if (!condition) {
+            throw new AssertionError(message);
+        }
+    }
+}

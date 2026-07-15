@@ -14,7 +14,7 @@ import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAsset;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAssetIdAllocator;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
 import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
-import top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog;
+import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractor;
 
 import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
@@ -679,7 +679,7 @@ public final class VanillaModelRenderStateAdapter {
                 transformedU -= (float) Math.floor(transformedU);
                 transformedV -= (float) Math.floor(transformedV);
             }
-            return RtTextureCatalog.packUv16(transformedU, transformedV);
+            return VanillaMaterialExtractor.packUv16(transformedU, transformedV);
         }
     }
 

@@ -17,7 +17,7 @@ import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAsset;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAssetIdAllocator;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
-import top.ceroxe.mcvulkanrt.renderer.scene.RtTextureCatalog;
+import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractor;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -240,7 +240,7 @@ public final class VanillaItemRenderStateAdapter {
             LayerCapture layer = layers.get(layerIndex);
             for (BakedQuad quad : layer.quads()) {
                 int vertexBase = positions.size() / 3;
-                float[] quadPositions = RtTextureCatalog.dynamicMeshQuadPositions(quad);
+                float[] quadPositions = VanillaMaterialExtractor.dynamicMeshQuadPositions(quad);
                 for (int vertex = 0; vertex < 4; vertex++) {
                     int offset = vertex * 3;
                     transformed.set(
@@ -258,7 +258,7 @@ public final class VanillaItemRenderStateAdapter {
                 indices.add(vertexBase);
                 indices.add(vertexBase + 2);
                 indices.add(vertexBase + 3);
-                RtTextureCatalog.DynamicMeshFaceData face = RtTextureCatalog.dynamicMeshFaceData(quad);
+                VanillaMaterialExtractor.DynamicMeshFaceData face = VanillaMaterialExtractor.dynamicMeshFaceData(quad);
                 int tintSlot = face.tinted() ? layer.tintBase() + quad.materialInfo().tintIndex() : -1;
                 faces.add(new DynamicMeshAsset.Face(face.directionOrdinal(), face.shade()));
                 templates.add(new FaceMaterialTemplate(

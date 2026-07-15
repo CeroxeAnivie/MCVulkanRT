@@ -1,7 +1,14 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
-import top.ceroxe.mcvulkanrt.renderer.rt.RtFrameSnapshot;
-import top.ceroxe.mcvulkanrt.renderer.rt.RtCore;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtVisualStabilityTracker;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.MinecraftRenderFrameTiming;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtForegroundSectionEpoch;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverBridgeTelemetry;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverTelemetry;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.telemetry.FrameEndTimingLogGate;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.telemetry.PipelineStatusLogGate;
+import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtFrameSnapshot;
+import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
 import top.ceroxe.mcvulkanrt.renderer.rt.RtSceneReadiness;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
@@ -2083,13 +2090,13 @@ public final class RtPresentationBridgeSelfTest {
     }
 
     private static void verifiedForegroundEpochTakesOverWithoutArtificialStabilityDelay() {
-        RendererCore.VisualStabilityTracker tracker = new RendererCore.VisualStabilityTracker(3);
+        RtVisualStabilityTracker tracker = new RtVisualStabilityTracker(3, 2);
         RtScenePresentationGate.Decision verifiedEpoch = RtScenePresentationGate.Decision.accepted(
                 RtForegroundSectionEpoch.READY_REASON,
                 1.0F
         );
         RtSceneReadiness streamingReadiness = streamingSceneReadiness(false);
-        RendererCore.VisualStabilityTracker.Decision stability = tracker.evaluate(
+        RtVisualStabilityTracker.Decision stability = tracker.evaluate(
                 34L,
                 verifiedEpoch,
                 streamingReadiness,
@@ -2287,8 +2294,8 @@ public final class RtPresentationBridgeSelfTest {
                 );
         RtVisualOutputGate.Decision acceptedStreamingVisual =
                 RtVisualOutputGate.Decision.accepted(streamingScene.reason(), streamingScene);
-        RendererCore.VisualStabilityTracker.Decision stableStreaming =
-                RendererCore.VisualStabilityTracker.Decision.accepted(
+        RtVisualStabilityTracker.Decision stableStreaming =
+                RtVisualStabilityTracker.Decision.accepted(
                         RtScenePresentationGate.STREAMING_READY_REASON,
                         3,
                         3
@@ -2336,9 +2343,9 @@ public final class RtPresentationBridgeSelfTest {
                 );
         RtVisualOutputGate.Decision acceptedStrictReadyCandidate =
                 RtVisualOutputGate.Decision.accepted(strictReadyScene.reason(), strictReadyScene);
-        RendererCore.VisualStabilityTracker.Decision strictFreshnessWait =
-                RendererCore.VisualStabilityTracker.Decision.rejected(
-                        RendererCore.VisualStabilityTracker.WAITING_FOR_STABLE_READY_FRAMES_REASON,
+        RtVisualStabilityTracker.Decision strictFreshnessWait =
+                RtVisualStabilityTracker.Decision.rejected(
+                        RtVisualStabilityTracker.WAITING_FOR_STABLE_READY_FRAMES_REASON,
                         2,
                         3
                 );
@@ -2364,9 +2371,9 @@ public final class RtPresentationBridgeSelfTest {
                 );
         RtVisualOutputGate.Decision acceptedStreamingCandidate =
                 RtVisualOutputGate.Decision.accepted(streamingCandidate.reason(), streamingCandidate);
-        RendererCore.VisualStabilityTracker.Decision transientWait =
-                RendererCore.VisualStabilityTracker.Decision.rejected(
-                        RendererCore.VisualStabilityTracker.TRANSIENT_UNREADY_GRACE_REASON
+        RtVisualStabilityTracker.Decision transientWait =
+                RtVisualStabilityTracker.Decision.rejected(
+                        RtVisualStabilityTracker.TRANSIENT_UNREADY_GRACE_REASON
                                 + ":"
                                 + RtScenePresentationGate.STREAMING_READY_REASON,
                         3,
@@ -2445,8 +2452,8 @@ public final class RtPresentationBridgeSelfTest {
                 "a pending candidate without an independently complete generation must not bypass pre-takeover deferral"
         );
 
-        RendererCore.VisualStabilityTracker.Decision hardReject =
-                RendererCore.VisualStabilityTracker.Decision.rejected(
+        RtVisualStabilityTracker.Decision hardReject =
+                RtVisualStabilityTracker.Decision.rejected(
                         RtSceneReadiness.WORLD_TLAS_NOT_READY_REASON,
                         0,
                         3
@@ -2688,10 +2695,10 @@ public final class RtPresentationBridgeSelfTest {
     }
 
     private static void pipelineStatusLogGateRatesInitialPeriodicSlowFramesAndFailures() {
-        RendererCore.PipelineStatusLogGate gate = new RendererCore.PipelineStatusLogGate(10L, 4L);
+        PipelineStatusLogGate gate = new PipelineStatusLogGate(10L, 4L);
 
         for (long frame = 1L; frame <= 8L; frame++) {
-            RendererCore.PipelineStatusLogGate.Decision decision = gate.evaluate(frame, 0L, 0L);
+            PipelineStatusLogGate.Decision decision = gate.evaluate(frame, 0L, 0L);
             require(decision.shouldLog(), "initial pipeline status frames should be logged");
             require(decision.reason().contains("initial"), "initial pipeline status reason missing");
         }
@@ -2701,29 +2708,29 @@ public final class RtPresentationBridgeSelfTest {
         );
         require(!gate.evaluate(9L, 0L, 0L).shouldLog(), "non-periodic quiet frame should be skipped");
 
-        RendererCore.PipelineStatusLogGate.Decision periodic = gate.evaluate(10L, 0L, 0L);
+        PipelineStatusLogGate.Decision periodic = gate.evaluate(10L, 0L, 0L);
         require(periodic.shouldLog(), "periodic pipeline status frame should be logged");
         require("periodic".equals(periodic.reason()), "periodic status reason mismatch");
 
-        RendererCore.PipelineStatusLogGate.Decision firstSlow = gate.evaluate(11L, 1L, 0L);
+        PipelineStatusLogGate.Decision firstSlow = gate.evaluate(11L, 1L, 0L);
         require(firstSlow.shouldLog(), "first slow-frame milestone should be logged");
         require(firstSlow.reason().contains("slowFrame"), "slow-frame status reason missing");
 
-        RendererCore.PipelineStatusLogGate.Decision eighthSlow = gate.evaluate(12L, 8L, 0L);
+        PipelineStatusLogGate.Decision eighthSlow = gate.evaluate(12L, 8L, 0L);
         require(eighthSlow.shouldLog(), "initial slow-frame milestones should be logged");
         require(!gate.evaluate(13L, 9L, 0L).shouldLog(), "slow-frame logs must be rate-limited after the initial window");
 
-        RendererCore.PipelineStatusLogGate.Decision twelfthSlow = gate.evaluate(14L, 12L, 0L);
+        PipelineStatusLogGate.Decision twelfthSlow = gate.evaluate(14L, 12L, 0L);
         require(twelfthSlow.shouldLog(), "slow-frame interval milestone should be logged");
         require(twelfthSlow.reason().contains("slowFrame"), "slow-frame interval reason missing");
 
-        RendererCore.PipelineStatusLogGate.Decision failure = gate.evaluate(14L, 12L, 1L);
+        PipelineStatusLogGate.Decision failure = gate.evaluate(14L, 12L, 1L);
         require(failure.shouldLog(), "new presentation failure should log even on an already logged frame");
         require(failure.warn(), "presentation failure status should be warning-level");
         require("presentationFailure".equals(failure.reason()), "presentation failure reason mismatch");
 
         require(
-                expectFailure(() -> new RendererCore.PipelineStatusLogGate(0L, 1L)) instanceof IllegalArgumentException,
+                expectFailure(() -> new PipelineStatusLogGate(0L, 1L)) instanceof IllegalArgumentException,
                 "invalid pipeline status frame interval should be rejected"
         );
         require(
@@ -2733,10 +2740,10 @@ public final class RtPresentationBridgeSelfTest {
     }
 
     private static void frameEndTimingLogGateRateLimitsSlowFrames() {
-        RendererCore.FrameEndTimingLogGate gate = new RendererCore.FrameEndTimingLogGate(10L, 4L);
+        FrameEndTimingLogGate gate = new FrameEndTimingLogGate(10L, 4L);
 
         for (long frame = 1L; frame <= 8L; frame++) {
-            RendererCore.FrameEndTimingLogGate.Decision decision = gate.evaluate(frame, false);
+            FrameEndTimingLogGate.Decision decision = gate.evaluate(frame, false);
             require(decision.shouldLog(), "initial frame-end timing frames should be logged");
             require(decision.reason().contains("initial"), "initial frame-end timing reason missing");
         }
@@ -2746,23 +2753,23 @@ public final class RtPresentationBridgeSelfTest {
         );
         require(!gate.evaluate(9L, false).shouldLog(), "quiet non-periodic frame-end timing should be skipped");
 
-        RendererCore.FrameEndTimingLogGate.Decision periodic = gate.evaluate(10L, false);
+        FrameEndTimingLogGate.Decision periodic = gate.evaluate(10L, false);
         require(periodic.shouldLog(), "periodic frame-end timing should be logged");
         require("periodic".equals(periodic.reason()), "periodic frame-end timing reason mismatch");
 
-        RendererCore.FrameEndTimingLogGate.Decision firstSlow = gate.evaluate(11L, true);
+        FrameEndTimingLogGate.Decision firstSlow = gate.evaluate(11L, true);
         require(firstSlow.shouldLog(), "first frame-end slow sample should be logged");
         require(firstSlow.reason().contains("slowFrame"), "frame-end slow reason missing");
 
         for (long frame = 12L; frame <= 13L; frame++) {
             require(!gate.evaluate(frame, true).shouldLog(), "frame-end slow logging should be rate-limited");
         }
-        RendererCore.FrameEndTimingLogGate.Decision fourthSlow = gate.evaluate(14L, true);
+        FrameEndTimingLogGate.Decision fourthSlow = gate.evaluate(14L, true);
         require(fourthSlow.shouldLog(), "frame-end slow interval milestone should be logged");
         require(fourthSlow.slowFrameSamples() == 4L, "frame-end slow sample count mismatch");
 
         require(
-                expectFailure(() -> new RendererCore.FrameEndTimingLogGate(0L, 1L)) instanceof IllegalArgumentException,
+                expectFailure(() -> new FrameEndTimingLogGate(0L, 1L)) instanceof IllegalArgumentException,
                 "invalid frame-end timing frame interval should be rejected"
         );
         require(
@@ -2857,9 +2864,9 @@ public final class RtPresentationBridgeSelfTest {
                     "explicit streaming reason mismatch"
             );
 
-            RendererCore.VisualStabilityTracker tracker = new RendererCore.VisualStabilityTracker(3);
+            RtVisualStabilityTracker tracker = new RtVisualStabilityTracker(3, 2);
             for (int sequence = 19; sequence <= 21; sequence++) {
-                RendererCore.VisualStabilityTracker.Decision decision = tracker.evaluate(
+                RtVisualStabilityTracker.Decision decision = tracker.evaluate(
                         solidSnapshot(sequence, 4, 4, rgba8(70, 170, 110, 255)),
                         explicitStreamingDecision,
                         streamingScene,
@@ -2902,7 +2909,7 @@ public final class RtPresentationBridgeSelfTest {
     }
 
     private static void visualStabilityGateAcceptsCoveredStreamingFramesAfterStableOutput() {
-        RendererCore.VisualStabilityTracker tracker = new RendererCore.VisualStabilityTracker(3);
+        RtVisualStabilityTracker tracker = new RtVisualStabilityTracker(3, 2);
         RtSceneReadiness ready = readyScene();
         RendererUpdateLoop.BacklogSnapshot emptyBacklog = RendererUpdateLoop.BacklogSnapshot.empty();
         RtScenePresentationGate.Decision readyDecision = RtScenePresentationGate.evaluate(
@@ -2913,7 +2920,7 @@ public final class RtPresentationBridgeSelfTest {
                 0.05F
         );
 
-        RendererCore.VisualStabilityTracker.Decision first = tracker.evaluate(
+        RtVisualStabilityTracker.Decision first = tracker.evaluate(
                 solidSnapshot(18L, 4, 4, rgba8(90, 160, 80, 255)),
                 readyDecision,
                 ready,
@@ -2923,7 +2930,7 @@ public final class RtPresentationBridgeSelfTest {
         require(!first.accepted(), "first ready RT frame must not immediately replace vanilla output");
         require(first.stableFrames() == 1, "first ready frame should count as one stable frame");
 
-        RendererCore.VisualStabilityTracker.Decision duplicate = tracker.evaluate(
+        RtVisualStabilityTracker.Decision duplicate = tracker.evaluate(
                 solidSnapshot(18L, 4, 4, rgba8(90, 160, 80, 255)),
                 readyDecision,
                 ready,
@@ -2933,7 +2940,7 @@ public final class RtPresentationBridgeSelfTest {
         require(!duplicate.accepted(), "reusing one RT readback must not satisfy visual stability");
         require(duplicate.stableFrames() == 1, "duplicate frame must not advance stable-frame count");
 
-        RendererCore.VisualStabilityTracker.Decision second = tracker.evaluate(
+        RtVisualStabilityTracker.Decision second = tracker.evaluate(
                 solidSnapshot(19L, 4, 4, rgba8(90, 160, 80, 255)),
                 readyDecision,
                 ready,
@@ -2943,7 +2950,7 @@ public final class RtPresentationBridgeSelfTest {
         require(!second.accepted(), "second ready RT frame is still below the stability threshold");
         require(second.stableFrames() == 2, "second unique ready frame should advance stability");
 
-        RendererCore.VisualStabilityTracker.Decision reset = tracker.evaluate(
+        RtVisualStabilityTracker.Decision reset = tracker.evaluate(
                 solidSnapshot(20L, 4, 4, rgba8(90, 160, 80, 255)),
                 RtScenePresentationGate.evaluate(
                         sparseSnapshot(20L, 4, 4),
@@ -2959,7 +2966,7 @@ public final class RtPresentationBridgeSelfTest {
         require(!reset.accepted(), "incomplete RT scene must reset visual stability");
         require(reset.stableFrames() == 0, "visual stability should reset after an incomplete scene");
 
-        RendererCore.VisualStabilityTracker.Decision afterReset = tracker.evaluate(
+        RtVisualStabilityTracker.Decision afterReset = tracker.evaluate(
                 solidSnapshot(21L, 4, 4, rgba8(90, 160, 80, 255)),
                 readyDecision,
                 ready,
@@ -2979,7 +2986,7 @@ public final class RtPresentationBridgeSelfTest {
                 0.60F,
                 true
         );
-        RendererCore.VisualStabilityTracker.Decision transientGrace = tracker.evaluate(
+        RtVisualStabilityTracker.Decision transientGrace = tracker.evaluate(
                 solidSnapshot(22L, 4, 4, rgba8(90, 160, 80, 255)),
                 transientDecision,
                 transientPendingSection,
@@ -2989,11 +2996,11 @@ public final class RtPresentationBridgeSelfTest {
         require(!transientGrace.accepted(), "transient RT work before stable output must wait for stability");
         require(transientGrace.stableFrames() == 2, "short transient RT work should preserve stability history");
 
-        RendererCore.VisualStabilityTracker.Decision duplicateReady = tracker.evaluate(
+        RtVisualStabilityTracker.Decision duplicateReady = tracker.evaluate(
                 solidSnapshot(22L, 4, 4, rgba8(90, 160, 80, 255)),
                 readyDecision, ready, emptyBacklog, true);
         require(!duplicateReady.accepted(), "duplicate ready frame must not complete stability after transient work");
-        RendererCore.VisualStabilityTracker.Decision third = tracker.evaluate(
+        RtVisualStabilityTracker.Decision third = tracker.evaluate(
                 solidSnapshot(23L, 4, 4, rgba8(90, 160, 80, 255)),
                 readyDecision,
                 ready,
@@ -3004,7 +3011,7 @@ public final class RtPresentationBridgeSelfTest {
         require(third.stableFrames() == 3, "accepted stability count mismatch");
 
         for (long sequence = 24L; sequence <= 25L; sequence++) {
-            RendererCore.VisualStabilityTracker.Decision transientHold = tracker.evaluate(
+            RtVisualStabilityTracker.Decision transientHold = tracker.evaluate(
                     solidSnapshot(sequence, 4, 4, rgba8(90, 160, 80, 255)),
                     transientDecision,
                     transientPendingSection,
@@ -3030,7 +3037,7 @@ public final class RtPresentationBridgeSelfTest {
             );
         }
 
-        RendererCore.VisualStabilityTracker.Decision continuedTransientCatchup = tracker.evaluate(
+        RtVisualStabilityTracker.Decision continuedTransientCatchup = tracker.evaluate(
                 solidSnapshot(26L, 4, 4, rgba8(90, 160, 80, 255)),
                 transientDecision,
                 transientPendingSection,
@@ -3054,7 +3061,7 @@ public final class RtPresentationBridgeSelfTest {
                 "main-world replacement must continue rejecting stable streaming diagnostics"
         );
 
-        RendererCore.VisualStabilityTracker.Decision catastrophicRegression = tracker.evaluate(
+        RtVisualStabilityTracker.Decision catastrophicRegression = tracker.evaluate(
                 solidSnapshot(28L, 4, 4, rgba8(90, 160, 80, 255)),
                 RtScenePresentationGate.evaluate(
                         sparseSnapshot(28L, 4, 4),
@@ -3072,34 +3079,34 @@ public final class RtPresentationBridgeSelfTest {
     }
 
     private static void visualStabilityGateAcceptsSharedFrameSequencesWithoutCpuSnapshots() {
-        RendererCore.VisualStabilityTracker tracker = new RendererCore.VisualStabilityTracker(3);
+        RtVisualStabilityTracker tracker = new RtVisualStabilityTracker(3, 2);
         RtSceneReadiness ready = readyScene();
         RendererUpdateLoop.BacklogSnapshot emptyBacklog = RendererUpdateLoop.BacklogSnapshot.empty();
         RtScenePresentationGate.Decision readyDecision =
                 RtScenePresentationGate.Decision.accepted(RtSceneReadiness.READY_REASON, 1.0F);
 
-        RendererCore.VisualStabilityTracker.Decision first = tracker.evaluate(
+        RtVisualStabilityTracker.Decision first = tracker.evaluate(
                 30L,
                 readyDecision,
                 ready,
                 emptyBacklog,
                 true
         );
-        RendererCore.VisualStabilityTracker.Decision duplicate = tracker.evaluate(
+        RtVisualStabilityTracker.Decision duplicate = tracker.evaluate(
                 30L,
                 readyDecision,
                 ready,
                 emptyBacklog,
                 true
         );
-        RendererCore.VisualStabilityTracker.Decision second = tracker.evaluate(
+        RtVisualStabilityTracker.Decision second = tracker.evaluate(
                 31L,
                 readyDecision,
                 ready,
                 emptyBacklog,
                 true
         );
-        RendererCore.VisualStabilityTracker.Decision third = tracker.evaluate(
+        RtVisualStabilityTracker.Decision third = tracker.evaluate(
                 32L,
                 readyDecision,
                 ready,

@@ -10,7 +10,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import top.ceroxe.mcvulkanrt.bridge.RenderObservationHooks;
 import top.ceroxe.mcvulkanrt.bridge.VanillaSubmitCaptureContext;
-import top.ceroxe.mcvulkanrt.renderer.MinecraftRenderFrameTiming;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.MinecraftRenderFrameTiming;
 
 @Mixin(value = GameRenderer.class, remap = false)
 public abstract class GameRendererMixin {
