@@ -236,6 +236,10 @@ public final class RtTakeoverBridgeTelemetry {
                     + ",entered:" + residentWindow.enteredChunks()
                     + ",left:" + residentWindow.leftChunks()
                     + ",queuedResident:" + residentWindow.newlyQueuedResidentChunks()
+                    + ",requestedRadius:" + residentWindow.requestedRadius()
+                    + ",cacheKnown:" + residentWindow.cacheWindowKnown()
+                    + ",cacheRadius:" + residentWindow.cacheRadius()
+                    + ",cacheCenterDelta:" + residentWindow.cacheCenterDeltaX() + '/' + residentWindow.cacheCenterDeltaZ()
                     + ", admissions=backgroundPacket:" + backgroundPacketInvalidations
                     + ",backgroundDeferred:" + backgroundDeferredInvalidations
                     + ",foregroundFirst:" + foregroundFirstAdmissions
@@ -255,17 +259,23 @@ public final class RtTakeoverBridgeTelemetry {
             int residentOnlyChunks,
             int enteredChunks,
             int leftChunks,
-            int newlyQueuedResidentChunks
+            int newlyQueuedResidentChunks,
+            int requestedRadius,
+            boolean cacheWindowKnown,
+            int cacheRadius,
+            int cacheCenterDeltaX,
+            int cacheCenterDeltaZ
     ) {
         public ResidentWindowSnapshot {
             if (scannedLoadedChunks < 0 || visibleChunks < 0 || residentOnlyChunks < 0
-                    || enteredChunks < 0 || leftChunks < 0 || newlyQueuedResidentChunks < 0) {
+                    || enteredChunks < 0 || leftChunks < 0 || newlyQueuedResidentChunks < 0
+                    || requestedRadius < 0 || cacheRadius < -1) {
                 throw new IllegalArgumentException("resident window counts must not be negative");
             }
         }
 
         public static ResidentWindowSnapshot empty() {
-            return new ResidentWindowSnapshot(0, 0, 0, 0, 0, 0);
+            return new ResidentWindowSnapshot(0, 0, 0, 0, 0, 0, 0, false, -1, 0, 0);
         }
     }
 

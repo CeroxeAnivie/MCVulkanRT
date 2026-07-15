@@ -2,10 +2,12 @@ package top.ceroxe.mcvulkanrt.bridge;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.gui.Font;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.Model;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.block.MovingBlockRenderState;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.feature.ModelFeatureRenderer;
 import net.minecraft.client.renderer.gizmos.DrawableGizmoPrimitives;
@@ -16,13 +18,17 @@ import net.minecraft.client.renderer.state.level.QuadParticleRenderState;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
 import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.core.Direction;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import org.joml.Quaternionf;
 
 import java.util.List;
+import java.util.ArrayList;
 
 /**
  * RT-owned replacement for Minecraft's feature-phase collector.
@@ -47,6 +53,21 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
 
     @Override
     public void submitShadow(PoseStack poseStack, float radius, List<EntityRenderState.ShadowPiece> pieces) {
+        for (EntityRenderState.ShadowPiece piece : pieces) {
+            poseStack.pushPose();
+            try {
+                poseStack.translate(piece.relativeX(), piece.relativeY(), piece.relativeZ());
+                int alpha = Math.max(0, Math.min(255, Math.round(piece.alpha() * 255.0F)));
+                VanillaSubmitCaptureContext.captureShapeOutline(
+                        poseStack,
+                        piece.shapeBelow(),
+                        alpha << 24,
+                        Math.max(0.01F, radius * 0.02F)
+                );
+            } finally {
+                poseStack.popPose();
+            }
+        }
     }
 
     @Override
@@ -59,6 +80,16 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
             int lightCoords,
             CameraRenderState camera
     ) {
+        VanillaSubmitCaptureContext.captureText(
+                poseStack,
+                name.getVisualOrderText(),
+                0.0F,
+                offset,
+                false,
+                seeThrough ? Font.DisplayMode.SEE_THROUGH : Font.DisplayMode.NORMAL,
+                lightCoords,
+                0xFFFF_FFFF
+        );
     }
 
     @Override
@@ -74,14 +105,24 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
             int backgroundColor,
             int outlineColor
     ) {
+        VanillaSubmitCaptureContext.captureText(poseStack, string, x, y, dropShadow, displayMode, lightCoords, color);
     }
 
     @Override
     public void submitFlame(PoseStack poseStack, EntityRenderState renderState, Quaternionf rotation) {
+        VanillaSubmitCaptureContext.captureFlame(
+                poseStack,
+                renderState,
+                rotation.x,
+                rotation.y,
+                rotation.z,
+                rotation.w
+        );
     }
 
     @Override
     public void submitLeash(PoseStack poseStack, EntityRenderState.LeashState leashState) {
+        VanillaSubmitCaptureContext.captureLeash(leashState);
     }
 
     @Override
@@ -104,6 +145,21 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
 
     @Override
     public void submitMovingBlock(PoseStack poseStack, MovingBlockRenderState movingBlockRenderState, int outlineColor) {
+        BlockStateModel model = Minecraft.getInstance().getModelManager().getBlockStateModelSet()
+                .get(movingBlockRenderState.blockState);
+        ArrayList<BlockStateModelPart> parts = new ArrayList<>();
+        model.collectParts(
+                RandomSource.create(movingBlockRenderState.blockState.getSeed(movingBlockRenderState.randomSeedPos)),
+                parts
+        );
+        VanillaSubmitCaptureContext.captureSubmittedItem(
+                poseStack,
+                ItemDisplayContext.NONE,
+                0x00F0_00F0,
+                ItemStackRenderState.LayerRenderState.EMPTY_TINTS,
+                collectBlockModelQuads(parts),
+                ItemStackRenderState.FoilType.NONE
+        );
     }
 
     @Override
@@ -116,10 +172,29 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
             int overlayCoords,
             int outlineColor
     ) {
+        if (renderType.isOutline()) {
+            return;
+        }
+        VanillaSubmitCaptureContext.captureSubmittedItem(
+                poseStack,
+                ItemDisplayContext.NONE,
+                lightCoords,
+                tintLayers,
+                collectBlockModelQuads(modelParts),
+                ItemStackRenderState.FoilType.NONE
+        );
     }
 
     @Override
     public void submitBreakingBlockModel(PoseStack poseStack, List<BlockStateModelPart> parts, int progress) {
+        VanillaSubmitCaptureContext.captureSubmittedItem(
+                poseStack,
+                ItemDisplayContext.NONE,
+                0x00F0_00F0,
+                ItemStackRenderState.LayerRenderState.EMPTY_TINTS,
+                collectBlockModelQuads(parts),
+                ItemStackRenderState.FoilType.NONE
+        );
     }
 
     @Override
@@ -131,6 +206,7 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
             float width,
             boolean afterTerrain
     ) {
+        VanillaSubmitCaptureContext.captureShapeOutline(poseStack, shape, color, width);
     }
 
     @Override
@@ -144,6 +220,14 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
             List<BakedQuad> quads,
             ItemStackRenderState.FoilType foilType
     ) {
+        VanillaSubmitCaptureContext.captureSubmittedItem(
+                poseStack,
+                displayContext,
+                lightCoords,
+                tintLayers,
+                quads,
+                foilType
+        );
     }
 
     @Override
@@ -152,6 +236,7 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
             RenderType renderType,
             SubmitNodeCollector.CustomGeometryRenderer customGeometryRenderer
     ) {
+        VanillaSubmitCaptureContext.captureCustomGeometry(poseStack, renderType, customGeometryRenderer);
     }
 
     @Override
@@ -160,5 +245,44 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
 
     @Override
     public void submitGizmoPrimitives(DrawableGizmoPrimitives.Group group, CameraRenderState camera, boolean onTop) {
+        for (DrawableGizmoPrimitives.Line line : group.lines()) {
+            VanillaSubmitCaptureContext.captureGizmoLine(line.start(), line.end(), line.color(), line.width());
+        }
+        for (DrawableGizmoPrimitives.Point point : group.points()) {
+            VanillaSubmitCaptureContext.captureGizmoPoint(point.pos(), point.color(), point.size());
+        }
+        for (DrawableGizmoPrimitives.Quad quad : group.quads()) {
+            VanillaSubmitCaptureContext.captureGizmoQuad(quad.a(), quad.b(), quad.c(), quad.d(), quad.color());
+        }
+        for (DrawableGizmoPrimitives.TriangleFan fan : group.triangleFans()) {
+            VanillaSubmitCaptureContext.captureGizmoFan(fan.points(), fan.color());
+        }
+        for (DrawableGizmoPrimitives.Text text : group.texts()) {
+            PoseStack textPose = new PoseStack();
+            textPose.translate(text.pos().x, text.pos().y, text.pos().z);
+            textPose.scale(text.style().scale(), text.style().scale(), text.style().scale());
+            float left = (float) text.style().adjustLeft().orElse(0.0D);
+            VanillaSubmitCaptureContext.captureText(
+                    textPose,
+                    FormattedCharSequence.forward(text.text(), Style.EMPTY),
+                    left,
+                    0.0F,
+                    false,
+                    Font.DisplayMode.NORMAL,
+                    0x00F0_00F0,
+                    text.style().color()
+            );
+        }
+    }
+
+    private static List<BakedQuad> collectBlockModelQuads(List<BlockStateModelPart> modelParts) {
+        ArrayList<BakedQuad> quads = new ArrayList<>();
+        for (BlockStateModelPart modelPart : modelParts) {
+            for (Direction direction : Direction.values()) {
+                quads.addAll(modelPart.getQuads(direction));
+            }
+            quads.addAll(modelPart.getQuads(null));
+        }
+        return List.copyOf(quads);
     }
 }

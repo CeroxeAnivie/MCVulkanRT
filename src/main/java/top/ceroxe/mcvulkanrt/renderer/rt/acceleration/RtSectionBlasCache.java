@@ -883,14 +883,26 @@ public final class RtSectionBlasCache implements AutoCloseable {
                 hasAnyPendingSectionBuilds()
         )) {
             stageStartNanos = System.nanoTime();
+            /*
+             * Exact BLAS completion above intentionally releases its Java source
+             * mesh. Refresh admission before consuming the FarField queue so a
+             * section promoted to persistent Base ownership cannot remain in a
+             * stale proxy cell that still expects the released source. The later
+             * TLAS snapshot observes the same cached ActiveView instance, so this
+             * advances ordering without adding a second rebuild.
+            */
+            activeViewSnapshot();
+            long farFieldElapsedNanos = System.nanoTime() - passStartNanos;
             long farFieldBudgetNanos = maxElapsedNanos == Long.MAX_VALUE
                     ? Long.MAX_VALUE
-                    : maxElapsedNanos - elapsedNanos;
-            farFieldBlasCache.processFrameBudget(
-                    sectionSourceMeshes,
-                    revisionSink(),
-                    farFieldBudgetNanos
-            );
+                    : maxElapsedNanos - farFieldElapsedNanos;
+            if (farFieldBudgetNanos > 0L) {
+                farFieldBlasCache.processFrameBudget(
+                        sectionSourceMeshes,
+                        revisionSink(),
+                        farFieldBudgetNanos
+                );
+            }
             frameBudgetTiming.farFieldMicros += elapsedMicros(stageStartNanos);
         }
         frameBudgetTiming.totalMicros += elapsedMicros(passStartNanos);

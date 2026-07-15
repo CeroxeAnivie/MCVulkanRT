@@ -39,7 +39,8 @@ public final class RtForegroundSectionEpoch {
     public static final String MISSING_SHARED_SECTIONS_REASON = "foregroundSectionEpochMissingSharedSections";
     public static final String PENDING_FOREGROUND_SECTIONS_REASON = "foregroundSectionEpochPendingSections";
     private static final int MIN_PACKET_RESIDENT_PREWARM_SECTIONS = 2;
-    private static final long INITIAL_VIEW_QUIESCENCE_NANOS = 750_000_000L;
+    private static final long INITIAL_VIEW_QUIESCENCE_NANOS = 50_000_000L;
+    private static final int INITIAL_FRONT_MAX_SECTIONS = 32;
     private static final int MIN_INITIAL_SETTLED_SECTIONS = 256;
     private static final int MIN_INITIAL_SETTLEMENT_SECTION_DELTA = 64;
 
@@ -548,14 +549,19 @@ public final class RtForegroundSectionEpoch {
             );
         }
         if (!candidate.isEmpty() && frozenEpoch.isEmpty()) {
-            loadingCandidate = candidate;
+            Set<SectionKey> initialFront = selectInitialFrontSections(frameState, candidate);
+            if (initialFront.isEmpty()) {
+                return;
+            }
+            loadingCandidate = initialFront;
             loadingCandidateObserved = true;
-            frozenEpoch = candidate;
+            frozenEpoch = initialFront;
             MCVulkanRT.LOGGER.info(
-                    "rt foreground input: T={}ms, edge=firstVisualGenerationSealed, source=authoritativeVisibleGeneration, viewRevision={}, sections={}, fingerprint=0x{}, prewarmSections={}, prewarmFingerprint=0x{}",
+                    "rt foreground input: T={}ms, edge=firstVisualGenerationSealed, source=cameraLocalLoadingFront, viewRevision={}, sections={}, authoritativeSections={}, fingerprint=0x{}, prewarmSections={}, prewarmFingerprint=0x{}",
                     RtTakeoverTimeline.elapsedMillis(),
                     authoritativeVisibleViewRevision,
                     frozenEpoch.size(),
+                    candidate.size(),
                     Long.toUnsignedString(keyFingerprint(frozenEpoch), 16),
                     prewarmGeneration.size(),
                     Long.toUnsignedString(keyFingerprint(prewarmGeneration), 16)
@@ -1631,6 +1637,28 @@ public final class RtForegroundSectionEpoch {
         return Set.copyOf(selected);
     }
 
+    /**
+     * Creates a bounded near-field first front while the loading screen still
+     * covers the world. The complete Minecraft frustum remains a successor
+     * generation, so first presentation is not blocked on a 32-chunk rebuild.
+     */
+    private static Set<SectionKey> selectInitialFrontSections(
+            RendererFrameState frameState,
+            Set<SectionKey> sectionKeys
+    ) {
+        CameraSection camera = CameraSection.from(frameState);
+        java.util.LinkedHashSet<SectionKey> selected = new java.util.LinkedHashSet<>();
+        sectionKeys.stream()
+                .sorted(java.util.Comparator
+                        .comparingLong((SectionKey key) -> sectionDistanceSquared(key, camera))
+                        .thenComparingInt(SectionKey::x)
+                        .thenComparingInt(SectionKey::y)
+                        .thenComparingInt(SectionKey::z))
+                .limit(INITIAL_FRONT_MAX_SECTIONS)
+                .forEach(selected::add);
+        return Set.copyOf(selected);
+    }
+
     private void reconcileAuthoritativeVisibleGeneration() {
         if (authoritativeVisibleSectionKeys.isEmpty()) {
             return;
@@ -2207,7 +2235,7 @@ public final class RtForegroundSectionEpoch {
             boolean candidateEmpty,
             boolean viewQuiescent
     ) {
-        return !loadingScreenActive && !candidateEmpty && viewQuiescent;
+        return !candidateEmpty && viewQuiescent;
     }
 
     /**

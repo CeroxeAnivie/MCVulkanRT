@@ -30,6 +30,9 @@ public final class RtDynamicMeshContractsSelfTest {
         keepsTlasUpdateEligibleForTransformOnlyChanges();
         keepsTlasTopologyStableInsidePersistentCapacity();
         keepsMaterialLayoutStableForTransformOnlyChanges();
+        keepsSurvivingPersistentSlotsStableAcrossRemovalAndReuse();
+        serializesDynamicFoilModeIntoFaceMetadata();
+        validatesDynamicTlasPhysicalSlotAccounting();
         System.out.println("RtDynamicMeshContractsSelfTest passed");
     }
 
@@ -384,6 +387,68 @@ public final class RtDynamicMeshContractsSelfTest {
                         second
                 )),
                 "custom-index changes must invalidate the material layout");
+    }
+
+    private static void keepsSurvivingPersistentSlotsStableAcrossRemovalAndReuse() {
+        RtDynamicBlasCache.PersistentSlots<String> slots = new RtDynamicBlasCache.PersistentSlots<>();
+        int firstSlot = slots.allocate(100L);
+        slots.set(firstSlot, "first");
+        int survivorSlot = slots.allocate(200L);
+        slots.set(survivorSlot, "survivor");
+
+        slots.remove(100L);
+        require(slots.slotFor(200L) == survivorSlot,
+                "removing an earlier owner must not move a surviving custom-index slot");
+        int reusedSlot = slots.allocate(300L);
+        slots.set(reusedSlot, "replacement");
+        require(reusedSlot == firstSlot, "a vacant physical slot must be reused before growing capacity");
+        require(slots.slotFor(200L) == survivorSlot,
+                "reusing a vacancy must not alter an unrelated surviving slot");
+
+        slots.remove(200L);
+        slots.remove(300L);
+        slots.trimTrailingVacancies();
+        require(slots.capacity() == 0 && slots.activeCount() == 0,
+                "only trailing vacant slots may be compacted after every owner leaves");
+    }
+
+    private static void serializesDynamicFoilModeIntoFaceMetadata() {
+        DynamicMeshAsset asset = meshAsset(40L, 1L, 0.0F);
+        DynamicMeshInstance instance = new DynamicMeshInstance(
+                asset,
+                DynamicMeshInstance.AffineTransform.identity(),
+                List.of(faceMaterial(0xFFFF_FFFF, 2))
+        );
+        RtSceneMaterialTable.SectionMaterial material = RtDynamicTriangleMesh.materialFor(
+                new DynamicRenderScene.DynamicModelInstance(
+                        400L,
+                        DynamicRenderScene.PrimitiveKind.DROPPED_ITEM,
+                        asset,
+                        instance.transform(),
+                        instance.faceMaterials(),
+                        0x00F0_00F0,
+                        "foil-contract"
+                )
+        );
+        int metadata = material.faceRecords()[1];
+        int materialFlags = (metadata >>> 24) & 0xFF;
+        require(((materialFlags >>> 3) & 0b11) == 2,
+                "foil mode must survive into the RT face record consumed by closest-hit shading");
+    }
+
+    private static void validatesDynamicTlasPhysicalSlotAccounting() {
+        RtAccelerationStructure.TlasInstance inactive = RtAccelerationStructure.TlasInstance.inactive(0x1000L);
+        RtSceneMaterialTable.SectionMaterial tombstone = RtSceneMaterialTable.tombstoneSectionMaterial();
+        RtDynamicBlasCache.TlasBuildInput input = new RtDynamicBlasCache.TlasBuildInput(
+                1L, 1L, 0L, 0L, 1L, 1L, DynamicRenderScene.empty(),
+                List.of(inactive), List.of(tombstone), false, 0, 0L, 0L, 0L
+        );
+        require(input.instances().size() == 1 && input.activeInstanceCount() == 0,
+                "inactive physical slots must remain represented without inflating active-instance telemetry");
+        expectFailure(() -> new RtDynamicBlasCache.TlasBuildInput(
+                1L, 1L, 0L, 0L, 1L, 1L, DynamicRenderScene.empty(),
+                List.of(inactive), List.of(tombstone), false, 2, 0L, 0L, 0L
+        ));
     }
 
     private static DynamicRenderScene.DynamicPrimitive primitive(

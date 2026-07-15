@@ -253,6 +253,9 @@ public final class RenderObservationHooks {
     private static final ThreadLocal<Boolean> RT_OWNED_WORLD_FRAME_GRAPH = ThreadLocal.withInitial(() -> false);
     private static final AtomicReference<ResidentWindowSnapshot> RESIDENT_WINDOW_SNAPSHOT =
             new AtomicReference<>(ResidentWindowSnapshot.empty());
+    /* Server packets, not the local Options slider, own this cache window. */
+    private static final AtomicReference<ClientChunkCacheWindow> CLIENT_CHUNK_CACHE_WINDOW =
+            new AtomicReference<>(ClientChunkCacheWindow.empty());
     private static final AtomicReference<RendererFrameState> LATEST_FRAME_STATE =
             new AtomicReference<>(RendererFrameState.unavailable());
     private static final AtomicReference<ExtractionTarget> VISIBLE_SECTION_TARGET =
@@ -381,6 +384,7 @@ public final class RenderObservationHooks {
         PENDING_RESIDENT_CHUNK_REPLACEMENTS.clear();
         PENDING_UNCLASSIFIED_CHUNK_REPLACEMENTS.clear();
         RESIDENT_WINDOW_SNAPSHOT.set(ResidentWindowSnapshot.empty());
+        CLIENT_CHUNK_CACHE_WINDOW.set(ClientChunkCacheWindow.empty());
         PENDING_SECTION_REFRESHES.clear();
         COMPILED_SECTION_SNAPSHOT_INBOX.clear();
         ASYNC_FALLBACK_SNAPSHOT_PIPELINE.reset();
@@ -3255,9 +3259,11 @@ public final class RenderObservationHooks {
 
         int scannedLoadedChunks = 0;
         int newlyQueuedResidentChunks = 0;
-        int radius = minecraft.options == null
+        int requestedRadius = minecraft.options == null
                 ? MinecraftRenderDistancePolicy.DEFAULT_RENDER_DISTANCE_CHUNKS
                 : Math.max(1, minecraft.options.renderDistance().get());
+        ClientChunkCacheWindow cacheWindow = CLIENT_CHUNK_CACHE_WINDOW.get();
+        int radius = cacheWindow.effectiveResidentRadius(requestedRadius);
         ExtractionTarget target = extractionTarget();
         for (ChunkKey key : RESIDENT_CHUNK_OWNERSHIP.nextTruthProbeColumns(cameraChunk, radius)) {
             try {
@@ -3310,7 +3316,12 @@ public final class RenderObservationHooks {
                 residentOnlyChunks,
                 ownershipUpdate.enteredChunks(),
                 ownershipUpdate.leftChunks(),
-                newlyQueuedResidentChunks
+                newlyQueuedResidentChunks,
+                requestedRadius,
+                cacheWindow.known(),
+                cacheWindow.radius(),
+                cacheWindow.cameraOffsetX(cameraChunk),
+                cacheWindow.cameraOffsetZ(cameraChunk)
         ));
         if (residentMembershipChanged) {
             mutateScene(ingress -> ingress.onResidentChunkKeyDelta(
@@ -3332,6 +3343,23 @@ public final class RenderObservationHooks {
         Objects.requireNonNull(previous, "previous");
         Objects.requireNonNull(candidate, "candidate");
         return previous.equals(candidate) ? previous : Set.copyOf(candidate);
+    }
+
+    /** Records the server-authoritative cache center after vanilla has applied its packet. */
+    public static void clientChunkCacheCenterUpdated(int chunkX, int chunkZ) {
+        CLIENT_CHUNK_CACHE_WINDOW.updateAndGet(previous -> previous.withCenter(new ChunkKey(chunkX, chunkZ)));
+    }
+
+    /** Records the server-authoritative cache radius after vanilla has resized storage. */
+    public static void clientChunkCacheRadiusUpdated(int radius) {
+        if (radius < 1) {
+            throw new IllegalArgumentException("client chunk cache radius must be positive");
+        }
+        CLIENT_CHUNK_CACHE_WINDOW.updateAndGet(previous -> previous.withRadius(radius));
+    }
+
+    static ClientChunkCacheWindow clientChunkCacheWindowSnapshot() {
+        return CLIENT_CHUNK_CACHE_WINDOW.get();
     }
 
     public static BridgeOwnershipSnapshot bridgeOwnershipSnapshot() {
@@ -3384,7 +3412,12 @@ public final class RenderObservationHooks {
                                 residentWindow.residentOnlyChunks(),
                                 residentWindow.enteredChunks(),
                                 residentWindow.leftChunks(),
-                                residentWindow.newlyQueuedResidentChunks()
+                                residentWindow.newlyQueuedResidentChunks(),
+                                residentWindow.requestedRadius(),
+                                residentWindow.cacheWindowKnown(),
+                                residentWindow.cacheRadius(),
+                                residentWindow.cacheCenterDeltaX(),
+                                residentWindow.cacheCenterDeltaZ()
                         ),
                         ownership.backgroundPacketInvalidations(),
                         ownership.backgroundDeferredInvalidations(),
@@ -4044,17 +4077,66 @@ public final class RenderObservationHooks {
             int residentOnlyChunks,
             int enteredChunks,
             int leftChunks,
-            int newlyQueuedResidentChunks
+            int newlyQueuedResidentChunks,
+            int requestedRadius,
+            boolean cacheWindowKnown,
+            int cacheRadius,
+            int cacheCenterDeltaX,
+            int cacheCenterDeltaZ
     ) {
         public ResidentWindowSnapshot {
             if (scannedLoadedChunks < 0 || visibleChunks < 0 || residentOnlyChunks < 0
-                    || enteredChunks < 0 || leftChunks < 0 || newlyQueuedResidentChunks < 0) {
+                    || enteredChunks < 0 || leftChunks < 0 || newlyQueuedResidentChunks < 0
+                    || requestedRadius < 0 || cacheRadius < -1) {
                 throw new IllegalArgumentException("resident window counts must not be negative");
             }
         }
 
         static ResidentWindowSnapshot empty() {
-            return new ResidentWindowSnapshot(0, 0, 0, 0, 0, 0);
+            return new ResidentWindowSnapshot(0, 0, 0, 0, 0, 0, 0, false, -1, 0, 0);
+        }
+    }
+
+    /** Immutable server packet state used to bound camera-centered RT residency. */
+    static record ClientChunkCacheWindow(ChunkKey center, int radius) {
+        ClientChunkCacheWindow {
+            if (radius < -1) {
+                throw new IllegalArgumentException("client chunk cache radius must be >= -1");
+            }
+        }
+
+        static ClientChunkCacheWindow empty() {
+            return new ClientChunkCacheWindow(null, -1);
+        }
+
+        boolean known() {
+            return center != null && radius >= 1;
+        }
+
+        ClientChunkCacheWindow withCenter(ChunkKey nextCenter) {
+            return new ClientChunkCacheWindow(Objects.requireNonNull(nextCenter, "nextCenter"), radius);
+        }
+
+        ClientChunkCacheWindow withRadius(int nextRadius) {
+            if (nextRadius < 1) {
+                throw new IllegalArgumentException("client chunk cache radius must be positive");
+            }
+            return new ClientChunkCacheWindow(center, nextRadius);
+        }
+
+        int effectiveResidentRadius(int requestedRadius) {
+            if (requestedRadius < 1) {
+                throw new IllegalArgumentException("requested resident radius must be positive");
+            }
+            return radius >= 1 ? Math.min(requestedRadius, radius) : requestedRadius;
+        }
+
+        int cameraOffsetX(ChunkKey cameraChunk) {
+            return center == null ? 0 : Math.toIntExact((long) cameraChunk.x() - center.x());
+        }
+
+        int cameraOffsetZ(ChunkKey cameraChunk) {
+            return center == null ? 0 : Math.toIntExact((long) cameraChunk.z() - center.z());
         }
     }
 

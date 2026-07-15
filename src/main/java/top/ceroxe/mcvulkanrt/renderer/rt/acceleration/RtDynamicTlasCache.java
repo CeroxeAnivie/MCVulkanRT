@@ -90,8 +90,9 @@ public final class RtDynamicTlasCache implements AutoCloseable {
             return null;
         }
         List<RtAccelerationStructure.TlasInstance> instances = new ArrayList<>(input.instances());
-        int activeInstances = instances.size();
-        int nextCapacity = RtWorldTlasCache.persistentInstanceCapacity(Math.max(1, activeInstances), capacity);
+        int activeInstances = input.activeInstanceCount();
+        /* The input already owns stable physical slots, including inactive holes. */
+        int nextCapacity = RtWorldTlasCache.persistentInstanceCapacity(Math.max(1, instances.size()), capacity);
         while (instances.size() < nextCapacity) {
             instances.add(RtAccelerationStructure.TlasInstance.inactive(placeholderBlasDeviceAddress));
         }

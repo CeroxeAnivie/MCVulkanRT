@@ -9,6 +9,8 @@ public final class VanillaParticleRenderStateAdapterSelfTest {
 
     public static void main(String[] args) {
         restoresWorldCoordinatesAndVanillaPacking();
+        preservesVanillaAtlasAndQuaternionPayload();
+        preservesMirroredVanillaAtlasCoordinates();
         filtersInvalidAndInvisibleParticles();
         sustainsMcLikeParticleExtractionAboveThousandFps();
         System.out.println("VanillaParticleRenderStateAdapterSelfTest passed");
@@ -73,6 +75,54 @@ public final class VanillaParticleRenderStateAdapterSelfTest {
                     0xFFFFFFFF,
                     0
             ) == null, "non-finite particle sizes must be rejected");
+        } finally {
+            VanillaParticleRenderStateAdapter.end();
+        }
+    }
+
+    private static void preservesVanillaAtlasAndQuaternionPayload() {
+        VanillaParticleRenderStateAdapter.begin(0.0D, 0.0D, 0.0D);
+        try {
+            float halfSqrtTwo = 0.70710677F;
+            DynamicRenderScene.BillboardParticle particle = VanillaParticleRenderStateAdapter.particle(
+                    SingleQuadParticle.Layer.OPAQUE,
+                    0.0F, 0.0F, 0.0F,
+                    0.0F, halfSqrtTwo, 0.0F, halfSqrtTwo,
+                    0.5F,
+                    0.125F, 0.375F, 0.25F, 0.75F,
+                    0x80402010,
+                    0x00C00090
+            );
+            require(particle != null, "valid vanilla particle payload must be captured");
+            requireNear(particle.rotationY(), halfSqrtTwo, "particle quaternion Y mismatch");
+            requireNear(particle.rotationW(), halfSqrtTwo, "particle quaternion W mismatch");
+            requireNear(particle.u0(), 0.125F, "particle atlas U0 mismatch");
+            requireNear(particle.u1(), 0.375F, "particle atlas U1 mismatch");
+            requireNear(particle.v0(), 0.25F, "particle atlas V0 mismatch");
+            requireNear(particle.v1(), 0.75F, "particle atlas V1 mismatch");
+            requireNear(particle.lifecycleAlpha(), 128.0F / 255.0F, "particle lifecycle alpha mismatch");
+        } finally {
+            VanillaParticleRenderStateAdapter.end();
+        }
+    }
+
+    private static void preservesMirroredVanillaAtlasCoordinates() {
+        VanillaParticleRenderStateAdapter.begin(0.0D, 0.0D, 0.0D);
+        try {
+            DynamicRenderScene.BillboardParticle particle = VanillaParticleRenderStateAdapter.particle(
+                    SingleQuadParticle.Layer.TRANSLUCENT,
+                    0.0F, 0.0F, 0.0F,
+                    0.0F, 0.0F, 0.0F, 1.0F,
+                    0.5F,
+                    0.75F, 0.25F, 0.875F, 0.125F,
+                    0xFFFFFFFF,
+                    0x00F000F0
+            );
+            require(particle != null, "mirrored vanilla UVs must remain valid RT particle input");
+            requireNear(particle.u0(), 0.75F, "mirrored U0 must be preserved");
+            requireNear(particle.u1(), 0.25F, "mirrored U1 must be preserved");
+            requireNear(particle.v0(), 0.875F, "mirrored V0 must be preserved");
+            requireNear(particle.v1(), 0.125F, "mirrored V1 must be preserved");
         } finally {
             VanillaParticleRenderStateAdapter.end();
         }

@@ -1,6 +1,10 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverBridgeTelemetry;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /** Verifies renderer-level telemetry formatting, refresh policy, and diagnostic publication. */
 public final class FrameTelemetryFormattingSelfTest {
@@ -10,6 +14,7 @@ public final class FrameTelemetryFormattingSelfTest {
     public static void main(String[] args) {
         formatsCompletedWindowForHudAndJfr();
         refreshesOverlayAtExactlyFiveHertz();
+        publishesVisibleAndDrawableSectionsAsOneImmutableObservation();
         publishesCoherentBridgeEvidenceToDiagnostics();
         exposesEmptyBridgeEvidenceBeforeTheFirstObservedFrame();
         System.out.println("FrameTelemetryFormattingSelfTest passed");
@@ -31,6 +36,30 @@ public final class FrameTelemetryFormattingSelfTest {
                 "overlay must refresh at the exact deadline");
     }
 
+    private static void publishesVisibleAndDrawableSectionsAsOneImmutableObservation() {
+        SectionKey oldSection = new SectionKey(0, 0, 0);
+        SectionKey newSection = new SectionKey(1, 0, 0);
+        List<SectionKey> visible = new ArrayList<>(List.of(oldSection));
+        RendererCore.RasterSectionObservation first = RendererCore.RasterSectionObservation.capture(
+                1L,
+                visible,
+                List.of(oldSection)
+        );
+        RendererCore.RasterSectionObservation second = RendererCore.RasterSectionObservation.capture(
+                2L,
+                List.of(newSection),
+                List.of()
+        );
+
+        visible.clear();
+        require(first.visibleSectionKeys().equals(List.of(oldSection)),
+                "published raster observations must not retain mutable bridge lists");
+        require(second.revision() == 2L
+                        && second.visibleSectionKeys().equals(List.of(newSection))
+                        && second.drawableSectionKeys().isEmpty(),
+                "a newer visibility observation must retain its own drawable list rather than an older frame's list");
+    }
+
     private static void publishesCoherentBridgeEvidenceToDiagnostics() {
         RendererCore renderer = new RendererCore();
         try {
@@ -39,7 +68,10 @@ public final class FrameTelemetryFormattingSelfTest {
                     1, 2, 3, 4, 5, 6
             );
             RtTakeoverBridgeTelemetry.ResidentWindowSnapshot residentWindow =
-                    new RtTakeoverBridgeTelemetry.ResidentWindowSnapshot(31, 20, 11, 4, 2, 7);
+                    new RtTakeoverBridgeTelemetry.ResidentWindowSnapshot(
+                            31, 20, 11, 4, 2, 7,
+                            32, true, 24, 3, -4
+                    );
             RtTakeoverBridgeTelemetry.OwnershipSnapshot ownership =
                     new RtTakeoverBridgeTelemetry.OwnershipSnapshot(
                             20, 31, 11, 18, 3, 4, 5, 6, 7, residentWindow,

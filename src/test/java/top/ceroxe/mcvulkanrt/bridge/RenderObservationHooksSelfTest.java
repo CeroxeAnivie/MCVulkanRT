@@ -51,6 +51,7 @@ public final class RenderObservationHooksSelfTest {
         updatesResidentOwnershipFromPacketDeltas();
         rebuildsResidentOwnershipOnlyForCameraOrRadiusChanges();
         probesOnlyNewResidentColumnsWhenPlayerMoves();
+        boundsRequestedResidencyByServerChunkCacheAuthority();
         expandsRasterColumnsIntoLoadedRayCoverage();
         keepsFirstFrontSourceTicketBoundedToRasterFrustum();
         prioritizesPlayerNeighborhoodDuringLoadingPrewarm();
@@ -517,6 +518,23 @@ public final class RenderObservationHooksSelfTest {
         ownership.clear();
         require(ownership.nextTruthProbeColumns(origin, 2).size() == 25,
                 "world reset must force a complete cache truth probe for the new player window");
+    }
+
+    private static void boundsRequestedResidencyByServerChunkCacheAuthority() {
+        RenderObservationHooks.ClientChunkCacheWindow unknown =
+                RenderObservationHooks.ClientChunkCacheWindow.empty();
+        ChunkKey cacheCenter = new ChunkKey(20, -8);
+        ChunkKey camera = new ChunkKey(23, -12);
+        RenderObservationHooks.ClientChunkCacheWindow authoritative = unknown
+                .withCenter(cacheCenter)
+                .withRadius(12);
+
+        require(unknown.effectiveResidentRadius(32) == 32,
+                "the requested 32 radius must remain usable before the first server cache packet");
+        require(authoritative.known() && authoritative.effectiveResidentRadius(32) == 12,
+                "server cache radius must cap RT residency instead of inventing unavailable chunks");
+        require(authoritative.cameraOffsetX(camera) == 3 && authoritative.cameraOffsetZ(camera) == -4,
+                "cache telemetry must expose camera displacement from the server cache center");
     }
 
     private static void expandsRasterColumnsIntoLoadedRayCoverage() {

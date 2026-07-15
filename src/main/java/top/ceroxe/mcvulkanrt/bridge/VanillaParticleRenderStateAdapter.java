@@ -33,6 +33,10 @@ public final class VanillaParticleRenderStateAdapter {
             float relativeX,
             float relativeY,
             float relativeZ,
+            float rotationX,
+            float rotationY,
+            float rotationZ,
+            float rotationW,
             float scale,
             float u0,
             float u1,
@@ -42,7 +46,8 @@ public final class VanillaParticleRenderStateAdapter {
             int lightCoords
     ) {
         CaptureContext context = CAPTURE.get();
-        if (context == null || layer == null || !finite(relativeX, relativeY, relativeZ, scale)) {
+        if (context == null || layer == null
+                || !finite(relativeX, relativeY, relativeZ, scale, rotationX, rotationY, rotationZ, rotationW)) {
             return null;
         }
         if (scale <= 0.0F || ((argb >>> 24) & 0xFF) == 0) {
@@ -61,7 +66,49 @@ public final class VanillaParticleRenderStateAdapter {
                 argbToRgba8(argb),
                 textureKey(layer, u0, u1, v0, v1),
                 lightCoords,
-                0.0F
+                0.0F,
+                rotationX,
+                rotationY,
+                rotationZ,
+                rotationW,
+                u0,
+                u1,
+                v0,
+                v1,
+                ((argb >>> 24) & 0xFF) / 255.0F
+        );
+    }
+
+    /** Retains the test-facing legacy call shape while supplying vanilla's identity billboard rotation. */
+    public static DynamicRenderScene.BillboardParticle particle(
+            SingleQuadParticle.Layer layer,
+            float relativeX,
+            float relativeY,
+            float relativeZ,
+            float scale,
+            float u0,
+            float u1,
+            float v0,
+            float v1,
+            int argb,
+            int lightCoords
+    ) {
+        return particle(
+                layer,
+                relativeX,
+                relativeY,
+                relativeZ,
+                0.0F,
+                0.0F,
+                0.0F,
+                1.0F,
+                scale,
+                u0,
+                u1,
+                v0,
+                v1,
+                argb,
+                lightCoords
         );
     }
 
@@ -85,8 +132,13 @@ public final class VanillaParticleRenderStateAdapter {
         return red | (green << 8) | (blue << 16) | (alpha << 24);
     }
 
-    private static boolean finite(float x, float y, float z, float scale) {
-        return Float.isFinite(x) && Float.isFinite(y) && Float.isFinite(z) && Float.isFinite(scale);
+    private static boolean finite(float... values) {
+        for (float value : values) {
+            if (!Float.isFinite(value)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static final class CaptureContext {

@@ -66,6 +66,7 @@ public final class RtFarFieldBlasCache implements AutoCloseable {
     private long materialOnlyUpdates;
     private long evictedCells;
     private long pollsNotReady;
+    private long sourceIncompleteDeferrals;
     private boolean closed;
 
     RtFarFieldBlasCache(
@@ -197,13 +198,45 @@ public final class RtFarFieldBlasCache implements AutoCloseable {
                 && (submittedThisFrame == 0 || System.nanoTime() - startedNanos < maxElapsedNanos)) {
             Iterator<Map.Entry<RtSectionInstanceAdmission.FarFieldCellKey, QueuedCell>> iterator =
                     queuedCells.entrySet().iterator();
-            Map.Entry<RtSectionInstanceAdmission.FarFieldCellKey, QueuedCell> next = iterator.next();
-            iterator.remove();
-            DesiredCell desired = desiredCells.get(next.getKey());
-            if (desired == null || !desired.geometrySignature().equals(next.getValue().geometrySignature())) {
-                continue;
+            Map.Entry<RtSectionInstanceAdmission.FarFieldCellKey, QueuedCell> next = null;
+            DesiredCell desired = null;
+            while (iterator.hasNext()) {
+                Map.Entry<RtSectionInstanceAdmission.FarFieldCellKey, QueuedCell> candidate = iterator.next();
+                DesiredCell candidateDesired = desiredCells.get(candidate.getKey());
+                if (candidateDesired == null
+                        || !candidateDesired.geometrySignature().equals(candidate.getValue().geometrySignature())) {
+                    iterator.remove();
+                    continue;
+                }
+                if (!sourceMeshesCoverCell(candidateDesired.cell(), sourceMeshes)) {
+                    /*
+                     * CPU mesh publication and FarField admission are deliberately
+                     * asynchronous. A cell may therefore be admitted before every
+                     * source mesh has crossed the render-thread ownership boundary.
+                     * Keep it queued and continue scanning: treating this normal
+                     * streaming state as a malformed proxy would disable the entire
+                     * native backend during first-front warmup.
+                     */
+                    sourceIncompleteDeferrals++;
+                    continue;
+                }
+                next = candidate;
+                desired = candidateDesired;
+                iterator.remove();
+                break;
             }
-
+            if (next == null) {
+                break;
+            }
+            if (desired == null) {
+                throw new IllegalStateException("ready FarField queue entry is missing desired state");
+            }
+            if (!sourceMeshesCoverCell(desired.cell(), sourceMeshes)) {
+                throw new IllegalStateException("ready FarField queue entry lost a source mesh before build");
+            }
+            if (!desired.geometrySignature().equals(next.getValue().geometrySignature())) {
+                throw new IllegalStateException("ready FarField queue entry has mismatched geometry signature");
+            }
             RtFarFieldProxyMeshBuilder.ProxyMesh proxyMesh = proxyMeshBuilder.build(
                     desired.cell(),
                     sourceMeshes
@@ -350,7 +383,31 @@ public final class RtFarFieldBlasCache implements AutoCloseable {
                 + ", materialOnlyUpdates=" + materialOnlyUpdates
                 + ", evictedCells=" + evictedCells
                 + ", pollsNotReady=" + pollsNotReady
+                + ", sourceIncompleteDeferrals=" + sourceIncompleteDeferrals
                 + '}';
+    }
+
+    /**
+     * Returns whether a proxy can be built from one coherent source-mesh snapshot.
+     *
+     * <p>The proxy builder intentionally rejects missing input because direct callers
+     * handed it a malformed mesh map. The cache, however, calls it across an
+     * asynchronous CPU-to-native handoff, where a missing source is only a deferred
+     * publication. Keeping that distinction here prevents error handling from
+     * weakening the builder's data-integrity contract.</p>
+     */
+    public static boolean sourceMeshesCoverCell(
+            RtSectionInstanceAdmission.FarFieldCell cell,
+            Map<SectionKey, SectionTriangleMesh> sourceMeshes
+    ) {
+        Objects.requireNonNull(cell, "cell");
+        Objects.requireNonNull(sourceMeshes, "sourceMeshes");
+        for (SectionKey sourceSection : cell.sourceSections()) {
+            if (sourceMeshes.get(sourceSection) == null) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void pollCompletedBuilds(

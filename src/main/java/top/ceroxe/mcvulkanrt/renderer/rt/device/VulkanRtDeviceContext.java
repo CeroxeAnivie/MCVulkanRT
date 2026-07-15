@@ -392,7 +392,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             contextScope.retain("borrowed-device RT scene material table", materialTable);
             RtSectionBlasCache sections = new RtSectionBlasCache(device, allocator, sectionCommands, scratchAlignment);
             contextScope.retain("borrowed-device RT section blas cache", sections);
-            RtDynamicBlasCache dynamicBlas = new RtDynamicBlasCache(device, allocator, buildCommands, scratchAlignment);
+            RtDynamicBlasCache dynamicBlas = new RtDynamicBlasCache(
+                    device, allocator, buildCommands, scratchAlignment, bootstrapBlas.deviceAddress());
             contextScope.retain("borrowed-device RT dynamic blas cache", dynamicBlas);
             RtDynamicTlasCache dynamicTlas = new RtDynamicTlasCache(
                     device, allocator, buildCommands, scratchAlignment, bootstrapBlas.deviceAddress());
@@ -579,7 +580,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                     device,
                     allocator,
                     buildCommandContext,
-                    scratchAlignment
+                    scratchAlignment,
+                    bootstrapBlas.deviceAddress()
             );
             contextScope.retain("rt dynamic blas cache", dynamicBlasCache);
             RtDynamicTlasCache dynamicTlasCache = new RtDynamicTlasCache(

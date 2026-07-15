@@ -8,6 +8,7 @@ import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.world.phys.AABB;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
@@ -154,6 +155,70 @@ public final class VanillaItemRenderStateAdapter {
             throw new IllegalArgumentException("item copy index must be in [0, 255]");
         }
         return 0x0200_0000_0000_0000L | (entityId << 8) | copyIndex;
+    }
+
+    /**
+     * Captures the raw quad submission path used by shelves, block entities,
+     * and feature renderers. Geometry stays cacheable in model space while the
+     * submit pose remains an RT instance transform.
+     */
+    static SubmittedQuadCapture captureSubmittedQuads(
+            ItemDisplayContext displayContext,
+            PoseStack poseStack,
+            int[] tintLayers,
+            List<BakedQuad> quads,
+            ItemStackRenderState.FoilType foilType
+    ) {
+        Objects.requireNonNull(displayContext, "displayContext");
+        Objects.requireNonNull(poseStack, "poseStack");
+        List<BakedQuad> capturedQuads = List.copyOf(Objects.requireNonNull(quads, "quads"));
+        if (capturedQuads.isEmpty()) {
+            return null;
+        }
+        int[] capturedTints = tintLayers == null ? new int[0] : Arrays.copyOf(tintLayers, tintLayers.length);
+        int tintSlots = requiredTintSlots(capturedQuads, capturedTints.length);
+        LayerCapture layer = new LayerCapture(
+                new Matrix4f(),
+                capturedQuads,
+                0,
+                tintSlots,
+                capturedTints,
+                (byte) Objects.requireNonNull(foilType, "foilType").ordinal()
+        );
+        GeometryKey key = GeometryKey.from(displayContext.ordinal(), List.of(layer));
+        CachedGeometry geometry;
+        synchronized (CACHE_LOCK) {
+            geometry = ASSET_CACHE.get(key);
+            if (geometry == null) {
+                geometry = buildGeometry(List.of(layer));
+                ASSET_CACHE.put(key, geometry);
+                trimCacheLocked();
+            }
+        }
+        ArrayList<DynamicMeshInstance.FaceMaterial> faceMaterials = new ArrayList<>(geometry.templates().size());
+        for (FaceMaterialTemplate template : geometry.templates()) {
+            int tint = template.tinted() && template.tintSlot() < capturedTints.length
+                    ? argbToRgba8(capturedTints[template.tintSlot()])
+                    : 0xFFFF_FFFF;
+            faceMaterials.add(new DynamicMeshInstance.FaceMaterial(
+                    template.textureId(),
+                    template.uv0(),
+                    template.uv1(),
+                    template.uv2(),
+                    template.uv3(),
+                    tint,
+                    template.tinted(),
+                    template.alphaCutout(),
+                    template.translucent(),
+                    template.lightEmission(),
+                    Byte.toUnsignedInt(layer.foilMode())
+            ));
+        }
+        return new SubmittedQuadCapture(
+                geometry.asset(),
+                affine(new Matrix4f(poseStack.last().pose())),
+                faceMaterials
+        );
     }
 
     private static CapturedItem capture(ItemStackRenderState state) {
@@ -355,6 +420,21 @@ public final class VanillaItemRenderStateAdapter {
             faceMaterials = List.copyOf(Objects.requireNonNull(faceMaterials, "faceMaterials"));
             if (faceMaterials.size() != asset.faceCount()) {
                 throw new IllegalArgumentException("item face materials must match asset faces");
+            }
+        }
+    }
+
+    record SubmittedQuadCapture(
+            DynamicMeshAsset asset,
+            DynamicMeshInstance.AffineTransform transform,
+            List<DynamicMeshInstance.FaceMaterial> faceMaterials
+    ) {
+        SubmittedQuadCapture {
+            asset = Objects.requireNonNull(asset, "asset");
+            transform = Objects.requireNonNull(transform, "transform");
+            faceMaterials = List.copyOf(Objects.requireNonNull(faceMaterials, "faceMaterials"));
+            if (faceMaterials.size() != asset.faceCount()) {
+                throw new IllegalArgumentException("submitted item face materials must match asset faces");
             }
         }
     }

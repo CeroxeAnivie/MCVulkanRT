@@ -579,7 +579,16 @@ public record DynamicRenderScene(
             int rgba8,
             int textureKey,
             int packedLight,
-            float ageFraction
+            float ageFraction,
+            float rotationX,
+            float rotationY,
+            float rotationZ,
+            float rotationW,
+            float u0,
+            float u1,
+            float v0,
+            float v1,
+            float lifecycleAlpha
     ) {
         public BillboardParticle {
             requireNonNegative(id, "id");
@@ -591,7 +600,42 @@ public record DynamicRenderScene(
             if (ageFraction < 0.0F || ageFraction > 1.0F) {
                 throw new IllegalArgumentException("ageFraction must be in [0, 1]");
             }
+            requireFinite(rotationX, "rotationX");
+            requireFinite(rotationY, "rotationY");
+            requireFinite(rotationZ, "rotationZ");
+            requireFinite(rotationW, "rotationW");
+            float rotationLengthSquared = rotationX * rotationX + rotationY * rotationY
+                    + rotationZ * rotationZ + rotationW * rotationW;
+            if (Math.abs(rotationLengthSquared - 1.0F) > 1.0e-3F) {
+                throw new IllegalArgumentException("particle rotation must be normalized");
+            }
+            requireFinite(u0, "u0");
+            requireFinite(u1, "u1");
+            requireFinite(v0, "v0");
+            requireFinite(v1, "v1");
+            /* Vanilla sprite animation and mirroring may intentionally reverse either UV axis. */
+            lifecycleAlpha = clamp01Finite(lifecycleAlpha, "lifecycleAlpha");
             kind = kind == null ? ParticleKind.TRANSLUCENT_BILLBOARD : kind;
+        }
+
+        public BillboardParticle(
+                long id,
+                ParticleKind kind,
+                double x,
+                double y,
+                double z,
+                float size,
+                int rgba8,
+                int textureKey,
+                int packedLight,
+                float ageFraction
+        ) {
+            this(
+                    id, kind, x, y, z, size, rgba8, textureKey, packedLight, ageFraction,
+                    0.0F, 0.0F, 0.0F, 1.0F,
+                    0.0F, 1.0F, 0.0F, 1.0F,
+                    ((rgba8 >>> 24) & 0xFF) / 255.0F
+            );
         }
     }
 

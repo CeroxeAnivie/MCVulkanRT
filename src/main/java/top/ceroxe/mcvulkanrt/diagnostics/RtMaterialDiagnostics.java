@@ -30,6 +30,7 @@ public final class RtMaterialDiagnostics {
     private static final long PERIODIC_HOT_DETAIL_EVENTS = 4_096L;
     private static final long SUMMARY_INTERVAL_NANOS = 1_000_000_000L;
     private static final int MODEL_MATERIAL_FINGERPRINT_SLOTS = 512;
+    private static final int DYNAMIC_MATERIAL_FINGERPRINT_SLOTS = 1_024;
 
     private static final AtomicLong nextSummaryNanos = new AtomicLong();
     private static final AtomicLong textureLoadRequests = new AtomicLong();
@@ -100,8 +101,12 @@ public final class RtMaterialDiagnostics {
     private static final AtomicLong materialTrailingSlotTrims = new AtomicLong();
     private static final AtomicLong dynamicMeshBuilds = new AtomicLong();
     private static final AtomicLong dynamicMeshMaterialPacks = new AtomicLong();
+    private static final AtomicLong dynamicMeshMaterialUniquePacks = new AtomicLong();
+    private static final AtomicLong dynamicMeshMaterialFingerprintCollisions = new AtomicLong();
     private static final AtomicLongArray modelMaterialFingerprints =
             new AtomicLongArray(MODEL_MATERIAL_FINGERPRINT_SLOTS);
+    private static final AtomicLongArray dynamicMaterialFingerprints =
+            new AtomicLongArray(DYNAMIC_MATERIAL_FINGERPRINT_SLOTS);
 
     private RtMaterialDiagnostics() {
     }
@@ -116,7 +121,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = textureLoadRequests.incrementAndGet();
         if (shouldLog(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material texture load requested: sequence={}, sourceKind={}, catalogName={}, resource={}",
                     sequence,
                     sourceKind,
@@ -144,7 +149,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = textureLoadDecoded.incrementAndGet();
         if (shouldLog(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material texture decoded: sequence={}, sourceKind={}, catalogName={}, resource={}, image={}x{}, frame={}x{}, pixels={}, transparent={}, animationFrames={}",
                     sequence,
                     sourceKind,
@@ -173,7 +178,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = textureLoadFallbacks.incrementAndGet();
         if (shouldLog(sequence)) {
-            MCVulkanRT.LOGGER.warn(
+            logWarn(
                     "rt material texture fallback: sequence={}, sourceKind={}, catalogName={}, resource={}, reason={}",
                     sequence,
                     sourceKind,
@@ -201,7 +206,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = textureRegistrations.incrementAndGet();
         if (shouldLog(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material texture registered: sequence={}, textureId={}, catalogRevision={}, catalogTextureCount={}, catalogName={}, size={}x{}, pixels={}, transparent={}, animationFrames={}",
                     sequence,
                     textureId,
@@ -229,7 +234,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = textureCatalogSnapshots.incrementAndGet();
         if (shouldLogHot(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material texture catalog snapshot: sequence={}, catalogRevision={}, textureCount={}, texturePixels={}, estimatedBytes={}",
                     sequence,
                     catalogRevision,
@@ -255,7 +260,7 @@ public final class RtMaterialDiagnostics {
         textureAnimationChanges.addAndGet(changedTextures);
         textureAnimationPixels.addAndGet(changedPixels);
         if (shouldLog(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material texture animation advanced: sequence={}, animationTicks={}, catalogRevision={}, animatedTextures={}, changedTextures={}, changedPixels={}",
                     sequence,
                     animationTicks,
@@ -284,7 +289,7 @@ public final class RtMaterialDiagnostics {
             textureCacheHits.incrementAndGet();
         }
         if (shouldLogHot(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material texture cache access: sequence={}, cacheKind={}, hit={}, primaryKey={}, secondaryKey={}, cacheEntries={}, resolvedValue={}",
                     sequence, cacheKind, hit, primaryKey, secondaryKey, cacheEntries, resolvedValue
             );
@@ -304,7 +309,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = textureCacheStores.incrementAndGet();
         if (shouldLogHot(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material texture cache stored: sequence={}, cacheKind={}, primaryKey={}, secondaryKey={}, cacheEntries={}, resolvedValue={}",
                     sequence, cacheKind, primaryKey, secondaryKey, cacheEntries, resolvedValue
             );
@@ -322,7 +327,7 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = textureCacheClears.incrementAndGet();
-        MCVulkanRT.LOGGER.info(
+        logInfo(
                 "rt material texture cache cleared: sequence={}, cacheKind={}, reason={}, clearedEntries={}, capacityLimit={}",
                 sequence, cacheKind, reason, clearedEntries, capacityLimit
         );
@@ -344,7 +349,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = blockFaceResolutions.incrementAndGet();
         if (shouldLog(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material block face texture resolved: sequence={}, blockStateId={}, direction={}, source={}, textureId={}, tinted={}, tintIndex={}, alphaCutout={}, shade={}",
                     sequence, blockStateId, direction, source, textureId, tinted, tintIndex, alphaCutout, shade
             );
@@ -368,7 +373,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = fluidResolutions.incrementAndGet();
         if (shouldLog(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material fluid texture resolved: sequence={}, blockStateId={}, direction={}, fluidAmount={}, flowingSurface={}, overlaySide={}, source={}, textureId={}, tinted={}, alphaCutout={}",
                     sequence, blockStateId, direction, fluidAmount, flowingSurface, overlaySide, source, textureId, tinted, alphaCutout
             );
@@ -390,7 +395,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = modelQuadResolutions.incrementAndGet();
         if (shouldLog(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material model quads resolved: sequence={}, blockStateId={}, source={}, parts={}, directionalQuads={}, unculledQuads={}, simpleCube={}, usesBakedGeometry={}",
                     sequence, blockStateId, source, partCount, directionalQuads, unculledQuads, simpleCube, usesBakedGeometry
             );
@@ -408,7 +413,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = materialSlotUpdates.incrementAndGet();
         if (shouldLogHot(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material slot updated: sequence={}, slot={}, newSlot={}, changed={}, rangeDecision={}, requiredFaces={}, previousRange={first={}, capacity={}}, currentRange={first={}, capacity={}}, slots={active={}, total={}, free={}}, faces={capacity={}, freeRanges={}}",
                     sequence, slot, newSlot, changed, rangeDecision, requiredFaces, previousFirstFace, previousCapacity,
                     currentFirstFace, currentCapacity, activeSlots, slotCount, freeSlots, faceCapacity, freeRanges
@@ -427,7 +432,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = materialSlotAllocations.incrementAndGet();
         if (shouldLogHot(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material slot allocated: sequence={}, slot={}, reusedSlot={}, restoredRetiredCapacity={}, requiredFaces={}, range={first={}, capacity={}}, slots={active={}, total={}, free={}}, faces={capacity={}, freeRanges={}}",
                     sequence, slot, reusedSlot, restoredRetiredCapacity, requiredFaces, firstFace, capacity,
                     activeSlots, slotCount, freeSlots, faceCapacity, freeRanges
@@ -445,7 +450,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = materialSlotReleases.incrementAndGet();
         if (shouldLogHot(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material slot released: sequence={}, slot={}, range={first={}, capacity={}}, slots={active={}, total={}, free={}}, faces={capacity={}, freeRanges={}}",
                     sequence, slot, firstFace, capacity, activeSlots, slotCount, freeSlots, faceCapacity, freeRanges
             );
@@ -463,7 +468,7 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = materialSlotClears.incrementAndGet();
-        MCVulkanRT.LOGGER.info(
+        logInfo(
                 "rt material slots cleared: sequence={}, activeSlots={}, slotCount={}, faceCapacity={}, freeRanges={}",
                 sequence, activeSlots, slotCount, faceCapacity, freeRanges
         );
@@ -476,7 +481,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = materialDirtySlotBatches.incrementAndGet();
         if (shouldLogHot(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material dirty slots consumed: sequence={}, dirtySlots={}, activeSlots={}, slotCount={}",
                     sequence, dirtySlots, activeSlots, slotCount
             );
@@ -493,7 +498,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = materialTrailingSlotTrims.incrementAndGet();
         if (shouldLogHot(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material trailing slots trimmed: sequence={}, trimmedSlots={}, retainedPreferredCapacity={}, activeSlots={}, slotCount={}, faceCapacity={}, freeRanges={}",
                     sequence, trimmedSlots, retainedPreferredCapacity, activeSlots, slotCount, faceCapacity, freeRanges
             );
@@ -516,7 +521,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = dynamicMeshBuilds.incrementAndGet();
         if (shouldLogHot(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material dynamic mesh built: sequence={}, meshKind={}, assetId={}, revision={}, primitives={}, vertices={}, triangles={}, materialFaces={}, estimatedBytes={}",
                     sequence, meshKind, assetId, revision, primitiveCount, vertexCount, triangleCount, materialFaces, estimatedBytes
             );
@@ -546,8 +551,30 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = dynamicMeshMaterialPacks.incrementAndGet();
+        long fingerprint = dynamicMaterialFingerprint(
+                faceCount,
+                texturedFaces,
+                tintedFaces,
+                alphaCutoutFaces,
+                translucentFaces,
+                emissiveFaces,
+                foilFaces,
+                minimumTextureId,
+                maximumTextureId,
+                textureSignature,
+                materialSignature
+        );
+        if (!rememberFingerprint(
+                dynamicMaterialFingerprints,
+                dynamicMeshMaterialFingerprintCollisions,
+                fingerprint
+        )) {
+            maybeLogSummary();
+            return;
+        }
+        dynamicMeshMaterialUniquePacks.incrementAndGet();
         if (shouldLogHot(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material dynamic mesh packed: sequence={}, meshKind={}, assetId={}, revision={}, primitiveId={}, primitives={}, faces={}, textured={}, tinted={}, alphaCutout={}, translucent={}, emissive={}, foil={}, textureRange={}..{}, textureSignature=0x{}, materialSignature=0x{}",
                     sequence, meshKind, assetId, revision, primitiveId, primitiveCount, faceCount, texturedFaces,
                     tintedFaces, alphaCutoutFaces, translucentFaces, emissiveFaces, foilFaces, minimumTextureId,
@@ -569,7 +596,7 @@ public final class RtMaterialDiagnostics {
             boolean translucent,
             int lightEmission,
             int foilMode,
-            boolean transformedUv
+            boolean uvTransformWrapped
     ) {
         if (!enabled()) {
             return;
@@ -585,15 +612,15 @@ public final class RtMaterialDiagnostics {
                 translucent,
                 lightEmission,
                 foilMode,
-                transformedUv
+                uvTransformWrapped
         );
         if (!rememberModelMaterialFingerprint(fingerprint)) {
             return;
         }
         long sequence = vanillaModelMaterialUniquePasses.incrementAndGet();
         if (shouldLog(sequence)) {
-            MCVulkanRT.LOGGER.info(
-                    "rt material vanilla model pass resolved: sequence={}, renderType={}, textureSourceKind={}, textureSource={}, textureId={}, tintRgba8=0x{}, tinted={}, alphaCutout={}, translucent={}, lightEmission={}, foilMode={}, transformedUv={}",
+            logInfo(
+                    "rt material vanilla model pass resolved: sequence={}, renderType={}, textureSourceKind={}, textureSource={}, textureId={}, tintRgba8=0x{}, tinted={}, alphaCutout={}, translucent={}, lightEmission={}, foilMode={}, uvTransformWrapped={}",
                     sequence,
                     renderTypeName,
                     textureSourceKind,
@@ -605,7 +632,7 @@ public final class RtMaterialDiagnostics {
                     translucent,
                     lightEmission,
                     foilMode,
-                    transformedUv
+                    uvTransformWrapped
             );
         }
         maybeLogSummary();
@@ -617,7 +644,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = vanillaModelMaterialSkips.incrementAndGet();
         if (shouldLogHot(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material vanilla model pass skipped: sequence={}, renderType={}, reason={}",
                     sequence,
                     renderTypeName,
@@ -647,7 +674,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = materialSnapshotChanges.incrementAndGet();
         if (shouldLogHot(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material snapshot changed: sequence={}, stage={}, materialRevision={}, sections={}, faces={}, fallbackColorFaces={}, fluidFaces={}, emissiveFaces={}, textureRecords={}, texturePixels={}, textureRevision={}, instanceLayoutHash=0x{}, sectionRecordHash=0x{}, faceRecordHash=0x{}",
                     sequence,
                     stage,
@@ -679,7 +706,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = materialUploadDeduplications.incrementAndGet();
         if (shouldLogHot(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material upload deduplicated: sequence={}, materialRevision={}, textureRevision={}, sections={}, faces={}",
                     sequence,
                     materialRevision,
@@ -726,7 +753,7 @@ public final class RtMaterialDiagnostics {
             materialUploadInPlace.incrementAndGet();
         }
         if (shouldLogHot(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material upload submitted: sequence={}, materialRevision={}, textureRevision={}, sections={}, faces={}, textureRecords={}, texturePixels={}, materialBuffersChanged={}, fullUpload={}, copiedPreviousBuffers={}, allocatedBufferCount={}, dirtySectionRecords={}, dirtyFaceRecords={}, dirtyTextureRecords={}, dirtyTexturePixels={}, stagedBytes={}, requiredBytes={section={}, face={}, textureRecord={}, texturePixel={}}, timingMs={cpuPrepare={}, recordAndSubmit={}}",
                     sequence,
                     materialRevision,
@@ -775,7 +802,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = materialUploadCompletions.incrementAndGet();
         if (shouldLogHot(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material upload completed: sequence={}, materialRevision={}, textureRevision={}, elapsedMillis={}, materialBuffersChanged={}, fullUpload={}, stagedBytes={}, timingMs={cpuPrepare={}, recordAndSubmit={}, queueLockWait={}, vkQueueSubmit={}, fenceResidencyUpperBound={}, lastNotReadyToObservation={}}, notReadyPolls={}",
                     sequence,
                     materialRevision,
@@ -808,7 +835,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = materialUploadActivations.incrementAndGet();
         if (shouldLogHot(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material upload activated: sequence={}, materialRevision={}, textureRevision={}, materialBuffersChanged={}, fullUpload={}, stagedBytes={}",
                     sequence,
                     materialRevision,
@@ -834,7 +861,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = materialUploadCommits.incrementAndGet();
         if (shouldLogHot(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material upload committed: sequence={}, materialRevision={}, textureRevision={}, retiredDescriptorGeneration={}, materialBuffersChanged={}, fullUpload={}, stagedBytes={}",
                     sequence,
                     materialRevision,
@@ -859,7 +886,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = materialUploadRollbacks.incrementAndGet();
         if (shouldLogHot(sequence)) {
-            MCVulkanRT.LOGGER.warn(
+            logWarn(
                     "rt material upload rolled back: sequence={}, materialRevision={}, textureRevision={}, materialBuffersChanged={}, reason={}",
                     sequence,
                     materialRevision,
@@ -882,7 +909,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = materialFailures.incrementAndGet();
         if (shouldLog(sequence)) {
-            MCVulkanRT.LOGGER.warn(
+            logWarn(
                     "rt material lifecycle failure: sequence={}, stage={}, materialRevision={}, textureRevision={}, failureType={}",
                     sequence,
                     stage,
@@ -900,7 +927,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = materialBufferRetirements.incrementAndGet();
         if (shouldLogHot(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material buffer batch retired: sequence={}, descriptorGeneration={}, pendingRetirements={}",
                     sequence,
                     descriptorGeneration,
@@ -1006,7 +1033,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = materialBufferReleases.addAndGet(releasedBatches);
         if (shouldLogHot(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material buffer batches released: releaseSequence={}, completedDescriptorGeneration={}, releasedBatches={}, reusableBatches={}, pendingRetirements={}",
                     sequence,
                     completedDescriptorGeneration,
@@ -1030,7 +1057,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = materialOnlyDecisions.incrementAndGet();
         if (shouldLogHot(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material-only decision: sequence={}, decision={}, boundMaterialRevision={}, candidateMaterialRevision={}, boundTextureRevision={}, candidateTextureRevision={}",
                     sequence,
                     decision,
@@ -1054,7 +1081,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = materialBindDeferrals.incrementAndGet();
         if (shouldLogHot(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material bind deferred: sequence={}, bindKind={}, reason={}, materialRevision={}, textureRevision={}",
                     sequence,
                     bindKind,
@@ -1076,7 +1103,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = materialUploadAwaiting.incrementAndGet();
         if (shouldLogHot(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material upload awaiting GPU completion: sequence={}, bindKind={}, materialRevision={}, textureRevision={}",
                     sequence,
                     bindKind,
@@ -1103,7 +1130,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = descriptorGenerationBinds.incrementAndGet();
         if (shouldLogHot(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material descriptor generation bound: sequence={}, bindKind={}, previousGeneration={}, nextGeneration={}, tlas=0x{}, materialBuffersChanged={}, bufferBytes={section={}, face={}, textureRecord={}, texturePixel={}}",
                     sequence,
                     bindKind,
@@ -1139,7 +1166,7 @@ public final class RtMaterialDiagnostics {
         }
         long sequence = descriptorSetWrites.incrementAndGet();
         if (shouldLogHot(sequence)) {
-            MCVulkanRT.LOGGER.info(
+            logInfo(
                     "rt material descriptor set written: sequence={}, descriptorGeneration={}, descriptorIndex={}, descriptorSet=0x{}, tlas=0x{}, buffers={section={handle=0x{}, bytes={}}, face={handle=0x{}, bytes={}}, textureRecord={handle=0x{}, bytes={}}, texturePixel={handle=0x{}, bytes={}}}",
                     sequence,
                     descriptorGeneration,
@@ -1166,7 +1193,34 @@ public final class RtMaterialDiagnostics {
          * explicitly requested smoke evidence window; production must not pay
          * atomic traffic or host I/O for renderer diagnostics.
          */
-        return RtTakeoverTimeline.edgeLoggingEnabled() && MCVulkanRT.LOGGER.isInfoEnabled();
+        try {
+            return RtTakeoverTimeline.edgeLoggingEnabled() && MCVulkanRT.LOGGER.isInfoEnabled();
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    /** Lets hot material packing skip all diagnostic-only aggregation when disabled. */
+    public static boolean dynamicMaterialDiagnosticsEnabled() {
+        return enabled();
+    }
+
+    /** Diagnostics are strictly observational and must never interrupt renderer ownership. */
+    private static void logInfo(String message, Object... arguments) {
+        try {
+            MCVulkanRT.LOGGER.info(message, arguments);
+        } catch (RuntimeException ignored) {
+            // Logging is intentionally isolated from the render path.
+        }
+    }
+
+    /** Diagnostics are strictly observational and must never interrupt renderer ownership. */
+    private static void logWarn(String message, Object... arguments) {
+        try {
+            MCVulkanRT.LOGGER.warn(message, arguments);
+        } catch (RuntimeException ignored) {
+            // Logging is intentionally isolated from the render path.
+        }
     }
 
     private static boolean shouldLog(long sequence) {
@@ -1180,18 +1234,30 @@ public final class RtMaterialDiagnostics {
     }
 
     private static boolean rememberModelMaterialFingerprint(long fingerprint) {
-        int start = Long.hashCode(fingerprint) & (MODEL_MATERIAL_FINGERPRINT_SLOTS - 1);
+        return rememberFingerprint(
+                modelMaterialFingerprints,
+                vanillaModelMaterialFingerprintCollisions,
+                fingerprint
+        );
+    }
+
+    private static boolean rememberFingerprint(
+            AtomicLongArray fingerprints,
+            AtomicLong collisionCounter,
+            long fingerprint
+    ) {
+        int start = Long.hashCode(fingerprint) & (fingerprints.length() - 1);
         for (int probe = 0; probe < 4; probe++) {
-            int slot = (start + probe) & (MODEL_MATERIAL_FINGERPRINT_SLOTS - 1);
-            long observed = modelMaterialFingerprints.get(slot);
+            int slot = (start + probe) & (fingerprints.length() - 1);
+            long observed = fingerprints.get(slot);
             if (observed == fingerprint) {
                 return false;
             }
-            if (observed == 0L && modelMaterialFingerprints.compareAndSet(slot, 0L, fingerprint)) {
+            if (observed == 0L && fingerprints.compareAndSet(slot, 0L, fingerprint)) {
                 return true;
             }
         }
-        vanillaModelMaterialFingerprintCollisions.incrementAndGet();
+        collisionCounter.incrementAndGet();
         return false;
     }
 
@@ -1205,7 +1271,7 @@ public final class RtMaterialDiagnostics {
             boolean translucent,
             int lightEmission,
             int foilMode,
-            boolean transformedUv
+            boolean uvTransformWrapped
     ) {
         long fingerprint = 0x9E3779B97F4A7C15L;
         fingerprint = mixFingerprint(fingerprint, stableStringHash(renderTypeName));
@@ -1217,7 +1283,35 @@ public final class RtMaterialDiagnostics {
         fingerprint = mixFingerprint(fingerprint, translucent ? 1L : 0L);
         fingerprint = mixFingerprint(fingerprint, lightEmission);
         fingerprint = mixFingerprint(fingerprint, foilMode);
-        fingerprint = mixFingerprint(fingerprint, transformedUv ? 1L : 0L);
+        fingerprint = mixFingerprint(fingerprint, uvTransformWrapped ? 1L : 0L);
+        return fingerprint == 0L ? 1L : fingerprint;
+    }
+
+    private static long dynamicMaterialFingerprint(
+            int faceCount,
+            int texturedFaces,
+            int tintedFaces,
+            int alphaCutoutFaces,
+            int translucentFaces,
+            int emissiveFaces,
+            int foilFaces,
+            int minimumTextureId,
+            int maximumTextureId,
+            int textureSignature,
+            int materialSignature
+    ) {
+        long fingerprint = 0xD1B5_4A32_D192_ED03L;
+        fingerprint = mixFingerprint(fingerprint, faceCount);
+        fingerprint = mixFingerprint(fingerprint, texturedFaces);
+        fingerprint = mixFingerprint(fingerprint, tintedFaces);
+        fingerprint = mixFingerprint(fingerprint, alphaCutoutFaces);
+        fingerprint = mixFingerprint(fingerprint, translucentFaces);
+        fingerprint = mixFingerprint(fingerprint, emissiveFaces);
+        fingerprint = mixFingerprint(fingerprint, foilFaces);
+        fingerprint = mixFingerprint(fingerprint, minimumTextureId);
+        fingerprint = mixFingerprint(fingerprint, maximumTextureId);
+        fingerprint = mixFingerprint(fingerprint, textureSignature);
+        fingerprint = mixFingerprint(fingerprint, materialSignature);
         return fingerprint == 0L ? 1L : fingerprint;
     }
 
@@ -1236,8 +1330,8 @@ public final class RtMaterialDiagnostics {
         if (now < scheduled || !nextSummaryNanos.compareAndSet(scheduled, now + SUMMARY_INTERVAL_NANOS)) {
             return;
         }
-        MCVulkanRT.LOGGER.info(
-                "rt material diagnostics summary: textures={requested={}, decoded={}, fallbacks={}, registered={}, snapshots={}, animationBatches={}, animationChangedTextures={}, animationChangedPixels={}, cacheAccesses={}, cacheHits={}, cacheStores={}, cacheClears={}, blockFaces={}, fluids={}, modelQuads={}}, vanillaModel={passes={}, uniqueSignatures={}, skipped={}, fingerprintCollisions={}}, slots={allocated={}, updated={}, released={}, cleared={}, dirtyBatches={}, trailingTrims={}}, dynamic={meshBuilds={}, materialPacks={}}, snapshots={changed={}}, uploads={deduplicated={}, submitted={}, completed={}, activated={}, committed={}, rolledBack={}, failures={}, stagedBytes={}, full={}, inPlace={}}, buffers={retired={}, released={}, decisions={}, inPlaceDisallowed={}, currentAbsent={}, currentCapacitySufficient={}, capacityMisses={section={}, face={}, textureRecord={}, texturePixel={}}, reuse={hits={}, emptyMisses={}, incompatibleMisses={}}, allocations={}, overflowCloses={}, overflowClosedBytes={}, overflowMaxBatchBytes={}, latestRequiredBytes={section={}, face={}, textureRecord={}, texturePixel={}}, latestCurrentBytes={section={}, face={}, textureRecord={}, texturePixel={}}}, control={materialOnlyDecisions={}, bindDeferrals={}, awaitingGpu={}}, descriptors={generationBinds={}, setWrites={}}",
+        logInfo(
+                "rt material diagnostics summary: textures={requested={}, decoded={}, fallbacks={}, registered={}, snapshots={}, animationBatches={}, animationChangedTextures={}, animationChangedPixels={}, cacheAccesses={}, cacheHits={}, cacheStores={}, cacheClears={}, blockFaces={}, fluids={}, modelQuads={}}, vanillaModel={passes={}, uniqueSignatures={}, skipped={}, fingerprintCollisions={}}, slots={allocated={}, updated={}, released={}, cleared={}, dirtyBatches={}, trailingTrims={}}, dynamic={meshBuilds={}, materialPacks={}, uniqueMaterialSignatures={}, fingerprintCollisions={}}, snapshots={changed={}}, uploads={deduplicated={}, submitted={}, completed={}, activated={}, committed={}, rolledBack={}, failures={}, stagedBytes={}, full={}, inPlace={}}, buffers={retired={}, released={}, decisions={}, inPlaceDisallowed={}, currentAbsent={}, currentCapacitySufficient={}, capacityMisses={section={}, face={}, textureRecord={}, texturePixel={}}, reuse={hits={}, emptyMisses={}, incompatibleMisses={}}, allocations={}, overflowCloses={}, overflowClosedBytes={}, overflowMaxBatchBytes={}, latestRequiredBytes={section={}, face={}, textureRecord={}, texturePixel={}}, latestCurrentBytes={section={}, face={}, textureRecord={}, texturePixel={}}}, control={materialOnlyDecisions={}, bindDeferrals={}, awaitingGpu={}}, descriptors={generationBinds={}, setWrites={}}",
                 textureLoadRequests.get(),
                 textureLoadDecoded.get(),
                 textureLoadFallbacks.get(),
@@ -1265,6 +1359,8 @@ public final class RtMaterialDiagnostics {
                 materialTrailingSlotTrims.get(),
                 dynamicMeshBuilds.get(),
                 dynamicMeshMaterialPacks.get(),
+                dynamicMeshMaterialUniquePacks.get(),
+                dynamicMeshMaterialFingerprintCollisions.get(),
                 materialSnapshotChanges.get(),
                 materialUploadDeduplications.get(),
                 materialUploadSubmissions.get(),

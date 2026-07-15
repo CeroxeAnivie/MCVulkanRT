@@ -947,14 +947,13 @@ public final class RtPresentationBridgeSelfTest {
         require(RtForegroundSectionEpoch.initialViewQuiescent(1L, Long.MAX_VALUE),
                 "a sufficiently quiescent authoritative frustum must become eligible for first-front sealing");
         require(
-                RtForegroundSectionEpoch.initialViewReadyForSealing(false, false, true),
-                "a stable non-empty view must seal independently of remaining terrain build work"
+                RtForegroundSectionEpoch.initialViewReadyForSealing(true, false, true),
+                "a stable non-empty loading view must seal for RT prewarm"
         );
         require(
-                !RtForegroundSectionEpoch.initialViewReadyForSealing(true, false, true)
-                        && !RtForegroundSectionEpoch.initialViewReadyForSealing(false, true, true)
-                        && !RtForegroundSectionEpoch.initialViewReadyForSealing(false, false, false),
-                "loading, empty, or changing views must remain ineligible for first-front sealing"
+                !RtForegroundSectionEpoch.initialViewReadyForSealing(true, true, true)
+                        && !RtForegroundSectionEpoch.initialViewReadyForSealing(true, false, false),
+                "empty or changing views must remain ineligible for first-front sealing"
         );
         require(
                 RtForegroundSectionEpoch.initialSettlementNeedsReset(21, 64)
