@@ -3,22 +3,14 @@ package top.ceroxe.mcvulkanrt.renderer;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.diagnostics.HardwarePressureMonitor;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.MinecraftRenderFrameTiming;
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtForegroundAdmissionFlightRecorder;
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverTimeline;
-import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
-import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
-import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
-import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 
 import java.util.Objects;
-import java.util.Set;
-import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * 第一阶段 renderer telemetry：只观察，不接管 Minecraft 渲染。
+ * Renderer telemetry：只观察，不写入 Minecraft 或 renderer 场景状态。
  *
  * <p>日志被刻意限流。frame/chunk hook 是高频入口，如果每次都写日志，会把 I/O
  * 开销伪装成 renderer 问题，污染后续性能判断。</p>
@@ -26,12 +18,10 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class RendererTelemetry {
     private static final long INITIAL_VERBOSE_EVENTS = 8;
     private static final long DEFAULT_FRAME_LOG_INTERVAL = 600;
-    private static final long DEFAULT_WORLD_EVENT_LOG_INTERVAL = 256;
     private static final long DEFAULT_SLOW_FRAME_MILLIS = 16L;
     private static final long DEFAULT_SLOW_FRAME_NANOS = DEFAULT_SLOW_FRAME_MILLIS * 1_000_000L;
     private static final long DEFAULT_SLOW_FRAME_LOG_INTERVAL = 16L;
     private static final String FRAME_LOG_INTERVAL_PROPERTY = "mcvulkanrt.telemetry.frameLogInterval";
-    private static final String WORLD_EVENT_LOG_INTERVAL_PROPERTY = "mcvulkanrt.telemetry.worldEventLogInterval";
     private static final String SLOW_FRAME_MILLIS_PROPERTY = "mcvulkanrt.telemetry.slowFrameMillis";
     private static final String SLOW_FRAME_LOG_INTERVAL_PROPERTY =
             "mcvulkanrt.telemetry.slowFrameLogInterval";
@@ -39,7 +29,6 @@ public final class RendererTelemetry {
     private final SceneDatabase sceneDatabase;
     private final HardwarePressureMonitor hardwarePressureMonitor;
     private final long frameLogInterval;
-    private final long worldEventLogInterval;
     private final long slowFrameNanos;
     private final long slowFrameLogInterval;
     private final AtomicLong framesStarted = new AtomicLong();
@@ -54,11 +43,6 @@ public final class RendererTelemetry {
     private final AtomicLong gameLevelRenderFinished = new AtomicLong();
     private final AtomicLong levelRendererStarted = new AtomicLong();
     private final AtomicLong levelRendererFinished = new AtomicLong();
-    private final AtomicLong sectionDirtyEvents = new AtomicLong();
-    private final AtomicLong sectionRangeDirtyEvents = new AtomicLong();
-    private final AtomicLong blockMutationEvents = new AtomicLong();
-    private final AtomicLong chunkPacketReplacementEvents = new AtomicLong();
-    private final AtomicLong chunkUnloadEvents = new AtomicLong();
     private final AtomicReference<String> latestFrameThrottleState =
             new AtomicReference<>("frameThrottle{available=false, reason=notSampledYet}");
 
@@ -66,7 +50,6 @@ public final class RendererTelemetry {
         this(
                 sceneDatabase,
                 positiveLongProperty(FRAME_LOG_INTERVAL_PROPERTY, DEFAULT_FRAME_LOG_INTERVAL),
-                positiveLongProperty(WORLD_EVENT_LOG_INTERVAL_PROPERTY, DEFAULT_WORLD_EVENT_LOG_INTERVAL),
                 positiveLongProperty(SLOW_FRAME_MILLIS_PROPERTY, DEFAULT_SLOW_FRAME_MILLIS) * 1_000_000L,
                 positiveLongProperty(SLOW_FRAME_LOG_INTERVAL_PROPERTY, DEFAULT_SLOW_FRAME_LOG_INTERVAL)
         );
@@ -75,13 +58,11 @@ public final class RendererTelemetry {
     RendererTelemetry(
             SceneDatabase sceneDatabase,
             long frameLogInterval,
-            long worldEventLogInterval,
             long slowFrameNanos
     ) {
         this(
                 sceneDatabase,
                 frameLogInterval,
-                worldEventLogInterval,
                 slowFrameNanos,
                 DEFAULT_SLOW_FRAME_LOG_INTERVAL
         );
@@ -90,7 +71,6 @@ public final class RendererTelemetry {
     RendererTelemetry(
             SceneDatabase sceneDatabase,
             long frameLogInterval,
-            long worldEventLogInterval,
             long slowFrameNanos,
             long slowFrameLogInterval
     ) {
@@ -99,9 +79,6 @@ public final class RendererTelemetry {
         if (frameLogInterval <= 0L) {
             throw new IllegalArgumentException("frameLogInterval must be positive");
         }
-        if (worldEventLogInterval <= 0L) {
-            throw new IllegalArgumentException("worldEventLogInterval must be positive");
-        }
         if (slowFrameNanos <= 0L) {
             throw new IllegalArgumentException("slowFrameNanos must be positive");
         }
@@ -109,7 +86,6 @@ public final class RendererTelemetry {
             throw new IllegalArgumentException("slowFrameLogInterval must be positive");
         }
         this.frameLogInterval = frameLogInterval;
-        this.worldEventLogInterval = worldEventLogInterval;
         this.slowFrameNanos = slowFrameNanos;
         this.slowFrameLogInterval = slowFrameLogInterval;
     }
@@ -187,285 +163,12 @@ public final class RendererTelemetry {
         }
     }
 
-    public void onSectionDirtyWithNeighbors(int sectionX, int sectionY, int sectionZ) {
-        sceneDatabase.markRenderSectionDirty(sectionX, sectionY, sectionZ);
-        long count = sectionDirtyEvents.incrementAndGet();
-        if (shouldLog(count, worldEventLogInterval)) {
-            MCVulkanRT.LOGGER.info(
-                    "section dirty count={}, section=({}, {}, {}), scene={}",
-                    count,
-                    sectionX,
-                    sectionY,
-                    sectionZ,
-                    sceneDatabase.summary()
-            );
-        }
-    }
-
-    public void onSectionRangeDirty(int sectionMinX, int sectionMinY, int sectionMinZ,
-                                    int sectionMaxX, int sectionMaxY, int sectionMaxZ) {
-        sceneDatabase.markRenderSectionRangeDirty(sectionMinX, sectionMinY, sectionMinZ, sectionMaxX, sectionMaxY, sectionMaxZ);
-        long count = sectionRangeDirtyEvents.incrementAndGet();
-        if (shouldLog(count, worldEventLogInterval)) {
-            MCVulkanRT.LOGGER.info(
-                    "section range dirty count={}, min=({}, {}, {}), max=({}, {}, {}), scene={}",
-                    count,
-                    sectionMinX,
-                    sectionMinY,
-                    sectionMinZ,
-                    sectionMaxX,
-                    sectionMaxY,
-                    sectionMaxZ,
-                    sceneDatabase.summary()
-            );
-        }
-    }
-
-    public void onBlockMutation(int blockX, int blockY, int blockZ, boolean changed) {
-        if (changed) {
-            sceneDatabase.markBlockMutation(blockX, blockY, blockZ);
-        }
-        long count = blockMutationEvents.incrementAndGet();
-        if (shouldLog(count, worldEventLogInterval)) {
-            MCVulkanRT.LOGGER.info(
-                    "block mutation count={}, changed={}, block=({}, {}, {}), scene={}",
-                    count,
-                    changed,
-                    blockX,
-                    blockY,
-                    blockZ,
-                    sceneDatabase.summary()
-            );
-        }
-    }
-
-    public void onBlockMutationSectionSnapshot(SectionVoxelSnapshot snapshot) {
-        sceneDatabase.replaceBlockMutationSectionSnapshot(snapshot);
-        long count = blockMutationEvents.incrementAndGet();
-        if (shouldLog(count, worldEventLogInterval)) {
-            MCVulkanRT.LOGGER.info(
-                    "block mutation section snapshot count={}, section=({}, {}, {}), air={}, fluid={}, scene={}",
-                    count,
-                    snapshot.key().x(),
-                    snapshot.key().y(),
-                    snapshot.key().z(),
-                    snapshot.hasOnlyAir(),
-                    snapshot.hasFluid(),
-                    sceneDatabase.summary()
-            );
-        }
-    }
-
-    public void onBlockMutationSectionRemoved(SectionKey key) {
-        sceneDatabase.removeBlockMutationSectionSnapshot(key);
-        long count = blockMutationEvents.incrementAndGet();
-        if (shouldLog(count, worldEventLogInterval)) {
-            MCVulkanRT.LOGGER.info(
-                    "block mutation section removal count={}, section=({}, {}, {}), scene={}",
-                    count,
-                    key.x(),
-                    key.y(),
-                    key.z(),
-                    sceneDatabase.summary()
-            );
-        }
-    }
-
-    public void onRenderDirtySectionSnapshot(SectionVoxelSnapshot snapshot) {
-        sceneDatabase.replaceRenderDirtySectionSnapshot(snapshot);
-        long count = sectionDirtyEvents.incrementAndGet();
-        if (shouldLog(count, worldEventLogInterval)) {
-            MCVulkanRT.LOGGER.info(
-                    "render dirty section snapshot count={}, section=({}, {}, {}), air={}, fluid={}, scene={}",
-                    count,
-                    snapshot.key().x(),
-                    snapshot.key().y(),
-                    snapshot.key().z(),
-                    snapshot.hasOnlyAir(),
-                    snapshot.hasFluid(),
-                    sceneDatabase.summary()
-            );
-        }
-    }
-
-    public void onRenderDirtySectionRemoved(SectionKey key) {
-        sceneDatabase.removeRenderDirtySectionSnapshot(key);
-        long count = sectionDirtyEvents.incrementAndGet();
-        if (shouldLog(count, worldEventLogInterval)) {
-            MCVulkanRT.LOGGER.info(
-                    "render dirty section removal count={}, section=({}, {}, {}), scene={}",
-                    count,
-                    key.x(),
-                    key.y(),
-                    key.z(),
-                    sceneDatabase.summary()
-            );
-        }
-    }
-
-    public void onVisibleSectionKeys(Set<SectionKey> visibleSectionKeys) {
-        sceneDatabase.updateResidentSectionPins(visibleSectionKeys);
-    }
-
-    public void onResidentChunkKeys(Set<ChunkKey> residentChunkKeys) {
-        sceneDatabase.updateResidentChunkPins(residentChunkKeys);
-    }
-
-    public void onResidentChunkKeyDelta(Set<ChunkKey> enteredChunks, Set<ChunkKey> leftChunks) {
-        sceneDatabase.applyResidentChunkPinDelta(enteredChunks, leftChunks);
-    }
-
-    public boolean hasResidentChunkSource(ChunkKey chunkKey) {
-        return sceneDatabase.hasResidentChunkSource(chunkKey);
-    }
-
-    /** Read-only section-level source query used to diagnose fallback duplication. */
-    public boolean hasResidentSectionSource(SectionKey key) {
-        return sceneDatabase.hasResidentSection(key);
-    }
-
-    /** One lock acquisition for one immutable foreground section ticket. */
-    public boolean hasResidentSectionSources(Set<SectionKey> requestedSectionKeys) {
-        return sceneDatabase.hasResidentSectionSources(requestedSectionKeys);
-    }
-
-    public void onChunkPacketReplacement(int chunkX, int chunkZ) {
-        sceneDatabase.markChunkPacketReplacement(chunkX, chunkZ);
-        long count = chunkPacketReplacementEvents.incrementAndGet();
-        if (shouldLog(count, worldEventLogInterval)) {
-            MCVulkanRT.LOGGER.info(
-                    "chunk packet replacement count={}, chunk=({}, {}), scene={}",
-                    count,
-                    chunkX,
-                    chunkZ,
-                    sceneDatabase.summary()
-            );
-        }
-    }
-
-    public void onChunkSnapshotReplacement(ChunkSnapshot snapshot) {
-        sceneDatabase.replaceChunkSnapshot(snapshot);
-        long count = chunkPacketReplacementEvents.get();
-        if (shouldLog(Math.max(1L, count), worldEventLogInterval)) {
-            MCVulkanRT.LOGGER.info(
-                    "chunk snapshot replacement chunk=({}, {}), sections={}, scene={}",
-                    snapshot.chunkKey().x(),
-                    snapshot.chunkKey().z(),
-                    snapshot.sectionCount(),
-                    sceneDatabase.summary()
-            );
-        }
-    }
-
-    public void onStreamingChunkSnapshotReplacement(ChunkSnapshot snapshot) {
-        sceneDatabase.replaceStreamingChunkSnapshot(snapshot);
-        RtForegroundAdmissionFlightRecorder.recordChunkSnapshot(
-                snapshot, "sceneDatabasePublished", "mode=single"
-        );
-        long count = chunkPacketReplacementEvents.get();
-        if (shouldLog(Math.max(1L, count), worldEventLogInterval)) {
-            MCVulkanRT.LOGGER.info(
-                    "streaming chunk snapshot replacement chunk=({}, {}), sections={}, scene={}",
-                    snapshot.chunkKey().x(),
-                    snapshot.chunkKey().z(),
-                    snapshot.sectionCount(),
-                    sceneDatabase.summary()
-            );
-        }
-    }
-
-    public void onStreamingChunkSnapshotReplacements(List<ChunkSnapshot> snapshots) {
-        Objects.requireNonNull(snapshots, "snapshots");
-        if (snapshots.isEmpty()) {
-            return;
-        }
-        for (ChunkSnapshot snapshot : snapshots) {
-            sceneDatabase.markChunkPacketReplacement(snapshot.chunkKey().x(), snapshot.chunkKey().z());
-        }
-        sceneDatabase.replaceStreamingChunkSnapshots(snapshots);
-        for (ChunkSnapshot snapshot : snapshots) {
-            RtForegroundAdmissionFlightRecorder.recordChunkSnapshot(
-                    snapshot, "sceneDatabasePublished", "mode=batch, batchChunks=" + snapshots.size()
-            );
-        }
-        long count = chunkPacketReplacementEvents.addAndGet(snapshots.size());
-        if (shouldLog(Math.max(1L, count), worldEventLogInterval)) {
-            MCVulkanRT.LOGGER.info(
-                    "streaming chunk snapshot batch replacements={}, total={}, scene={}",
-                    snapshots.size(),
-                    count,
-                    sceneDatabase.summary()
-            );
-        }
-    }
-
-    public void onForegroundSectionSnapshotReplacements(
-            List<ChunkSnapshot> snapshots,
-            Set<SectionKey> requestedSectionKeys
-    ) {
-        Objects.requireNonNull(snapshots, "snapshots");
-        Objects.requireNonNull(requestedSectionKeys, "requestedSectionKeys");
-        SceneDatabase.ForegroundReplacementResult result =
-                sceneDatabase.replaceForegroundSectionSnapshots(snapshots, requestedSectionKeys);
-        if (RtTakeoverTimeline.edgeLoggingEnabled() && !result.removedResidentSections().isEmpty()) {
-            MCVulkanRT.LOGGER.info(
-                    "rt foreground replacement causality: requested={}, supplied={}, omitted={}, removedResident={}, residentAfter={}, removedFingerprint=0x{}",
-                    result.requestedSectionCount(),
-                    result.suppliedSectionCount(),
-                    result.omittedRequestedSectionCount(),
-                    result.removedResidentSections().size(),
-                    result.residentSectionCountAfter(),
-                    Long.toUnsignedString(sectionKeyFingerprint(result.removedResidentSections()), 16)
-            );
-        }
-        for (ChunkSnapshot snapshot : snapshots) {
-            RtForegroundAdmissionFlightRecorder.recordChunkSnapshot(
-                    snapshot,
-                    "sceneDatabasePublished",
-                    "mode=foregroundSections, requestedSections=" + requestedSectionKeys.size()
-            );
-        }
-        chunkPacketReplacementEvents.addAndGet(snapshots.size());
-    }
-
-    public void onChunkUnload(int chunkX, int chunkZ) {
-        sceneDatabase.unloadChunk(chunkX, chunkZ);
-        long count = chunkUnloadEvents.incrementAndGet();
-        if (shouldLog(count, worldEventLogInterval)) {
-            MCVulkanRT.LOGGER.info(
-                    "chunk unload count={}, chunk=({}, {}), scene={}",
-                    count,
-                    chunkX,
-                    chunkZ,
-                    sceneDatabase.summary()
-            );
-        }
-    }
-
-    private static long sectionKeyFingerprint(Set<SectionKey> sectionKeys) {
-        long fingerprint = 0xcbf29ce484222325L;
-        for (SectionKey key : sectionKeys) {
-            fingerprint ^= key.x();
-            fingerprint *= 0x100000001b3L;
-            fingerprint ^= key.y();
-            fingerprint *= 0x100000001b3L;
-            fingerprint ^= key.z();
-            fingerprint *= 0x100000001b3L;
-        }
-        return fingerprint;
-    }
-
     public String summary() {
         return "frames=" + framesFinished.get() + "/" + framesStarted.get()
                 + ", " + frameRateSummary()
                 + ", " + hardwarePressureMonitor.snapshot().asLogFragment()
                 + ", gameLevelRender=" + gameLevelRenderFinished.get() + "/" + gameLevelRenderStarted.get()
                 + ", levelRenderer=" + levelRendererFinished.get() + "/" + levelRendererStarted.get()
-                + ", sectionDirty=" + sectionDirtyEvents.get()
-                + ", sectionRangeDirty=" + sectionRangeDirtyEvents.get()
-                + ", blockMutations=" + blockMutationEvents.get()
-                + ", chunkPackets=" + chunkPacketReplacementEvents.get()
-                + ", chunkUnloads=" + chunkUnloadEvents.get()
                 + ", scene=" + sceneDatabase.summary();
     }
 
@@ -509,6 +212,11 @@ public final class RendererTelemetry {
 
     public HardwarePressureMonitor.Snapshot hardwarePressureSnapshot() {
         hardwarePressureMonitor.requestSample();
+        return hardwarePressureMonitor.snapshot();
+    }
+
+    /** Returns the latest asynchronous sample without scheduling another probe. */
+    public HardwarePressureMonitor.Snapshot latestHardwarePressureSnapshot() {
         return hardwarePressureMonitor.snapshot();
     }
 

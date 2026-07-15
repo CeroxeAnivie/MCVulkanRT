@@ -1,7 +1,5 @@
 package top.ceroxe.mcvulkanrt.diagnostics;
 
-import org.lwjgl.vulkan.VK10;
-
 /**
  * 采集 Fabric bootstrap 阶段可以安全读取的运行时信息。
  *
@@ -19,13 +17,14 @@ public record RuntimeProbe(
         MinecraftVulkanBackendProbe.Result minecraftVulkanBackend
 ) {
     public static RuntimeProbe capture() {
+        VulkanBindingProbe.Result vulkanBindings = VulkanBindingProbe.capture();
         return new RuntimeProbe(
                 System.getProperty("java.version", "unknown"),
                 System.getProperty("java.vendor", "unknown"),
                 System.getProperty("os.name", "unknown"),
                 System.getProperty("os.arch", "unknown"),
-                isLwjglVulkanVisible(),
-                VulkanBindingProbe.capture(),
+                vulkanBindings.api10Visible(),
+                vulkanBindings,
                 MinecraftVulkanBackendProbe.capture()
         );
     }
@@ -37,17 +36,5 @@ public record RuntimeProbe(
                 + ", lwjglVulkanVisible=" + lwjglVulkanVisible
                 + ", " + vulkanBindings.summary()
                 + ", " + minecraftVulkanBackend.summary();
-    }
-
-    private static boolean isLwjglVulkanVisible() {
-        try {
-            /*
-             * 只引用常量，强制链接 Vulkan binding；不创建 instance、
-             * 不枚举 device，也不触发任何真实 GPU 资源分配。
-             */
-            return VK10.VK_API_VERSION_1_0 != 0;
-        } catch (LinkageError | RuntimeException ex) {
-            return false;
-        }
     }
 }

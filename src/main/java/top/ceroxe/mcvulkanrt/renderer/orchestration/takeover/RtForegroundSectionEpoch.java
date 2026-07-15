@@ -611,7 +611,7 @@ public final class RtForegroundSectionEpoch {
         );
     }
 
-    synchronized RtScenePresentationGate.Decision evaluate(
+    public synchronized RtScenePresentationGate.Decision evaluate(
             RendererFrameState frameState,
             SectionMeshCache sectionMeshCache,
             Set<SectionKey> pendingTerrainSectionKeys,
@@ -1260,7 +1260,13 @@ public final class RtForegroundSectionEpoch {
             return;
         }
         lastCommittedRejectSignature = signature;
-        MCVulkanRT.LOGGER.warn(
+        /*
+         * Rejecting a stale or incomplete shared frame is the normal
+         * fail-closed path, including during view changes.  Keep its full
+         * causality vector available without presenting expected admission
+         * control flow as a renderer warning in every stress/self-test run.
+         */
+        MCVulkanRT.LOGGER.info(
                 "rt foreground committed reject: T={}ms, edge={}, committedViewRevision={}, candidateViewRevision={}, candidateAuthoritative={}, sharedFrameSequence={}, committed={}, required={}, shared={}, missing={}, candidateVisible={}, candidateMissing={}, candidateRenderable={}, candidateRenderableMissing={}, committedFingerprint=0x{}, requiredFingerprint=0x{}, missingFingerprint=0x{}, candidateFingerprint=0x{}, candidateMissingFingerprint=0x{}, candidateRenderableFingerprint=0x{}, candidateRenderableMissingFingerprint=0x{}",
                 RtTakeoverTimeline.elapsedMillis(),
                 edge,

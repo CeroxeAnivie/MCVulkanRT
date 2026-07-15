@@ -14,6 +14,22 @@ def buildRevision = providers.exec {
     revision.isEmpty() ? 'unknown' : revision
 }.getOrElse('unknown')
 def buildEpochMillis = System.currentTimeMillis().toString()
+/*
+ * ProcessResources actions run after the project has been configured.  Keep
+ * every expansion value in this immutable configuration-time map so Gradle 10
+ * does not need the deprecated Task.project access while executing the copy
+ * specification.  The same map is also declared as a task input below.
+ */
+def resourceExpansionProperties = [
+        version          : project.version,
+        mod_id           : project.mod_id,
+        mod_name         : project.mod_name,
+        minecraft        : project.minecraft_version,
+        loader_version   : project.loader_version,
+        java_version     : project.java_version,
+        build_revision   : buildRevision,
+        build_epoch_millis: buildEpochMillis
+].asImmutable()
 
 base {
     archivesName = project.archives_base_name
@@ -57,34 +73,12 @@ tasks.withType(JavaCompile).configureEach {
 
 tasks.withType(ProcessResources).configureEach {
     filteringCharset = 'UTF-8'
-    inputs.properties([
-            version       : project.version,
-            mod_id        : project.mod_id,
-            mod_name      : project.mod_name,
-            minecraft     : project.minecraft_version,
-            loader_version: project.loader_version,
-            java_version  : project.java_version,
-            build_revision: buildRevision,
-            build_epoch_millis: buildEpochMillis
-    ])
+    inputs.properties(resourceExpansionProperties)
     filesMatching('fabric.mod.json') {
-        expand([
-                version       : project.version,
-                mod_id        : project.mod_id,
-                mod_name      : project.mod_name,
-                minecraft     : project.minecraft_version,
-                loader_version: project.loader_version,
-                java_version  : project.java_version,
-                build_revision: buildRevision,
-                build_epoch_millis: buildEpochMillis
-        ])
+        expand(resourceExpansionProperties)
     }
     filesMatching('mcvulkanrt-build.properties') {
-        expand([
-                version           : project.version,
-                build_revision    : buildRevision,
-                build_epoch_millis: buildEpochMillis
-        ])
+        expand(resourceExpansionProperties)
     }
 }
 
@@ -92,6 +86,13 @@ tasks.withType(JavaExec).configureEach {
     javaLauncher = javaToolchains.launcherFor {
         languageVersion = JavaLanguageVersion.of(project.java_version as int)
     }
+    /*
+     * Match the Gradle daemon's Java 25 compatibility acknowledgement.  The
+     * renderer test processes load LWJGL natives and exercise JOML's Unsafe
+     * fast path by design; emitting that JVM migration advisory for every
+     * isolated hardware gate obscures actionable renderer diagnostics.
+     */
+    jvmArgs '--enable-native-access=ALL-UNNAMED', '--sun-misc-unsafe-memory-access=allow'
     /*
      * Hardware self-tests expose pressure knobs through mcvulkanrt.* system
      * properties. Gradle does not forward command-line -D properties into
@@ -130,10 +131,18 @@ tasks.register('rtStableSceneCoverageSelfTest', JavaExec) {
 
 tasks.register('rtTextureCatalogSelfTest', JavaExec) {
     group = 'verification'
-    description = 'Runs dependency-free self checks for RT texture UV vertex-order matching.'
+    description = 'Runs RT texture catalog snapshot, animation, and alpha-cutout checks.'
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalogSelfTest'
+}
+
+tasks.register('vanillaMaterialExtractorSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs Minecraft model UV extraction and generated-face vertex-order checks.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractorSelfTest'
 }
 
 tasks.register('materialSlotAllocatorSelfTest', JavaExec) {
@@ -229,14 +238,14 @@ tasks.register('rtTakeoverFlightRecorderSelfTest', JavaExec) {
     description = 'Runs dependency-free self checks for fixed-capacity takeover causality capture.'
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RtTakeoverFlightRecorderSelfTest'
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverFlightRecorderSelfTest'
 }
 
 tasks.register('rtFirstFrontCausalityRecorderSelfTest', JavaExec) {
     group = 'verification'
     description = 'Verifies the smoke-only cross-layer first-front recorder contract.'
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RtFirstFrontCausalityRecorderSelfTest'
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtFirstFrontCausalityRecorderSelfTest'
     jvmArgs '-Dmcvulkanrt.takeoverFlightRecorder.enabled=true'
 }
 
@@ -245,7 +254,7 @@ tasks.register('rtSceneCausalityRecorderSelfTest', JavaExec) {
     description = 'Verifies allocation-free full terrain-to-presentation smoke causality capture.'
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RtSceneCausalityRecorderSelfTest'
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtSceneCausalityRecorderSelfTest'
     jvmArgs '-Dmcvulkanrt.takeoverFlightRecorder.enabled=true'
 }
 
@@ -374,7 +383,7 @@ tasks.register('rtCoreIntegrationSelfTest', JavaExec) {
     description = 'Runs only RT scenarios that intentionally cross acceleration, material, runtime, device, and pipeline boundaries.'
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.RtCoreIntegrationSelfTest'
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.device.RtCoreIntegrationSelfTest'
 }
 
 tasks.register('renderSystemFenceTaskDiagnosticsSelfTest', JavaExec) {
@@ -390,7 +399,23 @@ tasks.register('frameLowFpsWindowSelfTest', JavaExec) {
     description = 'Verifies the 200 ms completed-frame HUD average and independent 250 ms JFR low-FPS gate.'
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.FrameLowFpsWindowSelfTest'
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.FrameLowFpsWindowSelfTest'
+}
+
+tasks.register('frameTelemetryFormattingSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies renderer FPS formatting and debug-overlay refresh cadence.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.FrameTelemetryFormattingSelfTest'
+}
+
+tasks.register('rendererFrameGraphSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies renderer frame-transaction admission and trace-snapshot contracts.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.orchestration.framegraph.RendererFrameGraphSelfTest'
 }
 
 tasks.register('vulkanSurfaceFrameTransactionSelfTest', JavaExec) {
@@ -497,6 +522,40 @@ tasks.register('rtNativeGpuThroughputSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeGpuThroughputSelfTest'
 }
 
+/*
+ * Native RT checks create independent Vulkan devices against one physical GPU.
+ * Gradle may otherwise schedule their JavaExec tasks concurrently, turning the
+ * external gate into a test of GPU contention instead of renderer correctness.
+ * A shared service serializes only those hardware tasks; ordinary verification
+ * remains parallel.
+ */
+abstract class MCVulkanRtHardwareGateLock implements org.gradle.api.services.BuildService<org.gradle.api.services.BuildServiceParameters.None> {
+}
+
+def mcvulkanRtHardwareGateLock = gradle.sharedServices.registerIfAbsent(
+        'mcvulkanRtHardwareGateLock',
+        MCVulkanRtHardwareGateLock
+) {
+    maxParallelUsages = 1
+}
+
+[
+        'rtNativeMicroSceneSelfTest',
+        'rtNativeStressSceneSelfTest',
+        'rtNativeMaskedMaterialStressSelfTest',
+        'rtNativeFluidSceneSelfTest',
+        'rtNativeDynamicSkySceneSelfTest',
+        'rtNativeDynamicObjectSceneSelfTest',
+        'rtNativeDynamicBlasTlasStressSelfTest',
+        'rtNativeDynamicMeshInstanceStressSelfTest',
+        'rtNativeVanillaDynamicLightingSceneSelfTest',
+        'rtNativeGpuThroughputSelfTest'
+].each { taskName ->
+    tasks.named(taskName).configure {
+        usesService(mcvulkanRtHardwareGateLock)
+    }
+}
+
 tasks.register('rtNativeExternalGate') {
     group = 'verification'
     description = 'Runs the hardware-backed MC-outside Vulkan RT gate required before Minecraft visual smoke.'
@@ -518,7 +577,7 @@ tasks.register('rtPresentationBridgeSelfTest', JavaExec) {
     description = 'Runs dependency-free self checks for RT presentation upload contracts.'
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RtPresentationBridgeSelfTest'
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.presentation.RtPresentationBridgeSelfTest'
 }
 
 tasks.register('chunkSectionExtractorSelfTest', JavaExec) {
@@ -554,14 +613,19 @@ tasks.named('check') {
     dependsOn tasks.named('rtPipelineFrameLifecycleSelfTest')
     dependsOn tasks.named('rtCoreIntegrationSelfTest')
     dependsOn tasks.named('frameLowFpsWindowSelfTest')
+    dependsOn tasks.named('frameTelemetryFormattingSelfTest')
+    dependsOn tasks.named('rendererFrameGraphSelfTest')
     dependsOn tasks.named('vulkanSurfaceFrameTransactionSelfTest')
     dependsOn tasks.named('vulkanSwapchainImagePolicySelfTest')
     dependsOn tasks.named('rtPresentationBridgeSelfTest')
     dependsOn tasks.named('sceneDatabaseSelfTest')
     dependsOn tasks.named('rtTextureCatalogSelfTest')
+    dependsOn tasks.named('vanillaMaterialExtractorSelfTest')
     dependsOn tasks.named('materialSlotAllocatorSelfTest')
     dependsOn tasks.named('rtMaterialStateSelfTest')
     dependsOn tasks.named('rendererUpdateLoopSelfTest')
     dependsOn tasks.named('rtTakeoverFlightRecorderSelfTest')
     dependsOn tasks.named('rtFirstFrontCausalityRecorderSelfTest')
+    dependsOn tasks.named('rtSceneCausalityRecorderSelfTest')
+    dependsOn tasks.named('renderSystemFenceTaskDiagnosticsSelfTest')
 }

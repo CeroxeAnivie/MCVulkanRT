@@ -143,6 +143,7 @@ Minecraft 26.2 world hooks
   -> SectionGeometryCache
   -> SectionMeshCache
   -> RendererFrameUpdate
+  -> RendererFrameGraph transaction (trace + resource epoch)
   -> GuardedRtCore / RtCore
   -> VulkanRtDeviceContext
   -> Section BLAS cache
@@ -152,6 +153,12 @@ Minecraft 26.2 world hooks
   -> Visual output gate
   -> final composite / present
 ```
+
+The frame graph is an explicit ownership boundary rather than a generic task
+scheduler. Every native admission receives one immutable `RendererFrameUpdate`,
+one monotonic trace ID, and the resulting RT scene publication generation. This
+keeps Minecraft hooks, GPU-scene publication, and presentation diagnostics
+correlatable without giving platform code mutable renderer access.
 
 Long-term compatibility route:
 

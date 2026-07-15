@@ -72,7 +72,7 @@ public final class VulkanPresentScheduler {
          * into the no-image frame that the RT transaction understands.
          */
         if (!MinecraftFramePacingPolicy.asyncVulkanPresentEnabled()
-                || !MCVulkanRT.renderer().hasCommittedRenderReplacementFrame()) {
+                || !MCVulkanRT.observation().hasCommittedRenderReplacementFrame()) {
             return false;
         }
         try {

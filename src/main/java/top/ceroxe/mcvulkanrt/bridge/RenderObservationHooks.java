@@ -49,10 +49,10 @@ import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.MinecraftRenderFram
 import top.ceroxe.mcvulkanrt.renderer.MinecraftRenderDistancePolicy;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftFramePacingPolicy;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftSkySceneAdapter;
-import top.ceroxe.mcvulkanrt.renderer.RendererTelemetry;
-import top.ceroxe.mcvulkanrt.renderer.RendererCore;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameEnvironment;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
-import top.ceroxe.mcvulkanrt.renderer.RendererCore.ForegroundReuseCoverage;
+import top.ceroxe.mcvulkanrt.renderer.RendererObservationPort;
+import top.ceroxe.mcvulkanrt.renderer.RendererObservationPort.ForegroundReuseCoverage;
 import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtForegroundAdmissionFlightRecorder;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtFirstFrontCausalityRecorder;
@@ -321,9 +321,10 @@ public final class RenderObservationHooks {
     }
 
     public static void frameStart(boolean tick) {
-        COMPLETED_TAKEOVER_BRIDGE_FRAME.set(
-                TAKEOVER_BRIDGE_TELEMETRY.beginFrame(MinecraftRenderFrameTiming.currentFrameSequence())
-        );
+        RtTakeoverBridgeTelemetry.Snapshot completedBridgeFrame =
+                TAKEOVER_BRIDGE_TELEMETRY.beginFrame(MinecraftRenderFrameTiming.currentFrameSequence());
+        COMPLETED_TAKEOVER_BRIDGE_FRAME.set(completedBridgeFrame);
+        publishBridgeFrame(completedBridgeFrame);
         MinecraftRenderDistancePolicy.applyDefault(Minecraft.getInstance());
         SectionMesher.enableMinecraftFluidOcclusionShapes();
         VanillaSubmitCaptureContext.frameStart();
@@ -338,7 +339,7 @@ public final class RenderObservationHooks {
     /** Called after vanilla LevelLoadingScreen has actually released its screen. */
     public static void levelLoadingScreenHidden() {
         RtFirstFrontCausalityRecorder.recordLifecycle("mcLoadingHidden", visibleSectionClassification());
-        invokeCore("levelLoadingScreenHidden", RendererCore::onObservedLoadingScreenHidden);
+        invokeCore("levelLoadingScreenHidden", RendererObservationPort::onObservedLoadingScreenHidden);
     }
 
     /**
@@ -394,10 +395,12 @@ public final class RenderObservationHooks {
         RtForegroundAdmissionFlightRecorder.reset();
         RtFirstFrontCausalityRecorder.reset();
         RtSceneCausalityRecorder.reset();
+        SectionLifecycleFlightRecorder.reset();
         RtSectionGeometryParityRecorder.reset();
         COMPLETED_TAKEOVER_BRIDGE_FRAME.set(TAKEOVER_BRIDGE_TELEMETRY.snapshot());
+        publishBridgeFrame(RtTakeoverBridgeTelemetry.Snapshot.empty());
         VanillaSubmitCaptureContext.frameStart();
-        invokeCore("worldChanged", top.ceroxe.mcvulkanrt.renderer.RendererCore::onObservedWorldChanged);
+        invokeCore("worldChanged", RendererObservationPort::onObservedWorldChanged);
     }
 
     public static void textureAnimationsTick() {
@@ -416,7 +419,7 @@ public final class RenderObservationHooks {
     }
 
     public static void frameThrottleState(Minecraft minecraft) {
-        invoke("frameThrottleState", telemetry -> telemetry.onFrameThrottleState(frameThrottleSummary(minecraft)));
+        invoke("frameThrottleState", observation -> observation.onObservedFrameThrottleState(frameThrottleSummary(minecraft)));
     }
 
     public static void frameEnd() {
@@ -434,6 +437,7 @@ public final class RenderObservationHooks {
         }
         MinecraftRenderFrameTiming.beginStage(MinecraftRenderFrameTiming.Stage.FRAME_END_RT_CORE);
         try {
+            publishBridgeFrame(TAKEOVER_BRIDGE_TELEMETRY.snapshot());
             invokeCore("frameEnd", renderer -> renderer.onObservedFrameEnd());
         } finally {
             MinecraftRenderFrameTiming.endStage(MinecraftRenderFrameTiming.Stage.FRAME_END_RT_CORE);
@@ -568,8 +572,10 @@ public final class RenderObservationHooks {
                 }
             }
         }
-        invoke("compiledForegroundSectionSnapshots", telemetry ->
-                telemetry.onForegroundSectionSnapshotReplacements(snapshots, Set.copyOf(publishedKeys)));
+        mutateScene(ingress -> ingress.onForegroundSectionSnapshotReplacements(
+                snapshots,
+                Set.copyOf(publishedKeys)
+        ));
         for (SectionVoxelSnapshot snapshot : completed.values()) {
             SectionLifecycleFlightRecorder.record(
                     SectionLifecycleFlightRecorder.STAGE_SCENE_PUBLISHED,
@@ -624,7 +630,7 @@ public final class RenderObservationHooks {
         }
         long start = System.nanoTime();
         try {
-            invokeCore("rtBootstrapPump", RendererCore::onObservedRtBootstrapPump);
+            invokeCore("rtBootstrapPump", RendererObservationPort::onObservedRtBootstrapPump);
         } finally {
             TAKEOVER_BRIDGE_TELEMETRY.recordBootstrapPump(System.nanoTime() - start);
         }
@@ -646,16 +652,18 @@ public final class RenderObservationHooks {
     }
 
     public static void gameLevelRenderStart() {
-        invoke("gameLevelRenderStart", RendererTelemetry::onGameLevelRenderStart);
+        invoke("gameLevelRenderStart", RendererObservationPort::onObservedGameLevelRenderStart);
     }
 
     public static void gameLevelRenderEnd() {
-        invoke("gameLevelRenderEnd", RendererTelemetry::onGameLevelRenderEnd);
+        invoke("gameLevelRenderEnd", RendererObservationPort::onObservedGameLevelRenderEnd);
     }
 
     public static void levelRendererStart(boolean renderBlockOutline, boolean renderBlockEntities) {
         RT_OWNED_WORLD_FRAME_GRAPH.set(false);
-        invoke("levelRendererStart", telemetry -> telemetry.onLevelRendererStart(renderBlockOutline, renderBlockEntities));
+        invoke("levelRendererStart", observation -> observation.onObservedLevelRendererStart(
+                renderBlockOutline, renderBlockEntities
+        ));
     }
 
     public static void levelRendererFrameState(
@@ -663,6 +671,7 @@ public final class RenderObservationHooks {
             Matrix4fc levelModelViewMatrix,
             int targetWidth,
             int targetHeight,
+            RendererFrameEnvironment frameEnvironment,
             boolean renderBlockOutline,
             boolean renderBlockEntities
     ) {
@@ -712,6 +721,7 @@ public final class RenderObservationHooks {
                 cameraProjectionMatrix.m32(),
                 cameraProjectionMatrix.m33(),
                 cameraFluidMedium(cameraPos),
+                frameEnvironment,
                 renderBlockOutline,
                 renderBlockEntities
         );
@@ -788,7 +798,7 @@ public final class RenderObservationHooks {
          * that have already reached the RT scene; admitting it here turns a
          * 32-chunk cache window into thousands of first-front compiler jobs.
          *
-         * RendererCore adds resident source sections back to its persistent
+         * The renderer adds resident source sections back to its persistent
          * coverage after replacement has committed.  Keeping those two phases
          * separate is the same bounded-front / persistent-residency split used
          * by an RDG-style scene update: a cache membership change cannot expand
@@ -873,7 +883,7 @@ public final class RenderObservationHooks {
         VISIBLE_CHUNK_KEYS.set(nextVisibleChunkKeys);
         VISIBLE_SECTIONS_TIMING.chunkColumnsMicros += elapsedMicros(stageStartNanos);
         stageStartNanos = System.nanoTime();
-        invoke("visibleSectionPins", telemetry -> telemetry.onVisibleSectionKeys(nextVisibleKeys));
+        mutateScene(ingress -> ingress.onVisibleSectionKeys(nextVisibleKeys));
         invokeCore(
                 "visibleSections",
                 renderer -> renderer.onObservedVisibleSections(immutableKeys, immutableDrawableKeys)
@@ -1264,25 +1274,46 @@ public final class RenderObservationHooks {
      * the region, so RT can keep progressing after RT ownership suppresses the
      * OpenGL compiler path. No ClientLevel or SectionCopy traversal occurs here.
      */
-    public static void levelExtractorSectionUpdateSource(
+    public static ImmutableSourceAdmission levelExtractorSectionUpdateSource(
             long sectionNode,
             RenderSectionRegion region
     ) {
         if (region == null) {
-            return;
+            return ImmutableSourceAdmission.RETRY_REQUIRED;
         }
         SectionKey key = new SectionKey(SectionPos.x(sectionNode), SectionPos.y(sectionNode), SectionPos.z(sectionNode));
         if (!shouldExtractCompiledSectionSnapshot(key, extractionTargetSectionKeys())) {
-            return;
+            return ImmutableSourceAdmission.NOT_REQUIRED;
         }
-        AsyncRtSectionSnapshotPipeline.CaptureSubmission submission =
+        AsyncRtSectionSnapshotPipeline.SourceAdmission admission =
                 ASYNC_FALLBACK_SNAPSHOT_PIPELINE.submitExistingRegion(key, region);
-        if (submission.rejectedAny()) {
-            RtForegroundAdmissionFlightRecorder.recordSection(
-                    key,
-                    "levelExtractorImmutableSource",
-                    "accepted=0, rejected=1, action=retainPending"
-            );
+        SectionLifecycleFlightRecorder.record(
+                admission.accepted()
+                        ? SectionLifecycleFlightRecorder.STAGE_SOURCE_ADMITTED
+                        : SectionLifecycleFlightRecorder.STAGE_SOURCE_REJECTED,
+                SectionLifecycleFlightRecorder.SOURCE_ASYNC_FALLBACK,
+                admission.outcome().jfrOutcome(),
+                key,
+                0,
+                admission.version(),
+                -1L,
+                -1L,
+                0,
+                admission.queueDepth(),
+                admission.outcome().ordinal()
+        );
+        return admission.retryRequired()
+                ? ImmutableSourceAdmission.RETRY_REQUIRED
+                : ImmutableSourceAdmission.ACCEPTED;
+    }
+
+    public enum ImmutableSourceAdmission {
+        NOT_REQUIRED,
+        ACCEPTED,
+        RETRY_REQUIRED;
+
+        public boolean retryRequired() {
+            return this == RETRY_REQUIRED;
         }
     }
 
@@ -1425,8 +1456,8 @@ public final class RenderObservationHooks {
                 return CameraFluidMedium.air();
             }
 
-            boolean lava = fluidState.getType().is(FluidTags.LAVA);
-            boolean water = fluidState.getType().is(FluidTags.WATER);
+            boolean lava = fluidState.is(FluidTags.LAVA);
+            boolean water = fluidState.is(FluidTags.WATER);
             int rgb = fluidMediumRgb(level, cameraBlock, fluidState, water, lava);
             int alpha = lava ? 255 : (water ? 175 : 210);
             float amountScale = Math.max(0.25F, Math.min(1.0F, fluidState.getAmount() / 8.0F));
@@ -1483,7 +1514,7 @@ public final class RenderObservationHooks {
             RenderTarget mainRenderTarget,
             boolean vanillaWorldFrameGraphExecuted
     ) {
-        invoke("levelRendererEnd", RendererTelemetry::onLevelRendererEnd);
+        invoke("levelRendererEnd", RendererObservationPort::onObservedLevelRendererTelemetryEnd);
         invokeCore(
                 "levelRendererPresentation",
                 renderer -> renderer.onObservedLevelRendererEnd(mainRenderTarget, vanillaWorldFrameGraphExecuted)
@@ -1491,7 +1522,7 @@ public final class RenderObservationHooks {
     }
 
     public static void levelRendererTelemetryEnd() {
-        invoke("levelRendererTelemetryEnd", RendererTelemetry::onLevelRendererEnd);
+        invoke("levelRendererTelemetryEnd", RendererObservationPort::onObservedLevelRendererTelemetryEnd);
     }
 
     public static void lightmapRenderState(LightmapRenderState state) {
@@ -1557,7 +1588,7 @@ public final class RenderObservationHooks {
         }
     }
 
-    public static void environmentRenderState(
+    public static RendererFrameEnvironment environmentRenderState(
             CameraRenderState cameraState,
             WeatherRenderState weatherState,
             int cloudColor,
@@ -1570,7 +1601,7 @@ public final class RenderObservationHooks {
             boolean skyVisible
     ) {
         if (cameraState == null) {
-            return;
+            return RendererFrameEnvironment.unknown();
         }
 
         FogData fogData = cameraState.fogData;
@@ -1599,9 +1630,15 @@ public final class RenderObservationHooks {
             dynamicEnvironmentState(environmentState);
         }
 
+        RendererFrameEnvironment frameEnvironment = new RendererFrameEnvironment(
+                gameTime,
+                partialTicks,
+                fogColor == null ? 0.0F : fogColor.w()
+        );
+
         if (weatherState == null || weatherState.intensity <= 0.0F || weatherState.radius <= 0
                 || cameraState.pos == null) {
-            return;
+            return frameEnvironment;
         }
         submitWeatherColumns(
                 DynamicRenderScene.WeatherKind.RAIN,
@@ -1619,6 +1656,7 @@ public final class RenderObservationHooks {
                 cameraState.pos.x,
                 cameraState.pos.z
         );
+        return frameEnvironment;
     }
 
     private static void submitWeatherColumns(
@@ -1665,12 +1703,12 @@ public final class RenderObservationHooks {
 
     public static void dynamicFrameCollectionStart() {
         invokeCore("dynamicFrameCollectionStart",
-                top.ceroxe.mcvulkanrt.renderer.RendererCore::onObservedDynamicFrameCollectionStart);
+                RendererObservationPort::onObservedDynamicFrameCollectionStart);
     }
 
     public static void dynamicFrameCollectionEnd() {
         invokeCore("dynamicFrameCollectionEnd",
-                top.ceroxe.mcvulkanrt.renderer.RendererCore::onObservedDynamicFrameCollectionEnd);
+                RendererObservationPort::onObservedDynamicFrameCollectionEnd);
     }
 
     public static void dynamicPrimitive(DynamicRenderScene.DynamicPrimitive primitive) {
@@ -1730,13 +1768,14 @@ public final class RenderObservationHooks {
     }
 
     public static void clearDynamicScene() {
-        invokeCore("clearDynamicScene", top.ceroxe.mcvulkanrt.renderer.RendererCore::onObservedDynamicSceneClear);
+        invokeCore("clearDynamicScene", RendererObservationPort::onObservedDynamicSceneClear);
     }
 
     public static boolean tryReplaceLevelRender(RenderTarget mainRenderTarget) {
         long start = System.nanoTime();
         try {
-            return MCVulkanRT.renderer().tryReplaceLevelRender(mainRenderTarget);
+            publishBridgeFrame(TAKEOVER_BRIDGE_TELEMETRY.snapshot());
+            return MCVulkanRT.observation().tryReplaceLevelRender(mainRenderTarget);
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -1750,8 +1789,9 @@ public final class RenderObservationHooks {
 
     /**
      * Presents a committed RT frame before vanilla's world frame graph runs.
-     * Returning true authorizes skipping only the duplicate raster graph; the
-     * caller must preserve LevelRenderer's compile/upload/occlusion tail.
+     * Returning true authorizes the RT-owned tail policy: preserve section
+     * compilation and occlusion state advancement, while skipping feature
+     * preparation, raster terrain upload and the duplicate world frame graph.
      */
     public static boolean tryReplaceLevelRenderBeforeVanillaWorldFrameGraph(RenderTarget mainRenderTarget) {
         if (!renderReplacementOwnsWorldTail()) {
@@ -1759,7 +1799,8 @@ public final class RenderObservationHooks {
         }
         boolean presented;
         try {
-            presented = MCVulkanRT.renderer().tryReplaceLevelRender(mainRenderTarget);
+            publishBridgeFrame(TAKEOVER_BRIDGE_TELEMETRY.snapshot());
+            presented = MCVulkanRT.observation().tryReplaceLevelRender(mainRenderTarget);
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -1769,7 +1810,7 @@ public final class RenderObservationHooks {
                         throwable
                 );
             }
-            presented = MCVulkanRT.renderer().retainRtOwnershipAfterBridgeFailure(
+            presented = MCVulkanRT.observation().retainRtOwnershipAfterBridgeFailure(
                     mainRenderTarget,
                     throwable.getClass().getSimpleName()
             );
@@ -1778,6 +1819,58 @@ public final class RenderObservationHooks {
             RT_OWNED_WORLD_FRAME_GRAPH.set(true);
         }
         return presented;
+    }
+
+    public static WorldPassDecision decideWorldPassBeforeVanillaFrameGraph(RenderTarget mainRenderTarget) {
+        return tryReplaceLevelRenderBeforeVanillaWorldFrameGraph(mainRenderTarget)
+                ? WorldPassDecision.RT_OWNED
+                : WorldPassDecision.VANILLA;
+    }
+
+    /** One authoritative execution contract for the tail of LevelRenderer.render(). */
+    public enum WorldPassDecision {
+        VANILLA(false, true, true, true, true),
+        RT_OWNED(true, false, true, false, true);
+
+        private final boolean rtOwned;
+        private final boolean prepareFeatures;
+        private final boolean compileSections;
+        private final boolean uploadTerrain;
+        private final boolean updateOcclusion;
+
+        WorldPassDecision(
+                boolean rtOwned,
+                boolean prepareFeatures,
+                boolean compileSections,
+                boolean uploadTerrain,
+                boolean updateOcclusion
+        ) {
+            this.rtOwned = rtOwned;
+            this.prepareFeatures = prepareFeatures;
+            this.compileSections = compileSections;
+            this.uploadTerrain = uploadTerrain;
+            this.updateOcclusion = updateOcclusion;
+        }
+
+        public boolean rtOwned() {
+            return rtOwned;
+        }
+
+        public boolean prepareFeatures() {
+            return prepareFeatures;
+        }
+
+        public boolean compileSections() {
+            return compileSections;
+        }
+
+        public boolean uploadTerrain() {
+            return uploadTerrain;
+        }
+
+        public boolean updateOcclusion() {
+            return updateOcclusion;
+        }
     }
 
     /** Returns and clears the per-invocation early-presentation marker. */
@@ -1799,7 +1892,7 @@ public final class RenderObservationHooks {
 
     public static boolean renderReplacementOwnsWorldTail() {
         try {
-            return MCVulkanRT.renderer().renderReplacementOwnsWorldTail();
+            return MCVulkanRT.observation().renderReplacementOwnsWorldTail();
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -1810,7 +1903,7 @@ public final class RenderObservationHooks {
     }
 
     public static void sectionDirtyWithNeighbors(int sectionX, int sectionY, int sectionZ) {
-        invoke("sectionDirtyWithNeighbors", telemetry -> telemetry.onSectionDirtyWithNeighbors(sectionX, sectionY, sectionZ));
+        mutateScene(ingress -> ingress.onSectionDirtyWithNeighbors(sectionX, sectionY, sectionZ));
     }
 
     public static void sectionDirty(ClientLevel level, int sectionX, int sectionY, int sectionZ) {
@@ -1850,7 +1943,7 @@ public final class RenderObservationHooks {
 
     public static void sectionRangeDirty(int sectionMinX, int sectionMinY, int sectionMinZ,
                                          int sectionMaxX, int sectionMaxY, int sectionMaxZ) {
-        invoke("sectionRangeDirty", telemetry -> telemetry.onSectionRangeDirty(
+        mutateScene(ingress -> ingress.onSectionRangeDirty(
                 sectionMinX,
                 sectionMinY,
                 sectionMinZ,
@@ -1876,7 +1969,7 @@ public final class RenderObservationHooks {
         if (pos == null) {
             return;
         }
-        invoke("blockStateChanged", telemetry -> telemetry.onBlockMutation(pos.getX(), pos.getY(), pos.getZ(), changed));
+        mutateScene(ingress -> ingress.onBlockMutation(pos.getX(), pos.getY(), pos.getZ(), changed));
     }
 
     public static void blockStateChanged(LevelChunk chunk, BlockPos pos, boolean changed) {
@@ -1905,7 +1998,7 @@ public final class RenderObservationHooks {
         if (pos == null) {
             return;
         }
-        invoke("chunkPacketReplaced", telemetry -> telemetry.onChunkPacketReplacement(pos.x(), pos.z()));
+        mutateScene(ingress -> ingress.onChunkPacketReplacement(pos.x(), pos.z()));
     }
 
     public static void chunkPacketReplaced(LevelChunk chunk) {
@@ -1951,7 +2044,7 @@ public final class RenderObservationHooks {
         forgetLoadedChunk(chunkKey);
         removeResidentChunkKey(chunkKey);
         removeSnapshottedChunkKey(chunkKey);
-        invoke("chunkDropped", telemetry -> telemetry.onChunkUnload(pos.x(), pos.z()));
+        mutateScene(ingress -> ingress.onChunkUnload(pos.x(), pos.z()));
     }
 
     private static void flushPendingChunkReplacements(boolean bootstrapIngestionActive) {
@@ -2135,9 +2228,10 @@ public final class RenderObservationHooks {
         }
         if (!requestedSectionKeys.isEmpty()) {
             long publishStartNanos = RtTakeoverTimeline.edgeLoggingEnabled() ? System.nanoTime() : 0L;
-            invoke("foregroundSectionSnapshotBatch", telemetry ->
-                    telemetry.onForegroundSectionSnapshotReplacements(snapshots, requestedSectionKeys)
-            );
+            mutateScene(ingress -> ingress.onForegroundSectionSnapshotReplacements(
+                    snapshots,
+                    requestedSectionKeys
+            ));
             if (publishStartNanos != 0L) {
                 smokeForegroundPublishNanos += System.nanoTime() - publishStartNanos;
             }
@@ -2750,7 +2844,7 @@ public final class RenderObservationHooks {
 
     private static Set<SectionKey> activeRtBuildGenerationSectionKeys() {
         try {
-            return MCVulkanRT.renderer().activeRtBuildGenerationSectionKeys();
+            return MCVulkanRT.observation().activeRtBuildGenerationSectionKeys();
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -3219,12 +3313,12 @@ public final class RenderObservationHooks {
                 newlyQueuedResidentChunks
         ));
         if (residentMembershipChanged) {
-            invoke("residentChunkPins", telemetry -> telemetry.onResidentChunkKeyDelta(
+            mutateScene(ingress -> ingress.onResidentChunkKeyDelta(
                     ownershipUpdate.enteredKeys(), ownershipUpdate.leftKeys()
             ));
             invokeCore(
                     "residentChunkWindow",
-                    renderer -> renderer.onObservedResidentChunkWindowDelta(
+                    observation -> observation.onResidentChunkKeyDelta(
                             ownershipUpdate.enteredKeys(), ownershipUpdate.leftKeys()
                     )
             );
@@ -3262,6 +3356,50 @@ public final class RenderObservationHooks {
                 foregroundSourceReuses.get(),
                 bootstrapPinClears.get(),
                 lightRefreshesCoveredByPendingChunkSnapshots.get()
+        );
+    }
+
+    /**
+     * Transfers coherent, immutable evidence at an outer-frame boundary. The
+     * hook retains queue ownership; the renderer only receives values for
+     * diagnostics, so neither side can mutate the other's lifecycle state.
+     */
+    private static void publishBridgeFrame(RtTakeoverBridgeTelemetry.Snapshot telemetry) {
+        BridgeOwnershipSnapshot ownership = bridgeOwnershipSnapshot();
+        ResidentWindowSnapshot residentWindow = ownership.residentWindow();
+        RtTakeoverBridgeTelemetry.OwnershipSnapshot rendererOwnership =
+                new RtTakeoverBridgeTelemetry.OwnershipSnapshot(
+                        ownership.visibleChunks(),
+                        ownership.residentChunks(),
+                        ownership.residentOnlyChunks(),
+                        ownership.snapshottedChunks(),
+                        ownership.backgroundInvalidationKeys(),
+                        ownership.pendingForegroundChunks(),
+                        ownership.pendingResidentChunks(),
+                        ownership.pendingUnclassifiedChunks(),
+                        ownership.pendingSectionRefreshes(),
+                        new RtTakeoverBridgeTelemetry.ResidentWindowSnapshot(
+                                residentWindow.scannedLoadedChunks(),
+                                residentWindow.visibleChunks(),
+                                residentWindow.residentOnlyChunks(),
+                                residentWindow.enteredChunks(),
+                                residentWindow.leftChunks(),
+                                residentWindow.newlyQueuedResidentChunks()
+                        ),
+                        ownership.backgroundPacketInvalidations(),
+                        ownership.backgroundDeferredInvalidations(),
+                        ownership.foregroundFirstAdmissions(),
+                        ownership.foregroundContentAdmissions(),
+                        ownership.foregroundReextractAfterEviction(),
+                        ownership.foregroundSourceReuses(),
+                        ownership.bootstrapPinClears(),
+                        ownership.lightRefreshesCoveredByPendingChunkSnapshots()
+                );
+        invokeCore(
+                "bridgeFramePublication",
+                observation -> observation.onObservedBridgeFrame(
+                        new RtTakeoverBridgeTelemetry.Publication(telemetry, rendererOwnership)
+                )
         );
     }
 
@@ -3422,7 +3560,7 @@ public final class RenderObservationHooks {
 
     private static boolean hasResidentChunkSource(ChunkKey chunkKey) {
         try {
-            return MCVulkanRT.renderer().telemetry().hasResidentChunkSource(chunkKey);
+            return MCVulkanRT.observation().hasResidentChunkSource(chunkKey);
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -3440,7 +3578,7 @@ public final class RenderObservationHooks {
 
     private static boolean hasResidentSectionSource(SectionKey key) {
         try {
-            return MCVulkanRT.renderer().telemetry().hasResidentSectionSource(key);
+            return MCVulkanRT.observation().hasResidentSectionSource(key);
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -3458,7 +3596,7 @@ public final class RenderObservationHooks {
             return false;
         }
         try {
-            return MCVulkanRT.renderer().telemetry().hasResidentSectionSources(keys);
+            return MCVulkanRT.observation().hasResidentSectionSources(keys);
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -3478,7 +3616,7 @@ public final class RenderObservationHooks {
             return ForegroundReuseCoverage.NONE;
         }
         try {
-            return MCVulkanRT.renderer().foregroundReuseCoverage(keys);
+            return MCVulkanRT.observation().foregroundReuseCoverage(keys);
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -3556,7 +3694,7 @@ public final class RenderObservationHooks {
 
     private static boolean renderReplacementBootstrapPending() {
         try {
-            return !MCVulkanRT.renderer().hasCommittedRenderReplacementFrame();
+            return !MCVulkanRT.observation().hasCommittedRenderReplacementFrame();
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -3572,7 +3710,7 @@ public final class RenderObservationHooks {
 
     private static Set<SectionKey> bootstrapForegroundSectionKeys() {
         try {
-            return MCVulkanRT.renderer().bootstrapForegroundSectionKeys();
+            return MCVulkanRT.observation().bootstrapForegroundSectionKeys();
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -3704,7 +3842,7 @@ public final class RenderObservationHooks {
 
     private static RendererUpdateLoop.BacklogSnapshot rendererBacklogSnapshot() {
         try {
-            return MCVulkanRT.renderer().rendererBacklogSnapshot();
+            return MCVulkanRT.observation().rendererBacklogSnapshot();
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -3829,7 +3967,7 @@ public final class RenderObservationHooks {
 
     private static void invoke(String hookName, TelemetryCall call) {
         try {
-            call.accept(MCVulkanRT.renderer().telemetry());
+            call.accept(MCVulkanRT.observation());
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -3838,9 +3976,14 @@ public final class RenderObservationHooks {
         }
     }
 
+    /** Required scene transitions fail visibly; they are not best-effort telemetry. */
+    private static void mutateScene(SceneIngressCall call) {
+        call.accept(MCVulkanRT.observation());
+    }
+
     private static void invokeCore(String hookName, CoreCall call) {
         try {
-            call.accept(MCVulkanRT.renderer());
+            call.accept(MCVulkanRT.observation());
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -3851,12 +3994,17 @@ public final class RenderObservationHooks {
 
     @FunctionalInterface
     private interface TelemetryCall {
-        void accept(RendererTelemetry telemetry);
+        void accept(RendererObservationPort observation);
+    }
+
+    @FunctionalInterface
+    private interface SceneIngressCall {
+        void accept(RendererObservationPort observation);
     }
 
     @FunctionalInterface
     private interface CoreCall {
-        void accept(top.ceroxe.mcvulkanrt.renderer.RendererCore renderer);
+        void accept(RendererObservationPort observation);
     }
 
     record CameraBasis(Vector3f forward, Vector3f right, Vector3f up) {

@@ -25,7 +25,7 @@ import java.util.Set;
  * stable across small camera movements instead of rebuilding the TLAS every
  * time two equally distant sections exchange rank.</p>
  */
-final class RtSectionInstanceAdmission {
+public final class RtSectionInstanceAdmission {
     private static final int NEAR_FAR_FIELD_SPAN = 2;
     private static final int MID_FAR_FIELD_SPAN = 4;
     private static final int DISTANT_FAR_FIELD_SPAN = 8;
@@ -79,11 +79,11 @@ final class RtSectionInstanceAdmission {
     private long cachedPlanHits;
     private long cachedPlanMisses;
 
-    RtSectionInstanceAdmission(int baseCapacity, int farFieldCellCapacity, int retentionMargin) {
+    public RtSectionInstanceAdmission(int baseCapacity, int farFieldCellCapacity, int retentionMargin) {
         this(baseCapacity, farFieldCellCapacity, retentionMargin, false, false, false);
     }
 
-    RtSectionInstanceAdmission(
+    public RtSectionInstanceAdmission(
             int baseCapacity,
             int farFieldCellCapacity,
             int retentionMargin,
@@ -100,7 +100,7 @@ final class RtSectionInstanceAdmission {
         );
     }
 
-    RtSectionInstanceAdmission(
+    public RtSectionInstanceAdmission(
             int baseCapacity,
             int farFieldCellCapacity,
             int retentionMargin,
@@ -127,11 +127,11 @@ final class RtSectionInstanceAdmission {
         this.farFieldCellHighWater = farFieldCellCapacity;
     }
 
-    synchronized Admission plan(RendererViewState viewState, Collection<SectionKey> residentSectionKeys) {
+    public synchronized Admission plan(RendererViewState viewState, Collection<SectionKey> residentSectionKeys) {
         return plan(viewState, residentSectionKeys, residentSectionKeys);
     }
 
-    synchronized Admission plan(
+    public synchronized Admission plan(
             RendererViewState viewState,
             Collection<SectionKey> residentSectionKeys,
             Collection<SectionKey> baseAvailableSectionKeys
@@ -144,7 +144,7 @@ final class RtSectionInstanceAdmission {
         return buildPlan(viewState, residentSectionKeys, baseAvailableSectionKeys);
     }
 
-    synchronized Admission plan(
+    public synchronized Admission plan(
             RendererViewState viewState,
             Collection<SectionKey> residentSectionKeys,
             Collection<SectionKey> baseAvailableSectionKeys,
@@ -348,7 +348,7 @@ final class RtSectionInstanceAdmission {
      * a persistent Base-only snapshot across view publications; source,
      * geometry and material revisions remain independently invalidating.
      */
-    synchronized boolean viewAffectsAdmission(
+    public synchronized boolean viewAffectsAdmission(
             RendererViewState viewState,
             Collection<SectionKey> residentSectionKeys
     ) {
@@ -362,7 +362,7 @@ final class RtSectionInstanceAdmission {
         );
     }
 
-    synchronized boolean viewAffectsAdmission(
+    public synchronized boolean viewAffectsAdmission(
             RendererViewState viewState,
             Collection<SectionKey> residentSectionKeys,
             Collection<SectionKey> baseAvailableSectionKeys
@@ -400,19 +400,19 @@ final class RtSectionInstanceAdmission {
         return baseCapacityHighWater;
     }
 
-    synchronized long cachedPlanHits() {
+    public synchronized long cachedPlanHits() {
         return cachedPlanHits;
     }
 
-    synchronized long cachedPlanMisses() {
+    public synchronized long cachedPlanMisses() {
         return cachedPlanMisses;
     }
 
-    synchronized long cachedMembershipSnapshotHits() {
+    public synchronized long cachedMembershipSnapshotHits() {
         return cachedMembershipSnapshotHits;
     }
 
-    synchronized long cachedMembershipSnapshotMisses() {
+    public synchronized long cachedMembershipSnapshotMisses() {
         return cachedMembershipSnapshotMisses;
     }
 
@@ -689,13 +689,13 @@ final class RtSectionInstanceAdmission {
     ) {
     }
 
-    record Admission(
+    public record Admission(
             List<SectionKey> baseSections,
             List<FarFieldCell> farFieldCells,
             int visibleResidentSections,
             int uncoveredSections
     ) {
-        Admission {
+        public Admission {
             baseSections = List.copyOf(baseSections);
             farFieldCells = List.copyOf(farFieldCells);
             if (visibleResidentSections < 0 || uncoveredSections < 0 || uncoveredSections > visibleResidentSections) {
@@ -721,13 +721,13 @@ final class RtSectionInstanceAdmission {
             return new Admission(List.of(), List.of(), 0, 0);
         }
 
-        int coveredSections() {
+        public int coveredSections() {
             return visibleResidentSections - uncoveredSections;
         }
     }
 
-    record FarFieldCell(FarFieldCellKey key, List<SectionKey> sourceSections, long distanceSquared) {
-        FarFieldCell {
+    public record FarFieldCell(FarFieldCellKey key, List<SectionKey> sourceSections, long distanceSquared) {
+        public FarFieldCell {
             key = Objects.requireNonNull(key, "key");
             sourceSections = List.copyOf(sourceSections);
             if (sourceSections.isEmpty()) {
@@ -744,8 +744,8 @@ final class RtSectionInstanceAdmission {
         }
     }
 
-    record FarFieldCellKey(int originSectionX, int originSectionZ, int spanSections) {
-        FarFieldCellKey {
+    public record FarFieldCellKey(int originSectionX, int originSectionZ, int spanSections) {
+        public FarFieldCellKey {
             if (spanSections <= 0 || (spanSections & (spanSections - 1)) != 0) {
                 throw new IllegalArgumentException("far-field span must be a positive power of two");
             }
@@ -755,7 +755,7 @@ final class RtSectionInstanceAdmission {
             }
         }
 
-        boolean contains(SectionKey key) {
+        public boolean contains(SectionKey key) {
             Objects.requireNonNull(key, "key");
             return key.x() >= originSectionX
                     && key.x() < (long) originSectionX + spanSections

@@ -10,6 +10,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.renderer.RendererCore;
+import top.ceroxe.mcvulkanrt.renderer.RendererDiagnosticSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.presentation.RtPresentationBridge;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtSceneCausalityRecorder;
 
@@ -348,7 +349,8 @@ public final class SmokeScreenshotCapture {
         boolean requireFreshness = Boolean.parseBoolean(
                 System.getProperty(REQUIRE_RT_SHARED_FRESHNESS_PROPERTY, Boolean.toString(renderReplacementEnabled))
         );
-        RtPresentationBridge.PresentationSummary presentation = MCVulkanRT.renderer().presentationBridge().summary();
+        RendererDiagnosticSnapshot diagnostics = MCVulkanRT.diagnostics().diagnosticsSnapshot();
+        RtPresentationBridge.PresentationSummary presentation = diagnostics.presentation();
         /*
          * Vulkan takeover no longer routes a frame through the legacy
          * OpenGL-import bridge. The native core owns the same-device copy and
@@ -356,16 +358,16 @@ public final class SmokeScreenshotCapture {
          * screenshot therefore must judge freshness from that canonical RT
          * frame sequence, falling back to the bridge only for its legacy path.
          */
-        long coreSharedSequence = MCVulkanRT.renderer().rtCore().latestSharedFrameState().frameStateSequence();
+        long coreSharedSequence = diagnostics.sharedFrame().frameStateSequence();
         long sharedSequence = coreSharedSequence >= 0L ? coreSharedSequence : presentation.lastSharedSequence();
-        long currentFrameSequence = MCVulkanRT.renderer().latestFrameState().sequence();
+        long currentFrameSequence = diagnostics.frameState().sequence();
         long expectedSequence = currentFrameSequence >= 0L
                 ? currentFrameSequence
                 : presentation.lastExpectedFrameStateSequence();
         return rtSharedFreshness(
                 renderReplacementEnabled,
                 requireFreshness,
-                MCVulkanRT.renderer().renderReplacementFrames(),
+                diagnostics.renderReplacementFrames(),
                 sharedSequence,
                 expectedSequence,
                 positiveLongProperty(MAX_RT_SHARED_LAG_PROPERTY, RtPresentationBridge.MAX_SHARED_FRAME_SEQUENCE_LAG)

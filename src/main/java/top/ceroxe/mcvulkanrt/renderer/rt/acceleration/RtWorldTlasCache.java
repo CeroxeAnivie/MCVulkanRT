@@ -683,7 +683,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
         return snapshotTlasBuildInput(sectionInput, dynamicInput).materialSnapshot();
     }
 
-    static boolean materialSnapshotRevisionsMatchBuiltGeometry(
+    public static boolean materialSnapshotRevisionsMatchBuiltGeometry(
             long sectionRevision,
             long builtSectionRevision,
             long dynamicRevision,
@@ -1358,7 +1358,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
                 || (authoritativeForegroundEstablished && !foregroundCoverageIncomplete);
     }
 
-    static boolean shouldDeferInitialBuild(
+    public static boolean shouldDeferInitialBuild(
             boolean currentTlasMissing,
             int instanceCount,
             int pendingSectionBuilds,
@@ -1383,7 +1383,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
         return instanceCount < minInitialInstances;
     }
 
-    static boolean shouldDeferStreamingRebuild(
+    public static boolean shouldDeferStreamingRebuild(
             long builtRevision,
             int builtInstances,
             long latestRevision,
@@ -1433,7 +1433,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
                 && instanceDelta < minStreamingInstanceDelta;
     }
 
-    static boolean shouldCoalesceStableUpdate(
+    public static boolean shouldCoalesceStableUpdate(
             boolean currentTlasLive,
             boolean deferredByPendingBacklog,
             long minRebuildIntervalNanos,
@@ -1461,7 +1461,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
                 && nowNanos < nextCoalescedRebuildNanos;
     }
 
-    static String predictedFrameDispatchBlockReason(
+    public static String predictedFrameDispatchBlockReason(
             RtSectionBlasCache.TlasBuildInput input,
             RendererUpdateLoop.BacklogSnapshot rendererBacklog
     ) {
@@ -1479,30 +1479,30 @@ public final class RtWorldTlasCache implements AutoCloseable {
         ).frameDispatchBlockReason(rendererBacklog);
     }
 
-    static boolean shouldDeferPresentationBlockedRebuild(String predictedBlockReason) {
+    public static boolean shouldDeferPresentationBlockedRebuild(String predictedBlockReason) {
         Objects.requireNonNull(predictedBlockReason, "predictedBlockReason");
         return false;
     }
 
-    static boolean shouldPollCompletedWorldTlasBuild(boolean worldSceneDescriptorsCanBeUpdated) {
+    public static boolean shouldPollCompletedWorldTlasBuild(boolean worldSceneDescriptorsCanBeUpdated) {
         return true;
     }
 
-    static boolean shouldDeferWorldTlasCompletionForDescriptor(
+    public static boolean shouldDeferWorldTlasCompletionForDescriptor(
             boolean worldSceneDescriptorsCanBeUpdated,
             boolean pendingWorldTlasBuildPresent
     ) {
         return false;
     }
 
-    static boolean shouldDeferEmptyWorldTransitionForDescriptor(
+    public static boolean shouldDeferEmptyWorldTransitionForDescriptor(
             boolean worldSceneDescriptorsCanBeUpdated,
             boolean currentTlasLive
     ) {
         return !worldSceneDescriptorsCanBeUpdated && currentTlasLive;
     }
 
-    static boolean shouldDeferEmptyWorldTransition(
+    public static boolean shouldDeferEmptyWorldTransition(
             boolean currentTlasLive,
             boolean pendingWorldTlasBuildPresent,
             RendererUpdateLoop.BacklogSnapshot rendererBacklog,
@@ -1526,7 +1526,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
                 || consecutiveEmptyInputs < minStableEmptyFrames);
     }
 
-    static boolean completedWorldTlasIsBehindLatestRevision(long completedRevision, long latestRevision) {
+    public static boolean completedWorldTlasIsBehindLatestRevision(long completedRevision, long latestRevision) {
         if (completedRevision < 0L) {
             throw new IllegalArgumentException("completedRevision must not be negative");
         }
@@ -1536,7 +1536,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
         return completedRevision < latestRevision;
     }
 
-    static long protectedSectionRevision(
+    public static long protectedSectionRevision(
             boolean currentTlasLive,
             long builtRevision,
             long boundRevision,

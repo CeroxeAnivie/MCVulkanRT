@@ -42,7 +42,7 @@ public final class SmokeRtRayCoverageProbe {
 
     public static void afterRenderFrame(Minecraft minecraft) {
         if (!enabled() || minecraft == null || minecraft.level == null) return;
-        RtFrameSnapshot snapshot = MCVulkanRT.renderer().rtCore().latestFrameSnapshot();
+        RtFrameSnapshot snapshot = MCVulkanRT.diagnostics().latestRtFrameSnapshot();
         if (snapshot == null || snapshot.frameStateSequence() == lastLoggedSnapshotSequence
                 || snapshot.frameStateSequence() % positiveInterval() != 0L) return;
         RendererFrameState state;

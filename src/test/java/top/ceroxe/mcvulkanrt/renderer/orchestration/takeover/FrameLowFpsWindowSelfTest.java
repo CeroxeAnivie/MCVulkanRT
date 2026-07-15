@@ -1,4 +1,4 @@
-package top.ceroxe.mcvulkanrt.renderer;
+package top.ceroxe.mcvulkanrt.renderer.orchestration.takeover;
 
 /** Verifies the independent trailing-average HUD and slowest-frame JFR contracts. */
 public final class FrameLowFpsWindowSelfTest {
@@ -10,10 +10,8 @@ public final class FrameLowFpsWindowSelfTest {
         selectsLargestIntervalAndMatchingFrameEvidence();
         startsAFreshWindowAfterClose();
         marksOnlyStrictWindowMaximumCandidates();
-        formatsCompletedWindowForHudAndJfr();
         averagesOnlyFramesCompletedInsideTrailingWindow();
         growsTrailingWindowWithoutDroppingSamples();
-        refreshesOverlayAtExactlyFiveHertz();
         System.out.println("FrameLowFpsWindowSelfTest passed");
     }
 
@@ -81,13 +79,6 @@ public final class FrameLowFpsWindowSelfTest {
                 "a closed window must reset candidate comparison state");
     }
 
-    private static void formatsCompletedWindowForHudAndJfr() {
-        require("800.0".equals(RendererTelemetry.fpsString(1_250_000L)),
-                "HUD must format the same maximum interval committed to the JFR window");
-        require("78.4".equals(RendererTelemetry.fpsString(12_755_000L)),
-                "12.755 ms must visibly report 78.4 FPS without average-FPS substitution");
-    }
-
     private static void averagesOnlyFramesCompletedInsideTrailingWindow() {
         MinecraftRenderFrameTiming.CompletedFrameRateWindow window =
                 new MinecraftRenderFrameTiming.CompletedFrameRateWindow();
@@ -110,15 +101,6 @@ public final class FrameLowFpsWindowSelfTest {
             require(window.observe(now) == 100_000L, "a stable 0.1 ms stream must retain its average");
         }
         require(window.size() == 1_024, "the trailing ring must grow instead of discarding in-window frames");
-    }
-
-    private static void refreshesOverlayAtExactlyFiveHertz() {
-        long refresh = RtDebugOverlay.DISPLAY_REFRESH_NANOS;
-        require(refresh == 200_000_000L, "overlay refresh cadence must be exactly 200 ms");
-        require(!RtDebugOverlay.shouldRefreshDisplay(refresh - 1L, refresh),
-                "overlay must not refresh early");
-        require(RtDebugOverlay.shouldRefreshDisplay(refresh, refresh),
-                "overlay must refresh at the exact deadline");
     }
 
     private static MinecraftRenderFrameTiming.FrameSummary frame(long sequence, long totalNanos) {

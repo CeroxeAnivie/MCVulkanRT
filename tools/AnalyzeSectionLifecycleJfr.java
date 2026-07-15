@@ -10,6 +10,8 @@ import java.util.Map;
 /** Streams smoke section-lifecycle events without materializing JFR JSON. */
 public final class AnalyzeSectionLifecycleJfr {
     private static final String EVENT_NAME = "top.ceroxe.mcvulkanrt.SectionLifecycle";
+    private static final String SECTION_MESHER_EVENT = "top.ceroxe.mcvulkanrt.SectionMesherPhase";
+    private static final String SECTION_MESHER_LOSS_EVENT = "top.ceroxe.mcvulkanrt.SectionMesherCaptureLoss";
 
     private AnalyzeSectionLifecycleJfr() {
     }
@@ -24,11 +26,32 @@ public final class AnalyzeSectionLifecycleJfr {
         long events = 0L;
         long maxSequence = 0L;
         long maxDropped = 0L;
+        long mesherEvents = 0L;
+        long longestMesherNanos = 0L;
+        long mesherCaptureLossLowerBound = 0L;
+        long jfrDataLossBytes = 0L;
 
         try (RecordingFile recording = new RecordingFile(Path.of(args[0]))) {
             while (recording.hasMoreEvents()) {
                 RecordedEvent event = recording.readEvent();
-                if (!EVENT_NAME.equals(event.getEventType().getName())) {
+                String eventName = event.getEventType().getName();
+                if (SECTION_MESHER_EVENT.equals(eventName)) {
+                    mesherEvents++;
+                    longestMesherNanos = Math.max(longestMesherNanos, event.getLong("totalNanos"));
+                    continue;
+                }
+                if (SECTION_MESHER_LOSS_EVENT.equals(eventName)) {
+                    mesherCaptureLossLowerBound = Math.max(
+                            mesherCaptureLossLowerBound,
+                            event.getLong("droppedEventsLowerBound")
+                    );
+                    continue;
+                }
+                if ("jdk.DataLoss".equals(eventName)) {
+                    jfrDataLossBytes += event.getLong("amount");
+                    continue;
+                }
+                if (!EVENT_NAME.equals(eventName)) {
                     continue;
                 }
                 events++;
@@ -60,6 +83,8 @@ public final class AnalyzeSectionLifecycleJfr {
 
         System.out.printf("lifecycle events=%d maxSequence=%d maxDropped=%d uniqueKeys=%d uniqueSnapshots=%d%n",
                 events, maxSequence, maxDropped, sections.size(), snapshots.size());
+        System.out.printf("mesher events=%d longestMesherMs=%.3f captureLossLowerBound=%d jfrDataLossBytes=%d%n",
+                mesherEvents, longestMesherNanos / 1_000_000.0, mesherCaptureLossLowerBound, jfrDataLossBytes);
         System.out.println("stage source outcome events uniqueKeys uniqueSnapshots maxQueue");
         stages.entrySet().stream()
                 .sorted(Map.Entry.comparingByKey())

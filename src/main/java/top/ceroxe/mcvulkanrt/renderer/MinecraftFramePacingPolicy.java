@@ -186,7 +186,7 @@ public final class MinecraftFramePacingPolicy {
                 && frameLimitOverride(SMOKE_FRAME_LIMIT_OVERRIDE_PROPERTY) >= 1_000;
     }
 
-    static boolean highFpsModeEnabled() {
+    public static boolean highFpsModeEnabled() {
         return RendererCore.renderReplacementEnabled()
                 || frameLimitOverride(SMOKE_FRAME_LIMIT_OVERRIDE_PROPERTY) >= MINECRAFT_LIMITER_BYPASS_FPS
                 || frameLimitOverride(FRAME_LIMIT_OVERRIDE_PROPERTY) >= MINECRAFT_LIMITER_BYPASS_FPS;

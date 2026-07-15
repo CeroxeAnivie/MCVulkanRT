@@ -349,11 +349,11 @@ public final class RtFarFieldProxyMeshBuilder {
             return sourceFaces.size();
         }
 
-        int triangleCount() {
+        public int triangleCount() {
             return indices.length / 3;
         }
 
-        List<GeometryPart> geometryParts() {
+        public List<GeometryPart> geometryParts() {
             if (secondGeometryFaceOffset == 0) {
                 return List.of(new GeometryPart(vertexPositions, indices, !hasAlphaCutoutFaces));
             }
@@ -392,8 +392,8 @@ public final class RtFarFieldProxyMeshBuilder {
         }
     }
 
-    record GeometryPart(float[] vertexPositions, int[] indices, boolean opaque) {
-        GeometryPart {
+    public record GeometryPart(float[] vertexPositions, int[] indices, boolean opaque) {
+        public GeometryPart {
             vertexPositions = Arrays.copyOf(
                     Objects.requireNonNull(vertexPositions, "vertexPositions"),
                     vertexPositions.length

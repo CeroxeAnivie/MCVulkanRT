@@ -10,6 +10,9 @@ import top.ceroxe.mcvulkanrt.diagnostics.HookSignatureAudit;
 import top.ceroxe.mcvulkanrt.diagnostics.HookSignatureReport;
 import top.ceroxe.mcvulkanrt.diagnostics.RuntimeProbe;
 import top.ceroxe.mcvulkanrt.renderer.RendererCore;
+import top.ceroxe.mcvulkanrt.renderer.RendererDiagnosticsPort;
+import top.ceroxe.mcvulkanrt.renderer.RendererObservationFacade;
+import top.ceroxe.mcvulkanrt.renderer.RendererObservationPort;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -28,6 +31,7 @@ public final class MCVulkanRT implements ModInitializer, ClientModInitializer {
     public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
 
     private static final RendererCore RENDERER = new RendererCore();
+    private static final RendererObservationPort OBSERVATION = new RendererObservationFacade(RENDERER);
     private static final String BUILD_IDENTITY = loadBuildIdentity();
 
     @Override
@@ -58,7 +62,18 @@ public final class MCVulkanRT implements ModInitializer, ClientModInitializer {
         LOGGER.info("{} client entrypoint ready; Vulkan RT backend 在 capability audit 通过前保持禁用", MOD_ID);
     }
 
-    public static RendererCore renderer() {
+    /** Internal implementation owner; platform code must use observation or diagnostics ports. */
+    static RendererCore renderer() {
+        return RENDERER;
+    }
+
+    /** Returns the renderer command boundary used by Minecraft observation hooks. */
+    public static RendererObservationPort observation() {
+        return OBSERVATION;
+    }
+
+    /** Exposes renderer diagnostics without granting access to mutable renderer owners. */
+    public static RendererDiagnosticsPort diagnostics() {
         return RENDERER;
     }
 

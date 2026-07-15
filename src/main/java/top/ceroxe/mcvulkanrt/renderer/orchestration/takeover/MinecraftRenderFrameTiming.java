@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer.orchestration.takeover;
 
 import top.ceroxe.mcvulkanrt.renderer.RendererCore;
+import top.ceroxe.mcvulkanrt.renderer.RendererDiagnosticSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.RendererTelemetry;
 import top.ceroxe.mcvulkanrt.renderer.LevelRendererStageTiming;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftFramePacingPolicy;
@@ -83,7 +84,7 @@ public final class MinecraftRenderFrameTiming {
         recordLowFpsWindow(now, intervalNanos, previousCompletedFrame);
         long observedFrame = observedFrames.incrementAndGet();
         boolean severeVisibleStall = intervalNanos >= SEVERE_VISIBLE_STALL_NANOS
-                && MCVulkanRT.renderer().renderReplacementFrames() > 0L;
+                && MCVulkanRT.diagnostics().diagnosticsSnapshot().renderReplacementFrames() > 0L;
         boolean lowFpsEvidenceEnabled = RtTakeoverTimeline.edgeLoggingEnabled();
         if (!lowFpsEvidenceEnabled && !severeVisibleStall && !shouldSampleFrame(observedFrame, sampleInterval())) {
             sample.clear();
@@ -154,8 +155,9 @@ public final class MinecraftRenderFrameTiming {
         long gcMillis = gcCollectionMillis();
         Runtime runtime = Runtime.getRuntime();
         long heapUsedBytes = runtime.totalMemory() - runtime.freeMemory();
-        String runtimeState = MCVulkanRT.renderer().rtCore().runtimeActivity().asLogFragment();
-        String presentationState = MCVulkanRT.renderer().presentationBridge().summary().asLogFragment();
+        RendererDiagnosticSnapshot diagnostics = MCVulkanRT.diagnostics().diagnosticsSnapshot();
+        String runtimeState = diagnostics.runtimeActivity().asLogFragment();
+        String presentationState = diagnostics.presentation().asLogFragment();
         MCVulkanRT.LOGGER.warn(
                 "rt visible stall evidence: intervalMicros={}, intervalMillis={}, gcCollectionsTotal={}, gcMillisTotal={}, heapUsedMiB={}, previous={}, recovery={}, runtime={}, presentation={}",
                 intervalNanos / 1_000L,

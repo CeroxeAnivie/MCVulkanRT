@@ -71,7 +71,7 @@ public final class MinecraftGpuInteropProbe {
                     ""
             );
         } catch (ReflectiveOperationException | LinkageError | RuntimeException ex) {
-            return Result.unavailable(ex.getClass().getSimpleName() + ": " + nullSafeMessage(ex));
+            return Result.failed("captureActiveMinecraftGpuBackend", ex);
         }
     }
 
@@ -548,8 +548,28 @@ public final class MinecraftGpuInteropProbe {
             RenderTargetInfo renderTarget,
             ExtensionSupport extensionSupport,
             PresentationPath presentationPath,
-            String unavailableReason
+            String unavailableReason,
+            CaptureStatus captureStatus
     ) {
+        public Result(
+                boolean available,
+                BackendInfo backend,
+                RenderTargetInfo renderTarget,
+                ExtensionSupport extensionSupport,
+                PresentationPath presentationPath,
+                String unavailableReason
+        ) {
+            this(
+                    available,
+                    backend,
+                    renderTarget,
+                    extensionSupport,
+                    presentationPath,
+                    unavailableReason,
+                    CaptureStatus.fromLegacy(available, unavailableReason)
+            );
+        }
+
         public Result {
             backend = backend == null
                     ? new BackendInfo("", "", "", "", "", "", "", 0L, 0L, -1)
@@ -564,6 +584,9 @@ public final class MinecraftGpuInteropProbe {
                     ? PresentationPath.evaluate(backend, renderTarget, extensionSupport)
                     : presentationPath;
             unavailableReason = unavailableReason == null ? "" : unavailableReason;
+            captureStatus = captureStatus == null
+                    ? CaptureStatus.fromLegacy(available, unavailableReason)
+                    : captureStatus;
         }
 
         static Result unavailable(String reason) {
@@ -576,7 +599,23 @@ public final class MinecraftGpuInteropProbe {
                     renderTarget,
                     extensions,
                     PresentationPath.evaluate(backend, renderTarget, extensions),
-                    reason
+                    reason,
+                    CaptureStatus.unavailable("renderSystem", reason)
+            );
+        }
+
+        static Result failed(String operation, Throwable failure) {
+            BackendInfo backend = new BackendInfo("", "", "", "", "", "", "", 0L, 0L, -1);
+            RenderTargetInfo renderTarget = RenderTargetInfo.capture(null);
+            ExtensionSupport extensions = ExtensionSupport.empty();
+            return new Result(
+                    false,
+                    backend,
+                    renderTarget,
+                    extensions,
+                    PresentationPath.evaluate(backend, renderTarget, extensions),
+                    failure.getClass().getName() + ": " + nullSafeMessage(failure),
+                    CaptureStatus.failed(operation, failure)
             );
         }
 
@@ -593,21 +632,85 @@ public final class MinecraftGpuInteropProbe {
                     renderTarget,
                     extensionSupport,
                     presentationPath,
-                    unavailableReason
+                    unavailableReason,
+                    unavailableReason == null || unavailableReason.isBlank()
+                            ? CaptureStatus.available()
+                            : CaptureStatus.partial("captureActiveMinecraftGpuBackend", unavailableReason)
             );
         }
 
         public String summary() {
             if (!available) {
-                return "minecraftGpuInterop{available=false, reason=" + unavailableReason + "}";
+                return "minecraftGpuInterop{available=false, status=" + captureStatus.asLogFragment()
+                        + ", reason=" + unavailableReason + "}";
             }
             return "minecraftGpuInterop{available=true"
                     + ", " + backend.summary()
                     + ", " + renderTarget.summary()
                     + ", " + extensionSupport.summary()
                     + ", " + presentationPath.summary()
+                    + ", captureStatus=" + captureStatus.asLogFragment()
                     + (unavailableReason.isBlank() ? "" : ", note=" + unavailableReason)
                     + "}";
         }
+    }
+
+    /**
+     * The boolean availability contract remains useful to the presentation
+     * path.  This status preserves whether a false value is an expected absent
+     * render device or an actual reflective/linkage failure that needs action.
+     */
+    public record CaptureStatus(State state, String operation, String failureClass, String failureMessage) {
+        public CaptureStatus {
+            state = state == null ? State.UNAVAILABLE : state;
+            operation = operation == null ? "" : operation;
+            failureClass = failureClass == null ? "" : failureClass;
+            failureMessage = failureMessage == null ? "" : failureMessage;
+        }
+
+        private static CaptureStatus available() {
+            return new CaptureStatus(State.AVAILABLE, "capture", "", "");
+        }
+
+        private static CaptureStatus partial(String operation, String reason) {
+            return new CaptureStatus(State.PARTIAL, operation, "", reason);
+        }
+
+        private static CaptureStatus unavailable(String operation, String reason) {
+            return new CaptureStatus(State.UNAVAILABLE, operation, "", reason);
+        }
+
+        private static CaptureStatus failed(String operation, Throwable failure) {
+            return new CaptureStatus(
+                    State.FAILED,
+                    operation,
+                    failure.getClass().getName(),
+                    nullSafeMessage(failure)
+            );
+        }
+
+        private static CaptureStatus fromLegacy(boolean available, String reason) {
+            if (available) {
+                return reason == null || reason.isBlank() ? available() : partial("legacyResult", reason);
+            }
+            return unavailable("legacyResult", reason);
+        }
+
+        public boolean failed() {
+            return state == State.FAILED;
+        }
+
+        public String asLogFragment() {
+            return "state=" + state
+                    + ", operation=" + operation
+                    + (failureClass.isBlank() ? "" : ", failure=" + failureClass + ":" + failureMessage);
+        }
+    }
+
+    public enum State {
+        AVAILABLE,
+        PARTIAL,
+        UNAVAILABLE,
+        FAILED
     }
 }

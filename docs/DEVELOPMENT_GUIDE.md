@@ -119,6 +119,10 @@ renderer contract，再逐步放宽 gate。
 - `tools/run_mc_smoke.py` 会自动通过 `jcmd` 录制 `settings=profile` JFR，并在输出中打印
   `jfr_artifact=<path>`。JFR 用于查 Render thread、worker、锁等待、native 调用、分配和 GC；
   它不能单独证明 GPU 执行耗时。
+- `RendererFrameTransaction` 事件把 frame-end、terrain preparation、bootstrap pump 和
+  mesh backfill 的 native admission 统一为 `traceId`；同时记录 publication、descriptor 与
+  world TLAS resource epoch。出现 trace gap、rejected transaction 或 JFR data loss 时，先
+  判定证据不完整，再判断场景或 GPU 行为。
 - 分析 smoke JFR：
 
 ```powershell

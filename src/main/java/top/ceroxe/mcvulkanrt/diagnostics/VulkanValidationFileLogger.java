@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.diagnostics;
 
+import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.EXTDebugUtils;
@@ -26,6 +27,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Optional Vulkan validation callback that persists structured JSONL diagnostics.
@@ -46,6 +48,9 @@ public final class VulkanValidationFileLogger implements AutoCloseable {
 
     private final ArrayBlockingQueue<String> messages = new ArrayBlockingQueue<>(QUEUE_CAPACITY);
     private final AtomicLong droppedMessages = new AtomicLong();
+    private final AtomicLong reportedDroppedMessages = new AtomicLong();
+    private final AtomicLong writtenMessages = new AtomicLong();
+    private final AtomicReference<WriteFailure> writeFailure = new AtomicReference<>();
     private final BufferedWriter writer;
     private final Path logPath;
     private final Thread writerThread;
@@ -143,6 +148,24 @@ public final class VulkanValidationFileLogger implements AutoCloseable {
         return logPath;
     }
 
+    /**
+     * Returns diagnostic-delivery health without exposing the writer or queue.
+     * A validation callback may never wait for this information, but shutdown
+     * and higher-level diagnostics need to distinguish a quiet validator from a
+     * full queue or an unavailable output file.
+     */
+    public HealthSnapshot healthSnapshot() {
+        WriteFailure failure = writeFailure.get();
+        return new HealthSnapshot(
+                messages.size(),
+                droppedMessages.get(),
+                writtenMessages.get(),
+                failure == null ? "" : failure.operation(),
+                failure == null ? "" : failure.throwableClass(),
+                failure == null ? "" : failure.message()
+        );
+    }
+
     @Override
     public synchronized void close() {
         if (closed) {
@@ -160,8 +183,16 @@ public final class VulkanValidationFileLogger implements AutoCloseable {
                     + droppedMessages.get() + "}\n");
             writer.flush();
             writer.close();
-        } catch (IOException ignored) {
-            /* Validation must never mask renderer shutdown. */
+        } catch (IOException ex) {
+            recordWriteFailure("close", ex);
+        }
+        HealthSnapshot health = healthSnapshot();
+        if (health.hasDeliveryFailure() || health.droppedMessages() > 0L) {
+            MCVulkanRT.LOGGER.warn(
+                    "Vulkan validation diagnostic delivery incomplete: path={}, {}",
+                    logPath,
+                    health.asLogFragment()
+            );
         }
     }
 
@@ -189,15 +220,18 @@ public final class VulkanValidationFileLogger implements AutoCloseable {
                 if (line == null) {
                     continue;
                 }
+                reportDropsIfRecovered();
                 writer.write(line);
                 writer.newLine();
+                writtenMessages.incrementAndGet();
             }
             writer.flush();
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             drainRemainingMessages();
-        } catch (IOException ignored) {
+        } catch (IOException ex) {
             /* The callback remains non-fatal when the diagnostic disk path fails. */
+            recordWriteFailure("drain", ex);
         }
     }
 
@@ -205,13 +239,35 @@ public final class VulkanValidationFileLogger implements AutoCloseable {
         String line;
         try {
             while ((line = messages.poll()) != null) {
+                reportDropsIfRecovered();
                 writer.write(line);
                 writer.newLine();
+                writtenMessages.incrementAndGet();
             }
             writer.flush();
-        } catch (IOException ignored) {
+        } catch (IOException ex) {
             /* Best-effort shutdown only. */
+            recordWriteFailure("drainRemaining", ex);
         }
+    }
+
+    /** Writer-thread-only recovery marker: never performed from the callback. */
+    private void reportDropsIfRecovered() throws IOException {
+        long dropped = droppedMessages.get();
+        if (dropped <= reportedDroppedMessages.get()) {
+            return;
+        }
+        writer.write("{\"event\":\"dropSummary\",\"droppedMessages\":" + dropped + "}");
+        writer.newLine();
+        writtenMessages.incrementAndGet();
+        reportedDroppedMessages.set(dropped);
+    }
+
+    private void recordWriteFailure(String operation, IOException failure) {
+        writeFailure.compareAndSet(
+                null,
+                new WriteFailure(operation, failure.getClass().getName(), failure.getMessage() == null ? "" : failure.getMessage())
+        );
     }
 
     private VkDebugUtilsMessengerCreateInfoEXT callbackCreateInfo(MemoryStack stack) {
@@ -389,5 +445,40 @@ public final class VulkanValidationFileLogger implements AutoCloseable {
             }
         }
         return escaped.toString();
+    }
+
+    private record WriteFailure(String operation, String throwableClass, String message) {
+    }
+
+    /** Immutable delivery state for post-mortem diagnostics and shutdown reporting. */
+    public record HealthSnapshot(
+            int queuedMessages,
+            long droppedMessages,
+            long writtenMessages,
+            String failureOperation,
+            String failureClass,
+            String failureMessage
+    ) {
+        public HealthSnapshot {
+            if (queuedMessages < 0 || droppedMessages < 0L || writtenMessages < 0L) {
+                throw new IllegalArgumentException("validation diagnostic counts must not be negative");
+            }
+            failureOperation = failureOperation == null ? "" : failureOperation;
+            failureClass = failureClass == null ? "" : failureClass;
+            failureMessage = failureMessage == null ? "" : failureMessage;
+        }
+
+        public boolean hasDeliveryFailure() {
+            return !failureOperation.isEmpty();
+        }
+
+        public String asLogFragment() {
+            return "validationDelivery{queued=" + queuedMessages
+                    + ", dropped=" + droppedMessages
+                    + ", written=" + writtenMessages
+                    + ", failure=" + (hasDeliveryFailure()
+                    ? failureOperation + ':' + failureClass + ':' + failureMessage
+                    : "none") + '}';
+        }
     }
 }

@@ -89,7 +89,16 @@ public abstract class LevelExtractorMixin {
                 levelRenderState.skyRenderState
         );
         for (SectionUpdateRenderState update : levelRenderState.sectionUpdateRenderStates) {
-            RenderObservationHooks.levelExtractorSectionUpdateSource(update.sectionNode(), update.region());
+            RenderObservationHooks.ImmutableSourceAdmission admission =
+                    RenderObservationHooks.levelExtractorSectionUpdateSource(update.sectionNode(), update.region());
+            if (admission.retryRequired() && sectionUpdateTracker != null) {
+                sectionUpdateTracker.setDirty(
+                        net.minecraft.core.SectionPos.x(update.sectionNode()),
+                        net.minecraft.core.SectionPos.y(update.sectionNode()),
+                        net.minecraft.core.SectionPos.z(update.sectionNode()),
+                        update.playerChanged()
+                );
+            }
         }
         RtStableEntitySubmission.submitFrustumExcludedEntities(
                 level,
@@ -160,11 +169,14 @@ public abstract class LevelExtractorMixin {
             levelRenderState.sectionUpdateRenderStates.add(
                     new SectionUpdateRenderState(node, dirtyState.isDirtyFromPlayer(), region)
             );
-            dirtyState.setNotDirty();
             // The ordinary RETURN hook may already have iterated the vanilla
             // visible update list, so publish this appended immutable source
             // immediately instead of waiting an extra extraction frame.
-            RenderObservationHooks.levelExtractorSectionUpdateSource(node, region);
+            RenderObservationHooks.ImmutableSourceAdmission admission =
+                    RenderObservationHooks.levelExtractorSectionUpdateSource(node, region);
+            if (!admission.retryRequired()) {
+                dirtyState.setNotDirty();
+            }
         }
     }
 

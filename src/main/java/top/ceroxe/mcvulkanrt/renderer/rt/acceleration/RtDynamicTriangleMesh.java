@@ -24,7 +24,7 @@ import java.util.Objects;
  * a temporary model source; the ownership and lifetime contract is the important
  * piece that later real vanilla model extraction will reuse.</p>
  */
-final class RtDynamicTriangleMesh {
+public final class RtDynamicTriangleMesh {
     private static final int COMPONENTS_PER_VERTEX = 3;
     private static final int VERTICES_PER_FACE = 4;
     private static final int INDICES_PER_FACE = 6;
@@ -93,7 +93,7 @@ final class RtDynamicTriangleMesh {
         );
     }
 
-    static RtDynamicTriangleMesh fromScene(DynamicRenderScene scene) {
+    public static RtDynamicTriangleMesh fromScene(DynamicRenderScene scene) {
         Objects.requireNonNull(scene, "scene");
         if (scene.revision() <= 0L) {
             throw new IllegalArgumentException("dynamic scene geometry requires a positive revision");
@@ -263,11 +263,11 @@ final class RtDynamicTriangleMesh {
         return revision;
     }
 
-    float[] vertexPositions() {
+    public float[] vertexPositions() {
         return vertexPositions.clone();
     }
 
-    int[] indices() {
+    public int[] indices() {
         return indices.clone();
     }
 
@@ -275,15 +275,20 @@ final class RtDynamicTriangleMesh {
         return material;
     }
 
-    int primitiveCount() {
+    public int primitiveCount() {
         return primitiveCount;
     }
 
-    int faceCount() {
+    public int faceCount() {
         return material.faceCount();
     }
 
-    int triangleCount() {
+    /** Defensive diagnostic view; callers cannot mutate the mesh-owned material payload. */
+    public int[] faceRecords() {
+        return material.faceRecords();
+    }
+
+    public int triangleCount() {
         return indices.length / 3;
     }
 

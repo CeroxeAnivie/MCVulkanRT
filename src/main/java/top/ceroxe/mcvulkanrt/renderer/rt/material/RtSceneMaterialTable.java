@@ -1179,7 +1179,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
      * byte size alone could evict the only batch large enough for textures in
      * favour of a face-heavy batch that can never satisfy the same workload.
      */
-    static int reusablePoolReplacementIndex(
+    public static int reusablePoolReplacementIndex(
             List<MaterialBufferCapacity> pooledCapacities,
             MaterialBufferCapacity incomingCapacity
     ) {
@@ -2079,7 +2079,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             return faceCount;
         }
 
-        int secondGeometryFaceOffset() {
+        public int secondGeometryFaceOffset() {
             return secondGeometryFaceOffset;
         }
 
@@ -2095,7 +2095,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             return emissiveFaceCount;
         }
 
-        int estimatedBytes() {
+        public int estimatedBytes() {
             return faceRecords.length * Integer.BYTES;
         }
 

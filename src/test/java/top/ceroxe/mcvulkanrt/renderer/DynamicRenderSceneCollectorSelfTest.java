@@ -293,18 +293,14 @@ public final class DynamicRenderSceneCollectorSelfTest {
                 "MC-like exact duplicate weather/environment collector gate below 1000 FPS: fps=" + simulatedFps);
 
         int animatedFrames = 64;
-        long lastRevision = first.revision();
         for (int frame = 0; frame < animatedFrames; frame++) {
             collector.beginFrameCollection();
             collector.submitEnvironmentState(environmentState(1201L + frame, (frame & 31) / 31.0F, 1.0F));
             submitWeatherGrid(collector, 0.75F);
             collector.endFrameCollection();
             DynamicRenderScene animated = collector.drain(frameState(2048L + frame, 0.0D, 64.0D, 0.0D));
-            require(animated.hasSceneUpdate(),
-                    "environment clock must publish animated cloud/fog payload at frame " + frame);
-            require(animated.revision() == lastRevision + 1L,
-                    "animated environment revisions must advance without gaps");
-            lastRevision = animated.revision();
+            require(animated.equals(DynamicRenderScene.empty()),
+                    "environment clock must remain frame-uniform work at frame " + frame);
         }
 
         collector.beginFrameCollection();
@@ -313,8 +309,8 @@ public final class DynamicRenderSceneCollectorSelfTest {
         collector.endFrameCollection();
         DynamicRenderScene changedWeather = collector.drain(frameState(9000L, 0.0D, 64.0D, 0.0D));
         require(changedWeather.hasSceneUpdate(), "visible weather alpha change must still publish a dynamic update");
-        require(changedWeather.revision() == lastRevision + 1L,
-                "weather alpha change must advance after animated environment frames");
+        require(changedWeather.revision() == first.revision() + 1L,
+                "weather alpha change must advance from the retained dynamic-scene revision");
     }
 
     private static void sustainsHighPressureMcLikeFactChurn() {

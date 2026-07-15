@@ -2167,13 +2167,13 @@ public final class RtAccelerationStructure implements AutoCloseable {
         }
     }
 
-    record TlasInstance(
+    public record TlasInstance(
             long blasDeviceAddress,
             DynamicMeshInstance.AffineTransform transform,
             int customIndex,
             int visibilityMask
     ) {
-        TlasInstance {
+        public TlasInstance {
             if (blasDeviceAddress == 0L) {
                 throw new IllegalArgumentException("TLAS instance BLAS device address must not be null");
             }
@@ -2225,7 +2225,7 @@ public final class RtAccelerationStructure implements AutoCloseable {
             return transform.translateZ();
         }
 
-        static TlasInstance identity(long blasDeviceAddress) {
+        public static TlasInstance identity(long blasDeviceAddress) {
             return new TlasInstance(blasDeviceAddress, 0.0f, 0.0f, 0.0f, 0);
         }
 

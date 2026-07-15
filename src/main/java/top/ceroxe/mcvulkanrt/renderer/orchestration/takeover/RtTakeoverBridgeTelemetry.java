@@ -136,6 +136,14 @@ public final class RtTakeoverBridgeTelemetry {
             int residentChunksPending,
             int sectionsPending
     ) {
+        /**
+         * A neutral boundary value keeps diagnostics total during bootstrap and
+         * after a world reset, when no Minecraft outer frame has completed yet.
+         */
+        public static Snapshot empty() {
+            return new Snapshot(0L, 0L, 0L, 0L, 0L, 0L, 0L, 0, 0, 0, 0, 0, 0);
+        }
+
         public Snapshot {
             if (frameSequence < 0L || terrainPrepareMicros < 0L || bootstrapPumpMicros < 0L
                     || foregroundChunkFlushMicros < 0L || residentChunkFlushMicros < 0L
@@ -159,6 +167,121 @@ public final class RtTakeoverBridgeTelemetry {
                     + ", pending=chunks:" + foregroundChunksPending + "/" + residentChunksPending
                     + ",sections:" + sectionsPending
                     + "}";
+        }
+    }
+
+    /**
+     * Immutable ownership evidence produced by the Minecraft bridge.
+     *
+     * <p>The renderer deliberately owns none of the bridge queues represented
+     * here. Keeping their counters in this dependency-free value object lets
+     * the bridge publish diagnostic evidence without making renderer code
+     * depend on mixin hook state or implementation types.</p>
+     */
+    public record OwnershipSnapshot(
+            int visibleChunks,
+            int residentChunks,
+            int residentOnlyChunks,
+            int snapshottedChunks,
+            int backgroundInvalidationKeys,
+            int pendingForegroundChunks,
+            int pendingResidentChunks,
+            int pendingUnclassifiedChunks,
+            int pendingSectionRefreshes,
+            ResidentWindowSnapshot residentWindow,
+            long backgroundPacketInvalidations,
+            long backgroundDeferredInvalidations,
+            long foregroundFirstAdmissions,
+            long foregroundContentAdmissions,
+            long foregroundReextractAfterEviction,
+            long foregroundSourceReuses,
+            long bootstrapPinClears,
+            long lightRefreshesCoveredByPendingChunkSnapshots
+    ) {
+        public OwnershipSnapshot {
+            residentWindow = java.util.Objects.requireNonNull(residentWindow, "residentWindow");
+            if (visibleChunks < 0 || residentChunks < 0 || residentOnlyChunks < 0
+                    || snapshottedChunks < 0 || backgroundInvalidationKeys < 0
+                    || pendingForegroundChunks < 0 || pendingResidentChunks < 0
+                    || pendingUnclassifiedChunks < 0 || pendingSectionRefreshes < 0
+                    || backgroundPacketInvalidations < 0L || backgroundDeferredInvalidations < 0L
+                    || foregroundFirstAdmissions < 0L || foregroundContentAdmissions < 0L
+                    || foregroundReextractAfterEviction < 0L || foregroundSourceReuses < 0L
+                    || bootstrapPinClears < 0L || lightRefreshesCoveredByPendingChunkSnapshots < 0L) {
+                throw new IllegalArgumentException("bridge ownership counters must not be negative");
+            }
+        }
+
+        public static OwnershipSnapshot empty() {
+            return new OwnershipSnapshot(
+                    0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    ResidentWindowSnapshot.empty(),
+                    0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L
+            );
+        }
+
+        public String asLogFragment() {
+            return "bridgeOwnership{visibleChunks=" + visibleChunks
+                    + ", residentChunks=" + residentChunks
+                    + ", residentOnlyChunks=" + residentOnlyChunks
+                    + ", snapshottedChunks=" + snapshottedChunks
+                    + ", backgroundInvalidationKeys=" + backgroundInvalidationKeys
+                    + ", pendingForegroundChunks=" + pendingForegroundChunks
+                    + ", pendingResidentChunks=" + pendingResidentChunks
+                    + ", pendingUnclassifiedChunks=" + pendingUnclassifiedChunks
+                    + ", pendingSectionRefreshes=" + pendingSectionRefreshes
+                    + ", lastScan=loaded:" + residentWindow.scannedLoadedChunks()
+                    + ",visible:" + residentWindow.visibleChunks()
+                    + ",residentOnly:" + residentWindow.residentOnlyChunks()
+                    + ",entered:" + residentWindow.enteredChunks()
+                    + ",left:" + residentWindow.leftChunks()
+                    + ",queuedResident:" + residentWindow.newlyQueuedResidentChunks()
+                    + ", admissions=backgroundPacket:" + backgroundPacketInvalidations
+                    + ",backgroundDeferred:" + backgroundDeferredInvalidations
+                    + ",foregroundFirst:" + foregroundFirstAdmissions
+                    + ",foregroundContent:" + foregroundContentAdmissions
+                    + ",foregroundAfterEviction:" + foregroundReextractAfterEviction
+                    + ",foregroundReuse:" + foregroundSourceReuses
+                    + ",bootstrapPinClears:" + bootstrapPinClears
+                    + ",lightRefreshesCoveredByChunk:" + lightRefreshesCoveredByPendingChunkSnapshots
+                    + "}";
+        }
+    }
+
+    /** Immutable resident-window contribution to {@link OwnershipSnapshot}. */
+    public record ResidentWindowSnapshot(
+            int scannedLoadedChunks,
+            int visibleChunks,
+            int residentOnlyChunks,
+            int enteredChunks,
+            int leftChunks,
+            int newlyQueuedResidentChunks
+    ) {
+        public ResidentWindowSnapshot {
+            if (scannedLoadedChunks < 0 || visibleChunks < 0 || residentOnlyChunks < 0
+                    || enteredChunks < 0 || leftChunks < 0 || newlyQueuedResidentChunks < 0) {
+                throw new IllegalArgumentException("resident window counts must not be negative");
+            }
+        }
+
+        public static ResidentWindowSnapshot empty() {
+            return new ResidentWindowSnapshot(0, 0, 0, 0, 0, 0);
+        }
+    }
+
+    /**
+     * Coherent boundary publication: timing and ownership are captured and
+     * transferred together so diagnostics cannot accidentally combine facts
+     * from two different outer Minecraft frames.
+     */
+    public record Publication(Snapshot telemetry, OwnershipSnapshot ownership) {
+        public Publication {
+            telemetry = java.util.Objects.requireNonNull(telemetry, "telemetry");
+            ownership = java.util.Objects.requireNonNull(ownership, "ownership");
+        }
+
+        public static Publication empty() {
+            return new Publication(Snapshot.empty(), OwnershipSnapshot.empty());
         }
     }
 }

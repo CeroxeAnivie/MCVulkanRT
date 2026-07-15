@@ -84,6 +84,11 @@ public interface RtCore extends AutoCloseable {
         return DynamicGenerationState.unavailable();
     }
 
+    /** Atomic descriptor-visible scene generation; diagnostics must not reconstruct this from separate caches. */
+    default ScenePublicationState scenePublicationState() {
+        return ScenePublicationState.unavailable();
+    }
+
     default NativeTerrainOwnership nativeTerrainOwnership() {
         return NativeTerrainOwnership.unavailable();
     }
@@ -604,6 +609,65 @@ public interface RtCore extends AutoCloseable {
                     + ", pipelineScene=" + pipelineSceneRevision
                     + ", dispatchedScene=" + dispatchedSceneRevision
                     + ", completedScene=" + completedSceneRevision
+                    + "}";
+        }
+    }
+
+    record ScenePublicationState(
+            long publicationGeneration,
+            long descriptorGeneration,
+            long worldTlasRevision,
+            long dynamicTlasRevision,
+            long materialRevision,
+            long sectionMaterialRevision,
+            long dynamicMaterialRevision,
+            long viewRevision,
+            int sectionCount,
+            long dynamicSceneRevision,
+            String reason
+    ) {
+        private static final ScenePublicationState UNAVAILABLE = new ScenePublicationState(
+                -1L, -1L, -1L, -1L, -1L, -1L, -1L, -1L, 0, -1L, "unavailable"
+        );
+
+        public ScenePublicationState {
+            if (publicationGeneration < -1L || descriptorGeneration < -1L
+                    || worldTlasRevision < -1L || dynamicTlasRevision < -1L
+                    || materialRevision < -1L || sectionMaterialRevision < -1L
+                    || dynamicMaterialRevision < -1L || viewRevision < -1L
+                    || sectionCount < 0 || dynamicSceneRevision < -1L) {
+                throw new IllegalArgumentException("scene publication values must be -1 or greater");
+            }
+            reason = java.util.Objects.requireNonNull(reason, "reason");
+            if (reason.isBlank()) {
+                throw new IllegalArgumentException("scene publication reason must not be blank");
+            }
+            if (publicationGeneration < 0L && (descriptorGeneration >= 0L || worldTlasRevision >= 0L
+                    || dynamicTlasRevision >= 0L || materialRevision >= 0L || sectionCount != 0)) {
+                throw new IllegalArgumentException("unavailable scene publication must not claim native state");
+            }
+        }
+
+        public static ScenePublicationState unavailable() {
+            return UNAVAILABLE;
+        }
+
+        public boolean available() {
+            return publicationGeneration >= 0L;
+        }
+
+        public String asLogFragment() {
+            return "scenePublication{generation=" + publicationGeneration
+                    + ", descriptor=" + descriptorGeneration
+                    + ", worldTlas=" + worldTlasRevision
+                    + ", dynamicTlas=" + dynamicTlasRevision
+                    + ", material=" + materialRevision
+                    + ", sectionMaterial=" + sectionMaterialRevision
+                    + ", dynamicMaterial=" + dynamicMaterialRevision
+                    + ", view=" + viewRevision
+                    + ", sections=" + sectionCount
+                    + ", dynamicScene=" + dynamicSceneRevision
+                    + ", reason=" + reason
                     + "}";
         }
     }
