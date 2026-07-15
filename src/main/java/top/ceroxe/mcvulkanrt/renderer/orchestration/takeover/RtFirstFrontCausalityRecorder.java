@@ -45,6 +45,7 @@ public final class RtFirstFrontCausalityRecorder {
 
     public static void recordSection(String stage, SectionKey key, long contentRevision, String details) {
         Objects.requireNonNull(key, "key");
+        recordPrimitiveSection(stage, key, contentRevision);
         record(stage, "section:" + key + "#" + contentRevision, details);
         recordSectionKey(stage, key, "revision=" + contentRevision + ", " + details);
     }
@@ -59,14 +60,22 @@ public final class RtFirstFrontCausalityRecorder {
      */
     public static void recordSectionKey(String stage, SectionKey key, String details) {
         Objects.requireNonNull(key, "key");
+        recordPrimitiveSection(stage, key, -1L);
         record(stage, "sectionKey:" + key, details);
     }
 
     public static void recordWorld(String stage, long worldRevision, String details) {
+        if (stageCode(stage) == RtSceneCausalityRecorder.WORLD_TLAS_BOUND) {
+            RtSceneCausalityRecorder.recordWorld(worldRevision, 0L, -1L, 0);
+        }
         record(stage, "world:" + worldRevision, details);
     }
 
     public static void recordFrame(String stage, long frameSequence, String details) {
+        int stageCode = stageCode(stage);
+        if (stageCode != 0) {
+            RtSceneCausalityRecorder.recordFrame(stageCode, frameSequence, -1L, 0L, 0);
+        }
         record(stage, "frame:" + frameSequence, details);
     }
 
@@ -107,7 +116,8 @@ public final class RtFirstFrontCausalityRecorder {
                 }
                 entry.appendTo(trace);
             }
-            MCVulkanRT.LOGGER.warn(
+            /* This is an explicitly requested flight-recorder dump, not an error. */
+            MCVulkanRT.LOGGER.info(
                     "rt first-front cross-layer recorder: trigger={}, presentedFrame={}, events={}, retained={}, overwritten={}, largestCorrelatedGap={}, trace={}",
                     trigger,
                     presentedFrameSequence,
@@ -128,6 +138,23 @@ public final class RtFirstFrontCausalityRecorder {
         }
         synchronized (ENTRIES) {
             return dumped;
+        }
+    }
+
+    private static int stageCode(String stage) {
+        if ("mcLoadingHidden".equals(stage)) return RtSceneCausalityRecorder.MC_HIDDEN;
+        if ("cpuTicket".equals(stage)) return RtSceneCausalityRecorder.CPU_TICKET;
+        if ("blasActiveInstalled".equals(stage)) return RtSceneCausalityRecorder.BLAS_ACTIVE;
+        if ("worldTlasBound".equals(stage)) return RtSceneCausalityRecorder.WORLD_TLAS_BOUND;
+        if ("gpuFrameCompleted".equals(stage)) return RtSceneCausalityRecorder.GPU_COMPLETED;
+        if ("sharedFramePresented".equals(stage)) return RtSceneCausalityRecorder.SHARED_PRESENTED;
+        return 0;
+    }
+
+    private static void recordPrimitiveSection(String stage, SectionKey key, long revision) {
+        int stageCode = stageCode(stage);
+        if (stageCode != 0) {
+            RtSceneCausalityRecorder.recordSection(stageCode, key, revision, -1L, 0L, 0);
         }
     }
 

@@ -1,5 +1,10 @@
 package top.ceroxe.mcvulkanrt.renderer.orchestration.takeover;
 
+import jdk.jfr.Category;
+import jdk.jfr.Event;
+import jdk.jfr.Label;
+import jdk.jfr.Name;
+import jdk.jfr.StackTrace;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 
@@ -42,6 +47,9 @@ public final class RtSceneCausalityRecorder {
     private static final Entry[] ENTRIES = ENABLED ? entries(configuredCapacity()) : new Entry[0];
     private static final VarHandle ENTRY_STATE = entryStateHandle();
     private static final AtomicLong NEXT_SEQUENCE = new AtomicLong();
+    private static final AtomicLong NEXT_JOIN_SEQUENCE = new AtomicLong();
+    private static final AtomicLong NEXT_SESSION_ID = new AtomicLong();
+    private static final AtomicLong SESSION_ID = new AtomicLong();
     private static final AtomicLong SESSION_FIRST_SEQUENCE = new AtomicLong(1L);
     private static final AtomicLong SESSION_START_NANOS = new AtomicLong();
     private static final AtomicLong RECORDED_EVENTS = new AtomicLong();
@@ -101,12 +109,88 @@ public final class RtSceneCausalityRecorder {
         return ENABLED;
     }
 
+    public static long sessionId() {
+        return SESSION_ID.get();
+    }
+
+    public static void recordPublication(
+            long frameTransactionTraceId,
+            long publicationGeneration,
+            long descriptorGeneration,
+            long worldTlasRevision,
+            long dynamicTlasRevision,
+            long dynamicSceneRevision,
+            int reasonCode
+    ) {
+        recordJoinEvent(
+                SCENE_PUBLISHED,
+                -1L,
+                -1L,
+                -1L,
+                frameTransactionTraceId,
+                publicationGeneration,
+                descriptorGeneration,
+                -1L,
+                -1L,
+                -1L,
+                worldTlasRevision,
+                dynamicTlasRevision,
+                dynamicSceneRevision,
+                reasonCode
+        );
+    }
+
+    public static void recordDispatch(
+            long frameSequence,
+            long publicationGeneration,
+            long descriptorGeneration,
+            long dispatchSequence,
+            int reasonCode
+    ) {
+        recordJoinEvent(
+                GPU_DISPATCH,
+                frameSequence,
+                -1L,
+                -1L,
+                -1L,
+                publicationGeneration,
+                descriptorGeneration,
+                dispatchSequence,
+                -1L,
+                -1L,
+                0L,
+                0L,
+                0L,
+                reasonCode
+        );
+    }
+
+    public static void recordPresent(long frameSequence, long presentToken, int reasonCode) {
+        recordJoinEvent(
+                SHARED_PRESENTED,
+                frameSequence,
+                -1L,
+                -1L,
+                -1L,
+                -1L,
+                -1L,
+                -1L,
+                presentToken,
+                -1L,
+                0L,
+                0L,
+                0L,
+                reasonCode
+        );
+    }
+
     /** Starts a new smoke evidence window without clearing or allocating the ring. */
     public static void reset() {
         if (!ENABLED) {
             return;
         }
         SESSION_FIRST_SEQUENCE.set(NEXT_SEQUENCE.get() + 1L);
+        SESSION_ID.set(NEXT_SESSION_ID.incrementAndGet());
         SESSION_START_NANOS.set(System.nanoTime());
         SESSION_FIRST_RECORDED_EVENTS.set(RECORDED_EVENTS.get());
         SESSION_FIRST_RING_BUSY_DROPS.set(RING_BUSY_DROPS.get());
@@ -217,7 +301,8 @@ public final class RtSceneCausalityRecorder {
         long attempts = Math.max(0L, last - first + 1L);
         long overwritten = Math.max(0L, recorded - retained);
         boolean retentionComplete = overwritten == 0L && ringBusyDrops == 0L;
-        MCVulkanRT.LOGGER.warn(
+        /* Evidence is emitted on demand; retention and coverage are encoded in the payload. */
+        MCVulkanRT.LOGGER.info(
                 "rt scene causality evidence: trigger={}, terminalFrame={}, capacity={}, stableFrameSampleStride={}, attempts={}, recorded={}, retained={}, overwritten={}, ringBusyDrops={}, inFlight={}, traceRetained={}, traceEmitted={}, trace={}",
                 trigger,
                 terminalFrameSequence,
@@ -233,7 +318,7 @@ public final class RtSceneCausalityRecorder {
                 emittedTraceEvents,
                 trace
         );
-        MCVulkanRT.LOGGER.warn(
+        MCVulkanRT.LOGGER.info(
                 "rt scene causality coverage: trigger={}, terminalFrame={}, retentionComplete={}, {}, missingSamples={}",
                 trigger,
                 terminalFrameSequence,
@@ -285,6 +370,110 @@ public final class RtSceneCausalityRecorder {
         // Volatile publication is intentionally the final producer operation.
         entry.state = sequence;
         RECORDED_EVENTS.incrementAndGet();
+        recordJfrEvent(sequence, stage, sectionX, sectionY, sectionZ, revision, generationOrFrame, value, flags);
+    }
+
+    /*
+     * This is the machine-readable authority. Its fields deliberately retain
+     * every join key without reconstructing ownership from a formatted message:
+     * section coordinates/revision, frame sequence, publication-like generation,
+     * and stage-specific value/reason live in one event stream.
+     */
+    private static void recordJfrEvent(
+            long sequence,
+            int stage,
+            int sectionX,
+            int sectionY,
+            int sectionZ,
+            long revision,
+            long generationOrFrame,
+            long value,
+            int flags
+    ) {
+        RtCausalityEvent event = new RtCausalityEvent();
+        if (!event.isEnabled()) {
+            return;
+        }
+        event.sessionId = SESSION_ID.get();
+        event.eventSequence = sequence;
+        event.stage = stage;
+        event.sectionX = sectionX;
+        event.sectionY = sectionY;
+        event.sectionZ = sectionZ;
+        event.sectionRevision = revision;
+        event.generationOrFrame = generationOrFrame;
+        event.value = value;
+        event.flags = flags;
+        event.commit();
+    }
+
+    private static void recordJoinEvent(
+            int stage,
+            long frameSequence,
+            long sectionRevision,
+            long ingressSequence,
+            long frameTransactionTraceId,
+            long publicationGeneration,
+            long descriptorGeneration,
+            long dispatchSequence,
+            long presentToken,
+            long sectionX,
+            long worldTlasRevision,
+            long dynamicTlasRevision,
+            long dynamicSceneRevision,
+            int reasonCode
+    ) {
+        if (!ENABLED) {
+            return;
+        }
+        RtCausalityEvent event = new RtCausalityEvent();
+        if (!event.isEnabled()) {
+            return;
+        }
+        event.sessionId = SESSION_ID.get();
+        event.eventSequence = NEXT_JOIN_SEQUENCE.incrementAndGet();
+        event.stage = stage;
+        event.frameSequence = frameSequence;
+        event.sectionRevision = sectionRevision;
+        event.ingressSequence = ingressSequence;
+        event.frameTransactionTraceId = frameTransactionTraceId;
+        event.publicationGeneration = publicationGeneration;
+        event.descriptorGeneration = descriptorGeneration;
+        event.dispatchSequence = dispatchSequence;
+        event.presentToken = presentToken;
+        event.worldTlasRevision = worldTlasRevision;
+        event.dynamicTlasRevision = dynamicTlasRevision;
+        event.dynamicSceneRevision = dynamicSceneRevision;
+        event.reasonCode = reasonCode;
+        event.commit();
+    }
+
+    @Name("top.ceroxe.mcvulkanrt.RtCausality")
+    @Label("MCVulkanRT RT Causality")
+    @Category({"MCVulkanRT", "Renderer", "Causality"})
+    @StackTrace(false)
+    static final class RtCausalityEvent extends Event {
+        long sessionId;
+        long eventSequence;
+        int stage;
+        int sectionX;
+        int sectionY;
+        int sectionZ;
+        long sectionRevision;
+        long generationOrFrame;
+        long value;
+        int flags;
+        long frameSequence;
+        long ingressSequence;
+        long frameTransactionTraceId;
+        long publicationGeneration;
+        long descriptorGeneration;
+        long dispatchSequence;
+        long presentToken;
+        long worldTlasRevision;
+        long dynamicTlasRevision;
+        long dynamicSceneRevision;
+        int reasonCode;
     }
 
     private static int configuredCapacity() {

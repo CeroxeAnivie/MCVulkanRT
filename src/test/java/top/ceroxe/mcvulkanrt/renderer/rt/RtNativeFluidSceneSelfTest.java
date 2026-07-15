@@ -1,5 +1,9 @@
 package top.ceroxe.mcvulkanrt.renderer.rt;
 
+import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtFrameSnapshot;
+import top.ceroxe.mcvulkanrt.renderer.rt.runtime.GuardedRtCore;
+import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
+
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.CameraRayMath;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
@@ -8,6 +12,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
+import top.ceroxe.mcvulkanrt.renderer.rt.material.RtSceneMaterialTable;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionGeometryCache;

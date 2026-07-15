@@ -1732,6 +1732,9 @@ def run_and_watch(
     log_path = game_dir / "logs" / "latest.log"
     start_time = time.time()
     output_path = Path(tempfile.gettempdir()) / f"mcvulkanrt-smoke-{int(start_time)}.log"
+    jfr_name = f"MCVulkanRTSmoke_{int(start_time)}"
+    jfr_path = Path(tempfile.gettempdir()) / f"mcvulkanrt-smoke-{int(start_time)}.jfr"
+    command = with_startup_jfr_recording(command, jfr_name, jfr_path)
     if smoke_world_dir is not None:
         print(
             "managed_smoke_world{"
@@ -1790,6 +1793,8 @@ def run_and_watch(
             warmup_min_current_fps=warmup_min_current_fps,
             warmup_max_current_frame_millis=warmup_max_current_frame_millis,
             warmup_frame_time_min_world_frames=warmup_frame_time_min_world_frames,
+            jfr_name=jfr_name,
+            jfr_path=jfr_path,
         )
 
 
@@ -1827,6 +1832,8 @@ def watch_process(
     warmup_min_current_fps: float,
     warmup_max_current_frame_millis: float,
     warmup_frame_time_min_world_frames: int,
+    jfr_name: str,
+    jfr_path: Path,
 ) -> int:
     found: set[str] = set()
     markers_reported = False
@@ -1844,19 +1851,14 @@ def watch_process(
         interval_seconds=runtime_audit_interval,
         enabled=runtime_audit_enabled,
     )
-    jfr_name = f"MCVulkanRTSmoke_{process.pid}"
-    jfr_path = Path(tempfile.gettempdir()) / f"mcvulkanrt-smoke-{int(start_time)}-{process.pid}.jfr"
-    jfr_started, jfr_error = start_jfr_recording(
-        java_exe,
-        process.pid,
-        jfr_name,
-        jfr_path,
-        timeout_seconds,
-    )
+    # The recording starts during JVM bootstrap, before Minecraft loads mods
+    # or initializes the renderer. Attaching after launch loses precisely the
+    # startup and RT-warmup evidence a smoke failure needs.
+    jfr_started = True
+    jfr_error = ""
+    print("jfr_start_mode=vmStartup")
     print(f"jfr_recording_name={jfr_name}")
     print(f"jfr_path={jfr_path}")
-    if not jfr_started:
-        print(f"jfr_start_failed={jfr_error}", file=sys.stderr)
 
     def smoke_failure_reasons(log_text: str) -> list[tuple[str, str]]:
         reasons: list[tuple[str, str]] = []
@@ -3064,43 +3066,16 @@ def cleanup_auto_smoke_world(game_dir: Path, smoke_world_dir: Path | None) -> No
         print(f"auto_smoke_world_cleanup=failed path={target} reason={ex}", file=sys.stderr)
 
 
-def start_jfr_recording(
-    java_exe: Path,
-    pid: int,
-    recording_name: str,
-    output_path: Path,
-    timeout_seconds: float,
-) -> tuple[bool, str]:
-    """Attach a bounded profile recording to every smoke JVM before validation starts."""
-    jcmd = java_exe.with_name("jcmd.exe" if sys.platform == "win32" else "jcmd")
-    if not jcmd.is_file():
-        return False, f"jcmdMissing:{jcmd}"
-    duration_seconds = max(30, math.ceil(timeout_seconds) + 15)
-    arguments = [
-        str(jcmd),
-        str(pid),
-        "JFR.start",
-        f"name={recording_name}",
-        "settings=profile",
-        f"duration={duration_seconds}s",
-        "disk=true",
-        "maxsize=256m",
-        "stackdepth=64",
-        "dumponexit=true",
-        f"filename={output_path}",
-    ]
-    last_error = "attachDidNotRun"
-    for attempt in range(20):
-        if not process_exists(pid):
-            return False, "processExitedBeforeJfrAttach"
-        completed = run_jcmd(arguments)
-        combined = jcmd_output(completed)
-        if completed.returncode == 0:
-            print(f"jfr_started=pid:{pid},attempt:{attempt + 1},durationSeconds:{duration_seconds}")
-            return True, ""
-        last_error = combined or f"jcmdExitCode:{completed.returncode}"
-        time.sleep(0.25)
-    return False, last_error
+def with_startup_jfr_recording(command: list[str], recording_name: str, output_path: Path) -> list[str]:
+    """Starts bounded smoke recording before application code can discard causal evidence."""
+    if any(argument.startswith("-XX:StartFlightRecording") for argument in command):
+        raise ValueError("smoke command already contains a StartFlightRecording option")
+    startup_option = (
+        "-XX:StartFlightRecording="
+        f"name={recording_name},settings=profile,disk=true,maxsize=256m,stackdepth=64,"
+        f"dumponexit=true,filename={output_path}"
+    )
+    return [command[0], startup_option, *command[1:]]
 
 
 def dump_jfr_recording(

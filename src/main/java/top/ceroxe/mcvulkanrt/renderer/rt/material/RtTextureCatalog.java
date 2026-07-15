@@ -1091,24 +1091,49 @@ public final class RtTextureCatalog {
         }
     }
 
-    static final class KeyedSingleFlight<K> {
-        private final ConcurrentHashMap<K, Object> keyLocks = new ConcurrentHashMap<>();
+    public static final class KeyedSingleFlight<K> {
+        private final ConcurrentHashMap<K, Lease> keyLeases = new ConcurrentHashMap<>();
 
-        <T> T run(K key, Supplier<T> action) {
+        public <T> T run(K key, Supplier<T> action) {
             K checkedKey = Objects.requireNonNull(key, "single-flight key");
             Objects.requireNonNull(action, "single-flight action");
-            Object keyLock = keyLocks.computeIfAbsent(checkedKey, ignored -> new Object());
+            Lease lease = keyLeases.compute(checkedKey, (ignored, current) -> {
+                Lease selected = current == null ? new Lease() : current;
+                selected.participants++;
+                return selected;
+            });
             try {
-                synchronized (keyLock) {
+                synchronized (lease.monitor) {
                     return action.get();
                 }
             } finally {
-                keyLocks.remove(checkedKey, keyLock);
+                keyLeases.compute(checkedKey, (ignored, current) -> {
+                    if (current != lease) {
+                        throw new IllegalStateException("single-flight lease ownership changed before release");
+                    }
+                    lease.participants--;
+                    if (lease.participants < 0) {
+                        throw new IllegalStateException("single-flight lease released more than acquired");
+                    }
+                    /*
+                     * A waiter has already captured this monitor before it
+                     * blocks. Do not remove the mapping until every such
+                     * participant has completed, otherwise a later caller can
+                     * install a second monitor and run the same load in parallel.
+                     */
+                    return lease.participants == 0 ? null : lease;
+                });
             }
         }
 
-        int inFlightKeys() {
-            return keyLocks.size();
+        public int inFlightKeys() {
+            return keyLeases.size();
+        }
+
+        private static final class Lease {
+            private final Object monitor = new Object();
+            /* Accessed only inside ConcurrentHashMap.compute for this key. */
+            private int participants;
         }
     }
 

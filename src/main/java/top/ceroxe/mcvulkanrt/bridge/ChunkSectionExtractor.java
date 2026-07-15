@@ -1028,7 +1028,7 @@ public final class ChunkSectionExtractor {
         try {
             return !state.isViewBlocking(level, pos) || state.getLightDampening() == 0;
         } catch (RuntimeException | LinkageError ex) {
-            return !state.canOcclude() || state.isAir() || state.liquid();
+            return !state.canOcclude() || state.isAir() || legacyLiquidBlock(state);
         }
     }
 
@@ -1219,7 +1219,7 @@ public final class ChunkSectionExtractor {
                     (byte) clampUnsignedByte(state.getLightEmission()),
                     state.getRenderShape() != RenderShape.INVISIBLE,
                     state.isAir(),
-                    state.liquid(),
+                    legacyLiquidBlock(state),
                     state.canOcclude(),
                     isFluidHeightSolid(state),
                     resolveTintSources(state)
@@ -1269,6 +1269,20 @@ public final class ChunkSectionExtractor {
         }
     }
 
+    /**
+     * Keeps the only remaining legacy fact on this extraction boundary.
+     *
+     * <p>{@code BlockState.liquid()} distinguishes a true liquid block from a
+     * waterlogged model block. Replacing it with a non-empty FluidState would
+     * make waterlogged foliage enter the terrain-fluid path, which violates
+     * the separate block/fluid geometry contract.</p>
+     */
+    @SuppressWarnings("deprecation")
+    private static boolean legacyLiquidBlock(BlockState state) {
+        return state.liquid();
+    }
+
+    @SuppressWarnings("deprecation")
     private static boolean isFluidHeightSolid(BlockState state) {
         try {
             /*

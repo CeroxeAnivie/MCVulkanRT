@@ -1,4 +1,4 @@
-package top.ceroxe.mcvulkanrt.renderer.rt;
+package top.ceroxe.mcvulkanrt.renderer.rt.device;
 
 import org.lwjgl.vulkan.VK10;
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
@@ -8,6 +8,7 @@ import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.FastInverseSqrt;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftFramePacingPolicy;
 import top.ceroxe.mcvulkanrt.renderer.RendererCore;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameEnvironment;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
@@ -19,9 +20,11 @@ import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
 import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
+import top.ceroxe.mcvulkanrt.renderer.rt.RtSceneReadiness;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
 import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.*;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.*;
+import top.ceroxe.mcvulkanrt.renderer.rt.device.interop.VulkanWin32ExternalMemoryProbe;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.*;
 import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.*;
 import top.ceroxe.mcvulkanrt.renderer.rt.runtime.*;
@@ -1143,6 +1146,7 @@ public final class RtCoreIntegrationSelfTest {
 
         require(rtCore.latestSharedFrameSequence() == 44L, "ready backend shared frame sequence should be exposed");
 
+        int[] failedSequenceObservations = {0};
         GuardedRtCore failing = new GuardedRtCore((capability, scope) -> new GuardedRtCore.NativeBackend() {
             @Override
             public void acceptFrameUpdate(RendererFrameUpdate update) {
@@ -1150,7 +1154,9 @@ public final class RtCoreIntegrationSelfTest {
 
             @Override
             public long latestSharedFrameSequence() {
-                throw new IllegalStateException("sequence boom");
+                throw new IllegalStateException(
+                        failedSequenceObservations[0]++ == 0 ? "sequence boom first" : "sequence boom latest"
+                );
             }
 
             @Override
@@ -1162,9 +1168,19 @@ public final class RtCoreIntegrationSelfTest {
         failing.acceptFrameUpdate(RendererFrameUpdate.empty(emptyBatch(), frameState(45L)));
 
         require(failing.latestSharedFrameSequence() == -1L, "shared frame sequence failure should be guarded");
+        require(failing.latestSharedFrameSequence() == -1L, "repeated shared frame sequence failure should be guarded");
+        String failureSummary = failing.summary().backendSummary();
         require(
-                failing.summary().backendSummary().contains("nativeBackendSharedFrameSequenceFailure"),
-                "shared frame sequence failure should update backend summary"
+                failureSummary.contains("backendFailure{count=2"),
+                "repeated guarded failures must retain a monotonic failure count"
+        );
+        require(
+                failureSummary.contains("first=OBSERVATION/latestSharedFrameSequence:java.lang.IllegalStateException:sequence boom first"),
+                "failure snapshot must retain the first observation root cause"
+        );
+        require(
+                failureSummary.contains("latest=OBSERVATION/latestSharedFrameSequence:java.lang.IllegalStateException:sequence boom latest"),
+                "failure snapshot must publish the latest observation root cause"
         );
     }
 
@@ -2124,8 +2140,8 @@ public final class RtCoreIntegrationSelfTest {
             );
             int graphExecute = levelRendererSource.indexOf("frameGraph.execute(resourceAllocator, inspector)", worldGraphRedirect);
             int fastTail = featureMethod;
-            int fastTailPresent = levelRendererSource.indexOf(
-                    "RenderObservationHooks.tryReplaceLevelRenderBeforeVanillaWorldFrameGraph",
+            int fastTailDecision = levelRendererSource.indexOf(
+                    "RenderObservationHooks.decideWorldPassBeforeVanillaFrameGraph",
                     fastTail
             );
             int fastTailDrain = levelRendererSource.indexOf(
@@ -2136,9 +2152,13 @@ public final class RtCoreIntegrationSelfTest {
                     "mcvulkanrt$compileSections(cameraRenderState)",
                     fastTail
             );
+            int fastTailOcclusion = levelRendererSource.indexOf(
+                    "sectionOcclusionGraph().update(",
+                    fastTailCompile
+            );
             int fastTailSourcePump = levelRendererSource.indexOf(
                     "RenderObservationHooks.pumpRtBootstrap()",
-                    fastTailCompile
+                    fastTailOcclusion
             );
             int fastTailPop = levelRendererSource.indexOf("modelViewStack.popMatrix()", fastTail);
             int fastTailCancel = levelRendererSource.indexOf("callbackInfo.cancel()", fastTail);
@@ -2163,21 +2183,21 @@ public final class RtCoreIntegrationSelfTest {
                             && worldGraphRedirect > sectionCompilePumpMethod
                             && graphPresent > worldGraphRedirect
                             && graphExecute > graphPresent
-                            && fastTailPresent > fastTail
-                            && fastTailCompile > fastTailPresent
+                            && fastTailDecision > fastTail
+                            && fastTailCompile > fastTailDecision
                             && fastTailSourcePump > fastTailCompile
-                            && fastTailDrain > fastTailPresent
                             && fastTailDrain > fastTailSourcePump
                             && fastTailPop > fastTailDrain
                             && countOccurrences(fastTailSource, "mcvulkanrt$compileSections(cameraRenderState)") == 1
-                            && !fastTailSource.contains("sectionOcclusionGraph.update(")
+                            && fastTailOcclusion > fastTailCompile
+                            && fastTailSourcePump > fastTailOcclusion
                             && !fastTailSource.contains("playerReady.run()")
                             && fastTailCancel > fastTailPop
                             && !levelRendererSource.contains("mcvulkanrt$runRtOwnedFastTail")
                             && countOccurrences(levelRendererSource, "RenderObservationHooks.pumpRtBootstrap") == 2
                             && !fastTailSource.contains("uploadTerrainBuffersToGpu();")
                             && !levelRendererSource.contains("runVanillaPlayerCompiledSectionCallback"),
-                    "RT fast-tail must run only Minecraft's immutable-region compile scheduler, then skip frame graph, terrain upload, occlusion, and second presentation ownership"
+                    "RT fast-tail must preserve Minecraft's immutable-region compile and visibility producers, then skip frame graph, terrain upload, player callback, and second presentation ownership"
             );
         } catch (IOException ex) {
             throw new AssertionError("failed to read render replacement source guards", ex);
@@ -2978,7 +2998,7 @@ public final class RtCoreIntegrationSelfTest {
         require(mesh.primitiveCount() == 2, "only MODEL primitives should enter dynamic BLAS");
         require(mesh.faceCount() == 12, "each dynamic MODEL primitive should contribute six material faces");
 
-        int[] dynamicFaceRecords = mesh.material().faceRecords();
+        int[] dynamicFaceRecords = mesh.faceRecords();
         int fullLightMetadata = dynamicFaceRecords[1];
         int fullLightFlags = (fullLightMetadata >>> 24) & 0xFF;
         require(((fullLightMetadata >>> 16) & 0xFF) == 0,
@@ -3060,8 +3080,15 @@ public final class RtCoreIntegrationSelfTest {
         require(buffer.getInt(92) == 0, "air camera medium should not pack a density");
 
         DynamicRenderScene.EnvironmentState environment = representativeDynamicScene(1L).environmentState();
+        RendererFrameState timedFrameState = frameState(
+                123L,
+                320,
+                180,
+                CameraFluidMedium.air(),
+                RendererFrameEnvironment.from(environment)
+        );
         byte[] timedUniforms = RtRayTracingPipeline.packFrameUniforms(
-                frameState(123L), environment, 320, 180, 0
+                timedFrameState, 320, 180, 0
         );
         ByteBuffer timedBuffer = ByteBuffer.wrap(timedUniforms).order(ByteOrder.LITTLE_ENDIAN);
         requireNear(timedBuffer.getFloat(96), 1234.0F, "frame uniform must carry environment game time");
@@ -6000,6 +6027,22 @@ public final class RtCoreIntegrationSelfTest {
             int targetHeight,
             CameraFluidMedium cameraFluidMedium
     ) {
+        return frameState(
+                sequence,
+                targetWidth,
+                targetHeight,
+                cameraFluidMedium,
+                RendererFrameEnvironment.unknown()
+        );
+    }
+
+    private static RendererFrameState frameState(
+            long sequence,
+            int targetWidth,
+            int targetHeight,
+            CameraFluidMedium cameraFluidMedium,
+            RendererFrameEnvironment frameEnvironment
+    ) {
         return new RendererFrameState(
                 sequence,
                 true,
@@ -6026,6 +6069,7 @@ public final class RtCoreIntegrationSelfTest {
                 -1.0F,
                 0.0F,
                 cameraFluidMedium,
+                frameEnvironment,
                 false,
                 true
         );

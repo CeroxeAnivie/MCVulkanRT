@@ -50,6 +50,7 @@ import java.util.Objects;
 import top.ceroxe.mcvulkanrt.renderer.CameraRayMath;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.RendererCore;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameEnvironment;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
 import top.ceroxe.mcvulkanrt.renderer.presentation.RtPresentationBridge;
@@ -855,7 +856,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         return pendingFrameSubmissions.isEmpty();
     }
 
-    static boolean committedFrontContinuityRequired(
+    public static boolean committedFrontContinuityRequired(
             boolean gpuSharedPresentationEnabled,
             boolean renderReplacementEnabled,
             boolean visualOutputExperimentEnabled
@@ -873,7 +874,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         );
     }
 
-    static boolean hasFrameSubmissionCapacity(
+    public static boolean hasFrameSubmissionCapacity(
             int pendingRecordings,
             int pendingSubmissions,
             int maxPendingSubmissions,
@@ -1027,7 +1028,6 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                         commandStack,
                         dispatchFrameSlot.frameUniformBuffer(),
                         frameState,
-                        dispatchDynamicScene,
                         dispatchTraceImage,
                         WORLD_MODE
                 );
@@ -3013,7 +3013,6 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                     commandStack,
                     frameUniformBuffer,
                     bootstrapFrameState(outputImage),
-                    DynamicRenderScene.empty(),
                     outputImage,
                     BOOTSTRAP_MODE
             );
@@ -3352,17 +3351,14 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             MemoryStack stack,
             RtGpuBuffer frameUniformBuffer,
             RendererFrameState frameState,
-            DynamicRenderScene dynamicScene,
             RtGpuImage outputImage,
             int renderMode
     ) {
         Objects.requireNonNull(frameUniformBuffer, "frameUniformBuffer");
         Objects.requireNonNull(frameState, "frameState");
-        Objects.requireNonNull(dynamicScene, "dynamicScene");
         Objects.requireNonNull(outputImage, "outputImage");
         byte[] uniforms = packFrameUniforms(
                 frameState,
-                dynamicScene.environmentState(),
                 outputImage.width(),
                 outputImage.height(),
                 renderMode
@@ -3420,11 +3416,11 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         return new DynamicSceneUploadTiming(packNanos, System.nanoTime() - commandStartNanos);
     }
 
-    static byte[] packDynamicScene(DynamicRenderScene dynamicScene) {
+    public static byte[] packDynamicScene(DynamicRenderScene dynamicScene) {
         return packDynamicScene(dynamicScene, RendererFrameState.unavailable());
     }
 
-    static byte[] packDynamicScene(DynamicRenderScene dynamicScene, RendererFrameState frameState) {
+    public static byte[] packDynamicScene(DynamicRenderScene dynamicScene, RendererFrameState frameState) {
         return packDynamicScene(dynamicScene, frameState, null);
     }
 
@@ -3827,7 +3823,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         }
     }
 
-    static List<UploadRange> mergeUploadRanges(List<UploadRange> ranges) {
+    public static List<UploadRange> mergeUploadRanges(List<UploadRange> ranges) {
         if (ranges.isEmpty()) {
             return List.of();
         }
@@ -3853,7 +3849,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
      * same slot. This preserves stale-record safety while eliminating copies of
      * lightmap, particle and material-adjacent regions that did not change.
      */
-    static List<UploadRange> dynamicSceneDirtyUploadRanges(
+    public static List<UploadRange> dynamicSceneDirtyUploadRanges(
             byte[] committed,
             byte[] current,
             boolean initialized
@@ -3895,8 +3891,8 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         return ranges.isEmpty() ? List.of() : List.copyOf(ranges);
     }
 
-    record UploadRange(int offsetBytes, int byteCount) {
-        UploadRange {
+    public record UploadRange(int offsetBytes, int byteCount) {
+        public UploadRange {
             if (offsetBytes < 0 || byteCount <= 0 || (offsetBytes & 3) != 0 || (byteCount & 3) != 0) {
                 throw new IllegalArgumentException("upload ranges must be positive and 4-byte aligned");
             }
@@ -4019,7 +4015,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         }
     }
 
-    static ParticleTileIndex buildParticleTileIndex(
+    public static ParticleTileIndex buildParticleTileIndex(
             DynamicRenderScene scene,
             RendererFrameState frameState,
             int particleCount
@@ -4168,19 +4164,19 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         java.util.Arrays.fill(particleTileWindowFallbacks, 0L);
     }
 
-    enum ParticleTileFallback {
+    public enum ParticleTileFallback {
         NONE,
         INVALID_FRAME,
         NEAR_PLANE_INTERSECTION,
         REFERENCE_CAPACITY
     }
 
-    record ParticleTileIndex(int[] offsets, int[] counts, int[] references, ParticleTileFallback fallback) {
+    public record ParticleTileIndex(int[] offsets, int[] counts, int[] references, ParticleTileFallback fallback) {
         private static final ParticleTileIndex EMPTY = new ParticleTileIndex(
                 new int[PARTICLE_TILE_COUNT], new int[PARTICLE_TILE_COUNT], new int[0], ParticleTileFallback.NONE
         );
 
-        ParticleTileIndex {
+        public ParticleTileIndex {
             Objects.requireNonNull(fallback, "fallback");
             offsets = offsets.clone();
             counts = counts.clone();
@@ -4200,11 +4196,11 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             );
         }
 
-        boolean fallbackToFullScan() {
+        public boolean fallbackToFullScan() {
             return fallback != ParticleTileFallback.NONE;
         }
 
-        int referenceCount() {
+        public int referenceCount() {
             return references.length;
         }
     }
@@ -4240,25 +4236,35 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         throw new IllegalArgumentException("analytic primitive index outside packed dynamic scene: " + targetIndex);
     }
 
-    static byte[] packFrameUniforms(RendererFrameState frameState, int outputWidth, int outputHeight, int renderMode) {
-        return packFrameUniforms(
-                frameState,
-                DynamicRenderScene.EnvironmentState.unknown(),
-                outputWidth,
-                outputHeight,
-                renderMode
-        );
+    public static byte[] packFrameUniforms(RendererFrameState frameState, int outputWidth, int outputHeight, int renderMode) {
+        return packFrameUniforms(frameState, frameState.frameEnvironment(), outputWidth, outputHeight, renderMode);
     }
 
-    static byte[] packFrameUniforms(
+    public static byte[] packFrameUniforms(
             RendererFrameState frameState,
             DynamicRenderScene.EnvironmentState environmentState,
             int outputWidth,
             int outputHeight,
             int renderMode
     ) {
+        return packFrameUniforms(
+                frameState,
+                RendererFrameEnvironment.from(environmentState),
+                outputWidth,
+                outputHeight,
+                renderMode
+        );
+    }
+
+    private static byte[] packFrameUniforms(
+            RendererFrameState frameState,
+            RendererFrameEnvironment frameEnvironment,
+            int outputWidth,
+            int outputHeight,
+            int renderMode
+    ) {
         Objects.requireNonNull(frameState, "frameState");
-        Objects.requireNonNull(environmentState, "environmentState");
+        Objects.requireNonNull(frameEnvironment, "frameEnvironment");
         if (!frameState.valid()) {
             throw new IllegalArgumentException("frameState must be valid");
         }
@@ -4286,9 +4292,9 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         uniforms.putInt(Float.floatToRawIntBits(frameState.cameraFluidMedium().density()));
         putVec4(
                 uniforms,
-                (float) (environmentState.gameTime() % 2_147_483_647L),
-                environmentState.partialTicks(),
-                environmentState.fogAlpha(),
+                (float) (frameEnvironment.gameTime() % 2_147_483_647L),
+                frameEnvironment.partialTicks(),
+                frameEnvironment.fogAlpha(),
                 0.0F
         );
         return uniforms.array();
@@ -4457,7 +4463,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         return (geometryKind.ordinal() & 0xFFFF) | ((primitiveKind.ordinal() & 0xFFFF) << 16);
     }
 
-    static DynamicRenderScene.PrimitiveGeometryKind unpackDynamicPrimitiveGeometryKind(int packedKinds) {
+    public static DynamicRenderScene.PrimitiveGeometryKind unpackDynamicPrimitiveGeometryKind(int packedKinds) {
         int ordinal = packedKinds & 0xFFFF;
         DynamicRenderScene.PrimitiveGeometryKind[] values = DynamicRenderScene.PrimitiveGeometryKind.values();
         if (ordinal >= values.length) {
@@ -4466,7 +4472,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         return values[ordinal];
     }
 
-    static DynamicRenderScene.PrimitiveKind unpackDynamicPrimitiveKind(int packedKinds) {
+    public static DynamicRenderScene.PrimitiveKind unpackDynamicPrimitiveKind(int packedKinds) {
         int ordinal = (packedKinds >>> 16) & 0xFFFF;
         DynamicRenderScene.PrimitiveKind[] values = DynamicRenderScene.PrimitiveKind.values();
         if (ordinal >= values.length) {

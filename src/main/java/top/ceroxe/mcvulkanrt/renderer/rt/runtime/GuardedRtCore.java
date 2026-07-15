@@ -32,6 +32,12 @@ public final class GuardedRtCore implements RtCore {
     private final NativeBackendFactory nativeBackendFactory;
     private final AtomicReference<NativeBackend> nativeBackend = new AtomicReference<>(NoopNativeBackend.INSTANCE);
     private final AtomicReference<String> backendSummary = new AtomicReference<>(NoopNativeBackend.INSTANCE.summary());
+    /*
+     * A backend summary is allowed to refresh while the renderer is healthy.  It
+     * must never erase the only evidence of a failed guarded call, however: the
+     * overlay and post-mortem logs use Summary as their stable diagnostic API.
+     */
+    private final AtomicReference<FailureSnapshot> backendFailure = new AtomicReference<>();
     private final AtomicLong lastBackendSummaryRefreshPump = new AtomicLong(-1L);
     private final AtomicReference<RtFrameSnapshot> latestFrameSnapshot = new AtomicReference<>();
     private final AtomicReference<RuntimeActivity> runtimeActivity =
@@ -64,11 +70,11 @@ public final class GuardedRtCore implements RtCore {
      * same Vulkan presentation graph; native stress tests have no Minecraft
      * device to borrow and therefore own their complete test device lifetime.
      */
-    static GuardedRtCore isolatedHardwareTest() {
+    public static GuardedRtCore isolatedHardwareTest() {
         return new GuardedRtCore(VulkanRtDeviceContext::openIndependentUnsafe);
     }
 
-    GuardedRtCore(NativeBackendFactory nativeBackendFactory) {
+    public GuardedRtCore(NativeBackendFactory nativeBackendFactory) {
         this.nativeBackendFactory = Objects.requireNonNull(nativeBackendFactory, "nativeBackendFactory");
     }
 
@@ -99,14 +105,16 @@ public final class GuardedRtCore implements RtCore {
                 closeResourceScopeAfterBackendFailure(new IllegalStateException("RTCore state changed during backend initialization"));
             }
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
-            backendSummary.set("nativeBackendFailure=" + ex.getClass().getSimpleName() + ": " + ex.getMessage());
+            recordFailure(FailureKind.BACKEND_INITIALIZATION, "acceptCapability", ex);
             sceneReadiness.set(RtSceneReadiness.unavailable());
-            MCVulkanRT.LOGGER.error(
-                    "native Vulkan RT backend failed during initialization after acceptedCapabilities={}",
-                    acceptedCapabilities.get(),
-                    ex
-            );
-            state.compareAndSet(State.INITIALIZING_BACKEND, State.DISABLED_BACKEND_FAILURE);
+            if (state.compareAndSet(State.INITIALIZING_BACKEND, State.DISABLED_BACKEND_FAILURE)) {
+                MCVulkanRT.LOGGER.error(
+                        "native Vulkan RT backend failed during initialization after acceptedCapabilities={}",
+                        acceptedCapabilities.get(),
+                        ex
+                );
+                closeResourceScopeAfterBackendFailure(ex);
+            }
         }
     }
 
@@ -120,8 +128,7 @@ public final class GuardedRtCore implements RtCore {
         try {
             nativeBackend.get().acceptViewState(immutableView);
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
-            backendSummary.set("nativeBackendViewFailure="
-                    + ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""));
+            recordFailure(FailureKind.CONTROL_PATH, "acceptViewState", ex);
             throw ex;
         }
     }
@@ -144,7 +151,7 @@ public final class GuardedRtCore implements RtCore {
                 refreshBackendSummary(backend, pumps);
             }
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
-            backendSummary.set("nativeBackendFailure=" + ex.getClass().getSimpleName() + ": " + ex.getMessage());
+            recordFailure(FailureKind.BACKEND_PROCESSING, "acceptFrameUpdate", ex);
             sceneReadiness.set(RtSceneReadiness.unavailable());
             if (state.compareAndSet(State.READY_FOR_SCENE_UPDATES, State.DISABLED_BACKEND_FAILURE)) {
                 MCVulkanRT.LOGGER.error(
@@ -216,8 +223,7 @@ public final class GuardedRtCore implements RtCore {
         try {
             return nativeBackend.get().latestSharedFrameSequence();
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
-            backendSummary.set("nativeBackendSharedFrameSequenceFailure="
-                    + ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""));
+            recordFailure(FailureKind.OBSERVATION, "latestSharedFrameSequence", ex);
             return -1L;
         }
     }
@@ -230,8 +236,7 @@ public final class GuardedRtCore implements RtCore {
         try {
             return nativeBackend.get().latestSharedFrameSectionKeys();
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
-            backendSummary.set("nativeBackendSharedFrameSectionKeysFailure="
-                    + ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""));
+            recordFailure(FailureKind.OBSERVATION, "latestSharedFrameSectionKeys", ex);
             return Set.of();
         }
     }
@@ -244,8 +249,7 @@ public final class GuardedRtCore implements RtCore {
         try {
             return nativeBackend.get().latestSharedFrameState();
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
-            backendSummary.set("nativeBackendSharedFrameStateFailure="
-                    + ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""));
+            recordFailure(FailureKind.OBSERVATION, "latestSharedFrameState", ex);
             return SharedFrameState.unavailable();
         }
     }
@@ -258,8 +262,7 @@ public final class GuardedRtCore implements RtCore {
         try {
             return nativeBackend.get().exportLatestSharedFrameImage();
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
-            backendSummary.set("nativeBackendSharedFrameExportFailure="
-                    + ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""));
+            recordFailure(FailureKind.PRESENTATION, "exportLatestSharedFrameImage", ex);
             return null;
         }
     }
@@ -275,8 +278,7 @@ public final class GuardedRtCore implements RtCore {
         try {
             return nativeBackend.get().exportSharedFrameImage(requiredFrameStateSequence);
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
-            backendSummary.set("nativeBackendSharedFrameExportFailure="
-                    + ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""));
+            recordFailure(FailureKind.PRESENTATION, "exportSharedFrameImage", ex);
             return null;
         }
     }
@@ -295,8 +297,7 @@ public final class GuardedRtCore implements RtCore {
         try {
             return nativeBackend.get().acknowledgeSharedFramePresented(frameStateSequence, vulkanImage);
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
-            backendSummary.set("nativeBackendSharedFramePresentationAckFailure="
-                    + ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""));
+            recordFailure(FailureKind.PRESENTATION, "acknowledgeSharedFramePresented", ex);
             return false;
         }
     }
@@ -309,8 +310,7 @@ public final class GuardedRtCore implements RtCore {
         try {
             return nativeBackend.get().deferMinecraftVulkanPresentation(frameStateSequence);
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
-            backendSummary.set("nativeBackendDeferredPresentationFailure="
-                    + ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""));
+            recordFailure(FailureKind.PRESENTATION, "deferMinecraftVulkanPresentation", ex);
             return false;
         }
     }
@@ -323,8 +323,7 @@ public final class GuardedRtCore implements RtCore {
         try {
             nativeBackend.get().discardDeferredMinecraftVulkanPresentation();
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
-            backendSummary.set("nativeBackendDeferredPresentationDiscardFailure="
-                    + ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""));
+            recordFailure(FailureKind.PRESENTATION, "discardDeferredMinecraftVulkanPresentation", ex);
         }
     }
 
@@ -336,8 +335,7 @@ public final class GuardedRtCore implements RtCore {
         try {
             return nativeBackend.get().presentToMinecraftVulkanTarget(mainTarget, frameStateSequence);
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
-            backendSummary.set("nativeBackendSameDevicePresentationFailure="
-                    + ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""));
+            recordFailure(FailureKind.PRESENTATION, "presentToMinecraftVulkanTarget", ex);
             return false;
         }
     }
@@ -354,7 +352,8 @@ public final class GuardedRtCore implements RtCore {
         }
         try {
             return nativeBackend.get().nativeFrameTiming();
-        } catch (RuntimeException | LinkageError | OutOfMemoryError ignored) {
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            recordFailure(FailureKind.OBSERVATION, "nativeFrameTiming", ex);
             return NativeFrameTiming.unavailable();
         }
     }
@@ -366,7 +365,8 @@ public final class GuardedRtCore implements RtCore {
         }
         try {
             return nativeBackend.get().nativeDispatchDecision();
-        } catch (RuntimeException | LinkageError | OutOfMemoryError ignored) {
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            recordFailure(FailureKind.OBSERVATION, "nativeDispatchDecision", ex);
             return NativeDispatchDecision.unavailable();
         }
     }
@@ -378,8 +378,22 @@ public final class GuardedRtCore implements RtCore {
         }
         try {
             return nativeBackend.get().dynamicGenerationState();
-        } catch (RuntimeException | LinkageError | OutOfMemoryError ignored) {
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            recordFailure(FailureKind.OBSERVATION, "dynamicGenerationState", ex);
             return DynamicGenerationState.unavailable();
+        }
+    }
+
+    @Override
+    public ScenePublicationState scenePublicationState() {
+        if (state.get() != State.READY_FOR_SCENE_UPDATES) {
+            return ScenePublicationState.unavailable();
+        }
+        try {
+            return nativeBackend.get().scenePublicationState();
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            recordFailure(FailureKind.OBSERVATION, "scenePublicationState", ex);
+            return ScenePublicationState.unavailable();
         }
     }
 
@@ -390,7 +404,8 @@ public final class GuardedRtCore implements RtCore {
         }
         try {
             return nativeBackend.get().nativeTerrainOwnership();
-        } catch (RuntimeException | LinkageError | OutOfMemoryError ignored) {
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            recordFailure(FailureKind.OBSERVATION, "nativeTerrainOwnership", ex);
             return NativeTerrainOwnership.unavailable();
         }
     }
@@ -408,6 +423,7 @@ public final class GuardedRtCore implements RtCore {
         try {
             return nativeBackend.get().probeOpenGlExternalMemoryInterop();
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            recordFailure(FailureKind.INTEROP_PROBE, "probeOpenGlExternalMemoryInterop", ex);
             return OpenGlExternalMemoryInteropProbe.failed(
                     ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""),
                     0,
@@ -435,6 +451,7 @@ public final class GuardedRtCore implements RtCore {
         try {
             return nativeBackend.get().probeOpenGlExternalSemaphoreInterop();
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            recordFailure(FailureKind.INTEROP_PROBE, "probeOpenGlExternalSemaphoreInterop", ex);
             return OpenGlExternalSemaphoreInteropProbe.failed(
                     ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""),
                     0,
@@ -454,8 +471,7 @@ public final class GuardedRtCore implements RtCore {
         try {
             refreshBackendSummary(nativeBackend.get(), backendPumps.get());
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
-            backendSummary.set("nativeBackendSummaryFailure="
-                    + ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""));
+            recordFailure(FailureKind.DIAGNOSTIC, "refreshDiagnosticSummary", ex);
         }
     }
 
@@ -471,7 +487,7 @@ public final class GuardedRtCore implements RtCore {
                 observedDynamicElements.get(),
                 lastMeshBatchBytes.get(),
                 totalMeshBatchBytes.get(),
-                backendSummary.get()
+                summaryWithFailure()
         );
     }
 
@@ -489,14 +505,62 @@ public final class GuardedRtCore implements RtCore {
             resourceScope.close();
         } catch (RuntimeException closeFailure) {
             failure.addSuppressed(closeFailure);
-            backendSummary.set(backendSummary.get()
-                    + ", nativeBackendCloseFailure=" + closeFailure.getClass().getSimpleName()
-                    + ": " + closeFailure.getMessage());
+            recordFailure(FailureKind.RESOURCE_CLOSE, "closeResourceScopeAfterBackendFailure", closeFailure);
+        }
+    }
+
+    private void recordFailure(FailureKind kind, String operation, Throwable failure) {
+        FailureFact observed = new FailureFact(
+                Objects.requireNonNull(kind, "kind"),
+                Objects.requireNonNull(operation, "operation"),
+                failure.getClass().getName(),
+                Objects.toString(failure.getMessage(), "")
+        );
+        backendFailure.updateAndGet(previous -> FailureSnapshot.record(previous, observed));
+    }
+
+    private String summaryWithFailure() {
+        FailureSnapshot failure = backendFailure.get();
+        return failure == null ? backendSummary.get() : backendSummary.get() + ", " + failure.asLogFragment();
+    }
+
+    private enum FailureKind {
+        BACKEND_INITIALIZATION,
+        BACKEND_PROCESSING,
+        CONTROL_PATH,
+        OBSERVATION,
+        PRESENTATION,
+        INTEROP_PROBE,
+        DIAGNOSTIC,
+        RESOURCE_CLOSE
+    }
+
+    private record FailureFact(FailureKind kind, String operation, String throwableClass, String message) {
+        private String asLogFragment() {
+            return kind + "/" + operation + ":" + throwableClass + ":" + message;
+        }
+    }
+
+    private record FailureSnapshot(FailureFact first, FailureFact latest, long occurrences) {
+        private static FailureSnapshot record(FailureSnapshot previous, FailureFact observed) {
+            return previous == null
+                    ? new FailureSnapshot(observed, observed, 1L)
+                    : new FailureSnapshot(
+                            previous.first,
+                            observed,
+                            previous.occurrences == Long.MAX_VALUE ? Long.MAX_VALUE : previous.occurrences + 1L
+                    );
+        }
+
+        private String asLogFragment() {
+            return "backendFailure{count=" + occurrences
+                    + ", first=" + first.asLogFragment()
+                    + ", latest=" + latest.asLogFragment() + "}";
         }
     }
 
     @FunctionalInterface
-    interface NativeBackendFactory {
+    public interface NativeBackendFactory {
         NativeBackend open(VulkanRtCapabilityProbe.Result capability, RtResourceScope scope);
     }
 
@@ -578,6 +642,10 @@ public final class GuardedRtCore implements RtCore {
 
         default DynamicGenerationState dynamicGenerationState() {
             return DynamicGenerationState.unavailable();
+        }
+
+        default ScenePublicationState scenePublicationState() {
+            return ScenePublicationState.unavailable();
         }
 
         default NativeTerrainOwnership nativeTerrainOwnership() {

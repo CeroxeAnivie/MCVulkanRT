@@ -12,14 +12,30 @@ public final class CompiledSectionSnapshotInboxSelfTest {
     }
 
     public static void main(String[] args) {
-        AsyncRtSectionSnapshotPipeline.CaptureSubmission capture =
-                new AsyncRtSectionSnapshotPipeline.CaptureSubmission(
-                        Set.of(new SectionKey(1, 2, 3)), Set.of(new SectionKey(4, 5, 6))
+        SectionKey admissionKey = new SectionKey(1, 2, 3);
+        AsyncRtSectionSnapshotPipeline.SourceAdmission acceptedAdmission =
+                new AsyncRtSectionSnapshotPipeline.SourceAdmission(
+                        admissionKey,
+                        1L,
+                        AsyncRtSectionSnapshotPipeline.AdmissionOutcome.ACCEPTED,
+                        3
                 );
-        require(capture.acceptedAny() && capture.rejectedAny(),
-                "async capture must expose accepted and retained work independently");
-        expectFailure(() -> new AsyncRtSectionSnapshotPipeline.CaptureSubmission(
-                Set.of(new SectionKey(1, 2, 3)), Set.of(new SectionKey(1, 2, 3))
+        AsyncRtSectionSnapshotPipeline.SourceAdmission rejectedAdmission =
+                new AsyncRtSectionSnapshotPipeline.SourceAdmission(
+                        admissionKey,
+                        -1L,
+                        AsyncRtSectionSnapshotPipeline.AdmissionOutcome.REJECTED_CAPACITY,
+                        256
+                );
+        require(acceptedAdmission.accepted() && !acceptedAdmission.retryRequired(),
+                "accepted immutable source must transfer queue ownership");
+        require(!rejectedAdmission.accepted() && rejectedAdmission.retryRequired(),
+                "rejected immutable source must retain its Minecraft dirty ticket");
+        expectFailure(() -> new AsyncRtSectionSnapshotPipeline.SourceAdmission(
+                null,
+                1L,
+                AsyncRtSectionSnapshotPipeline.AdmissionOutcome.ACCEPTED,
+                0
         ));
         CompiledSectionSnapshotInbox inbox = new CompiledSectionSnapshotInbox();
         SectionKey accepted = new SectionKey(3, 4, 5);

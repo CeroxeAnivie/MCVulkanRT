@@ -51,12 +51,13 @@ public final class VulkanPresentFlightRecorder {
     ) {
         record(
                 late ? PHASE_ACQUIRE_LATE : PHASE_ACQUIRE_BLOCKING,
-                0L, imageIndex, semaphore, 0L, elapsedNanos, 0L, 0, result
+                0L, imageIndex, semaphore, 0L, swapchain, requestedTimeoutNanos,
+                elapsedNanos, 0L, 0, result
         );
     }
 
     public static void recordBlitSignal(int imageIndex, long semaphore, long swapchain) {
-        record(PHASE_BLIT_SIGNAL, 0L, imageIndex, semaphore, 0L, 0L, 0L, 0, 0);
+        record(PHASE_BLIT_SIGNAL, 0L, imageIndex, semaphore, 0L, swapchain, 0L, 0L, 0L, 0, 0);
     }
 
     public static void record(
@@ -65,6 +66,34 @@ public final class VulkanPresentFlightRecorder {
             int imageIndex,
             long semaphore,
             long queue,
+            long elapsedNanos,
+            long completedTokens,
+            int pendingTokens,
+            int result
+    ) {
+        record(
+                phase,
+                tokenSequence,
+                imageIndex,
+                semaphore,
+                queue,
+                0L,
+                0L,
+                elapsedNanos,
+                completedTokens,
+                pendingTokens,
+                result
+        );
+    }
+
+    private static void record(
+            int phase,
+            long tokenSequence,
+            int imageIndex,
+            long semaphore,
+            long queue,
+            long swapchain,
+            long requestedTimeoutNanos,
             long elapsedNanos,
             long completedTokens,
             int pendingTokens,
@@ -83,6 +112,8 @@ public final class VulkanPresentFlightRecorder {
         slot.imageIndex = imageIndex;
         slot.semaphore = semaphore;
         slot.queue = queue;
+        slot.swapchain = swapchain;
+        slot.requestedTimeoutNanos = requestedTimeoutNanos;
         slot.elapsedNanos = elapsedNanos;
         slot.completedTokens = completedTokens;
         slot.pendingTokens = pendingTokens;
@@ -99,6 +130,8 @@ public final class VulkanPresentFlightRecorder {
         event.imageIndex = imageIndex;
         event.semaphore = semaphore;
         event.queue = queue;
+        event.swapchain = swapchain;
+        event.requestedTimeoutNanos = requestedTimeoutNanos;
         event.elapsedNanos = elapsedNanos;
         event.completedTokens = completedTokens;
         event.pendingTokens = pendingTokens;
@@ -126,6 +159,8 @@ public final class VulkanPresentFlightRecorder {
                     .append(", image=").append(slot.imageIndex)
                     .append(", semaphore=0x").append(Long.toHexString(slot.semaphore))
                     .append(", queue=0x").append(Long.toHexString(slot.queue))
+                    .append(", swapchain=0x").append(Long.toHexString(slot.swapchain))
+                    .append(", requestedTimeoutUs=").append(slot.requestedTimeoutNanos / 1_000L)
                     .append(", elapsedUs=").append(slot.elapsedNanos / 1_000L)
                     .append(", completed=").append(slot.completedTokens)
                     .append(", pending=").append(slot.pendingTokens)
@@ -150,6 +185,8 @@ public final class VulkanPresentFlightRecorder {
         private int imageIndex;
         private long semaphore;
         private long queue;
+        private long swapchain;
+        private long requestedTimeoutNanos;
         private long elapsedNanos;
         private long completedTokens;
         private int pendingTokens;
@@ -167,6 +204,8 @@ public final class VulkanPresentFlightRecorder {
         int imageIndex;
         long semaphore;
         long queue;
+        long swapchain;
+        long requestedTimeoutNanos;
         long elapsedNanos;
         long completedTokens;
         int pendingTokens;

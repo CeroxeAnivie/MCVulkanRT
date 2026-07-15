@@ -1,5 +1,9 @@
 package top.ceroxe.mcvulkanrt.renderer.rt;
 
+import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtFrameSnapshot;
+import top.ceroxe.mcvulkanrt.renderer.rt.runtime.GuardedRtCore;
+import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
+
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.CameraRayMath;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
@@ -234,9 +238,11 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
                     "dynamic BLAS clear was not observed by the cache; summary=" + summary
             );
             require(
-                    sumSummaryLong(summary, "dynamicWorldTlasDispatchBlocks") > 0L,
-                    "dynamic TLAS freshness gate did not block any stale-dispatch window under stress; summary="
-                            + summary
+                    freshCycleSnapshots == REPLACEMENT_CYCLES,
+                    "every dynamic replacement must produce a matching completed RT frame"
+                            + ", freshCycleSnapshots=" + freshCycleSnapshots
+                            + ", replacementCycles=" + REPLACEMENT_CYCLES
+                            + ", summary=" + summary
             );
             RtNativeStressGuards.assertCommandAndFencePoolReused(rtCore, "native dynamic BLAS/TLAS stress");
             return new DynamicBlasStressResult(

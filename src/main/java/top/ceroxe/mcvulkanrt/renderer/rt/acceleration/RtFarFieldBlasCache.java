@@ -298,7 +298,7 @@ public final class RtFarFieldBlasCache implements AutoCloseable {
         }
     }
 
-    static boolean retiredBlasIsReleasable(
+    public static boolean retiredBlasIsReleasable(
             long safeAfterResourceRevision,
             long safeAfterSceneRevision,
             long protectedResourceRevision,

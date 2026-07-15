@@ -1,5 +1,9 @@
 package top.ceroxe.mcvulkanrt.renderer.rt;
 
+import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtFrameSnapshot;
+import top.ceroxe.mcvulkanrt.renderer.rt.runtime.GuardedRtCore;
+import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
+
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
@@ -39,8 +43,9 @@ import java.util.Set;
  * readback disabled and assert completed GPU frames rather than Java screenshots.</p>
  */
 public final class RtNativeGpuThroughputSelfTest {
-    private static final int OUTPUT_WIDTH = intProperty("mcvulkanrt.rt.gpuThroughput.width", 960);
-    private static final int OUTPUT_HEIGHT = intProperty("mcvulkanrt.rt.gpuThroughput.height", 540);
+    /* The gate must model the requested real viewport, not a convenient half-HD proxy. */
+    private static final int OUTPUT_WIDTH = intProperty("mcvulkanrt.rt.gpuThroughput.width", 2560);
+    private static final int OUTPUT_HEIGHT = intProperty("mcvulkanrt.rt.gpuThroughput.height", 1440);
     private static final int SECTION_COLUMNS = intProperty("mcvulkanrt.rt.gpuThroughput.sectionColumns", 16);
     private static final int SECTION_ROWS = intProperty("mcvulkanrt.rt.gpuThroughput.sectionRows", 16);
     private static final int TOTAL_SECTIONS = SECTION_COLUMNS * SECTION_ROWS;
@@ -196,7 +201,13 @@ public final class RtNativeGpuThroughputSelfTest {
                 RtCore.RuntimeActivity activity = rtCore.runtimeActivity();
                 completionRates.observe(activity, System.nanoTime());
                 submittedFrames = activity.frameDispatches() - startDispatches;
-                if (submittedFrames >= MIN_GPU_ONLY_COMPLETED_FRAMES) {
+                /*
+                 * Submission is intentionally allowed to run ahead of a
+                 * bounded frame-slot ring. It is not completion evidence:
+                 * using it here made a high-resolution run stop with GPU work
+                 * still pending, then mislabeled submitted frames as complete.
+                 */
+                if (completionRates.completedFrames() >= MIN_GPU_ONLY_COMPLETED_FRAMES) {
                     residentPumpFrames++;
                     break;
                 }
@@ -211,7 +222,7 @@ public final class RtNativeGpuThroughputSelfTest {
             long elapsedNanos = Math.max(1L, System.nanoTime() - startNanos);
 
             submittedFrames = rtCore.runtimeActivity().frameDispatches() - startDispatches;
-            long completedFrames = submittedFrames;
+            long completedFrames = completionRates.completedFrames();
             require(
                     completedFrames > 0L && submittedFrames > 0L,
                     "GPU-only throughput gate did not submit and complete RT frames"

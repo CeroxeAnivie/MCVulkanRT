@@ -38,6 +38,12 @@ import java.util.regex.Pattern;
  */
 public final class AnalyzeSmokeJfr {
     private static final String ACCEPTED_MARKER = "rt render replacement frame accepted:";
+    private static final String PROJECT_EVENT_PREFIX = "top.ceroxe.mcvulkanrt.";
+    private static final String SCENE_INGRESS_EVENT = PROJECT_EVENT_PREFIX + "SceneIngress";
+    private static final String SECTION_MESHER_EVENT = PROJECT_EVENT_PREFIX + "SectionMesherPhase";
+    private static final String SECTION_MESHER_LOSS_EVENT = PROJECT_EVENT_PREFIX + "SectionMesherCaptureLoss";
+    private static final String FRAME_TRANSACTION_EVENT = PROJECT_EVENT_PREFIX + "RendererFrameTransaction";
+    private static final String SCENE_PUBLICATION_EVENT = PROJECT_EVENT_PREFIX + "ScenePublication";
     private static final Pattern LOG_TIME = Pattern.compile("^\\[(\\d{2}:\\d{2}:\\d{2})]");
     private static final DateTimeFormatter LOG_TIME_FORMAT = DateTimeFormatter.ofPattern("HH:mm:ss");
     private static final Duration HUMONGOUS_LOOKBACK = Duration.ofMillis(50L);
@@ -146,12 +152,18 @@ public final class AnalyzeSmokeJfr {
         List<TimelineSpan> fileWrites = new ArrayList<>();
         List<TimelineSpan> mainThreadBlocks = new ArrayList<>();
         List<SamplePoint> mainThreadSamples = new ArrayList<>();
+        ProjectEventStats projectEvents = new ProjectEventStats();
 
         try (RecordingFile recording = new RecordingFile(jfr)) {
             while (recording.hasMoreEvents()) {
                 RecordedEvent event = recording.readEvent();
                 PhaseStats phase = event.getStartTime().isBefore(activeStart) ? before : active;
                 String eventName = event.getEventType().getName();
+                if (eventName.startsWith(PROJECT_EVENT_PREFIX)) {
+                    projectEvents.record(event, !event.getStartTime().isBefore(activeStart));
+                } else if ("jdk.DataLoss".equals(eventName)) {
+                    projectEvents.recordJfrDataLoss(event);
+                }
                 switch (eventName) {
                     case "jdk.ObjectAllocationSample" -> phase.recordAllocation(event);
                     case "jdk.ExecutionSample" -> {
@@ -241,7 +253,8 @@ public final class AnalyzeSmokeJfr {
                 gcPauses,
                 fileWrites,
                 mainThreadBlocks,
-                mainThreadSamples
+                mainThreadSamples,
+                projectEvents
         );
     }
 
@@ -308,6 +321,7 @@ public final class AnalyzeSmokeJfr {
                 + "}");
         analysis.before().print(args.top());
         analysis.active().print(args.top());
+        analysis.projectEvents().print();
 
         System.out.println("activeHumongousGc{events=" + analysis.activeHumongousGcCount()
                 + ", allocationLookbackMs=" + HUMONGOUS_LOOKBACK.toMillis() + "}");
@@ -664,7 +678,8 @@ public final class AnalyzeSmokeJfr {
             List<TimelineSpan> gcPauses,
             List<TimelineSpan> fileWrites,
             List<TimelineSpan> mainThreadBlocks,
-            List<SamplePoint> mainThreadSamples
+            List<SamplePoint> mainThreadSamples,
+            ProjectEventStats projectEvents
     ) {
         private Analysis {
             visibleStalls = List.copyOf(visibleStalls);
@@ -674,6 +689,116 @@ public final class AnalyzeSmokeJfr {
             fileWrites = List.copyOf(fileWrites);
             mainThreadBlocks = List.copyOf(mainThreadBlocks);
             mainThreadSamples = List.copyOf(mainThreadSamples);
+        }
+    }
+
+    /**
+     * Keeps custom-event evidence in the primary smoke report. A count alone
+     * is insufficient: ingress sequence gaps and explicit capture-cap reports
+     * distinguish missing evidence from a legitimately quiet scene.
+     */
+    private static final class ProjectEventStats {
+        private final Map<String, EventCount> eventCounts = new LinkedHashMap<>();
+        private final Map<Long, SequenceStats> ingressSequencesBySession = new HashMap<>();
+        private long mesherEvents;
+        private long longestMesherNanos;
+        private long mesherCaptureLossLowerBound;
+        private final SequenceStats frameTransactionSequences = new SequenceStats();
+        private final java.util.Set<Long> acceptedTransactionTraceIds = new java.util.HashSet<>();
+        private final java.util.Set<Long> publicationTransactionTraceIds = new java.util.HashSet<>();
+        private long acceptedFrameTransactions;
+        private long rejectedFrameTransactions;
+        private long jfrDataLossBytes;
+
+        private void record(RecordedEvent event, boolean active) {
+            eventCounts.computeIfAbsent(event.getEventType().getName(), ignored -> new EventCount()).record(active);
+            String eventName = event.getEventType().getName();
+            if (SCENE_INGRESS_EVENT.equals(eventName)) {
+                long sessionId = event.getLong("sessionId");
+                long sequence = event.getLong("ingressSequence");
+                ingressSequencesBySession.computeIfAbsent(sessionId, ignored -> new SequenceStats()).record(sequence);
+            } else if (SECTION_MESHER_EVENT.equals(eventName)) {
+                mesherEvents++;
+                longestMesherNanos = Math.max(longestMesherNanos, event.getLong("totalNanos"));
+            } else if (SECTION_MESHER_LOSS_EVENT.equals(eventName)) {
+                mesherCaptureLossLowerBound = Math.max(
+                        mesherCaptureLossLowerBound,
+                        event.getLong("droppedEventsLowerBound")
+                );
+            } else if (FRAME_TRANSACTION_EVENT.equals(eventName)) {
+                frameTransactionSequences.record(event.getLong("traceId"));
+                if (event.getBoolean("accepted")) {
+                    acceptedFrameTransactions++;
+                    acceptedTransactionTraceIds.add(event.getLong("traceId"));
+                } else {
+                    rejectedFrameTransactions++;
+                }
+            } else if (SCENE_PUBLICATION_EVENT.equals(eventName)) {
+                long traceId = event.getLong("frameTransactionTraceId");
+                if (traceId > 0L) {
+                    publicationTransactionTraceIds.add(traceId);
+                }
+            }
+        }
+
+        private void recordJfrDataLoss(RecordedEvent event) {
+            jfrDataLossBytes += event.getLong("amount");
+        }
+
+        private void print() {
+            System.out.println("projectJfrEvents{types=" + eventCounts.size()
+                    + ", ingressSequenceGaps=" + ingressSequenceGaps()
+                    + ", sectionMesherEvents=" + mesherEvents
+                    + ", longestSectionMesherMs=" + nanosToMillis(longestMesherNanos)
+                    + ", sectionMesherCaptureLossLowerBound=" + mesherCaptureLossLowerBound
+                    + ", frameTransactionSequenceGaps=" + frameTransactionSequences.missing()
+                    + ", acceptedFrameTransactions=" + acceptedFrameTransactions
+                    + ", rejectedFrameTransactions=" + rejectedFrameTransactions
+                    + ", acceptedTransactionPublicationLinks=" + linkedTransactionCount()
+                    + ", acceptedTransactionsWithoutPublicationLink=" + unlinkedAcceptedTransactionCount()
+                    + ", jfrDataLossBytes=" + jfrDataLossBytes
+                    + "}");
+            eventCounts.forEach((name, count) -> System.out.println("  " + name
+                    + "{total=" + count.total + ", active=" + count.active + "}"));
+        }
+
+        private long ingressSequenceGaps() {
+            return ingressSequencesBySession.values().stream().mapToLong(SequenceStats::missing).sum();
+        }
+
+        private long linkedTransactionCount() {
+            return acceptedTransactionTraceIds.stream().filter(publicationTransactionTraceIds::contains).count();
+        }
+
+        private long unlinkedAcceptedTransactionCount() {
+            return acceptedTransactionTraceIds.size() - linkedTransactionCount();
+        }
+    }
+
+    private static final class EventCount {
+        private long total;
+        private long active;
+
+        private void record(boolean inActiveWindow) {
+            total++;
+            if (inActiveWindow) {
+                active++;
+            }
+        }
+    }
+
+    /** Recording files are time ordered, while producers can be concurrent. */
+    private static final class SequenceStats {
+        private long events;
+        private long highestSequence;
+
+        private void record(long sequence) {
+            events++;
+            highestSequence = Math.max(highestSequence, sequence);
+        }
+
+        private long missing() {
+            return Math.max(0L, highestSequence - events);
         }
     }
 

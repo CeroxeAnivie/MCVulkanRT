@@ -143,7 +143,7 @@ public final class RtTakeoverTelemetry {
         }
     }
 
-    synchronized void observePresentedAndActive() {
+    public synchronized void observePresentedAndActive() {
         observePresentedAndActive(() -> "details=unavailable");
     }
 
@@ -224,7 +224,7 @@ public final class RtTakeoverTelemetry {
     }
 
     /* Keeps the state-machine self-test independent from renderer construction. */
-    synchronized void observeStableActiveFrame(double currentFps, long currentFrameMillis) {
+    public synchronized void observeStableActiveFrame(double currentFps, long currentFrameMillis) {
         observeStableActiveFrame(
                 currentFps,
                 currentFrameMillis,
@@ -451,7 +451,7 @@ public final class RtTakeoverTelemetry {
                     + ", stableActiveFrameSamples=" + stableActiveFrameSamples;
         }
 
-        String loadingReleaseContractReason() {
+        public String loadingReleaseContractReason() {
             if (loadingHiddenMillis == UNSET) {
                 return "missingLoadingHidden";
             }
@@ -485,7 +485,7 @@ public final class RtTakeoverTelemetry {
             return "";
         }
 
-        String stableLowFpsContractReason() {
+        public String stableLowFpsContractReason() {
             if (stableLowFpsSampleMillis == UNSET || !Double.isFinite(stableLowFps)) {
                 return "missingStableLowFpsSample";
             }

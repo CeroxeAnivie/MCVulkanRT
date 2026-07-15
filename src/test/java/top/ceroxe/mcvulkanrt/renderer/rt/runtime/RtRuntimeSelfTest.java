@@ -1,6 +1,8 @@
 package top.ceroxe.mcvulkanrt.renderer.rt.runtime;
 
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
+import top.ceroxe.mcvulkanrt.diagnostics.VulkanBindingProbe;
+import top.ceroxe.mcvulkanrt.diagnostics.MinecraftGpuInteropProbe;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
 import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
 import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
@@ -37,6 +39,9 @@ public final class RtRuntimeSelfTest {
         disablesUnsupportedCapability();
         forwardsViewObservedBeforeBackendInitialization();
         disablesWhenNativeBackendFails();
+        preservesDiagnosticFailureAcrossUnavailableFallbacks();
+        preservesDiagnosticFailureAcrossSummaryRefresh();
+        preservesProbeFailureClassification();
         closesRetainedNativeBackendResources();
         pumpsReadyBackendOnEmptyFrames();
         System.out.println("RtRuntimeSelfTest passed");
@@ -101,7 +106,9 @@ public final class RtRuntimeSelfTest {
     }
 
     private static void disablesWhenNativeBackendFails() {
+        StringBuilder closed = new StringBuilder();
         GuardedRtCore rtCore = new GuardedRtCore((capability, scope) -> {
+            scope.retain("partially opened backend", () -> closed.append("closed"));
             throw new IllegalStateException("backend boom");
         });
         rtCore.acceptCapability(capability(true));
@@ -109,6 +116,93 @@ public final class RtRuntimeSelfTest {
 
         require(rtCore.state() == RtCore.State.DISABLED_BACKEND_FAILURE, "backend init failure should disable rt core");
         require(rtCore.summary().acceptedFrameUpdates() == 0L, "failed backend must not accept frame updates");
+        require(rtCore.summary().backendSummary().contains("BACKEND_INITIALIZATION/acceptCapability"),
+                "backend init failure must retain its classified root cause in the stable summary");
+        require("closed".contentEquals(closed), "failed backend initialization must close retained native resources");
+    }
+
+    private static void preservesDiagnosticFailureAcrossUnavailableFallbacks() {
+        GuardedRtCore rtCore = new GuardedRtCore((capability, scope) -> new GuardedRtCore.NativeBackend() {
+            @Override
+            public void acceptFrameUpdate(RendererFrameUpdate update) {
+            }
+
+            @Override
+            public RtCore.NativeFrameTiming nativeFrameTiming() {
+                throw new IllegalStateException("timing observation boom");
+            }
+
+            @Override
+            public String summary() {
+                return "nativeBackend=observation-test";
+            }
+        });
+        rtCore.acceptCapability(capability(true));
+
+        require(rtCore.nativeFrameTiming() == RtCore.NativeFrameTiming.unavailable(),
+                "failed observation must still honor the non-blocking unavailable timing contract");
+        String summary = rtCore.summary().backendSummary();
+        require(summary.contains("OBSERVATION/nativeFrameTiming"),
+                "unavailable timing fallback must expose the classified diagnostic failure");
+        require(summary.contains("timing observation boom"),
+                "unavailable timing fallback must retain the first failure message");
+    }
+
+    private static void preservesDiagnosticFailureAcrossSummaryRefresh() {
+        int[] summaries = {0};
+        GuardedRtCore rtCore = new GuardedRtCore((capability, scope) -> new GuardedRtCore.NativeBackend() {
+            @Override
+            public void acceptFrameUpdate(RendererFrameUpdate update) {
+            }
+
+            @Override
+            public String summary() {
+                if (summaries[0]++ == 0) {
+                    return "nativeBackend=initial-summary";
+                }
+                throw new IllegalStateException("summary refresh boom");
+            }
+        });
+        rtCore.acceptCapability(capability(true));
+        rtCore.refreshDiagnosticSummary();
+
+        String summary = rtCore.summary().backendSummary();
+        require(summary.contains("nativeBackend=initial-summary"),
+                "failed refresh must not replace the last known healthy backend summary");
+        require(summary.contains("DIAGNOSTIC/refreshDiagnosticSummary"),
+                "failed refresh must be retained as a classified diagnostic failure");
+        require(summary.contains("summary refresh boom"),
+                "failed refresh must retain its failure message");
+    }
+
+    private static void preservesProbeFailureClassification() {
+        VulkanBindingProbe.ProbeStatus bindingFailure = new VulkanBindingProbe.ProbeStatus(
+                "VK10.VK_API_VERSION_1_0", false, "java.lang.UnsatisfiedLinkError", "missing vulkan binding"
+        );
+        VulkanBindingProbe.Result bindings = new VulkanBindingProbe.Result(
+                false,
+                false,
+                false,
+                bindingFailure,
+                new VulkanBindingProbe.ProbeStatus("acceleration", false, "", ""),
+                new VulkanBindingProbe.ProbeStatus("pipeline", false, "", "")
+        );
+        require(bindings.api10Status().failed(), "binding probe must preserve a failed class link distinctly from false visibility");
+        require(bindings.summary().contains("UnsatisfiedLinkError"),
+                "binding probe summary must retain the linkage failure class");
+
+        MinecraftGpuInteropProbe.CaptureStatus interopFailure = new MinecraftGpuInteropProbe.CaptureStatus(
+                MinecraftGpuInteropProbe.State.FAILED,
+                "captureActiveMinecraftGpuBackend",
+                "java.lang.IllegalAccessException",
+                "backend field inaccessible"
+        );
+        MinecraftGpuInteropProbe.Result interop = new MinecraftGpuInteropProbe.Result(
+                false, null, null, null, null, "IllegalAccessException: backend field inaccessible", interopFailure
+        );
+        require(interop.captureStatus().failed(), "interop probe must expose a capture failure instead of generic unavailability");
+        require(interop.summary().contains("captureActiveMinecraftGpuBackend"),
+                "interop probe summary must retain the failed capture operation");
     }
 
     private static void closesRetainedNativeBackendResources() {

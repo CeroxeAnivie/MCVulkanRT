@@ -30,6 +30,7 @@ import top.ceroxe.mcvulkanrt.bridge.RenderObservationHooks;
 import top.ceroxe.mcvulkanrt.bridge.VanillaFeatureSubmissionBoundary;
 import top.ceroxe.mcvulkanrt.mixin.accessor.LevelRendererCompileAccessor;
 import top.ceroxe.mcvulkanrt.renderer.LevelRendererStageTiming;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameEnvironment;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.MinecraftRenderFrameTiming;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtOwnedVanillaTailTelemetry;
 
@@ -72,7 +73,7 @@ public abstract class LevelRendererMixin {
         LevelRendererStageTiming.transition(LevelRendererStageTiming.Stage.OBS_SKY);
         RenderObservationHooks.skyRenderState(levelRenderState.skyRenderState);
         LevelRendererStageTiming.transition(LevelRendererStageTiming.Stage.OBS_ENVIRONMENT);
-        RenderObservationHooks.environmentRenderState(
+        RendererFrameEnvironment frameEnvironment = RenderObservationHooks.environmentRenderState(
                 cameraRenderState,
                 levelRenderState.weatherRenderState,
                 levelRenderState.cloudColor,
@@ -91,6 +92,7 @@ public abstract class LevelRendererMixin {
                 levelModelViewMatrix,
                 target == null ? 0 : target.width,
                 target == null ? 0 : target.height,
+                frameEnvironment,
                 renderBlockOutline,
                 shouldRenderSky
         );
@@ -205,9 +207,9 @@ public abstract class LevelRendererMixin {
         LevelRendererStageTiming.transition(LevelRendererStageTiming.Stage.PREPARE_RT_TERRAIN);
         RenderObservationHooks.prepareRtTerrainFrame(optionsRenderState.renderDistance);
         LevelRendererStageTiming.transition(LevelRendererStageTiming.Stage.TRY_RT_REPLACEMENT);
-        if (!RenderObservationHooks.tryReplaceLevelRenderBeforeVanillaWorldFrameGraph(
-                gameRenderer.mainRenderTarget()
-        )) {
+        RenderObservationHooks.WorldPassDecision worldPassDecision =
+                RenderObservationHooks.decideWorldPassBeforeVanillaFrameGraph(gameRenderer.mainRenderTarget());
+        if (!worldPassDecision.rtOwned()) {
             return;
         }
 
@@ -236,13 +238,17 @@ public abstract class LevelRendererMixin {
         boolean modelViewPopped = false;
         long ownedTailStartNanos = System.nanoTime();
         try {
-            ((LevelRendererCompileAccessor) (Object) this).mcvulkanrt$compileSections(cameraRenderState);
-            LevelRendererStageTiming.transition(LevelRendererStageTiming.Stage.OCCLUSION);
-            ((LevelRenderer) (Object) this).sectionOcclusionGraph().update(
-                    cameraRenderState,
-                    optionsRenderState.fov,
-                    levelRenderState.chunkLoadingRenderState
-            );
+            if (worldPassDecision.compileSections()) {
+                ((LevelRendererCompileAccessor) (Object) this).mcvulkanrt$compileSections(cameraRenderState);
+            }
+            if (worldPassDecision.updateOcclusion()) {
+                LevelRendererStageTiming.transition(LevelRendererStageTiming.Stage.OCCLUSION);
+                ((LevelRenderer) (Object) this).sectionOcclusionGraph().update(
+                        cameraRenderState,
+                        optionsRenderState.fov,
+                        levelRenderState.chunkLoadingRenderState
+                );
+            }
             RenderObservationHooks.pumpRtBootstrap();
             VanillaFeatureSubmissionBoundary.complete(true, submitNodeStorage);
             modelViewStack.popMatrix();
@@ -251,8 +257,8 @@ public abstract class LevelRendererMixin {
         } finally {
             RtOwnedVanillaTailTelemetry.record(
                     System.nanoTime() - ownedTailStartNanos,
-                    false,
-                    false,
+                    worldPassDecision.compileSections(),
+                    worldPassDecision.updateOcclusion(),
                     false
             );
             if (!modelViewPopped) {

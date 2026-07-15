@@ -350,7 +350,12 @@ public final class RendererUpdateLoopSelfTest {
             require(!first.commitPlan().hasWorldTlasWork(),
                     "MC weather/environment churn must not enter the world TLAS path");
 
-            loop.updateFrameState(frameState(31L, 1280, 720));
+            loop.updateFrameState(frameState(
+                    31L,
+                    1280,
+                    720,
+                    new RendererFrameEnvironment(1001L, 0.9F, 1.0F)
+            ));
             loop.beginDynamicFrameCollection();
             loop.submitDynamicEnvironmentState(environmentState(1001L, 0.9F, 1.0F));
             loop.submitDynamicWeatherColumn(weatherColumn(0.75F));
@@ -361,6 +366,12 @@ public final class RendererUpdateLoopSelfTest {
                     "environment gameTime/partialTicks churn must remain frame-uniform work, not dynamic SSBO work");
             require(!repeated.commitPlan().hasWorldTlasWork(),
                     "environment clock animation must not enter the world TLAS path");
+            require(repeated.frameState().frameEnvironment().gameTime() == 1001L,
+                    "coalesced environment clock must remain owned by the current frame state");
+            require(repeated.frameState().frameEnvironment().partialTicks() == 0.9F,
+                    "coalesced environment partial ticks must remain owned by the current frame state");
+            require(repeated.frameState().frameEnvironment().fogAlpha() == 1.0F,
+                    "coalesced environment fog alpha must remain owned by the current frame state");
 
             loop.updateFrameState(frameState(32L, 1280, 720));
             loop.beginDynamicFrameCollection();
@@ -1355,6 +1366,15 @@ public final class RendererUpdateLoopSelfTest {
     }
 
     private static RendererFrameState frameState(long sequence, int width, int height) {
+        return frameState(sequence, width, height, RendererFrameEnvironment.unknown());
+    }
+
+    private static RendererFrameState frameState(
+            long sequence,
+            int width,
+            int height,
+            RendererFrameEnvironment frameEnvironment
+    ) {
         return new RendererFrameState(
                 sequence,
                 true,
@@ -1380,6 +1400,8 @@ public final class RendererUpdateLoopSelfTest {
                 0.0F,
                 -1.0F,
                 0.0F,
+                CameraFluidMedium.air(),
+                frameEnvironment,
                 true,
                 true
         );

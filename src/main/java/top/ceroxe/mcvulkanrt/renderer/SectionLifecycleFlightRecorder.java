@@ -44,11 +44,14 @@ public final class SectionLifecycleFlightRecorder {
     public static final int STAGE_CPU_COMMIT_STALE = 13;
     public static final int STAGE_BLAS_ENQUEUE = 14;
     public static final int STAGE_CPU_INPUT_COALESCED = 15;
+    public static final int STAGE_SOURCE_ADMITTED = 16;
+    public static final int STAGE_TLAS_BOUND = 17;
 
     public static final int OUTCOME_ACCEPTED = 1;
     public static final int OUTCOME_REPLACED = 2;
     public static final int OUTCOME_STALE = 3;
     public static final int OUTCOME_FAILED = 4;
+    public static final int OUTCOME_RETRY_REQUIRED = 5;
 
     private static final boolean ENABLED = Boolean.getBoolean("mcvulkanrt.takeoverFlightRecorder.enabled");
     private static final long DEFAULT_MAX_EVENTS = 262_144L;
@@ -59,8 +62,18 @@ public final class SectionLifecycleFlightRecorder {
     private static final AtomicLong ATTEMPTS = new AtomicLong();
     private static final AtomicLong COMMITTED = new AtomicLong();
     private static final AtomicLong DROPPED = new AtomicLong();
+    private static final AtomicLong SESSION = new AtomicLong(1L);
+    private static final long OVERFLOW_SAMPLE_MASK = 63L;
 
     private SectionLifecycleFlightRecorder() {
+    }
+
+    /** Starts a new world-scoped evidence window without disabling later long-running samples. */
+    public static void reset() {
+        SESSION.incrementAndGet();
+        ATTEMPTS.set(0L);
+        COMMITTED.set(0L);
+        DROPPED.set(0L);
     }
 
     public static void record(
@@ -109,8 +122,9 @@ public final class SectionLifecycleFlightRecorder {
         if (!ENABLED || key == null) {
             return;
         }
+        long session = SESSION.get();
         long sequence = ATTEMPTS.incrementAndGet();
-        if (sequence > MAX_EVENTS) {
+        if (sequence > MAX_EVENTS && ((sequence - MAX_EVENTS) & OVERFLOW_SAMPLE_MASK) != 0L) {
             DROPPED.incrementAndGet();
             return;
         }
@@ -118,6 +132,7 @@ public final class SectionLifecycleFlightRecorder {
         if (!event.isEnabled()) {
             return;
         }
+        event.session = session;
         event.sequence = sequence;
         event.stage = stage;
         event.source = source;
@@ -141,7 +156,8 @@ public final class SectionLifecycleFlightRecorder {
         return "sectionLifecycleJfr{attempts=" + ATTEMPTS.get()
                 + ", committed=" + COMMITTED.get()
                 + ", dropped=" + DROPPED.get()
-                + ", maxEvents=" + MAX_EVENTS + '}';
+                + ", fullFidelityEvents=" + MAX_EVENTS
+                + ", overflowSampleStride=" + (OVERFLOW_SAMPLE_MASK + 1L) + '}';
     }
 
     private static long positiveLongProperty(String property, long defaultValue) {
@@ -162,6 +178,7 @@ public final class SectionLifecycleFlightRecorder {
     @Category({"MCVulkanRT", "Causality"})
     @StackTrace(false)
     static final class SectionLifecycleEvent extends Event {
+        long session;
         long sequence;
         int stage;
         int source;

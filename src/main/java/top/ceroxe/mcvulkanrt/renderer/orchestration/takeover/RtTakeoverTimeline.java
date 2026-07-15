@@ -1,11 +1,13 @@
 package top.ceroxe.mcvulkanrt.renderer.orchestration.takeover;
 
-import top.ceroxe.mcvulkanrt.MCVulkanRT;
+import jdk.jfr.Category;
+import jdk.jfr.Event;
+import jdk.jfr.Label;
+import jdk.jfr.Name;
+import jdk.jfr.StackTrace;
 
 import java.util.Set;
-import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -23,7 +25,11 @@ public final class RtTakeoverTimeline {
     private static final boolean VERBOSE_IO_ENABLED =
             Boolean.getBoolean("mcvulkanrt.takeoverFlightRecorder.verboseIo");
     private static final Set<String> OBSERVED_EDGE_KEYS = ConcurrentHashMap.newKeySet();
-    private static final AsyncDiagnosticSink ASYNC_DIAGNOSTICS = new AsyncDiagnosticSink(512);
+    private static final AtomicLong NEXT_EVENT_SEQUENCE = new AtomicLong();
+
+    static final int KIND_EDGE = 1;
+    static final int KIND_SMOKE_AGGREGATE = 2;
+    static final int KIND_COMMAND_HOST_STALL = 3;
 
     private RtTakeoverTimeline() {
     }
@@ -42,14 +48,10 @@ public final class RtTakeoverTimeline {
         if (!EDGE_LOGGING_ENABLED) {
             return;
         }
-        if (!VERBOSE_IO_ENABLED && !OBSERVED_EDGE_KEYS.add("edge:" + edge)) {
+        if (!VERBOSE_IO_ENABLED && !OBSERVED_EDGE_KEYS.add(edge)) {
             return;
         }
-        ASYNC_DIAGNOSTICS.offer(new DiagnosticEntry(
-                false,
-                "rt takeover edge: T=" + elapsedMillis() + "ms, edge=" + edge + ", "
-                        + normalizedDetails(details)
-        ));
+        recordEdge(edge, details);
     }
 
     public static void logEdgeOnce(String key, String edge, String details) {
@@ -67,14 +69,16 @@ public final class RtTakeoverTimeline {
         if (!EDGE_LOGGING_ENABLED) {
             return;
         }
-        ASYNC_DIAGNOSTICS.offer(new DiagnosticEntry(
-                false,
-                "rt smoke aggregate: T=" + elapsedMillis() + "ms, aggregate=" + aggregate + ", "
-                        + normalizedDetails(details)
-        ));
+        recordAggregate(aggregate, details);
     }
 
-    /** Moves rare host-stall formatting and Log4j I/O off the render thread. */
+    /**
+     * Records a rare host-side wait as raw timing facts.
+     *
+     * <p>Host stalls are specifically valuable when normal smoke diagnostics
+     * are disabled, so JFR's event-enable setting, rather than the smoke
+     * switch, governs whether this method publishes an event.</p>
+     */
     public static void logCommandHostStall(
             String thread,
             long commandPool,
@@ -82,19 +86,72 @@ public final class RtTakeoverTimeline {
             long waitNanos,
             long workNanos
     ) {
-        ASYNC_DIAGNOSTICS.offer(new DiagnosticEntry(
-                true,
-                "rt command host stall: T=" + elapsedMillis()
-                        + "ms, thread=" + thread
-                        + ", commandPool=0x" + Long.toHexString(commandPool)
-                        + ", stage=" + stage
-                        + ", waitMicros=" + waitNanos / 1_000L
-                        + ", workMicros=" + workNanos / 1_000L
-        ));
+        RtTakeoverTimelineEvent event = new RtTakeoverTimelineEvent();
+        if (!event.isEnabled()) {
+            return;
+        }
+        populate(event, KIND_COMMAND_HOST_STALL, stage, thread);
+        event.commandPool = commandPool;
+        event.waitNanos = Math.max(0L, waitNanos);
+        event.workNanos = Math.max(0L, workNanos);
+        event.commit();
     }
 
-    private static String normalizedDetails(String details) {
-        return details == null || details.isBlank() ? "details=none" : details;
+    private static void recordEdge(String edge, String details) {
+        RtTakeoverTimelineEvent event = new RtTakeoverTimelineEvent();
+        if (!event.isEnabled()) {
+            return;
+        }
+        populate(event, KIND_EDGE, edge, details);
+        event.commit();
+    }
+
+    private static void recordAggregate(String aggregate, String details) {
+        RtTakeoverTimelineEvent event = new RtTakeoverTimelineEvent();
+        if (!event.isEnabled()) {
+            return;
+        }
+        populate(event, KIND_SMOKE_AGGREGATE, aggregate, details);
+        event.commit();
+    }
+
+    /**
+     * Converts the legacy string-only call surface into a deterministic
+     * primitive contract. The token code identifies the stable producer stage;
+     * the fingerprint distinguishes different payloads of that stage without
+     * putting a formatted message, object identity, or transient allocation in
+     * the recording. Terminal failure dumps remain responsible for expanding
+     * arbitrary text and stack traces.
+     */
+    private static void populate(
+            RtTakeoverTimelineEvent event,
+            int kind,
+            String subject,
+            String details
+    ) {
+        event.sceneSessionId = RtSceneCausalityRecorder.sessionId();
+        event.eventSequence = NEXT_EVENT_SEQUENCE.incrementAndGet();
+        event.elapsedMillis = elapsedMillis();
+        event.threadId = Thread.currentThread().threadId();
+        event.kind = kind;
+        event.subjectCode = stableTokenCode(subject);
+        event.detailsFingerprint = stableTokenCode(details);
+    }
+
+    /**
+     * A fixed FNV-1a implementation makes legacy call-site labels queryable
+     * as primitive values without depending on JVM-specific String hash salts.
+     */
+    static long stableTokenCode(String token) {
+        if (token == null || token.isBlank()) {
+            return 0L;
+        }
+        long hash = 0xcbf29ce484222325L;
+        for (int index = 0; index < token.length(); index++) {
+            hash ^= token.charAt(index);
+            hash *= 0x100000001b3L;
+        }
+        return hash;
     }
 
     public static boolean verboseIoEnabled() {
@@ -110,95 +167,20 @@ public final class RtTakeoverTimeline {
         return EDGE_LOGGING_ENABLED;
     }
 
-    record DiagnosticEntry(boolean warning, String message) {
-        DiagnosticEntry {
-            if (message == null || message.isBlank()) {
-                throw new IllegalArgumentException("diagnostic message must not be blank");
-            }
-        }
-    }
-
-    /**
-     * Bounded single-consumer sink. Producers never wait for console/file I/O;
-     * overload is explicit through a cumulative dropped count on the next
-     * successfully written message.
-     */
-    static final class AsyncDiagnosticSink {
-        private final ArrayBlockingQueue<DiagnosticEntry> queue;
-        private final AtomicLong dropped = new AtomicLong();
-        private final AtomicBoolean started = new AtomicBoolean();
-
-        AsyncDiagnosticSink(int capacity) {
-            if (capacity < 1) {
-                throw new IllegalArgumentException("diagnostic queue capacity must be positive");
-            }
-            queue = new ArrayBlockingQueue<>(capacity);
-        }
-
-        boolean offer(DiagnosticEntry entry) {
-            return offer(entry, true);
-        }
-
-        boolean offerWithoutConsumerForTest(DiagnosticEntry entry) {
-            return offer(entry, false);
-        }
-
-        DiagnosticEntry pollForTest() {
-            return queue.poll();
-        }
-
-        private boolean offer(DiagnosticEntry entry, boolean startConsumer) {
-            if (entry == null) {
-                throw new IllegalArgumentException("diagnostic entry must not be null");
-            }
-            if (startConsumer) {
-                startConsumer();
-            }
-            if (queue.offer(entry)) {
-                return true;
-            }
-            dropped.incrementAndGet();
-            return false;
-        }
-
-        int pending() {
-            return queue.size();
-        }
-
-        long dropped() {
-            return dropped.get();
-        }
-
-        private void startConsumer() {
-            if (!started.compareAndSet(false, true)) {
-                return;
-            }
-            Thread consumer = new Thread(this::consume, "MCVulkanRT-DiagnosticLog");
-            consumer.setDaemon(true);
-            consumer.setPriority(Thread.MIN_PRIORITY);
-            consumer.start();
-        }
-
-        private void consume() {
-            while (true) {
-                try {
-                    DiagnosticEntry entry = queue.take();
-                    long droppedBefore = dropped.getAndSet(0L);
-                    String message = droppedBefore == 0L
-                            ? entry.message()
-                            : entry.message() + ", asyncDiagnosticDropped=" + droppedBefore;
-                    if (entry.warning()) {
-                        MCVulkanRT.LOGGER.warn(message);
-                    } else {
-                        MCVulkanRT.LOGGER.info(message);
-                    }
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    return;
-                } catch (RuntimeException | LinkageError ignored) {
-                    /* Diagnostics must never terminate renderer ownership. */
-                }
-            }
-        }
+    @Name("top.ceroxe.mcvulkanrt.RtTakeoverTimeline")
+    @Label("MCVulkanRT RT Takeover Timeline")
+    @Category({"MCVulkanRT", "Renderer", "Causality"})
+    @StackTrace(false)
+    static final class RtTakeoverTimelineEvent extends Event {
+        long sceneSessionId;
+        long eventSequence;
+        long elapsedMillis;
+        long threadId;
+        int kind;
+        long subjectCode;
+        long detailsFingerprint;
+        long commandPool;
+        long waitNanos;
+        long workNanos;
     }
 }

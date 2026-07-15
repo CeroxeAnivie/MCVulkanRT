@@ -1,5 +1,8 @@
 package top.ceroxe.mcvulkanrt.renderer.rt;
 
+import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtFrameSnapshot;
+import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
+
 final class RtNativeStressGuards {
     private static final double PATHOLOGICAL_FRAME_FRACTION = 0.98D;
 

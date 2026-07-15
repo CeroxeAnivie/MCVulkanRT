@@ -902,7 +902,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
         return (System.nanoTime() - startNanos) / 1_000L;
     }
 
-    static boolean shouldProcessFarFieldBuilds(
+    public static boolean shouldProcessFarFieldBuilds(
             long maxElapsedNanos,
             long elapsedNanos,
             boolean foregroundBuildsPending
@@ -1191,7 +1191,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
         return input;
     }
 
-    static boolean tlasBuildInputCurrent(
+    public static boolean tlasBuildInputCurrent(
             TlasBuildInput cachedInput,
             Object cachedView,
             Object currentView,
@@ -1236,7 +1236,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
      * persistent input. A miss remains conservative: callers rebuild the
      * complete immutable input whenever any bit is set.
      */
-    static int tlasBuildInputMissMask(
+    public static int tlasBuildInputMissMask(
             TlasBuildInput cachedInput,
             Object cachedView,
             Object currentView,
@@ -1346,7 +1346,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
         return snapshot;
     }
 
-    static boolean sectionContentRevisionSnapshotCurrent(
+    public static boolean sectionContentRevisionSnapshotCurrent(
             Object cachedView,
             Object currentView,
             long cachedSceneRevision,
@@ -1512,7 +1512,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
         return cachedActiveView;
     }
 
-    static ActiveViewRefresh activeViewRefresh(
+    public static ActiveViewRefresh activeViewRefresh(
             long cachedGeometryRevision,
             long geometryRevision,
             long cachedMaterialRevision,
@@ -1527,7 +1527,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
                 : ActiveViewRefresh.MATERIAL_ONLY;
     }
 
-    static boolean sameAdmissionInputs(RendererViewState first, RendererViewState second) {
+    public static boolean sameAdmissionInputs(RendererViewState first, RendererViewState second) {
         Objects.requireNonNull(first, "first");
         Objects.requireNonNull(second, "second");
         return first.authoritative() == second.authoritative()
@@ -1863,7 +1863,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
         }
     }
 
-    static int uncoveredAuthoritativeViewSections(
+    public static int uncoveredAuthoritativeViewSections(
             RendererViewState viewState,
             Set<SectionKey> residentSectionKeys,
             List<SectionKey> coveredSectionKeys
@@ -2022,7 +2022,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
         pendingBuilds.enqueue(mesh);
     }
 
-    static boolean sameExactBlasGeneration(
+    public static boolean sameExactBlasGeneration(
             SectionTriangleMesh previous,
             SectionTriangleMesh candidate
     ) {
@@ -2155,7 +2155,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
                 && (sourceFlags & unsafeSources) == 0;
     }
 
-    static boolean shouldInstallInvalidatedResultAsCurrent(
+    public static boolean shouldInstallInvalidatedResultAsCurrent(
             boolean staleResult,
             boolean currentSourceExists,
             boolean activeExists,
@@ -2273,7 +2273,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
         return false;
     }
 
-    static boolean shouldSubmitRecordedBuild(
+    public static boolean shouldSubmitRecordedBuild(
             boolean authoritativeViewEstablished,
             boolean foregroundCoverageIncomplete,
             boolean firstWorldFrontPending,
@@ -2376,7 +2376,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
         }
     }
 
-    static boolean shouldApplyCompletedBuildResults(
+    public static boolean shouldApplyCompletedBuildResults(
             boolean firstWorldFrontPending,
             boolean withinFrameBudget
     ) {
@@ -2437,7 +2437,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
         return buildBatch;
     }
 
-    static AdaptiveBuildBudget.Limits submissionLimits(
+    public static AdaptiveBuildBudget.Limits submissionLimits(
             AdaptiveBuildBudget.Limits frameLimits,
             boolean foregroundSubmission
     ) {
@@ -2451,7 +2451,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
         return frameLimits;
     }
 
-    static AdaptiveBuildBudget.Limits foregroundBootstrapLimits(
+    public static AdaptiveBuildBudget.Limits foregroundBootstrapLimits(
             AdaptiveBuildBudget.Limits adaptiveLimits,
             int configuredMaxBuilds,
             long configuredMaxTriangles,
@@ -2905,7 +2905,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
         return sections.size() > effectiveMaxCachedSections || cachedBlasBytes > maxCachedBytes;
     }
 
-    static int grownPersistentSectionCapacity(int currentCapacity, int authoritativeVisibleSections) {
+    public static int grownPersistentSectionCapacity(int currentCapacity, int authoritativeVisibleSections) {
         if (currentCapacity <= 0) {
             throw new IllegalArgumentException("currentCapacity must be positive");
         }
@@ -2974,7 +2974,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
         }
     }
 
-    static boolean retiredBlasIsReleasable(long safeAfterRevision, long protectedRevision) {
+    public static boolean retiredBlasIsReleasable(long safeAfterRevision, long protectedRevision) {
         if (safeAfterRevision < 0L) {
             throw new IllegalArgumentException("safeAfterRevision must not be negative");
         }
@@ -3266,7 +3266,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
         return matches;
     }
 
-    static boolean boundFrontCoversAuthoritativeForeground(
+    public static boolean boundFrontCoversAuthoritativeForeground(
             Set<SectionKey> authoritativeForegroundSectionKeys,
             boolean foregroundCoverageIncomplete,
             Set<SectionKey> boundSectionKeys
@@ -3278,7 +3278,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
                 && boundSectionKeys.containsAll(authoritativeForegroundSectionKeys);
     }
 
-    static Set<SectionKey> provisionalBuildPriorityKeys(
+    public static Set<SectionKey> provisionalBuildPriorityKeys(
             boolean authoritativeForegroundEstablished,
             Set<SectionKey> currentPriorityKeys,
             Collection<SectionKey> incomingMeshKeys
@@ -3306,14 +3306,14 @@ public final class RtSectionBlasCache implements AutoCloseable {
                 < backgroundCapacity(maxAsyncBuildBytesInFlight);
     }
 
-    static int backgroundCapacity(int capacity) {
+    public static int backgroundCapacity(int capacity) {
         if (capacity <= 0) {
             throw new IllegalArgumentException("capacity must be positive");
         }
         return Math.max(1, capacity / BACKGROUND_ASYNC_BUILD_CAPACITY_DIVISOR);
     }
 
-    static int effectiveSubmissionWindow(int configuredCapacity, int orderedQueueCount) {
+    public static int effectiveSubmissionWindow(int configuredCapacity, int orderedQueueCount) {
         if (configuredCapacity <= 0) {
             throw new IllegalArgumentException("configuredCapacity must be positive");
         }
@@ -3329,14 +3329,14 @@ public final class RtSectionBlasCache implements AutoCloseable {
         return configuredCapacity;
     }
 
-    static int backgroundBatchCapacity(int capacity) {
+    public static int backgroundBatchCapacity(int capacity) {
         if (capacity <= 0) {
             throw new IllegalArgumentException("capacity must be positive");
         }
         return 1;
     }
 
-    static long backgroundCapacity(long capacity) {
+    public static long backgroundCapacity(long capacity) {
         if (capacity <= 0L) {
             throw new IllegalArgumentException("capacity must be positive");
         }
@@ -3427,7 +3427,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
         return failure;
     }
 
-    static final class AdaptiveBuildBudget {
+    public static final class AdaptiveBuildBudget {
         private final int maxBuilds;
         private final long maxTriangles;
         private final int minBuilds;
@@ -3441,7 +3441,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
         private int currentBuilds;
         private long currentTriangles;
 
-        AdaptiveBuildBudget(
+        public AdaptiveBuildBudget(
                 int maxBuilds,
                 long maxTriangles,
                 int minBuilds,
@@ -3490,11 +3490,11 @@ public final class RtSectionBlasCache implements AutoCloseable {
             this.currentTriangles = rampTriangles;
         }
 
-        Limits currentLimits() {
+        public Limits currentLimits() {
             return new Limits(currentBuilds, currentTriangles);
         }
 
-        void recordBuild(long elapsedNanos, boolean hasBacklog) {
+        public void recordBuild(long elapsedNanos, boolean hasBacklog) {
             if (elapsedNanos < 0L) {
                 throw new IllegalArgumentException("elapsedNanos must not be negative");
             }
@@ -3509,15 +3509,15 @@ public final class RtSectionBlasCache implements AutoCloseable {
             }
         }
 
-        void recordIdle(boolean hasBacklog) {
+        public void recordIdle(boolean hasBacklog) {
             if (!hasBacklog) {
                 currentBuilds = rampBuilds;
                 currentTriangles = rampTriangles;
             }
         }
 
-        record Limits(int maxBuilds, long maxTriangles) {
-            Limits {
+        public record Limits(int maxBuilds, long maxTriangles) {
+            public Limits {
                 if (maxBuilds <= 0) {
                     throw new IllegalArgumentException("maxBuilds must be positive");
                 }
@@ -4346,7 +4346,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
         }
     }
 
-    static int compareBuildSubmissionPriority(
+    public static int compareBuildSubmissionPriority(
             boolean leftForeground,
             long leftSequence,
             boolean rightForeground,
@@ -4359,7 +4359,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
         return priorityOrder != 0 ? priorityOrder : Long.compare(leftSequence, rightSequence);
     }
 
-    static final class PendingBuildQueue {
+    public static final class PendingBuildQueue {
         private final LinkedHashMap<SectionKey, SectionTriangleMesh> meshes = new LinkedHashMap<>();
         private final int initialSectionCapacity;
         private final long maxBytes;
@@ -4371,11 +4371,11 @@ public final class RtSectionBlasCache implements AutoCloseable {
         private long cancelledSections;
         private long evictedSections;
 
-        PendingBuildQueue() {
+        public PendingBuildQueue() {
             this(Integer.MAX_VALUE, Long.MAX_VALUE);
         }
 
-        PendingBuildQueue(int maxSections, long maxBytes) {
+        public PendingBuildQueue(int maxSections, long maxBytes) {
             if (maxSections <= 0) {
                 throw new IllegalArgumentException("maxSections must be positive");
             }
@@ -4387,7 +4387,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
             this.maxBytes = maxBytes;
         }
 
-        void ensureSectionCapacity(int requiredSections) {
+        public void ensureSectionCapacity(int requiredSections) {
             if (requiredSections < 0) {
                 throw new IllegalArgumentException("requiredSections must not be negative");
             }
@@ -4397,15 +4397,15 @@ public final class RtSectionBlasCache implements AutoCloseable {
             sectionCapacity = nextPowerOfTwoSaturated(requiredSections);
         }
 
-        int sectionCapacity() {
+        public int sectionCapacity() {
             return sectionCapacity;
         }
 
-        int initialSectionCapacity() {
+        public int initialSectionCapacity() {
             return initialSectionCapacity;
         }
 
-        void enqueue(SectionTriangleMesh mesh) {
+        public void enqueue(SectionTriangleMesh mesh) {
             Objects.requireNonNull(mesh, "mesh");
             if (mesh.triangleCount() <= 0) {
                 throw new IllegalArgumentException("pending BLAS build mesh must contain triangles");
@@ -4422,16 +4422,16 @@ public final class RtSectionBlasCache implements AutoCloseable {
             evictOldestUntilWithinBudget(mesh.key());
         }
 
-        boolean owns(SectionTriangleMesh mesh) {
+        public boolean owns(SectionTriangleMesh mesh) {
             Objects.requireNonNull(mesh, "mesh");
             return meshes.get(mesh.key()) == mesh;
         }
 
-        boolean contains(SectionKey key) {
+        public boolean contains(SectionKey key) {
             return meshes.containsKey(Objects.requireNonNull(key, "key"));
         }
 
-        SectionTriangleMesh pollNext(
+        public SectionTriangleMesh pollNext(
                 int builtInPass,
                 long trianglesInPass,
                 int maxBuildsPerFrame,
@@ -4448,7 +4448,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
             );
         }
 
-        SectionTriangleMesh pollNext(
+        public SectionTriangleMesh pollNext(
                 int builtInPass,
                 long trianglesInPass,
                 int maxBuildsPerFrame,
@@ -4467,7 +4467,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
             );
         }
 
-        SectionTriangleMesh pollNext(
+        public SectionTriangleMesh pollNext(
                 int builtInPass,
                 long trianglesInPass,
                 int maxBuildsPerFrame,
@@ -4526,7 +4526,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
             return null;
         }
 
-        boolean cancel(SectionKey key) {
+        public boolean cancel(SectionKey key) {
             Objects.requireNonNull(key, "key");
             SectionTriangleMesh removed = meshes.remove(key);
             if (removed == null) {
@@ -4547,11 +4547,11 @@ public final class RtSectionBlasCache implements AutoCloseable {
             pendingBytes = 0L;
         }
 
-        boolean isEmpty() {
+        public boolean isEmpty() {
             return meshes.isEmpty();
         }
 
-        int size() {
+        public int size() {
             return meshes.size();
         }
 
@@ -4559,27 +4559,27 @@ public final class RtSectionBlasCache implements AutoCloseable {
             return Set.copyOf(meshes.keySet());
         }
 
-        long pendingTriangles() {
+        public long pendingTriangles() {
             return pendingTriangles;
         }
 
-        long pendingBytes() {
+        public long pendingBytes() {
             return pendingBytes;
         }
 
-        long enqueuedSections() {
+        public long enqueuedSections() {
             return enqueuedSections;
         }
 
-        long replacedSections() {
+        public long replacedSections() {
             return replacedSections;
         }
 
-        long cancelledSections() {
+        public long cancelledSections() {
             return cancelledSections;
         }
 
-        long evictedSections() {
+        public long evictedSections() {
             return evictedSections;
         }
 
@@ -4861,10 +4861,10 @@ public final class RtSectionBlasCache implements AutoCloseable {
         }
     }
 
-    static final class PendingBuildOwnership {
+    public static final class PendingBuildOwnership {
         private final Map<SectionKey, SectionTriangleMesh> asyncOwners = new HashMap<>();
 
-        boolean enqueueIfUnowned(SectionTriangleMesh mesh, PendingBuildQueue queue) {
+        public boolean enqueueIfUnowned(SectionTriangleMesh mesh, PendingBuildQueue queue) {
             Objects.requireNonNull(mesh, "mesh");
             Objects.requireNonNull(queue, "queue");
             if (queue.owns(mesh) || asyncOwners.get(mesh.key()) == mesh) {
@@ -4874,13 +4874,13 @@ public final class RtSectionBlasCache implements AutoCloseable {
             return true;
         }
 
-        boolean ownsSection(SectionKey key, PendingBuildQueue queue) {
+        public boolean ownsSection(SectionKey key, PendingBuildQueue queue) {
             Objects.requireNonNull(key, "key");
             Objects.requireNonNull(queue, "queue");
             return queue.contains(key) || asyncOwners.containsKey(key);
         }
 
-        List<SectionTriangleMesh> claimAsync(List<SectionTriangleMesh> meshes) {
+        public List<SectionTriangleMesh> claimAsync(List<SectionTriangleMesh> meshes) {
             Objects.requireNonNull(meshes, "meshes");
             LinkedHashMap<SectionKey, SectionTriangleMesh> claimed = new LinkedHashMap<>();
             for (SectionTriangleMesh mesh : meshes) {
@@ -4910,28 +4910,28 @@ public final class RtSectionBlasCache implements AutoCloseable {
             return List.copyOf(accepted);
         }
 
-        void invalidateAsync(SectionKey key) {
+        public void invalidateAsync(SectionKey key) {
             asyncOwners.remove(Objects.requireNonNull(key, "key"));
         }
 
-        void releaseAsync(SectionTriangleMesh mesh) {
+        public void releaseAsync(SectionTriangleMesh mesh) {
             Objects.requireNonNull(mesh, "mesh");
             asyncOwners.remove(mesh.key(), mesh);
         }
 
-        void releaseAsync(Collection<SectionTriangleMesh> meshes) {
+        public void releaseAsync(Collection<SectionTriangleMesh> meshes) {
             Objects.requireNonNull(meshes, "meshes");
             for (SectionTriangleMesh mesh : meshes) {
                 releaseAsync(mesh);
             }
         }
 
-        void clearAsync() {
+        public void clearAsync() {
             asyncOwners.clear();
         }
     }
 
-    record TlasBuildInput(
+    public record TlasBuildInput(
             long revision,
             long resourceRevision,
             long materialRevision,
@@ -4947,7 +4947,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
             int farFieldInstances,
             int uncoveredSections
     ) {
-        TlasBuildInput(
+        public TlasBuildInput(
                 long revision,
                 long resourceRevision,
                 List<SectionKey> sectionKeys,
@@ -4978,7 +4978,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
             );
         }
 
-        TlasBuildInput(
+        public TlasBuildInput(
                 long revision,
                 long resourceRevision,
                 List<SectionKey> sectionKeys,
@@ -5006,7 +5006,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
             );
         }
 
-        TlasBuildInput {
+        public TlasBuildInput {
             viewState = Objects.requireNonNull(viewState, "viewState");
             sectionKeys = List.copyOf(sectionKeys);
             sectionContentRevisions = Map.copyOf(Objects.requireNonNull(
@@ -5049,7 +5049,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
             }
         }
 
-        boolean hasPendingSectionBuilds() {
+        public boolean hasPendingSectionBuilds() {
             return pendingSectionBuilds > 0;
         }
 
@@ -5089,7 +5089,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
             }
         }
 
-        boolean hasPendingSectionBuilds() {
+        public boolean hasPendingSectionBuilds() {
             return pendingSectionBuilds > 0;
         }
     }
@@ -5119,7 +5119,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
         }
     }
 
-    enum ActiveViewRefresh {
+    public enum ActiveViewRefresh {
         HIT,
         MATERIAL_ONLY,
         TOPOLOGY

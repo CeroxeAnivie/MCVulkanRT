@@ -3,7 +3,6 @@ package top.ceroxe.mcvulkanrt.renderer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
-import top.ceroxe.mcvulkanrt.diagnostics.HardwarePressureMonitor;
 import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.telemetry.FrameEndTimingSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.presentation.RtPresentationBridge;
@@ -24,7 +23,7 @@ public final class RtDebugOverlay {
     private static final int Y = 4;
     private static final int PAD_X = 3;
     private static final int PAD_Y = 2;
-    static final long DISPLAY_REFRESH_NANOS = 200_000_000L;
+    public static final long DISPLAY_REFRESH_NANOS = 200_000_000L;
     private static volatile long nextDisplayRefreshNanos;
     private static volatile String[] cachedLines = new String[0];
 
@@ -50,7 +49,7 @@ public final class RtDebugOverlay {
         }
     }
 
-    static boolean shouldRefreshDisplay(long nowNanos, long nextRefreshNanos) {
+    public static boolean shouldRefreshDisplay(long nowNanos, long nextRefreshNanos) {
         if (nowNanos < 0L || nextRefreshNanos < 0L) {
             throw new IllegalArgumentException("overlay refresh timestamps must not be negative");
         }
@@ -58,18 +57,16 @@ public final class RtDebugOverlay {
     }
 
     private static String[] buildLines(Minecraft minecraft) {
-            RendererTelemetry telemetry = MCVulkanRT.renderer().telemetry();
-            RendererTelemetry.FrameRateSnapshot frameRate = telemetry.frameRateSnapshot();
-            String displayAverageFps = telemetry.overlayCompletedFrameAverageFps();
-            HardwarePressureMonitor.Snapshot pressure =
-                    MCVulkanRT.renderer().telemetry().hardwarePressureSnapshot();
-            RtPresentationBridge.PresentationSummary presentation = MCVulkanRT.renderer().presentationBridge().summary();
-            FrameEndTimingSnapshot frameEndTiming = MCVulkanRT.renderer().frameEndTimingSnapshot();
-            RtCore.RuntimeActivity runtimeActivity = MCVulkanRT.renderer().rtCore().runtimeActivity();
-            long replacementFrames = MCVulkanRT.renderer().renderReplacementFrames();
-            long failClosedFrames = MCVulkanRT.renderer().failClosedRenderReplacementFrames();
-            long fallbackFrames = MCVulkanRT.renderer().vanillaFallbackRenderReplacementFrames();
-            long heldFrames = MCVulkanRT.renderer().heldRenderReplacementFrames();
+            RendererDiagnosticSnapshot diagnostics = MCVulkanRT.diagnostics().diagnosticsSnapshot();
+            RendererTelemetry.FrameRateSnapshot frameRate = diagnostics.frameRate();
+            String displayAverageFps = diagnostics.completedFrameAverageFps();
+            RtPresentationBridge.PresentationSummary presentation = diagnostics.presentation();
+            FrameEndTimingSnapshot frameEndTiming = diagnostics.frameEndTiming();
+            RtCore.RuntimeActivity runtimeActivity = diagnostics.runtimeActivity();
+            long replacementFrames = diagnostics.renderReplacementFrames();
+            long failClosedFrames = diagnostics.failClosedRenderReplacementFrames();
+            long fallbackFrames = diagnostics.vanillaFallbackRenderReplacementFrames();
+            long heldFrames = diagnostics.heldRenderReplacementFrames();
             String clientUi = clientUiFragment(minecraft);
             String mode = replacementFrames > 0L
                     ? "RT ACTIVE"
@@ -85,17 +82,17 @@ public final class RtDebugOverlay {
                     + " | fallback " + fallbackFrames
                     + " | closed " + failClosedFrames
                     + " | hold " + heldFrames
-                    + " | skip " + MCVulkanRT.renderer().renderReplacementSceneSkips()
+                    + " | skip " + diagnostics.renderReplacementSceneSkips()
                     + " | ui " + clientUi
                     + " | " + frameRate.currentFrameMillis() + " ms";
             if (Boolean.getBoolean(VERBOSE_PROPERTY)) {
                 return new String[]{
                         line,
                         "200ms avg " + displayAverageFps
-                        + " | 250ms low " + telemetry.consumeOverlayWindowLowFps()
+                        + " | 250ms low " + diagnostics.completedWindowLowFps()
                         + " | current " + frameRate.currentFps()
                         + " | avg " + frameRate.averageFps()
-                        + " | " + pressure.overlayFragment()
+                        + " | " + diagnostics.hardwarePressure().overlayFragment()
                         + " | upload " + presentation.lastUploadMillis() + " ms"
                         + " | blit " + presentation.lastBlitMillis() + " ms"
                         + " | " + presentation.extentOverlayFragment(),

@@ -692,6 +692,11 @@ public final class RtPresentationBridge implements AutoCloseable {
                 ((long) mainWidth << 32) | (mainHeight & 0xffffffffL),
                 0
         );
+        RtSceneCausalityRecorder.recordPresent(
+                sharedImage.frameStateSequence(),
+                sharedImage.vulkanImage(),
+                RtSceneCausalityRecorder.REASON_NONE
+        );
         recordCommittedFrontBuffer();
         recordPresentedFrame();
         if (sharedBlits <= 4L || sharedBlits % 128L == 0L) {

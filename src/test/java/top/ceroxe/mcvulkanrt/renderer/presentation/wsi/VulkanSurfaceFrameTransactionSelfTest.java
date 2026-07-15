@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer.presentation.wsi;
 
+import top.ceroxe.mcvulkanrt.renderer.MinecraftFramePacingPolicy;
+
 /** Verifies the ownership state machine used for UE-style delayed Vulkan acquire. */
 public final class VulkanSurfaceFrameTransactionSelfTest {
     private static final String DELAY_PROPERTY = MinecraftFramePacingPolicy.DELAY_VULKAN_BACKBUFFER_ACQUIRE_PROPERTY;
@@ -21,7 +23,7 @@ public final class VulkanSurfaceFrameTransactionSelfTest {
             successfulLateAcquireRetainsTheSurfaceTransaction();
             System.out.println("VulkanSurfaceFrameTransactionSelfTest passed");
         } finally {
-            MinecraftFramePacingPolicy.restoreProperty(DELAY_PROPERTY, previousDelay);
+            restoreProperty(DELAY_PROPERTY, previousDelay);
             VulkanSurfaceFrameTransaction.resetForTest();
         }
     }
@@ -119,6 +121,14 @@ public final class VulkanSurfaceFrameTransactionSelfTest {
     private static void require(boolean condition, String message) {
         if (!condition) {
             throw new AssertionError(message);
+        }
+    }
+
+    private static void restoreProperty(String property, String previousValue) {
+        if (previousValue == null) {
+            System.clearProperty(property);
+        } else {
+            System.setProperty(property, previousValue);
         }
     }
 }

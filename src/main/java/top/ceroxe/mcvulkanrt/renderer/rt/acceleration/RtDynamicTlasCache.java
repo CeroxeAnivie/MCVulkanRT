@@ -30,10 +30,11 @@ public final class RtDynamicTlasCache implements AutoCloseable {
     private final RtCommandContext commandContext;
     private final int scratchAlignmentBytes;
     private final long placeholderBlasDeviceAddress;
-    private RtAccelerationStructure current;
+    /** Descriptor-visible TLAS. Only {@link #commitBound(Update, long)} may replace it. */
+    private RtAccelerationStructure active;
     private Pending pending;
-    /* Completion is retained until a descriptor generation can safely own it. */
-    private Update unbound;
+    /** GPU-complete TLAS candidate retained until a descriptor generation publishes it. */
+    private Update candidate;
     private final List<Retired> retired = new ArrayList<>();
     private int capacity;
     private long builtRevision = -1L;
@@ -72,23 +73,13 @@ public final class RtDynamicTlasCache implements AutoCloseable {
             throw new IllegalStateException("dynamic TLAS cache is closed");
         }
         int candidateLayoutHash = layoutHash(input.instances());
-        Update completed = poll();
-        if (completed != null) {
-            unbound = completed;
+        pollCompletedCandidate();
+        if (candidate != null && candidate.instanceLayoutHash() != candidateLayoutHash) {
+            /* The candidate was never published, so the active descriptor owner remains valid. */
+            discardCandidate();
         }
-        if (unbound != null && unbound.instanceLayoutHash() != candidateLayoutHash) {
-            /* This completion has never entered a descriptor generation. */
-            current.close();
-            current = null;
-            unbound = null;
-            builtRevision = -1L;
-            builtTopologyRevision = -1L;
-            builtGeometryRevision = -1L;
-            builtTransformRevision = -1L;
-            builtInstanceLayoutHash = 0;
-        }
-        if (unbound != null) {
-            return unbound;
+        if (candidate != null) {
+            return candidate;
         }
         if (isTransformOnlySuccessor(input, candidateLayoutHash)
                 && System.nanoTime() < nextTransformOnlyUpdateNanos) {
@@ -99,24 +90,24 @@ public final class RtDynamicTlasCache implements AutoCloseable {
             return null;
         }
         List<RtAccelerationStructure.TlasInstance> instances = new ArrayList<>(input.instances());
-        int active = instances.size();
-        int nextCapacity = RtWorldTlasCache.persistentInstanceCapacity(Math.max(1, active), capacity);
+        int activeInstances = instances.size();
+        int nextCapacity = RtWorldTlasCache.persistentInstanceCapacity(Math.max(1, activeInstances), capacity);
         while (instances.size() < nextCapacity) {
             instances.add(RtAccelerationStructure.TlasInstance.inactive(placeholderBlasDeviceAddress));
         }
-        boolean update = current != null && nextCapacity == capacity;
+        boolean update = active != null && nextCapacity == capacity;
         RtAccelerationStructure.WorldTlasBuildSubmission submission = update
                 ? RtAccelerationStructure.submitWorldTlasUpdateAsync(
-                        device, allocator, commandContext, scratchAlignmentBytes, current, instances)
+                        device, allocator, commandContext, scratchAlignmentBytes, active, instances)
                 : RtAccelerationStructure.submitWorldTlasAsync(
                         device, allocator, commandContext, scratchAlignmentBytes, instances);
         pending = new Pending(submission, input.revision(), input.topologyRevision(), input.geometryRevision(),
-                input.transformRevision(), candidateLayoutHash, input.dynamicScene(), active, nextCapacity, update);
+                input.transformRevision(), candidateLayoutHash, input.dynamicScene(), activeInstances, nextCapacity, update);
         submissions++;
         if (update) {
             updates++;
         }
-        inputInstances += active;
+        inputInstances += activeInstances;
         physicalInstances += nextCapacity;
         if (isTransformOnlySuccessor(input, candidateLayoutHash)) {
             nextTransformOnlyUpdateNanos = System.nanoTime() + TRANSFORM_ONLY_UPDATE_INTERVAL_NANOS;
@@ -127,16 +118,16 @@ public final class RtDynamicTlasCache implements AutoCloseable {
     }
 
     synchronized RtAccelerationStructure current() {
-        return current;
+        return active;
     }
 
     synchronized boolean ready() {
-        return current != null;
+        return active != null;
     }
 
     synchronized boolean structureCurrent(RtDynamicBlasCache dynamic) {
         Objects.requireNonNull(dynamic, "dynamic");
-        return current != null && builtTopologyRevision == dynamic.topologyRevision()
+        return active != null && builtTopologyRevision == dynamic.topologyRevision()
                 && builtGeometryRevision == dynamic.geometryRevision();
     }
 
@@ -147,13 +138,20 @@ public final class RtDynamicTlasCache implements AutoCloseable {
 
     public synchronized void commitBound(Update update, long retiredDescriptorGeneration) {
         Objects.requireNonNull(update, "update");
-        if (current != update.topLevelAccelerationStructure()) {
-            throw new IllegalStateException("cannot bind stale dynamic TLAS update");
-        }
-        if (unbound != update) {
+        if (candidate != update) {
             throw new IllegalStateException("cannot bind dynamic TLAS update that is not awaiting descriptor ownership");
         }
-        unbound = null;
+        if (update.previous() != active) {
+            throw new IllegalStateException("cannot bind dynamic TLAS candidate built from a stale active generation");
+        }
+        active = update.topLevelAccelerationStructure();
+        capacity = update.capacity();
+        builtRevision = update.revision();
+        builtTopologyRevision = update.topologyRevision();
+        builtGeometryRevision = update.geometryRevision();
+        builtTransformRevision = update.transformRevision();
+        builtInstanceLayoutHash = update.instanceLayoutHash();
+        candidate = null;
         if (update.previous() != null) {
             retired.add(new Retired(update.previous(), retiredDescriptorGeneration));
         }
@@ -169,35 +167,45 @@ public final class RtDynamicTlasCache implements AutoCloseable {
     }
 
     public synchronized String summary() {
-        return "dynamicTlas{ready=" + (current != null) + ", pending=" + (pending != null)
+        return "dynamicTlas{ready=" + (active != null) + ", pending=" + (pending != null)
+                + ", candidate=" + (candidate == null ? "none" : candidate.revision())
                 + ", capacity=" + capacity + ", builtRevision=" + builtRevision
                 + ", transformRevision=" + builtTransformRevision + ", submissions=" + submissions
                 + ", updates=" + updates + ", completions=" + completions
                 + ", inputInstances=" + inputInstances + ", physicalInstances=" + physicalInstances + "}";
     }
 
-    private Update poll() {
-        if (pending == null) {
-            return null;
+    private void pollCompletedCandidate() {
+        if (pending == null || candidate != null) {
+            return;
         }
         RtAccelerationStructure.CompletedWorldTlasBuild completed = pending.submission().completeIfReady();
         if (completed == null) {
-            return null;
+            return;
         }
         Pending completedPending = pending;
         pending = null;
-        RtAccelerationStructure previous = current;
-        current = completed.accelerationStructure();
-        capacity = completedPending.capacity();
-        builtRevision = completedPending.revision();
-        builtTopologyRevision = completedPending.topologyRevision();
-        builtGeometryRevision = completedPending.geometryRevision();
-        builtTransformRevision = completedPending.transformRevision();
-        builtInstanceLayoutHash = completedPending.instanceLayoutHash();
         completions++;
-        return new Update(current, previous, builtRevision, builtTopologyRevision, builtGeometryRevision,
-                builtTransformRevision, builtInstanceLayoutHash, completedPending.dynamicScene(),
-                completedPending.activeInstances(), capacity);
+        candidate = new Update(
+                completed.accelerationStructure(),
+                active,
+                completedPending.revision(),
+                completedPending.topologyRevision(),
+                completedPending.geometryRevision(),
+                completedPending.transformRevision(),
+                completedPending.instanceLayoutHash(),
+                completedPending.dynamicScene(),
+                completedPending.activeInstances(),
+                completedPending.capacity()
+        );
+    }
+
+    private void discardCandidate() {
+        Update discarded = candidate;
+        candidate = null;
+        if (discarded != null) {
+            discarded.topLevelAccelerationStructure().close();
+        }
     }
 
     private static int layoutHash(List<RtAccelerationStructure.TlasInstance> instances) {
@@ -213,7 +221,7 @@ public final class RtDynamicTlasCache implements AutoCloseable {
             RtDynamicBlasCache.TlasBuildInput input,
             int candidateLayoutHash
     ) {
-        return current != null
+        return active != null
                 && input.topologyRevision() == builtTopologyRevision
                 && input.geometryRevision() == builtGeometryRevision
                 && candidateLayoutHash == builtInstanceLayoutHash
@@ -230,10 +238,10 @@ public final class RtDynamicTlasCache implements AutoCloseable {
             pending.submission().close();
             pending = null;
         }
-        unbound = null;
-        if (current != null) {
-            current.close();
-            current = null;
+        discardCandidate();
+        if (active != null) {
+            active.close();
+            active = null;
         }
         for (Retired candidate : retired) {
             candidate.accelerationStructure().close();
@@ -252,7 +260,24 @@ public final class RtDynamicTlasCache implements AutoCloseable {
             DynamicRenderScene dynamicScene,
             int activeInstances,
             int capacity
-    ) { }
+    ) {
+        public Update {
+            topLevelAccelerationStructure = Objects.requireNonNull(
+                    topLevelAccelerationStructure,
+                    "topLevelAccelerationStructure"
+            );
+            dynamicScene = Objects.requireNonNull(dynamicScene, "dynamicScene");
+            if (topLevelAccelerationStructure == previous) {
+                throw new IllegalArgumentException("dynamic TLAS candidate must not alias its active predecessor");
+            }
+            if (revision < 0L || topologyRevision < 0L || geometryRevision < 0L || transformRevision < 0L) {
+                throw new IllegalArgumentException("dynamic TLAS candidate revisions must not be negative");
+            }
+            if (activeInstances < 0 || capacity <= 0 || activeInstances > capacity) {
+                throw new IllegalArgumentException("dynamic TLAS candidate instance counts are invalid");
+            }
+        }
+    }
 
     private record Pending(
             RtAccelerationStructure.WorldTlasBuildSubmission submission,
@@ -265,7 +290,18 @@ public final class RtDynamicTlasCache implements AutoCloseable {
             int activeInstances,
             int capacity,
             boolean update
-    ) { }
+    ) {
+        private Pending {
+            submission = Objects.requireNonNull(submission, "submission");
+            dynamicScene = Objects.requireNonNull(dynamicScene, "dynamicScene");
+            if (revision < 0L || topologyRevision < 0L || geometryRevision < 0L || transformRevision < 0L) {
+                throw new IllegalArgumentException("pending dynamic TLAS revisions must not be negative");
+            }
+            if (activeInstances < 0 || capacity <= 0 || activeInstances > capacity) {
+                throw new IllegalArgumentException("pending dynamic TLAS instance counts are invalid");
+            }
+        }
+    }
 
     private record Retired(RtAccelerationStructure accelerationStructure, long descriptorGeneration) { }
 }

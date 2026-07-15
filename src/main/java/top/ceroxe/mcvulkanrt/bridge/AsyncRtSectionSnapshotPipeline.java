@@ -67,26 +67,41 @@ final class AsyncRtSectionSnapshotPipeline {
      * worker queue. The caller has already paid vanilla's mandatory source-copy
      * cost; this method must remain O(1) and must not inspect ClientLevel.
      */
-    CaptureSubmission submitExistingRegion(SectionKey key, RenderSectionRegion region) {
+    SourceAdmission submitExistingRegion(SectionKey key, RenderSectionRegion region) {
         if (key == null || region == null) {
-            return new CaptureSubmission(Set.of(), key == null ? Set.of() : Set.of(key));
+            return new SourceAdmission(key, -1L, AdmissionOutcome.INVALID_SOURCE, workers.getQueue().size());
         }
         long admissionStart = System.nanoTime();
         try {
             if (workers.getQueue().remainingCapacity() == 0) {
                 rejected.incrementAndGet();
-                return new CaptureSubmission(Set.of(), Set.of(key));
+                return new SourceAdmission(
+                        key,
+                        -1L,
+                        AdmissionOutcome.REJECTED_CAPACITY,
+                        workers.getQueue().size()
+                );
             }
             long version = versions.incrementAndGet();
             latestVersion.put(key, version);
             try {
                 workers.execute(() -> extract(region, key, version));
                 submitted.incrementAndGet();
-                return new CaptureSubmission(Set.of(key), Set.of());
+                return new SourceAdmission(
+                        key,
+                        version,
+                        AdmissionOutcome.ACCEPTED,
+                        workers.getQueue().size()
+                );
             } catch (RuntimeException rejectedExecution) {
                 latestVersion.remove(key, version);
                 rejected.incrementAndGet();
-                return new CaptureSubmission(Set.of(), Set.of(key));
+                return new SourceAdmission(
+                        key,
+                        version,
+                        AdmissionOutcome.REJECTED_EXECUTOR,
+                        workers.getQueue().size()
+                );
             }
         } finally {
             sourceAdmissionNanos.addAndGet(System.nanoTime() - admissionStart);
@@ -220,24 +235,47 @@ final class AsyncRtSectionSnapshotPipeline {
     private record CompletedSnapshot(SectionKey key, long version, SectionVoxelSnapshot snapshot) {
     }
 
-    /** Immutable capture decision used to retain rejected work without a render-thread fallback. */
-    record CaptureSubmission(Set<SectionKey> accepted, Set<SectionKey> rejected) {
-        CaptureSubmission {
-            accepted = Set.copyOf(accepted);
-            rejected = Set.copyOf(rejected);
-            for (SectionKey key : accepted) {
-                if (rejected.contains(key)) {
-                    throw new IllegalArgumentException("a section cannot be both accepted and rejected");
-                }
+    enum AdmissionOutcome {
+        ACCEPTED(SectionLifecycleFlightRecorder.OUTCOME_ACCEPTED, false),
+        REJECTED_CAPACITY(SectionLifecycleFlightRecorder.OUTCOME_RETRY_REQUIRED, true),
+        REJECTED_EXECUTOR(SectionLifecycleFlightRecorder.OUTCOME_FAILED, true),
+        INVALID_SOURCE(SectionLifecycleFlightRecorder.OUTCOME_FAILED, true);
+
+        private final int jfrOutcome;
+        private final boolean retryRequired;
+
+        AdmissionOutcome(int jfrOutcome, boolean retryRequired) {
+            this.jfrOutcome = jfrOutcome;
+            this.retryRequired = retryRequired;
+        }
+
+        int jfrOutcome() {
+            return jfrOutcome;
+        }
+
+        boolean retryRequired() {
+            return retryRequired;
+        }
+    }
+
+    /** One source admission, with no per-submit collection allocation. */
+    record SourceAdmission(SectionKey key, long version, AdmissionOutcome outcome, int queueDepth) {
+        SourceAdmission {
+            outcome = java.util.Objects.requireNonNull(outcome, "outcome");
+            if (version < -1L || queueDepth < 0) {
+                throw new IllegalArgumentException("source admission version and queue depth are invalid");
+            }
+            if (outcome == AdmissionOutcome.ACCEPTED && (key == null || version < 0L)) {
+                throw new IllegalArgumentException("accepted source admission requires a key and version");
             }
         }
 
-        boolean acceptedAny() {
-            return !accepted.isEmpty();
+        boolean accepted() {
+            return outcome == AdmissionOutcome.ACCEPTED;
         }
 
-        boolean rejectedAny() {
-            return !rejected.isEmpty();
+        boolean retryRequired() {
+            return outcome.retryRequired();
         }
     }
 

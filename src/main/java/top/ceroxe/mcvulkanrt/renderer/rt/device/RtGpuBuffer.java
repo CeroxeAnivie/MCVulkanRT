@@ -29,7 +29,13 @@ import java.util.Objects;
  * all need different usage flags but the same destroy discipline.</p>
  */
 public final class RtGpuBuffer implements AutoCloseable {
-    private static final long SLOW_MEMORY_STAGE_NANOS = 2_000_000L;
+    /*
+     * VMA allocation and teardown routinely cross a couple of milliseconds on
+     * a busy Windows driver.  Preserve those samples for opt-in diagnosis, but
+     * reserve WARN for a stall that can actually disturb a visible frame.
+     */
+    private static final long MEMORY_STAGE_DIAGNOSTIC_NANOS = 2_000_000L;
+    private static final long MEMORY_STAGE_WARN_NANOS = 16_000_000L;
     private final VkDevice device;
     private final long allocator;
     private final long buffer;
@@ -366,17 +372,22 @@ public final class RtGpuBuffer implements AutoCloseable {
     }
 
     private static void logSlowMemoryStage(String stage, long bytes, long elapsedNanos) {
-        if (elapsedNanos < SLOW_MEMORY_STAGE_NANOS) {
+        if (elapsedNanos < MEMORY_STAGE_DIAGNOSTIC_NANOS) {
             return;
         }
-        MCVulkanRT.LOGGER.warn(
-                "rt gpu memory host stall: T={}ms, thread={}, stage={}, bytes={}, elapsedMs={}",
+        String message = "rt gpu memory host stall: T={}ms, thread={}, stage={}, bytes={}, elapsedMs={}";
+        Object[] arguments = {
                 RtTakeoverTimeline.elapsedMillis(),
                 Thread.currentThread().getName(),
                 stage,
                 bytes,
                 elapsedNanos / 1_000_000L
-        );
+        };
+        if (elapsedNanos >= MEMORY_STAGE_WARN_NANOS) {
+            MCVulkanRT.LOGGER.warn(message, arguments);
+        } else {
+            MCVulkanRT.LOGGER.debug(message, arguments);
+        }
     }
 
     private static long queryDeviceAddress(MemoryStack stack, VkDevice device, long buffer) {

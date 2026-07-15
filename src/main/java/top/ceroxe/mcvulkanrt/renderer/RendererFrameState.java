@@ -34,6 +34,7 @@ public record RendererFrameState(
         float projection32,
         float projection33,
         CameraFluidMedium cameraFluidMedium,
+        RendererFrameEnvironment frameEnvironment,
         boolean renderBlockOutline,
         boolean renderBlockEntities
 ) {
@@ -63,9 +64,71 @@ public record RendererFrameState(
             0.0F,
             0.0F,
             CameraFluidMedium.air(),
+            RendererFrameEnvironment.unknown(),
             false,
             false
     );
+
+    public RendererFrameState(
+            long sequence,
+            boolean valid,
+            int targetWidth,
+            int targetHeight,
+            double cameraX,
+            double cameraY,
+            double cameraZ,
+            float cameraPitch,
+            float cameraYaw,
+            float cameraForwardX,
+            float cameraForwardY,
+            float cameraForwardZ,
+            float cameraRightX,
+            float cameraRightY,
+            float cameraRightZ,
+            float cameraUpX,
+            float cameraUpY,
+            float cameraUpZ,
+            float projection00,
+            float projection11,
+            float projection22,
+            float projection23,
+            float projection32,
+            float projection33,
+            CameraFluidMedium cameraFluidMedium,
+            boolean renderBlockOutline,
+            boolean renderBlockEntities
+    ) {
+        this(
+                sequence,
+                valid,
+                targetWidth,
+                targetHeight,
+                cameraX,
+                cameraY,
+                cameraZ,
+                cameraPitch,
+                cameraYaw,
+                cameraForwardX,
+                cameraForwardY,
+                cameraForwardZ,
+                cameraRightX,
+                cameraRightY,
+                cameraRightZ,
+                cameraUpX,
+                cameraUpY,
+                cameraUpZ,
+                projection00,
+                projection11,
+                projection22,
+                projection23,
+                projection32,
+                projection33,
+                cameraFluidMedium,
+                RendererFrameEnvironment.unknown(),
+                renderBlockOutline,
+                renderBlockEntities
+        );
+    }
 
     public RendererFrameState(
             long sequence,
@@ -121,6 +184,7 @@ public record RendererFrameState(
                 projection32,
                 projection33,
                 CameraFluidMedium.air(),
+                RendererFrameEnvironment.unknown(),
                 renderBlockOutline,
                 renderBlockEntities
         );
@@ -128,6 +192,7 @@ public record RendererFrameState(
 
     public RendererFrameState {
         cameraFluidMedium = cameraFluidMedium == null ? CameraFluidMedium.air() : cameraFluidMedium;
+        frameEnvironment = frameEnvironment == null ? RendererFrameEnvironment.unknown() : frameEnvironment;
         if (sequence < 0L) {
             throw new IllegalArgumentException("sequence must not be negative");
         }
@@ -194,11 +259,12 @@ public record RendererFrameState(
                 0.0F,
                 0.0F,
                 0.0F,
-                0.0F,
-                0.0F,
-                CameraFluidMedium.air(),
-                false,
-                false
+            0.0F,
+            0.0F,
+            CameraFluidMedium.air(),
+            RendererFrameEnvironment.unknown(),
+            false,
+            false
         );
     }
 

@@ -126,7 +126,7 @@ public abstract class MinecraftMixin {
                 && VulkanPresentScheduler.canOwnDeferredAcquire((VulkanGpuSurface) ((GpuSurfaceAccessor) (Object) surface).mcvulkanrt$backend());
         if (VulkanSurfaceFrameTransaction.deferInitialAcquire(
                 deferredAcquireOwner,
-                MCVulkanRT.renderer().hasCommittedRenderReplacementFrame()
+                MCVulkanRT.observation().hasCommittedRenderReplacementFrame()
         )) {
             return;
         }
@@ -288,7 +288,7 @@ public abstract class MinecraftMixin {
     private void mcvulkanrt$beforeSurfaceBlit(boolean tick, CallbackInfo callbackInfo) {
         if (VulkanSurfaceFrameTransaction.consumeLateAcquirePresentationBoundary()) {
             Minecraft minecraft = (Minecraft) (Object) this;
-            if (!MCVulkanRT.renderer().presentDeferredMinecraftVulkanFrame(
+            if (!MCVulkanRT.observation().presentDeferredMinecraftVulkanFrame(
                     minecraft.gameRenderer.mainRenderTarget()
             )) {
                 MCVulkanRT.LOGGER.warn("rt deferred Vulkan presentation mailbox was unavailable at surface blit");
