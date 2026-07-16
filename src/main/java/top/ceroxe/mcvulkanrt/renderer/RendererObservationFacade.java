@@ -40,6 +40,7 @@ public final class RendererObservationFacade implements RendererObservationPort 
     @Override public void onObservedDynamicModelInstance(DynamicRenderScene.DynamicModelInstance instance) { core.onObservedDynamicModelInstance(instance); }
     @Override public void onObservedDynamicParticle(DynamicRenderScene.BillboardParticle particle) { core.onObservedDynamicParticle(particle); }
     @Override public void onObservedDynamicBeam(DynamicRenderScene.Beam beam) { core.onObservedDynamicBeam(beam); }
+    @Override public void onObservedDynamicBlockDecal(DynamicRenderScene.BlockDecal decal) { core.onObservedDynamicBlockDecal(decal); }
     @Override public void onObservedDynamicWeatherColumn(DynamicRenderScene.WeatherColumn column) { core.onObservedDynamicWeatherColumn(column); }
     @Override public void onObservedDynamicCelestialBody(DynamicRenderScene.CelestialBody body) { core.onObservedDynamicCelestialBody(body); }
     @Override public void onObservedDynamicLight(DynamicRenderScene.SceneLight light) { core.onObservedDynamicLight(light); }
@@ -64,12 +65,12 @@ public final class RendererObservationFacade implements RendererObservationPort 
     @Override public boolean retainRtOwnershipAfterBridgeFailure(RenderTarget target, String stage) { return core.retainRtOwnershipAfterBridgeFailure(target, stage); }
     @Override public boolean renderReplacementOwnsWorldTail() { return core.renderReplacementOwnsWorldTail(); }
     @Override public boolean hasCommittedRenderReplacementFrame() { return core.hasCommittedRenderReplacementFrame(); }
-    @Override public Set<SectionKey> activeRtBuildGenerationSectionKeys() { return core.activeRtBuildGenerationSectionKeys(); }
+    @Override public Set<SectionKey> rtSourcePreparationSectionKeys() { return core.rtSourcePreparationSectionKeys(); }
     @Override public Set<SectionKey> bootstrapForegroundSectionKeys() { return core.bootstrapForegroundSectionKeys(); }
     @Override public RendererUpdateLoop.BacklogSnapshot rendererBacklogSnapshot() { return core.rendererBacklogSnapshot(); }
     @Override public boolean hasResidentChunkSource(ChunkKey key) { return core.sceneIngress().hasResidentChunkSource(key); }
-    @Override public boolean hasResidentSectionSource(SectionKey key) { return core.sceneIngress().hasResidentSectionSource(key); }
     @Override public boolean hasResidentSectionSources(Set<SectionKey> keys) { return core.sceneIngress().hasResidentSectionSources(keys); }
+    @Override public Set<SectionKey> missingResidentSectionSources(Set<SectionKey> keys) { return core.sceneIngress().missingResidentSectionSources(keys); }
     @Override public ForegroundReuseCoverage foregroundReuseCoverage(Set<SectionKey> keys) {
         return switch (core.foregroundReuseCoverage(keys)) {
             case NONE -> ForegroundReuseCoverage.NONE;

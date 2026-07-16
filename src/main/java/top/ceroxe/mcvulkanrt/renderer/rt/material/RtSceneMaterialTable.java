@@ -2018,6 +2018,40 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             return new SectionMaterial(faceRecords, secondGeometryFaceOffset, true);
         }
 
+        /**
+         * Compares a mesh against the exact packed material generation without
+         * allocating a candidate record array.
+         *
+         * <p>Section geometry can be republished while lighting, tint, texture
+         * and alpha partitioning remain unchanged. Material admission uses this
+         * predicate before {@link #fromMesh(SectionTriangleMesh)} so an
+         * unchanged generation reuses its persistent payload instead of
+         * allocating and immediately discarding twelve integers per face.</p>
+         */
+        public boolean matchesMesh(SectionTriangleMesh mesh) {
+            Objects.requireNonNull(mesh, "mesh");
+            if (mesh.faceCount() != faceCount) {
+                return false;
+            }
+            int alphaCutoutFaces = mesh.alphaCutoutFaceCount();
+            int opaqueFaces = mesh.faceCount() - alphaCutoutFaces;
+            int expectedSecondGeometryFaceOffset = alphaCutoutFaces > 0 && opaqueFaces > 0
+                    ? opaqueFaces
+                    : 0;
+            if (secondGeometryFaceOffset != expectedSecondGeometryFaceOffset) {
+                return false;
+            }
+            int opaqueCursor = 0;
+            int alphaCursor = opaqueFaces;
+            for (int sourceFace = 0; sourceFace < mesh.faceCount(); sourceFace++) {
+                int targetFace = mesh.faceAlphaCutout(sourceFace) ? alphaCursor++ : opaqueCursor++;
+                if (!matchesMeshFaceRecord(mesh, sourceFace, targetFace)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         public static SectionMaterial fromFarFieldProxy(
                 RtFarFieldProxyMeshBuilder.ProxyMesh proxyMesh,
                 Map<SectionKey, SectionTriangleMesh> sourceMeshes
@@ -2063,24 +2097,11 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             if (targetFace < 0 || checkedIntMultiply(checkedIntAdd(targetFace, 1), INTS_PER_FACE_RECORD) > faceRecords.length) {
                 throw new IllegalArgumentException("target face lies outside the material record buffer");
             }
-            int direction = mesh.faceDirectionOrdinal(sourceFace);
-            if (direction > 5) {
-                throw new IllegalArgumentException("section face direction outside enum ordinal range: " + direction);
-            }
             int recordOffset = checkedIntMultiply(targetFace, INTS_PER_FACE_RECORD);
             faceRecords[recordOffset] = mesh.faceBlockStateId(sourceFace);
-            faceRecords[recordOffset + 1] = packFaceMetadata(
-                    mesh.faceFluidAmount(sourceFace),
-                    direction,
-                    mesh.faceLightEmission(sourceFace),
-                    mesh.faceMaterialFlagBits(sourceFace)
-            );
+            faceRecords[recordOffset + 1] = packedMeshFaceMetadata(mesh, sourceFace);
             faceRecords[recordOffset + 2] = mesh.faceMapColor(sourceFace);
-            faceRecords[recordOffset + 3] = packTextureInfo(
-                    mesh.faceTextureId(sourceFace),
-                    mesh.faceTinted(sourceFace),
-                    mesh.faceAlphaCutout(sourceFace)
-            );
+            faceRecords[recordOffset + 3] = packedMeshFaceTextureInfo(mesh, sourceFace);
             faceRecords[recordOffset + 4] = mesh.faceUv(sourceFace, 0);
             faceRecords[recordOffset + 5] = mesh.faceUv(sourceFace, 1);
             faceRecords[recordOffset + 6] = mesh.faceUv(sourceFace, 2);
@@ -2089,6 +2110,43 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             faceRecords[recordOffset + 9] = mesh.faceVertexLighting(sourceFace, 1);
             faceRecords[recordOffset + 10] = mesh.faceVertexLighting(sourceFace, 2);
             faceRecords[recordOffset + 11] = mesh.faceVertexLighting(sourceFace, 3);
+        }
+
+        private boolean matchesMeshFaceRecord(SectionTriangleMesh mesh, int sourceFace, int targetFace) {
+            int recordOffset = checkedIntMultiply(targetFace, INTS_PER_FACE_RECORD);
+            return faceRecords[recordOffset] == mesh.faceBlockStateId(sourceFace)
+                    && faceRecords[recordOffset + 1] == packedMeshFaceMetadata(mesh, sourceFace)
+                    && faceRecords[recordOffset + 2] == mesh.faceMapColor(sourceFace)
+                    && faceRecords[recordOffset + 3] == packedMeshFaceTextureInfo(mesh, sourceFace)
+                    && faceRecords[recordOffset + 4] == mesh.faceUv(sourceFace, 0)
+                    && faceRecords[recordOffset + 5] == mesh.faceUv(sourceFace, 1)
+                    && faceRecords[recordOffset + 6] == mesh.faceUv(sourceFace, 2)
+                    && faceRecords[recordOffset + 7] == mesh.faceUv(sourceFace, 3)
+                    && faceRecords[recordOffset + 8] == mesh.faceVertexLighting(sourceFace, 0)
+                    && faceRecords[recordOffset + 9] == mesh.faceVertexLighting(sourceFace, 1)
+                    && faceRecords[recordOffset + 10] == mesh.faceVertexLighting(sourceFace, 2)
+                    && faceRecords[recordOffset + 11] == mesh.faceVertexLighting(sourceFace, 3);
+        }
+
+        private static int packedMeshFaceMetadata(SectionTriangleMesh mesh, int sourceFace) {
+            int direction = mesh.faceDirectionOrdinal(sourceFace);
+            if (direction > 5) {
+                throw new IllegalArgumentException("section face direction outside enum ordinal range: " + direction);
+            }
+            return packFaceMetadata(
+                    mesh.faceFluidAmount(sourceFace),
+                    direction,
+                    mesh.faceLightEmission(sourceFace),
+                    mesh.faceMaterialFlagBits(sourceFace)
+            );
+        }
+
+        private static int packedMeshFaceTextureInfo(SectionTriangleMesh mesh, int sourceFace) {
+            return packTextureInfo(
+                    mesh.faceTextureId(sourceFace),
+                    mesh.faceTinted(sourceFace),
+                    mesh.faceAlphaCutout(sourceFace)
+            );
         }
 
         public int faceCount() {

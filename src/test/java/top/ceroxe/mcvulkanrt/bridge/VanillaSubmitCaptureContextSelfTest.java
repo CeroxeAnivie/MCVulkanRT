@@ -1,10 +1,18 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
+import com.mojang.blaze3d.PrimitiveTopology;
+import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.util.LightCoordsUtil;
+import org.joml.Matrix4f;
+import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialPass;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAsset;
+import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
+import top.ceroxe.mcvulkanrt.renderer.rt.material.RtBlendMode;
 import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -25,6 +33,18 @@ public final class VanillaSubmitCaptureContextSelfTest {
         rejectsDuplicateRegistrationAndClearsAtFrameStart();
         sustainsFrameLocalOwnerPressure();
         keepsSmokeAggregateWindowsIndependentAndBounded();
+        extractsFeatureGeometryWithoutSessionOwnership();
+        preservesSubmittedLineTopology();
+        reproducesVanillaLeashCurveAndLighting();
+        isolatesFirstPersonIdsAndPrefixTransform();
+        preservesModelSlotsAcrossOptionalFeatureChanges();
+        rejectsUnboundedSameFrameModelPasses();
+        preservesFeatureSlotsAcrossOptionalSubmissions();
+        preservesSessionFeatureIdsAcrossOptionalSubmissions();
+        ignoresEmptyFeatureSubmissionsForOccurrenceIdentity();
+        isolatesFeatureSlotsByVanillaOrder();
+        keepsDynamicPayloadOutsideFeatureIdentity();
+        rejectsUnboundedSameFrameFeatures();
         versionsCustomGeometryPerOwnerSlot();
         System.out.println("VanillaSubmitCaptureContextSelfTest passed");
     }
@@ -170,10 +190,10 @@ public final class VanillaSubmitCaptureContextSelfTest {
                 new DynamicMeshAsset.Face(FaceDirection.POSITIVE_Z.ordinal(), true)
         );
         DynamicMeshAsset first = VanillaSubmitCaptureContext.customGeometryAsset(
-                VanillaSubmitCaptureContext.OwnerKind.ENTITY, 41L, 0, positions, indices, faces
+                VanillaCaptureSession.OwnerKind.ENTITY, 41L, 0, positions, indices, faces
         );
         DynamicMeshAsset second = VanillaSubmitCaptureContext.customGeometryAsset(
-                VanillaSubmitCaptureContext.OwnerKind.ENTITY, 41L, 0,
+                VanillaCaptureSession.OwnerKind.ENTITY, 41L, 0,
                 positions.clone(), indices.clone(), faces
         );
         require(first == second, "unchanged owner geometry slot must reuse its persistent asset object");
@@ -181,7 +201,7 @@ public final class VanillaSubmitCaptureContextSelfTest {
         float[] changedPositions = positions.clone();
         changedPositions[3] = 2.0F;
         DynamicMeshAsset changed = VanillaSubmitCaptureContext.customGeometryAsset(
-                VanillaSubmitCaptureContext.OwnerKind.ENTITY, 41L, 0,
+                VanillaCaptureSession.OwnerKind.ENTITY, 41L, 0,
                 changedPositions, indices, faces
         );
         require(changed.id() == first.id(), "changed owner geometry must preserve its persistent asset id");
@@ -189,7 +209,7 @@ public final class VanillaSubmitCaptureContextSelfTest {
                 "changed owner geometry must advance exactly one asset revision");
 
         DynamicMeshAsset otherOwner = VanillaSubmitCaptureContext.customGeometryAsset(
-                VanillaSubmitCaptureContext.OwnerKind.ENTITY, 42L, 0,
+                VanillaCaptureSession.OwnerKind.ENTITY, 42L, 0,
                 changedPositions, indices, faces
         );
         require(otherOwner.id() != changed.id(),
@@ -197,11 +217,401 @@ public final class VanillaSubmitCaptureContextSelfTest {
         require(otherOwner.revision() == 1L, "a different owner's custom slot must start at revision one");
 
         DynamicMeshAsset otherOrdinal = VanillaSubmitCaptureContext.customGeometryAsset(
-                VanillaSubmitCaptureContext.OwnerKind.ENTITY, 41L, 1,
+                VanillaCaptureSession.OwnerKind.ENTITY, 41L, 1,
                 changedPositions, indices, faces
         );
         require(otherOrdinal.id() != changed.id(),
                 "different custom ordinals for one owner must remain independent assets");
+    }
+
+    private static void extractsFeatureGeometryWithoutSessionOwnership() {
+        int rgba8 = 0xFF33_66CC;
+        VanillaFeatureGeometryExtractor.CapturedMesh mesh = VanillaFeatureGeometryExtractor.captureGizmoQuad(
+                new Vec3(0.0D, 0.0D, 0.0D),
+                new Vec3(1.0D, 0.0D, 0.0D),
+                new Vec3(1.0D, 1.0D, 0.0D),
+                new Vec3(0.0D, 1.0D, 0.0D),
+                rgba8
+        );
+        require(mesh != null, "quad feature extraction must produce immutable mesh facts");
+        DynamicMeshAsset asset = mesh.geometry().createAsset(9_001L, 1L);
+        require(asset.vertexCount() == 4, "feature extraction must preserve four source vertices");
+        require(asset.faceCount() == 1 && asset.triangleCount() == 2,
+                "feature extraction must convert one quad into one face and two triangles");
+        require(mesh.faceMaterials().size() == 1 && mesh.faceMaterials().getFirst().tintRgba8() == rgba8,
+                "feature extraction must preserve the submitted vertex color in face material state");
+    }
+
+    private static void preservesSubmittedLineTopology() {
+        int packedLight = LightCoordsUtil.pack(7, 13);
+        VanillaFeatureGeometryExtractor.CapturedGeometry geometry =
+                VanillaFeatureGeometryExtractor.captureGeometry(
+                        PrimitiveTopology.LINES,
+                        DynamicMeshInstance.AffineTransform.identity(),
+                        material(),
+                        vertices -> {
+                            vertices.addVertex(0.0F, 0.25F, 0.0F)
+                                    .setColor(0xFF00_0000)
+                                    .setLight(packedLight)
+                                    .setLineWidth(2.0F);
+                            vertices.addVertex(1.0F, 0.75F, 0.0F)
+                                    .setColor(0xFF00_0000)
+                                    .setLight(packedLight)
+                                    .setLineWidth(2.0F);
+                            vertices.addVertex(1.0F, 0.75F, 0.0F)
+                                    .setColor(0xFF00_0000)
+                                    .setLight(packedLight)
+                                    .setLineWidth(2.0F);
+                            vertices.addVertex(2.0F, 1.5F, 0.0F)
+                                    .setColor(0xFF00_0000)
+                                    .setLight(packedLight)
+                                    .setLineWidth(2.0F);
+                        }
+                );
+        require(geometry instanceof VanillaFeatureGeometryExtractor.CapturedLines,
+                "LINES submissions must remain line facts instead of being coerced into triangle meshes");
+        VanillaFeatureGeometryExtractor.CapturedLines lines =
+                (VanillaFeatureGeometryExtractor.CapturedLines) geometry;
+        require(lines.segments().size() == 2,
+                "four fishing-line vertices must preserve two independent vanilla segments");
+        requireNear(lines.segments().getFirst().radius(), 0.005F,
+                "raster line width must convert to a bounded RT world radius");
+        require(lines.segments().getFirst().packedLight() == packedLight,
+                "custom line extraction must retain per-vertex packed light");
+    }
+
+    private static void reproducesVanillaLeashCurveAndLighting() {
+        EntityRenderState.LeashState state = new EntityRenderState.LeashState();
+        state.offset = new Vec3(0.25D, 1.0D, -0.5D);
+        state.start = new Vec3(10.25D, 65.0D, -4.5D);
+        state.end = new Vec3(14.25D, 61.0D, 1.5D);
+        state.startBlockLight = 2;
+        state.endBlockLight = 14;
+        state.startSkyLight = 15;
+        state.endSkyLight = 3;
+        state.slack = true;
+        PoseStack poseStack = new PoseStack();
+        poseStack.translate(10.0D, 64.0D, -4.0D);
+
+        VanillaFeatureGeometryExtractor.CapturedLines lines =
+                VanillaFeatureGeometryExtractor.captureLeash(poseStack, state);
+        require(lines != null && lines.segments().size() == 24,
+                "vanilla leash capture must preserve exactly 24 curve segments");
+        VanillaFeatureGeometryExtractor.LineSegment first = lines.segments().getFirst();
+        VanillaFeatureGeometryExtractor.LineSegment last = lines.segments().getLast();
+        require(first.start().equals(Vec3.ZERO),
+                "leash geometry must start at the translated attachment origin");
+        requireNear((float) last.end().x, 4.0F, "leash endpoint x");
+        requireNear((float) last.end().y, -4.0F, "leash endpoint y");
+        requireNear((float) last.end().z, 6.0F, "leash endpoint z");
+        require(LightCoordsUtil.block(first.packedLight()) == 2
+                        && LightCoordsUtil.sky(first.packedLight()) == 15,
+                "first leash segment must retain start light");
+        require(LightCoordsUtil.block(last.packedLight()) == 13
+                        && LightCoordsUtil.sky(last.packedLight()) == 3,
+                "last leash segment must use vanilla truncating light interpolation");
+        double halfProgress = 12.0D / 24.0D;
+        double slackMidpoint = lines.segments().get(12).start().y;
+        require(Math.abs(slackMidpoint - (-4.0D * halfProgress)) > 0.25D,
+                "slack leash must retain vanilla's quadratic curve rather than a straight line");
+    }
+
+    private static void isolatesFirstPersonIdsAndPrefixTransform() {
+        VanillaCaptureSession.Owner worldOwner = new VanillaCaptureSession.Owner(
+                VanillaCaptureSession.OwnerKind.ENTITY,
+                0L,
+                DynamicRenderScene.PrimitiveKind.ENTITY,
+                0x00F0_00F0,
+                "world-zero"
+        );
+        VanillaCaptureSession.Owner firstPersonOwner = new VanillaCaptureSession.Owner(
+                VanillaCaptureSession.OwnerKind.FIRST_PERSON,
+                0L,
+                DynamicRenderScene.PrimitiveKind.HAND_OR_TOOL,
+                0x00F0_00F0,
+                "first-person"
+        );
+        require(worldOwner.featurePrimitiveId(5, 0) != firstPersonOwner.featurePrimitiveId(5, 0),
+                "first-person features must never collide with stable entity zero");
+        require(firstPersonOwner.featurePrimitiveId(5, 0) == firstPersonOwner.featurePrimitiveId(5, 0),
+                "first-person feature IDs must remain deterministic across frames");
+
+        CameraRenderState camera = new CameraRenderState();
+        camera.pos = Vec3.ZERO;
+        camera.viewRotationMatrix = new Matrix4f();
+        VanillaCaptureSession session = VanillaCaptureSession.firstPerson(
+                camera,
+                7L,
+                new Matrix4f().translation(3.0F, 4.0F, 5.0F),
+                (owner, ordinal, geometry) -> geometry.createAsset(10_000L + ordinal, 1L),
+                (owner, submitOrder, model, material, occurrence, epoch) -> occurrence,
+                (owner, featureKind, submitOrder, classifier, occurrence, partOrdinal, epoch) -> partOrdinal
+        );
+        VanillaCaptureSession.FeatureSubmission submission = session.beginFeature(
+                0,
+                VanillaCaptureSession.FeatureKind.LEASH,
+                "first-person-line"
+        );
+        session.captureLines(submission, new VanillaFeatureGeometryExtractor.CapturedLines(
+                DynamicMeshInstance.AffineTransform.identity(),
+                List.of(new VanillaFeatureGeometryExtractor.LineSegment(
+                        Vec3.ZERO,
+                        new Vec3(1.0D, 0.0D, 0.0D),
+                        0.01F,
+                        0xFFFF_FFFF,
+                        0x00F0_00F0
+                ))
+        ));
+        DynamicRenderScene.Beam beam = session.snapshot().beams().getFirst();
+        requireNear((float) beam.startX(), 3.0F, "first-person prefix start x");
+        requireNear((float) beam.startY(), 4.0F, "first-person prefix start y");
+        requireNear((float) beam.startZ(), 5.0F, "first-person prefix start z");
+        requireNear((float) beam.endX(), 4.0F, "first-person prefix end x");
+        require(session.applyCaptureMode(material()).alwaysOnTop(),
+                "every first-person material must route to the overlay depth lane");
+    }
+
+    private static void preservesModelSlotsAcrossOptionalFeatureChanges() {
+        VanillaCaptureSession.Owner owner = new VanillaCaptureSession.Owner(
+                VanillaCaptureSession.OwnerKind.ENTITY,
+                0x00FF_FF01L,
+                DynamicRenderScene.PrimitiveKind.ENTITY,
+                0x00F0_00F0,
+                "stable-model-slots"
+        );
+        net.minecraft.client.model.Model<Object> optional = model();
+        net.minecraft.client.model.Model<Object> survivor = model();
+        int optionalSlot = VanillaSubmitCaptureContext.stableModelOrdinal(owner, 0, optional, material(), 0, 100L);
+        int survivorSlot = VanillaSubmitCaptureContext.stableModelOrdinal(owner, 1, survivor, material(), 0, 100L);
+        require(optionalSlot != survivorSlot, "independent model passes require independent stable slots");
+
+        VanillaMaterialPass changedMaterial = new VanillaMaterialPass(
+                91,
+                0xFF33_66CC,
+                true,
+                material().alphaCutout(),
+                material().blendMode(),
+                7,
+                2,
+                0,
+                false,
+                false,
+                false,
+                DynamicMeshInstance.FaceMaterial.NO_OVERLAY_COORDS,
+                material().uvTransform()
+        );
+        int survivorNextFrame = VanillaSubmitCaptureContext.stableModelOrdinal(
+                owner, 1, survivor, changedMaterial, 0, 101L
+        );
+        require(survivorNextFrame == survivorSlot,
+                "texture, tint, emission, foil and other material payload changes must update one persistent model slot");
+        require(VanillaSubmitCaptureContext.stableModelOrdinal(owner, 0, optional, material(), 0, 102L)
+                        == optionalSlot,
+                "a temporarily absent equipment layer must recover its original model slot");
+    }
+
+    private static void rejectsUnboundedSameFrameModelPasses() {
+        VanillaCaptureSession.Owner owner = new VanillaCaptureSession.Owner(
+                VanillaCaptureSession.OwnerKind.ENTITY,
+                0x00FF_FF02L,
+                DynamicRenderScene.PrimitiveKind.ENTITY,
+                0x00F0_00F0,
+                "bounded-model-slots"
+        );
+        net.minecraft.client.model.Model<Object> model = model();
+        for (int occurrence = 0; occurrence < 256; occurrence++) {
+            require(VanillaSubmitCaptureContext.stableModelOrdinal(
+                            owner, 0, model, material(), occurrence, 200L
+                    ) == occurrence,
+                    "fresh model pass slots must allocate the lowest free stable ordinal");
+        }
+        require(expectFailure(() -> VanillaSubmitCaptureContext.stableModelOrdinal(
+                        owner, 0, model, material(), 256, 200L
+                )) instanceof IllegalStateException,
+                "one frame must never alias more model passes than the encoded 256-slot namespace");
+    }
+
+    private static void preservesFeatureSlotsAcrossOptionalSubmissions() {
+        VanillaCaptureSession.Owner owner = featureOwner(0x00FF_FF03L, "stable-feature-slots");
+        int optionalSlot = VanillaSubmitCaptureContext.stableFeatureOrdinal(
+                owner, 5, 0, "optional-custom-pipeline", 0, 0, 300L
+        );
+        int survivorSlot = VanillaSubmitCaptureContext.stableFeatureOrdinal(
+                owner, 1, 0, "held-item", 0, 0, 300L
+        );
+        require(optionalSlot != survivorSlot, "independent feature semantics require independent stable slots");
+
+        int survivorWithoutOptional = VanillaSubmitCaptureContext.stableFeatureOrdinal(
+                owner, 1, 0, "held-item", 0, 0, 301L
+        );
+        require(survivorWithoutOptional == survivorSlot,
+                "removing an earlier optional feature must not renumber a surviving item slot");
+        require(VanillaSubmitCaptureContext.stableFeatureOrdinal(
+                        owner, 5, 0, "optional-custom-pipeline", 0, 0, 302L
+                ) == optionalSlot,
+                "a returning optional custom feature must recover its persistent slot");
+    }
+
+    private static void preservesSessionFeatureIdsAcrossOptionalSubmissions() {
+        VanillaCaptureSession.Owner owner = featureOwner(0x00FF_FF07L, "session-feature-slots");
+        VanillaFeatureGeometryExtractor.CapturedLines line = singleLine();
+        VanillaCaptureSession firstFrame = worldSession(owner, 340L);
+        firstFrame.captureLines(
+                firstFrame.beginFeature(0, VanillaCaptureSession.FeatureKind.SHADOW, "optional-shadow"),
+                line
+        );
+        firstFrame.captureLines(
+                firstFrame.beginFeature(1, VanillaCaptureSession.FeatureKind.LEASH, "surviving-leash"),
+                line
+        );
+        long survivorId = firstFrame.snapshot().beams().get(1).id();
+
+        VanillaCaptureSession secondFrame = worldSession(owner, 341L);
+        secondFrame.captureLines(
+                secondFrame.beginFeature(1, VanillaCaptureSession.FeatureKind.LEASH, "surviving-leash"),
+                line
+        );
+        require(secondFrame.snapshot().beams().getFirst().id() == survivorId,
+                "session wiring must preserve a surviving feature ID when an earlier feature disappears");
+    }
+
+    private static void ignoresEmptyFeatureSubmissionsForOccurrenceIdentity() {
+        VanillaCaptureSession.Owner owner = featureOwner(0x00FF_FF08L, "empty-feature-occurrence");
+        VanillaCaptureSession firstFrame = worldSession(owner, 350L);
+        firstFrame.captureLines(
+                firstFrame.beginFeature(0, VanillaCaptureSession.FeatureKind.LEASH, "same-classifier"),
+                null
+        );
+        firstFrame.captureLines(
+                firstFrame.beginFeature(0, VanillaCaptureSession.FeatureKind.LEASH, "same-classifier"),
+                singleLine()
+        );
+        long firstId = firstFrame.snapshot().beams().getFirst().id();
+
+        VanillaCaptureSession secondFrame = worldSession(owner, 351L);
+        secondFrame.captureLines(
+                secondFrame.beginFeature(0, VanillaCaptureSession.FeatureKind.LEASH, "same-classifier"),
+                singleLine()
+        );
+        require(secondFrame.snapshot().beams().getFirst().id() == firstId,
+                "a feature that emits no geometry must not consume a same-classifier occurrence");
+    }
+
+    private static void isolatesFeatureSlotsByVanillaOrder() {
+        VanillaCaptureSession.Owner owner = featureOwner(0x00FF_FF04L, "ordered-feature-slots");
+        int baseOrder = VanillaSubmitCaptureContext.stableFeatureOrdinal(
+                owner, 10, 0, "text", 0, 0, 310L
+        );
+        int overlayOrder = VanillaSubmitCaptureContext.stableFeatureOrdinal(
+                owner, 10, 1, "text", 0, 0, 310L
+        );
+        require(baseOrder != overlayOrder, "vanilla order zero and one must occupy independent feature slots");
+        require(VanillaSubmitCaptureContext.stableFeatureOrdinal(
+                        owner, 10, 1, "text", 0, 0, 311L
+                ) == overlayOrder,
+                "a higher-order pass must remain stable when the lower-order pass is absent");
+    }
+
+    private static void keepsDynamicPayloadOutsideFeatureIdentity() {
+        VanillaCaptureSession.Owner owner = featureOwner(0x00FF_FF05L, "dynamic-feature-payload");
+        int originalSlot = VanillaSubmitCaptureContext.stableFeatureOrdinal(
+                owner, 1, 0, "third-person-item", 0, 0, 320L
+        );
+        int changedPayloadSlot = VanillaSubmitCaptureContext.stableFeatureOrdinal(
+                owner, 1, 0, "third-person-item", 0, 0, 321L
+        );
+        require(changedPayloadSlot == originalSlot,
+                "tint, UV, foil, material, pose and vertex revisions must update payload without changing identity");
+
+        int secondPart = VanillaSubmitCaptureContext.stableFeatureOrdinal(
+                owner, 1, 0, "third-person-item", 0, 1, 321L
+        );
+        require(secondPart != changedPayloadSlot,
+                "independent parts of one vanilla submission must retain independent stable slots");
+    }
+
+    private static void rejectsUnboundedSameFrameFeatures() {
+        VanillaCaptureSession.Owner owner = featureOwner(0x00FF_FF06L, "bounded-feature-slots");
+        for (int partOrdinal = 0; partOrdinal < 4_096; partOrdinal++) {
+            require(VanillaSubmitCaptureContext.stableFeatureOrdinal(
+                            owner, 5, 0, "stress-custom-pipeline", 0, partOrdinal, 330L
+                    ) == partOrdinal,
+                    "fresh feature slots must allocate the lowest free stable ordinal");
+        }
+        require(expectFailure(() -> VanillaSubmitCaptureContext.stableFeatureOrdinal(
+                        owner, 5, 0, "stress-custom-pipeline", 0, 4_096, 330L
+                )) instanceof IllegalStateException,
+                "one frame must never alias more features than the encoded 4096-slot namespace");
+    }
+
+    private static VanillaCaptureSession.Owner featureOwner(long stableId, String debugName) {
+        return new VanillaCaptureSession.Owner(
+                VanillaCaptureSession.OwnerKind.ENTITY,
+                stableId,
+                DynamicRenderScene.PrimitiveKind.ENTITY,
+                0x00F0_00F0,
+                debugName
+        );
+    }
+
+    private static VanillaCaptureSession worldSession(VanillaCaptureSession.Owner owner, long epoch) {
+        return new VanillaCaptureSession(
+                owner,
+                camera(),
+                epoch,
+                false,
+                (assetOwner, ordinal, geometry) -> geometry.createAsset(20_000L + ordinal, 1L),
+                VanillaSubmitCaptureContext::stableModelOrdinal,
+                VanillaSubmitCaptureContext::stableFeatureOrdinal
+        );
+    }
+
+    private static VanillaFeatureGeometryExtractor.CapturedLines singleLine() {
+        return new VanillaFeatureGeometryExtractor.CapturedLines(
+                DynamicMeshInstance.AffineTransform.identity(),
+                List.of(new VanillaFeatureGeometryExtractor.LineSegment(
+                        Vec3.ZERO,
+                        new Vec3(1.0D, 0.0D, 0.0D),
+                        0.01F,
+                        0xFFFF_FFFF,
+                        0x00F0_00F0
+                ))
+        );
+    }
+
+    private static net.minecraft.client.model.Model<Object> model() {
+        return new net.minecraft.client.model.Model<>(
+                new net.minecraft.client.model.geom.ModelPart(List.of(), java.util.Map.of()),
+                ignored -> null
+        ) {
+            @Override
+            public void setupAnim(Object state) {
+            }
+        };
+    }
+
+    private static VanillaMaterialPass material() {
+        return new VanillaMaterialPass(
+                0,
+                0xFFFF_FFFF,
+                false,
+                false,
+                RtBlendMode.OPAQUE,
+                0,
+                0,
+                0,
+                false,
+                false,
+                false,
+                DynamicMeshInstance.FaceMaterial.NO_OVERLAY_COORDS,
+                VanillaMaterialPass.UvTransform.identity()
+        );
+    }
+
+    private static void requireNear(float actual, float expected, String message) {
+        if (Math.abs(actual - expected) > 1.0E-5F) {
+            throw new AssertionError(message + ": expected=" + expected + ", actual=" + actual);
+        }
     }
 
     private static CameraRenderState camera() {

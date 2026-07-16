@@ -25,6 +25,7 @@ import net.minecraft.world.phys.Vec3;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtFirstFrontCausalityRecorder;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionBoundarySnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 
@@ -79,6 +80,7 @@ public final class ChunkSectionExtractor {
         Objects.requireNonNull(sectionPos, "sectionPos");
         SectionKey key = new SectionKey(sectionPos.x(), sectionPos.y(), sectionPos.z());
         BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
+        SectionBoundarySnapshot capturedBoundary = extractCompiledBoundary(region, key);
         return extractDenseSection(
                 region,
                 key,
@@ -87,7 +89,113 @@ public final class ChunkSectionExtractor {
                         (key.y() << 4) + y,
                         (key.z() << 4) + z
                 )),
-                "compiledRegion"
+                "compiledRegion",
+                capturedBoundary
+        );
+    }
+
+    /**
+     * Captures only the source coordinates the RT mesher can read outside the
+     * center section. The one-voxel shell owns topology/fluid facts; the
+     * two-voxel shell owns AO/light facts. This is intentionally derived from
+     * the same immutable RenderSectionRegion as the center payload, so no later
+     * neighbor publication can change the input generation behind a CPU build.
+     */
+    private static SectionBoundarySnapshot extractCompiledBoundary(
+            RenderSectionRegion region,
+            SectionKey key
+    ) {
+        int geometrySamples = SectionBoundarySnapshot.geometrySampleCount();
+        int lightSamples = SectionBoundarySnapshot.lightSampleCount();
+        int[] blockStateIds = new int[geometrySamples];
+        int[] fluidBlockStateIds = new int[geometrySamples];
+        int[] fluidTypeIds = new int[geometrySamples];
+        byte[] fluidAmounts = new byte[geometrySamples];
+        byte[] geometryMaterialFlags = new byte[geometrySamples];
+        int[] packedMapColors = new int[lightSamples];
+        byte[] lightEmissions = new byte[lightSamples];
+        byte[] lightMaterialFlags = new byte[lightSamples];
+        byte[] shadeBrightnesses = new byte[lightSamples];
+        Map<BlockState, BlockMaterialFacts> materialFacts = new IdentityHashMap<>();
+        Map<Fluid, Integer> fluidTypeFamilyIds = new IdentityHashMap<>();
+        BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
+
+        for (int y = -2; y <= SectionVoxelSnapshot.SECTION_SIZE + 1; y++) {
+            for (int z = -2; z <= SectionVoxelSnapshot.SECTION_SIZE + 1; z++) {
+                for (int x = -2; x <= SectionVoxelSnapshot.SECTION_SIZE + 1; x++) {
+                    if (!SectionBoundarySnapshot.containsLightCoordinate(x, y, z)) {
+                        continue;
+                    }
+                    blockPos.set((key.x() << 4) + x, (key.y() << 4) + y, (key.z() << 4) + z);
+                    BlockState state = region.getBlockState(blockPos);
+                    if (state == null) {
+                        throw new IllegalStateException("compiled region returned null boundary BlockState at "
+                                + key + " local=(" + x + ", " + y + ", " + z + ")");
+                    }
+                    BlockMaterialFacts facts = materialFacts.computeIfAbsent(
+                            state,
+                            ignored -> boundaryMaterialFacts(state)
+                    );
+                    byte materialFlags = packMaterialFlags(state, region, blockPos, facts);
+                    int lightIndex = SectionBoundarySnapshot.lightSampleIndex(x, y, z);
+                    lightMaterialFlags[lightIndex] = materialFlags;
+
+                    if (!SectionBoundarySnapshot.containsGeometryCoordinate(x, y, z)) {
+                        /*
+                         * VanillaQuadLighting probes the second normal layer
+                         * only to decide AO translucency. Supplying neutral
+                         * light/shade here is exact for that consumer and avoids
+                         * three world/light queries for 2,168 unused samples.
+                         */
+                        shadeBrightnesses[lightIndex] = (byte) 255;
+                        continue;
+                    }
+                    packedMapColors[lightIndex] = SectionVoxelSnapshot.packMapColorAndLight(
+                            SectionVoxelSnapshot.NO_MAP_COLOR,
+                            extractLight(region, LightLayer.SKY, blockPos),
+                            extractLight(region, LightLayer.BLOCK, blockPos)
+                    );
+                    lightEmissions[lightIndex] = facts.lightEmission();
+                    shadeBrightnesses[lightIndex] = packShadeBrightness(state, region, blockPos);
+                    int geometryIndex = SectionBoundarySnapshot.geometrySampleIndex(x, y, z);
+                    blockStateIds[geometryIndex] = facts.blockStateId();
+                    geometryMaterialFlags[geometryIndex] = materialFlags;
+                    FluidState fluid = state.getFluidState();
+                    if (fluid == null || fluid.isEmpty()) {
+                        continue;
+                    }
+                    fluidBlockStateIds[geometryIndex] = Block.getId(fluid.createLegacyBlock());
+                    fluidTypeIds[geometryIndex] = fluidTypeFamilyIds.computeIfAbsent(
+                            fluid.getType(), ChunkSectionExtractor::fluidTypeFamilyId
+                    );
+                    fluidAmounts[geometryIndex] = (byte) clampUnsignedByte(fluid.getAmount());
+                }
+            }
+        }
+        return new SectionBoundarySnapshot(
+                blockStateIds,
+                fluidBlockStateIds,
+                fluidTypeIds,
+                fluidAmounts,
+                geometryMaterialFlags,
+                packedMapColors,
+                lightEmissions,
+                lightMaterialFlags,
+                shadeBrightnesses
+        );
+    }
+
+    private static BlockMaterialFacts boundaryMaterialFacts(BlockState state) {
+        return new BlockMaterialFacts(
+                Block.getId(state),
+                SectionVoxelSnapshot.NO_MAP_COLOR,
+                (byte) clampUnsignedByte(state.getLightEmission()),
+                state.getRenderShape() != RenderShape.INVISIBLE,
+                state.isAir(),
+                legacyLiquidBlock(state),
+                state.canOcclude(),
+                isFluidHeightSolid(state),
+                new BlockTintSource[0]
         );
     }
 
@@ -259,6 +367,16 @@ public final class ChunkSectionExtractor {
             LocalBlockStateSource blockStates,
             String mode
     ) {
+        return extractDenseSection(level, key, blockStates, mode, null);
+    }
+
+    private static SectionVoxelSnapshot extractDenseSection(
+            BlockAndTintGetter level,
+            SectionKey key,
+            LocalBlockStateSource blockStates,
+            String mode,
+            SectionBoundarySnapshot capturedBoundary
+    ) {
             boolean detailedSample = claimDetailedSample(mode);
             long extractionStartNanos = detailedSample ? System.nanoTime() : 0L;
             long stateAndMaterialNanos = 0L;
@@ -426,7 +544,8 @@ public final class ChunkSectionExtractor {
                     materialFlags,
                     shadeBrightnesses,
                     hasOnlyAir,
-                    hasFluid
+                    hasFluid,
+                    capturedBoundary
             );
             long snapshotFreezeNanos = detailedSample
                     ? System.nanoTime() - snapshotFreezeStartNanos

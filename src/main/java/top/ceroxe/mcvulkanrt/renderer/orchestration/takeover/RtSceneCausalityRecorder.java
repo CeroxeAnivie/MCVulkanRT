@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.renderer.orchestration.takeover;
 
 import jdk.jfr.Category;
 import jdk.jfr.Event;
+import jdk.jfr.EventType;
 import jdk.jfr.Label;
 import jdk.jfr.Name;
 import jdk.jfr.StackTrace;
@@ -16,35 +17,30 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicLongArray;
 
 /**
- * Smoke-only, allocation-free causality ring for the complete RT terrain path.
+ * Smoke-only, allocation-free recent-event recorder for the RT terrain path.
  *
  * <p>Minecraft owns frustum relevance and completed-section state, whereas the
  * renderer owns the subsequent immutable snapshot, CPU build, BLAS, TLAS and
  * presentation lifetimes. A missing terrain section can only be diagnosed when
  * those independently-owned transitions share a stable section coordinate and
- * revision. This recorder therefore stores primitive facts in a preallocated
- * ring. It deliberately has no logger, collection, string construction, lock,
- * or file I/O on the producer path. Human-readable text is materialized only
- * once, when smoke asks for a terminal evidence dump.</p>
+ * revision. Exact per-stage totals are kept separately from a preallocated ring
+ * containing only the 64 most recent primitive facts. The producer path has no
+ * logger, collection, string construction, lock, or file I/O. Human-readable
+ * text is materialized only when smoke asks for a terminal evidence dump.</p>
  */
 public final class RtSceneCausalityRecorder {
-    /*
-     * A 32-chunk Minecraft view can publish far more than 32k lifecycle edges
-     * before its first RT front is presented.  Keep the default diagnostic ring
-     * large enough to retain the complete handoff, while leaving normal play at
-     * zero cost because the storage is allocated only when smoke enables it.
-     */
-    private static final int DEFAULT_CAPACITY = 262_144;
-    private static final int MIN_CAPACITY = 8_192;
-    private static final int MAX_CAPACITY = 1_048_576;
-    private static final int DEFAULT_TRACE_EVENTS = 4_096;
-    private static final String CAPACITY_PROPERTY = "mcvulkanrt.takeoverFlightRecorder.capacity";
-    private static final String TRACE_EVENTS_PROPERTY = "mcvulkanrt.takeoverFlightRecorder.traceEvents";
+    private static final int RECENT_EVENT_CAPACITY = 64;
     private static final int STABLE_FRAME_SAMPLE_MASK = 63;
+    private static final long MAX_JFR_EVENTS = positiveLongProperty(
+            "mcvulkanrt.takeoverFlightRecorder.causalityMaxJfrEvents",
+            8_192L
+    );
+    private static final long JFR_OVERFLOW_SAMPLE_MASK = 63L;
     private static final boolean ENABLED = Boolean.getBoolean("mcvulkanrt.takeoverFlightRecorder.enabled");
-    private static final Entry[] ENTRIES = ENABLED ? entries(configuredCapacity()) : new Entry[0];
+    private static final Entry[] ENTRIES = ENABLED ? entries(RECENT_EVENT_CAPACITY) : new Entry[0];
     private static final VarHandle ENTRY_STATE = entryStateHandle();
     private static final AtomicLong NEXT_SEQUENCE = new AtomicLong();
     private static final AtomicLong NEXT_JOIN_SEQUENCE = new AtomicLong();
@@ -56,6 +52,14 @@ public final class RtSceneCausalityRecorder {
     private static final AtomicLong RING_BUSY_DROPS = new AtomicLong();
     private static final AtomicLong SESSION_FIRST_RECORDED_EVENTS = new AtomicLong();
     private static final AtomicLong SESSION_FIRST_RING_BUSY_DROPS = new AtomicLong();
+    private static final AtomicLong JFR_ATTEMPTS = new AtomicLong();
+    private static final AtomicLong JFR_COMMITTED = new AtomicLong();
+    private static final AtomicLong JFR_DROPPED = new AtomicLong();
+    private static final EventType CAUSALITY_EVENT_TYPE = EventType.getEventType(RtCausalityEvent.class);
+    private static final EventType JFR_CAPTURE_LOSS_EVENT_TYPE = EventType.getEventType(RtCausalityCaptureLossEvent.class);
+    private static final AtomicLong SESSION_FIRST_JFR_ATTEMPTS = new AtomicLong();
+    private static final AtomicLong SESSION_FIRST_JFR_COMMITTED = new AtomicLong();
+    private static final AtomicLong SESSION_FIRST_JFR_DROPPED = new AtomicLong();
     private static final AtomicBoolean DUMPED = new AtomicBoolean();
 
     public static final int MC_VISIBLE = 1;
@@ -86,6 +90,9 @@ public final class RtSceneCausalityRecorder {
     public static final int CPU_SUPERSEDED = 26;
     public static final int MINECRAFT_TAKEOVER_ACCEPTED = 27;
     public static final int MINECRAFT_TAKEOVER_REJECTED = 28;
+
+    private static final AtomicLongArray STAGE_EVENTS = new AtomicLongArray(MINECRAFT_TAKEOVER_REJECTED + 1);
+    private static final AtomicLongArray SESSION_FIRST_STAGE_EVENTS = new AtomicLongArray(MINECRAFT_TAKEOVER_REJECTED + 1);
 
     public static final int REASON_NONE = 0;
     public static final int REASON_PRESENTATION_ELIGIBILITY = 1;
@@ -194,6 +201,12 @@ public final class RtSceneCausalityRecorder {
         SESSION_START_NANOS.set(System.nanoTime());
         SESSION_FIRST_RECORDED_EVENTS.set(RECORDED_EVENTS.get());
         SESSION_FIRST_RING_BUSY_DROPS.set(RING_BUSY_DROPS.get());
+        SESSION_FIRST_JFR_ATTEMPTS.set(JFR_ATTEMPTS.get());
+        SESSION_FIRST_JFR_COMMITTED.set(JFR_COMMITTED.get());
+        SESSION_FIRST_JFR_DROPPED.set(JFR_DROPPED.get());
+        for (int stage = MC_VISIBLE; stage <= MINECRAFT_TAKEOVER_REJECTED; stage++) {
+            SESSION_FIRST_STAGE_EVENTS.set(stage, STAGE_EVENTS.get(stage));
+        }
         DUMPED.set(false);
     }
 
@@ -278,7 +291,7 @@ public final class RtSceneCausalityRecorder {
         long last = NEXT_SEQUENCE.get();
         long retainedFirst = Math.max(first, Math.max(1L, last - ENTRIES.length + 1L));
         long sessionStartNanos = SESSION_START_NANOS.get();
-        CoverageAccumulator coverage = new CoverageAccumulator();
+        CoverageAccumulator coverage = new CoverageAccumulator(sessionStageEvents());
         int retained = 0;
         for (long sequence = retainedFirst; sequence <= last; sequence++) {
             Entry entry = ENTRIES[(int) ((sequence - 1L) % ENTRIES.length)];
@@ -286,9 +299,8 @@ public final class RtSceneCausalityRecorder {
                 retained++;
             }
         }
-        int traceEvents = configuredTraceEvents();
-        long traceFirst = Math.max(retainedFirst, last - traceEvents + 1L);
-        StringBuilder trace = new StringBuilder(Math.min(traceEvents, 8_192) * 160);
+        long traceFirst = retainedFirst;
+        StringBuilder trace = new StringBuilder(RECENT_EVENT_CAPACITY * 160);
         int emittedTraceEvents = 0;
         for (long sequence = traceFirst; sequence <= last; sequence++) {
             Entry entry = ENTRIES[(int) ((sequence - 1L) % ENTRIES.length)];
@@ -300,10 +312,14 @@ public final class RtSceneCausalityRecorder {
         long ringBusyDrops = Math.max(0L, RING_BUSY_DROPS.get() - SESSION_FIRST_RING_BUSY_DROPS.get());
         long attempts = Math.max(0L, last - first + 1L);
         long overwritten = Math.max(0L, recorded - retained);
-        boolean retentionComplete = overwritten == 0L && ringBusyDrops == 0L;
-        /* Evidence is emitted on demand; retention and coverage are encoded in the payload. */
+        boolean recentWindowStable = retained == Math.min(recorded, (long) ENTRIES.length)
+                && ringBusyDrops == 0L;
+        long jfrAttempts = Math.max(0L, JFR_ATTEMPTS.get() - SESSION_FIRST_JFR_ATTEMPTS.get());
+        long jfrCommitted = Math.max(0L, JFR_COMMITTED.get() - SESSION_FIRST_JFR_COMMITTED.get());
+        long jfrDropped = Math.max(0L, JFR_DROPPED.get() - SESSION_FIRST_JFR_DROPPED.get());
+        /* Exact totals and bounded recent detail are emitted only on demand. */
         MCVulkanRT.LOGGER.info(
-                "rt scene causality evidence: trigger={}, terminalFrame={}, capacity={}, stableFrameSampleStride={}, attempts={}, recorded={}, retained={}, overwritten={}, ringBusyDrops={}, inFlight={}, traceRetained={}, traceEmitted={}, trace={}",
+                "rt scene causality evidence: trigger={}, terminalFrame={}, recentCapacity={}, stableFrameSampleStride={}, attempts={}, recorded={}, recentRetained={}, detailsOutsideWindow={}, ringBusyDrops={}, inFlight={}, recentWindowStable={}, jfrAttempts={}, jfrCommitted={}, jfrDropped={}, jfrFullFidelityLimit={}, jfrOverflowSampleStride={}, recentEvents={}",
                 trigger,
                 terminalFrameSequence,
                 ENTRIES.length,
@@ -314,22 +330,37 @@ public final class RtSceneCausalityRecorder {
                 overwritten,
                 ringBusyDrops,
                 Math.max(0L, attempts - recorded - ringBusyDrops),
-                Math.max(0L, retained - emittedTraceEvents),
-                emittedTraceEvents,
+                recentWindowStable,
+                jfrAttempts,
+                jfrCommitted,
+                jfrDropped,
+                MAX_JFR_EVENTS,
+                JFR_OVERFLOW_SAMPLE_MASK + 1L,
                 trace
         );
         MCVulkanRT.LOGGER.info(
-                "rt scene causality coverage: trigger={}, terminalFrame={}, retentionComplete={}, {}, missingSamples={}",
+                "rt scene causality coverage: trigger={}, terminalFrame={}, exactStageTotals={}, recentCoverage={}, recentMissingSamples={}",
                 trigger,
                 terminalFrameSequence,
-                retentionComplete,
-                coverage.asLogFragment(),
+                coverage.stageEventsFragment(),
+                coverage.recentCoverageFragment(),
                 coverage.missingSamples()
         );
     }
 
     static long eventCountForTesting() {
         return ENABLED ? Math.max(0L, NEXT_SEQUENCE.get() - SESSION_FIRST_SEQUENCE.get() + 1L) : 0L;
+    }
+
+    static int recentEventCapacityForTesting() {
+        return ENTRIES.length;
+    }
+
+    static long stageEventCountForTesting(int stage) {
+        if (!ENABLED || stage < MC_VISIBLE || stage > MINECRAFT_TAKEOVER_REJECTED) {
+            return 0L;
+        }
+        return Math.max(0L, STAGE_EVENTS.get(stage) - SESSION_FIRST_STAGE_EVENTS.get(stage));
     }
 
     private static void record(
@@ -343,6 +374,9 @@ public final class RtSceneCausalityRecorder {
             int flags
     ) {
         long sequence = NEXT_SEQUENCE.incrementAndGet();
+        if (stage >= MC_VISIBLE && stage <= MINECRAFT_TAKEOVER_REJECTED) {
+            STAGE_EVENTS.incrementAndGet(stage);
+        }
         Entry entry = ENTRIES[(int) ((sequence - 1L) % ENTRIES.length)];
         long observedState = (long) ENTRY_STATE.getVolatile(entry);
         /*
@@ -390,10 +424,10 @@ public final class RtSceneCausalityRecorder {
             long value,
             int flags
     ) {
-        RtCausalityEvent event = new RtCausalityEvent();
-        if (!event.isEnabled()) {
+        if (!reserveJfrEvent(stage)) {
             return;
         }
+        RtCausalityEvent event = new RtCausalityEvent();
         event.sessionId = SESSION_ID.get();
         event.eventSequence = sequence;
         event.stage = stage;
@@ -405,6 +439,7 @@ public final class RtSceneCausalityRecorder {
         event.value = value;
         event.flags = flags;
         event.commit();
+        JFR_COMMITTED.incrementAndGet();
     }
 
     private static void recordJoinEvent(
@@ -426,10 +461,10 @@ public final class RtSceneCausalityRecorder {
         if (!ENABLED) {
             return;
         }
-        RtCausalityEvent event = new RtCausalityEvent();
-        if (!event.isEnabled()) {
+        if (!reserveJfrEvent(stage)) {
             return;
         }
+        RtCausalityEvent event = new RtCausalityEvent();
         event.sessionId = SESSION_ID.get();
         event.eventSequence = NEXT_JOIN_SEQUENCE.incrementAndGet();
         event.stage = stage;
@@ -445,6 +480,46 @@ public final class RtSceneCausalityRecorder {
         event.dynamicTlasRevision = dynamicTlasRevision;
         event.dynamicSceneRevision = dynamicSceneRevision;
         event.reasonCode = reasonCode;
+        event.commit();
+        JFR_COMMITTED.incrementAndGet();
+    }
+
+    /**
+     * JFR is an optional evidence sink, not part of the renderer's correctness
+     * path. Check the recording state before constructing an Event, then keep a
+     * bounded exact window and a sparse overflow sample for long smokes.
+     * Rejections and failures remain full fidelity because they are the facts
+     * needed to explain a missing frame.
+     */
+    private static boolean reserveJfrEvent(int stage) {
+        if (!ENABLED || !CAUSALITY_EVENT_TYPE.isEnabled()) {
+            return false;
+        }
+        long sequence = JFR_ATTEMPTS.incrementAndGet();
+        boolean critical = stage == CPU_FAILED
+                || stage == FRAME_REJECTED
+                || stage == PENDING_REJECTED
+                || stage == MINECRAFT_TAKEOVER_REJECTED;
+        if (critical || sequence <= MAX_JFR_EVENTS
+                || ((sequence - MAX_JFR_EVENTS) & JFR_OVERFLOW_SAMPLE_MASK) == 0L) {
+            return true;
+        }
+        long dropped = JFR_DROPPED.incrementAndGet();
+        if (dropped == 1L || (dropped & (dropped - 1L)) == 0L) {
+            recordJfrCaptureLoss(sequence, dropped);
+        }
+        return false;
+    }
+
+    private static void recordJfrCaptureLoss(long attemptedEvents, long droppedEvents) {
+        if (!JFR_CAPTURE_LOSS_EVENT_TYPE.isEnabled()) {
+            return;
+        }
+        RtCausalityCaptureLossEvent event = new RtCausalityCaptureLossEvent();
+        event.maxEvents = MAX_JFR_EVENTS;
+        event.attemptedEvents = attemptedEvents;
+        event.droppedEventsLowerBound = droppedEvents;
+        event.overflowSampleStride = JFR_OVERFLOW_SAMPLE_MASK + 1L;
         event.commit();
     }
 
@@ -476,25 +551,23 @@ public final class RtSceneCausalityRecorder {
         int reasonCode;
     }
 
-    private static int configuredCapacity() {
-        return boundedPositiveIntProperty(CAPACITY_PROPERTY, DEFAULT_CAPACITY, MIN_CAPACITY, MAX_CAPACITY);
+    @Name("top.ceroxe.mcvulkanrt.RtCausalityCaptureLoss")
+    @Label("MCVulkanRT RT Causality Capture Loss")
+    @Category({"MCVulkanRT", "Renderer", "Causality"})
+    @StackTrace(false)
+    static final class RtCausalityCaptureLossEvent extends Event {
+        long maxEvents;
+        long attemptedEvents;
+        long droppedEventsLowerBound;
+        long overflowSampleStride;
     }
 
-    private static int configuredTraceEvents() {
-        return boundedPositiveIntProperty(TRACE_EVENTS_PROPERTY, DEFAULT_TRACE_EVENTS, 1, ENTRIES.length);
-    }
-
-    private static int boundedPositiveIntProperty(String property, int defaultValue, int minimum, int maximum) {
-        String configured = System.getProperty(property);
-        if (configured == null || configured.isBlank()) {
-            return defaultValue;
+    private static long[] sessionStageEvents() {
+        long[] totals = new long[MINECRAFT_TAKEOVER_REJECTED + 1];
+        for (int stage = MC_VISIBLE; stage <= MINECRAFT_TAKEOVER_REJECTED; stage++) {
+            totals[stage] = Math.max(0L, STAGE_EVENTS.get(stage) - SESSION_FIRST_STAGE_EVENTS.get(stage));
         }
-        try {
-            int value = Integer.parseInt(configured);
-            return value >= minimum && value <= maximum ? value : defaultValue;
-        } catch (NumberFormatException ignored) {
-            return defaultValue;
-        }
+        return totals;
     }
 
     private static Entry[] entries(int capacity) {
@@ -555,6 +628,19 @@ public final class RtSceneCausalityRecorder {
         };
     }
 
+    private static long positiveLongProperty(String property, long defaultValue) {
+        String configured = System.getProperty(property);
+        if (configured == null || configured.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            long value = Long.parseLong(configured);
+            return value > 0L ? value : defaultValue;
+        } catch (NumberFormatException ignored) {
+            return defaultValue;
+        }
+    }
+
     /**
      * Builds the terminal report only after smoke has stopped recording.  No
      * collection is allocated by Minecraft, worker, or Vulkan producer paths.
@@ -579,12 +665,13 @@ public final class RtSceneCausalityRecorder {
                 | stageBit(SECTION_TLAS_BOUND);
 
         private final Map<SectionCoordinate, SectionLifecycle> sections = new HashMap<>();
-        private final long[] stageEvents = new long[MINECRAFT_TAKEOVER_REJECTED + 1];
+        private final long[] stageEvents;
+
+        private CoverageAccumulator(long[] stageEvents) {
+            this.stageEvents = stageEvents;
+        }
 
         private void observe(int stage, int x, int y, int z, long value) {
-            if (stage >= 0 && stage < stageEvents.length) {
-                stageEvents[stage]++;
-            }
             if (x == Integer.MIN_VALUE || x == Integer.MAX_VALUE) {
                 return;
             }
@@ -607,7 +694,7 @@ public final class RtSceneCausalityRecorder {
             }
         }
 
-        private String asLogFragment() {
+        private String recentCoverageFragment() {
             int activeVisible = 0;
             int completeCpuChains = 0;
             int completeRtChains = 0;
@@ -642,7 +729,6 @@ public final class RtSceneCausalityRecorder {
                     + ", emptyCpuMeshes=" + emptyCpuMeshes
                     + ", incompleteCpuChains=" + incompleteCpuChains
                     + ", incompleteRtChains=" + incompleteRtChains
-                    + ", stageEvents=" + stageEventsFragment()
                     + '}';
         }
 

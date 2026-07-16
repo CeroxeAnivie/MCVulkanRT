@@ -235,6 +235,14 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
     private DeferredWorldSceneBind deferredWorldSceneBind;
     private RtScenePublication publishedScene;
     private long latestViewRevision = -1L;
+    /*
+     * Explicit scene-removal provenance survives the asynchronous TLAS build
+     * and descriptor-bind boundary. A mere set contraction is never deletion
+     * evidence: successor views legitimately omit old front sections while
+     * they are still required for fail-closed presentation.
+     */
+    private long worldCoverageContractionAuthorizationGeneration;
+    private long boundWorldCoverageContractionAuthorizationGeneration;
     private long asyncSceneBindSubmissions;
     private long asyncSceneBindCompletions;
     private long asyncSceneBindPollsNotReady;
@@ -666,9 +674,21 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
 
     @Override
     public void acceptViewState(RendererViewState viewState) {
+        acceptViewState(viewState, Set.of());
+    }
+
+    @Override
+    public void acceptViewState(
+            RendererViewState viewState,
+            Set<SectionKey> retainedPresentationSections
+    ) {
         RendererViewState acceptedViewState = Objects.requireNonNull(viewState, "viewState");
+        Set<SectionKey> acceptedRetainedSections = Set.copyOf(Objects.requireNonNull(
+                retainedPresentationSections,
+                "retainedPresentationSections"
+        ));
         latestViewRevision = acceptedViewState.revision();
-        sectionBlasCache.acceptViewState(acceptedViewState);
+        sectionBlasCache.acceptViewState(acceptedViewState, acceptedRetainedSections);
     }
 
     @Override
@@ -678,6 +698,13 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         long stageStartNanos = acceptStartNanos;
         long detailStartNanos;
         RendererFrameCommitPlan commitPlan = update.commitPlan();
+        if (commitPlan.fullResyncRequested()
+                || !commitPlan.removedSections().isEmpty()
+                || !commitPlan.unloadedChunks().isEmpty()) {
+            worldCoverageContractionAuthorizationGeneration = Math.incrementExact(
+                    worldCoverageContractionAuthorizationGeneration
+            );
+        }
         detailStartNanos = System.nanoTime();
         rayTracingPipeline.beginFrameCompletionPoll(update.frameState().sequence());
         acceptFrameTiming.framePoll.record(System.nanoTime() - detailStartNanos);
@@ -893,7 +920,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                         update.backlogSnapshot(),
                         worldSceneDescriptorsCanBeUpdated,
                         forceWorldSceneBind,
-                        pendingWorldTlasUrgencySource
+                        pendingWorldTlasUrgencySource,
+                        worldCoverageContractionAuthorizationGeneration
                         )
                         : null;
         acceptFrameTiming.worldTlasScheduler.record(System.nanoTime() - stageStartNanos);
@@ -1439,6 +1467,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 publishedScene.worldTlas(),
                 update.topLevelAccelerationStructure(),
                 sceneMaterialTable,
+                publishedScene.terrainMaterialCount(),
                 false
         );
         if (!descriptorBinding.advanced()) {
@@ -1475,7 +1504,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             return;
         }
         RtDynamicTlasCache.Update update = dynamicTlasCache.process(
-                dynamicBlasCache.snapshotTlasBuildInput(worldTlasCache.dynamicMaterialOffset())
+                dynamicBlasCache.snapshotTlasBuildInput()
         );
         if (update == null) {
             return;
@@ -1588,6 +1617,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                     publishedScene.worldTlas(),
                     pending.dynamicUpdate().topLevelAccelerationStructure(),
                     sceneMaterialTable,
+                    publishedScene.terrainMaterialCount(),
                     activated.materialBuffersChanged()
             );
             if (!binding.advanced()) {
@@ -2243,12 +2273,9 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             boolean forceCurrentWorldTlas,
             boolean worldSceneDescriptorsCanBeUpdated
     ) {
-        boolean hasExplicitWorldRemoval = !update.commitPlan().removedSections().isEmpty()
-                || !update.commitPlan().unloadedChunks().isEmpty();
-        hasExplicitWorldRemoval |= hasResolvedWorldCoverageContraction(
-                updatedWorldTlas.submittedWithPendingBacklog(),
-                publishedScene.worldSectionKeys(),
-                updatedWorldTlas.sectionKeys()
+        boolean hasExplicitWorldRemoval = coverageContractionAuthorized(
+                updatedWorldTlas.coverageContractionAuthorizationGeneration(),
+                boundWorldCoverageContractionAuthorizationGeneration
         );
         if (shouldProtectBoundWorldSceneCoverage(
                 publishedScene.worldTlas() != null,
@@ -2331,16 +2358,11 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 || !candidateSectionKeys.containsAll(candidateViewSectionKeys);
     }
 
-    static boolean hasResolvedWorldCoverageContraction(
-            boolean submittedWithPendingBacklog,
-            Set<SectionKey> publishedSectionKeys,
-            Set<SectionKey> candidateSectionKeys
-    ) {
-        Objects.requireNonNull(publishedSectionKeys, "publishedSectionKeys");
-        Objects.requireNonNull(candidateSectionKeys, "candidateSectionKeys");
-        return !submittedWithPendingBacklog
-                && !publishedSectionKeys.isEmpty()
-                && !candidateSectionKeys.containsAll(publishedSectionKeys);
+    static boolean coverageContractionAuthorized(long candidateGeneration, long boundGeneration) {
+        if (candidateGeneration < 0L || boundGeneration < 0L) {
+            throw new IllegalArgumentException("coverage contraction generations must not be negative");
+        }
+        return candidateGeneration > boundGeneration;
     }
 
     static boolean isStreamingWorldSceneUpdate(
@@ -2758,7 +2780,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 rayTracingPipeline.bindWorldSceneLazily(
                         updatedWorldTlas.topLevelAccelerationStructure(),
                         publishedScene.dynamicTlas(),
-                        sceneMaterialTable
+                        sceneMaterialTable,
+                        updatedWorldTlas.terrainMaterialCount()
                 );
         if (!descriptorBinding.advanced()) {
             throw new IllegalStateException("transform-only TLAS bind did not advance the descriptor generation");
@@ -2771,6 +2794,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 RtSceneReadiness.READY_REASON,
                 descriptorBinding.previousGeneration()
         );
+        rememberBoundCoverageContractionAuthorization(updatedWorldTlas);
         publishedScene = nextPublication;
         recordBoundWorldTlas(updatedWorldTlas);
         maybeLogWorldTlasBound(
@@ -2854,6 +2878,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                     pending.worldTlasUpdate().topLevelAccelerationStructure(),
                     publishedScene.dynamicTlas(),
                     sceneMaterialTable,
+                    pending.worldTlasUpdate().terrainMaterialCount(),
                     activatedUpload.materialBuffersChanged()
             );
             if (!descriptorBinding.advanced()) {
@@ -2868,6 +2893,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                     pending.bindReason(update),
                     descriptorBinding.previousGeneration()
             );
+            rememberBoundCoverageContractionAuthorization(pending.worldTlasUpdate());
             publishedScene = nextPublication;
             pendingWorldSceneBind = null;
             asyncSceneBindCompletions++;
@@ -2946,6 +2972,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                                 publishedScene.worldTlas(),
                                 publishedScene.dynamicTlas(),
                                 sceneMaterialTable,
+                                publishedScene.terrainMaterialCount(),
                                 true
                         );
                 if (!descriptorBinding.advanced()) {
@@ -3034,6 +3061,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 updatedWorldTlas.topLevelAccelerationStructure(),
                 publishedScene.dynamicTlas(),
                 sceneMaterialTable,
+                updatedWorldTlas.terrainMaterialCount(),
                 materialBuffersChanged
         );
         if (!descriptorBinding.advanced()) {
@@ -3047,6 +3075,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 bindReason,
                 descriptorBinding.previousGeneration()
         );
+        rememberBoundCoverageContractionAuthorization(updatedWorldTlas);
         publishedScene = nextPublication;
         recordBoundWorldTlas(updatedWorldTlas);
         maybeLogWorldTlasBound(updatedWorldTlas.revision(), updatedWorldTlas.instanceCount(), bindReason);
@@ -3089,6 +3118,15 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                     publishedScene.generation()
             );
         }
+    }
+
+    private void rememberBoundCoverageContractionAuthorization(
+            RtWorldTlasCache.WorldTlasUpdate updatedWorldTlas
+    ) {
+        boundWorldCoverageContractionAuthorizationGeneration = Math.max(
+                boundWorldCoverageContractionAuthorizationGeneration,
+                updatedWorldTlas.coverageContractionAuthorizationGeneration()
+        );
     }
 
     private void maybeLogWorldTlasBound(long revision, int instances, String bindReason) {
@@ -3531,7 +3569,10 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
 
     @Override
     public RtCore.NativeTerrainOwnership nativeTerrainOwnership() {
-        return sectionBlasCache.terrainOwnership(publishedScene.worldSectionKeys());
+        return sectionBlasCache.terrainOwnership(
+                publishedScene.worldSectionKeys(),
+                publishedScene.worldTlasRevision()
+        );
     }
 
     @Override

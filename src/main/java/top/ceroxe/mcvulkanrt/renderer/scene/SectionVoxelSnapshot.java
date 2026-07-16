@@ -27,7 +27,8 @@ public record SectionVoxelSnapshot(
         byte[] materialFlags,
         byte[] shadeBrightnesses,
         boolean hasOnlyAir,
-        boolean hasFluid
+        boolean hasFluid,
+        SectionBoundarySnapshot capturedBoundary
 ) {
     public static final int SECTION_SIZE = 16;
     public static final int BLOCKS_PER_SECTION = SECTION_SIZE * SECTION_SIZE * SECTION_SIZE;
@@ -63,6 +64,49 @@ public record SectionVoxelSnapshot(
         lightEmissions = copyByteArray(lightEmissions, "lightEmissions");
         materialFlags = copyByteArray(materialFlags, "materialFlags");
         shadeBrightnesses = copyByteArray(shadeBrightnesses, "shadeBrightnesses");
+    }
+
+    public SectionVoxelSnapshot(
+            SectionKey key,
+            int[] blockStateIds,
+            int[] fluidBlockStateIds,
+            int[] fluidTypeIds,
+            byte[] fluidAmounts,
+            byte[] fluidFlowX,
+            byte[] fluidFlowZ,
+            int[] mapColors,
+            int[] blockTintLayer0Colors,
+            int[] blockTintLayer1Colors,
+            int[] blockTintLayer2Colors,
+            int[] blockTintLayer3Colors,
+            int[] fluidMapColors,
+            byte[] lightEmissions,
+            byte[] materialFlags,
+            byte[] shadeBrightnesses,
+            boolean hasOnlyAir,
+            boolean hasFluid
+    ) {
+        this(
+                key,
+                blockStateIds,
+                fluidBlockStateIds,
+                fluidTypeIds,
+                fluidAmounts,
+                fluidFlowX,
+                fluidFlowZ,
+                mapColors,
+                blockTintLayer0Colors,
+                blockTintLayer1Colors,
+                blockTintLayer2Colors,
+                blockTintLayer3Colors,
+                fluidMapColors,
+                lightEmissions,
+                materialFlags,
+                shadeBrightnesses,
+                hasOnlyAir,
+                hasFluid,
+                null
+        );
     }
 
     public SectionVoxelSnapshot(
@@ -259,7 +303,9 @@ public record SectionVoxelSnapshot(
                 + lightEmissions.length
                 + materialFlags.length
                 + shadeBrightnesses.length;
-        return integerElements * Integer.BYTES + byteElements;
+        return integerElements * Integer.BYTES
+                + byteElements
+                + (capturedBoundary == null ? 0L : capturedBoundary.estimatedRetainedBytes());
     }
 
     public static int packMapColorAndLight(int mapColor, int skyLight, int blockLight) {
@@ -405,6 +451,11 @@ public record SectionVoxelSnapshot(
     }
 
     public boolean hasSameVoxelContent(SectionVoxelSnapshot other) {
+        return hasSameCenterVoxelContent(other) && sameCapturedBoundary(other);
+    }
+
+    /** Exact center payload equality, deliberately excluding the compiled-region halo. */
+    public boolean hasSameCenterVoxelContent(SectionVoxelSnapshot other) {
         if (other == null) {
             return false;
         }
@@ -428,6 +479,10 @@ public record SectionVoxelSnapshot(
     }
 
     public boolean hasSameGeometryContent(SectionVoxelSnapshot other) {
+        return hasSameCenterGeometryContent(other) && sameCapturedBoundary(other);
+    }
+
+    private boolean hasSameCenterGeometryContent(SectionVoxelSnapshot other) {
         if (other == null) {
             return false;
         }
@@ -440,6 +495,43 @@ public record SectionVoxelSnapshot(
                 && logicalByteArrayEquals(fluidFlowX, other.fluidFlowX)
                 && logicalByteArrayEquals(fluidFlowZ, other.fluidFlowZ)
                 && logicalByteArrayEquals(materialFlags, other.materialFlags);
+    }
+
+    public SectionVoxelSnapshot withCapturedBoundary(SectionBoundarySnapshot boundary) {
+        if (capturedBoundary == boundary) {
+            return this;
+        }
+        return new SectionVoxelSnapshot(
+                key,
+                blockStateIds,
+                fluidBlockStateIds,
+                fluidTypeIds,
+                fluidAmounts,
+                fluidFlowX,
+                fluidFlowZ,
+                mapColors,
+                blockTintLayer0Colors,
+                blockTintLayer1Colors,
+                blockTintLayer2Colors,
+                blockTintLayer3Colors,
+                fluidMapColors,
+                lightEmissions,
+                materialFlags,
+                shadeBrightnesses,
+                hasOnlyAir,
+                hasFluid,
+                boundary
+        );
+    }
+
+    private boolean sameCapturedBoundary(SectionVoxelSnapshot other) {
+        if (other == null) {
+            return false;
+        }
+        if (capturedBoundary == null || other.capturedBoundary == null) {
+            return capturedBoundary == other.capturedBoundary;
+        }
+        return capturedBoundary.hasSameContent(other.capturedBoundary);
     }
 
     public long estimatedRetainedBytes() {
@@ -458,7 +550,8 @@ public record SectionVoxelSnapshot(
                 + fluidFlowZ.length
                 + lightEmissions.length
                 + materialFlags.length
-                + shadeBrightnesses.length;
+                + shadeBrightnesses.length
+                + (capturedBoundary == null ? 0L : capturedBoundary.estimatedRetainedBytes());
     }
 
     @Override
@@ -538,10 +631,11 @@ public record SectionVoxelSnapshot(
 
     private static int[] copyIntArray(int[] source, String name) {
         Objects.requireNonNull(source, name);
-        if (source.length != BLOCKS_PER_SECTION) {
-            throw new IllegalArgumentException(name + " length must be " + BLOCKS_PER_SECTION + ", got " + source.length);
+        if (source.length != 1 && source.length != BLOCKS_PER_SECTION) {
+            throw new IllegalArgumentException(name + " length must be 1 or " + BLOCKS_PER_SECTION
+                    + ", got " + source.length);
         }
-        return compressedCopy(source);
+        return source.length == 1 ? Arrays.copyOf(source, 1) : compressedCopy(source);
     }
 
     private static int[] copyBlockTintLayerArray(int[] source, String name) {
@@ -557,10 +651,11 @@ public record SectionVoxelSnapshot(
 
     private static byte[] copyByteArray(byte[] source, String name) {
         Objects.requireNonNull(source, name);
-        if (source.length != BLOCKS_PER_SECTION) {
-            throw new IllegalArgumentException(name + " length must be " + BLOCKS_PER_SECTION + ", got " + source.length);
+        if (source.length != 1 && source.length != BLOCKS_PER_SECTION) {
+            throw new IllegalArgumentException(name + " length must be 1 or " + BLOCKS_PER_SECTION
+                    + ", got " + source.length);
         }
-        return compressedCopy(source);
+        return source.length == 1 ? Arrays.copyOf(source, 1) : compressedCopy(source);
     }
 
     private static int[] compressedCopy(int[] source) {

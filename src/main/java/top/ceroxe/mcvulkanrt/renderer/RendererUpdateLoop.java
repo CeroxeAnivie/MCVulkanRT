@@ -30,6 +30,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 
 /**
  * Renderer 后端的帧末更新入口。
@@ -283,6 +284,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
         );
         Set<SectionKey> foregroundKeys = foregroundSectionKeys.get();
         boolean coalesceForegroundNeighborWork = bootstrapPrewarm || !foregroundKeys.isEmpty();
+        Set<SectionKey> directBuildKeysInFlight = directCpuBuildKeysInFlight();
         SceneUpdateBatch submissionBatch = pendingSceneWork.drainFrame(
                 sectionBudgetThisFrame,
                 frameState,
@@ -292,7 +294,9 @@ public final class RendererUpdateLoop implements AutoCloseable {
                         foregroundKeys,
                         bootstrapPrewarm
                 ),
-                bootstrapPrewarm
+                bootstrapPrewarm,
+                pendingBridgeChunkKeys.get(),
+                directBuildKeysInFlight
         );
         invalidateStaleBuilds(submissionBatch);
         CompletedBuildBatch completedBuildBatch = drainCompletedBuilds(
@@ -501,6 +505,11 @@ public final class RendererUpdateLoop implements AutoCloseable {
 
     public void submitDynamicBeam(DynamicRenderScene.Beam beam) {
         dynamicSceneCollector.submitBeam(beam);
+        submittedDynamicFacts.incrementAndGet();
+    }
+
+    public void submitDynamicBlockDecal(DynamicRenderScene.BlockDecal decal) {
+        dynamicSceneCollector.submitBlockDecal(decal);
         submittedDynamicFacts.incrementAndGet();
     }
 
@@ -1151,6 +1160,19 @@ public final class RendererUpdateLoop implements AutoCloseable {
         return false;
     }
 
+    private Set<SectionKey> directCpuBuildKeysInFlight() {
+        if (sectionBuildGenerations.isEmpty()) {
+            return Set.of();
+        }
+        HashSet<SectionKey> directKeys = new HashSet<>();
+        for (Map.Entry<SectionKey, SectionBuildTicket> entry : sectionBuildGenerations.entrySet()) {
+            if ((entry.getValue().sourceFlags() & SceneUpdateBatch.SOURCE_DIRECT_CONTENT) != 0) {
+                directKeys.add(entry.getKey());
+            }
+        }
+        return directKeys.isEmpty() ? Set.of() : Set.copyOf(directKeys);
+    }
+
     private int completedBuildDrainBudgetThisFrame(boolean bootstrapPrewarm) {
         int completedWaiting = sectionBuildPipeline.completedSectionBuildsWaiting();
         int budget = bootstrapPrewarm ? maxCompletedSectionBuildsPerFrame : adaptiveCompletedSectionBuildsPerFrame;
@@ -1505,7 +1527,11 @@ public final class RendererUpdateLoop implements AutoCloseable {
     }
 
     static final class PendingSceneWork {
+        private static final long STREAMING_NEIGHBOR_QUIET_NANOS = 32_000_000L;
+        private static final long STREAMING_NEIGHBOR_MAX_DEFER_NANOS = 250_000_000L;
+
         private final SectionSnapshotLookup snapshotLookup;
+        private final LongSupplier nanoClock;
         private final LinkedHashMap<SectionKey, PendingSnapshot> pendingSnapshots = new LinkedHashMap<>();
         private final LinkedHashMap<SectionKey, Integer> pendingRemovedSections = new LinkedHashMap<>();
         private final LinkedHashMap<ChunkKey, Integer> pendingUnloadedChunks = new LinkedHashMap<>();
@@ -1522,11 +1548,20 @@ public final class RendererUpdateLoop implements AutoCloseable {
         private long totalFullResyncRequests;
 
         PendingSceneWork() {
-            this(null);
+            this(null, System::nanoTime);
         }
 
         private PendingSceneWork(SectionSnapshotLookup snapshotLookup) {
+            this(snapshotLookup, System::nanoTime);
+        }
+
+        PendingSceneWork(LongSupplier nanoClock) {
+            this(null, nanoClock);
+        }
+
+        private PendingSceneWork(SectionSnapshotLookup snapshotLookup, LongSupplier nanoClock) {
             this.snapshotLookup = snapshotLookup;
+            this.nanoClock = Objects.requireNonNull(nanoClock, "nanoClock");
         }
 
         static PendingSceneWork sceneBacked(SceneDatabase sceneDatabase) {
@@ -1560,6 +1595,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 pendingUnloadedChunks.merge(key, batch.batchSourceFlags(), (left, right) -> left | right);
             }
 
+            long updateNanos = batch.sectionSnapshots().isEmpty() ? 0L : nanoClock.getAsLong();
             for (SectionVoxelSnapshot snapshot : batch.sectionSnapshots().values()) {
                 pendingRemovedSections.remove(snapshot.key());
                 PendingSnapshot previous = pendingSnapshots.get(snapshot.key());
@@ -1574,7 +1610,13 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 }
                 pendingSnapshots.put(
                         snapshot.key(),
-                        new PendingSnapshot(snapshotLookup == null ? snapshot : null, sequence, sourceFlags)
+                        new PendingSnapshot(
+                                snapshotLookup == null ? snapshot : null,
+                                sequence,
+                                sourceFlags,
+                                previous == null ? updateNanos : previous.firstQueuedNanos(),
+                                updateNanos
+                        )
                 );
                 RtForegroundAdmissionFlightRecorder.recordSection(
                         snapshot.key(),
@@ -1622,10 +1664,34 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 boolean directBuildInFlight,
                 boolean includeBackgroundDirect
         ) {
+            return drainFrame(
+                    maxSectionSnapshots,
+                    frameState,
+                    foregroundKeys,
+                    directFirst,
+                    directBuildInFlight,
+                    includeBackgroundDirect,
+                    Set.of(),
+                    Set.of()
+            );
+        }
+
+        SceneUpdateBatch drainFrame(
+                int maxSectionSnapshots,
+                RendererFrameState frameState,
+                Set<SectionKey> foregroundKeys,
+                boolean directFirst,
+                boolean directBuildInFlight,
+                boolean includeBackgroundDirect,
+                Set<ChunkKey> unsettledStreamingChunks,
+                Set<SectionKey> directBuildKeysInFlight
+        ) {
             if (maxSectionSnapshots < 0) {
                 throw new IllegalArgumentException("maxSectionSnapshots must not be negative");
             }
             Objects.requireNonNull(foregroundKeys, "foregroundKeys");
+            Objects.requireNonNull(unsettledStreamingChunks, "unsettledStreamingChunks");
+            Objects.requireNonNull(directBuildKeysInFlight, "directBuildKeysInFlight");
 
             Map<SectionKey, SectionVoxelSnapshot> selectedSnapshots = new LinkedHashMap<>();
             Map<SectionKey, Integer> selectedSectionSourceFlags = new LinkedHashMap<>();
@@ -1636,7 +1702,9 @@ public final class RendererUpdateLoop implements AutoCloseable {
                     foregroundKeys,
                     directFirst,
                     directBuildInFlight,
-                    includeBackgroundDirect
+                    includeBackgroundDirect,
+                    unsettledStreamingChunks,
+                    directBuildKeysInFlight
             );
             Set<SectionKey> selectedKeySet = Set.copyOf(selectedKeys);
             for (SectionKey foregroundKey : foregroundKeys) {
@@ -1779,6 +1847,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 requeued.put(snapshot.key(), snapshot);
             }
             LinkedHashMap<SectionKey, PendingSnapshot> requeuedPending = new LinkedHashMap<>();
+            long updateNanos = nanoClock.getAsLong();
             for (Map.Entry<SectionKey, SectionVoxelSnapshot> entry : requeued.entrySet()) {
                 PendingSnapshot previous = pendingSnapshots.get(entry.getKey());
                 int mergedSourceFlags = sourceLookup.sourceFlagsForSection(entry.getKey());
@@ -1790,7 +1859,9 @@ public final class RendererUpdateLoop implements AutoCloseable {
                         new PendingSnapshot(
                                 snapshotLookup == null ? entry.getValue() : null,
                                 requeuedPending.size() + 1L,
-                                mergedSourceFlags
+                                mergedSourceFlags,
+                                previous == null ? updateNanos : previous.firstQueuedNanos(),
+                                updateNanos
                         )
                 );
             }
@@ -1801,7 +1872,9 @@ public final class RendererUpdateLoop implements AutoCloseable {
                             new PendingSnapshot(
                                     entry.getValue().snapshot(),
                                     requeuedPending.size() + 1L,
-                                    entry.getValue().sourceFlags()
+                                    entry.getValue().sourceFlags(),
+                                    entry.getValue().firstQueuedNanos(),
+                                    entry.getValue().lastUpdatedNanos()
                             )
                     );
                 }
@@ -1854,12 +1927,15 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 Set<SectionKey> foregroundKeys,
                 boolean directFirst,
                 boolean directBuildInFlight,
-                boolean includeBackgroundDirect
+                boolean includeBackgroundDirect,
+                Set<ChunkKey> unsettledStreamingChunks,
+                Set<SectionKey> directBuildKeysInFlight
         ) {
             int selectedCount = Math.min(maxSectionSnapshots, pendingSnapshots.size());
             if (selectedCount <= 0) {
                 return List.of();
             }
+            long selectionNanos = nanoClock.getAsLong();
 
             /*
              * The initial RT front is a transaction over the Minecraft-published
@@ -1884,7 +1960,14 @@ public final class RendererUpdateLoop implements AutoCloseable {
                     if (selected.size() >= selectedCount) {
                         break;
                     }
-                    if (pendingSnapshots.containsKey(key)) {
+                    PendingSnapshot pending = pendingSnapshots.get(key);
+                    if (pending != null && !deferStreamingNeighbor(
+                            key,
+                            pending,
+                            unsettledStreamingChunks,
+                            directBuildKeysInFlight,
+                            selectionNanos
+                    )) {
                         selected.add(key);
                     }
                 }
@@ -1895,17 +1978,35 @@ public final class RendererUpdateLoop implements AutoCloseable {
 
             RendererFrameState effectiveFrameState = frameState == null ? RendererFrameState.unavailable() : frameState;
             if (!effectiveFrameState.valid() || pendingSnapshots.size() <= selectedCount) {
-                addOldestPendingSnapshotKeys(selected, selectedCount);
+                addOldestPendingSnapshotKeys(
+                        selected,
+                        selectedCount,
+                        unsettledStreamingChunks,
+                        directBuildKeysInFlight,
+                        selectionNanos
+                );
                 return new ArrayList<>(selected);
             }
 
             cameraPriorityDrainFrames++;
             // Keep a small FIFO escape hatch so distant terrain still converges while the camera keeps moving.
-            addOldestPendingSnapshotKeys(selected, fairDrainSlots(selectedCount));
+            addOldestPendingSnapshotKeys(
+                    selected,
+                    fairDrainSlots(selectedCount),
+                    unsettledStreamingChunks,
+                    directBuildKeysInFlight,
+                    selectionNanos
+            );
 
             List<Map.Entry<SectionKey, PendingSnapshot>> prioritized = new ArrayList<>(pendingSnapshots.size());
             for (Map.Entry<SectionKey, PendingSnapshot> entry : pendingSnapshots.entrySet()) {
-                if (!selected.contains(entry.getKey())) {
+                if (!selected.contains(entry.getKey()) && !deferStreamingNeighbor(
+                        entry.getKey(),
+                        entry.getValue(),
+                        unsettledStreamingChunks,
+                        directBuildKeysInFlight,
+                        selectionNanos
+                )) {
                     prioritized.add(entry);
                 }
             }
@@ -1943,15 +2044,102 @@ public final class RendererUpdateLoop implements AutoCloseable {
         }
 
         private void addOldestPendingSnapshotKeys(Set<SectionKey> selected, int count) {
+            addOldestPendingSnapshotKeys(selected, count, Set.of(), Set.of(), nanoClock.getAsLong());
+        }
+
+        private void addOldestPendingSnapshotKeys(
+                Set<SectionKey> selected,
+                int count,
+                Set<ChunkKey> unsettledStreamingChunks,
+                Set<SectionKey> directBuildKeysInFlight,
+                long selectionNanos
+        ) {
             if (count <= 0) {
                 return;
             }
-            for (SectionKey key : pendingSnapshots.keySet()) {
+            for (Map.Entry<SectionKey, PendingSnapshot> entry : pendingSnapshots.entrySet()) {
                 if (selected.size() >= count || selected.size() >= pendingSnapshots.size()) {
                     return;
                 }
-                selected.add(key);
+                if (!deferStreamingNeighbor(
+                        entry.getKey(),
+                        entry.getValue(),
+                        unsettledStreamingChunks,
+                        directBuildKeysInFlight,
+                        selectionNanos
+                )) {
+                    selected.add(entry.getKey());
+                }
             }
+        }
+
+        /**
+         * Streaming inserts arrive as a wave of immutable section snapshots.
+         * A neighbor-only rebuild is useful only after its local 3x3x3 source
+         * neighborhood reaches the latest revision. Keep one replaceable slot
+         * while adjacent bridge/direct work is unresolved; direct mutations do
+         * not satisfy the pure-streaming predicate and remain immediate.
+         */
+        private boolean deferStreamingNeighbor(
+                SectionKey key,
+                PendingSnapshot pending,
+                Set<ChunkKey> unsettledStreamingChunks,
+                Set<SectionKey> directBuildKeysInFlight,
+                long selectionNanos
+        ) {
+            int sourceFlags = pending.sourceFlags();
+            int pureStreamingNeighborFlags = SceneUpdateBatch.SOURCE_CHUNK_STREAMING
+                    | SceneUpdateBatch.SOURCE_NEIGHBOR_DEPENDENCY;
+            if ((sourceFlags & pureStreamingNeighborFlags) != pureStreamingNeighborFlags
+                    || (sourceFlags & ~pureStreamingNeighborFlags) != 0) {
+                return false;
+            }
+            if (elapsedNanos(selectionNanos, pending.firstQueuedNanos())
+                    >= STREAMING_NEIGHBOR_MAX_DEFER_NANOS) {
+                return false;
+            }
+            for (ChunkKey chunk : unsettledStreamingChunks) {
+                if (withinStreamingNeighborhood(key, chunk)) {
+                    return true;
+                }
+            }
+            for (SectionKey directKey : directBuildKeysInFlight) {
+                if (withinStreamingNeighborhood(key, directKey)) {
+                    return true;
+                }
+            }
+            for (Map.Entry<SectionKey, PendingSnapshot> entry : pendingSnapshots.entrySet()) {
+                if ((entry.getValue().sourceFlags() & SceneUpdateBatch.SOURCE_DIRECT_CONTENT) != 0
+                        && withinStreamingNeighborhood(key, entry.getKey())) {
+                    return true;
+                }
+            }
+            return elapsedNanos(selectionNanos, pending.lastUpdatedNanos())
+                    < STREAMING_NEIGHBOR_QUIET_NANOS;
+        }
+
+        static long streamingNeighborQuietNanosForTesting() {
+            return STREAMING_NEIGHBOR_QUIET_NANOS;
+        }
+
+        static long streamingNeighborMaxDeferNanosForTesting() {
+            return STREAMING_NEIGHBOR_MAX_DEFER_NANOS;
+        }
+
+        private static long elapsedNanos(long nowNanos, long thenNanos) {
+            long elapsed = nowNanos - thenNanos;
+            return elapsed < 0L ? 0L : elapsed;
+        }
+
+        private static boolean withinStreamingNeighborhood(SectionKey center, SectionKey candidate) {
+            return Math.abs((long) center.x() - candidate.x()) <= 1L
+                    && Math.abs((long) center.y() - candidate.y()) <= 1L
+                    && Math.abs((long) center.z() - candidate.z()) <= 1L;
+        }
+
+        private static boolean withinStreamingNeighborhood(SectionKey center, ChunkKey candidate) {
+            return Math.abs((long) center.x() - candidate.x()) <= 1L
+                    && Math.abs((long) center.z() - candidate.z()) <= 1L;
         }
 
         private int fairDrainSlots(int selectedCount) {
@@ -1974,13 +2162,25 @@ public final class RendererUpdateLoop implements AutoCloseable {
         private void renumberPendingSnapshots() {
             long sequence = 1L;
             for (Map.Entry<SectionKey, PendingSnapshot> entry : pendingSnapshots.entrySet()) {
-                entry.setValue(new PendingSnapshot(entry.getValue().snapshot(), sequence++, entry.getValue().sourceFlags()));
+                entry.setValue(new PendingSnapshot(
+                        entry.getValue().snapshot(),
+                        sequence++,
+                        entry.getValue().sourceFlags(),
+                        entry.getValue().firstQueuedNanos(),
+                        entry.getValue().lastUpdatedNanos()
+                ));
             }
             nextPendingSequence = sequence;
         }
     }
 
-    private record PendingSnapshot(SectionVoxelSnapshot snapshot, long sequence, int sourceFlags) {
+    private record PendingSnapshot(
+            SectionVoxelSnapshot snapshot,
+            long sequence,
+            int sourceFlags,
+            long firstQueuedNanos,
+            long lastUpdatedNanos
+    ) {
         private PendingSnapshot {
             if (sequence <= 0L) {
                 throw new IllegalArgumentException("sequence must be positive");

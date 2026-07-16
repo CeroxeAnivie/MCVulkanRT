@@ -2,19 +2,26 @@ package top.ceroxe.mcvulkanrt.bridge;
 
 import com.mojang.blaze3d.pipeline.BlendFunction;
 import com.mojang.blaze3d.vertex.PoseStack;
+import net.minecraft.client.model.Model;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.renderer.ShaderDefines;
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.core.Direction;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
+import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialPass;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAsset;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAssetIdAllocator;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
+import top.ceroxe.mcvulkanrt.renderer.rt.material.RtBlendMode;
 
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -30,9 +37,12 @@ public final class VanillaModelRenderStateAdapterSelfTest {
     public static void main(String[] args) {
         cachesImmutableCubeGeometryByIdentity();
         preservesHierarchyAndWorldCoordinates();
-        removesCameraRotationFromWorldCapture();
+        preservesCameraRelativeWorldSubmission();
+        reconstructsFirstPersonModelViewSubmission();
         preservesVisibilityAndZeroScaleSemantics();
+        preservesCubeOrdinalsAcrossVisibilityChanges();
         preservesPerInstanceMaterialAndUvState();
+        projectsCrumblingDecalUvLikeVanilla();
         classifiesShaderDefinesWithoutRenderTypeNames();
         preservesExactVanillaBlendEquations();
         sustainsSharedCubeAnimationPressure();
@@ -86,8 +96,7 @@ public final class VanillaModelRenderStateAdapterSelfTest {
         Vec3 camera = new Vec3(100.0D, 60.0D, 20.0D);
         PoseStack worldPose = VanillaModelRenderStateAdapter.worldPose(
                 submitPose.last().copy(),
-                camera,
-                new Matrix4f()
+                camera
         );
         ArrayList<VanillaModelRenderStateAdapter.CapturedCube> captured = new ArrayList<>();
         VanillaModelRenderStateAdapter.capturePartTree(
@@ -115,33 +124,54 @@ public final class VanillaModelRenderStateAdapterSelfTest {
                 "child path must preserve vanilla hierarchy identity");
     }
 
-    private static void removesCameraRotationFromWorldCapture() {
-        Vec3 camera = new Vec3(100.0D, 60.0D, 20.0D);
+    private static void preservesCameraRelativeWorldSubmission() {
+        Vec3 cameraPosition = new Vec3(100.0D, 60.0D, 20.0D);
         Matrix4f firstViewRotation = new Matrix4f().rotateY((float) Math.toRadians(25.0D));
         Matrix4f secondViewRotation = new Matrix4f().rotateY((float) Math.toRadians(-70.0D));
         Matrix4f worldObject = new Matrix4f().translation(132.0F, 68.0F, -14.0F);
 
         PoseStack firstSubmit = new PoseStack();
-        firstSubmit.mulPose(firstViewRotation);
         firstSubmit.translate(32.0F, 8.0F, -34.0F);
         PoseStack secondSubmit = new PoseStack();
-        secondSubmit.mulPose(secondViewRotation);
         secondSubmit.translate(32.0F, 8.0F, -34.0F);
 
-        Matrix4f firstWorld = new Matrix4f(VanillaModelRenderStateAdapter.worldPose(
-                firstSubmit.last().copy(),
-                camera,
-                firstViewRotation
-        ).last().pose());
-        Matrix4f secondWorld = new Matrix4f(VanillaModelRenderStateAdapter.worldPose(
-                secondSubmit.last().copy(),
-                camera,
-                secondViewRotation
-        ).last().pose());
-        requireMatrixNear(firstWorld, worldObject,
-                "inverse view rotation must restore the original object-to-world transform");
-        requireMatrixNear(secondWorld, worldObject,
-                "camera yaw must not alter a stationary RT TLAS instance transform");
+        DynamicMeshInstance.AffineTransform firstWorld = VanillaModelRenderStateAdapter.worldTransform(
+                affine(firstSubmit.last().pose()),
+                camera(cameraPosition, firstViewRotation),
+                new Matrix4f(),
+                VanillaModelRenderStateAdapter.SubmitTransformSpace.CAMERA_RELATIVE_WORLD
+        );
+        DynamicMeshInstance.AffineTransform secondWorld = VanillaModelRenderStateAdapter.worldTransform(
+                affine(secondSubmit.last().pose()),
+                camera(cameraPosition, secondViewRotation),
+                new Matrix4f(),
+                VanillaModelRenderStateAdapter.SubmitTransformSpace.CAMERA_RELATIVE_WORLD
+        );
+        assertTransform(firstWorld, worldObject,
+                "world submission must restore camera-relative translation without applying view rotation");
+        assertTransform(secondWorld, worldObject,
+                "camera yaw must not alter a world-space RT TLAS instance transform");
+    }
+
+    private static void reconstructsFirstPersonModelViewSubmission() {
+        Vec3 cameraPosition = new Vec3(100.0D, 60.0D, 20.0D);
+        Matrix4f viewRotation = new Matrix4f().rotateY((float) Math.toRadians(35.0D));
+        Matrix4f modelView = new Matrix4f(viewRotation).rotateX((float) Math.toRadians(-8.0D));
+        Matrix4f handTransform = new Matrix4f().translation(0.4F, -0.3F, -1.2F);
+        Matrix4f submitTransform = new Matrix4f(modelView).invert().mul(handTransform);
+        Matrix4f expected = new Matrix4f()
+                .translation(100.0F, 60.0F, 20.0F)
+                .mul(new Matrix4f(viewRotation).invert())
+                .mul(handTransform);
+
+        DynamicMeshInstance.AffineTransform actual = VanillaModelRenderStateAdapter.worldTransform(
+                affine(submitTransform),
+                camera(cameraPosition, viewRotation),
+                modelView,
+                VanillaModelRenderStateAdapter.SubmitTransformSpace.MODEL_VIEW_RELATIVE
+        );
+        assertTransform(actual, expected,
+                "first-person submission must preserve model-view composition during camera-to-world reconstruction");
     }
 
     private static void preservesVisibilityAndZeroScaleSemantics() {
@@ -179,17 +209,55 @@ public final class VanillaModelRenderStateAdapterSelfTest {
         require(capture(zeroScale).isEmpty(), "zero-scale vanilla parts must not create singular TLAS instances");
     }
 
+    private static void preservesCubeOrdinalsAcrossVisibilityChanges() {
+        ModelPart firstPart = new ModelPart(List.of(cube()), Map.of());
+        ModelPart secondPart = new ModelPart(List.of(cube()), Map.of());
+        LinkedHashMap<String, ModelPart> children = new LinkedHashMap<>();
+        children.put("first", firstPart);
+        children.put("second", secondPart);
+        ModelPart root = new ModelPart(List.of(), children);
+        root.skipDraw = true;
+        Model<Object> model = new Model<>(root, ignored -> (RenderType) null) {
+            @Override
+            public void setupAnim(Object state) {
+            }
+        };
+
+        ArrayList<Integer> visibleOrdinals = captureOrdinals(model);
+        require(visibleOrdinals.equals(List.of(0, 1)),
+                "fully visible model tree must assign static depth-first cube ordinals");
+        firstPart.visible = false;
+        ArrayList<Integer> culledOrdinals = captureOrdinals(model);
+        require(culledOrdinals.equals(List.of(1)),
+                "hiding an earlier bone must not renumber surviving persistent RT instances");
+    }
+
+    private static ArrayList<Integer> captureOrdinals(Model<?> model) {
+        PoseStack submitPose = new PoseStack();
+        ArrayList<Integer> ordinals = new ArrayList<>();
+        VanillaModelRenderStateAdapter.captureInto(
+                model,
+                new Object(),
+                submitPose.last().copy(),
+                camera(),
+                new Matrix4f(),
+                material(),
+                (asset, transform, materials, cubeOrdinal) -> ordinals.add(cubeOrdinal)
+        );
+        return ordinals;
+    }
+
     private static void preservesPerInstanceMaterialAndUvState() {
         ModelPart.Cube cube = cube();
-        VanillaModelRenderStateAdapter.UvTransform uvTransform =
+        VanillaMaterialPass.UvTransform uvTransform =
                 VanillaModelMaterialResolver.uvTransform(new Matrix4f().translation(0.25F, -0.5F, 0.0F));
-        VanillaModelRenderStateAdapter.MaterialPass material =
-                new VanillaModelRenderStateAdapter.MaterialPass(
+        VanillaMaterialPass material =
+                new VanillaMaterialPass(
                         37,
                         0xCC33_2211,
                         true,
                         true,
-                        DynamicMeshInstance.BlendMode.OPAQUE,
+                        RtBlendMode.OPAQUE,
                         12,
                         2,
                         0xFF44_3322,
@@ -221,6 +289,35 @@ public final class VanillaModelRenderStateAdapterSelfTest {
                 "model UV transform must be evaluated without changing geometry identity");
     }
 
+    private static void projectsCrumblingDecalUvLikeVanilla() {
+        ModelPart.Cube cube = cube();
+        PoseStack cameraPoseStack = new PoseStack();
+        cameraPoseStack.translate(12.0F, -3.0F, 7.0F);
+        VanillaModelRenderStateAdapter.DecalProjection projection =
+                VanillaModelRenderStateAdapter.DecalProjection.from(cameraPoseStack.last().copy(), 41);
+        PoseStack submitPose = new PoseStack();
+        submitPose.translate(12.0F, -3.0F, 7.0F);
+        List<DynamicMeshInstance.FaceMaterial> captured = new ArrayList<>();
+        VanillaModelRenderStateAdapter.captureInto(
+                new SingleCubeModel(cube),
+                new Object(),
+                submitPose.last().copy(),
+                camera(),
+                new Matrix4f(),
+                material(),
+                projection,
+                (asset, transform, materials, cubeIndex) -> captured.addAll(materials)
+        );
+        require(captured.size() == cube.polygons.length,
+                "crumbling projection must attach one decal layer to every captured face");
+        for (DynamicMeshInstance.FaceMaterial material : captured) {
+            require(material.decal().present() && material.decal().textureId() == 41,
+                    "crumbling projection must preserve the selected vanilla destroy texture");
+            require(material.decal().fractionalBits() > 0,
+                    "crumbling decal UVs must retain sub-texel fixed-point precision");
+        }
+    }
+
     private static void classifiesShaderDefinesWithoutRenderTypeNames() {
         ShaderDefines defines = ShaderDefines.builder()
                 .define("ALPHA_CUTOUT", "0.1")
@@ -236,23 +333,23 @@ public final class VanillaModelRenderStateAdapterSelfTest {
 
     private static void preservesExactVanillaBlendEquations() {
         require(VanillaModelMaterialResolver.classifyBlendFunction(Optional.empty())
-                        == DynamicMeshInstance.BlendMode.OPAQUE,
+                        == RtBlendMode.OPAQUE,
                 "a pipeline without blending must remain opaque");
         require(VanillaModelMaterialResolver.classifyBlendFunction(Optional.of(BlendFunction.TRANSLUCENT))
-                        == DynamicMeshInstance.BlendMode.TRANSLUCENT,
+                        == RtBlendMode.TRANSLUCENT,
                 "straight-alpha translucency must retain its equation");
         require(VanillaModelMaterialResolver.classifyBlendFunction(
                         Optional.of(BlendFunction.TRANSLUCENT_PREMULTIPLIED_ALPHA))
-                        == DynamicMeshInstance.BlendMode.PREMULTIPLIED_ALPHA,
+                        == RtBlendMode.PREMULTIPLIED_ALPHA,
                 "premultiplied-alpha translucency must not collapse into straight alpha");
         require(VanillaModelMaterialResolver.classifyBlendFunction(Optional.of(BlendFunction.ADDITIVE))
-                        == DynamicMeshInstance.BlendMode.ADDITIVE,
+                        == RtBlendMode.ADDITIVE,
                 "additive material passes must remain additive");
         require(VanillaModelMaterialResolver.classifyBlendFunction(Optional.of(BlendFunction.LIGHTNING))
-                        == DynamicMeshInstance.BlendMode.LIGHTNING,
+                        == RtBlendMode.LIGHTNING,
                 "source-alpha additive lightning must remain distinct from one-plus-one additive");
         require(VanillaModelMaterialResolver.classifyBlendFunction(Optional.of(BlendFunction.GLINT))
-                        == DynamicMeshInstance.BlendMode.OPAQUE,
+                        == RtBlendMode.OPAQUE,
                 "glint remains a foil layer rather than replacing the base blend mode");
     }
 
@@ -308,7 +405,7 @@ public final class VanillaModelRenderStateAdapterSelfTest {
 
     private static List<VanillaModelRenderStateAdapter.CapturedCube> capture(
             VanillaModelRenderStateAdapter.PartNode root,
-            VanillaModelRenderStateAdapter.MaterialPass material
+            VanillaMaterialPass material
     ) {
         ArrayList<VanillaModelRenderStateAdapter.CapturedCube> captured = new ArrayList<>();
         VanillaModelRenderStateAdapter.capturePartTree(
@@ -321,13 +418,13 @@ public final class VanillaModelRenderStateAdapterSelfTest {
         return List.copyOf(captured);
     }
 
-    private static VanillaModelRenderStateAdapter.MaterialPass material() {
-        return new VanillaModelRenderStateAdapter.MaterialPass(
+    private static VanillaMaterialPass material() {
+        return new VanillaMaterialPass(
                 0,
                 0xFFFF_FFFF,
                 false,
                 false,
-                DynamicMeshInstance.BlendMode.OPAQUE,
+                RtBlendMode.OPAQUE,
                 0,
                 0,
                 0,
@@ -335,8 +432,19 @@ public final class VanillaModelRenderStateAdapterSelfTest {
                 false,
                 false,
                 DynamicMeshInstance.FaceMaterial.NO_OVERLAY_COORDS,
-                VanillaModelRenderStateAdapter.UvTransform.identity()
+                VanillaMaterialPass.UvTransform.identity()
         );
+    }
+
+    private static CameraRenderState camera() {
+        return camera(Vec3.ZERO, new Matrix4f());
+    }
+
+    private static CameraRenderState camera(Vec3 position, Matrix4f viewRotation) {
+        CameraRenderState camera = new CameraRenderState();
+        camera.pos = position;
+        camera.viewRotationMatrix = new Matrix4f(viewRotation);
+        return camera;
     }
 
     private static ModelPart.Cube cube() {
@@ -372,6 +480,14 @@ public final class VanillaModelRenderStateAdapterSelfTest {
         for (int index = 0; index < values.length; index++) {
             requireNear(actual.value(index), values[index], message + " element=" + index);
         }
+    }
+
+    private static DynamicMeshInstance.AffineTransform affine(Matrix4f matrix) {
+        return new DynamicMeshInstance.AffineTransform(
+                matrix.m00(), matrix.m10(), matrix.m20(), matrix.m30(),
+                matrix.m01(), matrix.m11(), matrix.m21(), matrix.m31(),
+                matrix.m02(), matrix.m12(), matrix.m22(), matrix.m32()
+        );
     }
 
     private static void requireNear(float actual, float expected, String message) {
@@ -412,6 +528,16 @@ public final class VanillaModelRenderStateAdapterSelfTest {
         @Override
         public void applyTransform(PoseStack poseStack) {
             transform.accept(poseStack);
+        }
+    }
+
+    private static final class SingleCubeModel extends Model<Object> {
+        private SingleCubeModel(ModelPart.Cube cube) {
+            super(new ModelPart(List.of(cube), Map.of()), ignored -> (RenderType) null);
+        }
+
+        @Override
+        public void setupAnim(Object state) {
         }
     }
 }

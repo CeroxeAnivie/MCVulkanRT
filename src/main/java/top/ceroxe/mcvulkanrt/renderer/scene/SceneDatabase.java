@@ -661,6 +661,39 @@ public final class SceneDatabase {
     }
 
     /**
+     * Classifies a complete source request under one database generation.
+     *
+     * <p>The Minecraft bridge evaluates thousands of visible sections at a
+     * time. Acquiring this database's query lock once per section both obscures
+     * the generation boundary and turns a read-only classification into a
+     * main-thread lock/hash hot path. Returning the exact missing subset keeps
+     * the bridge's scheduling policy outside the database while giving that
+     * policy one coherent resident-source view.</p>
+     */
+    public Set<SectionKey> missingResidentSectionSources(Set<SectionKey> requestedSectionKeys) {
+        Objects.requireNonNull(requestedSectionKeys, "requestedSectionKeys");
+        if (requestedSectionKeys.isEmpty()) {
+            return Set.of();
+        }
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.QUERY);
+        try {
+            Set<SectionKey> missing = null;
+            for (SectionKey key : requestedSectionKeys) {
+                Objects.requireNonNull(key, "requested section key");
+                if (!sectionSnapshots.containsKey(key)) {
+                    if (missing == null) {
+                        missing = new HashSet<>();
+                    }
+                    missing.add(key);
+                }
+            }
+            return missing == null ? Set.of() : Set.copyOf(missing);
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.QUERY, stamp);
+        }
+    }
+
+    /**
      * Returns the latest renderer-owned generation for deferred worker submission.
      * The pending scheduler stores only section identity and ordering metadata, so
      * this lookup prevents a second long-lived copy of every 16x16x16 voxel payload.
@@ -835,25 +868,30 @@ public final class SceneDatabase {
             }
             Map<SectionKey, SectionVoxelSnapshot> neighbors = new HashMap<>();
             long[] revisions = new long[SectionNeighborhoodRevision.ENTRY_COUNT];
+            boolean coherentCompiledBoundary = center.capturedBoundary() != null;
             int index = 0;
             for (int dz = -1; dz <= 1; dz++) {
                 for (int dy = -1; dy <= 1; dy++) {
                     for (int dx = -1; dx <= 1; dx++) {
                         SectionKey sourceKey = new SectionKey(key.x() + dx, key.y() + dy, key.z() + dz);
-                        revisions[index++] = sectionGeometryRevisions.getOrDefault(sourceKey, 0L);
+                        revisions[index++] = coherentCompiledBoundary && (dx != 0 || dy != 0 || dz != 0)
+                                ? 0L
+                                : sectionGeometryRevisions.getOrDefault(sourceKey, 0L);
                         if (dx == 0 && dy == 0 && dz == 0) {
                             continue;
                         }
-                        SectionVoxelSnapshot neighbor = sectionSnapshots.get(sourceKey);
-                        if (neighbor != null) {
-                            neighbors.put(sourceKey, neighbor);
+                        if (!coherentCompiledBoundary) {
+                            SectionVoxelSnapshot neighbor = sectionSnapshots.get(sourceKey);
+                            if (neighbor != null) {
+                                neighbors.put(sourceKey, neighbor);
+                            }
                         }
                     }
                 }
             }
             return new SectionBuildInput(
                     center,
-                    SectionNeighborhood.fromSnapshots(key, neighbors),
+                    SectionNeighborhood.fromSnapshots(key, neighbors, center.capturedBoundary()),
                     new SectionNeighborhoodRevision(revisions)
             );
         } finally {
@@ -952,6 +990,20 @@ public final class SceneDatabase {
             return false;
         }
         SectionVoxelSnapshot previous = sectionSnapshots.get(key);
+        if (previous != null
+                && previous.capturedBoundary() != null
+                && snapshot.capturedBoundary() == null
+                && previous.hasSameCenterVoxelContent(snapshot)) {
+            /*
+             * Packet/chunk source publication can race a compiled-region source
+             * for the same center generation. Do not discard the stronger
+             * coherent halo when the center payload is byte-for-byte identical.
+             * A real center change still drops the old halo and returns to
+             * explicit SceneDatabase neighbor dependencies until Minecraft
+             * publishes a new immutable region for that center.
+             */
+            snapshot = snapshot.withCapturedBoundary(previous.capturedBoundary());
+        }
         if (previous != null && previous.hasSameVoxelContent(snapshot)) {
             return false;
         }
@@ -1266,7 +1318,8 @@ public final class SceneDatabase {
                         continue;
                     }
                     SectionKey neighborKey = new SectionKey(key.x() + dx, key.y() + dy, key.z() + dz);
-                    if (sectionSnapshots.containsKey(neighborKey)) {
+                    SectionVoxelSnapshot neighbor = sectionSnapshots.get(neighborKey);
+                    if (neighbor != null && neighbor.capturedBoundary() == null) {
                         dirtySections.add(neighborKey);
                         dirtyChunks.add(neighborKey.chunkKey());
                         pendingSourceFlags |= neighborSourceFlags;

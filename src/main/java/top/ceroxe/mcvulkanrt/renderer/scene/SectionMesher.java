@@ -511,18 +511,14 @@ public final class SectionMesher {
                         materialFlags[index]
                 );
             }
-            SectionVoxelSnapshot neighbor = neighborhood.snapshotAtLocalCoordinate(x, y, z);
-            if (neighbor == null) {
+            if (!neighborhood.hasLightSampleAtLocalCoordinate(x, y, z)) {
                 return 0L;
             }
-            int wrappedX = neighborhood.wrapLocalX(x);
-            int wrappedY = neighborhood.wrapLocalY(y);
-            int wrappedZ = neighborhood.wrapLocalZ(z);
             return VanillaQuadLighting.packLightSample(
-                    SectionVoxelSnapshot.packedLight(neighbor.mapColorAt(wrappedX, wrappedY, wrappedZ)),
-                    neighbor.lightEmissionAt(wrappedX, wrappedY, wrappedZ),
-                    neighbor.shadeBrightnessAt(wrappedX, wrappedY, wrappedZ),
-                    neighbor.materialFlagsAt(wrappedX, wrappedY, wrappedZ)
+                    SectionVoxelSnapshot.packedLight(neighborhood.packedMapColorAtLocalCoordinate(x, y, z)),
+                    neighborhood.lightEmissionAtLocalCoordinate(x, y, z),
+                    neighborhood.shadeBrightnessAtLocalCoordinate(x, y, z),
+                    neighborhood.lightMaterialFlagsAtLocalCoordinate(x, y, z)
             );
         }
     }
@@ -562,18 +558,14 @@ public final class SectionMesher {
             );
         }
 
-        SectionVoxelSnapshot neighborSection = neighborhood.snapshotAtLocalCoordinate(neighborX, neighborY, neighborZ);
-        if (neighborSection == null) {
+        if (!neighborhood.hasGeometrySampleAtLocalCoordinate(neighborX, neighborY, neighborZ)) {
             return true;
         }
-        int wrappedX = neighborhood.wrapLocalX(neighborX);
-        int wrappedY = neighborhood.wrapLocalY(neighborY);
-        int wrappedZ = neighborhood.wrapLocalZ(neighborZ);
         return shouldRenderFaceAgainstNeighbor(
                 currentBlockStateId,
                 currentMaterialFlags,
-                neighborSection.blockStateIdAt(wrappedX, wrappedY, wrappedZ),
-                neighborSection.materialFlagsAt(wrappedX, wrappedY, wrappedZ),
+                neighborhood.blockStateIdAtLocalCoordinate(neighborX, neighborY, neighborZ),
+                neighborhood.geometryMaterialFlagsAtLocalCoordinate(neighborX, neighborY, neighborZ),
                 direction
         );
     }
@@ -653,24 +645,20 @@ public final class SectionMesher {
             );
         }
 
-        SectionVoxelSnapshot neighborSection = neighborhood.snapshotAtLocalCoordinate(neighborX, neighborY, neighborZ);
-        if (neighborSection == null) {
+        if (!neighborhood.hasGeometrySampleAtLocalCoordinate(neighborX, neighborY, neighborZ)) {
             return true;
         }
-        int wrappedX = neighborhood.wrapLocalX(neighborX);
-        int wrappedY = neighborhood.wrapLocalY(neighborY);
-        int wrappedZ = neighborhood.wrapLocalZ(neighborZ);
         return shouldRenderFluidFaceAgainstNeighbor(
                 currentBlockStateId,
                 currentFluidBlockStateId,
                 currentFluidTypeId,
                 currentFluidAmount,
                 currentFaceFluidHeights,
-                neighborSection.blockStateIdAt(wrappedX, wrappedY, wrappedZ),
-                neighborSection.fluidBlockStateIdAt(wrappedX, wrappedY, wrappedZ),
-                neighborSection.fluidTypeIdAt(wrappedX, wrappedY, wrappedZ),
-                neighborSection.fluidAmountAt(wrappedX, wrappedY, wrappedZ),
-                neighborSection.materialFlagsAt(wrappedX, wrappedY, wrappedZ),
+                neighborhood.blockStateIdAtLocalCoordinate(neighborX, neighborY, neighborZ),
+                neighborhood.fluidBlockStateIdAtLocalCoordinate(neighborX, neighborY, neighborZ),
+                neighborhood.fluidTypeIdAtLocalCoordinate(neighborX, neighborY, neighborZ),
+                neighborhood.fluidAmountAtLocalCoordinate(neighborX, neighborY, neighborZ),
+                neighborhood.geometryMaterialFlagsAtLocalCoordinate(neighborX, neighborY, neighborZ),
                 fluidOcclusionShapeResolver,
                 direction
         );
@@ -1004,20 +992,16 @@ public final class SectionMesher {
                     ? fluidAmounts[index]
                     : 0;
         }
-        SectionVoxelSnapshot neighborSection = neighborhood.snapshotAtLocalCoordinate(x, y, z);
-        if (neighborSection == null) {
+        if (!neighborhood.hasGeometrySampleAtLocalCoordinate(x, y, z)) {
             return 0;
         }
-        int wrappedX = neighborhood.wrapLocalX(x);
-        int wrappedY = neighborhood.wrapLocalY(y);
-        int wrappedZ = neighborhood.wrapLocalZ(z);
         return sameFluidType(
-                neighborSection.fluidBlockStateIdAt(wrappedX, wrappedY, wrappedZ),
-                neighborSection.fluidTypeIdAt(wrappedX, wrappedY, wrappedZ),
+                neighborhood.fluidBlockStateIdAtLocalCoordinate(x, y, z),
+                neighborhood.fluidTypeIdAtLocalCoordinate(x, y, z),
                 fluidBlockStateId,
                 fluidTypeId
         )
-                ? neighborSection.fluidAmountAt(wrappedX, wrappedY, wrappedZ)
+                ? neighborhood.fluidAmountAtLocalCoordinate(x, y, z)
                 : 0;
     }
 
@@ -1037,15 +1021,10 @@ public final class SectionMesher {
             }
             return materialFlags[index];
         }
-        SectionVoxelSnapshot neighborSection = neighborhood.snapshotAtLocalCoordinate(x, y, z);
-        if (neighborSection == null) {
+        if (!neighborhood.hasGeometrySampleAtLocalCoordinate(x, y, z)) {
             return -1;
         }
-        return neighborSection.materialFlagsAt(
-                neighborhood.wrapLocalX(x),
-                neighborhood.wrapLocalY(y),
-                neighborhood.wrapLocalZ(z)
-        );
+        return neighborhood.geometryMaterialFlagsAtLocalCoordinate(x, y, z);
     }
 
     private static boolean isSolidForFluidHeight(int materialFlags) {
@@ -1204,17 +1183,10 @@ public final class SectionMesher {
             return SectionVoxelSnapshot.packedLight(sectionPackedMapColors[linearIndex(x, y, z)]);
         }
 
-        SectionVoxelSnapshot neighborSection = neighborhood.snapshotAtLocalCoordinate(x, y, z);
-        if (neighborSection == null) {
+        if (!neighborhood.hasLightSampleAtLocalCoordinate(x, y, z)) {
             return -1;
         }
-        return SectionVoxelSnapshot.packedLight(
-                neighborSection.mapColorAt(
-                        neighborhood.wrapLocalX(x),
-                        neighborhood.wrapLocalY(y),
-                        neighborhood.wrapLocalZ(z)
-                )
-        );
+        return SectionVoxelSnapshot.packedLight(neighborhood.packedMapColorAtLocalCoordinate(x, y, z));
     }
 
     private static boolean isPerpendicular(FaceDirection faceDirection, FaceDirection candidate) {
@@ -1288,15 +1260,10 @@ public final class SectionMesher {
         if (insideSection(neighborX, neighborY, neighborZ)) {
             neighborBlockStateId = blockStateValues[linearIndex(neighborX, neighborY, neighborZ)];
         } else {
-            SectionVoxelSnapshot neighborSection = neighborhood.snapshotAtLocalCoordinate(neighborX, neighborY, neighborZ);
-            if (neighborSection == null) {
+            if (!neighborhood.hasGeometrySampleAtLocalCoordinate(neighborX, neighborY, neighborZ)) {
                 return false;
             }
-            neighborBlockStateId = neighborSection.blockStateIdAt(
-                    neighborhood.wrapLocalX(neighborX),
-                    neighborhood.wrapLocalY(neighborY),
-                    neighborhood.wrapLocalZ(neighborZ)
-            );
+            neighborBlockStateId = neighborhood.blockStateIdAtLocalCoordinate(neighborX, neighborY, neighborZ);
         }
         try {
             BlockState neighborState = Block.stateById(neighborBlockStateId);

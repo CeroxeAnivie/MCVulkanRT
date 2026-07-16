@@ -29,6 +29,7 @@ public final class DynamicRenderSceneCollector {
     private final LinkedHashMap<Long, DynamicRenderScene.DynamicModelInstance> modelInstances = new LinkedHashMap<>();
     private final LinkedHashMap<Long, DynamicRenderScene.BillboardParticle> particles = new LinkedHashMap<>();
     private final LinkedHashMap<Long, DynamicRenderScene.Beam> beams = new LinkedHashMap<>();
+    private final LinkedHashMap<Long, DynamicRenderScene.BlockDecal> blockDecals = new LinkedHashMap<>();
     private final ArrayList<DynamicRenderScene.WeatherColumn> weatherColumns = new ArrayList<>();
     private final EnumMap<DynamicRenderScene.CelestialKind, DynamicRenderScene.CelestialBody> celestialBodies =
             new EnumMap<>(DynamicRenderScene.CelestialKind.class);
@@ -72,6 +73,12 @@ public final class DynamicRenderSceneCollector {
         DynamicRenderScene.Beam fact = Objects.requireNonNull(beam, "beam");
         beginContentUpdate();
         beams.put(fact.id(), fact);
+    }
+
+    public synchronized void submitBlockDecal(DynamicRenderScene.BlockDecal decal) {
+        DynamicRenderScene.BlockDecal fact = Objects.requireNonNull(decal, "decal");
+        beginContentUpdate();
+        blockDecals.put(fact.stableId(), fact);
     }
 
     public synchronized void submitWeatherColumn(DynamicRenderScene.WeatherColumn column) {
@@ -123,6 +130,7 @@ public final class DynamicRenderSceneCollector {
         modelInstances.clear();
         particles.clear();
         beams.clear();
+        blockDecals.clear();
         weatherColumns.clear();
         celestialBodies.clear();
         lights.clear();
@@ -152,6 +160,7 @@ public final class DynamicRenderSceneCollector {
         modelInstances.clear();
         particles.clear();
         beams.clear();
+        blockDecals.clear();
         weatherColumns.clear();
         celestialBodies.clear();
         lights.clear();
@@ -291,6 +300,19 @@ public final class DynamicRenderSceneCollector {
                 effectiveFrameState,
                 DynamicRenderSceneCollector::beamPriorityPoint
         );
+        ArrayList<DynamicRenderScene.BlockDecal> selectedBlockDecals = new ArrayList<>(selectNearest(
+                blockDecals.values(),
+                DynamicRenderScene.MAX_GPU_BLOCK_DECALS,
+                effectiveFrameState,
+                DynamicRenderSceneCollector::blockDecalPriorityPoint
+        ));
+        /*
+         * Open-addressed GPU slots depend on insertion order when coordinates
+         * collide. Canonical BlockPos order keeps identical visible sets byte-
+         * identical across vanilla traversal changes, so dirty-range upload
+         * tracks real decal changes instead of rebuilding collision chains.
+         */
+        selectedBlockDecals.sort(Comparator.comparingLong(DynamicRenderScene.BlockDecal::stableId));
         List<DynamicRenderScene.WeatherColumn> selectedWeatherColumns = selectNearest(
                 weatherColumns,
                 limits.maxWeatherColumns(),
@@ -317,7 +339,8 @@ public final class DynamicRenderSceneCollector {
                 selectedWeatherColumns,
                 selectedEnvironmentState,
                 VanillaLightmapState.unknown(),
-                selectedModelInstances
+                selectedModelInstances,
+                selectedBlockDecals
         );
         Summary summary = new Summary(
                 scene.hasSameRenderPayload(lastDrainedScene) ? 0L : scene.revision(),
@@ -357,7 +380,8 @@ public final class DynamicRenderSceneCollector {
                     selectedWeatherColumns,
                     selectedEnvironmentState,
                     VanillaLightmapState.unknown(),
-                    selectedModelInstances
+                    selectedModelInstances,
+                    selectedBlockDecals
             );
             summary = new Summary(
                     committedRevision,
@@ -421,6 +445,7 @@ public final class DynamicRenderSceneCollector {
         modelInstances.clear();
         particles.clear();
         beams.clear();
+        blockDecals.clear();
         weatherColumns.clear();
         celestialBodies.clear();
         lights.clear();
@@ -439,6 +464,7 @@ public final class DynamicRenderSceneCollector {
                 + modelInstances.size()
                 + particles.size()
                 + beams.size()
+                + blockDecals.size()
                 + celestialBodies.size()
                 + lights.size()
                 + weatherColumns.size()
@@ -516,6 +542,14 @@ public final class DynamicRenderSceneCollector {
                 (beam.startX() + beam.endX()) * 0.5D,
                 (beam.startY() + beam.endY()) * 0.5D,
                 (beam.startZ() + beam.endZ()) * 0.5D
+        );
+    }
+
+    private static PriorityPoint blockDecalPriorityPoint(DynamicRenderScene.BlockDecal decal) {
+        return new PriorityPoint(
+                decal.blockX() + 0.5D,
+                decal.blockY() + 0.5D,
+                decal.blockZ() + 0.5D
         );
     }
 

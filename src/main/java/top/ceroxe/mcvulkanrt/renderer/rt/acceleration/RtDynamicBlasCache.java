@@ -31,6 +31,14 @@ import java.util.Set;
  * until the world TLAS cache says it is no longer protected.</p>
  */
 public final class RtDynamicBlasCache implements AutoCloseable {
+    /*
+     * Dynamic TLAS instances use a stable local material namespace. Terrain
+     * slots grow while a bounded successor streams; baking that moving count
+     * into VkAccelerationStructureInstanceKHR made the already-bound dynamic
+     * TLAS point at stale section records until a later dynamic rebuild.
+     */
+    public static final int DYNAMIC_MATERIAL_INDEX_BIT = 1 << 23;
+    public static final int DYNAMIC_MATERIAL_LOCAL_INDEX_MASK = DYNAMIC_MATERIAL_INDEX_BIT - 1;
     private static final int MAX_CACHED_ASSET_BLASES = 1024;
     private static final int MAX_PENDING_ASSET_BUILDS = 16;
     private static final int WORLD_VISIBILITY_MASK = 0x7F;
@@ -82,6 +90,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
      */
     private long revision;
     private long topologyRevision;
+    /** TLAS instance-descriptor revision; advances for transform or visibility-mask changes. */
     private long transformRevision;
     private long geometryRevision;
     private long materialRevision;
@@ -227,7 +236,9 @@ public final class RtDynamicBlasCache implements AutoCloseable {
             DynamicMeshInstance meshInstance = instancedPrimitive.meshInstance();
             acceptObservedMeshInstance(new DynamicRenderScene.DynamicModelInstance(
                     instancedPrimitive.id(), instancedPrimitive.kind(), meshInstance.asset(), meshInstance.transform(),
-                    meshInstance.faceMaterials(), instancedPrimitive.packedLight(), instancedPrimitive.debugName()
+                    meshInstance.faceMaterials(),
+                    instancedPrimitive.packedLight(),
+                    instancedPrimitive.debugName()
             ), observedAssets, updates, scene.revision());
         }
         for (DynamicRenderScene.DynamicModelInstance instancedPrimitive : scene.modelInstances()) {
@@ -236,7 +247,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
 
         removeUnobservedPersistentMeshInstances(updates);
         boolean topologyChanged = updates.topologyChanged();
-        boolean transformChanged = updates.transformDirtySlots() > 0;
+        boolean tlasInstanceChanged = updates.tlasInstanceDirtySlots() > 0;
         /*
          * Membership owns the custom-index material namespace. Even when every
          * surviving instance kept identical face data, add/remove/replace
@@ -246,16 +257,18 @@ public final class RtDynamicBlasCache implements AutoCloseable {
         boolean materialChanged = topologyChanged || updates.materialDirtySlots() > 0;
         queuedAssetBuilds.retainAssetIds(observedAssets.keySet());
         trimInactiveAssetCache(observedAssets.keySet());
-        if (advancesTlasRevision(topologyChanged, transformChanged)) {
+        if (advancesTlasRevision(topologyChanged, tlasInstanceChanged)) {
             revision++;
         }
         if (topologyChanged) {
             topologyRevision++;
             smokeTopologyChanges++;
         }
-        if (transformChanged) {
+        if (tlasInstanceChanged) {
             transformRevision++;
-            recordSmokeTransformDelta(updates.transformDelta());
+            if (updates.transformDirtySlots() > 0) {
+                recordSmokeTransformDelta(updates.transformDelta());
+            }
         }
         if (advancesMaterialRevision(materialChanged)) {
             materialRevision++;
@@ -266,7 +279,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
             clears++;
         }
         recomputeDynamicCounts();
-        return new DynamicInstanceChange(topologyChanged, transformChanged, materialChanged);
+        return new DynamicInstanceChange(topologyChanged, tlasInstanceChanged, materialChanged);
     }
 
     /**
@@ -332,16 +345,23 @@ public final class RtDynamicBlasCache implements AutoCloseable {
             return;
         }
         boolean transformChanged = !previous.transform().equals(instance.transform());
+        boolean renderLaneChanged = previous.renderLane() != instance.renderLane();
         boolean materialChanged = previous.packedLight() != instance.packedLight()
                 || !previous.faceMaterials().equals(instance.faceMaterials());
-        if (transformChanged || materialChanged || previous.kind() != instance.kind()
+        if (transformChanged || renderLaneChanged || materialChanged || previous.kind() != instance.kind()
                 || !previous.debugName().equals(instance.debugName())) {
             activeMeshInstances.set(slot, instance);
         }
         if (materialChanged) {
             dirtyMeshMaterialSlots.set(slot);
         }
-        updates.reusedSlot(transformChanged, materialChanged, previous.transform(), instance.transform());
+        updates.reusedSlot(
+                transformChanged,
+                renderLaneChanged,
+                materialChanged,
+                previous.transform(),
+                instance.transform()
+        );
     }
 
     /** Removes absent owners without moving a surviving GPU-visible slot. */
@@ -536,12 +556,9 @@ public final class RtDynamicBlasCache implements AutoCloseable {
         recomputeDynamicBlasBytes();
     }
 
-    public synchronized TlasBuildInput snapshotTlasBuildInput(int customIndex) {
+    public synchronized TlasBuildInput snapshotTlasBuildInput() {
         if (closed) {
             throw new IllegalStateException("RT dynamic BLAS cache is already closed");
-        }
-        if (customIndex < 0) {
-            throw new IllegalArgumentException("customIndex must not be negative");
         }
         boolean hasPersistentSlotTable = dynamicBlas != null || activeMeshInstances.capacity() > 0;
         if (!hasPersistentSlotTable) {
@@ -564,7 +581,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
             instances.add(new RtAccelerationStructure.TlasInstance(
                     dynamicBlas.deviceAddress(),
                     DynamicMeshInstance.AffineTransform.identity(),
-                    customIndex,
+                    dynamicMaterialCustomIndex(0),
                     WORLD_VISIBILITY_MASK
             ));
         } else {
@@ -574,7 +591,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
         boolean missingActiveAsset = false;
         for (int slot = 0; slot < activeMeshInstances.capacity(); slot++) {
             DynamicRenderScene.DynamicModelInstance primitive = activeMeshInstances.get(slot);
-            int instanceCustomIndex = Math.addExact(Math.addExact(customIndex, 1), slot);
+            int instanceCustomIndex = dynamicMaterialCustomIndex(Math.addExact(1, slot));
             if (primitive == null) {
                 instances.add(RtAccelerationStructure.TlasInstance.inactive(placeholderBlasDeviceAddress));
                 continue;
@@ -583,12 +600,45 @@ public final class RtDynamicBlasCache implements AutoCloseable {
             AssetBlasEntry entry = assetBlases.get(asset.id());
             if (entry == null || !residentAssetUsableDuringReplacement(asset, entry.asset())) {
                 missingActiveAsset = true;
+                RtDynamicInstanceFlightRecorder.record(
+                        entry == null ? "missingAsset" : "residentAssetRejected",
+                        revision,
+                        topologyRevision,
+                        transformRevision,
+                        geometryRevision,
+                        materialRevision,
+                        latestObservedSceneRevision,
+                        slot,
+                        instanceCustomIndex,
+                        visibilityMask(primitive),
+                        0L,
+                        primitive,
+                        entry == null ? null : entry.asset(),
+                        true
+                );
                 instances.add(RtAccelerationStructure.TlasInstance.inactive(placeholderBlasDeviceAddress));
                 continue;
             }
-            if (!entry.asset().equals(asset)) {
+            boolean assetRevisionMismatch = !entry.asset().equals(asset);
+            if (assetRevisionMismatch) {
                 missingActiveAsset = true;
             }
+            RtDynamicInstanceFlightRecorder.record(
+                    assetRevisionMismatch ? "assetRevisionMismatch" : "ready",
+                    revision,
+                    topologyRevision,
+                    transformRevision,
+                    geometryRevision,
+                    materialRevision,
+                    latestObservedSceneRevision,
+                    slot,
+                    instanceCustomIndex,
+                    visibilityMask(primitive),
+                    entry.blas().deviceAddress(),
+                    primitive,
+                    entry.asset(),
+                    assetRevisionMismatch
+            );
             instances.add(new RtAccelerationStructure.TlasInstance(
                     entry.blas().deviceAddress(),
                     primitive.transform(),
@@ -617,19 +667,18 @@ public final class RtDynamicBlasCache implements AutoCloseable {
         );
     }
 
+    public static int dynamicMaterialCustomIndex(int localMaterialSlot) {
+        if (localMaterialSlot < 0 || localMaterialSlot > DYNAMIC_MATERIAL_LOCAL_INDEX_MASK) {
+            throw new IllegalArgumentException("dynamic local material slot exceeds the stable 23-bit namespace");
+        }
+        return DYNAMIC_MATERIAL_INDEX_BIT | localMaterialSlot;
+    }
+
     private static int visibilityMask(DynamicRenderScene.DynamicModelInstance primitive) {
-        boolean alwaysOnTop = false;
-        boolean depthTested = false;
-        for (DynamicMeshInstance.FaceMaterial material : primitive.faceMaterials()) {
-            alwaysOnTop |= material.alwaysOnTop();
-            depthTested |= !material.alwaysOnTop();
-        }
-        if (alwaysOnTop && depthTested) {
-            throw new IllegalArgumentException(
-                    "one dynamic model instance cannot mix world and always-on-top face materials"
-            );
-        }
-        return alwaysOnTop ? OVERLAY_VISIBILITY_MASK : WORLD_VISIBILITY_MASK;
+        return switch (primitive.renderLane()) {
+            case WORLD -> WORLD_VISIBILITY_MASK;
+            case ALWAYS_ON_TOP -> OVERLAY_VISIBILITY_MASK;
+        };
     }
 
     private DynamicMaterialSnapshot materialSnapshotForReadyAssets() {
@@ -825,11 +874,11 @@ public final class RtDynamicBlasCache implements AutoCloseable {
         smokeSceneEvents++;
         if (!change.anyChanged()) {
             smokeUnchangedScenes++;
-        } else if (!change.topologyChanged() && change.transformChanged() && !change.materialChanged()) {
+        } else if (!change.topologyChanged() && change.tlasInstanceChanged() && !change.materialChanged()) {
             smokeTransformOnlyScenes++;
-        } else if (!change.topologyChanged() && !change.transformChanged() && change.materialChanged()) {
+        } else if (!change.topologyChanged() && !change.tlasInstanceChanged() && change.materialChanged()) {
             smokeMaterialOnlyScenes++;
-        } else if (!change.topologyChanged() && change.transformChanged()) {
+        } else if (!change.topologyChanged() && change.tlasInstanceChanged()) {
             smokeTransformAndMaterialScenes++;
         }
         emitSmokeAggregateIfDue();
@@ -1199,11 +1248,11 @@ public final class RtDynamicBlasCache implements AutoCloseable {
 
     private record DynamicInstanceChange(
             boolean topologyChanged,
-            boolean transformChanged,
+            boolean tlasInstanceChanged,
             boolean materialChanged
     ) {
         boolean tlasChanged() {
-            return topologyChanged || transformChanged;
+            return topologyChanged || tlasInstanceChanged;
         }
 
         boolean anyChanged() {
@@ -1230,6 +1279,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
         private int removedSlots;
         private int replacedSlots;
         private int transformDirtySlots;
+        private int tlasInstanceDirtySlots;
         private int materialDirtySlots;
         private int translationDirtySlots;
         private int linearDirtySlots;
@@ -1253,6 +1303,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
 
         private void reusedSlot(
                 boolean transformChanged,
+                boolean renderLaneChanged,
                 boolean materialChanged,
                 DynamicMeshInstance.AffineTransform before,
                 DynamicMeshInstance.AffineTransform after
@@ -1260,6 +1311,9 @@ public final class RtDynamicBlasCache implements AutoCloseable {
             reusedSlots++;
             if (materialChanged) {
                 materialDirtySlots++;
+            }
+            if (transformChanged || renderLaneChanged) {
+                tlasInstanceDirtySlots++;
             }
             if (!transformChanged) {
                 return;
@@ -1306,6 +1360,10 @@ public final class RtDynamicBlasCache implements AutoCloseable {
 
         private int transformDirtySlots() {
             return transformDirtySlots;
+        }
+
+        private int tlasInstanceDirtySlots() {
+            return tlasInstanceDirtySlots;
         }
 
         private int materialDirtySlots() {
@@ -1373,8 +1431,8 @@ public final class RtDynamicBlasCache implements AutoCloseable {
     }
 
     /** Package-visible contract used by CPU-only tests to lock the ownership split. */
-    static boolean advancesTlasRevision(boolean topologyChanged, boolean transformChanged) {
-        return topologyChanged || transformChanged;
+    static boolean advancesTlasRevision(boolean topologyChanged, boolean instanceDescriptorChanged) {
+        return topologyChanged || instanceDescriptorChanged;
     }
 
     /** Material payload is tracked independently and must never imply a TLAS update. */

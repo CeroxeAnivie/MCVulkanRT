@@ -185,12 +185,14 @@ public final class RendererSceneIngress {
         return sceneDatabase.hasResidentChunkSource(Objects.requireNonNull(chunkKey, "chunkKey"));
     }
 
-    public boolean hasResidentSectionSource(SectionKey key) {
-        return sceneDatabase.hasResidentSection(Objects.requireNonNull(key, "key"));
-    }
-
     public boolean hasResidentSectionSources(Set<SectionKey> requestedSectionKeys) {
         return sceneDatabase.hasResidentSectionSources(
+                Objects.requireNonNull(requestedSectionKeys, "requestedSectionKeys")
+        );
+    }
+
+    public Set<SectionKey> missingResidentSectionSources(Set<SectionKey> requestedSectionKeys) {
+        return sceneDatabase.missingResidentSectionSources(
                 Objects.requireNonNull(requestedSectionKeys, "requestedSectionKeys")
         );
     }

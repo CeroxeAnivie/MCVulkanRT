@@ -18,7 +18,7 @@ public final class SectionMeshCache {
      * admission can omit the section from TLAS membership without rebuilding it.
      */
     private final Set<SectionKey> knownResolvedSections = new LinkedHashSet<>();
-    /* Published only when either membership changes; readers never copy these hot sets per frame. */
+    /* Lazily frozen once per consumed topology revision, coalescing producer batches. */
     private RenderableSectionsSnapshot publishedRenderableSections =
             new RenderableSectionsSnapshot(0L, Set.of(), Set.of());
     private long appliedBatches;
@@ -31,6 +31,7 @@ public final class SectionMeshCache {
     private long peakCachedEstimatedBytes;
     private long fullResyncClears;
     private long knownTopologyRevision;
+    private int cachedRenderableSectionCount;
 
     public SectionMeshCache() {
         this(new SectionMeshBuilder(), SceneCacheBudget.DEFAULT);
@@ -79,13 +80,13 @@ public final class SectionMeshCache {
         int trianglesInBatch = 0;
         long estimatedBytesInBatch = 0L;
         synchronized (lock) {
-            long topologyRevisionBefore = knownTopologyRevision;
             if (fullResyncRequested) {
                 sections.clear();
                 knownTopologyRevision++;
                 knownRenderableSections.clear();
                 knownResolvedSections.clear();
                 cachedEstimatedBytes = 0L;
+                cachedRenderableSectionCount = 0;
                 fullResyncClears++;
             } else {
                 removedInBatch = removeSections(removedSectionKeys);
@@ -99,9 +100,6 @@ public final class SectionMeshCache {
                 estimatedBytesInBatch += mesh.estimatedBytes();
             }
             evictedInBatch = evictUntilWithinBudget(builtMeshesInBatch.keySet());
-            if (knownTopologyRevision != topologyRevisionBefore) {
-                publishRenderableSections();
-            }
 
             if (fullResyncRequested || !builtMeshesInBatch.isEmpty() || !removedSectionKeys.isEmpty()) {
                 appliedBatches++;
@@ -147,6 +145,9 @@ public final class SectionMeshCache {
 
     public RenderableSectionsSnapshot snapshotKnownRenderableSections() {
         synchronized (lock) {
+            if (publishedRenderableSections.revision() != knownTopologyRevision) {
+                publishRenderableSections();
+            }
             return publishedRenderableSections;
         }
     }
@@ -175,6 +176,9 @@ public final class SectionMeshCache {
                 SectionTriangleMesh removed = sections.remove(key);
                 if (removed != null) {
                     cachedEstimatedBytes = Math.max(0L, cachedEstimatedBytes - removed.estimatedBytes());
+                    if (removed.triangleCount() > 0) {
+                        cachedRenderableSectionCount--;
+                    }
                     released++;
                 }
             }
@@ -261,6 +265,10 @@ public final class SectionMeshCache {
         }
         boolean wasRenderable = knownRenderableSections.contains(key);
         boolean isRenderable = mesh.triangleCount() > 0;
+        boolean wasCachedRenderable = previous != null && previous.triangleCount() > 0;
+        if (wasCachedRenderable != isRenderable) {
+            cachedRenderableSectionCount += isRenderable ? 1 : -1;
+        }
         boolean topologyChanged = knownResolvedSections.add(key);
         if (isRenderable) {
             knownRenderableSections.add(key);
@@ -284,6 +292,9 @@ public final class SectionMeshCache {
             SectionTriangleMesh removed = sections.remove(key);
             if (removed != null) {
                 cachedEstimatedBytes -= removed.estimatedBytes();
+                if (removed.triangleCount() > 0) {
+                    cachedRenderableSectionCount--;
+                }
                 removedInBatch++;
             }
             topologyChanged |= knownRenderableSections.remove(key);
@@ -333,20 +344,10 @@ public final class SectionMeshCache {
         return evictedInBatch;
     }
 
-    private int cachedRenderableSectionsLocked() {
-        int renderable = 0;
-        for (SectionTriangleMesh mesh : sections.values()) {
-            if (mesh.triangleCount() > 0) {
-                renderable++;
-            }
-        }
-        return renderable;
-    }
-
     private Summary summaryLocked() {
         return new Summary(
                 sections.size(),
-                cachedRenderableSectionsLocked(),
+                cachedRenderableSectionCount,
                 knownRenderableSections.size(),
                 appliedBatches,
                 builtSections,

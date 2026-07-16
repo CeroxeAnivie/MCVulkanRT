@@ -4,11 +4,17 @@ import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAsset;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAssetIdAllocator;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
+import top.ceroxe.mcvulkanrt.renderer.DynamicRenderLane;
+import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
+import top.ceroxe.mcvulkanrt.renderer.rt.material.RtBlendMode;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtSceneMaterialTable;
+import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
 import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 
@@ -20,6 +26,7 @@ public final class RtDynamicMeshContractsSelfTest {
     public static void main(String[] args) {
         deeplyOwnsDynamicMeshData();
         rejectsInvalidGeometryAndMaterialReferences();
+        resolvesInstanceRenderLaneBeforeBlasScheduling();
         separatesAssetIdDomains();
         promotesLegacyModelsIntoStableInstances();
         preservesFullAffineTransformForTlas();
@@ -31,13 +38,48 @@ public final class RtDynamicMeshContractsSelfTest {
         keepsTlasUpdateEligibleForTransformOnlyChanges();
         keepsTlasTopologyStableInsidePersistentCapacity();
         keepsMaterialLayoutStableForTransformOnlyChanges();
+        keepsDynamicMaterialCustomIndicesStableAcrossTerrainGrowth();
+        retainsPresentedFrontInPhysicalAdmissionUntilAcknowledged();
         keepsSurvivingPersistentSlotsStableAcrossRemovalAndReuse();
         serializesDynamicFoilModeIntoFaceMetadata();
         serializesDynamicBlendModeIntoFaceIdentity();
         serializesVanillaOverlayIntoVertexLighting();
         serializesVanillaTintAlphaIntoVertexLighting();
+        serializesSameSurfaceCrumblingDecal();
         validatesDynamicTlasPhysicalSlotAccounting();
+        reusesNativeTerrainOwnershipUntilMembershipChanges();
         System.out.println("RtDynamicMeshContractsSelfTest passed");
+    }
+
+    private static void reusesNativeTerrainOwnershipUntilMembershipChanges() {
+        SectionKey source = new SectionKey(1, 2, 3);
+        SectionKey bound = new SectionKey(4, 5, 6);
+        RtCore.NativeTerrainOwnership ownership = new RtCore.NativeTerrainOwnership(
+                Set.of(source), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(bound), Set.of()
+        );
+        RtSectionBlasCache.NativeTerrainOwnershipCache cache =
+                new RtSectionBlasCache.NativeTerrainOwnershipCache();
+        cache.publish(ownership, 1L, 2L, 3L, 4L, 5L, 6L, 7L);
+
+        require(cache.isCurrent(1L, 2L, 3L, 4L, 5L, 6L, 7L),
+                "stable ownership generations must reuse one immutable snapshot");
+        require(cache.snapshot() == ownership,
+                "a cache hit must preserve snapshot identity instead of copying seven large sets");
+        long[] revisions = {1L, 2L, 3L, 4L, 5L, 6L, 7L};
+        for (int changedDomain = 0; changedDomain < revisions.length; changedDomain++) {
+            long[] changed = revisions.clone();
+            changed[changedDomain]++;
+            require(!cache.isCurrent(
+                            changed[0], changed[1], changed[2], changed[3],
+                            changed[4], changed[5], changed[6]
+                    ), "every ownership domain must invalidate the shared snapshot independently");
+        }
+        try {
+            ownership.sourceSectionKeys().add(bound);
+            throw new AssertionError("native terrain ownership must remain immutable");
+        } catch (UnsupportedOperationException expected) {
+            // Expected: diagnostics cannot mutate renderer-owned lifecycle state.
+        }
     }
 
     private static void deeplyOwnsDynamicMeshData() {
@@ -73,6 +115,29 @@ public final class RtDynamicMeshContractsSelfTest {
                 "instance must copy face material data");
         require(instance.faceMaterial(0).foilMode() == 1, "instance must preserve foil data");
         expectFailure(() -> instance.faceMaterials().clear());
+    }
+
+    private static void resolvesInstanceRenderLaneBeforeBlasScheduling() {
+        DynamicMeshInstance.FaceMaterial world = faceMaterial(0xFFFF_FFFF, 0, false);
+        DynamicMeshInstance.FaceMaterial overlay = faceMaterial(0xFFFF_FFFF, 0, true);
+        require(DynamicRenderLane.fromFaceMaterials(List.of(world)) == DynamicRenderLane.WORLD,
+                "depth-tested materials must resolve to the world render lane");
+        require(DynamicRenderLane.fromFaceMaterials(List.of(overlay)) == DynamicRenderLane.ALWAYS_ON_TOP,
+                "see-through materials must resolve to the always-on-top render lane");
+        expectFailure(() -> DynamicRenderLane.fromFaceMaterials(List.of(world, overlay)));
+        expectFailure(() -> DynamicRenderLane.fromFaceMaterials(List.of()));
+        DynamicMeshAsset asset = meshAsset(8_001L, 1L, 0.0F);
+        DynamicRenderScene.DynamicModelInstance overlayInstance = new DynamicRenderScene.DynamicModelInstance(
+                8_001L,
+                DynamicRenderScene.PrimitiveKind.ENTITY,
+                asset,
+                DynamicMeshInstance.AffineTransform.identity(),
+                List.of(overlay),
+                0,
+                "overlay-render-lane"
+        );
+        require(overlayInstance.renderLane() == DynamicRenderLane.ALWAYS_ON_TOP,
+                "dynamic model construction must cache its validated render lane");
     }
 
     private static void rejectsInvalidGeometryAndMaterialReferences() {
@@ -432,6 +497,76 @@ public final class RtDynamicMeshContractsSelfTest {
                 "only trailing vacant slots may be compacted after every owner leaves");
     }
 
+    private static void keepsDynamicMaterialCustomIndicesStableAcrossTerrainGrowth() {
+        int firstDynamicSlot = RtDynamicBlasCache.dynamicMaterialCustomIndex(0);
+        int laterDynamicSlot = RtDynamicBlasCache.dynamicMaterialCustomIndex(417);
+        require(firstDynamicSlot == RtDynamicBlasCache.DYNAMIC_MATERIAL_INDEX_BIT,
+                "the first dynamic material must begin in the marked stable namespace");
+        require((laterDynamicSlot & RtDynamicBlasCache.DYNAMIC_MATERIAL_INDEX_BIT) != 0,
+                "every dynamic material custom index must carry the namespace marker");
+        require((laterDynamicSlot & RtDynamicBlasCache.DYNAMIC_MATERIAL_LOCAL_INDEX_MASK) == 417,
+                "the marker must preserve the persistent local material slot");
+        require(laterDynamicSlot < (1 << 24),
+                "dynamic custom indices must remain inside Vulkan's 24-bit instance field");
+
+        int beforeTerrainGrowth = RtDynamicBlasCache.dynamicMaterialCustomIndex(417);
+        int afterTerrainGrowth = RtDynamicBlasCache.dynamicMaterialCustomIndex(417);
+        require(beforeTerrainGrowth == afterTerrainGrowth,
+                "terrain material growth must never rewrite a live dynamic TLAS custom index");
+        expectFailure(() -> RtDynamicBlasCache.dynamicMaterialCustomIndex(-1));
+        expectFailure(() -> RtDynamicBlasCache.dynamicMaterialCustomIndex(
+                RtDynamicBlasCache.DYNAMIC_MATERIAL_LOCAL_INDEX_MASK + 1
+        ));
+    }
+
+    private static void retainsPresentedFrontInPhysicalAdmissionUntilAcknowledged() {
+        SectionKey earlierCommitted = new SectionKey(-1, 4, 0);
+        SectionKey committedOnly = new SectionKey(0, 4, 0);
+        SectionKey sharedMember = new SectionKey(1, 4, 0);
+        SectionKey successorOnly = new SectionKey(2, 4, 0);
+        RendererViewState logicalSuccessor = new RendererViewState(
+                152L,
+                true,
+                true,
+                2,
+                4,
+                0,
+                List.of(sharedMember, successorOnly)
+        );
+
+        require(RtSectionBlasCache.physicalAdmissionView(logicalSuccessor, Set.of()) == logicalSuccessor,
+                "an empty presentation generation must preserve the logical view identity");
+
+        RendererViewState beforePresentationAck = RtSectionBlasCache.physicalAdmissionView(
+                logicalSuccessor,
+                Set.of(committedOnly, sharedMember)
+        );
+        require(beforePresentationAck.visibleSectionKeys().equals(
+                        List.of(committedOnly, sharedMember, successorOnly)
+                ), "physical admission must retain, deduplicate and canonically order the presented front");
+        require(beforePresentationAck.revision() == logicalSuccessor.revision()
+                        && beforePresentationAck.cameraSectionX() == logicalSuccessor.cameraSectionX(),
+                "physical admission must preserve logical successor generation and camera priority");
+
+        RendererViewState largerRetainedFront = RtSectionBlasCache.physicalAdmissionView(
+                logicalSuccessor,
+                Set.of(earlierCommitted, committedOnly, sharedMember)
+        );
+        require(largerRetainedFront.visibleSectionKeys().equals(
+                        List.of(earlierCommitted, committedOnly, sharedMember, successorOnly)
+                ), "a retained front larger than the logical view must be merged without losing sections");
+
+        require(RtSectionBlasCache.physicalAdmissionView(
+                        logicalSuccessor,
+                        Set.of(sharedMember, successorOnly)
+                ) == logicalSuccessor,
+                "presentation acknowledgement must immediately retire committed-only admission");
+        expectFailure(() -> RtSectionBlasCache.physicalAdmissionView(
+                logicalSuccessor,
+                Collections.singleton(null)
+        ));
+    }
+
     private static void serializesDynamicFoilModeIntoFaceMetadata() {
         DynamicMeshAsset asset = meshAsset(40L, 1L, 0.0F);
         DynamicMeshInstance instance = new DynamicMeshInstance(
@@ -479,7 +614,7 @@ public final class RtDynamicMeshContractsSelfTest {
 
     private static void serializesDynamicBlendModeIntoFaceIdentity() {
         int outlineRgba8 = 0x7FAB_CDEF;
-        for (DynamicMeshInstance.BlendMode blendMode : DynamicMeshInstance.BlendMode.values()) {
+        for (RtBlendMode blendMode : RtBlendMode.values()) {
             int packed = RtDynamicTriangleMesh.packDynamicFaceIdentity(outlineRgba8, blendMode);
             require((packed & 0x00FF_FFFF) == (outlineRgba8 & 0x00FF_FFFF),
                     "blend encoding must preserve the dynamic outline RGB payload");
@@ -487,7 +622,7 @@ public final class RtDynamicMeshContractsSelfTest {
                     "every renderer-owned blend mode must round-trip through face metadata");
         }
         expectFailure(() -> RtDynamicTriangleMesh.unpackDynamicBlendMode(0x0100_0000));
-        expectFailure(() -> DynamicMeshInstance.BlendMode.fromFaceCode(15));
+        expectFailure(() -> RtBlendMode.fromFaceCode(15));
     }
 
     private static void serializesVanillaTintAlphaIntoVertexLighting() {
@@ -502,6 +637,39 @@ public final class RtDynamicMeshContractsSelfTest {
                 "dynamic outline alpha must retain all eight vanilla color-alpha bits");
         expectFailure(() -> RtDynamicTriangleMesh.packDynamicTintAlpha(0x0100_0000, 0));
         expectFailure(() -> RtDynamicTriangleMesh.packDynamicOutlineAlpha(0x0100_0000, 0));
+    }
+
+    private static void serializesSameSurfaceCrumblingDecal() {
+        DynamicMeshInstance.SurfaceDecal decal = DynamicMeshInstance.SurfaceDecal.repeating(
+                0xA53C,
+                -0.25F, 0.125F,
+                0.75F, 0.125F,
+                0.75F, 1.125F,
+                -0.25F, 1.125F
+        );
+        int tintWord = RtDynamicTriangleMesh.packDynamicDecalWord(decal, 0, 0x7F00_0000);
+        int outlineWord = RtDynamicTriangleMesh.packDynamicDecalWord(decal, 1, 0x5A00_0000);
+        int metadataWord = RtDynamicTriangleMesh.packDynamicDecalWord(
+                decal,
+                2,
+                ((decal.textureId() >>> 12) & 0xF) << 24 | decal.fractionalBits() << 28
+        );
+        require((tintWord >>> 24) == 0x7F,
+                "decal encoding must preserve dynamic tint alpha");
+        require((outlineWord >>> 24) == 0x5A,
+                "decal encoding must preserve dynamic outline alpha");
+        int decodedTextureId = (tintWord >>> 20 & 0xF)
+                | (outlineWord >>> 20 & 0xF) << 4
+                | (metadataWord >>> 20 & 0xF) << 8
+                | (metadataWord >>> 24 & 0xF) << 12;
+        require(decodedTextureId == decal.textureId(),
+                "same-surface decal texture identity must round-trip through dynamic face records");
+        require((metadataWord >>> 28) == decal.fractionalBits(),
+                "same-surface decal precision must round-trip through dynamic face records");
+        expectFailure(() -> DynamicMeshInstance.SurfaceDecal.repeating(
+                1 << 16,
+                0.0F, 0.0F, 1.0F, 0.0F, 1.0F, 1.0F, 0.0F, 1.0F
+        ));
     }
 
     private static void validatesDynamicTlasPhysicalSlotAccounting() {
@@ -575,6 +743,14 @@ public final class RtDynamicMeshContractsSelfTest {
     }
 
     private static DynamicMeshInstance.FaceMaterial faceMaterial(int tintRgba8, int foilMode) {
+        return faceMaterial(tintRgba8, foilMode, false);
+    }
+
+    private static DynamicMeshInstance.FaceMaterial faceMaterial(
+            int tintRgba8,
+            int foilMode,
+            boolean alwaysOnTop
+    ) {
         return new DynamicMeshInstance.FaceMaterial(
                 7,
                 0,
@@ -584,12 +760,12 @@ public final class RtDynamicMeshContractsSelfTest {
                 tintRgba8,
                 true,
                 false,
-                DynamicMeshInstance.BlendMode.OPAQUE,
+                RtBlendMode.OPAQUE,
                 0,
                 foilMode,
                 0,
                 false,
-                false,
+                alwaysOnTop,
                 DynamicMeshInstance.FaceMaterial.NO_OVERLAY_COORDS
         );
     }

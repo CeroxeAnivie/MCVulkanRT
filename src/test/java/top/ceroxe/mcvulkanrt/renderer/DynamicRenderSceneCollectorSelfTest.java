@@ -10,12 +10,15 @@ public final class DynamicRenderSceneCollectorSelfTest {
     public static void main(String[] args) {
         coalescesRepeatedMinecraftFactsByStableId();
         canonicalizesFrustumTraversalOrderByStablePrimitiveId();
+        canonicalizesBlockDecalsByStablePosition();
+        preservesFullVanillaBlockPosIdentityForDecals();
         emitsExplicitPositiveRevisionClearScene();
         frameScopedCollectionClearsRetainedDynamicContent();
         repeatedFrameBeginPreservesAlreadyExtractedFacts();
         clipsToGpuCapacityAndKeepsNearestFacts();
         keepsTlasModelsBeyondAnalyticCapacity();
         drainsWeatherAndEnvironmentAsFrameScopedRenderFacts();
+        coalescesAndClipsBlockDecalsByStablePosition();
         publishesAnimatedEnvironmentClockAndCoalescesExactDuplicates();
         rejectsInvalidLimits();
         sustainsHighPressureMcLikeFactChurn();
@@ -45,6 +48,39 @@ public final class DynamicRenderSceneCollectorSelfTest {
         require(collector.drain(frameState).equals(DynamicRenderScene.empty()), "collector should drain once");
     }
 
+    private static void coalescesAndClipsBlockDecalsByStablePosition() {
+        DynamicRenderSceneCollector collector = new DynamicRenderSceneCollector();
+        collector.submitBlockDecal(new DynamicRenderScene.BlockDecal(
+                2, 64, 3, 0.0F, 0.0F, 0.0F, 11, 2
+        ));
+        collector.submitBlockDecal(new DynamicRenderScene.BlockDecal(
+                2, 64, 3, 0.125F, 0.0F, -0.125F, 12, 3
+        ));
+        for (int index = 0; index < DynamicRenderScene.MAX_GPU_BLOCK_DECALS + 8; index++) {
+            collector.submitBlockDecal(new DynamicRenderScene.BlockDecal(
+                    100 + index,
+                    70,
+                    100 + index,
+                    0.0F,
+                    0.0F,
+                    0.0F,
+                    20 + index,
+                    index % 10
+            ));
+        }
+        DynamicRenderScene scene = collector.drain(frameState(1L, 0.0D, 64.0D, 0.0D));
+        require(scene.blockDecals().size() == DynamicRenderScene.MAX_GPU_BLOCK_DECALS,
+                "block decals must remain bounded by the shader ABI capacity");
+        DynamicRenderScene.BlockDecal nearest = scene.blockDecals().stream()
+                .filter(decal -> decal.blockX() == 2 && decal.blockY() == 64 && decal.blockZ() == 3)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("nearest stable block decal was clipped"));
+        require(nearest.textureId() == 12 && nearest.progress() == 3,
+                "latest break stage for one BlockPos must replace the previous decal fact");
+        require(nearest.offsetX() == 0.125F && nearest.offsetZ() == -0.125F,
+                "block-state model offset must remain part of the decal payload");
+    }
+
     private static void canonicalizesFrustumTraversalOrderByStablePrimitiveId() {
         RendererFrameState frameState = frameState(2L, 0.0D, 64.0D, 0.0D);
         DynamicRenderSceneCollector firstTraversal = new DynamicRenderSceneCollector();
@@ -65,6 +101,51 @@ public final class DynamicRenderSceneCollectorSelfTest {
         require(first.primitives().stream().map(DynamicRenderScene.DynamicPrimitive::id).toList()
                         .equals(java.util.List.of(7L, 19L, 31L)),
                 "TLAS primitive handoff must be sorted by persistent identity");
+    }
+
+    private static void canonicalizesBlockDecalsByStablePosition() {
+        RendererFrameState frameState = frameState(3L, 0.0D, 64.0D, 0.0D);
+        DynamicRenderScene.BlockDecal lowPosition = new DynamicRenderScene.BlockDecal(
+                -2, 63, 4, 0.0F, 0.0F, 0.0F, 11, 1
+        );
+        DynamicRenderScene.BlockDecal highPosition = new DynamicRenderScene.BlockDecal(
+                8, 70, -5, 0.125F, 0.0F, -0.125F, 12, 7
+        );
+        DynamicRenderSceneCollector forwardTraversal = new DynamicRenderSceneCollector();
+        forwardTraversal.submitBlockDecal(highPosition);
+        forwardTraversal.submitBlockDecal(lowPosition);
+        DynamicRenderSceneCollector reverseTraversal = new DynamicRenderSceneCollector();
+        reverseTraversal.submitBlockDecal(lowPosition);
+        reverseTraversal.submitBlockDecal(highPosition);
+
+        DynamicRenderScene forward = forwardTraversal.drain(frameState);
+        DynamicRenderScene reverse = reverseTraversal.drain(frameState);
+        require(forward.blockDecals().equals(reverse.blockDecals()),
+                "identical block decal sets must not retain vanilla traversal order");
+        require(forward.hasSameRenderPayload(reverse),
+                "canonical block decal ordering must suppress hash-table and SSBO churn");
+    }
+
+    private static void preservesFullVanillaBlockPosIdentityForDecals() {
+        DynamicRenderScene.BlockDecal origin = new DynamicRenderScene.BlockDecal(
+                0, 0, 0, 0.0F, 0.0F, 0.0F, 11, 0
+        );
+        DynamicRenderScene.BlockDecal distantX = new DynamicRenderScene.BlockDecal(
+                1 << 22, 0, 0, 0.0F, 0.0F, 0.0F, 12, 1
+        );
+        DynamicRenderScene.BlockDecal distantZ = new DynamicRenderScene.BlockDecal(
+                0, 0, 1 << 22, 0.0F, 0.0F, 0.0F, 13, 2
+        );
+        require(origin.stableId() != distantX.stableId(),
+                "block decal identity must retain all 26 vanilla BlockPos X bits");
+        require(origin.stableId() != distantZ.stableId(),
+                "block decal identity must retain all 26 vanilla BlockPos Z bits");
+        require(new DynamicRenderScene.BlockDecal(
+                        -33_554_432, -2_048, -33_554_432, 0.0F, 0.0F, 0.0F, 14, 3
+                ).stableId() != new DynamicRenderScene.BlockDecal(
+                        33_554_431, 2_047, 33_554_431, 0.0F, 0.0F, 0.0F, 15, 4
+                ).stableId(),
+                "opposite vanilla BlockPos boundaries must remain distinct decal identities");
     }
 
     private static void emitsExplicitPositiveRevisionClearScene() {

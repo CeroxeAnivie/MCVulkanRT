@@ -1,9 +1,10 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
 import java.util.AbstractSet;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Iterator;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -80,7 +81,20 @@ public record TerrainResidencySnapshot(
             Set<SectionKey> retiredSections
     ) {
         Objects.requireNonNull(previous, "previous");
-        Set<ChunkKey> immutableResidentChunks = immutableNonNullSet(residentChunks, "residentChunks");
+        Set<ChunkKey> immutableResidentChunks;
+        if (enteredChunks.isEmpty() && retiredChunks.isEmpty()) {
+            if (residentChunks.size() != previous.residentChunks().size()) {
+                throw new IllegalArgumentException("unchanged chunk delta changed resident membership size");
+            }
+            /*
+             * The coordinator's net chunk delta is the membership event. A
+             * geometry-only publication must share the already-immutable chunk
+             * authority instead of rebuilding a 32-distance SetN generation.
+             */
+            immutableResidentChunks = previous.residentChunks();
+        } else {
+            immutableResidentChunks = immutableNonNullSet(residentChunks, "residentChunks");
+        }
         return new TerrainResidencySnapshot(
                 revision,
                 immutableResidentChunks,
@@ -115,7 +129,15 @@ public record TerrainResidencySnapshot(
     private static <T> Set<T> immutableNonNullSet(Set<T> values, String name) {
         Objects.requireNonNull(values, name);
         for (T value : values) {
-            Objects.requireNonNull(value, name + " element");
+            /*
+             * This validation is on the residency publication hot path. Build
+             * the diagnostic string only for the exceptional value; eagerly
+             * concatenating it once per healthy section dominated ACTIVE JFR
+             * allocation without strengthening the invariant.
+             */
+            if (value == null) {
+                throw new NullPointerException(name + " element");
+            }
         }
         return Set.copyOf(values);
     }
@@ -139,10 +161,20 @@ public record TerrainResidencySnapshot(
 
     /** Immutable set facade backed by immutable per-chunk geometry sets. */
     private static final class ChunkGeometrySet extends AbstractSet<SectionKey> {
-        private final Map<ChunkKey, Set<SectionKey>> sectionsByChunk;
+        private static final Comparator<ChunkKey> CHUNK_ORDER = Comparator
+                .comparingInt(ChunkKey::x)
+                .thenComparingInt(ChunkKey::z);
+
+        private final long[] chunkCoordinates;
+        private final Set<SectionKey>[] sectionsByChunk;
         private final int size;
 
-        private ChunkGeometrySet(Map<ChunkKey, Set<SectionKey>> sectionsByChunk, int size) {
+        private ChunkGeometrySet(
+                long[] chunkCoordinates,
+                Set<SectionKey>[] sectionsByChunk,
+                int size
+        ) {
+            this.chunkCoordinates = chunkCoordinates;
             this.sectionsByChunk = sectionsByChunk;
             this.size = size;
         }
@@ -158,39 +190,68 @@ public record TerrainResidencySnapshot(
         ) {
             Objects.requireNonNull(previousGeometry, "previousGeometry");
             Objects.requireNonNull(source, "sectionsByChunk");
-            LinkedHashMap<ChunkKey, Set<SectionKey>> retained;
-            long sectionCount;
             LinkedHashSet<ChunkKey> changedChunks = new LinkedHashSet<>();
             if (previousGeometry instanceof ChunkGeometrySet previous) {
-                retained = new LinkedHashMap<>(previous.sectionsByChunk);
-                sectionCount = previous.size;
                 changedChunks.addAll(enteredChunks);
                 changedChunks.addAll(retiredChunks);
                 enteredSections.forEach(section -> changedChunks.add(section.chunkKey()));
                 retiredSections.forEach(section -> changedChunks.add(section.chunkKey()));
-            } else {
-                retained = new LinkedHashMap<>();
-                sectionCount = 0L;
-                changedChunks.addAll(residentChunks);
+                if (enteredChunks.isEmpty()
+                        && retiredChunks.isEmpty()
+                        && previous.chunkCoordinates.length == residentChunks.size()) {
+                    Set<SectionKey>[] updatedSections = previous.sectionsByChunk.clone();
+                    long sectionCount = previous.size;
+                    for (ChunkKey chunk : changedChunks) {
+                        int index = Arrays.binarySearch(previous.chunkCoordinates, packedChunkCoordinate(chunk));
+                        if (index < 0) {
+                            return rebuild(residentChunks, source);
+                        }
+                        Set<SectionKey> replacement = snapshotChunkSections(chunk, source);
+                        sectionCount += replacement.size() - updatedSections[index].size();
+                        updatedSections[index] = replacement;
+                    }
+                    return new ChunkGeometrySet(
+                            previous.chunkCoordinates,
+                            updatedSections,
+                            checkedSectionCount(sectionCount)
+                    );
+                }
             }
-            for (ChunkKey chunk : changedChunks) {
-                Set<SectionKey> previous = retained.remove(chunk);
-                if (previous != null) {
-                    sectionCount -= previous.size();
-                }
-                if (!residentChunks.contains(chunk)) {
-                    continue;
-                }
-                Set<SectionKey> sections = snapshotChunkSections(chunk, source);
-                if (!sections.isEmpty()) {
-                    retained.put(chunk, sections);
-                    sectionCount += sections.size();
-                }
+            return rebuild(residentChunks, source);
+        }
+
+        private static ChunkGeometrySet rebuild(
+                Set<ChunkKey> residentChunks,
+                Map<ChunkKey, Set<SectionKey>> source
+        ) {
+            ChunkKey[] chunks = residentChunks.toArray(ChunkKey[]::new);
+            Arrays.sort(chunks, CHUNK_ORDER);
+            long[] coordinates = new long[chunks.length];
+            Set<SectionKey>[] sections = newSectionArray(chunks.length);
+            long sectionCount = 0L;
+            for (int index = 0; index < chunks.length; index++) {
+                coordinates[index] = packedChunkCoordinate(chunks[index]);
+                sections[index] = snapshotChunkSections(chunks[index], source);
+                sectionCount += sections[index].size();
             }
-            if (sectionCount > Integer.MAX_VALUE) {
+            return new ChunkGeometrySet(coordinates, sections, checkedSectionCount(sectionCount));
+        }
+
+        @SuppressWarnings("unchecked")
+        private static Set<SectionKey>[] newSectionArray(int size) {
+            return (Set<SectionKey>[]) new Set<?>[size];
+        }
+
+        private static int checkedSectionCount(long sectionCount) {
+            if (sectionCount < 0L || sectionCount > Integer.MAX_VALUE) {
                 throw new IllegalArgumentException("terrain geometry section count exceeds integer capacity");
             }
-            return new ChunkGeometrySet(Collections.unmodifiableMap(retained), (int) sectionCount);
+            return (int) sectionCount;
+        }
+
+        private static long packedChunkCoordinate(ChunkKey chunk) {
+            return ((long) chunk.x() << 32)
+                    | ((chunk.z() ^ Integer.MIN_VALUE) & 0xFFFF_FFFFL);
         }
 
         private static Set<SectionKey> snapshotChunkSections(
@@ -213,14 +274,14 @@ public record TerrainResidencySnapshot(
 
         @Override
         public Iterator<SectionKey> iterator() {
-            Iterator<Set<SectionKey>> chunks = sectionsByChunk.values().iterator();
             return new Iterator<>() {
+                private int chunkIndex;
                 private Iterator<SectionKey> sections = Collections.emptyIterator();
 
                 @Override
                 public boolean hasNext() {
-                    while (!sections.hasNext() && chunks.hasNext()) {
-                        sections = chunks.next().iterator();
+                    while (!sections.hasNext() && chunkIndex < sectionsByChunk.length) {
+                        sections = sectionsByChunk[chunkIndex++].iterator();
                     }
                     return sections.hasNext();
                 }
@@ -245,7 +306,8 @@ public record TerrainResidencySnapshot(
             if (!(candidate instanceof SectionKey section)) {
                 return false;
             }
-            return sectionsByChunk.getOrDefault(section.chunkKey(), Set.of()).contains(section);
+            int index = Arrays.binarySearch(chunkCoordinates, packedChunkCoordinate(section.chunkKey()));
+            return index >= 0 && sectionsByChunk[index].contains(section);
         }
     }
 }

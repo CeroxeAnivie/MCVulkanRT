@@ -234,12 +234,47 @@ tasks.register('rendererUpdateLoopSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoopSelfTest'
 }
 
+tasks.register('rendererSceneAuthoritySelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies terrain residency publication and renderer-owned drawable authority.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RendererSceneAuthoritySelfTest'
+}
+
 tasks.register('rtTakeoverFlightRecorderSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs dependency-free self checks for fixed-capacity takeover causality capture.'
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverFlightRecorderSelfTest'
+}
+
+tasks.register('rtMaterialFlightRecorderSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies complete structured JFR coverage for the renderer-owned material path.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.diagnostics.RtMaterialFlightRecorderSelfTest'
+    jvmArgs '-Dmcvulkanrt.takeoverFlightRecorder.enabled=true'
+}
+
+tasks.register('vanillaCaptureFlightRecorderSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies pig-owner lifecycle and first-person spatial JFR evidence.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.bridge.VanillaCaptureFlightRecorderSelfTest'
+    jvmArgs '-Dmcvulkanrt.takeoverFlightRecorder.enabled=true'
+}
+
+tasks.register('rtDynamicInstanceFlightRecorderSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies final dynamic BLAS-to-TLAS slot evidence for entity disappearance triage.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtDynamicInstanceFlightRecorderSelfTest'
+    jvmArgs '-Dmcvulkanrt.takeoverFlightRecorder.enabled=true'
 }
 
 tasks.register('rtFirstFrontCausalityRecorderSelfTest', JavaExec) {
@@ -252,7 +287,7 @@ tasks.register('rtFirstFrontCausalityRecorderSelfTest', JavaExec) {
 
 tasks.register('rtSceneCausalityRecorderSelfTest', JavaExec) {
     group = 'verification'
-    description = 'Verifies allocation-free full terrain-to-presentation smoke causality capture.'
+    description = 'Verifies exact causality stage totals with 64-event bounded recent detail.'
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtSceneCausalityRecorderSelfTest'
@@ -557,6 +592,31 @@ def mcvulkanRtHardwareGateLock = gradle.sharedServices.registerIfAbsent(
     }
 }
 
+/*
+ * Measure the strict 1000+ FPS resident path on a thermally unpolluted GPU.
+ * The shared service above prevents concurrent Vulkan devices, but it does not
+ * define task order; Gradle was free to run this benchmark after every visual
+ * stress scene, turning the gate into a laptop power/thermal soak.  Visual
+ * correctness and mutation pressure still run afterwards, while the throughput
+ * contract now has one deterministic lifecycle position.
+ */
+def rtNativeGpuThroughputTask = tasks.named('rtNativeGpuThroughputSelfTest')
+[
+        'rtNativeMicroSceneSelfTest',
+        'rtNativeStressSceneSelfTest',
+        'rtNativeMaskedMaterialStressSelfTest',
+        'rtNativeFluidSceneSelfTest',
+        'rtNativeDynamicSkySceneSelfTest',
+        'rtNativeDynamicObjectSceneSelfTest',
+        'rtNativeDynamicBlasTlasStressSelfTest',
+        'rtNativeDynamicMeshInstanceStressSelfTest',
+        'rtNativeVanillaDynamicLightingSceneSelfTest'
+].each { taskName ->
+    tasks.named(taskName).configure {
+        mustRunAfter(rtNativeGpuThroughputTask)
+    }
+}
+
 tasks.register('rtNativeExternalGate') {
     group = 'verification'
     description = 'Runs the hardware-backed MC-outside Vulkan RT gate required before Minecraft visual smoke.'
@@ -625,6 +685,7 @@ tasks.named('check') {
     dependsOn tasks.named('materialSlotAllocatorSelfTest')
     dependsOn tasks.named('rtMaterialStateSelfTest')
     dependsOn tasks.named('rendererUpdateLoopSelfTest')
+    dependsOn tasks.named('rendererSceneAuthoritySelfTest')
     dependsOn tasks.named('rtTakeoverFlightRecorderSelfTest')
     dependsOn tasks.named('rtFirstFrontCausalityRecorderSelfTest')
     dependsOn tasks.named('rtSceneCausalityRecorderSelfTest')

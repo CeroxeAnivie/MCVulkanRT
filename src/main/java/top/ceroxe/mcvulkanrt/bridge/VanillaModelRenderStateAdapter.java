@@ -4,7 +4,9 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.model.Model;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.core.Direction;
 import net.minecraft.world.phys.Vec3;
+import org.joml.Matrix3f;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.joml.Vector3f;
@@ -14,8 +16,10 @@ import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAsset;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAssetIdAllocator;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
 import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
-import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractor;
+import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialPass;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
@@ -44,12 +48,34 @@ public final class VanillaModelRenderStateAdapter {
     private VanillaModelRenderStateAdapter() {
     }
 
+    /**
+     * Production classes are transformed by Mixin and take the zero-reflection
+     * accessor path. Plain JVM self-tests intentionally run without a Mixin
+     * environment, so they use cached VarHandles to the exact same final fields
+     * instead of weakening the production contract or duplicating model state.
+     */
+    private static List<ModelPart.Cube> modelPartCubes(ModelPart part) {
+        Objects.requireNonNull(part, "part");
+        if ((Object) part instanceof ModelPartAccessor accessor) {
+            return Objects.requireNonNull(accessor.mcvulkanrt$cubes(), "model part cubes");
+        }
+        return ModelPartFieldAccess.cubes(part);
+    }
+
+    private static Map<String, ModelPart> modelPartChildren(ModelPart part) {
+        Objects.requireNonNull(part, "part");
+        if ((Object) part instanceof ModelPartAccessor accessor) {
+            return Objects.requireNonNull(accessor.mcvulkanrt$children(), "model part children");
+        }
+        return ModelPartFieldAccess.children(part);
+    }
+
     public static List<CapturedCube> capture(
             Model<?> model,
             Object state,
             PoseStack.Pose submitPose,
             CameraRenderState camera,
-            MaterialPass material
+            VanillaMaterialPass material
     ) {
         Objects.requireNonNull(model, "model");
         Objects.requireNonNull(submitPose, "submitPose");
@@ -87,12 +113,38 @@ public final class VanillaModelRenderStateAdapter {
             Object state,
             PoseStack.Pose submitPose,
             CameraRenderState camera,
-            MaterialPass material,
+            VanillaMaterialPass material,
+            CubeSink sink
+    ) {
+        captureInto(
+                model,
+                state,
+                submitPose,
+                camera,
+                new Matrix4f(),
+                SubmitTransformSpace.CAMERA_RELATIVE_WORLD,
+                material,
+                null,
+                sink
+        );
+    }
+
+    static void captureInto(
+            Model<?> model,
+            Object state,
+            PoseStack.Pose submitPose,
+            CameraRenderState camera,
+            Matrix4fc submitPrefix,
+            SubmitTransformSpace transformSpace,
+            VanillaMaterialPass material,
+            DecalProjection decalProjection,
             CubeSink sink
     ) {
         Objects.requireNonNull(model, "model");
         Objects.requireNonNull(submitPose, "submitPose");
         Objects.requireNonNull(camera, "camera");
+        Objects.requireNonNull(submitPrefix, "submitPrefix");
+        Objects.requireNonNull(transformSpace, "transformSpace");
         Objects.requireNonNull(material, "material");
         Objects.requireNonNull(sink, "sink");
         Vec3 cameraPosition = Objects.requireNonNull(camera.pos, "camera.pos");
@@ -102,33 +154,104 @@ public final class VanillaModelRenderStateAdapter {
 
         setupAnimation(model, state);
         PoseStack capturePose = acquireWorldPose();
+        PoseStack projectionPose = decalProjection == null ? null : acquireWorldPose();
         try {
-            setWorldPose(capturePose, submitPose, cameraPosition, camera.viewRotationMatrix);
-            captureMinecraftPartTree(model.root(), capturePose, material, sink);
+            setWorldPose(
+                    capturePose,
+                    submitPose,
+                    cameraPosition,
+                    camera.viewRotationMatrix,
+                    submitPrefix,
+                    transformSpace
+            );
+            if (projectionPose != null) {
+                projectionPose.mulPose(submitPose.pose());
+            }
+            captureMinecraftPartTree(
+                    model.root(),
+                    capturePose,
+                    projectionPose,
+                    material,
+                    decalProjection,
+                    new CubeOrdinal(),
+                    sink
+            );
             if (!capturePose.isEmpty()) {
                 throw new IllegalStateException("vanilla model capture leaked a PoseStack frame");
             }
+            if (projectionPose != null && !projectionPose.isEmpty()) {
+                throw new IllegalStateException("vanilla decal projection leaked a PoseStack frame");
+            }
         } finally {
+            if (projectionPose != null) {
+                releaseWorldPose(projectionPose);
+            }
             releaseWorldPose(capturePose);
         }
+    }
+
+    static void captureInto(
+            Model<?> model,
+            Object state,
+            PoseStack.Pose submitPose,
+            CameraRenderState camera,
+            Matrix4fc submitPrefix,
+            VanillaMaterialPass material,
+            DecalProjection decalProjection,
+            CubeSink sink
+    ) {
+        captureInto(
+                model,
+                state,
+                submitPose,
+                camera,
+                submitPrefix,
+                SubmitTransformSpace.CAMERA_RELATIVE_WORLD,
+                material,
+                decalProjection,
+                sink
+        );
+    }
+
+    static void captureInto(
+            Model<?> model,
+            Object state,
+            PoseStack.Pose submitPose,
+            CameraRenderState camera,
+            Matrix4fc submitPrefix,
+            VanillaMaterialPass material,
+            CubeSink sink
+    ) {
+        captureInto(model, state, submitPose, camera, submitPrefix, material, null, sink);
     }
 
     private static void captureMinecraftPartTree(
             ModelPart part,
             PoseStack poseStack,
-            MaterialPass material,
+            PoseStack projectionPoseStack,
+            VanillaMaterialPass material,
+            DecalProjection decalProjection,
+            CubeOrdinal cubeOrdinal,
             CubeSink output
     ) {
         if (!part.visible) {
+            reserveSubtreeOrdinals(part, cubeOrdinal);
             return;
         }
         poseStack.pushPose();
+        if (projectionPoseStack != null) {
+            projectionPoseStack.pushPose();
+        }
         try {
             part.translateAndRotate(poseStack);
+            if (projectionPoseStack != null) {
+                part.translateAndRotate(projectionPoseStack);
+            }
             Matrix4f objectToWorld = poseStack.last().pose();
             if (!part.skipDraw && invertible(objectToWorld)) {
-                List<ModelPart.Cube> cubes = ((ModelPartAccessor) (Object) part).mcvulkanrt$cubes();
+                List<ModelPart.Cube> cubes = modelPartCubes(part);
                 for (int cubeIndex = 0; cubeIndex < cubes.size(); cubeIndex++) {
+                    int stableCubeOrdinal = cubeOrdinal.next();
                     ModelPart.Cube cube = Objects.requireNonNull(cubes.get(cubeIndex), "model cube");
                     CubeTemplate template = template(cube);
                     if (template == null) {
@@ -137,22 +260,142 @@ public final class VanillaModelRenderStateAdapter {
                     output.accept(
                             template.asset(),
                             affine(objectToWorld),
-                            template.faceMaterials(cube, material),
-                            cubeIndex
+                            decalProjection == null
+                                    ? template.faceMaterials(cube, material)
+                                    : decalFaceMaterials(
+                                            cube,
+                                            template.faceMaterials(cube, material),
+                                            projectionPoseStack.last(),
+                                            decalProjection
+                                    ),
+                            stableCubeOrdinal
                     );
                 }
+            } else {
+                cubeOrdinal.reserve(modelPartCubes(part).size());
             }
             for (Map.Entry<String, ModelPart> child
-                    : ((ModelPartAccessor) (Object) part).mcvulkanrt$children().entrySet()) {
+                    : modelPartChildren(part).entrySet()) {
                 captureMinecraftPartTree(
                         child.getValue(),
                         poseStack,
+                        projectionPoseStack,
                         material,
+                        decalProjection,
+                        cubeOrdinal,
                         output
                 );
             }
         } finally {
+            if (projectionPoseStack != null) {
+                projectionPoseStack.popPose();
+            }
             poseStack.popPose();
+        }
+    }
+
+    private static void reserveSubtreeOrdinals(ModelPart part, CubeOrdinal cubeOrdinal) {
+        cubeOrdinal.reserve(modelPartCubes(part).size());
+        for (ModelPart child : modelPartChildren(part).values()) {
+            reserveSubtreeOrdinals(child, cubeOrdinal);
+        }
+    }
+
+    private static List<DynamicMeshInstance.FaceMaterial> decalFaceMaterials(
+            ModelPart.Cube cube,
+            List<DynamicMeshInstance.FaceMaterial> baseMaterials,
+            PoseStack.Pose objectPose,
+            DecalProjection projection
+    ) {
+        ModelPart.Polygon[] polygons = cube.polygons;
+        ArrayList<DynamicMeshInstance.FaceMaterial> materials = new ArrayList<>(polygons.length);
+        Vector3f transformedNormal = new Vector3f();
+        Vector3f projectedPosition = new Vector3f();
+        float[] projectedUv = new float[8];
+        for (int faceIndex = 0; faceIndex < polygons.length; faceIndex++) {
+            ModelPart.Polygon polygon = polygons[faceIndex];
+            objectPose.transformNormal(polygon.normal(), transformedNormal);
+            projection.projectNormal(transformedNormal);
+            Direction direction = Direction.getApproximateNearest(
+                    transformedNormal.x(), transformedNormal.y(), transformedNormal.z()
+            );
+            ModelPart.Vertex[] vertices = polygon.vertices();
+            for (int vertexIndex = 0; vertexIndex < vertices.length; vertexIndex++) {
+                ModelPart.Vertex vertex = vertices[vertexIndex];
+                objectPose.pose().transformPosition(
+                        vertex.worldX(), vertex.worldY(), vertex.worldZ(), projectedPosition
+                );
+                projection.projectPosition(projectedPosition);
+                projectedPosition.rotateY((float) Math.PI)
+                        .rotateX(-(float) Math.PI / 2.0F)
+                        .rotate(direction.getRotation());
+                projectedUv[vertexIndex * 2] = -projectedPosition.x();
+                projectedUv[vertexIndex * 2 + 1] = -projectedPosition.y();
+            }
+            DynamicMeshInstance.SurfaceDecal decal = DynamicMeshInstance.SurfaceDecal.repeating(
+                    projection.textureId(),
+                    projectedUv[0], projectedUv[1], projectedUv[2], projectedUv[3],
+                    projectedUv[4], projectedUv[5], projectedUv[6], projectedUv[7]
+            );
+            materials.add(baseMaterials.get(faceIndex).withDecal(decal));
+        }
+        return List.copyOf(materials);
+    }
+
+    static final class DecalProjection {
+        private final int textureId;
+        private final Matrix4f inversePose;
+        private final Matrix3f inverseNormal;
+
+        private DecalProjection(int textureId, Matrix4f inversePose, Matrix3f inverseNormal) {
+            if (textureId <= 0) {
+                throw new IllegalArgumentException("decal projection requires a registered texture");
+            }
+            this.textureId = textureId;
+            this.inversePose = new Matrix4f(Objects.requireNonNull(inversePose, "inversePose"));
+            this.inverseNormal = new Matrix3f(Objects.requireNonNull(inverseNormal, "inverseNormal"));
+        }
+
+        static DecalProjection from(PoseStack.Pose cameraPose, int textureId) {
+            Objects.requireNonNull(cameraPose, "cameraPose");
+            float poseDeterminant = cameraPose.pose().determinant();
+            float normalDeterminant = cameraPose.normal().determinant();
+            if (!Float.isFinite(poseDeterminant) || Math.abs(poseDeterminant) < 1.0E-8F
+                    || !Float.isFinite(normalDeterminant) || Math.abs(normalDeterminant) < 1.0E-8F) {
+                throw new IllegalArgumentException("crumbling camera pose must be invertible");
+            }
+            return new DecalProjection(
+                    textureId,
+                    new Matrix4f(cameraPose.pose()).invert(),
+                    new Matrix3f(cameraPose.normal()).invert()
+            );
+        }
+
+        int textureId() {
+            return textureId;
+        }
+
+        void projectPosition(Vector3f position) {
+            inversePose.transformPosition(position);
+        }
+
+        void projectNormal(Vector3f normal) {
+            inverseNormal.transform(normal);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof DecalProjection that
+                    && textureId == that.textureId
+                    && inversePose.equals(that.inversePose)
+                    && inverseNormal.equals(that.inverseNormal);
+        }
+
+        @Override
+        public int hashCode() {
+            int result = Integer.hashCode(textureId);
+            result = 31 * result + inversePose.hashCode();
+            return 31 * result + inverseNormal.hashCode();
         }
     }
 
@@ -162,8 +405,20 @@ public final class VanillaModelRenderStateAdapter {
                 DynamicMeshAsset asset,
                 DynamicMeshInstance.AffineTransform transform,
                 List<DynamicMeshInstance.FaceMaterial> faceMaterials,
-                int cubeIndex
+                int cubeOrdinal
         );
+    }
+
+    private static final class CubeOrdinal {
+        private int value;
+
+        int next() {
+            return value++;
+        }
+
+        void reserve(int count) {
+            value = Math.addExact(value, count);
+        }
     }
 
     /**
@@ -177,7 +432,7 @@ public final class VanillaModelRenderStateAdapter {
             Object state,
             PoseStack.Pose submitPose,
             CameraRenderState camera,
-            MaterialPass material,
+            VanillaMaterialPass material,
             BoundedCubeSink sink
     ) {
         Objects.requireNonNull(model, "model");
@@ -193,7 +448,14 @@ public final class VanillaModelRenderStateAdapter {
         setupAnimation(model, state);
         PoseStack capturePose = acquireWorldPose();
         try {
-            setWorldPose(capturePose, submitPose, cameraPosition, cameraState.viewRotationMatrix);
+            setWorldPose(
+                    capturePose,
+                    submitPose,
+                    cameraPosition,
+                    cameraState.viewRotationMatrix,
+                    new Matrix4f(),
+                    SubmitTransformSpace.CAMERA_RELATIVE_WORLD
+            );
             captureMinecraftPartTreeWithBounds(model.root(), capturePose, material, "root", sink);
             if (!capturePose.isEmpty()) {
                 throw new IllegalStateException("bounded vanilla model capture leaked a PoseStack frame");
@@ -206,7 +468,7 @@ public final class VanillaModelRenderStateAdapter {
     private static void captureMinecraftPartTreeWithBounds(
             ModelPart part,
             PoseStack poseStack,
-            MaterialPass material,
+            VanillaMaterialPass material,
             String path,
             BoundedCubeSink output
     ) {
@@ -218,7 +480,7 @@ public final class VanillaModelRenderStateAdapter {
             part.translateAndRotate(poseStack);
             Matrix4f objectToWorld = poseStack.last().pose();
             if (!part.skipDraw && invertible(objectToWorld)) {
-                List<ModelPart.Cube> cubes = ((ModelPartAccessor) (Object) part).mcvulkanrt$cubes();
+                List<ModelPart.Cube> cubes = modelPartCubes(part);
                 for (int cubeIndex = 0; cubeIndex < cubes.size(); cubeIndex++) {
                     ModelPart.Cube cube = Objects.requireNonNull(cubes.get(cubeIndex), "model cube");
                     CubeTemplate template = template(cube);
@@ -235,7 +497,7 @@ public final class VanillaModelRenderStateAdapter {
                 }
             }
             for (Map.Entry<String, ModelPart> child
-                    : ((ModelPartAccessor) (Object) part).mcvulkanrt$children().entrySet()) {
+                    : modelPartChildren(part).entrySet()) {
                 captureMinecraftPartTreeWithBounds(
                         child.getValue(), poseStack, material, path + "/" + child.getKey(), output
                 );
@@ -260,7 +522,7 @@ public final class VanillaModelRenderStateAdapter {
     static void capturePartTree(
             PartNode node,
             PoseStack poseStack,
-            MaterialPass material,
+            VanillaMaterialPass material,
             String path,
             List<CapturedCube> output
     ) {
@@ -316,53 +578,111 @@ public final class VanillaModelRenderStateAdapter {
      * Reconstructs the world transform from the exact matrix stack supplied to
      * vanilla model submission.
      *
-     * <p>In 26.2, {@code LevelRenderer.render()} first multiplies its global
-     * model stack by {@code CameraRenderState.viewRotationMatrix}; entity
-     * submission then appends {@code entityPos - cameraPos}. Re-adding only the
-     * camera translation leaves the view rotation in every captured TLAS
-     * instance, so a stationary entity appears transform-dirty whenever the
-     * player turns. Undo the view rotation before restoring the world origin.</p>
+     * <p>Minecraft 26.2 world submission starts with an identity
+     * {@link PoseStack} and appends {@code entityPos - cameraPos}; it therefore
+     * needs only the camera translation restored. First-person submission is a
+     * separate matrix domain whose stack starts with inverse model-view and is
+     * paired with an explicit model-view prefix. Keeping those domains explicit
+     * prevents view rotation from leaking into persistent TLAS transforms.</p>
      */
     static PoseStack worldPose(
             PoseStack.Pose submitPose,
-            Vec3 cameraPosition,
-            Matrix4fc viewRotationMatrix
+            Vec3 cameraPosition
     ) {
         PoseStack result = new PoseStack();
-        setWorldPose(result, submitPose, cameraPosition, viewRotationMatrix);
+        setWorldPose(
+                result,
+                submitPose,
+                cameraPosition,
+                new Matrix4f(),
+                new Matrix4f(),
+                SubmitTransformSpace.CAMERA_RELATIVE_WORLD
+        );
         return result;
+    }
+
+    static DynamicMeshInstance.AffineTransform worldTransform(
+            DynamicMeshInstance.AffineTransform submitTransform,
+            CameraRenderState camera,
+            Matrix4fc submitPrefix,
+            SubmitTransformSpace transformSpace
+    ) {
+        Objects.requireNonNull(submitTransform, "submitTransform");
+        CameraRenderState cameraState = Objects.requireNonNull(camera, "camera");
+        Matrix4f objectToCamera = new Matrix4f(
+                submitTransform.m00(), submitTransform.m10(), submitTransform.m20(), 0.0F,
+                submitTransform.m01(), submitTransform.m11(), submitTransform.m21(), 0.0F,
+                submitTransform.m02(), submitTransform.m12(), submitTransform.m22(), 0.0F,
+                submitTransform.m03(), submitTransform.m13(), submitTransform.m23(), 1.0F
+        );
+        Matrix4f objectToWorld = objectToWorld(
+                objectToCamera,
+                Objects.requireNonNull(cameraState.pos, "camera.pos"),
+                cameraState.viewRotationMatrix,
+                submitPrefix,
+                transformSpace
+        );
+        return affine(objectToWorld);
     }
 
     private static void setWorldPose(
             PoseStack destination,
             PoseStack.Pose submitPose,
             Vec3 cameraPosition,
-            Matrix4fc viewRotationMatrix
+            Matrix4fc viewRotationMatrix,
+            Matrix4fc submitPrefix,
+            SubmitTransformSpace transformSpace
     ) {
         Objects.requireNonNull(destination, "destination");
         if (!destination.isEmpty()) {
             throw new IllegalStateException("reused world pose stack must be at its root frame");
         }
-        Matrix4f objectToCamera = new Matrix4f(Objects.requireNonNull(submitPose, "submitPose").pose());
-        Matrix4f cameraToWorld = new Matrix4f(Objects.requireNonNull(
+        Matrix4f objectToCamera = new Matrix4f(Objects.requireNonNull(submitPrefix, "submitPrefix"))
+                .mul(Objects.requireNonNull(submitPose, "submitPose").pose());
+        Matrix4f objectToWorld = objectToWorld(
+                objectToCamera,
+                cameraPosition,
                 viewRotationMatrix,
-                "viewRotationMatrix"
-        ));
-        float determinant = cameraToWorld.determinant();
-        if (!Float.isFinite(determinant) || Math.abs(determinant) < 1.0E-8F) {
-            throw new IllegalArgumentException("camera view rotation matrix must be invertible");
-        }
-        cameraToWorld.invert();
+                new Matrix4f(),
+                transformSpace
+        );
+        destination.setIdentity();
+        destination.mulPose(objectToWorld);
+    }
+
+    private static Matrix4f objectToWorld(
+            Matrix4f objectToCamera,
+            Vec3 cameraPosition,
+            Matrix4fc viewRotationMatrix,
+            Matrix4fc additionalPrefix,
+            SubmitTransformSpace transformSpace
+    ) {
         Matrix4f objectToWorld = new Matrix4f()
                 .translation(
                         finiteFloat(cameraPosition.x, "cameraPosition.x"),
                         finiteFloat(cameraPosition.y, "cameraPosition.y"),
                         finiteFloat(cameraPosition.z, "cameraPosition.z")
-                )
-                .mul(cameraToWorld)
+                );
+        if (Objects.requireNonNull(transformSpace, "transformSpace")
+                == SubmitTransformSpace.MODEL_VIEW_RELATIVE) {
+            Matrix4f cameraToWorld = new Matrix4f(Objects.requireNonNull(
+                    viewRotationMatrix,
+                    "viewRotationMatrix"
+            ));
+            float determinant = cameraToWorld.determinant();
+            if (!Float.isFinite(determinant) || Math.abs(determinant) < 1.0E-8F) {
+                throw new IllegalArgumentException("camera view rotation matrix must be invertible");
+            }
+            objectToWorld.mul(cameraToWorld.invert());
+        }
+        return objectToWorld
+                .mul(Objects.requireNonNull(additionalPrefix, "additionalPrefix"))
                 .mul(objectToCamera);
-        destination.setIdentity();
-        destination.mulPose(objectToWorld);
+    }
+
+    enum SubmitTransformSpace {
+        CAMERA_RELATIVE_WORLD,
+        MODEL_VIEW_RELATIVE
     }
 
     private static PoseStack acquireWorldPose() {
@@ -452,7 +772,7 @@ public final class VanillaModelRenderStateAdapter {
 
     private static List<DynamicMeshInstance.FaceMaterial> faceMaterials(
             ModelPart.Cube cube,
-            MaterialPass material
+            VanillaMaterialPass material
     ) {
         ModelPart.Polygon[] polygons = cube.polygons;
         ArrayList<DynamicMeshInstance.FaceMaterial> materials = new ArrayList<>(polygons.length);
@@ -526,7 +846,7 @@ public final class VanillaModelRenderStateAdapter {
     private static final class CubeTemplate {
         private final DynamicMeshAsset asset;
         private final LocalBounds localBounds;
-        private MaterialPass cachedMaterial;
+        private VanillaMaterialPass cachedMaterial;
         private List<DynamicMeshInstance.FaceMaterial> cachedFaceMaterials;
 
         private CubeTemplate(DynamicMeshAsset asset, LocalBounds localBounds) {
@@ -542,7 +862,10 @@ public final class VanillaModelRenderStateAdapter {
             return localBounds;
         }
 
-        private List<DynamicMeshInstance.FaceMaterial> faceMaterials(ModelPart.Cube cube, MaterialPass material) {
+        private List<DynamicMeshInstance.FaceMaterial> faceMaterials(
+                ModelPart.Cube cube,
+                VanillaMaterialPass material
+        ) {
             if (!material.equals(cachedMaterial)) {
                 cachedMaterial = material;
                 cachedFaceMaterials = VanillaModelRenderStateAdapter.faceMaterials(cube, material);
@@ -627,152 +950,6 @@ public final class VanillaModelRenderStateAdapter {
             if (name.isBlank() || name.indexOf('/') >= 0) {
                 throw new IllegalArgumentException("model part child name must be non-blank and path-safe");
             }
-        }
-    }
-
-    public record MaterialPass(
-            int textureId,
-            int tintRgba8,
-            boolean tinted,
-            boolean alphaCutout,
-            DynamicMeshInstance.BlendMode blendMode,
-            int lightEmission,
-            int foilMode,
-            int outlineRgba8,
-            boolean outlineOnly,
-            boolean alwaysOnTop,
-            boolean overlayEnabled,
-            int overlayCoords,
-            UvTransform uvTransform
-    ) {
-        public MaterialPass {
-            if (textureId < 0) {
-                throw new IllegalArgumentException("model texture id must not be negative");
-            }
-            if (lightEmission < 0 || lightEmission > 15) {
-                throw new IllegalArgumentException("model light emission must be in [0, 15]");
-            }
-            if (foilMode < 0 || foilMode > 2) {
-                throw new IllegalArgumentException("model foil mode must be in [0, 2]");
-            }
-            blendMode = Objects.requireNonNull(blendMode, "blendMode");
-            if (outlineOnly && ((outlineRgba8 >>> 24) & 0xFF) == 0) {
-                throw new IllegalArgumentException("outline-only model pass requires a visible outline color");
-            }
-            DynamicMeshInstance.FaceMaterial.requireValidOverlayCoords(overlayCoords);
-            uvTransform = Objects.requireNonNull(uvTransform, "uvTransform");
-        }
-
-        public MaterialPass withOverlayCoords(int nextOverlayCoords) {
-            DynamicMeshInstance.FaceMaterial.requireValidOverlayCoords(nextOverlayCoords);
-            int effectiveOverlayCoords = overlayEnabled
-                    ? nextOverlayCoords
-                    : DynamicMeshInstance.FaceMaterial.NO_OVERLAY_COORDS;
-            if (overlayCoords == effectiveOverlayCoords) {
-                return this;
-            }
-            return new MaterialPass(
-                    textureId,
-                    tintRgba8,
-                    tinted,
-                    alphaCutout,
-                    blendMode,
-                    lightEmission,
-                    foilMode,
-                    outlineRgba8,
-                    outlineOnly,
-                    alwaysOnTop,
-                    overlayEnabled,
-                    effectiveOverlayCoords,
-                    uvTransform
-            );
-        }
-
-        public boolean translucent() {
-            return blendMode.translucent();
-        }
-
-        public MaterialPass withOutlineColor(int argb, boolean nextOutlineOnly) {
-            int nextOutlineRgba8 = argb == 0 ? 0 : argbToRgba8(argb);
-            if (outlineRgba8 == nextOutlineRgba8 && outlineOnly == nextOutlineOnly) {
-                return this;
-            }
-            return new MaterialPass(
-                    textureId,
-                    tintRgba8,
-                    tinted,
-                    alphaCutout,
-                    blendMode,
-                    lightEmission,
-                    foilMode,
-                    nextOutlineRgba8,
-                    nextOutlineOnly,
-                    alwaysOnTop,
-                    overlayEnabled,
-                    overlayCoords,
-                    uvTransform
-            );
-        }
-
-        private static int argbToRgba8(int argb) {
-            return ((argb >>> 16) & 0xFF)
-                    | (((argb >>> 8) & 0xFF) << 8)
-                    | ((argb & 0xFF) << 16)
-                    | (argb & 0xFF00_0000);
-        }
-
-        public MaterialPass withAlwaysOnTop(boolean nextAlwaysOnTop) {
-            if (alwaysOnTop == nextAlwaysOnTop) {
-                return this;
-            }
-            return new MaterialPass(
-                    textureId,
-                    tintRgba8,
-                    tinted,
-                    alphaCutout,
-                    blendMode,
-                    lightEmission,
-                    foilMode,
-                    outlineRgba8,
-                    outlineOnly,
-                    nextAlwaysOnTop,
-                    overlayEnabled,
-                    overlayCoords,
-                    uvTransform
-            );
-        }
-    }
-
-    public record UvTransform(
-            float uFromU,
-            float uFromV,
-            float uOffset,
-            float vFromU,
-            float vFromV,
-            float vOffset,
-            boolean wrap
-    ) {
-        public UvTransform {
-            float[] values = {uFromU, uFromV, uOffset, vFromU, vFromV, vOffset};
-            for (float value : values) {
-                if (!Float.isFinite(value)) {
-                    throw new IllegalArgumentException("model UV transform must be finite");
-                }
-            }
-        }
-
-        public static UvTransform identity() {
-            return new UvTransform(1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, false);
-        }
-
-        int pack(float u, float v) {
-            float transformedU = uFromU * u + uFromV * v + uOffset;
-            float transformedV = vFromU * u + vFromV * v + vOffset;
-            if (wrap) {
-                transformedU -= (float) Math.floor(transformedU);
-                transformedV -= (float) Math.floor(transformedV);
-            }
-            return VanillaMaterialExtractor.packUv16(transformedU, transformedV);
         }
     }
 
@@ -873,17 +1050,48 @@ public final class VanillaModelRenderStateAdapter {
 
         @Override
         public List<ModelPart.Cube> cubes() {
-            return List.copyOf(((ModelPartAccessor) (Object) part).mcvulkanrt$cubes());
+            return List.copyOf(modelPartCubes(part));
         }
 
         @Override
         public List<ChildNode> children() {
-            Map<String, ModelPart> children = ((ModelPartAccessor) (Object) part).mcvulkanrt$children();
+            Map<String, ModelPart> children = modelPartChildren(part);
             ArrayList<ChildNode> nodes = new ArrayList<>(children.size());
             for (Map.Entry<String, ModelPart> entry : children.entrySet()) {
                 nodes.add(new ChildNode(entry.getKey(), new MinecraftPartNode(entry.getValue())));
             }
             return List.copyOf(nodes);
+        }
+    }
+
+    /** Lazy fallback: never initialized in a transformed Minecraft runtime. */
+    private static final class ModelPartFieldAccess {
+        private static final VarHandle CUBES = field("cubes", List.class);
+        private static final VarHandle CHILDREN = field("children", Map.class);
+
+        private ModelPartFieldAccess() {
+        }
+
+        @SuppressWarnings("unchecked")
+        private static List<ModelPart.Cube> cubes(ModelPart part) {
+            return Objects.requireNonNull((List<ModelPart.Cube>) CUBES.get(part), "model part cubes");
+        }
+
+        @SuppressWarnings("unchecked")
+        private static Map<String, ModelPart> children(ModelPart part) {
+            return Objects.requireNonNull((Map<String, ModelPart>) CHILDREN.get(part), "model part children");
+        }
+
+        private static VarHandle field(String name, Class<?> type) {
+            try {
+                MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(
+                        ModelPart.class,
+                        MethodHandles.lookup()
+                );
+                return lookup.findVarHandle(ModelPart.class, name, type);
+            } catch (IllegalAccessException | NoSuchFieldException exception) {
+                throw new ExceptionInInitializerError(exception);
+            }
         }
     }
 

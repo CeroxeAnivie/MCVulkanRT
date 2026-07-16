@@ -20,14 +20,20 @@ public final class SectionNeighborhood {
 
     private final SectionKey centerKey;
     private final Map<SectionKey, SectionVoxelSnapshot> snapshots;
+    private final SectionBoundarySnapshot capturedBoundary;
 
-    private SectionNeighborhood(SectionKey centerKey, Map<SectionKey, SectionVoxelSnapshot> snapshots) {
+    private SectionNeighborhood(
+            SectionKey centerKey,
+            Map<SectionKey, SectionVoxelSnapshot> snapshots,
+            SectionBoundarySnapshot capturedBoundary
+    ) {
         this.centerKey = Objects.requireNonNull(centerKey, "centerKey");
         this.snapshots = Map.copyOf(Objects.requireNonNull(snapshots, "snapshots"));
+        this.capturedBoundary = capturedBoundary;
     }
 
     public static SectionNeighborhood empty(SectionKey centerKey) {
-        return new SectionNeighborhood(centerKey, Map.of());
+        return new SectionNeighborhood(centerKey, Map.of(), null);
     }
 
     public static SectionNeighborhood fromFaceNeighbors(
@@ -61,17 +67,25 @@ public final class SectionNeighborhood {
             }
             snapshots.put(expectedKey, snapshot);
         }
-        return new SectionNeighborhood(centerKey, snapshots);
+        return new SectionNeighborhood(centerKey, snapshots, null);
     }
 
     public static SectionNeighborhood fromSnapshots(
             SectionKey centerKey,
             Map<SectionKey, SectionVoxelSnapshot> neighborSnapshots
     ) {
+        return fromSnapshots(centerKey, neighborSnapshots, null);
+    }
+
+    public static SectionNeighborhood fromSnapshots(
+            SectionKey centerKey,
+            Map<SectionKey, SectionVoxelSnapshot> neighborSnapshots,
+            SectionBoundarySnapshot capturedBoundary
+    ) {
         Objects.requireNonNull(centerKey, "centerKey");
         Objects.requireNonNull(neighborSnapshots, "neighborSnapshots");
         if (neighborSnapshots.isEmpty()) {
-            return empty(centerKey);
+            return new SectionNeighborhood(centerKey, Map.of(), capturedBoundary);
         }
 
         Map<SectionKey, SectionVoxelSnapshot> snapshots = new LinkedHashMap<>();
@@ -86,7 +100,7 @@ public final class SectionNeighborhood {
             }
             snapshots.put(key, snapshot);
         }
-        return new SectionNeighborhood(centerKey, snapshots);
+        return new SectionNeighborhood(centerKey, snapshots, capturedBoundary);
     }
 
     public SectionKey centerKey() {
@@ -105,6 +119,97 @@ public final class SectionNeighborhood {
                 centerKey.y() + sectionOffsetY,
                 centerKey.z() + sectionOffsetZ
         ));
+    }
+
+    public boolean hasGeometrySampleAtLocalCoordinate(int x, int y, int z) {
+        return capturedBoundary != null && SectionBoundarySnapshot.containsGeometryCoordinate(x, y, z)
+                || snapshotAtLocalCoordinate(x, y, z) != null;
+    }
+
+    public int blockStateIdAtLocalCoordinate(int x, int y, int z) {
+        if (capturedBoundary != null && SectionBoundarySnapshot.containsGeometryCoordinate(x, y, z)) {
+            return capturedBoundary.blockStateIdAt(x, y, z);
+        }
+        SectionVoxelSnapshot snapshot = requiredSnapshotAtLocalCoordinate(x, y, z);
+        return snapshot.blockStateIdAt(wrapLocalX(x), wrapLocalY(y), wrapLocalZ(z));
+    }
+
+    public int fluidBlockStateIdAtLocalCoordinate(int x, int y, int z) {
+        if (capturedBoundary != null && SectionBoundarySnapshot.containsGeometryCoordinate(x, y, z)) {
+            return capturedBoundary.fluidBlockStateIdAt(x, y, z);
+        }
+        SectionVoxelSnapshot snapshot = requiredSnapshotAtLocalCoordinate(x, y, z);
+        return snapshot.fluidBlockStateIdAt(wrapLocalX(x), wrapLocalY(y), wrapLocalZ(z));
+    }
+
+    public int fluidTypeIdAtLocalCoordinate(int x, int y, int z) {
+        if (capturedBoundary != null && SectionBoundarySnapshot.containsGeometryCoordinate(x, y, z)) {
+            return capturedBoundary.fluidTypeIdAt(x, y, z);
+        }
+        SectionVoxelSnapshot snapshot = requiredSnapshotAtLocalCoordinate(x, y, z);
+        return snapshot.fluidTypeIdAt(wrapLocalX(x), wrapLocalY(y), wrapLocalZ(z));
+    }
+
+    public int fluidAmountAtLocalCoordinate(int x, int y, int z) {
+        if (capturedBoundary != null && SectionBoundarySnapshot.containsGeometryCoordinate(x, y, z)) {
+            return capturedBoundary.fluidAmountAt(x, y, z);
+        }
+        SectionVoxelSnapshot snapshot = requiredSnapshotAtLocalCoordinate(x, y, z);
+        return snapshot.fluidAmountAt(wrapLocalX(x), wrapLocalY(y), wrapLocalZ(z));
+    }
+
+    public int geometryMaterialFlagsAtLocalCoordinate(int x, int y, int z) {
+        if (capturedBoundary != null && SectionBoundarySnapshot.containsGeometryCoordinate(x, y, z)) {
+            return capturedBoundary.geometryMaterialFlagsAt(x, y, z);
+        }
+        SectionVoxelSnapshot snapshot = requiredSnapshotAtLocalCoordinate(x, y, z);
+        return snapshot.materialFlagsAt(wrapLocalX(x), wrapLocalY(y), wrapLocalZ(z));
+    }
+
+    public boolean hasLightSampleAtLocalCoordinate(int x, int y, int z) {
+        return capturedBoundary != null && SectionBoundarySnapshot.containsLightCoordinate(x, y, z)
+                || snapshotAtLocalCoordinate(x, y, z) != null;
+    }
+
+    public int packedMapColorAtLocalCoordinate(int x, int y, int z) {
+        if (capturedBoundary != null && SectionBoundarySnapshot.containsLightCoordinate(x, y, z)) {
+            return capturedBoundary.packedMapColorAt(x, y, z);
+        }
+        SectionVoxelSnapshot snapshot = requiredSnapshotAtLocalCoordinate(x, y, z);
+        return snapshot.mapColorAt(wrapLocalX(x), wrapLocalY(y), wrapLocalZ(z));
+    }
+
+    public int lightEmissionAtLocalCoordinate(int x, int y, int z) {
+        if (capturedBoundary != null && SectionBoundarySnapshot.containsLightCoordinate(x, y, z)) {
+            return capturedBoundary.lightEmissionAt(x, y, z);
+        }
+        SectionVoxelSnapshot snapshot = requiredSnapshotAtLocalCoordinate(x, y, z);
+        return snapshot.lightEmissionAt(wrapLocalX(x), wrapLocalY(y), wrapLocalZ(z));
+    }
+
+    public int lightMaterialFlagsAtLocalCoordinate(int x, int y, int z) {
+        if (capturedBoundary != null && SectionBoundarySnapshot.containsLightCoordinate(x, y, z)) {
+            return capturedBoundary.lightMaterialFlagsAt(x, y, z);
+        }
+        SectionVoxelSnapshot snapshot = requiredSnapshotAtLocalCoordinate(x, y, z);
+        return snapshot.materialFlagsAt(wrapLocalX(x), wrapLocalY(y), wrapLocalZ(z));
+    }
+
+    public int shadeBrightnessAtLocalCoordinate(int x, int y, int z) {
+        if (capturedBoundary != null && SectionBoundarySnapshot.containsLightCoordinate(x, y, z)) {
+            return capturedBoundary.shadeBrightnessAt(x, y, z);
+        }
+        SectionVoxelSnapshot snapshot = requiredSnapshotAtLocalCoordinate(x, y, z);
+        return snapshot.shadeBrightnessAt(wrapLocalX(x), wrapLocalY(y), wrapLocalZ(z));
+    }
+
+    private SectionVoxelSnapshot requiredSnapshotAtLocalCoordinate(int x, int y, int z) {
+        SectionVoxelSnapshot snapshot = snapshotAtLocalCoordinate(x, y, z);
+        if (snapshot == null) {
+            throw new IllegalStateException("section neighborhood sample is unavailable at local coordinate ("
+                    + x + ", " + y + ", " + z + ')');
+        }
+        return snapshot;
     }
 
     public int wrapLocalX(int x) {

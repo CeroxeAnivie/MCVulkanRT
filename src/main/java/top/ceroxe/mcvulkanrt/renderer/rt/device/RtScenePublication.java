@@ -10,6 +10,7 @@ import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtSceneCausalityRecorder;
 import top.ceroxe.mcvulkanrt.renderer.rt.RtFrameTraceContext;
 import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtAccelerationStructure;
+import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtDynamicBlasCache;
 import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtDynamicTlasCache;
 import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtWorldTlasCache;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtSceneMaterialTable;
@@ -44,6 +45,7 @@ final class RtScenePublication {
     private final long sectionMaterialRevision;
     private final long dynamicMaterialRevision;
     private final DynamicRenderScene dynamicScene;
+    private final int terrainMaterialCount;
     private final Reason reason;
 
     private RtScenePublication(
@@ -60,6 +62,7 @@ final class RtScenePublication {
             long sectionMaterialRevision,
             long dynamicMaterialRevision,
             DynamicRenderScene dynamicScene,
+            int terrainMaterialCount,
             Reason reason
     ) {
         if (generation < 0L || descriptorGeneration <= 0L) {
@@ -81,6 +84,7 @@ final class RtScenePublication {
         this.sectionMaterialRevision = sectionMaterialRevision;
         this.dynamicMaterialRevision = dynamicMaterialRevision;
         this.dynamicScene = Objects.requireNonNull(dynamicScene, "dynamicScene");
+        this.terrainMaterialCount = terrainMaterialCount;
         this.reason = Objects.requireNonNull(reason, "reason");
         validate();
         recordPublicationEvent();
@@ -101,6 +105,7 @@ final class RtScenePublication {
                 -1L,
                 -1L,
                 DynamicRenderScene.empty(),
+                0,
                 Reason.BOOTSTRAP
         );
     }
@@ -125,6 +130,7 @@ final class RtScenePublication {
                 update.sectionMaterialRevision(),
                 update.dynamicMaterialRevision(),
                 dynamicScene,
+                update.terrainMaterialCount(),
                 publicationReason
         );
     }
@@ -151,6 +157,7 @@ final class RtScenePublication {
                 sectionMaterialRevision,
                 nextDynamicMaterialRevision,
                 update.dynamicScene(),
+                terrainMaterialCount,
                 publicationReason
         );
     }
@@ -176,12 +183,17 @@ final class RtScenePublication {
                 nextSectionMaterialRevision,
                 nextDynamicMaterialRevision,
                 dynamicScene,
+                terrainMaterialCount,
                 publicationReason
         );
     }
 
     RtAccelerationStructure worldTlas() {
         return worldTlas;
+    }
+
+    long worldTlasRevision() {
+        return worldTlasRevision;
     }
 
     RtAccelerationStructure dynamicTlas() {
@@ -220,6 +232,10 @@ final class RtScenePublication {
         return dynamicScene;
     }
 
+    int terrainMaterialCount() {
+        return terrainMaterialCount;
+    }
+
     long descriptorGeneration() {
         return descriptorGeneration;
     }
@@ -255,11 +271,17 @@ final class RtScenePublication {
         if (worldTlas == null) {
             if (worldTlasRevision != -1L || !worldSectionKeys.isEmpty()
                     || !worldViewState.equals(RendererViewState.allResident())
-                    || sectionMaterialRevision != -1L || materialSnapshot.sectionCount() != 0) {
+                    || sectionMaterialRevision != -1L || materialSnapshot.sectionCount() != 0
+                    || terrainMaterialCount != 0) {
                 throw new IllegalArgumentException("bootstrap publication must not claim a world scene");
             }
         } else if (worldTlasRevision < 0L || sectionMaterialRevision < 0L || materialSnapshot.sectionCount() <= 0) {
             throw new IllegalArgumentException("published world scene requires TLAS and material generations");
+        }
+        if (terrainMaterialCount < 0
+                || terrainMaterialCount > RtDynamicBlasCache.DYNAMIC_MATERIAL_INDEX_BIT
+                || terrainMaterialCount > materialSnapshot.sectionCount()) {
+            throw new IllegalArgumentException("published terrain material count exceeds material slots");
         }
         if (dynamicTlasRevision < -1L || dynamicMaterialRevision < -1L) {
             throw new IllegalArgumentException("published dynamic generations must be -1 or greater");

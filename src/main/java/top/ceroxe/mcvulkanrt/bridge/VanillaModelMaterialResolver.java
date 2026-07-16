@@ -15,7 +15,9 @@ import top.ceroxe.mcvulkanrt.mixin.accessor.RenderSetupAccessor;
 import top.ceroxe.mcvulkanrt.mixin.accessor.RenderTypeAccessor;
 import top.ceroxe.mcvulkanrt.mixin.accessor.TextureBindingAccessor;
 import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractor;
+import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialPass;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
+import top.ceroxe.mcvulkanrt.renderer.rt.material.RtBlendMode;
 
 import java.util.Map;
 import java.util.Objects;
@@ -34,7 +36,7 @@ public final class VanillaModelMaterialResolver {
     private VanillaModelMaterialResolver() {
     }
 
-    public static Optional<VanillaModelRenderStateAdapter.MaterialPass> resolve(
+    public static Optional<VanillaMaterialPass> resolve(
             RenderType renderType,
             TextureAtlasSprite sprite,
             int tintedColor
@@ -72,7 +74,7 @@ public final class VanillaModelMaterialResolver {
             textureSource = checkedTextureLocation.toString();
         }
 
-        VanillaModelRenderStateAdapter.MaterialPass materialPass = materialPass(
+        VanillaMaterialPass materialPass = materialPass(
                 renderType,
                 texture.textureId(),
                 texture.hasTransparentTexels(),
@@ -99,7 +101,7 @@ public final class VanillaModelMaterialResolver {
         return Optional.of(materialPass);
     }
 
-    static VanillaModelRenderStateAdapter.MaterialPass materialPass(
+    static VanillaMaterialPass materialPass(
             RenderType renderType,
             int textureId,
             boolean hasTransparentTexels,
@@ -126,7 +128,7 @@ public final class VanillaModelMaterialResolver {
                 stateAccessor.mcvulkanrt$textureTransform(),
                 "renderType.textureTransform"
         ).createMatrix();
-        return new VanillaModelRenderStateAdapter.MaterialPass(
+        return new VanillaMaterialPass(
                 textureId,
                 tinted ? argbToRgba8(tintedColor) : 0xFFFF_FFFF,
                 tinted,
@@ -143,35 +145,35 @@ public final class VanillaModelMaterialResolver {
         );
     }
 
-    static DynamicMeshInstance.BlendMode classifyBlendFunction(Optional<BlendFunction> blendFunction) {
+    static RtBlendMode classifyBlendFunction(Optional<BlendFunction> blendFunction) {
         Objects.requireNonNull(blendFunction, "blendFunction");
         if (blendFunction.isEmpty() || BlendFunction.GLINT.equals(blendFunction.get())) {
-            return DynamicMeshInstance.BlendMode.OPAQUE;
+            return RtBlendMode.OPAQUE;
         }
         BlendFunction function = blendFunction.get();
         if (BlendFunction.TRANSLUCENT.equals(function)) {
-            return DynamicMeshInstance.BlendMode.TRANSLUCENT;
+            return RtBlendMode.TRANSLUCENT;
         }
         if (BlendFunction.TRANSLUCENT_PREMULTIPLIED_ALPHA.equals(function)) {
-            return DynamicMeshInstance.BlendMode.PREMULTIPLIED_ALPHA;
+            return RtBlendMode.PREMULTIPLIED_ALPHA;
         }
         if (BlendFunction.ADDITIVE.equals(function)) {
-            return DynamicMeshInstance.BlendMode.ADDITIVE;
+            return RtBlendMode.ADDITIVE;
         }
         if (BlendFunction.LIGHTNING.equals(function)) {
-            return DynamicMeshInstance.BlendMode.LIGHTNING;
+            return RtBlendMode.LIGHTNING;
         }
         if (BlendFunction.OVERLAY.equals(function)) {
-            return DynamicMeshInstance.BlendMode.OVERLAY;
+            return RtBlendMode.OVERLAY;
         }
         if (BlendFunction.ENTITY_OUTLINE_BLIT.equals(function)) {
-            return DynamicMeshInstance.BlendMode.OUTLINE_BLIT;
+            return RtBlendMode.OUTLINE_BLIT;
         }
         if (BlendFunction.INVERT.equals(function)) {
-            return DynamicMeshInstance.BlendMode.INVERT;
+            return RtBlendMode.INVERT;
         }
         if (MULTIPLY.equals(function)) {
-            return DynamicMeshInstance.BlendMode.MULTIPLY;
+            return RtBlendMode.MULTIPLY;
         }
         throw new IllegalArgumentException("unsupported vanilla blend function: " + function);
     }
@@ -191,7 +193,7 @@ public final class VanillaModelMaterialResolver {
         return shaderDefines.flags().contains(name) || shaderDefines.values().containsKey(name);
     }
 
-    static VanillaModelRenderStateAdapter.UvTransform uvTransform(Matrix4f matrix) {
+    static VanillaMaterialPass.UvTransform uvTransform(Matrix4f matrix) {
         Objects.requireNonNull(matrix, "matrix");
         boolean identity = Float.compare(matrix.m00(), 1.0F) == 0
                 && Float.compare(matrix.m11(), 1.0F) == 0
@@ -199,7 +201,7 @@ public final class VanillaModelMaterialResolver {
                 && Float.compare(matrix.m01(), 0.0F) == 0
                 && Float.compare(matrix.m30(), 0.0F) == 0
                 && Float.compare(matrix.m31(), 0.0F) == 0;
-        return new VanillaModelRenderStateAdapter.UvTransform(
+        return new VanillaMaterialPass.UvTransform(
                 matrix.m00(),
                 matrix.m10(),
                 matrix.m30(),

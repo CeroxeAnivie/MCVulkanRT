@@ -71,6 +71,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -80,6 +81,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -264,7 +266,7 @@ public final class RenderObservationHooks {
     private static final AtomicReference<ExtractionTarget> VISIBLE_SECTION_TARGET =
             new AtomicReference<>(ExtractionTarget.empty());
     /* Immutable renderer-owned extraction transaction, distinct from the MC frustum. */
-    private static final AtomicReference<ExtractionTarget> RT_BUILD_GENERATION_TARGET =
+    private static final AtomicReference<ExtractionTarget> RT_SOURCE_PREPARATION_TARGET =
             new AtomicReference<>(ExtractionTarget.empty());
     /*
      * The compiler worker and render-thread inbox drain must observe the same
@@ -301,6 +303,7 @@ public final class RenderObservationHooks {
     private static final AtomicReference<ClientLevel> ACTIVE_LEVEL = new AtomicReference<>();
     private static final VisibleSectionsTiming VISIBLE_SECTIONS_TIMING = new VisibleSectionsTiming();
     private static VisibleSectionPublication lastVisibleSectionPublication = VisibleSectionPublication.empty();
+    private static String lastVisibleSectionClassification = emptyVisibleSectionClassification();
     private static final ChunkSectionExtractor CHUNK_SECTION_EXTRACTOR = new ChunkSectionExtractor();
     private static final CompiledSectionSnapshotInbox COMPILED_SECTION_SNAPSHOT_INBOX =
             new CompiledSectionSnapshotInbox();
@@ -367,7 +370,7 @@ public final class RenderObservationHooks {
         }
         LATEST_FRAME_STATE.set(RendererFrameState.unavailable());
         VISIBLE_SECTION_TARGET.set(ExtractionTarget.empty());
-        RT_BUILD_GENERATION_TARGET.set(ExtractionTarget.empty());
+        RT_SOURCE_PREPARATION_TARGET.set(ExtractionTarget.empty());
         EFFECTIVE_EXTRACTION_TARGET.set(ExtractionTarget.empty());
         IMMUTABLE_SOURCE_ADMISSION_TARGET.set(Set.of());
         VISIBLE_CHUNK_KEYS.set(Set.of());
@@ -396,6 +399,7 @@ public final class RenderObservationHooks {
         activeFallbackCompiledSourceLatencyNanos.set(0L);
         activeFallbackCompiledSourceMaxLatencyNanos.set(0L);
         lastVisibleSectionPublication = VisibleSectionPublication.empty();
+        lastVisibleSectionClassification = emptyVisibleSectionClassification();
         lightRefreshesCoveredByPendingChunkSnapshots.set(0L);
         TAKEOVER_BRIDGE_TELEMETRY.reset();
         RtForegroundAdmissionFlightRecorder.reset();
@@ -740,9 +744,9 @@ public final class RenderObservationHooks {
         invokeCore("levelRendererFrameState", renderer -> renderer.onObservedLevelFrameState(frameState));
     }
 
-    public static void visibleSections(Iterable<SectionRenderDispatcher.RenderSection> visibleSections) {
+    public static String visibleSections(Iterable<SectionRenderDispatcher.RenderSection> visibleSections) {
         if (visibleSections == null) {
-            return;
+            return lastVisibleSectionClassification;
         }
         long stageStartNanos = System.nanoTime();
         /*
@@ -779,10 +783,15 @@ public final class RenderObservationHooks {
             VISIBLE_SECTIONS_TIMING.exactDuplicates++;
             VISIBLE_SECTIONS_TIMING.calls++;
             VISIBLE_SECTIONS_TIMING.maybeLog();
-            return;
+            return lastVisibleSectionClassification;
         }
         LinkedHashSet<SectionKey> keys = new LinkedHashSet<>();
         LinkedHashSet<SectionKey> drawableKeys = new LinkedHashSet<>();
+        ArrayList<SectionKey> diagnosticUncompiledKeys = new ArrayList<>(32);
+        ArrayList<SectionKey> diagnosticDrawableKeys = new ArrayList<>(32);
+        int uncompiledCount = 0;
+        int emptyCount = 0;
+        int drawableCount = 0;
         long[] sectionNodes = new long[visibleSections instanceof List<?> sectionList ? sectionList.size() : 16];
         boolean[] drawableByNode = new boolean[sectionNodes.length];
         int sectionCount = 0;
@@ -793,8 +802,8 @@ public final class RenderObservationHooks {
             long node = section.getSectionNode();
             if (sectionCount == sectionNodes.length) {
                 int nextCapacity = Math.max(16, sectionNodes.length * 2);
-                sectionNodes = java.util.Arrays.copyOf(sectionNodes, nextCapacity);
-                drawableByNode = java.util.Arrays.copyOf(drawableByNode, nextCapacity);
+                sectionNodes = Arrays.copyOf(sectionNodes, nextCapacity);
+                drawableByNode = Arrays.copyOf(drawableByNode, nextCapacity);
             }
             SectionKey key = new SectionKey(SectionPos.x(node), SectionPos.y(node), SectionPos.z(node));
             keys.add(key);
@@ -802,6 +811,15 @@ public final class RenderObservationHooks {
             boolean drawable = mesh != CompiledSectionMesh.UNCOMPILED
                     && mesh != CompiledSectionMesh.EMPTY
                     && mesh.hasRenderableLayers();
+            if (mesh == CompiledSectionMesh.UNCOMPILED) {
+                uncompiledCount++;
+                addDiagnosticKey(diagnosticUncompiledKeys, key);
+            } else if (drawable) {
+                drawableCount++;
+                addDiagnosticKey(diagnosticDrawableKeys, key);
+            } else {
+                emptyCount++;
+            }
             sectionNodes[sectionCount] = node;
             drawableByNode[sectionCount] = drawable;
             sectionCount++;
@@ -809,6 +827,14 @@ public final class RenderObservationHooks {
                 drawableKeys.add(key);
             }
         }
+        lastVisibleSectionClassification = visibleSectionClassification(
+                sectionCount,
+                uncompiledCount,
+                emptyCount,
+                drawableCount,
+                diagnosticUncompiledKeys,
+                diagnosticDrawableKeys
+        );
         VISIBLE_SECTIONS_TIMING.collectMicros += elapsedMicros(stageStartNanos);
         stageStartNanos = System.nanoTime();
         Set<SectionKey> rasterVisibleKeys = Set.copyOf(keys);
@@ -847,7 +873,7 @@ public final class RenderObservationHooks {
             VISIBLE_SECTIONS_TIMING.exactDuplicates++;
             VISIBLE_SECTIONS_TIMING.calls++;
             VISIBLE_SECTIONS_TIMING.maybeLog();
-            return;
+            return lastVisibleSectionClassification;
         } else {
             VISIBLE_SECTIONS_TIMING.changedPublications++;
             lastVisibleSectionPublication = publication;
@@ -917,7 +943,7 @@ public final class RenderObservationHooks {
         );
         VISIBLE_SECTIONS_TIMING.publishMicros += elapsedMicros(stageStartNanos);
         stageStartNanos = System.nanoTime();
-        refreshRtBuildGenerationExtractionTarget();
+        refreshRtSourcePreparationExtractionTarget();
         VISIBLE_SECTIONS_TIMING.refreshTargetMicros += elapsedMicros(stageStartNanos);
         VISIBLE_SECTIONS_TIMING.calls++;
         VISIBLE_SECTIONS_TIMING.maybeLog();
@@ -929,6 +955,7 @@ public final class RenderObservationHooks {
          * new foreground waiting for a later outer frame, which is exactly the
          * post-loading 38 -> 49 -> 55 expansion observed by the flight recorder.
          */
+        return lastVisibleSectionClassification;
     }
 
     private static long elapsedMicros(long startNanos) {
@@ -1052,8 +1079,8 @@ public final class RenderObservationHooks {
             if (sectionCount < 0 || sectionCount > sectionNodes.length || sectionCount > drawableByNode.length) {
                 throw new IllegalArgumentException("section publication profile count is out of bounds");
             }
-            sectionNodes = java.util.Arrays.copyOf(sectionNodes, sectionCount);
-            drawableByNode = java.util.Arrays.copyOf(drawableByNode, sectionCount);
+            sectionNodes = Arrays.copyOf(sectionNodes, sectionCount);
+            drawableByNode = Arrays.copyOf(drawableByNode, sectionCount);
         }
 
         private static VisibleSectionPublication empty() {
@@ -1120,33 +1147,32 @@ public final class RenderObservationHooks {
 
     private static Set<SectionKey> foregroundRayGeometrySectionKeys(Set<SectionKey> rasterVisibleKeys) {
         Objects.requireNonNull(rasterVisibleKeys, "rasterVisibleKeys");
-        if (rasterVisibleKeys.isEmpty()) {
-            return Set.of();
-        }
-        Minecraft minecraft = Minecraft.getInstance();
-        ClientLevel level = minecraft == null ? null : minecraft.level;
-        if (level == null) {
+        return foregroundRayGeometrySectionKeys(
+                rasterVisibleKeys,
+                TERRAIN_RESIDENCY.snapshot().geometrySections()
+        );
+    }
+
+    /** Intersects two renderer-owned immutable facts without manufacturing section identities. */
+    static Set<SectionKey> foregroundRayGeometrySectionKeys(
+            Set<SectionKey> rasterVisibleKeys,
+            Set<SectionKey> residentGeometrySectionKeys
+    ) {
+        Objects.requireNonNull(rasterVisibleKeys, "rasterVisibleKeys");
+        Objects.requireNonNull(residentGeometrySectionKeys, "residentGeometrySectionKeys");
+        if (rasterVisibleKeys.isEmpty() || residentGeometrySectionKeys.isEmpty()) {
             return Set.of();
         }
         LinkedHashSet<SectionKey> coverage = new LinkedHashSet<>();
-        for (ChunkKey column : ChunkColumnAdmission.visibleColumns(rasterVisibleKeys)) {
-            LevelChunk chunk = level.getChunkSource().getChunk(column.x(), column.z(), ChunkStatus.FULL, false);
-            if (chunk == null) {
-                continue;
-            }
-            LevelChunkSection[] sections = chunk.getSections();
-            int minSectionY = chunk.getMinSectionY();
-            for (int index = 0; index < sections.length; index++) {
-                LevelChunkSection section = sections[index];
-                SectionKey key = new SectionKey(column.x(), minSectionY + index, column.z());
-                if (rasterVisibleKeys.contains(key)
-                        && section != null
-                        && sectionOwnsRayGeometry(section.hasOnlyAir(), section.hasFluid())) {
-                    coverage.add(key);
-                }
+        for (SectionKey key : rasterVisibleKeys) {
+            if (residentGeometrySectionKeys.contains(key)) {
+                coverage.add(key);
             }
         }
-        return Set.copyOf(coverage);
+        if (coverage.size() == rasterVisibleKeys.size()) {
+            return Set.copyOf(rasterVisibleKeys);
+        }
+        return Collections.unmodifiableSet(coverage);
     }
 
     /** Pure ray-geometry ownership contract shared by live coverage and tests. */
@@ -1299,7 +1325,7 @@ public final class RenderObservationHooks {
         long vertexBytes = 0L;
         long indexBytes = 0L;
         String format = "none";
-        for (java.util.Map.Entry<ChunkSectionLayer, MeshData> entry : results.renderedLayers.entrySet()) {
+        for (Map.Entry<ChunkSectionLayer, MeshData> entry : results.renderedLayers.entrySet()) {
             MeshData mesh = entry.getValue();
             if (mesh == null) {
                 continue;
@@ -1446,19 +1472,16 @@ public final class RenderObservationHooks {
             IMMUTABLE_SOURCE_ADMISSION_TARGET.set(Set.of());
             return;
         }
-        List<SectionKey> candidates = new ArrayList<>();
-        for (SectionKey key : target) {
-            if (hasResidentSectionSource(key)
-                    || ASYNC_FALLBACK_SNAPSHOT_PIPELINE.hasCurrentSource(key)
-                    || COMPILED_SECTION_SNAPSHOT_INBOX.hasPendingSnapshot(key)) {
-                continue;
-            }
-            candidates.add(key);
-        }
-        candidates.sort(immutableSourcePriority(frameState));
+        Set<SectionKey> missingSources = missingResidentSectionSources(target);
+        List<SectionKey> candidates = selectHighestPrioritySections(
+                missingSources,
+                immutableSourcePriority(frameState),
+                admissionSlots,
+                key -> !ASYNC_FALLBACK_SNAPSHOT_PIPELINE.hasCurrentSource(key)
+                        && !COMPILED_SECTION_SNAPSHOT_INBOX.hasPendingSnapshot(key)
+        );
         LinkedHashSet<SectionKey> admitted = new LinkedHashSet<>();
-        for (int index = 0; index < Math.min(admissionSlots, candidates.size()); index++) {
-            SectionKey key = candidates.get(index);
+        for (SectionKey key : candidates) {
             admitted.add(key);
             tracker.setDirty(key.x(), key.y(), key.z(), false);
         }
@@ -1498,61 +1521,84 @@ public final class RenderObservationHooks {
                 .thenComparing(stable);
     }
 
+    /**
+     * Retains only this frame's bounded admission budget while scanning the
+     * coherent missing-source view. Sorting the whole 32-chunk target merely to
+     * dirty sixteen sections turned source admission itself into a main-thread
+     * loading stall.
+     */
+    static List<SectionKey> selectHighestPrioritySections(
+            Iterable<SectionKey> keys,
+            Comparator<SectionKey> priority,
+            int limit,
+            java.util.function.Predicate<SectionKey> eligible
+    ) {
+        Objects.requireNonNull(keys, "keys");
+        Objects.requireNonNull(priority, "priority");
+        Objects.requireNonNull(eligible, "eligible");
+        if (limit <= 0) {
+            return List.of();
+        }
+        PriorityQueue<SectionKey> selected = new PriorityQueue<>(limit, priority.reversed());
+        for (SectionKey key : keys) {
+            Objects.requireNonNull(key, "section key");
+            if (!eligible.test(key)) {
+                continue;
+            }
+            if (selected.size() < limit) {
+                selected.add(key);
+            } else if (priority.compare(key, selected.peek()) < 0) {
+                selected.poll();
+                selected.add(key);
+            }
+        }
+        List<SectionKey> ordered = new ArrayList<>(selected);
+        ordered.sort(priority);
+        return List.copyOf(ordered);
+    }
+
     public static void frustumVisibleSectionsPublished(
             Iterable<SectionRenderDispatcher.RenderSection> visibleSections
     ) {
-        visibleSections(visibleSections);
-        RtTakeoverTimeline.logEdge("frustumPublished", visibleSectionClassification());
+        String classification = visibleSections(visibleSections);
+        RtTakeoverTimeline.logEdge("frustumPublished", classification);
     }
 
     private static String visibleSectionClassification() {
-        Minecraft minecraft = Minecraft.getInstance();
-        if (minecraft == null || minecraft.levelRenderer == null) {
-            return "visible=0, uncompiled=0, empty=0, drawable=0";
-        }
-        int visible = 0;
-        int uncompiled = 0;
-        int empty = 0;
-        int drawable = 0;
-        List<SectionKey> uncompiledKeys = new java.util.ArrayList<>();
-        List<SectionKey> drawableKeys = new java.util.ArrayList<>();
-        for (SectionRenderDispatcher.RenderSection section : minecraft.levelRenderer.visibleSections()) {
-            if (section == null) {
-                continue;
-            }
-            visible++;
-            SectionMesh mesh = section.getSectionMesh();
-            long sectionNode = section.getSectionNode();
-            SectionKey key = new SectionKey(
-                    SectionPos.x(sectionNode),
-                    SectionPos.y(sectionNode),
-                    SectionPos.z(sectionNode)
-            );
-            if (mesh == CompiledSectionMesh.UNCOMPILED) {
-                uncompiled++;
-                uncompiledKeys.add(key);
-            } else if (mesh == CompiledSectionMesh.EMPTY) {
-                empty++;
-            } else if (mesh.hasRenderableLayers()) {
-                drawable++;
-                drawableKeys.add(key);
-            } else {
-                empty++;
-            }
-        }
+        return lastVisibleSectionClassification;
+    }
+
+    private static String visibleSectionClassification(
+            int visible,
+            int uncompiled,
+            int empty,
+            int drawable,
+            List<SectionKey> uncompiledKeys,
+            List<SectionKey> drawableKeys
+    ) {
         return "visible=" + visible
                 + ", uncompiled=" + uncompiled
                 + ", empty=" + empty
                 + ", drawable=" + drawable
-                + ", uncompiledKeys=" + diagnosticKeys(uncompiledKeys)
-                + ", drawableKeys=" + diagnosticKeys(drawableKeys);
+                + ", uncompiledKeys=" + diagnosticKeys(uncompiledKeys, uncompiled)
+                + ", drawableKeys=" + diagnosticKeys(drawableKeys, drawable);
     }
 
-    private static String diagnosticKeys(List<SectionKey> keys) {
-        if (keys.size() <= 32) {
+    private static String emptyVisibleSectionClassification() {
+        return "visible=0, uncompiled=0, empty=0, drawable=0, uncompiledKeys=[], drawableKeys=[]";
+    }
+
+    private static void addDiagnosticKey(List<SectionKey> keys, SectionKey key) {
+        if (keys.size() < 32) {
+            keys.add(key);
+        }
+    }
+
+    private static String diagnosticKeys(List<SectionKey> keys, int totalCount) {
+        if (totalCount <= keys.size()) {
             return keys.toString();
         }
-        return keys.subList(0, 32) + "...(" + keys.size() + " total)";
+        return keys + "...(" + totalCount + " total)";
     }
 
     private static CameraFluidMedium cameraFluidMedium(Vec3 cameraPos) {
@@ -1857,6 +1903,13 @@ public final class RenderObservationHooks {
             return;
         }
         invokeCore("dynamicBeam", renderer -> renderer.onObservedDynamicBeam(beam));
+    }
+
+    public static void dynamicBlockDecal(DynamicRenderScene.BlockDecal decal) {
+        if (decal == null) {
+            return;
+        }
+        invokeCore("dynamicBlockDecal", renderer -> renderer.onObservedDynamicBlockDecal(decal));
     }
 
     public static void dynamicWeatherColumn(DynamicRenderScene.WeatherColumn column) {
@@ -2872,17 +2925,17 @@ public final class RenderObservationHooks {
     }
 
     /**
-     * Keeps bridge extraction aligned with the renderer generation that owns
-     * the native BLAS/TLAS build.  MC can replace visibleSections before all
-     * of the prior generation has been extracted; replacing this target every
-     * frustum would strand those source snapshots permanently.
+     * Keeps bridge extraction aligned with the immutable native successor and
+     * its bounded source-preparation lookahead. MC can replace visibleSections
+     * before that ticket is extracted; replacing it with the full moving
+     * frustum would strand work and recreate render-distance-sized rescans.
      */
-    private static void refreshRtBuildGenerationExtractionTarget() {
-        Set<SectionKey> next = activeRtBuildGenerationSectionKeys();
+    private static void refreshRtSourcePreparationExtractionTarget() {
+        Set<SectionKey> next = rtSourcePreparationSectionKeys();
         if (next.isEmpty()) {
             next = VISIBLE_SECTION_TARGET.get().keys();
         }
-        ExtractionTarget previousTarget = RT_BUILD_GENERATION_TARGET.get();
+        ExtractionTarget previousTarget = RT_SOURCE_PREPARATION_TARGET.get();
         if (previousTarget.keys() == next) {
             return;
         }
@@ -2893,7 +2946,7 @@ public final class RenderObservationHooks {
              * rebind, a content-equal final successor would rescan the full
              * resident set on every stationary frame.
              */
-            RT_BUILD_GENERATION_TARGET.set(previousTarget.withKeysIdentity(next));
+            RT_SOURCE_PREPARATION_TARGET.set(previousTarget.withKeysIdentity(next));
             return;
         } else if (next == VISIBLE_SECTION_TARGET.get().keys()) {
             /* The empty-generation fallback is exactly the published frustum ticket. */
@@ -2901,15 +2954,15 @@ public final class RenderObservationHooks {
         } else {
             nextTarget = ExtractionTarget.from(next, previousTarget);
         }
-        Set<SectionKey> previous = RT_BUILD_GENERATION_TARGET.getAndSet(nextTarget).keys();
+        Set<SectionKey> previous = RT_SOURCE_PREPARATION_TARGET.getAndSet(nextTarget).keys();
         refreshEffectiveExtractionTarget();
         if (previous.equals(next)) {
             return;
         }
         Set<ChunkKey> targetColumns = foregroundColumnsRequiringAdmission(previous, next);
         RtTakeoverTimeline.logEdgeOnce(
-                "rtBuildGeneration:" + next.hashCode(),
-                "rtBuildGenerationPublished",
+                "rtSourcePreparation:" + next.hashCode(),
+                "rtSourcePreparationPublished",
                 "sections=" + next.size() + ", admissionColumns=" + targetColumns.size()
         );
         enqueueNewlyVisibleChunkColumns(targetColumns);
@@ -2962,14 +3015,14 @@ public final class RenderObservationHooks {
         return ChunkColumnAdmission.visibleColumns(sectionsRequiringAdmission);
     }
 
-    private static Set<SectionKey> activeRtBuildGenerationSectionKeys() {
+    private static Set<SectionKey> rtSourcePreparationSectionKeys() {
         try {
-            return MCVulkanRT.observation().activeRtBuildGenerationSectionKeys();
+            return MCVulkanRT.observation().rtSourcePreparationSectionKeys();
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
                 MCVulkanRT.LOGGER.warn(
-                        "observation hook failed: hook=activeRtBuildGenerationSectionKeys, failures={}",
+                        "observation hook failed: hook=rtSourcePreparationSectionKeys, failures={}",
                         count,
                         throwable
                 );
@@ -2996,7 +3049,7 @@ public final class RenderObservationHooks {
 
     /** Publishes one ticket only when the union content actually changes. */
     private static void refreshEffectiveExtractionTarget() {
-        ExtractionTarget generation = RT_BUILD_GENERATION_TARGET.get();
+        ExtractionTarget generation = RT_SOURCE_PREPARATION_TARGET.get();
         ExtractionTarget visible = VISIBLE_SECTION_TARGET.get();
         EFFECTIVE_EXTRACTION_TARGET.updateAndGet(previous ->
                 stableEffectiveExtractionTarget(previous, generation, visible));
@@ -3457,7 +3510,7 @@ public final class RenderObservationHooks {
          * generation here publishes that new extraction ticket on the next
          * frame; a residency delta still reaches Core first in the block above.
          */
-        refreshRtBuildGenerationExtractionTarget();
+        refreshRtSourcePreparationExtractionTarget();
     }
 
     /** Records the server-authoritative cache center after vanilla has applied its packet. */
@@ -3753,18 +3806,27 @@ public final class RenderObservationHooks {
         }
     }
 
-    private static boolean hasResidentSectionSource(SectionKey key) {
+    private static Set<SectionKey> missingResidentSectionSources(Set<SectionKey> keys) {
+        if (keys.isEmpty()) {
+            return Set.of();
+        }
         try {
-            return MCVulkanRT.observation().hasResidentSectionSource(key);
+            return Objects.requireNonNull(
+                    MCVulkanRT.observation().missingResidentSectionSources(keys),
+                    "missing resident section sources"
+            );
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
                 MCVulkanRT.LOGGER.warn(
-                        "observation hook failed: hook=hasResidentSectionSource, section=({}, {}, {}), failures={}",
-                        key.x(), key.y(), key.z(), count, throwable
+                        "observation hook failed: hook=missingResidentSectionSources, requestedSections={}, failures={}",
+                        keys.size(),
+                        count,
+                        throwable
                 );
             }
-            return false;
+            /* A failed ownership query must schedule source recovery, never suppress it. */
+            return Set.copyOf(keys);
         }
     }
 
@@ -4641,7 +4703,13 @@ public final class RenderObservationHooks {
 
         synchronized Set<SectionKey> snapshotKeys() {
             if (keySnapshotDirty) {
-                cachedKeySnapshot = Set.copyOf(pendingSections.keySet());
+                /*
+                 * Set.copyOf(Collection) first materializes a hash-backed
+                 * uniqueness set on this JDK. Membership is already unique in
+                 * the LinkedHashMap, so publish directly as SetN and avoid one
+                 * transient HashMap node per pending section per frame.
+                 */
+                cachedKeySnapshot = Set.of(pendingSections.keySet().toArray(SectionKey[]::new));
                 keySnapshotDirty = false;
             }
             return cachedKeySnapshot;

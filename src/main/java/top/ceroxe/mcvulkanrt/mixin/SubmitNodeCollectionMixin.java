@@ -33,6 +33,7 @@ public abstract class SubmitNodeCollectionMixin {
             CallbackInfo callbackInfo
     ) {
         VanillaSubmitCaptureContext.captureModel(
+                0,
                 model,
                 state,
                 poseStack,
@@ -41,7 +42,8 @@ public abstract class SubmitNodeCollectionMixin {
                 overlayCoords,
                 tintedColor,
                 sprite,
-                outlineColor
+                outlineColor,
+                crumblingOverlay
         );
     }
 }

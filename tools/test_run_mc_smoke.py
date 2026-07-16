@@ -446,6 +446,19 @@ class HighFpsSmokeContractTest(unittest.TestCase):
 
         self.assertEqual("", self.sustained_reason(log_text))
 
+    def test_post_takeover_frame_lifecycle_fps_is_authoritative_fallback(self) -> None:
+        log_text = "\n".join((
+            "frame lifecycle end count=600, fpsCurrent=2.0, heapMiB=256/1024/2048",
+            "rt render replacement frame accepted: "
+            "failClosed=12, clearedFailClosed=12, vanillaFallback=0, visualHeldStaleBlits=0",
+            "hardwarePressure{heapMiB=512/1024/2048}",
+            "geometryCachedSections=0",
+            "frame lifecycle end count=1200, fpsCurrent=96.5, heapMiB=768/1024/2048",
+            "rtPresentation{fps=96.5}",
+        ))
+
+        self.assertEqual("", self.sustained_reason(log_text))
+
     def test_post_takeover_fail_closed_increment_fails(self) -> None:
         log_text = self.sustained_log(
             "rt runtime status: failClosed=13, clearedFailClosed=12, "

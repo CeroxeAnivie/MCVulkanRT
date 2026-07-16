@@ -7,7 +7,10 @@ import top.ceroxe.mcvulkanrt.renderer.MinecraftRenderDistancePolicy;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
+import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
 
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -54,8 +57,11 @@ public final class RenderObservationHooksSelfTest {
         expandsRasterColumnsIntoLoadedRayCoverage();
         keepsFirstFrontSourceTicketBoundedToRasterFrustum();
         classifiesRayGeometryWithoutTreatingPureAirAsARequiredBuild();
+        intersectsForegroundCoverageWithResidentGeometryTruth();
         advancesResidentRayGeometryByEnteringAndLeavingColumns();
+        preservesChunkGeometryIdentityForNoOpUpdates();
         coalescesResidentGeometryPublicationAtSnapshotBoundary();
+        preservesLargeChunkIndexedResidencySnapshotsAcrossSingleChunkDelta();
         cancelsOppositeGeometryDeltasBeforePublication();
         prioritizesPlayerNeighborhoodDuringLoadingPrewarm();
         preservesVanillaLoadingReleaseWhileRtPrewarms();
@@ -63,6 +69,7 @@ public final class RenderObservationHooksSelfTest {
         pumpsCompletedBootstrapWorkOnlyWhileLoadingNeedsRt();
         rejectsUnticketedWorkerSectionBeforeExtraction();
         prioritizesImmutableSourcesAroundCurrentCamera();
+        boundsImmutableSourcePrioritySelection();
         groupsForegroundTargetsByChunkOnce();
         reusesUnchangedExtractionTargetColumns();
         keepsEffectiveExtractionTicketStableUntilCoverageChanges();
@@ -85,6 +92,25 @@ public final class RenderObservationHooksSelfTest {
                 "fluid geometry must remain present even when the section reports only air blocks");
     }
 
+    private static void intersectsForegroundCoverageWithResidentGeometryTruth() {
+        SectionKey solidVisible = new SectionKey(2, 4, 3);
+        SectionKey airVisible = new SectionKey(2, 5, 3);
+        SectionKey solidOccluded = new SectionKey(3, 4, 3);
+        Set<SectionKey> coverage = RenderObservationHooks.foregroundRayGeometrySectionKeys(
+                Set.of(solidVisible, airVisible),
+                Set.of(solidVisible, solidOccluded)
+        );
+
+        require(coverage.equals(Set.of(solidVisible)),
+                "foreground coverage must be the exact raster/resident-geometry intersection");
+        try {
+            coverage.add(airVisible);
+            throw new AssertionError("foreground ray coverage must be immutable");
+        } catch (UnsupportedOperationException expected) {
+            // Expected: publication consumers must not mutate bridge authority.
+        }
+    }
+
     private static void prioritizesImmutableSourcesAroundCurrentCamera() {
         RendererFrameState frame = frameStateAt(7L, 32.0, 80.0, -16.0);
         List<SectionKey> keys = new java.util.ArrayList<>(List.of(
@@ -101,6 +127,27 @@ public final class RenderObservationHooksSelfTest {
                         new SectionKey(12, 5, -1)
                 )),
                 "immutable source admission must prioritize horizontal camera distance, then vertical distance");
+    }
+
+    private static void boundsImmutableSourcePrioritySelection() {
+        RendererFrameState frame = frameStateAt(8L, 0.0, 80.0, 0.0);
+        List<SectionKey> selected = RenderObservationHooks.selectHighestPrioritySections(
+                List.of(
+                        new SectionKey(5, 5, 0),
+                        new SectionKey(1, 7, 0),
+                        new SectionKey(1, 5, 0),
+                        new SectionKey(0, 5, 0),
+                        new SectionKey(2, 5, 0)
+                ),
+                RenderObservationHooks.immutableSourcePriority(frame),
+                3,
+                key -> key.y() != 7
+        );
+        require(selected.equals(List.of(
+                        new SectionKey(0, 5, 0),
+                        new SectionKey(1, 5, 0),
+                        new SectionKey(2, 5, 0)
+                )), "bounded source selection must retain only the nearest eligible sections in priority order");
     }
 
     private static void republishesUnchangedRasterProfileWhenBootstrapCommits() {
@@ -139,6 +186,26 @@ public final class RenderObservationHooksSelfTest {
                 "movement must publish entering geometry without retaining the departed column");
     }
 
+    private static void preservesChunkGeometryIdentityForNoOpUpdates() {
+        SectionKey existing = new SectionKey(3, 4, 5);
+        SectionKey missing = new SectionKey(3, 6, 5);
+        Set<SectionKey> current = Set.of(existing);
+
+        require(TerrainResidencyCoordinator.updatedChunkGeometry(current, existing, true) == current,
+                "an already-owned section must not copy its immutable chunk membership");
+        require(TerrainResidencyCoordinator.updatedChunkGeometry(current, missing, false) == current,
+                "an already-absent section must not copy its immutable chunk membership");
+        Set<SectionKey> changed = TerrainResidencyCoordinator.updatedChunkGeometry(current, missing, true);
+        require(changed != current && changed.equals(Set.of(existing, missing)),
+                "a real section admission must publish one new immutable membership");
+        try {
+            changed.add(new SectionKey(3, 7, 5));
+            throw new AssertionError("changed chunk geometry must remain immutable");
+        } catch (UnsupportedOperationException expected) {
+            // Expected: readers retain immutable publications across later mutations.
+        }
+    }
+
     private static void coalescesResidentGeometryPublicationAtSnapshotBoundary() {
         TerrainResidencyCoordinator coordinator = new TerrainResidencyCoordinator();
         SectionKey first = new SectionKey(0, 4, 0);
@@ -161,6 +228,57 @@ public final class RenderObservationHooksSelfTest {
                 "the coalesced publication must preserve every net retired section");
         require(immutableSeedGeometry.equals(Set.of(first, second)),
                 "a later delta must not mutate an earlier chunk-shared geometry snapshot");
+    }
+
+    private static void preservesLargeChunkIndexedResidencySnapshotsAcrossSingleChunkDelta() {
+        Set<ChunkKey> residentChunks = new LinkedHashSet<>();
+        Set<SectionKey> initialGeometry = new LinkedHashSet<>();
+        Map<ChunkKey, Set<SectionKey>> sectionsByChunk = new LinkedHashMap<>();
+        for (int chunkX = -16; chunkX <= 16; chunkX++) {
+            for (int chunkZ = -16; chunkZ <= 16; chunkZ++) {
+                ChunkKey chunk = new ChunkKey(chunkX, chunkZ);
+                SectionKey section = new SectionKey(chunkX, 4, chunkZ);
+                residentChunks.add(chunk);
+                initialGeometry.add(section);
+                sectionsByChunk.put(chunk, Set.of(section));
+            }
+        }
+        TerrainResidencySnapshot initial = TerrainResidencySnapshot.fromChunkGeometry(
+                TerrainResidencySnapshot.empty(),
+                1L,
+                residentChunks,
+                sectionsByChunk,
+                residentChunks,
+                Set.of(),
+                initialGeometry,
+                Set.of()
+        );
+        SectionKey previous = new SectionKey(-9, 4, 13);
+        SectionKey replacement = new SectionKey(-9, 5, 13);
+        sectionsByChunk.put(previous.chunkKey(), Set.of(replacement));
+        TerrainResidencySnapshot updated = TerrainResidencySnapshot.fromChunkGeometry(
+                initial,
+                2L,
+                residentChunks,
+                sectionsByChunk,
+                Set.of(),
+                Set.of(),
+                Set.of(replacement),
+                Set.of(previous)
+        );
+
+        require(initial.geometrySections().size() == initialGeometry.size(),
+                "initial chunk-indexed snapshot must preserve the complete resident geometry count");
+        require(initial.geometrySections().contains(previous)
+                        && !initial.geometrySections().contains(replacement),
+                "a single-chunk delta must not mutate the previous immutable snapshot");
+        require(!updated.geometrySections().contains(previous)
+                        && updated.geometrySections().contains(replacement),
+                "the updated snapshot must resolve negative chunk coordinates to the replacement geometry");
+        require(updated.geometrySections().size() == initial.geometrySections().size(),
+                "a one-for-one section replacement must preserve exact snapshot cardinality");
+        require(updated.residentChunks() == initial.residentChunks(),
+                "a geometry-only delta must share the unchanged immutable resident chunk authority");
     }
 
     private static void cancelsOppositeGeometryDeltasBeforePublication() {
@@ -609,6 +727,8 @@ public final class RenderObservationHooksSelfTest {
         Set<ChunkKey> initial = ownership.nextTruthProbeColumns(origin, 2);
         require(initial.size() == 25 && initial.contains(new ChunkKey(-2, -2)) && initial.contains(new ChunkKey(2, 2)),
                 "initial truth probe must cover the complete resident window");
+        require(ownership.nextTruthProbeColumns(origin, 2).isEmpty(),
+                "a stationary camera must not rescan or allocate a duplicate resident window");
 
         Set<ChunkKey> east = ownership.nextTruthProbeColumns(new ChunkKey(1, 0), 2);
         require(east.equals(Set.of(

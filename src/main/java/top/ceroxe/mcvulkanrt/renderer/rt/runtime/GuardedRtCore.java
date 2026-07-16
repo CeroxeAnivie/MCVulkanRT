@@ -44,8 +44,8 @@ public final class GuardedRtCore implements RtCore {
             new AtomicReference<>(RuntimeActivity.unavailable());
     private final AtomicReference<RtSceneReadiness> sceneReadiness =
             new AtomicReference<>(RtSceneReadiness.unavailable());
-    private final AtomicReference<RendererViewState> latestViewState =
-            new AtomicReference<>(RendererViewState.allResident());
+    private final AtomicReference<NativeViewAdmission> latestViewAdmission =
+            new AtomicReference<>(NativeViewAdmission.empty());
     private final AtomicLong acceptedCapabilities = new AtomicLong();
     private final AtomicLong acceptedFrameUpdates = new AtomicLong();
     private final AtomicLong observedMeshSections = new AtomicLong();
@@ -97,7 +97,8 @@ public final class GuardedRtCore implements RtCore {
 
         try {
             NativeBackend openedBackend = nativeBackendFactory.open(capability, resourceScope);
-            openedBackend.acceptViewState(latestViewState.get());
+            NativeViewAdmission viewAdmission = latestViewAdmission.get();
+            openedBackend.acceptViewState(viewAdmission.viewState(), viewAdmission.retainedPresentationSections());
             nativeBackend.set(Objects.requireNonNull(openedBackend, "openedBackend"));
             backendSummary.set(openedBackend.summary());
             sceneReadiness.set(openedBackend.sceneReadiness());
@@ -120,13 +121,25 @@ public final class GuardedRtCore implements RtCore {
 
     @Override
     public void acceptViewState(RendererViewState viewState) {
+        acceptViewState(viewState, Set.of());
+    }
+
+    @Override
+    public void acceptViewState(
+            RendererViewState viewState,
+            Set<SectionKey> retainedPresentationSections
+    ) {
         RendererViewState immutableView = Objects.requireNonNull(viewState, "viewState");
-        latestViewState.set(immutableView);
+        Set<SectionKey> immutableRetainedSections = Set.copyOf(Objects.requireNonNull(
+                retainedPresentationSections,
+                "retainedPresentationSections"
+        ));
+        latestViewAdmission.set(new NativeViewAdmission(immutableView, immutableRetainedSections));
         if (state.get() != State.READY_FOR_SCENE_UPDATES) {
             return;
         }
         try {
-            nativeBackend.get().acceptViewState(immutableView);
+            nativeBackend.get().acceptViewState(immutableView, immutableRetainedSections);
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             recordFailure(FailureKind.CONTROL_PATH, "acceptViewState", ex);
             throw ex;
@@ -554,6 +567,23 @@ public final class GuardedRtCore implements RtCore {
         }
     }
 
+    private record NativeViewAdmission(
+            RendererViewState viewState,
+            Set<SectionKey> retainedPresentationSections
+    ) {
+        private NativeViewAdmission {
+            viewState = Objects.requireNonNull(viewState, "viewState");
+            retainedPresentationSections = Set.copyOf(Objects.requireNonNull(
+                    retainedPresentationSections,
+                    "retainedPresentationSections"
+            ));
+        }
+
+        private static NativeViewAdmission empty() {
+            return new NativeViewAdmission(RendererViewState.allResident(), Set.of());
+        }
+    }
+
     private record FailureSnapshot(FailureFact first, FailureFact latest, long occurrences) {
         private static FailureSnapshot record(FailureSnapshot previous, FailureFact observed) {
             return previous == null
@@ -580,6 +610,14 @@ public final class GuardedRtCore implements RtCore {
     public interface NativeBackend {
         default void acceptViewState(RendererViewState viewState) {
             Objects.requireNonNull(viewState, "viewState");
+        }
+
+        default void acceptViewState(
+                RendererViewState viewState,
+                Set<SectionKey> retainedPresentationSections
+        ) {
+            acceptViewState(viewState);
+            Objects.requireNonNull(retainedPresentationSections, "retainedPresentationSections");
         }
 
         void acceptFrameUpdate(RendererFrameUpdate update);
