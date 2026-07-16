@@ -1,16 +1,16 @@
 package top.ceroxe.mcvulkanrt.renderer.presentation;
 
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
-import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
+import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
 
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * Owns persistent RT section slots independently from Minecraft's raster frustum.
@@ -29,32 +29,26 @@ public final class RtStableSceneCoverage {
             .thenComparingInt(SectionKey::y)
             .thenComparingInt(SectionKey::z);
 
-    private final LinkedHashSet<SectionKey> ownedSections = new LinkedHashSet<>();
-    private Set<ChunkKey> residentChunks = Set.of();
+    private final TreeSet<SectionKey> ownedSections = new TreeSet<>(SECTION_ORDER);
     private long residentWindowRevision = Long.MIN_VALUE;
 
     public Decision observe(
             boolean replacementCommitted,
             RendererFrameState frameState,
-            Collection<SectionKey> liveGeometrySections,
-            Set<SectionKey> residentSourceSections,
-            Set<ChunkKey> observedResidentChunks,
-            long observedResidentWindowRevision,
+            Collection<SectionKey> bootstrapGeometrySections,
+            TerrainResidencySnapshot terrainResidency,
+            boolean enteredSectionSourcesComplete,
             long nowNanos
     ) {
         Objects.requireNonNull(frameState, "frameState");
-        Objects.requireNonNull(liveGeometrySections, "liveGeometrySections");
-        Objects.requireNonNull(residentSourceSections, "residentSourceSections");
-        Objects.requireNonNull(observedResidentChunks, "observedResidentChunks");
+        Objects.requireNonNull(bootstrapGeometrySections, "bootstrapGeometrySections");
+        Objects.requireNonNull(terrainResidency, "terrainResidency");
         if (nowNanos < 0L) {
             throw new IllegalArgumentException("nowNanos must not be negative");
         }
-        if (observedResidentWindowRevision < 0L) {
-            throw new IllegalArgumentException("observedResidentWindowRevision must not be negative");
-        }
         if (!replacementCommitted || !frameState.valid()) {
             reset();
-            return Decision.publish(canonical(liveGeometrySections), true, "bootstrapOrInvalidFrame");
+            return Decision.publish(canonical(bootstrapGeometrySections), true, "bootstrapOrInvalidFrame");
         }
 
         /*
@@ -63,49 +57,44 @@ public final class RtStableSceneCoverage {
          * into an allocation proportional to render distance. The revision is
          * the ownership event; the live view is only consumed on that event.
          */
+        long observedResidentWindowRevision = terrainResidency.revision();
         boolean terrainResidencyChanged = residentWindowRevision != observedResidentWindowRevision;
         if (!terrainResidencyChanged) {
             return Decision.hold("terrainResidencyUnchanged");
         }
-        residentChunks = observedResidentChunks;
+        boolean sequentialDelta = residentWindowRevision != Long.MIN_VALUE
+                && observedResidentWindowRevision == residentWindowRevision + 1L;
         residentWindowRevision = observedResidentWindowRevision;
 
-        Set<SectionKey> liveGeometry = Set.copyOf(liveGeometrySections);
-        boolean retiredByWindow = ownedSections.removeIf(
-                sectionKey -> !residentChunks.contains(sectionKey.chunkKey())
-        );
-        boolean retiredByGeometry = ownedSections.removeIf(
-                sectionKey -> residentChunks.contains(sectionKey.chunkKey())
-                        && !liveGeometry.contains(sectionKey)
-        );
-        boolean admitted = false;
-        boolean admittedPendingSource = false;
-        /*
-         * Live geometry becomes persistent immediately, even if its renderer
-         * source is still pending. Conversely, a source cache entry has no
-         * authority to resurrect geometry that current chunk state classifies
-         * as air. The successor completeness gate rejects presentation until
-         * every pending live slot reaches SceneDatabase/BLAS/TLAS coverage.
-         */
-        for (SectionKey sectionKey : liveGeometry) {
-            SectionKey key = Objects.requireNonNull(sectionKey, "section key");
-            if (residentChunks.contains(key.chunkKey())) {
-                boolean added = ownedSections.add(key);
-                admitted |= added;
-                admittedPendingSource |= added && !residentSourceSections.contains(key);
-            }
+        if (!sequentialDelta) {
+            boolean changed = !sameMembership(ownedSections, terrainResidency.geometrySections());
+            ownedSections.clear();
+            ownedSections.addAll(terrainResidency.geometrySections());
+            return changed
+                    ? Decision.publish(snapshotOwnedSections(), false, "terrainResidencyReconciled")
+                    : Decision.hold("terrainResidencyReconciledWithoutCoverageDelta");
         }
-        if (!retiredByWindow && !retiredByGeometry && !admitted) {
+
+        boolean retired = ownedSections.removeAll(terrainResidency.retiredSections());
+        boolean admitted = ownedSections.addAll(terrainResidency.enteredSections());
+        /*
+         * TerrainResidencySnapshot already coalesces the bridge's net entered
+         * and retired membership. Replaying those deltas preserves persistent
+         * ownership without reconstructing or probing the complete 32-chunk
+         * geometry set on every publication. The full snapshot remains the
+         * recovery authority above when a consumer skips a revision.
+         */
+        if (!retired && !admitted) {
             return Decision.hold("terrainResidencyChangedWithoutCoverageDelta");
         }
         return Decision.publish(
-                canonical(ownedSections),
+                snapshotOwnedSections(),
                 false,
-                retiredByWindow
+                retired && !terrainResidency.retiredChunks().isEmpty()
                         ? "residentWindowRetiredSlots"
-                        : retiredByGeometry
+                        : retired
                                 ? "liveGeometryRetiredSlots"
-                                : admittedPendingSource
+                                : !enteredSectionSourcesComplete
                                         ? "liveGeometryAdmittedPendingSource"
                                         : "liveGeometryAdmittedReadySource"
         );
@@ -113,8 +102,15 @@ public final class RtStableSceneCoverage {
 
     public void reset() {
         ownedSections.clear();
-        residentChunks = Set.of();
         residentWindowRevision = Long.MIN_VALUE;
+    }
+
+    private static boolean sameMembership(Set<SectionKey> left, Set<SectionKey> right) {
+        return left.size() == right.size() && left.containsAll(right);
+    }
+
+    private List<SectionKey> snapshotOwnedSections() {
+        return List.copyOf(ownedSections);
     }
 
     private static List<SectionKey> canonical(Iterable<SectionKey> keys) {
@@ -126,12 +122,24 @@ public final class RtStableSceneCoverage {
         return List.copyOf(result);
     }
 
-    public record Decision(boolean publish, List<SectionKey> coverage, boolean resetGeneration, String reason) {
-        public Decision {
-            coverage = List.copyOf(Objects.requireNonNull(coverage, "coverage"));
-            Objects.requireNonNull(reason, "reason");
-            if (!publish && !coverage.isEmpty()) {
-                throw new IllegalArgumentException("held decision must not allocate coverage");
+    public static final class Decision {
+        private final boolean publish;
+        private final List<SectionKey> coverage;
+        private final Set<SectionKey> membership;
+        private final boolean resetGeneration;
+        private final String reason;
+
+        private Decision(boolean publish, List<SectionKey> coverage, boolean resetGeneration, String reason) {
+            this.publish = publish;
+            this.coverage = List.copyOf(Objects.requireNonNull(coverage, "coverage"));
+            this.membership = this.coverage.isEmpty() ? Set.of() : Set.copyOf(this.coverage);
+            this.resetGeneration = resetGeneration;
+            this.reason = Objects.requireNonNull(reason, "reason");
+            if (!publish && !this.coverage.isEmpty()) {
+                throw new IllegalArgumentException("held decision must not allocate coverage membership");
+            }
+            if (publish && this.membership.size() != this.coverage.size()) {
+                throw new IllegalArgumentException("coverage must not contain duplicate section keys");
             }
         }
 
@@ -141,6 +149,26 @@ public final class RtStableSceneCoverage {
 
         static Decision hold(String reason) {
             return new Decision(false, List.of(), false, reason);
+        }
+
+        public boolean publish() {
+            return publish;
+        }
+
+        public List<SectionKey> coverage() {
+            return coverage;
+        }
+
+        public Set<SectionKey> membership() {
+            return membership;
+        }
+
+        public boolean resetGeneration() {
+            return resetGeneration;
+        }
+
+        public String reason() {
+            return reason;
         }
     }
 }

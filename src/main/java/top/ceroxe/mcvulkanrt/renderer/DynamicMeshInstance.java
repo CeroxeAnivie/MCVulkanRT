@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
+import top.ceroxe.mcvulkanrt.renderer.rt.material.RtBlendMode;
+
 import java.util.List;
 import java.util.Objects;
 
@@ -68,15 +70,40 @@ public final class DynamicMeshInstance {
             int tintRgba8,
             boolean tinted,
             boolean alphaCutout,
-            BlendMode blendMode,
+            RtBlendMode blendMode,
             int lightEmission,
             int foilMode,
             int outlineRgba8,
             boolean outlineOnly,
             boolean alwaysOnTop,
-            int overlayCoords
+            int overlayCoords,
+            SurfaceDecal decal
     ) {
         public static final int NO_OVERLAY_COORDS = 10 << 16;
+
+        public FaceMaterial(
+                int textureId,
+                int uv0,
+                int uv1,
+                int uv2,
+                int uv3,
+                int tintRgba8,
+                boolean tinted,
+                boolean alphaCutout,
+                RtBlendMode blendMode,
+                int lightEmission,
+                int foilMode,
+                int outlineRgba8,
+                boolean outlineOnly,
+                boolean alwaysOnTop,
+                int overlayCoords
+        ) {
+            this(
+                    textureId, uv0, uv1, uv2, uv3, tintRgba8, tinted, alphaCutout, blendMode,
+                    lightEmission, foilMode, outlineRgba8, outlineOnly, alwaysOnTop, overlayCoords,
+                    SurfaceDecal.NONE
+            );
+        }
 
         public FaceMaterial {
             if (textureId < 0) {
@@ -93,10 +120,22 @@ public final class DynamicMeshInstance {
                 throw new IllegalArgumentException("outline-only material requires a visible outline color");
             }
             requireValidOverlayCoords(overlayCoords);
+            decal = Objects.requireNonNull(decal, "decal");
         }
 
         public boolean translucent() {
             return blendMode.translucent();
+        }
+
+        public FaceMaterial withDecal(SurfaceDecal nextDecal) {
+            Objects.requireNonNull(nextDecal, "nextDecal");
+            return decal.equals(nextDecal)
+                    ? this
+                    : new FaceMaterial(
+                            textureId, uv0, uv1, uv2, uv3, tintRgba8, tinted, alphaCutout, blendMode,
+                            lightEmission, foilMode, outlineRgba8, outlineOnly, alwaysOnTop, overlayCoords,
+                            nextDecal
+                    );
         }
 
         public static int requireValidOverlayCoords(int overlayCoords) {
@@ -107,41 +146,104 @@ public final class DynamicMeshInstance {
         }
     }
 
-    /** Renderer-owned equivalents of Minecraft's distinct color-target blend equations. */
-    public enum BlendMode {
-        OPAQUE(0, false),
-        TRANSLUCENT(1, true),
-        PREMULTIPLIED_ALPHA(2, true),
-        ADDITIVE(3, true),
-        LIGHTNING(4, true),
-        OVERLAY(5, true),
-        OUTLINE_BLIT(6, true),
-        INVERT(7, true),
-        MULTIPLY(8, true);
+    /** Optional same-surface material layer evaluated by the RT closest-hit shader. */
+    public record SurfaceDecal(
+            int textureId,
+            float u0,
+            float v0,
+            float u1,
+            float v1,
+            float u2,
+            float v2,
+            float u3,
+            float v3,
+            int fractionalBits
+    ) {
+        public static final SurfaceDecal NONE = new SurfaceDecal(
+                0, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0
+        );
 
-        private final int faceCode;
-        private final boolean translucent;
-
-        BlendMode(int faceCode, boolean translucent) {
-            this.faceCode = faceCode;
-            this.translucent = translucent;
-        }
-
-        public int faceCode() {
-            return faceCode;
-        }
-
-        public boolean translucent() {
-            return translucent;
-        }
-
-        public static BlendMode fromFaceCode(int faceCode) {
-            for (BlendMode mode : values()) {
-                if (mode.faceCode == faceCode) {
-                    return mode;
+        public SurfaceDecal {
+            if (textureId < 0 || textureId >= 1 << 16) {
+                throw new IllegalArgumentException("surface decal texture id must fit 16 bits");
+            }
+            float[] coordinates = {u0, v0, u1, v1, u2, v2, u3, v3};
+            for (float coordinate : coordinates) {
+                if (!Float.isFinite(coordinate)) {
+                    throw new IllegalArgumentException("surface decal UV coordinates must be finite");
                 }
             }
-            throw new IllegalArgumentException("unknown dynamic face blend mode: " + faceCode);
+            if (fractionalBits < 0 || fractionalBits > 15) {
+                throw new IllegalArgumentException("surface decal fractional bits must be in [0, 15]");
+            }
+            if (textureId == 0 && (u0 != 0.0F || v0 != 0.0F || u1 != 0.0F || v1 != 0.0F
+                    || u2 != 0.0F || v2 != 0.0F || u3 != 0.0F || v3 != 0.0F || fractionalBits != 0)) {
+                throw new IllegalArgumentException("absent surface decal must not carry UV coordinates");
+            }
+        }
+
+        public static SurfaceDecal repeating(
+                int textureId,
+                float u0,
+                float v0,
+                float u1,
+                float v1,
+                float u2,
+                float v2,
+                float u3,
+                float v3
+        ) {
+            float uOffset = (float) Math.floor((Math.min(Math.min(u0, u1), Math.min(u2, u3))
+                    + Math.max(Math.max(u0, u1), Math.max(u2, u3))) * 0.5F);
+            float vOffset = (float) Math.floor((Math.min(Math.min(v0, v1), Math.min(v2, v3))
+                    + Math.max(Math.max(v0, v1), Math.max(v2, v3))) * 0.5F);
+            float[] normalized = {
+                    u0 - uOffset, v0 - vOffset,
+                    u1 - uOffset, v1 - vOffset,
+                    u2 - uOffset, v2 - vOffset,
+                    u3 - uOffset, v3 - vOffset
+            };
+            float maximumMagnitude = 0.0F;
+            for (float coordinate : normalized) {
+                maximumMagnitude = Math.max(maximumMagnitude, Math.abs(coordinate));
+            }
+            int fractionalBits = 15;
+            while (fractionalBits > 0 && maximumMagnitude * (1 << fractionalBits) > 511.0F) {
+                fractionalBits--;
+            }
+            if (maximumMagnitude > 511.0F) {
+                throw new IllegalArgumentException("surface decal UV span exceeds the RT fixed-point range");
+            }
+            return new SurfaceDecal(
+                    textureId,
+                    normalized[0], normalized[1], normalized[2], normalized[3],
+                    normalized[4], normalized[5], normalized[6], normalized[7],
+                    fractionalBits
+            );
+        }
+
+        public float u(int vertexIndex) {
+            return switch (vertexIndex) {
+                case 0 -> u0;
+                case 1 -> u1;
+                case 2 -> u2;
+                case 3 -> u3;
+                default -> throw new IndexOutOfBoundsException(vertexIndex);
+            };
+        }
+
+        public float v(int vertexIndex) {
+            return switch (vertexIndex) {
+                case 0 -> v0;
+                case 1 -> v1;
+                case 2 -> v2;
+                case 3 -> v3;
+                default -> throw new IndexOutOfBoundsException(vertexIndex);
+            };
+        }
+
+        public boolean present() {
+            return textureId != 0;
         }
     }
 

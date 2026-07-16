@@ -3,6 +3,12 @@ package top.ceroxe.mcvulkanrt.renderer.scene;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
 import net.minecraft.world.phys.shapes.Shapes;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -33,9 +39,9 @@ public final class SceneDatabaseSelfTest {
         protectsPendingSourcesUntilAtomicDrain();
         reportsBlockedEvictionOwnershipExactly();
         requiresEveryRequestedSectionForSourceReuse();
+        classifiesMissingResidentSectionSourcesExactly();
         requeuesResidentSourcesAfterCpuMeshStagingEviction();
         distinguishesResidentCountFromCapacityLimit();
-        derivesBuildFrontWithoutOwningResidency();
         reportsSceneLockTelemetryByStage();
         replacesSingleBlockMutationSectionSnapshot();
         removesSingleBlockMutationSectionSnapshotWhenItTurnsEmpty();
@@ -69,6 +75,7 @@ public final class SceneDatabaseSelfTest {
         marksNeighborSectionsDirtyWhenBoundaryDependenciesChange();
         identicalBoundarySnapshotsDoNotRedirtyNeighbors();
         marksDiagonalNeighborSectionsDirtyForCornerDependencies();
+        compiledBoundaryOwnsNeighborGenerationUntilCenterRefresh();
         buildsSnapshotGeometryEquivalentToEncodedGeometry();
         packedLightingMatchesReferenceLighting();
         sectionMesherScratchDoesNotLeakAcrossBuilds();
@@ -310,7 +317,7 @@ public final class SceneDatabaseSelfTest {
         SceneDatabase database = new SceneDatabase();
         SectionKey sectionKey = new SectionKey(8, -4, 9);
         SectionVoxelSnapshot section = filledSection(sectionKey, 42);
-        database.replaceChunkSnapshot(new ChunkSnapshot(new ChunkKey(8, 9), -4, java.util.List.of(section)));
+        database.replaceChunkSnapshot(new ChunkSnapshot(new ChunkKey(8, 9), -4, List.of(section)));
 
         SceneUpdateBatch batch = database.drainPendingUpdates();
         require(batch.dirtySections().contains(sectionKey), "chunk snapshot should dirty its section");
@@ -324,17 +331,17 @@ public final class SceneDatabaseSelfTest {
         SceneDatabase database = new SceneDatabase();
         ChunkKey chunkKey = new ChunkKey(8, 9);
         SectionKey sectionKey = new SectionKey(8, -4, 9);
-        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, -4, java.util.List.of(filledSection(sectionKey, 42))));
+        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, -4, List.of(filledSection(sectionKey, 42))));
         database.drainPendingUpdates();
 
-        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, -4, java.util.List.of(filledSection(sectionKey, 42))));
+        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, -4, List.of(filledSection(sectionKey, 42))));
         SceneUpdateBatch unchanged = database.drainPendingUpdates();
         require(!unchanged.hasChanges(), "identical chunk snapshot should not rebuild scene");
         require(unchanged.sectionSnapshotCount() == 0, "identical chunk snapshot should not re-emit section payload");
         require(unchanged.totalChunkSnapshotReplacements() == 2L,
                 "identical chunk snapshot should still be counted for diagnostics");
 
-        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, -4, java.util.List.of(filledSection(sectionKey, 43))));
+        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, -4, List.of(filledSection(sectionKey, 43))));
         SceneUpdateBatch changed = database.drainPendingUpdates();
         require(changed.dirtySections().contains(sectionKey), "changed chunk snapshot should dirty its section");
         require(changed.sectionSnapshots().get(sectionKey).blockStateIdAt(0, 0, 0) == 43,
@@ -347,7 +354,7 @@ public final class SceneDatabaseSelfTest {
         SectionKey bottom = new SectionKey(8, -4, 9);
         SectionKey top = new SectionKey(8, -3, 9);
         database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, -4,
-                java.util.List.of(filledSection(bottom, 42), filledSection(top, 43))));
+                List.of(filledSection(bottom, 42), filledSection(top, 43))));
         database.markSectionDirty(bottom.x(), bottom.y(), bottom.z());
         database.unloadChunk(chunkKey.x(), chunkKey.z());
         database.markSectionDirty(bottom.x(), bottom.y(), bottom.z());
@@ -372,10 +379,10 @@ public final class SceneDatabaseSelfTest {
         SectionKey stale = new SectionKey(5, 0, 6);
         SectionKey retained = new SectionKey(5, 1, 6);
         database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, 0,
-                java.util.List.of(filledSection(stale, 11), filledSection(retained, 12))));
+                List.of(filledSection(stale, 11), filledSection(retained, 12))));
         database.drainPendingUpdates();
 
-        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, 1, java.util.List.of(filledSection(retained, 13))));
+        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, 1, List.of(filledSection(retained, 13))));
         SceneUpdateBatch batch = database.drainPendingUpdates();
         require(batch.removedSections().contains(stale), "replacement should emit stale section removal");
         require(!batch.removedSections().contains(retained), "replacement must not remove incoming section");
@@ -390,11 +397,11 @@ public final class SceneDatabaseSelfTest {
         SectionKey stale = new SectionKey(5, 0, 6);
         SectionKey retained = new SectionKey(5, 1, 6);
         database.replaceStreamingChunkSnapshot(new ChunkSnapshot(chunkKey, 0,
-                java.util.List.of(filledSection(stale, 11), filledSection(retained, 12))));
+                List.of(filledSection(stale, 11), filledSection(retained, 12))));
         database.drainPendingUpdates();
 
         database.replaceStreamingChunkSnapshot(new ChunkSnapshot(chunkKey, 1,
-                java.util.List.of(filledSection(retained, 13))));
+                List.of(filledSection(retained, 13))));
         SceneUpdateBatch batch = database.drainPendingUpdates();
         require(batch.removedSections().contains(stale), "streaming replacement should emit stale section removal");
         require(!batch.removedSections().contains(retained), "streaming replacement must not remove incoming section");
@@ -411,7 +418,7 @@ public final class SceneDatabaseSelfTest {
         database.replaceStreamingChunkSnapshot(new ChunkSnapshot(
                 chunkKey,
                 2,
-                java.util.List.of(
+                List.of(
                         filledSection(retainedBackground, 61),
                         filledSection(requestedForeground, 62)
                 )
@@ -419,12 +426,12 @@ public final class SceneDatabaseSelfTest {
         database.drainPendingUpdates();
 
         database.replaceForegroundSectionSnapshots(
-                java.util.List.of(new ChunkSnapshot(
+                List.of(new ChunkSnapshot(
                         chunkKey,
                         requestedForeground.y(),
-                        java.util.List.of(filledSection(requestedForeground, 63))
+                        List.of(filledSection(requestedForeground, 63))
                 )),
-                java.util.Set.of(requestedForeground)
+                Set.of(requestedForeground)
         );
         SceneUpdateBatch batch = database.drainPendingUpdates();
 
@@ -445,7 +452,7 @@ public final class SceneDatabaseSelfTest {
         database.replaceStreamingChunkSnapshot(new ChunkSnapshot(
                 chunkKey,
                 1,
-                java.util.List.of(
+                List.of(
                         filledSection(retainedUnrequested, 71),
                         filledSection(omittedRequested, 72),
                         filledSection(suppliedRequested, 73)
@@ -454,18 +461,18 @@ public final class SceneDatabaseSelfTest {
         database.drainPendingUpdates();
 
         SceneDatabase.ForegroundReplacementResult result = database.replaceForegroundSectionSnapshots(
-                java.util.List.of(new ChunkSnapshot(
+                List.of(new ChunkSnapshot(
                         chunkKey,
                         2,
-                        java.util.List.of(filledSection(suppliedRequested, 74))
+                        List.of(filledSection(suppliedRequested, 74))
                 )),
-                java.util.Set.of(omittedRequested, suppliedRequested)
+                Set.of(omittedRequested, suppliedRequested)
         );
 
         require(result.requestedSectionCount() == 2, "foreground result requested count mismatch");
         require(result.suppliedSectionCount() == 1, "foreground result supplied count mismatch");
         require(result.omittedRequestedSectionCount() == 1, "foreground result omitted count mismatch");
-        require(result.removedResidentSections().equals(java.util.Set.of(omittedRequested)),
+        require(result.removedResidentSections().equals(Set.of(omittedRequested)),
                 "foreground result must report only a requested resident omission");
         require(database.snapshotResidentSection(retainedUnrequested) != null,
                 "foreground ownership evidence must not remove an unrequested resident section");
@@ -476,13 +483,13 @@ public final class SceneDatabaseSelfTest {
         SectionKey left = new SectionKey(20, 4, 21);
         SectionKey right = new SectionKey(21, 4, 21);
 
-        database.replaceStreamingChunkSnapshots(java.util.List.of(
-                new ChunkSnapshot(left.chunkKey(), left.y(), java.util.List.of(filledSection(left, 31))),
-                new ChunkSnapshot(right.chunkKey(), right.y(), java.util.List.of(filledSection(right, 32)))
+        database.replaceStreamingChunkSnapshots(List.of(
+                new ChunkSnapshot(left.chunkKey(), left.y(), List.of(filledSection(left, 31))),
+                new ChunkSnapshot(right.chunkKey(), right.y(), List.of(filledSection(right, 32)))
         ));
         SceneUpdateBatch batch = database.drainPendingUpdates();
 
-        require(batch.sectionSnapshots().keySet().equals(java.util.Set.of(left, right)),
+        require(batch.sectionSnapshots().keySet().equals(Set.of(left, right)),
                 "streaming transaction must publish one final dirty set after every chunk is resident");
         require(database.snapshotNeighborSections(left).get(FaceDirection.POSITIVE_X).key().equals(right),
                 "streaming transaction must expose the final adjacent section to worker meshing");
@@ -496,13 +503,13 @@ public final class SceneDatabaseSelfTest {
         SceneDatabase database = new SceneDatabase();
         SectionKey left = new SectionKey(30, 4, 31);
         SectionKey right = new SectionKey(31, 4, 31);
-        database.replaceStreamingChunkSnapshots(java.util.List.of(
-                new ChunkSnapshot(left.chunkKey(), left.y(), java.util.List.of(filledSection(left, 41)))
+        database.replaceStreamingChunkSnapshots(List.of(
+                new ChunkSnapshot(left.chunkKey(), left.y(), List.of(filledSection(left, 41)))
         ));
         database.drainPendingUpdates();
 
-        database.replaceStreamingChunkSnapshots(java.util.List.of(
-                new ChunkSnapshot(right.chunkKey(), right.y(), java.util.List.of(filledSection(right, 42)))
+        database.replaceStreamingChunkSnapshots(List.of(
+                new ChunkSnapshot(right.chunkKey(), right.y(), List.of(filledSection(right, 42)))
         ));
         SceneUpdateBatch batch = database.drainPendingUpdates();
         int directFlags = batch.sourceFlagsForSection(right);
@@ -521,10 +528,10 @@ public final class SceneDatabaseSelfTest {
         SceneDatabase database = new SceneDatabase();
         ChunkKey chunkKey = new ChunkKey(15, 16);
         SectionKey oldSolid = new SectionKey(15, 0, 16);
-        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, 0, java.util.List.of(filledSection(oldSolid, 91))));
+        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, 0, List.of(filledSection(oldSolid, 91))));
         database.drainPendingUpdates();
 
-        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, 0, java.util.List.of()));
+        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, 0, List.of()));
         SceneUpdateBatch batch = database.drainPendingUpdates();
 
         require(batch.removedSections().contains(oldSolid),
@@ -546,8 +553,8 @@ public final class SceneDatabaseSelfTest {
         database.replaceRenderDirtySectionSnapshot(filledSection(pinnedVerticalSibling, 94));
         database.replaceRenderDirtySectionSnapshot(filledSection(evicted, 92));
         database.drainPendingUpdates();
-        database.updateResidentSectionPins(java.util.Set.of(pinned));
-        database.updateResidentChunkPins(java.util.Set.of(pinned.chunkKey()));
+        database.updateResidentSectionPins(Set.of(pinned));
+        database.updateResidentChunkPins(Set.of(pinned.chunkKey()));
         database.replaceRenderDirtySectionSnapshot(filledSection(newest, 93));
 
         SceneUpdateBatch batch = database.drainPendingUpdates();
@@ -570,7 +577,7 @@ public final class SceneDatabaseSelfTest {
                 "resident count must report current source ownership rather than configured capacity");
         require(database.residentSectionCapacityLimit() == 3,
                 "capacity limit must report the configured source ownership bound");
-        expectFailure(() -> database.updateRetainedGenerationSectionPins(java.util.Set.of(
+        expectFailure(() -> database.updateRetainedGenerationSectionPins(Set.of(
                 new SectionKey(0, 0, 0),
                 new SectionKey(1, 0, 0),
                 new SectionKey(2, 0, 0),
@@ -590,22 +597,12 @@ public final class SceneDatabaseSelfTest {
         require(database.residentSectionCount() == 2,
                 "pending source payloads must survive cache pressure until the consumer drains them");
         SceneUpdateBatch drained = database.drainPendingUpdates();
-        require(drained.sectionSnapshots().keySet().equals(java.util.Set.of(first, second)),
+        require(drained.sectionSnapshots().keySet().equals(Set.of(first, second)),
                 "atomic drain must transfer every source protected during admission");
 
         database.replaceRenderDirtySectionSnapshot(filledSection(new SectionKey(20, 2, 3), 43));
         require(database.residentSectionCount() == 1,
                 "drained, unpinned sources must become evictable on the next admission");
-    }
-
-    private static void derivesBuildFrontWithoutOwningResidency() {
-        SectionKey ready = new SectionKey(4, 5, 6);
-        SectionKey pending = new SectionKey(4, 6, 6);
-        TerrainBuildFront front = TerrainBuildFront.derive(7L, java.util.Set.of(ready, pending), java.util.Set.of(ready));
-        require(front.requiredSections().equals(java.util.Set.of(ready, pending)),
-                "build front must preserve the complete required generation");
-        require(front.sourceReadySectionCount() == 1 && front.pendingSectionCount() == 1,
-                "build front readiness must be a strict partition of required terrain");
     }
 
     private static void reportsSceneLockTelemetryByStage() {
@@ -632,8 +629,8 @@ public final class SceneDatabaseSelfTest {
         SceneDatabase database = new SceneDatabase(1);
         SectionKey visible = new SectionKey(2, 4, 2);
         SectionKey retainedGeneration = new SectionKey(3, 4, 3);
-        database.updateResidentSectionPins(java.util.Set.of(visible));
-        database.updateRetainedGenerationSectionPins(java.util.Set.of(retainedGeneration));
+        database.updateResidentSectionPins(Set.of(visible));
+        database.updateRetainedGenerationSectionPins(Set.of(retainedGeneration));
         database.replaceRenderDirtySectionSnapshot(filledSection(visible, 17));
         database.replaceRenderDirtySectionSnapshot(filledSection(retainedGeneration, 18));
 
@@ -654,11 +651,35 @@ public final class SceneDatabaseSelfTest {
         SectionKey upper = new SectionKey(7, 5, -3);
         database.replaceRenderDirtySectionSnapshot(filledSection(lower, 31));
 
-        require(!database.hasResidentSectionSources(java.util.Set.of(lower, upper)),
+        require(!database.hasResidentSectionSources(Set.of(lower, upper)),
                 "a resident lower section must not authorize reuse of a missing upper section in the same chunk column");
         database.replaceRenderDirtySectionSnapshot(filledSection(upper, 32));
-        require(database.hasResidentSectionSources(java.util.Set.of(lower, upper)),
+        require(database.hasResidentSectionSources(Set.of(lower, upper)),
                 "exact reuse requires every requested vertical section source");
+    }
+
+    private static void classifiesMissingResidentSectionSourcesExactly() {
+        SceneDatabase database = new SceneDatabase();
+        SectionKey resident = new SectionKey(11, 3, -8);
+        SectionKey missingLower = new SectionKey(12, 3, -8);
+        SectionKey missingUpper = new SectionKey(12, 4, -8);
+        database.replaceRenderDirtySectionSnapshot(filledSection(resident, 33));
+
+        Set<SectionKey> missing = database.missingResidentSectionSources(
+                Set.of(resident, missingLower, missingUpper)
+        );
+        require(missing.equals(Set.of(missingLower, missingUpper)),
+                "batch source classification must return only exact missing section keys");
+        require(database.missingResidentSectionSources(Set.of(resident)).isEmpty(),
+                "a fully resident batch must not report false missing sources");
+        require(database.missingResidentSectionSources(Set.of()).isEmpty(),
+                "an empty source request must return an empty immutable result");
+        try {
+            missing.add(resident);
+            throw new AssertionError("missing source classification must be immutable");
+        } catch (UnsupportedOperationException expected) {
+            // Expected: bridge consumers must observe one coherent database generation.
+        }
     }
 
     private static void requeuesResidentSourcesAfterCpuMeshStagingEviction() {
@@ -669,11 +690,11 @@ public final class SceneDatabaseSelfTest {
         database.drainPendingUpdates();
 
         require(
-                database.requestResidentSectionRebuilds(java.util.Set.of(resident, missing)).equals(java.util.Set.of(resident)),
+                database.requestResidentSectionRebuilds(Set.of(resident, missing)).equals(Set.of(resident)),
                 "only still-resident voxel sources may be requeued after CPU staging eviction"
         );
         SceneUpdateBatch requeued = database.drainPendingUpdates();
-        require(requeued.sectionSnapshots().keySet().equals(java.util.Set.of(resident)),
+        require(requeued.sectionSnapshots().keySet().equals(Set.of(resident)),
                 "a requeued resident source must re-enter the normal mesh-build pipeline");
         require(!requeued.removedSections().contains(resident),
                 "CPU staging recovery must never publish a world-section removal");
@@ -739,7 +760,7 @@ public final class SceneDatabaseSelfTest {
 
     private static void compressesUniformSectionSnapshotStorage() {
         int[] blockStateIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        java.util.Arrays.fill(blockStateIds, 12);
+        Arrays.fill(blockStateIds, 12);
         byte[] fluidAmounts = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         SectionVoxelSnapshot uniform = new SectionVoxelSnapshot(
                 new SectionKey(4, 5, 6),
@@ -761,7 +782,7 @@ public final class SceneDatabaseSelfTest {
         int[] tint = SectionVoxelSnapshot.defaultBlockTintLayerColors();
         tint[123] = 0x123456;
         byte[] shadeBrightnesses = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        java.util.Arrays.fill(shadeBrightnesses, (byte) 255);
+        Arrays.fill(shadeBrightnesses, (byte) 255);
         SectionVoxelSnapshot variedTint = new SectionVoxelSnapshot(
                 new SectionKey(4, 5, 7),
                 blockStateIds,
@@ -792,8 +813,8 @@ public final class SceneDatabaseSelfTest {
         SectionKey key = new SectionKey(2, 3, 4);
         int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        java.util.Arrays.fill(ids, 11);
-        java.util.Arrays.fill(ids, SectionVoxelSnapshot.BLOCKS_PER_SECTION / 2,
+        Arrays.fill(ids, 11);
+        Arrays.fill(ids, SectionVoxelSnapshot.BLOCKS_PER_SECTION / 2,
                 SectionVoxelSnapshot.BLOCKS_PER_SECTION, 12);
         fluids[SectionVoxelSnapshot.localBlockIndex(15, 15, 15)] = 8;
 
@@ -918,7 +939,7 @@ public final class SceneDatabaseSelfTest {
         SceneDatabase database = new SceneDatabase();
         SectionMaterialCache cache = new SectionMaterialCache();
         SectionKey key = new SectionKey(3, 4, 5);
-        database.replaceChunkSnapshot(new ChunkSnapshot(new ChunkKey(3, 5), 4, java.util.List.of(filledSection(key, 77))));
+        database.replaceChunkSnapshot(new ChunkSnapshot(new ChunkKey(3, 5), 4, List.of(filledSection(key, 77))));
 
         SceneUpdateBatch batch = database.drainPendingUpdates();
         SectionMaterialCache.ApplyResult result = cache.apply(batch);
@@ -939,11 +960,11 @@ public final class SceneDatabaseSelfTest {
 
         SectionMaterialCache.ApplyResult result = cache.applyMaterialUpdates(
                 batch,
-                java.util.Set.of(key),
+                Set.of(key),
                 SectionMaterialCache.MaterialFacts.fromSnapshot(snapshot)
         );
 
-        require(result.updatedSections().equals(java.util.Set.of(key)),
+        require(result.updatedSections().equals(Set.of(key)),
                 "production material ownership must publish the exact updated section set");
         require(result.encodedSections().isEmpty(),
                 "production material ownership must not expose encoded voxel palettes");
@@ -960,12 +981,12 @@ public final class SceneDatabaseSelfTest {
         ChunkKey chunkKey = new ChunkKey(7, 8);
         SectionKey key = new SectionKey(7, 0, 8);
 
-        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, 0, java.util.List.of(filledSection(key, 11))));
+        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, 0, List.of(filledSection(key, 11))));
         SectionMaterialCache.ApplyResult first = cache.apply(database.drainPendingUpdates());
         require(first.cachedEstimatedBytes() > 0L, "material cache should track cached bytes");
         require(first.overBudget(), "tiny material budget should be exceeded");
 
-        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, 0, java.util.List.of(filledSection(key, 12))));
+        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, 0, List.of(filledSection(key, 12))));
         SectionMaterialCache.ApplyResult second = cache.apply(database.drainPendingUpdates());
         require(second.cachedSections() == 1, "replacement should keep one material section");
         require(second.cachedEstimatedBytes() == first.cachedEstimatedBytes(),
@@ -983,11 +1004,11 @@ public final class SceneDatabaseSelfTest {
         );
         SectionMaterialCache cache = new SectionMaterialCache(budget);
 
-        cache.applyPrepared(singleSectionBatch(first, filledSection(first, 11)), java.util.Map.of(first, firstEncoded));
+        cache.applyPrepared(singleSectionBatch(first, filledSection(first, 11)), Map.of(first, firstEncoded));
         SectionEncodedSnapshot secondEncoded = SectionEncodedSnapshot.encode(filledSection(second, 12));
         SectionMaterialCache.ApplyResult secondResult = cache.applyPrepared(
                 singleSectionBatch(second, filledSection(second, 12)),
-                java.util.Map.of(second, secondEncoded)
+                Map.of(second, secondEncoded)
         );
 
         require(cache.snapshot(first) == null, "old material staging should be evicted under budget pressure");
@@ -1021,7 +1042,7 @@ public final class SceneDatabaseSelfTest {
                 left,
                 encodedLeft.paletteSize(),
                 encodedLeft.runCount(),
-                java.util.Map.of(FaceDirection.POSITIVE_X, right)
+                Map.of(FaceDirection.POSITIVE_X, right)
         );
 
         require(isolated.faceCount() == 6, "isolated boundary voxel should expose all six faces");
@@ -1138,7 +1159,7 @@ public final class SceneDatabaseSelfTest {
                 left,
                 encodedLeft.paletteSize(),
                 encodedLeft.runCount(),
-                java.util.Map.of(FaceDirection.POSITIVE_X, right)
+                Map.of(FaceDirection.POSITIVE_X, right)
         );
 
         require(isolated.faceCount() == 6, "isolated boundary liquid voxel should expose all six faces");
@@ -1159,7 +1180,7 @@ public final class SceneDatabaseSelfTest {
                 left,
                 encodedLeft.paletteSize(),
                 encodedLeft.runCount(),
-                java.util.Map.of(FaceDirection.POSITIVE_X, right)
+                Map.of(FaceDirection.POSITIVE_X, right)
         );
 
         require(withNeighbor.faceCount() == 5,
@@ -1719,7 +1740,7 @@ public final class SceneDatabaseSelfTest {
         SectionVoxelSnapshot diagonal = singleLiquidVoxelSection(new SectionKey(7, 0, 10), 0, 7, 0, waterBlockStateId, waterTypeId, 8);
         SectionNeighborhood completeNeighborhood = SectionNeighborhood.fromSnapshots(
                 centerKey,
-                java.util.Map.of(
+                Map.of(
                         east.key(), east,
                         south.key(), south,
                         diagonal.key(), diagonal
@@ -1737,7 +1758,7 @@ public final class SceneDatabaseSelfTest {
 
         SectionNeighborhood missingDiagonalNeighborhood = SectionNeighborhood.fromSnapshots(
                 centerKey,
-                java.util.Map.of(
+                Map.of(
                         east.key(), east,
                         south.key(), south
                 )
@@ -1757,10 +1778,10 @@ public final class SceneDatabaseSelfTest {
         SectionKey left = new SectionKey(30, 0, 31);
         SectionKey right = new SectionKey(31, 0, 31);
 
-        database.replaceChunkSnapshot(new ChunkSnapshot(left.chunkKey(), 0, java.util.List.of(filledSection(left, 11))));
+        database.replaceChunkSnapshot(new ChunkSnapshot(left.chunkKey(), 0, List.of(filledSection(left, 11))));
         database.drainPendingUpdates();
 
-        database.replaceChunkSnapshot(new ChunkSnapshot(right.chunkKey(), 0, java.util.List.of(filledSection(right, 12))));
+        database.replaceChunkSnapshot(new ChunkSnapshot(right.chunkKey(), 0, List.of(filledSection(right, 12))));
         SceneUpdateBatch rightLoaded = database.drainPendingUpdates();
         require(rightLoaded.sectionSnapshots().containsKey(left),
                 "loading an adjacent section must rebuild the existing neighbor boundary");
@@ -1782,11 +1803,11 @@ public final class SceneDatabaseSelfTest {
         SceneDatabase database = new SceneDatabase();
         SectionKey left = new SectionKey(30, 0, 31);
         SectionKey right = new SectionKey(31, 0, 31);
-        database.replaceChunkSnapshot(new ChunkSnapshot(left.chunkKey(), 0, java.util.List.of(filledSection(left, 11))));
-        database.replaceChunkSnapshot(new ChunkSnapshot(right.chunkKey(), 0, java.util.List.of(filledSection(right, 12))));
+        database.replaceChunkSnapshot(new ChunkSnapshot(left.chunkKey(), 0, List.of(filledSection(left, 11))));
+        database.replaceChunkSnapshot(new ChunkSnapshot(right.chunkKey(), 0, List.of(filledSection(right, 12))));
         database.drainPendingUpdates();
 
-        database.replaceChunkSnapshot(new ChunkSnapshot(left.chunkKey(), 0, java.util.List.of(filledSection(left, 11))));
+        database.replaceChunkSnapshot(new ChunkSnapshot(left.chunkKey(), 0, List.of(filledSection(left, 11))));
         SceneUpdateBatch unchanged = database.drainPendingUpdates();
         require(!unchanged.dirtySections().contains(left),
                 "identical boundary replacement must not dirty its section");
@@ -1800,10 +1821,10 @@ public final class SceneDatabaseSelfTest {
         SectionKey center = new SectionKey(40, 0, 41);
         SectionKey diagonal = new SectionKey(41, 0, 42);
 
-        database.replaceChunkSnapshot(new ChunkSnapshot(center.chunkKey(), 0, java.util.List.of(filledSection(center, 11))));
+        database.replaceChunkSnapshot(new ChunkSnapshot(center.chunkKey(), 0, List.of(filledSection(center, 11))));
         database.drainPendingUpdates();
 
-        database.replaceChunkSnapshot(new ChunkSnapshot(diagonal.chunkKey(), 0, java.util.List.of(filledSection(diagonal, 12))));
+        database.replaceChunkSnapshot(new ChunkSnapshot(diagonal.chunkKey(), 0, List.of(filledSection(diagonal, 12))));
         SceneUpdateBatch diagonalLoaded = database.drainPendingUpdates();
         require(diagonalLoaded.sectionSnapshots().containsKey(center),
                 "loading a diagonal section must rebuild existing fluid/AO corner dependents");
@@ -1811,6 +1832,75 @@ public final class SceneDatabaseSelfTest {
                 "loading a diagonal section must include the new section snapshot");
         require(database.snapshotSectionNeighborhood(center).snapshots().containsKey(diagonal),
                 "scene database should expose diagonal section snapshots for corner sampling");
+    }
+
+    private static void compiledBoundaryOwnsNeighborGenerationUntilCenterRefresh() {
+        SectionKey centerKey = new SectionKey(4, 5, 6);
+        SectionKey positiveXKey = new SectionKey(5, 5, 6);
+        SectionVoxelSnapshot center = singleVoxelSection(centerKey, 15, 4, 4, 73);
+        SectionBoundarySnapshot solidBoundary = boundaryWithGeometrySample(
+                16,
+                4,
+                4,
+                91,
+                SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                        | SectionVoxelSnapshot.FLAG_OCCLUDES_NEIGHBORS
+                        | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
+        );
+        SceneDatabase database = new SceneDatabase();
+        database.replaceRenderDirtySectionSnapshot(center.withCapturedBoundary(solidBoundary));
+        database.drainPendingUpdates();
+
+        SceneDatabase.SectionBuildInput first = database.snapshotSectionBuildInput(centerKey);
+        require(first != null, "compiled center build input should exist");
+        SectionGeometrySnapshot firstGeometry = new SectionMesher().build(
+                first.snapshot(), 0, 0, first.neighborhood()
+        );
+        require(firstGeometry.faces().stream().noneMatch(face ->
+                        face.x() == 15 && face.y() == 4 && face.z() == 4
+                                && face.direction() == FaceDirection.POSITIVE_X),
+                "captured compiled boundary must cull the center's positive-X face");
+
+        database.replaceRenderDirtySectionSnapshot(center);
+        require(database.snapshotSectionBuildInput(centerKey).revision().equals(first.revision()),
+                "an identical center-only publication must preserve the stronger compiled halo generation");
+        database.drainPendingUpdates();
+
+        SectionVoxelSnapshot lateAirNeighbor = new SectionVoxelSnapshot(
+                positiveXKey,
+                new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION],
+                new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION],
+                true,
+                false
+        );
+        database.replaceRenderDirtySectionSnapshot(lateAirNeighbor);
+        SceneUpdateBatch lateNeighborBatch = database.drainPendingUpdates();
+        require(!lateNeighborBatch.sectionSnapshots().containsKey(centerKey),
+                "late neighbor publication must not redirty a center that owns a coherent compiled halo");
+        SceneDatabase.SectionBuildInput afterLateNeighbor = database.snapshotSectionBuildInput(centerKey);
+        require(afterLateNeighbor != null && afterLateNeighbor.revision().equals(first.revision()),
+                "late neighbor revision must not replace a coherent compiled center generation");
+
+        SectionBoundarySnapshot airBoundary = boundaryWithGeometrySample(
+                16,
+                4,
+                4,
+                0,
+                SectionVoxelSnapshot.FLAG_AIR
+                        | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
+                        | SectionVoxelSnapshot.FLAG_VANILLA_AO_TRANSLUCENT
+        );
+        database.replaceRenderDirtySectionSnapshot(center.withCapturedBoundary(airBoundary));
+        SceneDatabase.SectionBuildInput refreshed = database.snapshotSectionBuildInput(centerKey);
+        require(refreshed != null && !refreshed.revision().equals(first.revision()),
+                "a new compiled center halo must advance the build generation");
+        SectionGeometrySnapshot refreshedGeometry = new SectionMesher().build(
+                refreshed.snapshot(), 0, 0, refreshed.neighborhood()
+        );
+        require(refreshedGeometry.faces().stream().anyMatch(face ->
+                        face.x() == 15 && face.y() == 4 && face.z() == 4
+                                && face.direction() == FaceDirection.POSITIVE_X),
+                "a refreshed air boundary must expose the center's positive-X face");
     }
 
     private static void buildsSnapshotGeometryEquivalentToEncodedGeometry() {
@@ -1863,7 +1953,7 @@ public final class SceneDatabaseSelfTest {
                                 direction, x, y, z, referenceSampler, true);
                         VanillaQuadLighting.fullCubeFacePacked(
                                 direction, x, y, z, packedSampler, true, actual);
-                        require(java.util.Arrays.equals(expected, actual),
+                        require(Arrays.equals(expected, actual),
                                 "packed lighting must exactly match reference lighting for "
                                         + direction + " at " + x + "," + y + "," + z);
                     }
@@ -2075,13 +2165,13 @@ public final class SceneDatabaseSelfTest {
         SectionKey key = new SectionKey(1, 2, 3);
         SectionEncodedSnapshot encoded = SectionEncodedSnapshot.encode(filledSection(key, 9));
         SectionGeometryCache cache = new SectionGeometryCache();
-        SectionGeometryCache.ApplyResult result = cache.apply(java.util.Map.of(key, encoded), java.util.Set.of(), false);
+        SectionGeometryCache.ApplyResult result = cache.apply(Map.of(key, encoded), Set.of(), false);
 
         require(result.builtInBatch() == 1, "geometry cache should build one section");
         require(result.facesInBatch() == 1536, "filled 16x16x16 section should expose only outer cube faces");
         require(cache.snapshot(key).faceCount() == 1536, "cached geometry face count mismatch");
 
-        cache.apply(java.util.Map.of(), java.util.Set.of(), true);
+        cache.apply(Map.of(), Set.of(), true);
         require(cache.summary().cachedSections() == 0, "full resync should clear geometry cache");
         require(cache.summary().cachedEstimatedBytes() == 0L, "full resync should clear geometry byte estimate");
     }
@@ -2092,11 +2182,11 @@ public final class SceneDatabaseSelfTest {
         SectionEncodedSnapshot encoded = SectionEncodedSnapshot.encode(filledSection(key, 33));
         SectionGeometryCache cache = new SectionGeometryCache(new SectionMesher(), budget);
 
-        SectionGeometryCache.ApplyResult result = cache.apply(java.util.Map.of(key, encoded), java.util.Set.of(), false);
+        SectionGeometryCache.ApplyResult result = cache.apply(Map.of(key, encoded), Set.of(), false);
         require(result.cachedEstimatedBytes() > 0L, "geometry cache should track cached bytes");
         require(result.overBudget(), "tiny geometry budget should be exceeded");
 
-        SectionGeometryCache.ApplyResult removal = cache.apply(java.util.Map.of(), java.util.Set.of(key), false);
+        SectionGeometryCache.ApplyResult removal = cache.apply(Map.of(), Set.of(key), false);
         require(removal.cachedEstimatedBytes() == 0L, "geometry removal should subtract cached bytes");
         require(!removal.overBudget(), "empty geometry cache should not be over budget");
     }
@@ -2112,11 +2202,11 @@ public final class SceneDatabaseSelfTest {
         );
         SectionGeometryCache cache = new SectionGeometryCache(new SectionMesher(), budget);
 
-        cache.applyPrepared(java.util.Map.of(first, firstGeometry), java.util.Set.of(), false);
+        cache.applyPrepared(Map.of(first, firstGeometry), Set.of(), false);
         SectionGeometrySnapshot secondGeometry = new SectionMesher().build(SectionEncodedSnapshot.encode(filledSection(second, 22)));
         SectionGeometryCache.ApplyResult secondResult = cache.applyPrepared(
-                java.util.Map.of(second, secondGeometry),
-                java.util.Set.of(),
+                Map.of(second, secondGeometry),
+                Set.of(),
                 false
         );
 
@@ -2138,13 +2228,13 @@ public final class SceneDatabaseSelfTest {
         );
 
         SectionGeometryCache.ApplyResult firstResult = cache.applyPrepared(
-                java.util.Map.of(first, firstGeometry),
-                java.util.Set.of(),
+                Map.of(first, firstGeometry),
+                Set.of(),
                 false
         );
         SectionGeometryCache.ApplyResult secondResult = cache.applyPrepared(
-                java.util.Map.of(second, secondGeometry),
-                java.util.Set.of(first),
+                Map.of(second, secondGeometry),
+                Set.of(first),
                 false
         );
 
@@ -2244,7 +2334,7 @@ public final class SceneDatabaseSelfTest {
         RtTextureCatalog.FaceTexture texture = RtTextureCatalog.FaceTexture.missing();
         RtTextureCatalog.ModelQuads model = new RtTextureCatalog.ModelQuads(
                 false,
-                java.util.List.of(
+                List.of(
                         new RtTextureCatalog.ModelQuad(
                                 testQuadPositions(),
                                 FaceDirection.NEGATIVE_X,
@@ -2269,7 +2359,7 @@ public final class SceneDatabaseSelfTest {
         int hiddenNegativeXLight = VanillaQuadLighting.packVertex(16, 16, 0.25F);
         int positiveXLight = VanillaQuadLighting.packVertex(80, 96, 0.75F);
         int positiveYLight = VanillaQuadLighting.packVertex(144, 160, 1.0F);
-        java.util.List<SectionFace> faces = java.util.List.of(
+        List<SectionFace> faces = List.of(
                 litFace(FaceDirection.NEGATIVE_X, blockStateId, false, hiddenNegativeXLight),
                 litFace(FaceDirection.POSITIVE_X, blockStateId, true, positiveXLight),
                 litFace(FaceDirection.POSITIVE_Y, blockStateId, false, positiveYLight)
@@ -2329,7 +2419,7 @@ public final class SceneDatabaseSelfTest {
         );
         RtTextureCatalog.ModelQuads model = new RtTextureCatalog.ModelQuads(
                 false,
-                java.util.List.of(
+                List.of(
                         new RtTextureCatalog.ModelQuad(testQuadPositions(), FaceDirection.POSITIVE_Y, blankLayerTexture, false),
                         new RtTextureCatalog.ModelQuad(testQuadPositions(), FaceDirection.POSITIVE_Y, grassLayerTexture, false),
                         new RtTextureCatalog.ModelQuad(testQuadPositions(), FaceDirection.POSITIVE_Y, blackLayerTexture, false)
@@ -2363,7 +2453,7 @@ public final class SceneDatabaseSelfTest {
                 (ignoredBlockStateId, ignoredDirection) -> RtTextureCatalog.FaceTexture.missing()
         ).build(new SectionGeometrySnapshot(
                 new SectionKey(0, 0, 0),
-                java.util.List.of(sourceFace),
+                List.of(sourceFace),
                 1,
                 1
         ));
@@ -2398,7 +2488,7 @@ public final class SceneDatabaseSelfTest {
         );
         RtTextureCatalog.ModelQuads flatModel = new RtTextureCatalog.ModelQuads(
                 false,
-                java.util.List.of(new RtTextureCatalog.ModelQuad(
+                List.of(new RtTextureCatalog.ModelQuad(
                         new float[]{
                                 0.0F, 0.01F, 0.0F,
                                 1.0F, 0.01F, 0.0F,
@@ -2438,7 +2528,7 @@ public final class SceneDatabaseSelfTest {
                 (ignoredBlockStateId, ignoredDirection) -> RtTextureCatalog.FaceTexture.missing()
         ).build(new SectionGeometrySnapshot(
                 new SectionKey(0, 0, 0),
-                java.util.List.of(sourceFace),
+                List.of(sourceFace),
                 1,
                 1
         ));
@@ -2450,7 +2540,7 @@ public final class SceneDatabaseSelfTest {
                 "flat cutout baked quads must still consume their vanilla tint layer");
         require(SectionVoxelSnapshot.mapColorRgb(mesh.faceMapColors()[0]) == 0x8A5A2B,
                 "flat cutout baked quads must preserve captured vanilla tint RGB");
-        java.util.List<SectionTriangleMesh> split = mesh.splitByAlphaCutout();
+        List<SectionTriangleMesh> split = mesh.splitByAlphaCutout();
         require(split.size() == 1 && split.get(0).faceAlphaCutoutFlags()[0] == 1,
                 "all-cutout flat foliage should stay masked after BLAS split preparation");
     }
@@ -2497,7 +2587,7 @@ public final class SceneDatabaseSelfTest {
                 (ignoredBlockStateId, ignoredDirection) -> untintedParticleTexture
         ).build(new SectionGeometrySnapshot(
                 new SectionKey(0, 0, 0),
-                java.util.List.of(waterLikeFace, lavaLikeFace),
+                List.of(waterLikeFace, lavaLikeFace),
                 2,
                 2
         ));
@@ -2553,7 +2643,7 @@ public final class SceneDatabaseSelfTest {
                 (ignoredBlockStateId, ignoredDirection, ignoredFluidAmount, ignoredFlowingSurface, ignoredOverlaySide) -> fluidTexture
         ).build(new SectionGeometrySnapshot(
                 new SectionKey(0, 0, 0),
-                java.util.List.of(waterFace),
+                List.of(waterFace),
                 1,
                 1
         ));
@@ -2607,7 +2697,7 @@ public final class SceneDatabaseSelfTest {
                         flowingSurface ? flowingTexture : stillTexture
         ).build(new SectionGeometrySnapshot(
                 new SectionKey(0, 0, 0),
-                java.util.List.of(flowingTopFace),
+                List.of(flowingTopFace),
                 1,
                 1
         ));
@@ -2661,7 +2751,7 @@ public final class SceneDatabaseSelfTest {
                 (ignoredBlockStateId, ignoredDirection, ignoredFluidAmount, ignoredFlowingSurface, ignoredOverlaySide) -> stillTexture
         ).build(new SectionGeometrySnapshot(
                 new SectionKey(0, 0, 0),
-                java.util.List.of(stillTopFace),
+                List.of(stillTopFace),
                 1,
                 1
         ));
@@ -2705,7 +2795,7 @@ public final class SceneDatabaseSelfTest {
                 (ignoredBlockStateId, ignoredDirection, ignoredFluidAmount, ignoredFlowingSurface, ignoredOverlaySide) -> flowingTexture
         ).build(new SectionGeometrySnapshot(
                 new SectionKey(0, 0, 0),
-                java.util.List.of(sideFace),
+                List.of(sideFace),
                 1,
                 1
         ));
@@ -2761,7 +2851,7 @@ public final class SceneDatabaseSelfTest {
                         overlaySide ? overlayTexture : flowingTexture
         ).build(new SectionGeometrySnapshot(
                 new SectionKey(0, 0, 0),
-                java.util.List.of(overlaySideFace),
+                List.of(overlaySideFace),
                 1,
                 1
         ));
@@ -2807,7 +2897,7 @@ public final class SceneDatabaseSelfTest {
 
     private static void emitsOutwardTriangleWindingForEachFaceDirection() {
         SectionKey key = new SectionKey(0, 0, 0);
-        java.util.List<SectionFace> faces = new java.util.ArrayList<>(FaceDirection.values().length);
+        List<SectionFace> faces = new ArrayList<>(FaceDirection.values().length);
         for (FaceDirection direction : FaceDirection.values()) {
             faces.add(new SectionFace(1, 1, 1, direction, 5, 0));
         }
@@ -2851,14 +2941,14 @@ public final class SceneDatabaseSelfTest {
         SectionKey key = new SectionKey(9, 10, 11);
         SectionGeometrySnapshot geometry = new SectionMesher().build(SectionEncodedSnapshot.encode(filledSection(key, 41)));
         SectionMeshCache cache = new SectionMeshCache();
-        SectionMeshCache.ApplyResult result = cache.apply(java.util.Map.of(key, geometry), java.util.Set.of(), false);
+        SectionMeshCache.ApplyResult result = cache.apply(Map.of(key, geometry), Set.of(), false);
 
         require(result.builtInBatch() == 1, "mesh cache should build one section");
         require(result.trianglesInBatch() == 3072, "filled section should produce 3072 triangles");
         require(cache.snapshot(key).triangleCount() == 3072, "cached mesh triangle count mismatch");
         require(result.builtMeshes().get(key).triangleCount() == 3072, "mesh apply result should expose built mesh");
 
-        SectionMeshCache.ApplyResult fullResync = cache.apply(java.util.Map.of(), java.util.Set.of(), true);
+        SectionMeshCache.ApplyResult fullResync = cache.apply(Map.of(), Set.of(), true);
         require(fullResync.builtMeshes().isEmpty(), "full resync without geometry should not expose built meshes");
         require(cache.summary().cachedSections() == 0, "full resync should clear mesh cache");
         require(cache.summary().cachedEstimatedBytes() == 0L, "full resync should clear mesh byte estimate");
@@ -2867,15 +2957,17 @@ public final class SceneDatabaseSelfTest {
     private static void releasesTransferredCpuMeshWithoutForgettingRenderableOwnership() {
         SectionKey key = new SectionKey(44, 0, 44);
         SectionMeshCache cache = new SectionMeshCache();
-        cache.applyPrepared(java.util.Map.of(key, singleFaceMesh(key, 73)), java.util.Set.of(), false);
+        cache.applyPrepared(Map.of(key, singleFaceMesh(key, 73)), Set.of(), false);
 
-        require(cache.releaseTransferredToRt(java.util.Set.of(key)) == 1,
+        require(cache.releaseTransferredToRt(Set.of(key)) == 1,
                 "an active exact BLAS handoff should release one CPU staging mesh");
+        require(cache.summary().cachedRenderableSections() == 0,
+                "CPU staging release must decrement the exact cached renderable count");
         require(!cache.snapshotCachedSectionKeys().contains(key),
                 "released CPU staging must not remain retained by the mesh cache");
         require(cache.snapshotKnownRenderableSections().sectionKeys().contains(key),
                 "native-owned terrain must remain renderable after CPU staging release");
-        require(cache.snapshotRenderableBackfill(java.util.Set.of(), 8, Long.MAX_VALUE).isEmpty(),
+        require(cache.snapshotRenderableBackfill(Set.of(), 8, Long.MAX_VALUE).isEmpty(),
                 "released staging must not be resubmitted while native ownership is still authoritative");
     }
 
@@ -2885,11 +2977,11 @@ public final class SceneDatabaseSelfTest {
         SectionGeometrySnapshot geometry = new SectionMesher().build(SectionEncodedSnapshot.encode(filledSection(key, 55)));
         SectionMeshCache cache = new SectionMeshCache(new SectionMeshBuilder(), budget);
 
-        SectionMeshCache.ApplyResult result = cache.apply(java.util.Map.of(key, geometry), java.util.Set.of(), false);
+        SectionMeshCache.ApplyResult result = cache.apply(Map.of(key, geometry), Set.of(), false);
         require(result.cachedEstimatedBytes() > 0L, "mesh cache should track cached bytes");
         require(result.overBudget(), "tiny mesh budget should be exceeded");
 
-        SectionMeshCache.ApplyResult removal = cache.apply(java.util.Map.of(), java.util.Set.of(key), false);
+        SectionMeshCache.ApplyResult removal = cache.apply(Map.of(), Set.of(key), false);
         require(removal.builtMeshes().isEmpty(), "removal-only mesh batch should not expose built meshes");
         require(removal.cachedEstimatedBytes() == 0L, "mesh removal should subtract cached bytes");
         require(!removal.overBudget(), "empty mesh cache should not be over budget");
@@ -2907,12 +2999,12 @@ public final class SceneDatabaseSelfTest {
         );
         SectionMeshCache cache = new SectionMeshCache(new SectionMeshBuilder(), budget);
 
-        cache.applyPrepared(java.util.Map.of(first, firstMesh), java.util.Set.of(), false);
+        cache.applyPrepared(Map.of(first, firstMesh), Set.of(), false);
         SectionGeometrySnapshot secondGeometry = new SectionMesher().build(SectionEncodedSnapshot.encode(filledSection(second, 32)));
         SectionTriangleMesh secondMesh = new SectionMeshBuilder().build(secondGeometry);
         SectionMeshCache.ApplyResult secondResult = cache.applyPrepared(
-                java.util.Map.of(second, secondMesh),
-                java.util.Set.of(),
+                Map.of(second, secondMesh),
+                Set.of(),
                 false
         );
 
@@ -2933,11 +3025,11 @@ public final class SceneDatabaseSelfTest {
         SceneCacheBudget budget = new SceneCacheBudget(1L, 1L, firstMesh.estimatedBytes());
         SectionMeshCache cache = new SectionMeshCache(new SectionMeshBuilder(), budget);
 
-        cache.applyPrepared(java.util.Map.of(first, firstMesh), java.util.Set.of(), false);
+        cache.applyPrepared(Map.of(first, firstMesh), Set.of(), false);
         SectionTriangleMesh secondMesh = new SectionMeshBuilder().build(
                 new SectionMesher().build(SectionEncodedSnapshot.encode(filledSection(second, 62)))
         );
-        cache.applyPrepared(java.util.Map.of(second, secondMesh), java.util.Set.of(), false);
+        cache.applyPrepared(Map.of(second, secondMesh), Set.of(), false);
 
         SectionMeshCache.Summary afterBudgetPressure = cache.summary();
         require(afterBudgetPressure.cachedSections() == 2, "renderable CPU staging must remain available for RT backfill");
@@ -2946,10 +3038,14 @@ public final class SceneDatabaseSelfTest {
         require(afterBudgetPressure.knownRenderableSections() == 2,
                 "known renderable sections must match retained RT backfill coverage");
 
-        cache.applyPrepared(java.util.Map.of(), java.util.Set.of(first), false);
+        cache.applyPrepared(Map.of(), Set.of(first), false);
+        require(cache.summary().cachedRenderableSections() == 1,
+                "explicit removal must decrement the exact cached renderable count");
         require(cache.summary().knownRenderableSections() == 1, "explicit removal must clear known renderable coverage");
 
-        cache.applyPrepared(java.util.Map.of(), java.util.Set.of(), true);
+        cache.applyPrepared(Map.of(), Set.of(), true);
+        require(cache.summary().cachedRenderableSections() == 0,
+                "full resync must clear the exact cached renderable count");
         require(cache.summary().knownRenderableSections() == 0, "full resync must clear known renderable coverage");
     }
 
@@ -2957,26 +3053,36 @@ public final class SceneDatabaseSelfTest {
         SectionKey renderable = new SectionKey(14, 2, 15);
         SectionKey empty = new SectionKey(14, 3, 15);
         SectionMeshCache cache = new SectionMeshCache();
+        SectionMeshCache.RenderableSectionsSnapshot initial = cache.snapshotKnownRenderableSections();
 
         cache.applyPrepared(
-                java.util.Map.of(renderable, singleFaceMesh(renderable, 63), empty, emptyMesh(empty)),
-                java.util.Set.of(),
+                Map.of(renderable, singleFaceMesh(renderable, 63)),
+                Set.of(),
+                false
+        );
+        cache.applyPrepared(
+                Map.of(empty, emptyMesh(empty)),
+                Set.of(),
                 false
         );
         SectionMeshCache.RenderableSectionsSnapshot built = cache.snapshotKnownRenderableSections();
-        require(built.sectionKeys().equals(java.util.Set.of(renderable)),
+        require(initial.revision() == 0L && built.revision() == cache.knownTopologyRevision(),
+                "multiple producer batches must coalesce into the next consumed topology publication");
+        require(cache.snapshotKnownRenderableSections() == built,
+                "unchanged topology reads must reuse the immutable publication");
+        require(built.sectionKeys().equals(Set.of(renderable)),
                 "zero-triangle topology must not become renderable coverage");
-        require(built.resolvedSectionKeys().equals(java.util.Set.of(renderable, empty)),
+        require(built.resolvedSectionKeys().equals(Set.of(renderable, empty)),
                 "both renderable and empty mesh results must publish resolved topology");
 
-        cache.releaseTransferredToRt(java.util.Set.of(renderable, empty));
-        require(cache.snapshotKnownRenderableSections().resolvedSectionKeys().equals(java.util.Set.of(renderable, empty)),
+        cache.releaseTransferredToRt(Set.of(renderable, empty));
+        require(cache.snapshotKnownRenderableSections().resolvedSectionKeys().equals(Set.of(renderable, empty)),
                 "CPU staging release must not forget completed topology");
 
-        cache.applyPrepared(java.util.Map.of(), java.util.Set.of(empty), false);
-        require(cache.snapshotKnownRenderableSections().resolvedSectionKeys().equals(java.util.Set.of(renderable)),
+        cache.applyPrepared(Map.of(), Set.of(empty), false);
+        require(cache.snapshotKnownRenderableSections().resolvedSectionKeys().equals(Set.of(renderable)),
                 "explicit removal must retire resolved empty topology");
-        cache.applyPrepared(java.util.Map.of(), java.util.Set.of(), true);
+        cache.applyPrepared(Map.of(), Set.of(), true);
         require(cache.snapshotKnownRenderableSections().resolvedSectionKeys().isEmpty(),
                 "full resync must clear resolved topology");
     }
@@ -2988,16 +3094,16 @@ public final class SceneDatabaseSelfTest {
         SectionTriangleMesh firstMesh = singleFaceMesh(first, 71);
         SectionTriangleMesh emptyMesh = emptyMesh(empty);
         SectionTriangleMesh secondMesh = singleFaceMesh(second, 72);
-        java.util.Map<SectionKey, SectionTriangleMesh> meshes = new java.util.LinkedHashMap<>();
+        Map<SectionKey, SectionTriangleMesh> meshes = new LinkedHashMap<>();
         meshes.put(first, firstMesh);
         meshes.put(empty, emptyMesh);
         meshes.put(second, secondMesh);
 
         SectionMeshCache cache = new SectionMeshCache();
-        cache.applyPrepared(meshes, java.util.Set.of(), false);
+        cache.applyPrepared(meshes, Set.of(), false);
 
         SectionMeshCache.BackfillBatch excludingFirst = cache.snapshotRenderableBackfill(
-                java.util.Set.of(first),
+                Set.of(first),
                 8,
                 Long.MAX_VALUE
         );
@@ -3011,14 +3117,14 @@ public final class SceneDatabaseSelfTest {
                 "backfill summary should describe current renderable CPU staging");
 
         SectionMeshCache.BackfillBatch oneSection = cache.snapshotRenderableBackfill(
-                java.util.Set.of(),
+                Set.of(),
                 1,
                 Long.MAX_VALUE
         );
         require(oneSection.meshes().size() == 1, "RT mesh backfill should respect section count budget");
 
         SectionMeshCache.BackfillBatch oversized = cache.snapshotRenderableBackfill(
-                java.util.Set.of(),
+                Set.of(),
                 8,
                 1L
         );
@@ -3034,7 +3140,7 @@ public final class SceneDatabaseSelfTest {
         ChunkKey chunkKey = new ChunkKey(3, 5);
         SectionKey sectionKey = new SectionKey(3, 4, 5);
 
-        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, 4, java.util.List.of(filledSection(sectionKey, 77))));
+        database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, 4, List.of(filledSection(sectionKey, 77))));
         SceneUpdateBatch loadBatch = database.drainPendingUpdates();
         SectionMaterialCache.ApplyResult materialLoad = materialCache.apply(loadBatch);
         SectionGeometryCache.ApplyResult geometryLoad = geometryCache.apply(
@@ -3108,7 +3214,7 @@ public final class SceneDatabaseSelfTest {
             ), 2L);
             awaitCompletedCpuBuilds(pipeline, 1);
 
-            java.util.List<AsyncSectionBuildPipeline.CompletedSectionBuild> completed = pipeline.drainCompleted(8);
+            List<AsyncSectionBuildPipeline.CompletedSectionBuild> completed = pipeline.drainCompleted(8);
             require(completed.size() == 1,
                     "completed CPU mailbox must retain one immutable result per section");
             require(completed.getFirst().generation() == 2L,
@@ -3128,13 +3234,13 @@ public final class SceneDatabaseSelfTest {
     private static SectionVoxelSnapshot filledSection(SectionKey key, int blockStateId) {
         int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        java.util.Arrays.fill(ids, blockStateId);
+        Arrays.fill(ids, blockStateId);
         return new SectionVoxelSnapshot(key, ids, fluids, false, false);
     }
 
     private static byte[] fullShadeBrightnesses() {
         byte[] values = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        java.util.Arrays.fill(values, (byte) 255);
+        Arrays.fill(values, (byte) 255);
         return values;
     }
 
@@ -3211,6 +3317,56 @@ public final class SceneDatabaseSelfTest {
         );
     }
 
+    private static SectionBoundarySnapshot boundaryWithGeometrySample(
+            int x,
+            int y,
+            int z,
+            int blockStateId,
+            int materialFlags
+    ) {
+        int geometrySamples = SectionBoundarySnapshot.geometrySampleCount();
+        int lightSamples = SectionBoundarySnapshot.lightSampleCount();
+        int[] blockStateIds = new int[geometrySamples];
+        int[] fluidBlockStateIds = new int[geometrySamples];
+        int[] fluidTypeIds = new int[geometrySamples];
+        byte[] fluidAmounts = new byte[geometrySamples];
+        byte[] geometryMaterialFlags = new byte[geometrySamples];
+        Arrays.fill(
+                geometryMaterialFlags,
+                (byte) (SectionVoxelSnapshot.FLAG_AIR
+                        | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
+                        | SectionVoxelSnapshot.FLAG_VANILLA_AO_TRANSLUCENT)
+        );
+        int geometryIndex = SectionBoundarySnapshot.geometrySampleIndex(x, y, z);
+        blockStateIds[geometryIndex] = blockStateId;
+        geometryMaterialFlags[geometryIndex] = (byte) materialFlags;
+
+        int[] packedMapColors = new int[lightSamples];
+        byte[] lightEmissions = new byte[lightSamples];
+        byte[] lightMaterialFlags = new byte[lightSamples];
+        byte[] shadeBrightnesses = new byte[lightSamples];
+        Arrays.fill(
+                lightMaterialFlags,
+                (byte) (SectionVoxelSnapshot.FLAG_AIR
+                        | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
+                        | SectionVoxelSnapshot.FLAG_VANILLA_AO_TRANSLUCENT)
+        );
+        Arrays.fill(shadeBrightnesses, (byte) 255);
+        int lightIndex = SectionBoundarySnapshot.lightSampleIndex(x, y, z);
+        lightMaterialFlags[lightIndex] = (byte) materialFlags;
+        return new SectionBoundarySnapshot(
+                blockStateIds,
+                fluidBlockStateIds,
+                fluidTypeIds,
+                fluidAmounts,
+                geometryMaterialFlags,
+                packedMapColors,
+                lightEmissions,
+                lightMaterialFlags,
+                shadeBrightnesses
+        );
+    }
+
     private static SectionTriangleMesh singleFaceMesh(SectionKey key, int blockStateId) {
         return new SectionTriangleMesh(
                 key,
@@ -3240,11 +3396,11 @@ public final class SceneDatabaseSelfTest {
 
     private static SceneUpdateBatch singleSectionBatch(SectionKey key, SectionVoxelSnapshot snapshot) {
         return new SceneUpdateBatch(
-                java.util.Set.of(key),
-                java.util.Set.of(key.chunkKey()),
-                java.util.Set.of(),
-                java.util.Set.of(),
-                java.util.Map.of(key, snapshot),
+                Set.of(key),
+                Set.of(key.chunkKey()),
+                Set.of(),
+                Set.of(),
+                Map.of(key, snapshot),
                 false,
                 1L,
                 0L,

@@ -1,10 +1,9 @@
 package top.ceroxe.mcvulkanrt.diagnostics;
 
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
-import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverTimeline;
+import top.ceroxe.mcvulkanrt.renderer.rt.material.RtBlendMode;
 
-import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicLongArray;
 
@@ -33,6 +32,9 @@ public final class RtMaterialDiagnostics {
     private static final long SUMMARY_INTERVAL_NANOS = 1_000_000_000L;
     private static final int MODEL_MATERIAL_FINGERPRINT_SLOTS = 512;
     private static final int DYNAMIC_MATERIAL_FINGERPRINT_SLOTS = 1_024;
+    private static final int SIGNATURE_COLLISION = -1;
+    private static final int SIGNATURE_DUPLICATE = 0;
+    private static final int SIGNATURE_NEW = 1;
 
     private static final AtomicLong nextSummaryNanos = new AtomicLong();
     private static final AtomicLong textureLoadRequests = new AtomicLong();
@@ -122,6 +124,15 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = textureLoadRequests.incrementAndGet();
+        RtMaterialFlightRecorder.TextureEvent event = RtMaterialFlightRecorder.beginTexture(
+                "textureLoadRequested", sequence, false
+        );
+        if (event != null) {
+            event.sourceKind = sourceKind;
+            event.catalogName = catalogName;
+            event.resourceName = resourceName;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLog(sequence)) {
             logInfo(
                     "rt material texture load requested: sequence={}, sourceKind={}, catalogName={}, resource={}",
@@ -150,6 +161,22 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = textureLoadDecoded.incrementAndGet();
+        RtMaterialFlightRecorder.TextureEvent event = RtMaterialFlightRecorder.beginTexture(
+                "textureDecoded", sequence, false
+        );
+        if (event != null) {
+            event.sourceKind = sourceKind;
+            event.catalogName = catalogName;
+            event.resourceName = resourceName;
+            event.imageWidth = imageWidth;
+            event.imageHeight = imageHeight;
+            event.frameWidth = frameWidth;
+            event.frameHeight = frameHeight;
+            event.pixelCount = pixelCount;
+            event.transparent = transparent;
+            event.animationFrameCount = animationFrameCount;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLog(sequence)) {
             logInfo(
                     "rt material texture decoded: sequence={}, sourceKind={}, catalogName={}, resource={}, image={}x{}, frame={}x{}, pixels={}, transparent={}, animationFrames={}",
@@ -179,6 +206,16 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = textureLoadFallbacks.incrementAndGet();
+        RtMaterialFlightRecorder.TextureEvent event = RtMaterialFlightRecorder.beginTexture(
+                "textureFallback", sequence, true
+        );
+        if (event != null) {
+            event.sourceKind = sourceKind;
+            event.catalogName = catalogName;
+            event.resourceName = resourceName;
+            event.reason = reason;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLog(sequence)) {
             logWarn(
                     "rt material texture fallback: sequence={}, sourceKind={}, catalogName={}, resource={}, reason={}",
@@ -207,6 +244,21 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = textureRegistrations.incrementAndGet();
+        RtMaterialFlightRecorder.TextureEvent event = RtMaterialFlightRecorder.beginTexture(
+                "textureRegistered", sequence, true
+        );
+        if (event != null) {
+            event.textureId = textureId;
+            event.catalogRevision = catalogRevision;
+            event.catalogTextureCount = catalogTextureCount;
+            event.catalogName = catalogName;
+            event.width = width;
+            event.height = height;
+            event.pixelCount = pixelCount;
+            event.transparent = transparent;
+            event.animationFrameCount = animationFrameCount;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLog(sequence)) {
             logInfo(
                     "rt material texture registered: sequence={}, textureId={}, catalogRevision={}, catalogTextureCount={}, catalogName={}, size={}x{}, pixels={}, transparent={}, animationFrames={}",
@@ -235,6 +287,16 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = textureCatalogSnapshots.incrementAndGet();
+        RtMaterialFlightRecorder.TextureEvent event = RtMaterialFlightRecorder.beginTexture(
+                "textureCatalogSnapshot", sequence, true
+        );
+        if (event != null) {
+            event.catalogRevision = catalogRevision;
+            event.catalogTextureCount = textureCount;
+            event.pixelCount = texturePixels;
+            event.estimatedBytes = estimatedBytes;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLogHot(sequence)) {
             logInfo(
                     "rt material texture catalog snapshot: sequence={}, catalogRevision={}, textureCount={}, texturePixels={}, estimatedBytes={}",
@@ -261,6 +323,17 @@ public final class RtMaterialDiagnostics {
         long sequence = textureAnimationBatches.incrementAndGet();
         textureAnimationChanges.addAndGet(changedTextures);
         textureAnimationPixels.addAndGet(changedPixels);
+        RtMaterialFlightRecorder.TextureEvent event = RtMaterialFlightRecorder.beginTexture(
+                "textureAnimationAdvanced", sequence, false
+        );
+        if (event != null) {
+            event.animationTicks = animationTicks;
+            event.catalogRevision = catalogRevision;
+            event.animatedTextures = animatedTextures;
+            event.changedTextures = changedTextures;
+            event.changedPixels = changedPixels;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLog(sequence)) {
             logInfo(
                     "rt material texture animation advanced: sequence={}, animationTicks={}, catalogRevision={}, animatedTextures={}, changedTextures={}, changedPixels={}",
@@ -290,6 +363,18 @@ public final class RtMaterialDiagnostics {
         if (hit) {
             textureCacheHits.incrementAndGet();
         }
+        RtMaterialFlightRecorder.TextureEvent event = RtMaterialFlightRecorder.beginTexture(
+                "textureResolutionCacheAccess", sequence, false
+        );
+        if (event != null) {
+            event.cacheKind = cacheKind;
+            event.cacheHit = hit;
+            event.primaryKey = primaryKey;
+            event.secondaryKey = secondaryKey;
+            event.cacheEntries = cacheEntries;
+            event.resolvedValue = resolvedValue;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLogHot(sequence)) {
             logInfo(
                     "rt material texture cache access: sequence={}, cacheKind={}, hit={}, primaryKey={}, secondaryKey={}, cacheEntries={}, resolvedValue={}",
@@ -310,6 +395,17 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = textureCacheStores.incrementAndGet();
+        RtMaterialFlightRecorder.TextureEvent event = RtMaterialFlightRecorder.beginTexture(
+                "textureResolutionCacheStored", sequence, false
+        );
+        if (event != null) {
+            event.cacheKind = cacheKind;
+            event.primaryKey = primaryKey;
+            event.secondaryKey = secondaryKey;
+            event.cacheEntries = cacheEntries;
+            event.resolvedValue = resolvedValue;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLogHot(sequence)) {
             logInfo(
                     "rt material texture cache stored: sequence={}, cacheKind={}, primaryKey={}, secondaryKey={}, cacheEntries={}, resolvedValue={}",
@@ -329,10 +425,22 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = textureCacheClears.incrementAndGet();
-        logInfo(
-                "rt material texture cache cleared: sequence={}, cacheKind={}, reason={}, clearedEntries={}, capacityLimit={}",
-                sequence, cacheKind, reason, clearedEntries, capacityLimit
+        RtMaterialFlightRecorder.TextureEvent event = RtMaterialFlightRecorder.beginTexture(
+                "textureResolutionCacheCleared", sequence, true
         );
+        if (event != null) {
+            event.cacheKind = cacheKind;
+            event.reason = reason;
+            event.clearedEntries = clearedEntries;
+            event.capacityLimit = capacityLimit;
+            RtMaterialFlightRecorder.commit(event);
+        }
+        if (textLoggingEnabled()) {
+            logInfo(
+                    "rt material texture cache cleared: sequence={}, cacheKind={}, reason={}, clearedEntries={}, capacityLimit={}",
+                    sequence, cacheKind, reason, clearedEntries, capacityLimit
+            );
+        }
         maybeLogSummary();
     }
 
@@ -350,6 +458,20 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = blockFaceResolutions.incrementAndGet();
+        RtMaterialFlightRecorder.ResolutionEvent event = RtMaterialFlightRecorder.beginResolution(
+                "blockFaceTextureResolved", sequence, false
+        );
+        if (event != null) {
+            event.blockStateId = blockStateId;
+            event.direction = direction;
+            event.source = source;
+            event.textureId = textureId;
+            event.tinted = tinted;
+            event.tintIndex = tintIndex;
+            event.alphaCutout = alphaCutout;
+            event.shade = shade;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLog(sequence)) {
             logInfo(
                     "rt material block face texture resolved: sequence={}, blockStateId={}, direction={}, source={}, textureId={}, tinted={}, tintIndex={}, alphaCutout={}, shade={}",
@@ -374,6 +496,21 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = fluidResolutions.incrementAndGet();
+        RtMaterialFlightRecorder.ResolutionEvent event = RtMaterialFlightRecorder.beginResolution(
+                "fluidTextureResolved", sequence, false
+        );
+        if (event != null) {
+            event.blockStateId = blockStateId;
+            event.direction = direction;
+            event.fluidAmount = fluidAmount;
+            event.flowingSurface = flowingSurface;
+            event.overlaySide = overlaySide;
+            event.source = source;
+            event.textureId = textureId;
+            event.tinted = tinted;
+            event.alphaCutout = alphaCutout;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLog(sequence)) {
             logInfo(
                     "rt material fluid texture resolved: sequence={}, blockStateId={}, direction={}, fluidAmount={}, flowingSurface={}, overlaySide={}, source={}, textureId={}, tinted={}, alphaCutout={}",
@@ -396,6 +533,19 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = modelQuadResolutions.incrementAndGet();
+        RtMaterialFlightRecorder.ResolutionEvent event = RtMaterialFlightRecorder.beginResolution(
+                "modelQuadsResolved", sequence, false
+        );
+        if (event != null) {
+            event.blockStateId = blockStateId;
+            event.source = source;
+            event.partCount = partCount;
+            event.directionalQuads = directionalQuads;
+            event.unculledQuads = unculledQuads;
+            event.simpleCube = simpleCube;
+            event.usesBakedGeometry = usesBakedGeometry;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLog(sequence)) {
             logInfo(
                     "rt material model quads resolved: sequence={}, blockStateId={}, source={}, parts={}, directionalQuads={}, unculledQuads={}, simpleCube={}, usesBakedGeometry={}",
@@ -414,6 +564,26 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = materialSlotUpdates.incrementAndGet();
+        RtMaterialFlightRecorder.SlotEvent event = RtMaterialFlightRecorder.beginSlot(
+                "materialSlotUpdated", sequence, true
+        );
+        if (event != null) {
+            event.slot = slot;
+            event.newSlot = newSlot;
+            event.changed = changed;
+            event.rangeDecision = rangeDecision;
+            event.requiredFaces = requiredFaces;
+            event.previousFirstFace = previousFirstFace;
+            event.previousCapacity = previousCapacity;
+            event.currentFirstFace = currentFirstFace;
+            event.currentCapacity = currentCapacity;
+            event.activeSlots = activeSlots;
+            event.slotCount = slotCount;
+            event.freeSlots = freeSlots;
+            event.faceCapacity = faceCapacity;
+            event.freeRanges = freeRanges;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLogHot(sequence)) {
             logInfo(
                     "rt material slot updated: sequence={}, slot={}, newSlot={}, changed={}, rangeDecision={}, requiredFaces={}, previousRange={first={}, capacity={}}, currentRange={first={}, capacity={}}, slots={active={}, total={}, free={}}, faces={capacity={}, freeRanges={}}",
@@ -433,6 +603,23 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = materialSlotAllocations.incrementAndGet();
+        RtMaterialFlightRecorder.SlotEvent event = RtMaterialFlightRecorder.beginSlot(
+                "materialSlotAllocated", sequence, true
+        );
+        if (event != null) {
+            event.slot = slot;
+            event.reusedSlot = reusedSlot;
+            event.restoredRetiredCapacity = restoredRetiredCapacity;
+            event.requiredFaces = requiredFaces;
+            event.currentFirstFace = firstFace;
+            event.currentCapacity = capacity;
+            event.activeSlots = activeSlots;
+            event.slotCount = slotCount;
+            event.freeSlots = freeSlots;
+            event.faceCapacity = faceCapacity;
+            event.freeRanges = freeRanges;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLogHot(sequence)) {
             logInfo(
                     "rt material slot allocated: sequence={}, slot={}, reusedSlot={}, restoredRetiredCapacity={}, requiredFaces={}, range={first={}, capacity={}}, slots={active={}, total={}, free={}}, faces={capacity={}, freeRanges={}}",
@@ -451,6 +638,20 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = materialSlotReleases.incrementAndGet();
+        RtMaterialFlightRecorder.SlotEvent event = RtMaterialFlightRecorder.beginSlot(
+                "materialSlotReleased", sequence, true
+        );
+        if (event != null) {
+            event.slot = slot == null ? -1 : slot;
+            event.currentFirstFace = firstFace;
+            event.currentCapacity = capacity;
+            event.activeSlots = activeSlots;
+            event.slotCount = slotCount;
+            event.freeSlots = freeSlots;
+            event.faceCapacity = faceCapacity;
+            event.freeRanges = freeRanges;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLogHot(sequence)) {
             logInfo(
                     "rt material slot released: sequence={}, slot={}, range={first={}, capacity={}}, slots={active={}, total={}, free={}}, faces={capacity={}, freeRanges={}}",
@@ -470,10 +671,22 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = materialSlotClears.incrementAndGet();
-        logInfo(
-                "rt material slots cleared: sequence={}, activeSlots={}, slotCount={}, faceCapacity={}, freeRanges={}",
-                sequence, activeSlots, slotCount, faceCapacity, freeRanges
+        RtMaterialFlightRecorder.SlotEvent event = RtMaterialFlightRecorder.beginSlot(
+                "materialSlotsCleared", sequence, true
         );
+        if (event != null) {
+            event.activeSlots = activeSlots;
+            event.slotCount = slotCount;
+            event.faceCapacity = faceCapacity;
+            event.freeRanges = freeRanges;
+            RtMaterialFlightRecorder.commit(event);
+        }
+        if (textLoggingEnabled()) {
+            logInfo(
+                    "rt material slots cleared: sequence={}, activeSlots={}, slotCount={}, faceCapacity={}, freeRanges={}",
+                    sequence, activeSlots, slotCount, faceCapacity, freeRanges
+            );
+        }
         maybeLogSummary();
     }
 
@@ -482,6 +695,15 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = materialDirtySlotBatches.incrementAndGet();
+        RtMaterialFlightRecorder.SlotEvent event = RtMaterialFlightRecorder.beginSlot(
+                "materialDirtySlotsConsumed", sequence, false
+        );
+        if (event != null) {
+            event.dirtySlots = dirtySlots;
+            event.activeSlots = activeSlots;
+            event.slotCount = slotCount;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLogHot(sequence)) {
             logInfo(
                     "rt material dirty slots consumed: sequence={}, dirtySlots={}, activeSlots={}, slotCount={}",
@@ -499,6 +721,18 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = materialTrailingSlotTrims.incrementAndGet();
+        RtMaterialFlightRecorder.SlotEvent event = RtMaterialFlightRecorder.beginSlot(
+                "materialTrailingSlotsTrimmed", sequence, true
+        );
+        if (event != null) {
+            event.trimmedSlots = trimmedSlots;
+            event.retainedPreferredCapacity = retainedPreferredCapacity;
+            event.activeSlots = activeSlots;
+            event.slotCount = slotCount;
+            event.faceCapacity = faceCapacity;
+            event.freeRanges = freeRanges;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLogHot(sequence)) {
             logInfo(
                     "rt material trailing slots trimmed: sequence={}, trimmedSlots={}, retainedPreferredCapacity={}, activeSlots={}, slotCount={}, faceCapacity={}, freeRanges={}",
@@ -522,6 +756,20 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = dynamicMeshBuilds.incrementAndGet();
+        RtMaterialFlightRecorder.DynamicEvent event = RtMaterialFlightRecorder.beginDynamic(
+                "dynamicMeshBuilt", sequence, true
+        );
+        if (event != null) {
+            event.meshKind = meshKind;
+            event.assetId = assetId;
+            event.revision = revision;
+            event.primitiveCount = primitiveCount;
+            event.vertexCount = vertexCount;
+            event.triangleCount = triangleCount;
+            event.faceCount = materialFaces;
+            event.estimatedBytes = estimatedBytes;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLogHot(sequence)) {
             logInfo(
                     "rt material dynamic mesh built: sequence={}, meshKind={}, assetId={}, revision={}, primitives={}, vertices={}, triangles={}, materialFaces={}, estimatedBytes={}",
@@ -566,11 +814,38 @@ public final class RtMaterialDiagnostics {
                 textureSignature,
                 materialSignature
         );
-        if (!rememberFingerprint(
+        int signatureDisposition = rememberFingerprint(
                 dynamicMaterialFingerprints,
                 dynamicMeshMaterialFingerprintCollisions,
                 fingerprint
-        )) {
+        );
+        boolean uniqueSignature = signatureDisposition == SIGNATURE_NEW;
+        RtMaterialFlightRecorder.DynamicEvent event = RtMaterialFlightRecorder.beginDynamic(
+                "dynamicMeshMaterialPacked", sequence, false
+        );
+        if (event != null) {
+            event.meshKind = meshKind;
+            event.assetId = assetId;
+            event.revision = revision;
+            event.primitiveId = primitiveId;
+            event.primitiveCount = primitiveCount;
+            event.faceCount = faceCount;
+            event.texturedFaces = texturedFaces;
+            event.tintedFaces = tintedFaces;
+            event.alphaCutoutFaces = alphaCutoutFaces;
+            event.translucentFaces = translucentFaces;
+            event.emissiveFaces = emissiveFaces;
+            event.foilFaces = foilFaces;
+            event.minimumTextureId = minimumTextureId;
+            event.maximumTextureId = maximumTextureId;
+            event.textureSignature = textureSignature;
+            event.materialSignature = materialSignature;
+            event.fingerprint = fingerprint;
+            event.signatureDisposition = signatureDisposition;
+            event.uniqueSignature = uniqueSignature;
+            RtMaterialFlightRecorder.commit(event);
+        }
+        if (!uniqueSignature) {
             maybeLogSummary();
             return;
         }
@@ -595,7 +870,7 @@ public final class RtMaterialDiagnostics {
             int tintRgba8,
             boolean tinted,
             boolean alphaCutout,
-            DynamicMeshInstance.BlendMode blendMode,
+            RtBlendMode blendMode,
             int lightEmission,
             int foilMode,
             int outlineRgba8,
@@ -608,7 +883,7 @@ public final class RtMaterialDiagnostics {
         if (!enabled()) {
             return;
         }
-        vanillaModelMaterialPasses.incrementAndGet();
+        long passSequence = vanillaModelMaterialPasses.incrementAndGet();
         long fingerprint = modelMaterialFingerprint(
                 renderTypeName,
                 textureSourceKind,
@@ -626,10 +901,37 @@ public final class RtMaterialDiagnostics {
                 overlayCoords,
                 uvTransformWrapped
         );
-        if (!rememberModelMaterialFingerprint(fingerprint)) {
+        int signatureDisposition = rememberModelMaterialFingerprint(fingerprint);
+        boolean uniqueSignature = signatureDisposition == SIGNATURE_NEW;
+        long sequence = uniqueSignature ? vanillaModelMaterialUniquePasses.incrementAndGet() : 0L;
+        RtMaterialFlightRecorder.ResolutionEvent event = RtMaterialFlightRecorder.beginResolution(
+                "vanillaModelMaterialResolved", passSequence, false
+        );
+        if (event != null) {
+            event.renderTypeName = renderTypeName;
+            event.textureSourceKind = textureSourceKind;
+            event.textureSource = textureSource;
+            event.textureId = textureId;
+            event.tintRgba8 = tintRgba8;
+            event.tinted = tinted;
+            event.alphaCutout = alphaCutout;
+            event.blendMode = blendMode == null ? "null" : blendMode.name();
+            event.lightEmission = lightEmission;
+            event.foilMode = foilMode;
+            event.outlineRgba8 = outlineRgba8;
+            event.outlineOnly = outlineOnly;
+            event.alwaysOnTop = alwaysOnTop;
+            event.overlayEnabled = overlayEnabled;
+            event.overlayCoords = overlayCoords;
+            event.uvTransformWrapped = uvTransformWrapped;
+            event.fingerprint = fingerprint;
+            event.signatureDisposition = signatureDisposition;
+            event.uniqueSignature = uniqueSignature;
+            RtMaterialFlightRecorder.commit(event);
+        }
+        if (!uniqueSignature) {
             return;
         }
-        long sequence = vanillaModelMaterialUniquePasses.incrementAndGet();
         if (shouldLog(sequence)) {
             logInfo(
                     "rt material vanilla model pass resolved: sequence={}, renderType={}, textureSourceKind={}, textureSource={}, textureId={}, tintRgba8=0x{}, tinted={}, alphaCutout={}, blendMode={}, lightEmission={}, foilMode={}, outlineRgba8=0x{}, outlineOnly={}, alwaysOnTop={}, overlayEnabled={}, overlayCoords=0x{}, uvTransformWrapped={}",
@@ -660,6 +962,14 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = vanillaModelMaterialSkips.incrementAndGet();
+        RtMaterialFlightRecorder.ResolutionEvent event = RtMaterialFlightRecorder.beginResolution(
+                "vanillaModelMaterialSkipped", sequence, true
+        );
+        if (event != null) {
+            event.renderTypeName = renderTypeName;
+            event.reason = reason;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLogHot(sequence)) {
             logInfo(
                     "rt material vanilla model pass skipped: sequence={}, renderType={}, reason={}",
@@ -690,6 +1000,25 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = materialSnapshotChanges.incrementAndGet();
+        RtMaterialFlightRecorder.UploadEvent event = RtMaterialFlightRecorder.beginUpload(
+                "materialSnapshotChanged", sequence, true
+        );
+        if (event != null) {
+            event.lifecycleStage = stage;
+            event.materialRevision = materialRevision;
+            event.sectionCount = sectionCount;
+            event.faceCount = faceCount;
+            event.fallbackColorFaces = fallbackColorFaces;
+            event.fluidFaces = fluidFaces;
+            event.emissiveFaces = emissiveFaces;
+            event.textureRecords = textureRecords;
+            event.texturePixels = texturePixels;
+            event.textureRevision = textureRevision;
+            event.instanceLayoutHash = instanceLayoutHash;
+            event.sectionRecordHash = sectionRecordHash;
+            event.faceRecordHash = faceRecordHash;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLogHot(sequence)) {
             logInfo(
                     "rt material snapshot changed: sequence={}, stage={}, materialRevision={}, sections={}, faces={}, fallbackColorFaces={}, fluidFaces={}, emissiveFaces={}, textureRecords={}, texturePixels={}, textureRevision={}, instanceLayoutHash=0x{}, sectionRecordHash=0x{}, faceRecordHash=0x{}",
@@ -722,6 +1051,16 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = materialUploadDeduplications.incrementAndGet();
+        RtMaterialFlightRecorder.UploadEvent event = RtMaterialFlightRecorder.beginUpload(
+                "materialUploadDeduplicated", sequence, true
+        );
+        if (event != null) {
+            event.materialRevision = materialRevision;
+            event.textureRevision = textureRevision;
+            event.sectionCount = sectionCount;
+            event.faceCount = faceCount;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLogHot(sequence)) {
             logInfo(
                     "rt material upload deduplicated: sequence={}, materialRevision={}, textureRevision={}, sections={}, faces={}",
@@ -768,6 +1107,33 @@ public final class RtMaterialDiagnostics {
         }
         if (!materialBuffersChanged) {
             materialUploadInPlace.incrementAndGet();
+        }
+        RtMaterialFlightRecorder.UploadEvent event = RtMaterialFlightRecorder.beginUpload(
+                "materialUploadSubmitted", sequence, true
+        );
+        if (event != null) {
+            event.materialRevision = materialRevision;
+            event.textureRevision = textureRevision;
+            event.sectionCount = sectionCount;
+            event.faceCount = faceCount;
+            event.textureRecords = textureRecords;
+            event.texturePixels = texturePixels;
+            event.materialBuffersChanged = materialBuffersChanged;
+            event.fullUpload = fullUpload;
+            event.copiedPreviousBuffers = copiedPreviousBuffers;
+            event.allocatedBufferCount = allocatedBufferCount;
+            event.dirtySectionRecords = dirtySectionRecords;
+            event.dirtyFaceRecords = dirtyFaceRecords;
+            event.dirtyTextureRecords = dirtyTextureRecords;
+            event.dirtyTexturePixels = dirtyTexturePixels;
+            event.stagedBytes = stagedBytes;
+            event.requiredSectionBytes = requiredSectionBytes;
+            event.requiredFaceBytes = requiredFaceBytes;
+            event.requiredTextureRecordBytes = requiredTextureRecordBytes;
+            event.requiredTexturePixelBytes = requiredTexturePixelBytes;
+            event.cpuPrepareMillis = cpuPrepareMillis;
+            event.recordAndSubmitMillis = recordAndSubmitMillis;
+            RtMaterialFlightRecorder.commit(event);
         }
         if (shouldLogHot(sequence)) {
             logInfo(
@@ -818,6 +1184,25 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = materialUploadCompletions.incrementAndGet();
+        RtMaterialFlightRecorder.UploadEvent event = RtMaterialFlightRecorder.beginUpload(
+                "materialUploadCompleted", sequence, true
+        );
+        if (event != null) {
+            event.materialRevision = materialRevision;
+            event.textureRevision = textureRevision;
+            event.elapsedMillis = elapsedMillis;
+            event.materialBuffersChanged = materialBuffersChanged;
+            event.fullUpload = fullUpload;
+            event.stagedBytes = stagedBytes;
+            event.cpuPrepareMillis = cpuPrepareMillis;
+            event.recordAndSubmitMillis = recordAndSubmitMillis;
+            event.queueLockWaitMillis = queueLockWaitMillis;
+            event.vkQueueSubmitMillis = vkQueueSubmitMillis;
+            event.fenceResidencyUpperBoundMillis = fenceResidencyUpperBoundMillis;
+            event.lastNotReadyToObservationMillis = lastNotReadyToObservationMillis;
+            event.notReadyPolls = notReadyPolls;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLogHot(sequence)) {
             logInfo(
                     "rt material upload completed: sequence={}, materialRevision={}, textureRevision={}, elapsedMillis={}, materialBuffersChanged={}, fullUpload={}, stagedBytes={}, timingMs={cpuPrepare={}, recordAndSubmit={}, queueLockWait={}, vkQueueSubmit={}, fenceResidencyUpperBound={}, lastNotReadyToObservation={}}, notReadyPolls={}",
@@ -851,6 +1236,17 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = materialUploadActivations.incrementAndGet();
+        RtMaterialFlightRecorder.UploadEvent event = RtMaterialFlightRecorder.beginUpload(
+                "materialUploadActivated", sequence, true
+        );
+        if (event != null) {
+            event.materialRevision = materialRevision;
+            event.textureRevision = textureRevision;
+            event.materialBuffersChanged = materialBuffersChanged;
+            event.fullUpload = fullUpload;
+            event.stagedBytes = stagedBytes;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLogHot(sequence)) {
             logInfo(
                     "rt material upload activated: sequence={}, materialRevision={}, textureRevision={}, materialBuffersChanged={}, fullUpload={}, stagedBytes={}",
@@ -877,6 +1273,18 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = materialUploadCommits.incrementAndGet();
+        RtMaterialFlightRecorder.UploadEvent event = RtMaterialFlightRecorder.beginUpload(
+                "materialUploadCommitted", sequence, true
+        );
+        if (event != null) {
+            event.materialRevision = materialRevision;
+            event.textureRevision = textureRevision;
+            event.retiredDescriptorGeneration = retiredDescriptorGeneration;
+            event.materialBuffersChanged = materialBuffersChanged;
+            event.fullUpload = fullUpload;
+            event.stagedBytes = stagedBytes;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLogHot(sequence)) {
             logInfo(
                     "rt material upload committed: sequence={}, materialRevision={}, textureRevision={}, retiredDescriptorGeneration={}, materialBuffersChanged={}, fullUpload={}, stagedBytes={}",
@@ -902,6 +1310,16 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = materialUploadRollbacks.incrementAndGet();
+        RtMaterialFlightRecorder.UploadEvent event = RtMaterialFlightRecorder.beginUpload(
+                "materialUploadRolledBack", sequence, true
+        );
+        if (event != null) {
+            event.materialRevision = materialRevision;
+            event.textureRevision = textureRevision;
+            event.materialBuffersChanged = materialBuffersChanged;
+            event.reason = reason;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLogHot(sequence)) {
             logWarn(
                     "rt material upload rolled back: sequence={}, materialRevision={}, textureRevision={}, materialBuffersChanged={}, reason={}",
@@ -925,6 +1343,16 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = materialFailures.incrementAndGet();
+        RtMaterialFlightRecorder.UploadEvent event = RtMaterialFlightRecorder.beginUpload(
+                "materialFailure", sequence, true
+        );
+        if (event != null) {
+            event.lifecycleStage = stage;
+            event.materialRevision = materialRevision;
+            event.textureRevision = textureRevision;
+            event.failureType = failureType;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLog(sequence)) {
             logWarn(
                     "rt material lifecycle failure: sequence={}, stage={}, materialRevision={}, textureRevision={}, failureType={}",
@@ -943,6 +1371,14 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = materialBufferRetirements.incrementAndGet();
+        RtMaterialFlightRecorder.BufferEvent event = RtMaterialFlightRecorder.beginBuffer(
+                "materialBuffersRetired", sequence, true
+        );
+        if (event != null) {
+            event.descriptorGeneration = descriptorGeneration;
+            event.pendingRetirements = pendingRetirements;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLogHot(sequence)) {
             logInfo(
                     "rt material buffer batch retired: sequence={}, descriptorGeneration={}, pendingRetirements={}",
@@ -973,7 +1409,7 @@ public final class RtMaterialDiagnostics {
         if (!enabled()) {
             return;
         }
-        materialBufferDecisions.incrementAndGet();
+        long sequence = materialBufferDecisions.incrementAndGet();
         if (!allowInPlaceUpdate) {
             materialBufferInPlaceDisallowed.incrementAndGet();
         }
@@ -1019,6 +1455,30 @@ public final class RtMaterialDiagnostics {
                 materialBufferReusablePoolIncompatibleMisses.incrementAndGet();
             }
         }
+        RtMaterialFlightRecorder.BufferEvent event = RtMaterialFlightRecorder.beginBuffer(
+                "materialBufferDecision", sequence, true
+        );
+        if (event != null) {
+            event.allowInPlaceUpdate = allowInPlaceUpdate;
+            event.currentBuffersPresent = currentBuffersPresent;
+            event.requiredSectionBytes = requiredSectionBytes;
+            event.requiredFaceBytes = requiredFaceBytes;
+            event.requiredTextureRecordBytes = requiredTextureRecordBytes;
+            event.requiredTexturePixelBytes = requiredTexturePixelBytes;
+            event.currentSectionBytes = currentSectionBytes;
+            event.currentFaceBytes = currentFaceBytes;
+            event.currentTextureRecordBytes = currentTextureRecordBytes;
+            event.currentTexturePixelBytes = currentTexturePixelBytes;
+            event.currentCapacitySufficient = currentBuffersPresent
+                    && currentSectionBytes >= requiredSectionBytes
+                    && currentFaceBytes >= requiredFaceBytes
+                    && currentTextureRecordBytes >= requiredTextureRecordBytes
+                    && currentTexturePixelBytes >= requiredTexturePixelBytes;
+            event.reusablePoolSize = reusablePoolSize;
+            event.reusedBatch = reusedBatch;
+            event.allocatedBatch = allocatedBatch;
+            RtMaterialFlightRecorder.commit(event);
+        }
         maybeLogSummary();
     }
 
@@ -1033,9 +1493,20 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long batchBytes = sectionBytes + faceBytes + textureRecordBytes + texturePixelBytes;
-        materialBufferOverflowCloses.incrementAndGet();
+        long sequence = materialBufferOverflowCloses.incrementAndGet();
         materialBufferOverflowClosedBytes.addAndGet(batchBytes);
         materialBufferOverflowMaxBatchBytes.accumulateAndGet(batchBytes, Math::max);
+        RtMaterialFlightRecorder.BufferEvent event = RtMaterialFlightRecorder.beginBuffer(
+                "materialBufferOverflowClosed", sequence, true
+        );
+        if (event != null) {
+            event.currentSectionBytes = sectionBytes;
+            event.currentFaceBytes = faceBytes;
+            event.currentTextureRecordBytes = textureRecordBytes;
+            event.currentTexturePixelBytes = texturePixelBytes;
+            event.closedBatchBytes = batchBytes;
+            RtMaterialFlightRecorder.commit(event);
+        }
         maybeLogSummary();
     }
 
@@ -1049,6 +1520,16 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = materialBufferReleases.addAndGet(releasedBatches);
+        RtMaterialFlightRecorder.BufferEvent event = RtMaterialFlightRecorder.beginBuffer(
+                "materialBuffersReleased", sequence, true
+        );
+        if (event != null) {
+            event.completedDescriptorGeneration = completedDescriptorGeneration;
+            event.releasedBatches = releasedBatches;
+            event.reusableBatches = reusableBatches;
+            event.pendingRetirements = pendingRetirements;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLogHot(sequence)) {
             logInfo(
                     "rt material buffer batches released: releaseSequence={}, completedDescriptorGeneration={}, releasedBatches={}, reusableBatches={}, pendingRetirements={}",
@@ -1073,6 +1554,17 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = materialOnlyDecisions.incrementAndGet();
+        RtMaterialFlightRecorder.ControlEvent event = RtMaterialFlightRecorder.beginControl(
+                "materialOnlyDecision", sequence, false
+        );
+        if (event != null) {
+            event.decision = decision;
+            event.boundMaterialRevision = boundMaterialRevision;
+            event.candidateMaterialRevision = candidateMaterialRevision;
+            event.boundTextureRevision = boundTextureRevision;
+            event.candidateTextureRevision = candidateTextureRevision;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLogHot(sequence)) {
             logInfo(
                     "rt material-only decision: sequence={}, decision={}, boundMaterialRevision={}, candidateMaterialRevision={}, boundTextureRevision={}, candidateTextureRevision={}",
@@ -1097,6 +1589,16 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = materialBindDeferrals.incrementAndGet();
+        RtMaterialFlightRecorder.ControlEvent event = RtMaterialFlightRecorder.beginControl(
+                "materialBindDeferred", sequence, true
+        );
+        if (event != null) {
+            event.bindKind = bindKind;
+            event.reason = reason;
+            event.materialRevision = materialRevision;
+            event.textureRevision = textureRevision;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLogHot(sequence)) {
             logInfo(
                     "rt material bind deferred: sequence={}, bindKind={}, reason={}, materialRevision={}, textureRevision={}",
@@ -1119,6 +1621,15 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = materialUploadAwaiting.incrementAndGet();
+        RtMaterialFlightRecorder.ControlEvent event = RtMaterialFlightRecorder.beginControl(
+                "materialUploadAwaiting", sequence, true
+        );
+        if (event != null) {
+            event.bindKind = bindKind;
+            event.materialRevision = materialRevision;
+            event.textureRevision = textureRevision;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLogHot(sequence)) {
             logInfo(
                     "rt material upload awaiting GPU completion: sequence={}, bindKind={}, materialRevision={}, textureRevision={}",
@@ -1146,6 +1657,21 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = descriptorGenerationBinds.incrementAndGet();
+        RtMaterialFlightRecorder.BufferEvent event = RtMaterialFlightRecorder.beginBuffer(
+                "descriptorGenerationBound", sequence, true
+        );
+        if (event != null) {
+            event.bindKind = bindKind;
+            event.previousGeneration = previousGeneration;
+            event.nextGeneration = nextGeneration;
+            event.topLevelAccelerationStructure = topLevelAccelerationStructure;
+            event.materialBuffersChanged = materialBuffersChanged;
+            event.sectionBufferBytes = sectionBufferBytes;
+            event.faceBufferBytes = faceBufferBytes;
+            event.textureRecordBufferBytes = textureRecordBufferBytes;
+            event.texturePixelBufferBytes = texturePixelBufferBytes;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLogHot(sequence)) {
             logInfo(
                     "rt material descriptor generation bound: sequence={}, bindKind={}, previousGeneration={}, nextGeneration={}, tlas=0x{}, materialBuffersChanged={}, bufferBytes={section={}, face={}, textureRecord={}, texturePixel={}}",
@@ -1169,6 +1695,7 @@ public final class RtMaterialDiagnostics {
             int descriptorIndex,
             long descriptorSet,
             long topLevelAccelerationStructure,
+            long dynamicTopLevelAccelerationStructure,
             long sectionBuffer,
             long sectionBufferBytes,
             long faceBuffer,
@@ -1182,14 +1709,34 @@ public final class RtMaterialDiagnostics {
             return;
         }
         long sequence = descriptorSetWrites.incrementAndGet();
+        RtMaterialFlightRecorder.BufferEvent event = RtMaterialFlightRecorder.beginBuffer(
+                "descriptorSetWritten", sequence, true
+        );
+        if (event != null) {
+            event.descriptorGeneration = descriptorGeneration;
+            event.descriptorIndex = descriptorIndex;
+            event.descriptorSet = descriptorSet;
+            event.topLevelAccelerationStructure = topLevelAccelerationStructure;
+            event.dynamicTopLevelAccelerationStructure = dynamicTopLevelAccelerationStructure;
+            event.sectionBuffer = sectionBuffer;
+            event.sectionBufferBytes = sectionBufferBytes;
+            event.faceBuffer = faceBuffer;
+            event.faceBufferBytes = faceBufferBytes;
+            event.textureRecordBuffer = textureRecordBuffer;
+            event.textureRecordBufferBytes = textureRecordBufferBytes;
+            event.texturePixelBuffer = texturePixelBuffer;
+            event.texturePixelBufferBytes = texturePixelBufferBytes;
+            RtMaterialFlightRecorder.commit(event);
+        }
         if (shouldLogHot(sequence)) {
             logInfo(
-                    "rt material descriptor set written: sequence={}, descriptorGeneration={}, descriptorIndex={}, descriptorSet=0x{}, tlas=0x{}, buffers={section={handle=0x{}, bytes={}}, face={handle=0x{}, bytes={}}, textureRecord={handle=0x{}, bytes={}}, texturePixel={handle=0x{}, bytes={}}}",
+                    "rt material descriptor set written: sequence={}, descriptorGeneration={}, descriptorIndex={}, descriptorSet=0x{}, worldTlas=0x{}, dynamicTlas=0x{}, buffers={section={handle=0x{}, bytes={}}, face={handle=0x{}, bytes={}}, textureRecord={handle=0x{}, bytes={}}, texturePixel={handle=0x{}, bytes={}}}",
                     sequence,
                     descriptorGeneration,
                     descriptorIndex,
                     Long.toUnsignedString(descriptorSet, 16),
                     Long.toUnsignedString(topLevelAccelerationStructure, 16),
+                    Long.toUnsignedString(dynamicTopLevelAccelerationStructure, 16),
                     Long.toUnsignedString(sectionBuffer, 16),
                     sectionBufferBytes,
                     Long.toUnsignedString(faceBuffer, 16),
@@ -1206,10 +1753,15 @@ public final class RtMaterialDiagnostics {
     private static boolean enabled() {
         /*
          * Material extraction runs on section workers and is part of normal
-         * gameplay throughput.  Retain its forensic counters only during an
-         * explicitly requested smoke evidence window; production must not pay
-         * atomic traffic or host I/O for renderer diagnostics.
+         * gameplay throughput. JFR and text navigation are independent sinks:
+         * a recording must remain complete even when the logger is disabled,
+         * while production must not pay atomic traffic when neither sink is
+         * active.
          */
+        return RtMaterialFlightRecorder.enabled() || textLoggingEnabled();
+    }
+
+    private static boolean textLoggingEnabled() {
         try {
             return RtTakeoverTimeline.edgeLoggingEnabled() && MCVulkanRT.LOGGER.isInfoEnabled();
         } catch (RuntimeException ignored) {
@@ -1241,16 +1793,18 @@ public final class RtMaterialDiagnostics {
     }
 
     private static boolean shouldLog(long sequence) {
-        return RtTakeoverTimeline.verboseIoEnabled()
+        return textLoggingEnabled()
+                && RtTakeoverTimeline.verboseIoEnabled()
                 && (sequence <= INITIAL_DETAIL_EVENTS || sequence % PERIODIC_DETAIL_EVENTS == 0L);
     }
 
     private static boolean shouldLogHot(long sequence) {
-        return RtTakeoverTimeline.verboseIoEnabled()
+        return textLoggingEnabled()
+                && RtTakeoverTimeline.verboseIoEnabled()
                 && (sequence <= 8L || sequence % PERIODIC_HOT_DETAIL_EVENTS == 0L);
     }
 
-    private static boolean rememberModelMaterialFingerprint(long fingerprint) {
+    private static int rememberModelMaterialFingerprint(long fingerprint) {
         return rememberFingerprint(
                 modelMaterialFingerprints,
                 vanillaModelMaterialFingerprintCollisions,
@@ -1258,7 +1812,7 @@ public final class RtMaterialDiagnostics {
         );
     }
 
-    private static boolean rememberFingerprint(
+    private static int rememberFingerprint(
             AtomicLongArray fingerprints,
             AtomicLong collisionCounter,
             long fingerprint
@@ -1268,14 +1822,14 @@ public final class RtMaterialDiagnostics {
             int slot = (start + probe) & (fingerprints.length() - 1);
             long observed = fingerprints.get(slot);
             if (observed == fingerprint) {
-                return false;
+                return SIGNATURE_DUPLICATE;
             }
             if (observed == 0L && fingerprints.compareAndSet(slot, 0L, fingerprint)) {
-                return true;
+                return SIGNATURE_NEW;
             }
         }
         collisionCounter.incrementAndGet();
-        return false;
+        return SIGNATURE_COLLISION;
     }
 
     private static long modelMaterialFingerprint(
@@ -1285,7 +1839,7 @@ public final class RtMaterialDiagnostics {
             int tintRgba8,
             boolean tinted,
             boolean alphaCutout,
-            DynamicMeshInstance.BlendMode blendMode,
+            RtBlendMode blendMode,
             int lightEmission,
             int foilMode,
             int outlineRgba8,
@@ -1304,7 +1858,7 @@ public final class RtMaterialDiagnostics {
         fingerprint = mixFingerprint(fingerprint, alphaCutout ? 1L : 0L);
         fingerprint = mixFingerprint(
                 fingerprint,
-                Objects.requireNonNull(blendMode, "blendMode").faceCode()
+                blendMode == null ? -1L : blendMode.faceCode()
         );
         fingerprint = mixFingerprint(fingerprint, lightEmission);
         fingerprint = mixFingerprint(fingerprint, foilMode);
@@ -1355,13 +1909,16 @@ public final class RtMaterialDiagnostics {
     }
 
     private static void maybeLogSummary() {
+        if (!textLoggingEnabled()) {
+            return;
+        }
         long now = System.nanoTime();
         long scheduled = nextSummaryNanos.get();
         if (now < scheduled || !nextSummaryNanos.compareAndSet(scheduled, now + SUMMARY_INTERVAL_NANOS)) {
             return;
         }
         logInfo(
-                "rt material diagnostics summary: textures={requested={}, decoded={}, fallbacks={}, registered={}, snapshots={}, animationBatches={}, animationChangedTextures={}, animationChangedPixels={}, cacheAccesses={}, cacheHits={}, cacheStores={}, cacheClears={}, blockFaces={}, fluids={}, modelQuads={}}, vanillaModel={passes={}, uniqueSignatures={}, skipped={}, fingerprintCollisions={}}, slots={allocated={}, updated={}, released={}, cleared={}, dirtyBatches={}, trailingTrims={}}, dynamic={meshBuilds={}, materialPacks={}, uniqueMaterialSignatures={}, fingerprintCollisions={}}, snapshots={changed={}}, uploads={deduplicated={}, submitted={}, completed={}, activated={}, committed={}, rolledBack={}, failures={}, stagedBytes={}, full={}, inPlace={}}, buffers={retired={}, released={}, decisions={}, inPlaceDisallowed={}, currentAbsent={}, currentCapacitySufficient={}, capacityMisses={section={}, face={}, textureRecord={}, texturePixel={}}, reuse={hits={}, emptyMisses={}, incompatibleMisses={}}, allocations={}, overflowCloses={}, overflowClosedBytes={}, overflowMaxBatchBytes={}, latestRequiredBytes={section={}, face={}, textureRecord={}, texturePixel={}}, latestCurrentBytes={section={}, face={}, textureRecord={}, texturePixel={}}}, control={materialOnlyDecisions={}, bindDeferrals={}, awaitingGpu={}}, descriptors={generationBinds={}, setWrites={}}",
+                "rt material diagnostics summary: textures={requested={}, decoded={}, fallbacks={}, registered={}, snapshots={}, animationBatches={}, animationChangedTextures={}, animationChangedPixels={}, cacheAccesses={}, cacheHits={}, cacheStores={}, cacheClears={}, blockFaces={}, fluids={}, modelQuads={}}, vanillaModel={passes={}, uniqueSignatures={}, skipped={}, fingerprintCollisions={}}, slots={allocated={}, updated={}, released={}, cleared={}, dirtyBatches={}, trailingTrims={}}, dynamic={meshBuilds={}, materialPacks={}, uniqueMaterialSignatures={}, fingerprintCollisions={}}, snapshots={changed={}}, uploads={deduplicated={}, submitted={}, completed={}, activated={}, committed={}, rolledBack={}, failures={}, stagedBytes={}, full={}, inPlace={}}, buffers={retired={}, released={}, decisions={}, inPlaceDisallowed={}, currentAbsent={}, currentCapacitySufficient={}, capacityMisses={section={}, face={}, textureRecord={}, texturePixel={}}, reuse={hits={}, emptyMisses={}, incompatibleMisses={}}, allocations={}, overflowCloses={}, overflowClosedBytes={}, overflowMaxBatchBytes={}, latestRequiredBytes={section={}, face={}, textureRecord={}, texturePixel={}}, latestCurrentBytes={section={}, face={}, textureRecord={}, texturePixel={}}}, control={materialOnlyDecisions={}, bindDeferrals={}, awaitingGpu={}}, descriptors={generationBinds={}, setWrites={}}, jfr={}",
                 textureLoadRequests.get(),
                 textureLoadDecoded.get(),
                 textureLoadFallbacks.get(),
@@ -1431,7 +1988,8 @@ public final class RtMaterialDiagnostics {
                 materialBindDeferrals.get(),
                 materialUploadAwaiting.get(),
                 descriptorGenerationBinds.get(),
-                descriptorSetWrites.get()
+                descriptorSetWrites.get(),
+                RtMaterialFlightRecorder.summary()
         );
     }
 }

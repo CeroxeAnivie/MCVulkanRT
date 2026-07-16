@@ -61,6 +61,7 @@ import top.ceroxe.mcvulkanrt.renderer.VanillaLightmapLut;
 import top.ceroxe.mcvulkanrt.renderer.VanillaLightmapState;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtAccelerationStructure;
+import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtDynamicBlasCache;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtCommandContext;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtGpuBuffer;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtGpuImage;
@@ -172,6 +173,8 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     private static final int MAX_DYNAMIC_BEAMS = DynamicRenderScene.MAX_GPU_BEAMS;
     private static final int MAX_DYNAMIC_LIGHTS = DynamicRenderScene.MAX_GPU_LIGHTS;
     private static final int MAX_DYNAMIC_WEATHER_COLUMNS = DynamicRenderScene.MAX_GPU_WEATHER_COLUMNS;
+    private static final int MAX_DYNAMIC_BLOCK_DECALS = DynamicRenderScene.MAX_GPU_BLOCK_DECALS;
+    private static final int BLOCK_DECAL_TABLE_SLOTS = 128;
     private static final int PARTICLE_TILE_COLUMNS = 32;
     private static final int PARTICLE_TILE_ROWS = 18;
     private static final int PARTICLE_TILE_COUNT = PARTICLE_TILE_COLUMNS * PARTICLE_TILE_ROWS;
@@ -181,7 +184,9 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     private static final int DYNAMIC_ENVIRONMENT_FLAG_SKY_VISIBLE = 1 << 2;
     private static final int DYNAMIC_SCENE_LIGHTMAP_RGBA_RECORDS = VanillaLightmapLut.PACKED_UVEC4_RECORDS;
     private static final int DYNAMIC_SCENE_HEADER_VEC4_RECORDS = 12 + DYNAMIC_SCENE_LIGHTMAP_RGBA_RECORDS;
-    private static final int DYNAMIC_SCENE_ENVIRONMENT_VEC4_RECORDS = 5 + MAX_DYNAMIC_WEATHER_COLUMNS * 3;
+    private static final int DYNAMIC_SCENE_ENVIRONMENT_VEC4_RECORDS = 8
+            + MAX_DYNAMIC_WEATHER_COLUMNS * 3
+            + BLOCK_DECAL_TABLE_SLOTS * 2;
     private static final int DYNAMIC_SCENE_VEC4_RECORDS = DYNAMIC_SCENE_HEADER_VEC4_RECORDS
             + MAX_DYNAMIC_CELESTIAL_BODIES * 2
             + MAX_DYNAMIC_PRIMITIVES * 2
@@ -213,7 +218,12 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     private static final int WEATHER_BOUNDS_RECORD = ENVIRONMENT_RECORD + 5;
     private static final int WEATHER_DATA_RECORD = WEATHER_BOUNDS_RECORD + MAX_DYNAMIC_WEATHER_COLUMNS;
     private static final int WEATHER_META_RECORD = WEATHER_DATA_RECORD + MAX_DYNAMIC_WEATHER_COLUMNS;
-    private static final int PARTICLE_TILE_INFO_RECORD = WEATHER_META_RECORD + MAX_DYNAMIC_WEATHER_COLUMNS;
+    private static final int BLOCK_DECAL_INFO_RECORD = WEATHER_META_RECORD + MAX_DYNAMIC_WEATHER_COLUMNS;
+    private static final int BLOCK_DECAL_BOUNDS_MIN_RECORD = BLOCK_DECAL_INFO_RECORD + 1;
+    private static final int BLOCK_DECAL_BOUNDS_MAX_RECORD = BLOCK_DECAL_BOUNDS_MIN_RECORD + 1;
+    private static final int BLOCK_DECAL_RECORD = BLOCK_DECAL_BOUNDS_MAX_RECORD + 1;
+    private static final int BLOCK_DECAL_OFFSET_RECORD = BLOCK_DECAL_RECORD + BLOCK_DECAL_TABLE_SLOTS;
+    private static final int PARTICLE_TILE_INFO_RECORD = BLOCK_DECAL_OFFSET_RECORD + BLOCK_DECAL_TABLE_SLOTS;
     private static final int PARTICLE_TILE_RANGES_RECORD = PARTICLE_TILE_INFO_RECORD + 1;
     private static final int PARTICLE_TILE_INDICES_RECORD = PARTICLE_TILE_RANGES_RECORD + PARTICLE_TILE_COUNT;
     private static final int MATERIAL_LOOKUP_STAGE_FLAGS =
@@ -238,6 +248,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     private long boundTopLevelAccelerationStructure;
     private long boundDynamicTopLevelAccelerationStructure;
     private RtSceneMaterialTable boundSceneMaterialTable;
+    private int boundTerrainMaterialCount;
     private final RtGpuBuffer shaderBindingTableBuffer;
     private final int shaderBindingTableBaseOffsetBytes;
     private final RtGpuBuffer frameUniformBuffer;
@@ -732,14 +743,18 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     public synchronized DescriptorGenerationBinding bindWorldScene(
             RtAccelerationStructure topLevelAccelerationStructure,
             RtSceneMaterialTable sceneMaterialTable,
+            int terrainMaterialCount,
             boolean materialBuffersChanged
     ) {
         Objects.requireNonNull(topLevelAccelerationStructure, "topLevelAccelerationStructure");
         Objects.requireNonNull(sceneMaterialTable, "sceneMaterialTable");
+        validateTerrainMaterialCount(terrainMaterialCount, sceneMaterialTable);
         if (closed) {
             throw new IllegalStateException("ray tracing pipeline is already closed");
         }
-        if (boundTopLevelAccelerationStructure == topLevelAccelerationStructure.handle() && !materialBuffersChanged) {
+        if (boundTopLevelAccelerationStructure == topLevelAccelerationStructure.handle()
+                && boundTerrainMaterialCount == terrainMaterialCount
+                && !materialBuffersChanged) {
             return DescriptorGenerationBinding.unchanged(activeDescriptorGeneration);
         }
         pollPendingFrameSubmissionsForActiveFrame();
@@ -747,6 +762,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         long nextDescriptorGeneration = Math.addExact(previousDescriptorGeneration, 1L);
         boundTopLevelAccelerationStructure = topLevelAccelerationStructure.handle();
         boundSceneMaterialTable = sceneMaterialTable;
+        boundTerrainMaterialCount = terrainMaterialCount;
         activeDescriptorGeneration = nextDescriptorGeneration;
         return new DescriptorGenerationBinding(previousDescriptorGeneration, nextDescriptorGeneration, true);
     }
@@ -755,16 +771,19 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             RtAccelerationStructure topLevelAccelerationStructure,
             RtAccelerationStructure dynamicTopLevelAccelerationStructure,
             RtSceneMaterialTable sceneMaterialTable,
+            int terrainMaterialCount,
             boolean materialBuffersChanged
     ) {
         Objects.requireNonNull(topLevelAccelerationStructure, "topLevelAccelerationStructure");
         Objects.requireNonNull(dynamicTopLevelAccelerationStructure, "dynamicTopLevelAccelerationStructure");
         Objects.requireNonNull(sceneMaterialTable, "sceneMaterialTable");
+        validateTerrainMaterialCount(terrainMaterialCount, sceneMaterialTable);
         if (closed) {
             throw new IllegalStateException("ray tracing pipeline is already closed");
         }
         if (boundTopLevelAccelerationStructure == topLevelAccelerationStructure.handle()
                 && boundDynamicTopLevelAccelerationStructure == dynamicTopLevelAccelerationStructure.handle()
+                && boundTerrainMaterialCount == terrainMaterialCount
                 && !materialBuffersChanged) {
             return DescriptorGenerationBinding.unchanged(activeDescriptorGeneration);
         }
@@ -774,6 +793,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         boundTopLevelAccelerationStructure = topLevelAccelerationStructure.handle();
         boundDynamicTopLevelAccelerationStructure = dynamicTopLevelAccelerationStructure.handle();
         boundSceneMaterialTable = sceneMaterialTable;
+        boundTerrainMaterialCount = terrainMaterialCount;
         activeDescriptorGeneration = nextDescriptorGeneration;
         RtMaterialDiagnostics.descriptorGenerationBound(
                 "worldScene",
@@ -795,20 +815,24 @@ public final class RtRayTracingPipeline implements AutoCloseable {
 
     public synchronized DescriptorGenerationBinding bindWorldSceneLazily(
             RtAccelerationStructure topLevelAccelerationStructure,
-            RtSceneMaterialTable sceneMaterialTable
+            RtSceneMaterialTable sceneMaterialTable,
+            int terrainMaterialCount
     ) {
         Objects.requireNonNull(topLevelAccelerationStructure, "topLevelAccelerationStructure");
         Objects.requireNonNull(sceneMaterialTable, "sceneMaterialTable");
+        validateTerrainMaterialCount(terrainMaterialCount, sceneMaterialTable);
         if (closed) {
             throw new IllegalStateException("ray tracing pipeline is already closed");
         }
-        if (boundTopLevelAccelerationStructure == topLevelAccelerationStructure.handle()) {
+        if (boundTopLevelAccelerationStructure == topLevelAccelerationStructure.handle()
+                && boundTerrainMaterialCount == terrainMaterialCount) {
             return DescriptorGenerationBinding.unchanged(activeDescriptorGeneration);
         }
         long previousDescriptorGeneration = activeDescriptorGeneration;
         long nextDescriptorGeneration = Math.addExact(previousDescriptorGeneration, 1L);
         boundTopLevelAccelerationStructure = topLevelAccelerationStructure.handle();
         boundSceneMaterialTable = sceneMaterialTable;
+        boundTerrainMaterialCount = terrainMaterialCount;
         activeDescriptorGeneration = nextDescriptorGeneration;
         return new DescriptorGenerationBinding(previousDescriptorGeneration, nextDescriptorGeneration, true);
     }
@@ -816,16 +840,19 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     public synchronized DescriptorGenerationBinding bindWorldSceneLazily(
             RtAccelerationStructure topLevelAccelerationStructure,
             RtAccelerationStructure dynamicTopLevelAccelerationStructure,
-            RtSceneMaterialTable sceneMaterialTable
+            RtSceneMaterialTable sceneMaterialTable,
+            int terrainMaterialCount
     ) {
         Objects.requireNonNull(topLevelAccelerationStructure, "topLevelAccelerationStructure");
         Objects.requireNonNull(dynamicTopLevelAccelerationStructure, "dynamicTopLevelAccelerationStructure");
         Objects.requireNonNull(sceneMaterialTable, "sceneMaterialTable");
+        validateTerrainMaterialCount(terrainMaterialCount, sceneMaterialTable);
         if (closed) {
             throw new IllegalStateException("ray tracing pipeline is already closed");
         }
         if (boundTopLevelAccelerationStructure == topLevelAccelerationStructure.handle()
-                && boundDynamicTopLevelAccelerationStructure == dynamicTopLevelAccelerationStructure.handle()) {
+                && boundDynamicTopLevelAccelerationStructure == dynamicTopLevelAccelerationStructure.handle()
+                && boundTerrainMaterialCount == terrainMaterialCount) {
             return DescriptorGenerationBinding.unchanged(activeDescriptorGeneration);
         }
 
@@ -834,6 +861,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         boundTopLevelAccelerationStructure = topLevelAccelerationStructure.handle();
         boundDynamicTopLevelAccelerationStructure = dynamicTopLevelAccelerationStructure.handle();
         boundSceneMaterialTable = sceneMaterialTable;
+        boundTerrainMaterialCount = terrainMaterialCount;
         activeDescriptorGeneration = nextDescriptorGeneration;
         RtMaterialDiagnostics.descriptorGenerationBound(
                 "worldSceneLazy",
@@ -1045,7 +1073,8 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                         dispatchFrameSlot.frameUniformBuffer(),
                         frameState,
                         dispatchTraceImage,
-                        WORLD_MODE
+                        WORLD_MODE,
+                        boundTerrainMaterialCount
                 );
                 recordDispatchStage(dispatchStageNanos, DispatchCpuStage.FRAME_UNIFORM, commandStageStart);
                 DynamicSceneUploadTiming dynamicUploadTiming = recordDynamicSceneUpload(
@@ -1760,6 +1789,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 descriptorIndex,
                 frameSlot.descriptorSet(descriptorIndex),
                 boundTopLevelAccelerationStructure,
+                boundDynamicTopLevelAccelerationStructure,
                 boundSceneMaterialTable.sectionRecordBuffer(),
                 boundSceneMaterialTable.sectionRecordBufferBytes(),
                 boundSceneMaterialTable.faceRecordBuffer(),
@@ -2304,7 +2334,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 .binding(FRAME_UNIFORMS_BINDING)
                 .descriptorType(VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
                 .descriptorCount(1)
-                .stageFlags(KHRRayTracingPipeline.VK_SHADER_STAGE_RAYGEN_BIT_KHR
+                .stageFlags(MATERIAL_LOOKUP_STAGE_FLAGS
                         | KHRRayTracingPipeline.VK_SHADER_STAGE_MISS_BIT_KHR);
         bindings.get(5)
                 .binding(TEXTURE_RECORDS_BINDING)
@@ -2977,6 +3007,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                                 descriptorIndex,
                                 descriptorSet,
                                 topLevelAccelerationStructure,
+                                dynamicTopLevelAccelerationStructure,
                                 sceneMaterialTable.sectionRecordBuffer(),
                                 sceneMaterialTable.sectionRecordBufferBytes(),
                                 sceneMaterialTable.faceRecordBuffer(),
@@ -3048,7 +3079,8 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                     frameUniformBuffer,
                     bootstrapFrameState(outputImage),
                     outputImage,
-                    BOOTSTRAP_MODE
+                    BOOTSTRAP_MODE,
+                    0
             );
             recordImageLayoutTransition(
                     commandBuffer,
@@ -3386,7 +3418,8 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             RtGpuBuffer frameUniformBuffer,
             RendererFrameState frameState,
             RtGpuImage outputImage,
-            int renderMode
+            int renderMode,
+            int terrainMaterialCount
     ) {
         Objects.requireNonNull(frameUniformBuffer, "frameUniformBuffer");
         Objects.requireNonNull(frameState, "frameState");
@@ -3395,7 +3428,8 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 frameState,
                 outputImage.width(),
                 outputImage.height(),
-                renderMode
+                renderMode,
+                terrainMaterialCount
         );
         recordByteArrayUpload(commandBuffer, frameUniformBuffer.buffer(), 0L, uniforms);
         recordMemoryBarrier(
@@ -3498,6 +3532,9 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 : 0;
         int weatherColumnCount = active
                 ? Math.min(dynamicScene.weatherColumns().size(), MAX_DYNAMIC_WEATHER_COLUMNS)
+                : 0;
+        int blockDecalCount = active
+                ? Math.min(dynamicScene.blockDecals().size(), MAX_DYNAMIC_BLOCK_DECALS)
                 : 0;
         putUvec4(
                 buffer,
@@ -3804,6 +3841,55 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                         0
                 );
         }
+        buffer.position(BLOCK_DECAL_INFO_RECORD * 16);
+        putUvec4(buffer, blockDecalCount, BLOCK_DECAL_TABLE_SLOTS - 1, 0, 0);
+        int minimumBlockX = Integer.MAX_VALUE;
+        int minimumBlockY = Integer.MAX_VALUE;
+        int minimumBlockZ = Integer.MAX_VALUE;
+        int maximumBlockX = Integer.MIN_VALUE;
+        int maximumBlockY = Integer.MIN_VALUE;
+        int maximumBlockZ = Integer.MIN_VALUE;
+        for (int index = 0; index < blockDecalCount; index++) {
+            DynamicRenderScene.BlockDecal decal = dynamicScene.blockDecals().get(index);
+            minimumBlockX = Math.min(minimumBlockX, decal.blockX());
+            minimumBlockY = Math.min(minimumBlockY, decal.blockY());
+            minimumBlockZ = Math.min(minimumBlockZ, decal.blockZ());
+            maximumBlockX = Math.max(maximumBlockX, decal.blockX());
+            maximumBlockY = Math.max(maximumBlockY, decal.blockY());
+            maximumBlockZ = Math.max(maximumBlockZ, decal.blockZ());
+        }
+        buffer.position(BLOCK_DECAL_BOUNDS_MIN_RECORD * 16);
+        putUvec4(
+                buffer,
+                blockDecalCount == 0 ? 0 : minimumBlockX - 1,
+                blockDecalCount == 0 ? 0 : minimumBlockY - 1,
+                blockDecalCount == 0 ? 0 : minimumBlockZ - 1,
+                0
+        );
+        putUvec4(
+                buffer,
+                blockDecalCount == 0 ? 0 : maximumBlockX + 1,
+                blockDecalCount == 0 ? 0 : maximumBlockY + 1,
+                blockDecalCount == 0 ? 0 : maximumBlockZ + 1,
+                0
+        );
+        boolean[] occupiedBlockDecalSlots = new boolean[BLOCK_DECAL_TABLE_SLOTS];
+        for (int index = 0; index < blockDecalCount; index++) {
+            DynamicRenderScene.BlockDecal decal = dynamicScene.blockDecals().get(index);
+            int slot = blockDecalTableSlot(
+                    decal.blockX(), decal.blockY(), decal.blockZ(), occupiedBlockDecalSlots
+            );
+            buffer.position((BLOCK_DECAL_RECORD + slot) * 16);
+            putUvec4(
+                    buffer,
+                    decal.blockX(),
+                    decal.blockY(),
+                    decal.blockZ(),
+                    decal.textureId()
+            );
+            buffer.position((BLOCK_DECAL_OFFSET_RECORD + slot) * 16);
+            putVec4(buffer, decal.offsetX(), decal.offsetY(), decal.offsetZ(), decal.progress());
+        }
         buffer.position(PARTICLE_TILE_INFO_RECORD * 16);
         ParticleTileIndex particleTiles = buildParticleTileIndex(dynamicScene, frameState, particleCount);
         if (telemetryOwner != null) {
@@ -3870,6 +3956,11 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         addRecordRange(ranges, WEATHER_BOUNDS_RECORD, weatherCount);
         addRecordRange(ranges, WEATHER_DATA_RECORD, weatherCount);
         addRecordRange(ranges, WEATHER_META_RECORD, weatherCount);
+        addRecordRange(
+                ranges,
+                BLOCK_DECAL_INFO_RECORD,
+                BLOCK_DECAL_OFFSET_RECORD + BLOCK_DECAL_TABLE_SLOTS - BLOCK_DECAL_INFO_RECORD
+        );
         addRecordRange(ranges, PARTICLE_TILE_INFO_RECORD, 1 + PARTICLE_TILE_COUNT);
         addRecordRange(ranges, PARTICLE_TILE_INDICES_RECORD, (particleTileReferenceCount + 3) / 4);
         return new PackedDynamicScene(bytes, mergeUploadRanges(ranges));
@@ -3879,6 +3970,24 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         if (recordCount > 0) {
             ranges.add(new UploadRange(firstRecord * 16, recordCount * 16));
         }
+    }
+
+    static int blockDecalTableSlot(int blockX, int blockY, int blockZ, boolean[] occupiedSlots) {
+        Objects.requireNonNull(occupiedSlots, "occupiedSlots");
+        if (occupiedSlots.length != BLOCK_DECAL_TABLE_SLOTS) {
+            throw new IllegalArgumentException("block decal table occupancy must match the shader ABI");
+        }
+        int hash = blockX * 0x8DA6_B343 ^ blockY * 0xD816_3841 ^ blockZ * 0xCB1A_B31F;
+        hash ^= hash >>> 16;
+        int mask = occupiedSlots.length - 1;
+        for (int probe = 0; probe < occupiedSlots.length; probe++) {
+            int slot = (hash + probe) & mask;
+            if (!occupiedSlots[slot]) {
+                occupiedSlots[slot] = true;
+                return slot;
+            }
+        }
+        throw new IllegalStateException("block decal hash table is full");
     }
 
     public static List<UploadRange> mergeUploadRanges(List<UploadRange> ranges) {
@@ -4295,7 +4404,24 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     }
 
     public static byte[] packFrameUniforms(RendererFrameState frameState, int outputWidth, int outputHeight, int renderMode) {
-        return packFrameUniforms(frameState, frameState.frameEnvironment(), outputWidth, outputHeight, renderMode);
+        return packFrameUniforms(frameState, frameState.frameEnvironment(), outputWidth, outputHeight, renderMode, 0);
+    }
+
+    public static byte[] packFrameUniforms(
+            RendererFrameState frameState,
+            int outputWidth,
+            int outputHeight,
+            int renderMode,
+            int terrainMaterialCount
+    ) {
+        return packFrameUniforms(
+                frameState,
+                frameState.frameEnvironment(),
+                outputWidth,
+                outputHeight,
+                renderMode,
+                terrainMaterialCount
+        );
     }
 
     public static byte[] packFrameUniforms(
@@ -4310,7 +4436,8 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 RendererFrameEnvironment.from(environmentState),
                 outputWidth,
                 outputHeight,
-                renderMode
+                renderMode,
+                0
         );
     }
 
@@ -4319,7 +4446,8 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             RendererFrameEnvironment frameEnvironment,
             int outputWidth,
             int outputHeight,
-            int renderMode
+            int renderMode,
+            int terrainMaterialCount
     ) {
         Objects.requireNonNull(frameState, "frameState");
         Objects.requireNonNull(frameEnvironment, "frameEnvironment");
@@ -4331,6 +4459,10 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         }
         if (renderMode != WORLD_MODE && renderMode != BOOTSTRAP_MODE) {
             throw new IllegalArgumentException("unknown RT render mode: " + renderMode);
+        }
+        if (terrainMaterialCount < 0
+                || terrainMaterialCount > RtDynamicBlasCache.DYNAMIC_MATERIAL_INDEX_BIT) {
+            throw new IllegalArgumentException("terrainMaterialCount overlaps the stable dynamic material namespace");
         }
 
         float aspect = outputWidth / (float) outputHeight;
@@ -4353,9 +4485,20 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 (float) (frameEnvironment.gameTime() % 2_147_483_647L),
                 frameEnvironment.partialTicks(),
                 frameEnvironment.fogAlpha(),
-                0.0F
+                (float) terrainMaterialCount
         );
         return uniforms.array();
+    }
+
+    private static void validateTerrainMaterialCount(
+            int terrainMaterialCount,
+            RtSceneMaterialTable sceneMaterialTable
+    ) {
+        Objects.requireNonNull(sceneMaterialTable, "sceneMaterialTable");
+        if (terrainMaterialCount < 0
+                || terrainMaterialCount > RtDynamicBlasCache.DYNAMIC_MATERIAL_INDEX_BIT) {
+            throw new IllegalArgumentException("terrainMaterialCount overlaps the stable dynamic material namespace");
+        }
     }
 
     private static RendererFrameState bootstrapFrameState(RtGpuImage outputImage) {

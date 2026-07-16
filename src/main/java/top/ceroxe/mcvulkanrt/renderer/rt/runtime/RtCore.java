@@ -16,7 +16,11 @@ import java.util.Set;
 public interface RtCore extends AutoCloseable {
     void acceptCapability(VulkanRtCapabilityProbe.Result capability);
 
-    void acceptViewState(RendererViewState viewState);
+    default void acceptViewState(RendererViewState viewState) {
+        acceptViewState(viewState, Set.of());
+    }
+
+    void acceptViewState(RendererViewState viewState, Set<SectionKey> retainedPresentationSections);
 
     void acceptFrameUpdate(RendererFrameUpdate update);
 

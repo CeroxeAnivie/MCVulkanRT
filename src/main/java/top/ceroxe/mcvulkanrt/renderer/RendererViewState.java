@@ -2,8 +2,10 @@ package top.ceroxe.mcvulkanrt.renderer;
 
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 
-import java.util.LinkedHashSet;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 
@@ -86,6 +88,30 @@ public record RendererViewState(
                 blockToSection(frameState.cameraZ()),
                 visibleSectionKeys
         );
+    }
+
+    /**
+     * Tests membership against the canonical visible-section publication
+     * without materializing a second 32-distance hash set.
+     *
+     * <p>The constructor guarantees strict {@link #SECTION_ORDER} ordering, so
+     * each retained presentation section can be located in logarithmic time.
+     * This is intentionally owned by the value that owns the ordering
+     * invariant; downstream RT admission must not duplicate that comparator or
+     * fall back to {@link List#containsAll(Collection)}'s quadratic scan.</p>
+     */
+    public boolean containsAllVisibleSections(Collection<SectionKey> sectionKeys) {
+        Objects.requireNonNull(sectionKeys, "sectionKeys");
+        if (sectionKeys.size() > visibleSectionKeys.size()) {
+            return false;
+        }
+        for (SectionKey key : sectionKeys) {
+            Objects.requireNonNull(key, "section key");
+            if (Collections.binarySearch(visibleSectionKeys, key, SECTION_ORDER) < 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public String asLogFragment() {

@@ -77,6 +77,10 @@ readback-shaped presentation.
   owns positive-revision clear semantics, clips to the GPU fast-path SSBO
   capacity, and keeps complete `DynamicRenderScene` submissions from replaying
   stale fact-stream content.
+- Decomposed vanilla material capture path. Material resolution, feature mesh
+  extraction, per-owner capture state, diagnostics, and atomic frame publication
+  have separate ownership; dynamic model instances cache a validated world or
+  always-on-top render lane before BLAS/TLAS scheduling.
 - Renderer-owned vanilla lightmap and quad-lighting path. Chunk extraction now
   captures packed sky/block light, block emission, vanilla shade brightness,
   AO translucency, and collision/full-block facts. Section meshing bakes
@@ -263,6 +267,19 @@ exits. Use `--timeout 15` for the shortest supported smoke, or the explicit
 open. Cleanup never terminates by executable name or touches an existing client.
 Before launch, `jcmd -l` must also confirm that no Minecraft JVM already owns the
 same game directory, so `latest.log` and process-lifecycle evidence remain isolated.
+
+Extract a compact report from the newest smoke JFR without materializing its
+events as JSON:
+
+```powershell
+python .\tools\extract_jfr.py --mode all --top 20 --print-path
+```
+
+The first pass streams the recording through the JDK consumer API. Matching
+subsequent requests use a file-fingerprint cache under the system temporary
+directory. Use `--mode summary` for CPU, allocation, GC, lock, frame, and custom
+event aggregates; `--mode sections` for section lifecycle joins; `--jfr` and
+`--log` select explicit artifacts; and `--refresh` forces a new extraction.
 
 GPU-to-GPU presentation experiments are opt-in and should be run only after the
 scene gate is understood:

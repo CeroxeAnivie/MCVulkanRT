@@ -43,21 +43,33 @@ import java.util.ArrayList;
  * it directly to the RT capture session. Feature submissions that carry unique
  * vanilla material semantics, including shadows, text, flames, outlines, block
  * models, custom geometry, leashes, and gizmos, are translated at this same
- * boundary so no deferred raster node remains authoritative. It has no mutable
- * per-frame state and therefore cannot retain Minecraft render states across
- * frames.</p>
+ * boundary so no deferred raster node remains authoritative. Its preallocated
+ * order views retain vanilla pass identity without mutable per-frame state or
+ * retaining Minecraft render states across frames.</p>
  */
-public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
-    INSTANCE;
+public final class RtModelCaptureSubmitCollector implements SubmitNodeCollector {
+    private static final int MIN_ORDER = -128;
+    private static final int MAX_ORDER = 127;
+    private static final RtModelCaptureSubmitCollector[] ORDERED = createOrderedCollectors();
+    public static final RtModelCaptureSubmitCollector INSTANCE = ORDERED[-MIN_ORDER];
+
+    private final int order;
+
+    private RtModelCaptureSubmitCollector(int order) {
+        this.order = order;
+    }
 
     @Override
     public SubmitNodeCollector order(int order) {
-        return this;
+        if (order < MIN_ORDER || order > MAX_ORDER) {
+            throw new IllegalArgumentException("vanilla submit order must fit signed 8-bit RT pass identity");
+        }
+        return ORDERED[order - MIN_ORDER];
     }
 
     @Override
     public void submitShadow(PoseStack poseStack, float radius, List<EntityRenderState.ShadowPiece> pieces) {
-        VanillaSubmitCaptureContext.captureShadow(poseStack, radius, pieces);
+        VanillaSubmitCaptureContext.captureShadow(order, poseStack, radius, pieces);
     }
 
     @Override
@@ -86,6 +98,8 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
             );
             if (seeThrough) {
                 VanillaSubmitCaptureContext.captureText(
+                        order,
+                        VanillaSubmitCaptureContext.TextSubmissionKind.NAME_TAG_EMISSIVE,
                         poseStack,
                         name.getVisualOrderText(),
                         x,
@@ -98,6 +112,8 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
                         0
                 );
                 VanillaSubmitCaptureContext.captureText(
+                        order,
+                        VanillaSubmitCaptureContext.TextSubmissionKind.NAME_TAG_SEE_THROUGH,
                         poseStack,
                         name.getVisualOrderText(),
                         x,
@@ -111,6 +127,8 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
                 );
             } else {
                 VanillaSubmitCaptureContext.captureText(
+                        order,
+                        VanillaSubmitCaptureContext.TextSubmissionKind.NAME_TAG_NORMAL,
                         poseStack,
                         name.getVisualOrderText(),
                         x,
@@ -142,6 +160,8 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
             int outlineColor
     ) {
         VanillaSubmitCaptureContext.captureText(
+                order,
+                VanillaSubmitCaptureContext.TextSubmissionKind.TEXT,
                 poseStack,
                 string,
                 x,
@@ -158,6 +178,7 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
     @Override
     public void submitFlame(PoseStack poseStack, EntityRenderState renderState, Quaternionf rotation) {
         VanillaSubmitCaptureContext.captureFlame(
+                order,
                 poseStack,
                 renderState,
                 rotation.x,
@@ -169,7 +190,7 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
 
     @Override
     public void submitLeash(PoseStack poseStack, EntityRenderState.LeashState leashState) {
-        VanillaSubmitCaptureContext.captureLeash(leashState);
+        VanillaSubmitCaptureContext.captureLeash(order, poseStack, leashState);
     }
 
     @Override
@@ -186,6 +207,7 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
             ModelFeatureRenderer.CrumblingOverlay crumblingOverlay
     ) {
         VanillaSubmitCaptureContext.captureModel(
+                order,
                 model,
                 state,
                 poseStack,
@@ -194,7 +216,8 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
                 overlayCoords,
                 tintedColor,
                 sprite,
-                outlineColor
+                outlineColor,
+                crumblingOverlay
         );
     }
 
@@ -208,6 +231,8 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
                 parts
         );
         VanillaSubmitCaptureContext.captureSubmittedItem(
+                order,
+                VanillaSubmitCaptureContext.ItemSubmissionKind.MOVING_BLOCK,
                 poseStack,
                 ItemDisplayContext.NONE,
                 0x00F0_00F0,
@@ -231,6 +256,8 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
             return;
         }
         VanillaSubmitCaptureContext.captureSubmittedItem(
+                order,
+                VanillaSubmitCaptureContext.ItemSubmissionKind.BLOCK_MODEL,
                 poseStack,
                 ItemDisplayContext.NONE,
                 lightCoords,
@@ -242,14 +269,7 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
 
     @Override
     public void submitBreakingBlockModel(PoseStack poseStack, List<BlockStateModelPart> parts, int progress) {
-        VanillaSubmitCaptureContext.captureSubmittedItem(
-                poseStack,
-                ItemDisplayContext.NONE,
-                0x00F0_00F0,
-                ItemStackRenderState.LayerRenderState.EMPTY_TINTS,
-                collectBlockModelQuads(parts),
-                ItemStackRenderState.FoilType.NONE
-        );
+        /* Terrain remains in its resident BLAS; LevelRenderState publishes the same-surface decal fact. */
     }
 
     @Override
@@ -261,7 +281,7 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
             float width,
             boolean afterTerrain
     ) {
-        VanillaSubmitCaptureContext.captureShapeOutline(poseStack, shape, color, width);
+        VanillaSubmitCaptureContext.captureShapeOutline(order, afterTerrain, poseStack, shape, color, width);
     }
 
     @Override
@@ -276,6 +296,8 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
             ItemStackRenderState.FoilType foilType
     ) {
         VanillaSubmitCaptureContext.captureSubmittedItem(
+                order,
+                VanillaSubmitCaptureContext.ItemSubmissionKind.ITEM,
                 poseStack,
                 displayContext,
                 lightCoords,
@@ -291,7 +313,7 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
             RenderType renderType,
             SubmitNodeCollector.CustomGeometryRenderer customGeometryRenderer
     ) {
-        VanillaSubmitCaptureContext.captureCustomGeometry(poseStack, renderType, customGeometryRenderer);
+        VanillaSubmitCaptureContext.captureCustomGeometry(order, poseStack, renderType, customGeometryRenderer);
     }
 
     @Override
@@ -301,16 +323,29 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
     @Override
     public void submitGizmoPrimitives(DrawableGizmoPrimitives.Group group, CameraRenderState camera, boolean onTop) {
         for (DrawableGizmoPrimitives.Line line : group.lines()) {
-            VanillaSubmitCaptureContext.captureGizmoLine(line.start(), line.end(), line.color(), line.width());
+            VanillaSubmitCaptureContext.captureGizmoLine(
+                    order,
+                    line.start(),
+                    line.end(),
+                    line.color(),
+                    line.width()
+            );
         }
         for (DrawableGizmoPrimitives.Point point : group.points()) {
-            VanillaSubmitCaptureContext.captureGizmoPoint(point.pos(), point.color(), point.size());
+            VanillaSubmitCaptureContext.captureGizmoPoint(order, point.pos(), point.color(), point.size());
         }
         for (DrawableGizmoPrimitives.Quad quad : group.quads()) {
-            VanillaSubmitCaptureContext.captureGizmoQuad(quad.a(), quad.b(), quad.c(), quad.d(), quad.color());
+            VanillaSubmitCaptureContext.captureGizmoQuad(
+                    order,
+                    quad.a(),
+                    quad.b(),
+                    quad.c(),
+                    quad.d(),
+                    quad.color()
+            );
         }
         for (DrawableGizmoPrimitives.TriangleFan fan : group.triangleFans()) {
-            VanillaSubmitCaptureContext.captureGizmoFan(fan.points(), fan.color());
+            VanillaSubmitCaptureContext.captureGizmoFan(order, fan.points(), fan.color());
         }
         for (DrawableGizmoPrimitives.Text text : group.texts()) {
             PoseStack textPose = new PoseStack();
@@ -318,6 +353,8 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
             textPose.scale(text.style().scale(), text.style().scale(), text.style().scale());
             float left = (float) text.style().adjustLeft().orElse(0.0D);
             VanillaSubmitCaptureContext.captureText(
+                    order,
+                    VanillaSubmitCaptureContext.TextSubmissionKind.GIZMO_TEXT,
                     textPose,
                     FormattedCharSequence.forward(text.text(), Style.EMPTY),
                     left,
@@ -341,5 +378,13 @@ public enum RtModelCaptureSubmitCollector implements SubmitNodeCollector {
             quads.addAll(modelPart.getQuads(null));
         }
         return List.copyOf(quads);
+    }
+
+    private static RtModelCaptureSubmitCollector[] createOrderedCollectors() {
+        RtModelCaptureSubmitCollector[] collectors = new RtModelCaptureSubmitCollector[MAX_ORDER - MIN_ORDER + 1];
+        for (int order = MIN_ORDER; order <= MAX_ORDER; order++) {
+            collectors[order - MIN_ORDER] = new RtModelCaptureSubmitCollector(order);
+        }
+        return collectors;
     }
 }

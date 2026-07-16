@@ -11,6 +11,7 @@ import org.joml.Matrix4f;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAsset;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
+import top.ceroxe.mcvulkanrt.renderer.rt.material.RtBlendMode;
 import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
 
 import java.util.ArrayList;
@@ -210,7 +211,7 @@ public final class VanillaItemRenderStateAdapterSelfTest {
                 0xFFFF_FFFF,
                 false,
                 false,
-                DynamicMeshInstance.BlendMode.OPAQUE,
+                RtBlendMode.OPAQUE,
                 0,
                 0,
                 0,

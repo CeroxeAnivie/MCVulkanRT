@@ -27,6 +27,7 @@ class RtPendingBlasBuildQueue {
     private long replacedSections;
     private long cancelledSections;
     private long evictedSections;
+    private long membershipRevision;
 
     RtPendingBlasBuildQueue() {
         this(Integer.MAX_VALUE, Long.MAX_VALUE);
@@ -67,6 +68,9 @@ class RtPendingBlasBuildQueue {
             throw new IllegalArgumentException("pending BLAS build mesh must contain triangles");
         }
         SectionTriangleMesh previous = meshes.put(mesh.key(), mesh);
+        if (previous == null) {
+            membershipRevision = Math.incrementExact(membershipRevision);
+        }
         enqueuedSections++;
         pendingTriangles += mesh.triangleCount();
         pendingBytes += mesh.estimatedBytes();
@@ -140,6 +144,7 @@ class RtPendingBlasBuildQueue {
             return null;
         }
         meshes.remove(mesh.key());
+        membershipRevision = Math.incrementExact(membershipRevision);
         pendingTriangles -= mesh.triangleCount();
         pendingBytes -= mesh.estimatedBytes();
         return mesh;
@@ -177,6 +182,7 @@ class RtPendingBlasBuildQueue {
             return false;
         }
         cancelledSections++;
+        membershipRevision = Math.incrementExact(membershipRevision);
         pendingTriangles -= removed.triangleCount();
         pendingBytes -= removed.estimatedBytes();
         return true;
@@ -184,6 +190,9 @@ class RtPendingBlasBuildQueue {
 
     void clear() {
         cancelledSections += meshes.size();
+        if (!meshes.isEmpty()) {
+            membershipRevision = Math.incrementExact(membershipRevision);
+        }
         meshes.clear();
         pendingTriangles = 0L;
         pendingBytes = 0L;
@@ -199,6 +208,10 @@ class RtPendingBlasBuildQueue {
 
     Set<SectionKey> snapshotKeys() {
         return Set.copyOf(meshes.keySet());
+    }
+
+    long membershipRevision() {
+        return membershipRevision;
     }
 
     public long pendingTriangles() {
@@ -237,6 +250,7 @@ class RtPendingBlasBuildQueue {
             }
             SectionTriangleMesh evicted = eldest.getValue();
             iterator.remove();
+            membershipRevision = Math.incrementExact(membershipRevision);
             pendingTriangles -= evicted.triangleCount();
             pendingBytes -= evicted.estimatedBytes();
             evictedSections++;

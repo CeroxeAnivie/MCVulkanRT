@@ -28,6 +28,7 @@ import org.spongepowered.asm.mixin.injection.callback.LocalCapture;
 import net.minecraft.util.profiling.ProfilerFiller;
 import top.ceroxe.mcvulkanrt.bridge.RenderObservationHooks;
 import top.ceroxe.mcvulkanrt.bridge.VanillaFeatureSubmissionBoundary;
+import top.ceroxe.mcvulkanrt.bridge.VanillaSubmitCaptureContext;
 import top.ceroxe.mcvulkanrt.mixin.accessor.LevelRendererCompileAccessor;
 import top.ceroxe.mcvulkanrt.renderer.LevelRendererStageTiming;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameEnvironment;
@@ -127,6 +128,7 @@ public abstract class LevelRendererMixin {
     )
     private void mcvulkanrt$beforeSubmitDestroyAnimation(LevelRenderState state, SubmitNodeCollector collector, boolean outline, CallbackInfo ci) {
         LevelRendererStageTiming.transition(LevelRendererStageTiming.Stage.SUBMIT_DESTROY_ANIMATION);
+        VanillaSubmitCaptureContext.captureBlockDecals(state.blockBreakingRenderStates);
     }
 
     @Inject(

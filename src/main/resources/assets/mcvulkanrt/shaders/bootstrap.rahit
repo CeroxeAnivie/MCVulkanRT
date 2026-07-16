@@ -23,6 +23,18 @@ layout(set = 0, binding = 3, std430) readonly buffer FaceRecords
     uvec4 faces[];
 } faceRecords;
 
+layout(set = 0, binding = 4, std430) readonly buffer FrameUniformBuffer
+{
+    vec4 cameraPosition;
+    vec4 cameraForward;
+    vec4 cameraRight;
+    vec4 cameraUp;
+    uvec4 frameInfo;
+    uvec2 frameSequence;
+    uvec2 reserved;
+    vec4 environmentTime;
+} frame;
+
 layout(set = 0, binding = 5, std430) readonly buffer TextureRecords
 {
     uvec4 textures[];
@@ -37,6 +49,17 @@ const uint BOOTSTRAP_SENTINEL_DIRECTION = 255u;
 const uint TEXTURE_FLAG_HAS_TRANSPARENT_TEXELS = 1u;
 const uint TEXTURE_INFO_TEXTURE_ID_MASK = 0x3fffffffu;
 const uint TEXTURE_INFO_ALPHA_CUTOUT_BIT = 0x40000000u;
+const uint DYNAMIC_MATERIAL_INDEX_BIT = 0x00800000u;
+const uint DYNAMIC_MATERIAL_LOCAL_INDEX_MASK = 0x007fffffu;
+
+uint resolveMaterialIndex(uint customIndex)
+{
+    if ((customIndex & DYNAMIC_MATERIAL_INDEX_BIT) == 0u) {
+        return customIndex;
+    }
+    uint terrainMaterialCount = uint(max(frame.environmentTime.w, 0.0));
+    return terrainMaterialCount + (customIndex & DYNAMIC_MATERIAL_LOCAL_INDEX_MASK);
+}
 
 vec2 unpackUv16(uint packedUv)
 {
@@ -110,7 +133,7 @@ float sampleTextureAlphaNearest(uint textureId, vec2 uv)
 
 void main()
 {
-    uvec4 section = sectionRecords.sections[gl_InstanceCustomIndexEXT];
+    uvec4 section = sectionRecords.sections[resolveMaterialIndex(gl_InstanceCustomIndexEXT)];
     uint totalFaceCount = max(section.y, 1u);
     uint secondGeometryFaceOffset = min(section.z, totalFaceCount);
     uint faceIndex = sectionFaceIndex(gl_GeometryIndexEXT, gl_PrimitiveID, secondGeometryFaceOffset, totalFaceCount);

@@ -23,7 +23,8 @@ public record DynamicRenderScene(
         List<WeatherColumn> weatherColumns,
         EnvironmentState environmentState,
         VanillaLightmapState lightmapState,
-        List<DynamicModelInstance> modelInstances
+        List<DynamicModelInstance> modelInstances,
+        List<BlockDecal> blockDecals
 ) {
     public static final int MAX_GPU_CELESTIAL_BODIES = 8;
     public static final int MAX_GPU_PRIMITIVES = 64;
@@ -32,6 +33,7 @@ public record DynamicRenderScene(
     public static final int MAX_GPU_BEAMS = 32;
     public static final int MAX_GPU_LIGHTS = 64;
     public static final int MAX_GPU_WEATHER_COLUMNS = 256;
+    public static final int MAX_GPU_BLOCK_DECALS = 64;
 
     private static final DynamicRenderScene EMPTY = new DynamicRenderScene(
             0L,
@@ -43,6 +45,7 @@ public record DynamicRenderScene(
             List.of(),
             EnvironmentState.unknown(),
             VanillaLightmapState.unknown(),
+            List.of(),
             List.of()
     );
 
@@ -59,6 +62,7 @@ public record DynamicRenderScene(
         environmentState = environmentState == null ? EnvironmentState.unknown() : environmentState;
         lightmapState = lightmapState == null ? VanillaLightmapState.unknown() : lightmapState;
         modelInstances = List.copyOf(modelInstances == null ? List.of() : modelInstances);
+        blockDecals = List.copyOf(blockDecals == null ? List.of() : blockDecals);
         if (revision == 0L && totalElements(
                 primitives,
                 particles,
@@ -67,10 +71,38 @@ public record DynamicRenderScene(
                 lights,
                 weatherColumns,
                 environmentState,
-                modelInstances
+                modelInstances,
+                blockDecals
         ) > 0) {
             throw new IllegalArgumentException("non-empty dynamic scene requires a positive revision");
         }
+    }
+
+    public DynamicRenderScene(
+            long revision,
+            List<DynamicPrimitive> primitives,
+            List<BillboardParticle> particles,
+            List<Beam> beams,
+            List<CelestialBody> celestialBodies,
+            List<SceneLight> lights,
+            List<WeatherColumn> weatherColumns,
+            EnvironmentState environmentState,
+            VanillaLightmapState lightmapState,
+            List<DynamicModelInstance> modelInstances
+    ) {
+        this(
+                revision,
+                primitives,
+                particles,
+                beams,
+                celestialBodies,
+                lights,
+                weatherColumns,
+                environmentState,
+                lightmapState,
+                modelInstances,
+                List.of()
+        );
     }
 
     /**
@@ -99,6 +131,7 @@ public record DynamicRenderScene(
                 weatherColumns,
                 environmentState,
                 lightmapState,
+                List.of(),
                 List.of()
         );
     }
@@ -121,6 +154,7 @@ public record DynamicRenderScene(
                 List.of(),
                 EnvironmentState.unknown(),
                 VanillaLightmapState.unknown(),
+                List.of(),
                 List.of()
         );
     }
@@ -144,6 +178,7 @@ public record DynamicRenderScene(
                 List.of(),
                 EnvironmentState.unknown(),
                 lightmapState,
+                List.of(),
                 List.of()
         );
     }
@@ -168,6 +203,7 @@ public record DynamicRenderScene(
                 weatherColumns,
                 environmentState,
                 VanillaLightmapState.unknown(),
+                List.of(),
                 List.of()
         );
     }
@@ -205,11 +241,22 @@ public record DynamicRenderScene(
                 && weatherColumns.equals(other.weatherColumns)
                 && environmentRenderPayloadEquals(environmentState, other.environmentState)
                 && lightmapRenderPayloadEquals(lightmapState, other.lightmapState)
-                && modelInstances.equals(other.modelInstances);
+                && modelInstances.equals(other.modelInstances)
+                && blockDecals.equals(other.blockDecals);
     }
 
     public int totalElements() {
-        return totalElements(primitives, particles, beams, celestialBodies, lights, weatherColumns, environmentState, modelInstances);
+        return totalElements(
+                primitives,
+                particles,
+                beams,
+                celestialBodies,
+                lights,
+                weatherColumns,
+                environmentState,
+                modelInstances,
+                blockDecals
+        );
     }
 
     public String asLogFragment() {
@@ -222,6 +269,7 @@ public record DynamicRenderScene(
                 + ", celestialBodies=" + celestialBodies.size()
                 + ", lights=" + lights.size()
                 + ", weatherColumns=" + weatherColumns.size()
+                + ", blockDecals=" + blockDecals.size()
                 + ", environment=" + environmentState.asLogFragment()
                 + ", totalElements=" + totalElements()
                 + ", " + lightmapState.asLogFragment()
@@ -254,7 +302,8 @@ public record DynamicRenderScene(
                 weatherColumns,
                 environmentState,
                 effectiveLightmapState,
-                modelInstances
+                modelInstances,
+                blockDecals
         );
     }
 
@@ -266,7 +315,8 @@ public record DynamicRenderScene(
             List<?> lights,
             List<?> weatherColumns,
             EnvironmentState environmentState,
-            List<?> modelInstances
+            List<?> modelInstances,
+            List<?> blockDecals
     ) {
         return primitives.size()
                 + particles.size()
@@ -275,6 +325,7 @@ public record DynamicRenderScene(
                 + lights.size()
                 + weatherColumns.size()
                 + modelInstances.size()
+                + blockDecals.size()
                 + (environmentState != null && environmentState.hasRenderContent() ? 1 : 0);
     }
 
@@ -543,29 +594,100 @@ public record DynamicRenderScene(
      * UE-style dirty lanes without rebuilding generic analytic primitive data
      * for every Minecraft submit traversal.</p>
      */
-    public record DynamicModelInstance(
-            long id,
-            PrimitiveKind kind,
-            DynamicMeshAsset asset,
-            DynamicMeshInstance.AffineTransform transform,
-            List<DynamicMeshInstance.FaceMaterial> faceMaterials,
-            int packedLight,
-            String debugName
-    ) {
-        public DynamicModelInstance {
+    public static final class DynamicModelInstance {
+        private final long id;
+        private final PrimitiveKind kind;
+        private final DynamicMeshAsset asset;
+        private final DynamicMeshInstance.AffineTransform transform;
+        private final List<DynamicMeshInstance.FaceMaterial> faceMaterials;
+        private final DynamicRenderLane renderLane;
+        private final int packedLight;
+        private final String debugName;
+        private final int hashCode;
+
+        public DynamicModelInstance(
+                long id,
+                PrimitiveKind kind,
+                DynamicMeshAsset asset,
+                DynamicMeshInstance.AffineTransform transform,
+                List<DynamicMeshInstance.FaceMaterial> faceMaterials,
+                int packedLight,
+                String debugName
+        ) {
             requireNonNegative(id, "id");
-            kind = kind == null ? PrimitiveKind.ENTITY : kind;
-            asset = Objects.requireNonNull(asset, "asset");
-            transform = Objects.requireNonNull(transform, "transform");
-            faceMaterials = List.copyOf(Objects.requireNonNull(faceMaterials, "faceMaterials"));
-            if (faceMaterials.size() != asset.faceCount()) {
+            this.id = id;
+            this.kind = kind == null ? PrimitiveKind.ENTITY : kind;
+            this.asset = Objects.requireNonNull(asset, "asset");
+            this.transform = Objects.requireNonNull(transform, "transform");
+            this.faceMaterials = List.copyOf(Objects.requireNonNull(faceMaterials, "faceMaterials"));
+            if (this.faceMaterials.size() != this.asset.faceCount()) {
                 throw new IllegalArgumentException("model face materials must exactly match the mesh asset face count");
             }
-            debugName = sanitizeDebugName(debugName);
+            this.renderLane = DynamicRenderLane.fromFaceMaterials(this.faceMaterials);
+            this.packedLight = packedLight;
+            this.debugName = sanitizeDebugName(debugName);
+            int hash = Long.hashCode(this.id);
+            hash = 31 * hash + this.kind.hashCode();
+            hash = 31 * hash + this.asset.hashCode();
+            hash = 31 * hash + this.transform.hashCode();
+            hash = 31 * hash + this.faceMaterials.hashCode();
+            hash = 31 * hash + this.renderLane.hashCode();
+            hash = 31 * hash + Integer.hashCode(this.packedLight);
+            this.hashCode = 31 * hash + this.debugName.hashCode();
+        }
+
+        public long id() {
+            return id;
+        }
+
+        public PrimitiveKind kind() {
+            return kind;
+        }
+
+        public DynamicMeshAsset asset() {
+            return asset;
+        }
+
+        public DynamicMeshInstance.AffineTransform transform() {
+            return transform;
+        }
+
+        public List<DynamicMeshInstance.FaceMaterial> faceMaterials() {
+            return faceMaterials;
+        }
+
+        public DynamicRenderLane renderLane() {
+            return renderLane;
+        }
+
+        public int packedLight() {
+            return packedLight;
+        }
+
+        public String debugName() {
+            return debugName;
         }
 
         public DynamicMeshInstance meshInstance() {
             return new DynamicMeshInstance(asset, transform, faceMaterials);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof DynamicModelInstance that
+                    && id == that.id
+                    && packedLight == that.packedLight
+                    && kind == that.kind
+                    && asset.equals(that.asset)
+                    && transform.equals(that.transform)
+                    && faceMaterials.equals(that.faceMaterials)
+                    && renderLane == that.renderLane
+                    && debugName.equals(that.debugName);
+        }
+
+        @Override
+        public int hashCode() {
+            return hashCode;
         }
     }
 
@@ -694,6 +816,41 @@ public record DynamicRenderScene(
                 throw new IllegalArgumentException("beam endpoints must not be identical");
             }
             kind = kind == null ? BeamKind.GENERIC : kind;
+        }
+    }
+
+    /** Sparse same-surface terrain decal keyed by exact world block coordinates. */
+    public record BlockDecal(
+            int blockX,
+            int blockY,
+            int blockZ,
+            float offsetX,
+            float offsetY,
+            float offsetZ,
+            int textureId,
+            int progress
+    ) {
+        public BlockDecal {
+            if (blockX < -33_554_432 || blockX > 33_554_431
+                    || blockZ < -33_554_432 || blockZ > 33_554_431
+                    || blockY < -2_048 || blockY > 2_047) {
+                throw new IllegalArgumentException("block decal position must fit BlockPos.asLong encoding");
+            }
+            requireFinite(offsetX, "blockDecal.offsetX");
+            requireFinite(offsetY, "blockDecal.offsetY");
+            requireFinite(offsetZ, "blockDecal.offsetZ");
+            if (textureId <= 0) {
+                throw new IllegalArgumentException("block decal requires a registered texture");
+            }
+            if (progress < 0 || progress > 9) {
+                throw new IllegalArgumentException("block decal progress must be in [0, 9]");
+            }
+        }
+
+        public long stableId() {
+            return ((long) blockX & 0x3FF_FFFFL) << 38
+                    | ((long) blockZ & 0x3FF_FFFFL) << 12
+                    | ((long) blockY & 0xFFFL);
         }
     }
 

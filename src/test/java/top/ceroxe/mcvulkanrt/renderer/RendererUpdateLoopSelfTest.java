@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class RendererUpdateLoopSelfTest {
     private static final long WAIT_TIMEOUT_NANOS = 5_000_000_000L;
@@ -40,6 +41,7 @@ public final class RendererUpdateLoopSelfTest {
         keepsBackpressuredRequeuesEligibleForFairDrain();
         coalescesBootstrapNeighborLaneUntilDirectWorkSettles();
         coalescesSuccessorNeighborLaneWithoutStarvingBackgroundDirectWork();
+        coalescesStreamingNeighborAcrossAdjacentBridgeWave();
         backfillAccountsForPendingAndSubmittedTerrainWork();
         streamsGeometryBeforePendingChunkNeighborsSettle();
         preservesBatchSourceAcrossPendingWorkSplitsAndRequeues();
@@ -634,7 +636,8 @@ public final class RendererUpdateLoopSelfTest {
     }
 
     private static void coalescesBootstrapNeighborLaneUntilDirectWorkSettles() {
-        RendererUpdateLoop.PendingSceneWork work = new RendererUpdateLoop.PendingSceneWork();
+        AtomicLong clock = new AtomicLong(1_000_000_000L);
+        RendererUpdateLoop.PendingSceneWork work = new RendererUpdateLoop.PendingSceneWork(clock::get);
         SectionVoxelSnapshot direct = filledSection(new SectionKey(2, 4, 2), 120);
         SectionVoxelSnapshot neighbor = filledSection(new SectionKey(3, 4, 2), 121);
         work.ingest(batchWithSectionSources(Map.of(
@@ -662,6 +665,7 @@ public final class RendererUpdateLoopSelfTest {
                         SceneUpdateBatch.sourceFlagsForChunkStreaming()
                 )
         )));
+        clock.addAndGet(RendererUpdateLoop.PendingSceneWork.streamingNeighborQuietNanosForTesting());
         SceneUpdateBatch settledNeighbor = work.drainFrame(8, frame, Set.of(), true, false);
         require(settledNeighbor.sectionSnapshots().get(neighbor.key()).blockStateIdAtLinearIndex(0) == 122,
                 "settled neighbor lane must publish only the latest coalesced source");
@@ -670,7 +674,8 @@ public final class RendererUpdateLoopSelfTest {
     }
 
     private static void coalescesSuccessorNeighborLaneWithoutStarvingBackgroundDirectWork() {
-        RendererUpdateLoop.PendingSceneWork work = new RendererUpdateLoop.PendingSceneWork();
+        AtomicLong clock = new AtomicLong(2_000_000_000L);
+        RendererUpdateLoop.PendingSceneWork work = new RendererUpdateLoop.PendingSceneWork(clock::get);
         SectionVoxelSnapshot foregroundDirect = filledSection(new SectionKey(4, 4, 4), 123);
         SectionVoxelSnapshot foregroundNeighbor = filledSection(new SectionKey(5, 4, 4), 124);
         SectionVoxelSnapshot backgroundDirect = filledSection(new SectionKey(20, 4, 20), 125);
@@ -698,11 +703,117 @@ public final class RendererUpdateLoopSelfTest {
         require(work.pendingSectionSnapshots() == 2,
                 "foreground neighbor and unrelated background direct work must remain queued");
 
+        clock.addAndGet(RendererUpdateLoop.PendingSceneWork.streamingNeighborQuietNanosForTesting());
         SceneUpdateBatch settled = work.drainFrame(8, frame, successor, true, false, false);
         require(settled.sectionSnapshots().containsKey(foregroundNeighbor.key()),
                 "successor neighbor work must progress once its direct foreground build settles");
         require(settled.sectionSnapshots().containsKey(backgroundDirect.key()),
                 "background direct work must resume in the same settled drain instead of starving");
+    }
+
+    private static void coalescesStreamingNeighborAcrossAdjacentBridgeWave() {
+        AtomicLong clock = new AtomicLong(3_000_000_000L);
+        RendererUpdateLoop.PendingSceneWork work = new RendererUpdateLoop.PendingSceneWork(clock::get);
+        SectionVoxelSnapshot neighbor = filledSection(new SectionKey(10, 4, 10), 131);
+        SectionVoxelSnapshot adjacentDirect = filledSection(new SectionKey(11, 4, 10), 132);
+        work.ingest(batchWithSectionSources(Map.of(
+                neighbor, SceneUpdateBatch.sourceFlagsForNeighborDependency(
+                        SceneUpdateBatch.sourceFlagsForChunkStreaming()
+                ),
+                adjacentDirect, SceneUpdateBatch.sourceFlagsForDirectContent(
+                        SceneUpdateBatch.sourceFlagsForChunkStreaming()
+                )
+        )));
+
+        RendererFrameState frame = frameStateAt(49L, 160.0D, 72.0D, 160.0D);
+        SceneUpdateBatch direct = work.drainFrame(
+                8,
+                frame,
+                Set.of(neighbor.key()),
+                true,
+                false,
+                false,
+                Set.of(new ChunkKey(9, 10)),
+                Set.of()
+        );
+        require(direct.sectionSnapshots().keySet().equals(Set.of(adjacentDirect.key())),
+                "adjacent direct streaming must progress while its neighbor rebuild remains replaceable");
+
+        SectionVoxelSnapshot latestNeighbor = filledSection(neighbor.key(), 133);
+        work.ingest(batchWithSectionSources(Map.of(
+                latestNeighbor, SceneUpdateBatch.sourceFlagsForNeighborDependency(
+                        SceneUpdateBatch.sourceFlagsForChunkStreaming()
+                )
+        )));
+        SceneUpdateBatch held = work.drainFrame(
+                8,
+                frame,
+                Set.of(neighbor.key()),
+                true,
+                false,
+                false,
+                Set.of(new ChunkKey(9, 10)),
+                Set.of(adjacentDirect.key())
+        );
+        require(held.sectionSnapshots().isEmpty() && work.pendingSectionSnapshots() == 1,
+                "a streaming neighbor must retain one latest-version slot until bridge and direct work settle");
+
+        SceneUpdateBatch quietWindow = work.drainFrame(
+                8,
+                frame,
+                Set.of(neighbor.key()),
+                true,
+                false,
+                false,
+                Set.of(),
+                Set.of()
+        );
+        require(quietWindow.sectionSnapshots().isEmpty(),
+                "a just-settled streaming wave must not publish a transitional neighbor generation");
+        clock.addAndGet(RendererUpdateLoop.PendingSceneWork.streamingNeighborQuietNanosForTesting());
+        SceneUpdateBatch settled = work.drainFrame(
+                8,
+                frame,
+                Set.of(neighbor.key()),
+                true,
+                false,
+                false,
+                Set.of(),
+                Set.of()
+        );
+        require(settled.sectionSnapshots().get(neighbor.key()).blockStateIdAtLinearIndex(0) == 133,
+                "the settled neighbor build must consume only the latest neighborhood source");
+
+        SectionVoxelSnapshot mutationNeighbor = filledSection(new SectionKey(20, 4, 20), 134);
+        work.ingest(batchWithSectionSources(Map.of(
+                mutationNeighbor, SceneUpdateBatch.sourceFlagsForNeighborDependency(
+                        SceneUpdateBatch.sourceFlagsForBlockMutation()
+                )
+        )));
+        SceneUpdateBatch immediateMutation = work.drainFrame(
+                8,
+                frame,
+                Set.of(mutationNeighbor.key()),
+                true,
+                false,
+                false,
+                Set.of(new ChunkKey(20, 20)),
+                Set.of()
+        );
+        require(immediateMutation.sectionSnapshots().containsKey(mutationNeighbor.key()),
+                "block-mutation neighbor work must bypass streaming-wave coalescing");
+
+        RendererUpdateLoop.PendingSceneWork continuous = new RendererUpdateLoop.PendingSceneWork(clock::get);
+        SectionVoxelSnapshot continuouslyUpdated = filledSection(new SectionKey(30, 4, 30), 135);
+        continuous.ingest(batchWithSectionSources(Map.of(
+                continuouslyUpdated, SceneUpdateBatch.sourceFlagsForNeighborDependency(
+                        SceneUpdateBatch.sourceFlagsForChunkStreaming()
+                )
+        )));
+        clock.addAndGet(RendererUpdateLoop.PendingSceneWork.streamingNeighborMaxDeferNanosForTesting());
+        SceneUpdateBatch forcedProgress = continuous.drainFrame(1, frame, Set.of(), true, false);
+        require(forcedProgress.sectionSnapshots().containsKey(continuouslyUpdated.key()),
+                "continuous streaming must force one neighbor generation through at the bounded age limit");
     }
 
     private static void backfillAccountsForPendingAndSubmittedTerrainWork() {

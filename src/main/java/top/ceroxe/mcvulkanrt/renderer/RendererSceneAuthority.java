@@ -3,11 +3,10 @@ package top.ceroxe.mcvulkanrt.renderer;
 import top.ceroxe.mcvulkanrt.renderer.presentation.RtStableSceneCoverage;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
-import top.ceroxe.mcvulkanrt.renderer.scene.TerrainBuildFront;
 import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
 
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Collection;
 import java.util.Objects;
 import java.util.Set;
 
@@ -23,12 +22,8 @@ final class RendererSceneAuthority {
     private final SceneDatabase sceneDatabase;
     private final RtStableSceneCoverage stableCoverage = new RtStableSceneCoverage();
     private TerrainResidencySnapshot terrainResidency = TerrainResidencySnapshot.empty();
-    private TerrainBuildFront terrainBuildFront = TerrainBuildFront.empty();
     private boolean terrainResidencyInitialized;
-    private long cachedSourceRevision = Long.MIN_VALUE;
-    private long residentChunkMembershipRevision;
-    private long cachedResidentChunkMembershipRevision = Long.MIN_VALUE;
-    private Set<SectionKey> cachedResidentSources = Set.of();
+    private long publishedTerrainResidencyRevision = Long.MIN_VALUE;
 
     RendererSceneAuthority(SceneDatabase sceneDatabase) {
         this.sceneDatabase = Objects.requireNonNull(sceneDatabase, "sceneDatabase");
@@ -40,29 +35,30 @@ final class RendererSceneAuthority {
             List<SectionKey> liveGeometrySections,
             long nowNanos
     ) {
-        Set<SectionKey> residentSources = residentSourceSections(replacementCommitted);
-        Collection<SectionKey> geometryAuthority = replacementCommitted
-                ? terrainResidency.geometrySections()
-                : Objects.requireNonNull(liveGeometrySections, "liveGeometrySections");
+        Objects.requireNonNull(frameState, "frameState");
+        Objects.requireNonNull(liveGeometrySections, "liveGeometrySections");
+        boolean consumesTerrainResidency = replacementCommitted && frameState.valid();
+        /*
+         * Source readiness is only needed when a new residency generation can
+         * change persistent ownership. Resolving the full resident source set
+         * for an unchanged revision made every raster callback proportional to
+         * the 32-chunk authority even though RtStableSceneCoverage immediately
+         * returned a hold decision.
+         */
+        boolean enteredSectionSourcesComplete = !consumesTerrainResidency
+                || !hasUnpublishedTerrainResidency()
+                || terrainResidency.enteredSections().isEmpty()
+                || sceneDatabase.hasResidentSectionSources(terrainResidency.enteredSections());
         RtStableSceneCoverage.Decision decision = stableCoverage.observe(
                 replacementCommitted,
-                Objects.requireNonNull(frameState, "frameState"),
-                geometryAuthority,
-                residentSources,
-                terrainResidency.residentChunks(),
-                terrainResidency.revision(),
+                frameState,
+                liveGeometrySections,
+                terrainResidency,
+                enteredSectionSourcesComplete,
                 nowNanos
         );
-        Set<SectionKey> required = decision.publish()
-                ? Set.copyOf(decision.coverage())
-                : terrainBuildFront.requiredSections();
-        TerrainBuildFront candidate = TerrainBuildFront.derive(
-                terrainBuildFront.generation() + 1L,
-                required,
-                residentSources
-        );
-        if (!terrainBuildFront.sameContent(candidate)) {
-            terrainBuildFront = candidate;
+        if (consumesTerrainResidency) {
+            publishedTerrainResidencyRevision = terrainResidency.revision();
         }
         return decision;
     }
@@ -78,11 +74,6 @@ final class RendererSceneAuthority {
             }
             return false;
         }
-        boolean sequential = terrainResidencyInitialized
-                && next.revision() == terrainResidency.revision() + 1L;
-        if (!terrainResidencyInitialized || !sequential || next.hasChunkMembershipDelta()) {
-            residentChunkMembershipRevision++;
-        }
         terrainResidency = next;
         terrainResidencyInitialized = true;
         return true;
@@ -91,31 +82,51 @@ final class RendererSceneAuthority {
     synchronized void reset() {
         stableCoverage.reset();
         terrainResidency = TerrainResidencySnapshot.empty();
-        terrainBuildFront = TerrainBuildFront.empty();
         terrainResidencyInitialized = false;
-        cachedSourceRevision = Long.MIN_VALUE;
-        residentChunkMembershipRevision = 0L;
-        cachedResidentChunkMembershipRevision = Long.MIN_VALUE;
-        cachedResidentSources = Set.of();
+        publishedTerrainResidencyRevision = Long.MIN_VALUE;
     }
 
-    synchronized TerrainBuildFront terrainBuildFront() {
-        return terrainBuildFront;
+    synchronized boolean hasUnpublishedTerrainResidency() {
+        return terrainResidencyInitialized
+                && terrainResidency.revision() != publishedTerrainResidencyRevision;
     }
 
-    private Set<SectionKey> residentSourceSections(boolean replacementCommitted) {
+    /**
+     * Selects the drawable subset belonging to the same authority publication.
+     *
+     * <p>Before takeover, Minecraft raster visibility and drawable readiness
+     * are one coherent observation. After takeover, persistent RT coverage is
+     * direction-independent and the old raster list is no longer an ownership
+     * source; drawable therefore means the renderer meshes currently available
+     * inside that exact stable coverage generation.</p>
+     */
+    static List<SectionKey> drawableSectionsWithinCoverage(
+            boolean replacementCommitted,
+            List<SectionKey> coverageSections,
+            List<SectionKey> rasterDrawableSections,
+            Set<SectionKey> rendererRenderableSections
+    ) {
+        Objects.requireNonNull(coverageSections, "coverageSections");
+        Objects.requireNonNull(rasterDrawableSections, "rasterDrawableSections");
+        Objects.requireNonNull(rendererRenderableSections, "rendererRenderableSections");
         if (!replacementCommitted) {
-            return Set.of();
+            Set<SectionKey> coverage = Set.copyOf(coverageSections);
+            if (!coverage.containsAll(rasterDrawableSections)) {
+                throw new IllegalArgumentException("raster drawable sections must belong to bootstrap coverage");
+            }
+            return List.copyOf(rasterDrawableSections);
         }
-        long sourceRevision = sceneDatabase.residentSectionSourceRevision();
-        if (cachedSourceRevision == sourceRevision
-                && cachedResidentChunkMembershipRevision == residentChunkMembershipRevision) {
-            return cachedResidentSources;
+        if (coverageSections.isEmpty() || rendererRenderableSections.isEmpty()) {
+            return List.of();
         }
-        cachedResidentSources = sceneDatabase.snapshotResidentSectionKeys(terrainResidency.residentChunks());
-        cachedSourceRevision = sourceRevision;
-        cachedResidentChunkMembershipRevision = residentChunkMembershipRevision;
-        return cachedResidentSources;
+        ArrayList<SectionKey> drawable = new ArrayList<>();
+        for (SectionKey key : coverageSections) {
+            SectionKey sectionKey = Objects.requireNonNull(key, "coverage section");
+            if (rendererRenderableSections.contains(sectionKey)) {
+                drawable.add(sectionKey);
+            }
+        }
+        return List.copyOf(drawable);
     }
 
 }

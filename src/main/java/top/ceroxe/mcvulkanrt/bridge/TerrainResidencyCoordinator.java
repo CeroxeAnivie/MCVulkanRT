@@ -84,12 +84,12 @@ final class TerrainResidencyCoordinator {
     synchronized boolean updateSectionGeometry(SectionKey key, boolean ownsGeometry) {
         Objects.requireNonNull(key, "key");
         ChunkKey chunkKey = key.chunkKey();
-        LinkedHashSet<SectionKey> next = new LinkedHashSet<>(sectionsByChunk.getOrDefault(chunkKey, Set.of()));
-        boolean changed = ownsGeometry ? next.add(key) : next.remove(key);
-        if (!changed) {
+        Set<SectionKey> current = sectionsByChunk.getOrDefault(chunkKey, Set.of());
+        Set<SectionKey> next = updatedChunkGeometry(current, key, ownsGeometry);
+        if (next == current) {
             return false;
         }
-        sectionsByChunk.put(chunkKey, Set.copyOf(next));
+        sectionsByChunk.put(chunkKey, next);
         if (!residentChunks.contains(chunkKey)) {
             return false;
         }
@@ -101,6 +101,25 @@ final class TerrainResidencyCoordinator {
             accumulateRetired(key, pendingEnteredSections, pendingRetiredSections);
         }
         return true;
+    }
+
+    static Set<SectionKey> updatedChunkGeometry(
+            Set<SectionKey> current,
+            SectionKey key,
+            boolean ownsGeometry
+    ) {
+        Objects.requireNonNull(current, "current");
+        Objects.requireNonNull(key, "key");
+        if (current.contains(key) == ownsGeometry) {
+            return current;
+        }
+        LinkedHashSet<SectionKey> updated = new LinkedHashSet<>(current);
+        if (ownsGeometry) {
+            updated.add(key);
+        } else {
+            updated.remove(key);
+        }
+        return Set.copyOf(updated);
     }
 
     synchronized boolean removeChunkGeometry(ChunkKey chunkKey) {
@@ -116,6 +135,15 @@ final class TerrainResidencyCoordinator {
     /** Returns only newly covered cache columns; no full-window probe occurs for a stationary camera. */
     synchronized Set<ChunkKey> nextTruthProbeColumns(ChunkKey nextCameraChunk, int nextRadius) {
         validateWindow(nextCameraChunk, nextRadius);
+        if (nextCameraChunk.equals(truthProbeCameraChunk) && nextRadius == truthProbeRadius) {
+            /*
+             * The cache membership probe is edge-triggered. Recreating every
+             * key in a stationary 32-chunk window allocates 4,225 short-lived
+             * records per extraction frame despite there being no new column to
+             * validate.
+             */
+            return Set.of();
+        }
         LinkedHashSet<ChunkKey> columns = new LinkedHashSet<>();
         for (int chunkZ = nextCameraChunk.z() - nextRadius; chunkZ <= nextCameraChunk.z() + nextRadius; chunkZ++) {
             for (int chunkX = nextCameraChunk.x() - nextRadius; chunkX <= nextCameraChunk.x() + nextRadius; chunkX++) {

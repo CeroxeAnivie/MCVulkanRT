@@ -38,6 +38,7 @@ public interface RendererObservationPort {
     void onObservedDynamicModelInstance(DynamicRenderScene.DynamicModelInstance instance);
     void onObservedDynamicParticle(DynamicRenderScene.BillboardParticle particle);
     void onObservedDynamicBeam(DynamicRenderScene.Beam beam);
+    void onObservedDynamicBlockDecal(DynamicRenderScene.BlockDecal decal);
     void onObservedDynamicWeatherColumn(DynamicRenderScene.WeatherColumn column);
     void onObservedDynamicCelestialBody(DynamicRenderScene.CelestialBody body);
     void onObservedDynamicLight(DynamicRenderScene.SceneLight light);
@@ -66,12 +67,12 @@ public interface RendererObservationPort {
     boolean retainRtOwnershipAfterBridgeFailure(RenderTarget mainRenderTarget, String failureStage);
     boolean renderReplacementOwnsWorldTail();
     boolean hasCommittedRenderReplacementFrame();
-    Set<SectionKey> activeRtBuildGenerationSectionKeys();
+    Set<SectionKey> rtSourcePreparationSectionKeys();
     Set<SectionKey> bootstrapForegroundSectionKeys();
     RendererUpdateLoop.BacklogSnapshot rendererBacklogSnapshot();
     boolean hasResidentChunkSource(ChunkKey chunkKey);
-    boolean hasResidentSectionSource(SectionKey key);
     boolean hasResidentSectionSources(Set<SectionKey> keys);
+    Set<SectionKey> missingResidentSectionSources(Set<SectionKey> keys);
     ForegroundReuseCoverage foregroundReuseCoverage(Set<SectionKey> keys);
 
     enum ForegroundReuseCoverage {

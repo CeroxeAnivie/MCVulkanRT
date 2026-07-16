@@ -19,6 +19,7 @@ import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAssetIdAllocator;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractor;
+import top.ceroxe.mcvulkanrt.renderer.rt.material.RtBlendMode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -369,10 +370,10 @@ public final class VanillaItemRenderStateAdapter {
         return required;
     }
 
-    private static DynamicMeshInstance.BlendMode blendMode(boolean translucent) {
+    private static RtBlendMode blendMode(boolean translucent) {
         return translucent
-                ? DynamicMeshInstance.BlendMode.TRANSLUCENT
-                : DynamicMeshInstance.BlendMode.OPAQUE;
+                ? RtBlendMode.TRANSLUCENT
+                : RtBlendMode.OPAQUE;
     }
 
     private static float signedOffset(RandomSource random, float scale) {

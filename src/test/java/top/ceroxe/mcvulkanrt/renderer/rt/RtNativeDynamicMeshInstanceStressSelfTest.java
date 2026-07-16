@@ -12,6 +12,7 @@ import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
 import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
+import top.ceroxe.mcvulkanrt.renderer.rt.material.RtBlendMode;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
@@ -541,7 +542,7 @@ public final class RtNativeDynamicMeshInstanceStressSelfTest {
                 tintRgba8,
                 true,
                 false,
-                DynamicMeshInstance.BlendMode.OPAQUE,
+                RtBlendMode.OPAQUE,
                 0,
                 foilMode,
                 0,

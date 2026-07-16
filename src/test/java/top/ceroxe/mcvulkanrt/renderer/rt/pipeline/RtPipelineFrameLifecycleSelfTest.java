@@ -29,6 +29,7 @@ public final class RtPipelineFrameLifecycleSelfTest {
         tracksSharedFrameSyncHandleType();
         disablesPerFrameExternalSemaphoresByDefault();
         resolvesFrameOutputExtentForPresentation();
+        allocatesBlockDecalHashSlotsWithLinearProbing();
         System.out.println("RtPipelineFrameLifecycleSelfTest passed");
     }
 
@@ -656,6 +657,33 @@ public final class RtPipelineFrameLifecycleSelfTest {
         require(
                 fixedFromWidth.resolve(frameState(127L, 1920, 1080)).equals(new RtRayTracingPipeline.FrameOutputExtent(854, 480)),
                 "explicit output size should take precedence over target-following"
+        );
+    }
+
+    private static void allocatesBlockDecalHashSlotsWithLinearProbing() {
+        boolean[] negativeCoordinateSlots = new boolean[128];
+        require(
+                RtRayTracingPipeline.blockDecalTableSlot(-17, 65, 42, negativeCoordinateSlots) == 49,
+                "block decal hashing must preserve Java/GLSL unsigned-shift parity for negative coordinates"
+        );
+
+        boolean[] collidingSlots = new boolean[128];
+        int firstSlot = RtRayTracingPipeline.blockDecalTableSlot(-32, -8, -16, collidingSlots);
+        int secondSlot = RtRayTracingPipeline.blockDecalTableSlot(-32, -8, -14, collidingSlots);
+        require(firstSlot == 123 && secondSlot == 124,
+                "block decal collisions must use the same bounded linear probing as closest-hit lookup");
+
+        boolean[] fullTable = new boolean[128];
+        Arrays.fill(fullTable, true);
+        require(
+                expectFailure(() -> RtRayTracingPipeline.blockDecalTableSlot(0, 0, 0, fullTable))
+                        instanceof IllegalStateException,
+                "a full block decal table must fail before corrupting an occupied shader slot"
+        );
+        require(
+                expectFailure(() -> RtRayTracingPipeline.blockDecalTableSlot(0, 0, 0, new boolean[64]))
+                        instanceof IllegalArgumentException,
+                "block decal occupancy must reject capacities that diverge from the shader ABI"
         );
     }
 

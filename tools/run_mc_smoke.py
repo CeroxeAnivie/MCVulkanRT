@@ -680,8 +680,6 @@ def main() -> int:
                 "-Dmcvulkanrt.telemetry.slowFrameLogInterval=1000",
                 "-Dmcvulkanrt.mcFrameTiming.sampleInterval=1",
                 "-Dmcvulkanrt.takeoverFlightRecorder.enabled=true",
-                "-Dmcvulkanrt.takeoverFlightRecorder.capacity=1048576",
-                "-Dmcvulkanrt.takeoverFlightRecorder.traceEvents=4096",
             ]
             if strict_frame_diagnostics_requested
             else []
@@ -2363,6 +2361,13 @@ def sustained_visual_smoke_reason(
             r"aggregate=minecraftFrameStages[^\n]*\bfps=([0-9]+(?:\.[0-9]+)?)",
         )
     if current_fps is None:
+        # Renderer lifecycle telemetry is always emitted at bounded frame
+        # intervals, including runs where both verbose rate sources are gated.
+        current_fps = latest_float(
+            accepted_log,
+            r"frame lifecycle end count=[0-9]+, fpsCurrent=([0-9]+(?:\.[0-9]+)?)",
+        )
+    if current_fps is None:
         return "noFrameRateSampleAfterRenderReplacementAccepted"
     if min_current_fps > 0.0 and current_fps < min_current_fps:
         return fps_gate_reason(
@@ -2375,6 +2380,11 @@ def sustained_visual_smoke_reason(
         low_fps = min_float(
             accepted_log,
             r"aggregate=minecraftFrameStages[^\n]*\blow250Fps=([0-9]+(?:\.[0-9]+)?)",
+        )
+    if low_fps is None:
+        low_fps = min_float(
+            accepted_log,
+            r"frame lifecycle end count=[0-9]+, fpsCurrent=([0-9]+(?:\.[0-9]+)?)",
         )
     if min_low_fps > 0.0:
         if low_fps is None:

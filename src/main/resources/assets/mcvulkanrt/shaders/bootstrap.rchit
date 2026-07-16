@@ -23,6 +23,18 @@ layout(set = 0, binding = 3, std430) readonly buffer FaceRecords
     uvec4 faces[];
 } faceRecords;
 
+layout(set = 0, binding = 4, std430) readonly buffer FrameUniformBuffer
+{
+    vec4 cameraPosition;
+    vec4 cameraForward;
+    vec4 cameraRight;
+    vec4 cameraUp;
+    uvec4 frameInfo;
+    uvec2 frameSequence;
+    uvec2 reserved;
+    vec4 environmentTime;
+} frame;
+
 layout(set = 0, binding = 5, std430) readonly buffer TextureRecords
 {
     uvec4 textures[];
@@ -70,6 +82,11 @@ layout(set = 0, binding = 7, std430) readonly buffer DynamicSceneBuffer
     vec4 weatherColumnBounds[256];
     vec4 weatherColumnData[256];
     uvec4 weatherColumnMeta[256];
+    uvec4 blockDecalInfo;
+    ivec4 blockDecalBoundsMin;
+    ivec4 blockDecalBoundsMax;
+    ivec4 blockDecals[128];
+    vec4 blockDecalOffsets[128];
 } dynamicScene;
 
 const uint BOOTSTRAP_SENTINEL_DIRECTION = 255u;
@@ -78,6 +95,7 @@ const uint FLAG_VANILLA_LIGHT_KNOWN = 32u;
 const uint FLAG_VANILLA_AO_TRANSLUCENT = 64u;
 const uint DYNAMIC_OUTLINE_ENABLED_BIT = 2u;
 const uint DYNAMIC_OUTLINE_ONLY_BIT = 4u;
+const uint DYNAMIC_DECAL_ENABLED_BIT = 128u;
 const uint DYNAMIC_FACE_MARKER = 0x02000000u;
 const uint DYNAMIC_FACE_MARKER_MASK = 0x0f000000u;
 const uint DYNAMIC_BLEND_MODE_SHIFT = 28u;
@@ -85,9 +103,21 @@ const uint DYNAMIC_FOIL_MODE_MASK = 24u;
 const uint DYNAMIC_FOIL_MODE_SHIFT = 3u;
 const uint DYNAMIC_NO_OVERLAY = 0xa0u;
 const uint MAX_DYNAMIC_LIGHTS = 64u;
+const uint BLOCK_DECAL_TABLE_SLOTS = 128u;
 const uint TEXTURE_INFO_TEXTURE_ID_MASK = 0x3fffffffu;
 const uint TEXTURE_INFO_ALPHA_CUTOUT_BIT = 0x40000000u;
 const uint TEXTURE_INFO_TINT_BIT = 0x80000000u;
+const uint DYNAMIC_MATERIAL_INDEX_BIT = 0x00800000u;
+const uint DYNAMIC_MATERIAL_LOCAL_INDEX_MASK = 0x007fffffu;
+
+uint resolveMaterialIndex(uint customIndex)
+{
+    if ((customIndex & DYNAMIC_MATERIAL_INDEX_BIT) == 0u) {
+        return customIndex;
+    }
+    uint terrainMaterialCount = uint(max(frame.environmentTime.w, 0.0));
+    return terrainMaterialCount + (customIndex & DYNAMIC_MATERIAL_LOCAL_INDEX_MASK);
+}
 
 vec3 fallbackBlockColor(uint blockStateId, uint materialFlags)
 {
@@ -291,6 +321,122 @@ vec2 primitiveUv(uint primitiveId, uvec4 faceUv)
     return uv0 * barycentric.x + uv2 * barycentric.y + uv3 * barycentric.z;
 }
 
+int signExtend10(uint value)
+{
+    return int(value << 22u) >> 22;
+}
+
+vec4 sampleTextureNearest(uint textureId, vec2 uv);
+
+vec2 dynamicDecalVertexUv(uint packedWord, float scale)
+{
+    return vec2(
+        float(signExtend10(packedWord & 0x3ffu)),
+        float(signExtend10((packedWord >> 10u) & 0x3ffu))
+    ) * scale;
+}
+
+vec2 dynamicDecalUv(uint primitiveId, uvec4 vertexLighting)
+{
+    uint fractionalBits = vertexLighting.w >> 28u;
+    float scale = exp2(-float(fractionalBits));
+    vec2 uv0 = dynamicDecalVertexUv(vertexLighting.y, scale);
+    vec2 uv1 = dynamicDecalVertexUv(vertexLighting.z, scale);
+    vec2 uv2 = dynamicDecalVertexUv(vertexLighting.w, scale);
+    vec2 uv3 = uv0 + uv2 - uv1;
+    vec3 barycentric = primitiveBarycentric(primitiveId);
+    if ((primitiveId & 1u) == 0u) {
+        return uv0 * barycentric.x + uv1 * barycentric.y + uv2 * barycentric.z;
+    }
+    return uv0 * barycentric.x + uv2 * barycentric.y + uv3 * barycentric.z;
+}
+
+uint dynamicDecalTextureId(uvec4 vertexLighting)
+{
+    return ((vertexLighting.y >> 20u) & 0x0fu)
+        | (((vertexLighting.z >> 20u) & 0x0fu) << 4u)
+        | (((vertexLighting.w >> 20u) & 0x0fu) << 8u)
+        | (((vertexLighting.w >> 24u) & 0x0fu) << 12u);
+}
+
+vec4 sampleTextureNearestRepeat(uint textureId, vec2 uv)
+{
+    return sampleTextureNearest(textureId, fract(uv));
+}
+
+vec2 vanillaSheetedDecalUv(vec3 worldPosition, uint direction)
+{
+    if (direction == 0u) {
+        return vec2(worldPosition.x, -worldPosition.z);
+    }
+    if (direction == 1u) {
+        return vec2(worldPosition.x, worldPosition.z);
+    }
+    if (direction == 2u) {
+        return vec2(-worldPosition.x, -worldPosition.y);
+    }
+    if (direction == 3u) {
+        return vec2(worldPosition.x, -worldPosition.y);
+    }
+    if (direction == 4u) {
+        return vec2(-worldPosition.z, -worldPosition.y);
+    }
+    return vec2(worldPosition.z, -worldPosition.y);
+}
+
+vec3 applyTerrainBlockDecal(vec3 baseColor, vec3 worldPosition, uint direction)
+{
+    if (dynamicScene.blockDecalInfo.x == 0u) {
+        return baseColor;
+    }
+    ivec3 hitBlockPosition = ivec3(floor(
+        worldPosition - worldFaceNormal(direction) * 0.001
+    ));
+    if (any(lessThan(hitBlockPosition, dynamicScene.blockDecalBoundsMin.xyz))
+            || any(greaterThan(hitBlockPosition, dynamicScene.blockDecalBoundsMax.xyz))) {
+        return baseColor;
+    }
+    uint mask = dynamicScene.blockDecalInfo.y;
+    for (int offsetY = -1; offsetY <= 1; offsetY++) {
+        for (int offsetZ = -1; offsetZ <= 1; offsetZ++) {
+            for (int offsetX = -1; offsetX <= 1; offsetX++) {
+                ivec3 candidate = hitBlockPosition + ivec3(offsetX, offsetY, offsetZ);
+                uint hash = uint(candidate.x) * 0x8da6b343u
+                    ^ uint(candidate.y) * 0xd8163841u
+                    ^ uint(candidate.z) * 0xcb1ab31fu;
+                hash ^= hash >> 16u;
+                for (uint probe = 0u; probe < BLOCK_DECAL_TABLE_SLOTS; probe++) {
+                    uint slot = (hash + probe) & mask;
+                    ivec4 decal = dynamicScene.blockDecals[slot];
+                    if (decal.w == 0) {
+                        break;
+                    }
+                    if (!all(equal(decal.xyz, candidate))) {
+                        continue;
+                    }
+                    vec3 modelOffset = dynamicScene.blockDecalOffsets[slot].xyz;
+                    ivec3 actualBlockPosition = ivec3(floor(
+                        worldPosition - worldFaceNormal(direction) * 0.001 - modelOffset
+                    ));
+                    if (!all(equal(actualBlockPosition, candidate))) {
+                        break;
+                    }
+                    vec3 localPosition = worldPosition - vec3(decal.xyz) - modelOffset;
+                    vec4 texel = sampleTextureNearestRepeat(
+                        uint(decal.w),
+                        vanillaSheetedDecalUv(localPosition, direction)
+                    );
+                    if (texel.a >= 0.1) {
+                        return clamp(2.0 * baseColor * texel.rgb, vec3(0.0), vec3(1.0));
+                    }
+                    return baseColor;
+                }
+            }
+        }
+    }
+    return baseColor;
+}
+
 vec3 shadeWithVanillaVertexLighting(
     vec3 baseColor,
     float emissive,
@@ -388,7 +534,7 @@ vec3 shadeWithVanillaLightmap(
 
 void main()
 {
-    uvec4 section = sectionRecords.sections[gl_InstanceCustomIndexEXT];
+    uvec4 section = sectionRecords.sections[resolveMaterialIndex(gl_InstanceCustomIndexEXT)];
     uint totalFaceCount = max(section.y, 1u);
     uint secondGeometryFaceOffset = min(section.z, totalFaceCount);
     uint faceIndex = sectionFaceIndex(gl_GeometryIndexEXT, gl_PrimitiveID, secondGeometryFaceOffset, totalFaceCount);
@@ -407,6 +553,7 @@ void main()
         : 0u;
     bool outlineEnabled = dynamicFace && (materialFlags & DYNAMIC_OUTLINE_ENABLED_BIT) != 0u;
     bool outlineOnly = dynamicFace && (materialFlags & DYNAMIC_OUTLINE_ONLY_BIT) != 0u;
+    bool decalEnabled = dynamicFace && (materialFlags & DYNAMIC_DECAL_ENABLED_BIT) != 0u;
 
     if (direction == BOOTSTRAP_SENTINEL_DIRECTION) {
         payload.colorAlpha = vec4(32.0 / 255.0, 128.0 / 255.0, 1.0, 1.0);
@@ -439,8 +586,21 @@ void main()
         vec3 liquidTint = unpackMapColor(face.z);
         baseColor = liquidTint * liquidTextureDetail(baseColor);
     }
+    if (!dynamicFace && dynamicScene.blockDecalInfo.x != 0u) {
+        vec3 worldPosition = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * gl_HitTEXT;
+        baseColor = applyTerrainBlockDecal(baseColor, worldPosition, direction);
+    }
     uint packedOverlay = dynamicFace ? ((vertexLighting.x >> 24u) & 0xffu) : DYNAMIC_NO_OVERLAY;
     baseColor = applyVanillaEntityOverlay(baseColor, packedOverlay);
+    if (decalEnabled) {
+        vec4 decalTexel = sampleTextureNearestRepeat(
+            dynamicDecalTextureId(vertexLighting),
+            dynamicDecalUv(gl_PrimitiveID, vertexLighting)
+        );
+        if (decalTexel.a >= 0.1) {
+            baseColor = clamp(2.0 * baseColor * decalTexel.rgb, vec3(0.0), vec3(1.0));
+        }
+    }
     float outlineAlpha = outlineEnabled
         ? float((vertexLighting.z >> 24u) & 0xffu) / 255.0
         : 0.0;
@@ -472,8 +632,12 @@ void main()
     float tintAlpha = dynamicFace
         ? float((vertexLighting.y >> 24u) & 0xffu) / 255.0
         : 1.0;
+    uint flatDynamicLighting = vertexLighting.x & 0x00ffffffu;
+    uvec4 shadingLighting = dynamicFace
+        ? uvec4(flatDynamicLighting)
+        : vertexLighting;
     payload.colorAlpha = vec4(
-        shadeWithVanillaVertexLighting(baseColor, emissive, materialFlags, vertexLighting),
+        shadeWithVanillaVertexLighting(baseColor, emissive, materialFlags, shadingLighting),
         clamp(textureAlpha * (outlineOnly ? outlineAlpha : tintAlpha), 0.0, 1.0)
     );
     payload.hitT = gl_HitTEXT;

@@ -61,6 +61,11 @@ layout(set = 0, binding = 7, std430) readonly buffer DynamicSceneBuffer
     vec4 weatherColumnBounds[256];
     vec4 weatherColumnData[256];
     uvec4 weatherColumnMeta[256];
+    uvec4 blockDecalInfo;
+    ivec4 blockDecalBoundsMin;
+    ivec4 blockDecalBoundsMax;
+    ivec4 blockDecals[128];
+    vec4 blockDecalOffsets[128];
 } dynamicScene;
 
 const uint MAX_CELESTIAL_BODIES = 8u;

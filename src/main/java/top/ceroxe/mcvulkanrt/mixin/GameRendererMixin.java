@@ -2,21 +2,24 @@ package top.ceroxe.mcvulkanrt.mixin;
 
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.client.renderer.ItemInHandRenderer;
+import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.player.LocalPlayer;
+import com.mojang.blaze3d.vertex.PoseStack;
 import org.joml.Matrix4fc;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import top.ceroxe.mcvulkanrt.bridge.RenderObservationHooks;
+import top.ceroxe.mcvulkanrt.bridge.RtModelCaptureSubmitCollector;
 import top.ceroxe.mcvulkanrt.bridge.VanillaSubmitCaptureContext;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.MinecraftRenderFrameTiming;
 
 @Mixin(value = GameRenderer.class, remap = false)
 public abstract class GameRendererMixin {
-    private static final ThreadLocal<VanillaSubmitCaptureContext.CaptureSession> FIRST_PERSON_HAND_CAPTURE =
-            new ThreadLocal<>();
-
     @Inject(method = "renderLevel(Lnet/minecraft/client/DeltaTracker;)V", at = @At("HEAD"), remap = false)
     private void mcvulkanrt$beforeRenderLevel(DeltaTracker deltaTracker, CallbackInfo callbackInfo) {
         RenderObservationHooks.gameLevelRenderStart();
@@ -56,40 +59,39 @@ public abstract class GameRendererMixin {
         RenderObservationHooks.gameLevelRenderEnd();
     }
 
-    @Inject(
+    @Redirect(
             method = "renderItemInHand(Lnet/minecraft/client/renderer/state/level/CameraRenderState;FLorg/joml/Matrix4fc;)V",
-            at = @At("HEAD"),
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/client/renderer/ItemInHandRenderer;submitHandsWithItems(FLcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/player/LocalPlayer;I)V"
+            ),
             remap = false
     )
-    private void mcvulkanrt$openFirstPersonHandDiagnostic(
+    private void mcvulkanrt$captureFirstPersonSubmissions(
+            ItemInHandRenderer renderer,
+            float frameInterp,
+            PoseStack poseStack,
+            SubmitNodeCollector submitNodeCollector,
+            LocalPlayer player,
+            int lightCoords,
             CameraRenderState cameraState,
             float deltaPartialTick,
-            Matrix4fc modelViewMatrix,
-            CallbackInfo callbackInfo
+            Matrix4fc modelViewMatrix
     ) {
-        VanillaSubmitCaptureContext.CaptureSession previous = FIRST_PERSON_HAND_CAPTURE.get();
-        if (previous != null) {
-            throw new IllegalStateException("first-person hand diagnostic session re-entered");
+        if (!RenderObservationHooks.renderReplacementOwnsWorldTail()) {
+            renderer.submitHandsWithItems(frameInterp, poseStack, submitNodeCollector, player, lightCoords);
+            return;
         }
-        FIRST_PERSON_HAND_CAPTURE.set(VanillaSubmitCaptureContext.openFirstPersonHandDiagnostic(cameraState));
-    }
-
-    @Inject(
-            method = "renderItemInHand(Lnet/minecraft/client/renderer/state/level/CameraRenderState;FLorg/joml/Matrix4fc;)V",
-            at = @At("RETURN"),
-            remap = false
-    )
-    private void mcvulkanrt$closeFirstPersonHandDiagnostic(
-            CameraRenderState cameraState,
-            float deltaPartialTick,
-            Matrix4fc modelViewMatrix,
-            CallbackInfo callbackInfo
-    ) {
-        VanillaSubmitCaptureContext.CaptureSession session = FIRST_PERSON_HAND_CAPTURE.get();
-        FIRST_PERSON_HAND_CAPTURE.remove();
-        if (session != null) {
+        try (VanillaSubmitCaptureContext.CaptureSession session =
+                     VanillaSubmitCaptureContext.openFirstPerson(cameraState, modelViewMatrix)) {
+            renderer.submitHandsWithItems(
+                    frameInterp,
+                    poseStack,
+                    RtModelCaptureSubmitCollector.INSTANCE,
+                    player,
+                    lightCoords
+            );
             session.commit();
-            session.close();
         }
     }
 }

@@ -7,6 +7,7 @@ import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
+import top.ceroxe.mcvulkanrt.renderer.rt.material.RtBlendMode;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.VanillaQuadLighting;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtSceneMaterialTable;
@@ -41,6 +42,9 @@ public final class RtDynamicTriangleMesh {
     private static final int DYNAMIC_BLEND_MODE_MASK = 0xF000_0000;
     private static final int DYNAMIC_OUTLINE_ENABLED_BIT = 1 << 1;
     private static final int DYNAMIC_OUTLINE_ONLY_BIT = 1 << 2;
+    private static final int DYNAMIC_DECAL_ENABLED_BIT = 1 << 7;
+    private static final int DECAL_UV_BITS = 10;
+    private static final int DECAL_UV_MASK = (1 << DECAL_UV_BITS) - 1;
     private static final DynamicMeshAsset LEGACY_MODEL_CUBE = createLegacyModelCube();
 
     private final long assetId;
@@ -174,7 +178,7 @@ public final class RtDynamicTriangleMesh {
                 tintRgba8,
                 true,
                 false,
-                DynamicMeshInstance.BlendMode.OPAQUE,
+                RtBlendMode.OPAQUE,
                 0,
                 0,
                 0,
@@ -634,6 +638,9 @@ public final class RtDynamicTriangleMesh {
                 }
             }
             materialFlags = encodeDynamicFoilMode(materialFlags, material.foilMode());
+            if (material.decal().present()) {
+                materialFlags |= DYNAMIC_DECAL_ENABLED_BIT;
+            }
             faceRecords[recordOffset] = packDynamicFaceIdentity(material.outlineRgba8(), material.blendMode());
             faceRecords[recordOffset + 1] = packFaceMetadata(
                     0,
@@ -658,12 +665,18 @@ public final class RtDynamicTriangleMesh {
             );
             faceRecords[recordOffset + 8] = vertexLighting;
             int rawVertexLighting = vertexLighting & 0x00FF_FFFF;
-            faceRecords[recordOffset + 9] = packDynamicTintAlpha(rawVertexLighting, tintRgba8);
-            faceRecords[recordOffset + 10] = packDynamicOutlineAlpha(
-                    rawVertexLighting,
-                    material.outlineRgba8()
+            faceRecords[recordOffset + 9] = packDynamicDecalWord(
+                    material.decal(), 0, tintRgba8 & 0xFF00_0000
             );
-            faceRecords[recordOffset + 11] = rawVertexLighting;
+            faceRecords[recordOffset + 10] = packDynamicDecalWord(
+                    material.decal(), 1, material.outlineRgba8() & 0xFF00_0000
+            );
+            faceRecords[recordOffset + 11] = packDynamicDecalWord(
+                    material.decal(),
+                    2,
+                    ((material.decal().textureId() >>> 12) & 0xF) << 24
+                            | material.decal().fractionalBits() << 28
+            );
         }
         RtSceneMaterialTable.SectionMaterial packedMaterial = new RtSceneMaterialTable.SectionMaterial(faceRecords);
         if (diagnosticsEnabled) {
@@ -722,7 +735,33 @@ public final class RtDynamicTriangleMesh {
         return packedVertexLighting | (outlineRgba8 & 0xFF00_0000);
     }
 
-    static int packDynamicFaceIdentity(int outlineRgba8, DynamicMeshInstance.BlendMode blendMode) {
+    static int packDynamicDecalWord(
+            DynamicMeshInstance.SurfaceDecal decal,
+            int vertexIndex,
+            int highByte
+    ) {
+        Objects.requireNonNull(decal, "decal");
+        if (vertexIndex < 0 || vertexIndex > 2 || (highByte & 0x00FF_FFFF) != 0) {
+            throw new IllegalArgumentException("dynamic decal word inputs are invalid");
+        }
+        int packedU = quantizeDecalCoordinate(decal.u(vertexIndex), decal.fractionalBits());
+        int packedV = quantizeDecalCoordinate(decal.v(vertexIndex), decal.fractionalBits());
+        int textureNibble = decal.textureId() >>> (vertexIndex * 4) & 0xF;
+        return highByte
+                | packedU
+                | packedV << DECAL_UV_BITS
+                | textureNibble << 20;
+    }
+
+    private static int quantizeDecalCoordinate(float coordinate, int fractionalBits) {
+        int quantized = Math.round(coordinate * (1 << fractionalBits));
+        if (quantized < -512 || quantized > 511) {
+            throw new IllegalArgumentException("dynamic decal UV coordinate exceeds encoded range");
+        }
+        return quantized & DECAL_UV_MASK;
+    }
+
+    static int packDynamicFaceIdentity(int outlineRgba8, RtBlendMode blendMode) {
         Objects.requireNonNull(blendMode, "blendMode");
         int blendCode = blendMode.faceCode();
         if ((blendCode & ~0xF) != 0) {
@@ -733,11 +772,11 @@ public final class RtDynamicTriangleMesh {
                 | (outlineRgba8 & 0x00FF_FFFF);
     }
 
-    static DynamicMeshInstance.BlendMode unpackDynamicBlendMode(int packedFaceIdentity) {
+    static RtBlendMode unpackDynamicBlendMode(int packedFaceIdentity) {
         if ((packedFaceIdentity & DYNAMIC_FACE_MARKER_MASK) != DYNAMIC_FACE_MARKER) {
             throw new IllegalArgumentException("face identity is not a dynamic face marker");
         }
-        return DynamicMeshInstance.BlendMode.fromFaceCode(
+        return RtBlendMode.fromFaceCode(
                 (packedFaceIdentity & DYNAMIC_BLEND_MODE_MASK) >>> DYNAMIC_BLEND_MODE_SHIFT
         );
     }
@@ -752,7 +791,7 @@ public final class RtDynamicTriangleMesh {
                 0xFFFF_FFFF,
                 false,
                 false,
-                DynamicMeshInstance.BlendMode.OPAQUE,
+                RtBlendMode.OPAQUE,
                 0,
                 0,
                 0,

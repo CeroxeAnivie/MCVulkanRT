@@ -3,6 +3,7 @@ package top.ceroxe.mcvulkanrt.renderer.presentation;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
 
 import java.util.List;
 import java.util.Set;
@@ -21,49 +22,91 @@ public final class RtStableSceneCoverageSelfTest {
         SectionKey entering = new SectionKey(2, 5, 0);
 
         Set<ChunkKey> localWindow = Set.of(north.chunkKey(), east.chunkKey(), south.chunkKey());
-        RtStableSceneCoverage.Decision initial = coverage.observe(true, camera, List.of(north), Set.of(north), localWindow, 0L, 1L);
+        TerrainResidencySnapshot initialResidency = residency(
+                0L, localWindow, Set.of(north), localWindow, Set.of(), Set.of(north), Set.of()
+        );
+        RtStableSceneCoverage.Decision initial = coverage.observe(
+                true, camera, List.of(), initialResidency, true, 1L
+        );
         require(initial.publish() && !initial.resetGeneration(), "first resident discovery must establish persistent ownership");
         require(initial.coverage().equals(List.of(north)), "initial coverage must retain raster source");
 
-        RtStableSceneCoverage.Decision turn = coverage.observe(
-                true, camera, List.of(north, east), Set.of(north, east), localWindow, 1L, 2L
-        );
+        RtStableSceneCoverage.Decision turn = coverage.observe(true, camera, List.of(), residency(
+                1L, localWindow, Set.of(north, east), Set.of(), Set.of(), Set.of(east), Set.of()
+        ), true, 2L);
         require(turn.publish(), "resident geometry authority may discover another section");
         require(turn.coverage().equals(List.of(north, east)), "resident geometry authority must retain both slots");
 
-        RtStableSceneCoverage.Decision southTurn = coverage.observe(
-                true, camera, List.of(north, south, east), Set.of(north, east, south), localWindow, 2L, 3L
-        );
+        RtStableSceneCoverage.Decision southTurn = coverage.observe(true, camera, List.of(), residency(
+                2L, localWindow, Set.of(north, south, east), Set.of(), Set.of(), Set.of(south), Set.of()
+        ), true, 3L);
         require(southTurn.publish(), "resident geometry authority may discover another column");
         require(southTurn.coverage().equals(List.of(north, south, east)), "all resident geometry must own stable slots");
 
-        RtStableSceneCoverage.Decision airRemoval = coverage.observe(
-                true, camera, List.of(north, south), Set.of(north, east, south), localWindow, 3L, 4L
-        );
+        RtStableSceneCoverage.Decision airRemoval = coverage.observe(true, camera, List.of(), residency(
+                3L, localWindow, Set.of(north, south), Set.of(), Set.of(), Set.of(), Set.of(east)
+        ), true, 4L);
         require(airRemoval.publish(), "live geometry removal must retire a stable slot inside the resident window");
         require(airRemoval.coverage().equals(List.of(north, south)),
                 "a stale source must not re-admit a section that live chunk state now classifies as air");
 
         Set<ChunkKey> movedWindow = Set.of(south.chunkKey(), east.chunkKey(), entering.chunkKey());
-        RtStableSceneCoverage.Decision move = coverage.observe(
-                true,
-                frame(16.0D, 80.0D, 0.0D),
-                List.of(south, east, entering),
-                Set.of(south, east),
-                movedWindow,
+        RtStableSceneCoverage.Decision move = coverage.observe(true, frame(16.0D, 80.0D, 0.0D), List.of(), residency(
                 4L,
-                5L
-        );
+                movedWindow,
+                Set.of(south, east, entering),
+                Set.of(entering.chunkKey()),
+                Set.of(north.chunkKey()),
+                Set.of(east, entering),
+                Set.of(north)
+        ), false, 5L);
         require(move.publish() && !move.resetGeneration(), "owner-window movement must update slots incrementally");
         require(move.coverage().equals(List.of(south, east, entering)),
                 "movement must retire departed geometry and admit entering geometry before its source is ready");
 
         RtStableSceneCoverage.Decision stable = coverage.observe(
-                true, frame(16.0D, 80.0D, 0.0D), List.of(south, east, entering),
-                Set.of(south, east, entering), movedWindow, 4L, 6L
+                true, frame(16.0D, 80.0D, 0.0D), List.of(), residency(
+                        4L, movedWindow, Set.of(south, east, entering),
+                        Set.of(entering.chunkKey()), Set.of(north.chunkKey()), Set.of(east, entering), Set.of(north)
+                ), true, 6L
         );
         require(!stable.publish(), "an unchanged resident geometry authority must not republish its generation");
+
+        SectionKey recovered = new SectionKey(3, 5, 0);
+        Set<SectionKey> reconciledGeometry = Set.of(south, east, entering, recovered);
+        Set<ChunkKey> reconciledWindow = Set.of(
+                south.chunkKey(), east.chunkKey(), entering.chunkKey(), recovered.chunkKey()
+        );
+        RtStableSceneCoverage.Decision skippedRevision = coverage.observe(
+                true, frame(16.0D, 80.0D, 0.0D), List.of(), residency(
+                        6L, reconciledWindow, reconciledGeometry,
+                        Set.of(recovered.chunkKey()), Set.of(), Set.of(recovered), Set.of()
+                ), true, 7L
+        );
+        require(skippedRevision.publish(), "a skipped residency revision must reconcile from the full authority");
+        require(skippedRevision.coverage().equals(List.of(south, east, entering, recovered)),
+                "full reconciliation must recover membership not safely replayable as one delta");
         System.out.println("RtStableSceneCoverageSelfTest passed");
+    }
+
+    private static TerrainResidencySnapshot residency(
+            long revision,
+            Set<ChunkKey> residentChunks,
+            Set<SectionKey> geometrySections,
+            Set<ChunkKey> enteredChunks,
+            Set<ChunkKey> retiredChunks,
+            Set<SectionKey> enteredSections,
+            Set<SectionKey> retiredSections
+    ) {
+        return new TerrainResidencySnapshot(
+                revision,
+                residentChunks,
+                geometrySections,
+                enteredChunks,
+                retiredChunks,
+                enteredSections,
+                retiredSections
+        );
     }
 
     private static RendererFrameState frame(double x, double y, double z) {
