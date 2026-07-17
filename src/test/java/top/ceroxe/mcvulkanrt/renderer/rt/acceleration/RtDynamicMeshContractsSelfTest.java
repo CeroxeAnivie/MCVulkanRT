@@ -12,6 +12,8 @@ import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
 import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -36,8 +38,10 @@ public final class RtDynamicMeshContractsSelfTest {
         separatesLegacyGeometryRevisionFromInstanceRevision();
         separatesDynamicMaterialUploadsFromTlasRefits();
         keepsTlasUpdateEligibleForTransformOnlyChanges();
+        coalescesOnlyTransformOnlyTlasUpdates();
         keepsTlasTopologyStableInsidePersistentCapacity();
         keepsMaterialLayoutStableForTransformOnlyChanges();
+        composesDynamicMaterialsAgainstBoundTerrainPrefix();
         keepsDynamicMaterialCustomIndicesStableAcrossTerrainGrowth();
         retainsPresentedFrontInPhysicalAdmissionUntilAcknowledged();
         keepsSurvivingPersistentSlotsStableAcrossRemovalAndReuse();
@@ -47,8 +51,25 @@ public final class RtDynamicMeshContractsSelfTest {
         serializesVanillaTintAlphaIntoVertexLighting();
         serializesSameSurfaceCrumblingDecal();
         validatesDynamicTlasPhysicalSlotAccounting();
+        reusesImmutableIdentityAndVisibleMembershipViews();
         reusesNativeTerrainOwnershipUntilMembershipChanges();
         System.out.println("RtDynamicMeshContractsSelfTest passed");
+    }
+
+    private static void reusesImmutableIdentityAndVisibleMembershipViews() {
+        require(DynamicMeshInstance.AffineTransform.identity()
+                        == DynamicMeshInstance.AffineTransform.identity(),
+                "immutable identity transforms must be shared by stable physical TLAS slots");
+
+        SectionKey first = new SectionKey(-4, 2, 7);
+        SectionKey second = new SectionKey(9, 3, 11);
+        RendererViewState view = RendererViewState.minecraft(7L, List.of(second, first, second));
+        Set<SectionKey> membership = view.visibleSectionKeySet();
+        require(membership.size() == 2 && membership.contains(first) && membership.contains(second),
+                "canonical visible membership must retain exact set semantics without duplicate keys");
+        require(new ArrayList<>(membership).equals(view.visibleSectionKeys()),
+                "visible membership iteration must preserve canonical renderer ordering");
+        expectFailure(() -> membership.remove(first));
     }
 
     private static void reusesNativeTerrainOwnershipUntilMembershipChanges() {
@@ -80,6 +101,52 @@ public final class RtDynamicMeshContractsSelfTest {
         } catch (UnsupportedOperationException expected) {
             // Expected: diagnostics cannot mutate renderer-owned lifecycle state.
         }
+    }
+
+    private static void coalescesOnlyTransformOnlyTlasUpdates() {
+        require(RtDynamicTlasCache.shouldDeferTransformOnlyUpdate(true, 99L, 100L),
+                "a transform-only successor must wait for its coalescing deadline");
+        require(!RtDynamicTlasCache.shouldDeferTransformOnlyUpdate(true, 100L, 100L),
+                "a transform-only successor must become eligible at its deadline");
+        require(!RtDynamicTlasCache.shouldDeferTransformOnlyUpdate(false, 99L, 100L),
+                "topology and geometry successors must bypass transform cadence");
+        long wrappedDeadline = Long.MIN_VALUE + 4L;
+        require(RtDynamicTlasCache.shouldDeferTransformOnlyUpdate(
+                        true,
+                        Long.MAX_VALUE - 1L,
+                        wrappedDeadline
+                ),
+                "transform cadence must remain ordered across nanoTime wraparound");
+        require(!RtDynamicTlasCache.shouldMaterializeSnapshot(
+                        true, false, true,
+                        12L, 11L, 4L, 4L, 7L, 7L, 9L, 8L,
+                        99L, 100L
+                ),
+                "an in-flight dynamic TLAS must suppress heavyweight instance snapshot materialization");
+        require(!RtDynamicTlasCache.shouldMaterializeSnapshot(
+                        false, true, true,
+                        12L, 11L, 4L, 4L, 7L, 7L, 9L, 8L,
+                        99L, 100L
+                ),
+                "a completed descriptor candidate must suppress redundant instance snapshot materialization");
+        require(!RtDynamicTlasCache.shouldMaterializeSnapshot(
+                        false, false, true,
+                        12L, 11L, 4L, 4L, 7L, 7L, 9L, 8L,
+                        99L, 100L
+                ),
+                "a transform-only successor must remain scalar-only before its convergence deadline");
+        require(RtDynamicTlasCache.shouldMaterializeSnapshot(
+                        false, false, true,
+                        12L, 11L, 5L, 4L, 7L, 7L, 9L, 8L,
+                        99L, 100L
+                ),
+                "a topology successor must materialize immediately despite transform cadence");
+        require(RtDynamicTlasCache.shouldMaterializeSnapshot(
+                        false, false, true,
+                        12L, 11L, 4L, 4L, 7L, 7L, 9L, 8L,
+                        100L, 100L
+                ),
+                "an expired transform deadline must materialize the newest coalesced instance snapshot");
     }
 
     private static void deeplyOwnsDynamicMeshData() {
@@ -322,7 +389,9 @@ public final class RtDynamicMeshContractsSelfTest {
 
         DynamicMeshAsset otherAsset = meshAsset(21L, 1L, 0.0F);
         queue.offer(otherAsset, null, null);
-        queue.retainAssetIds(Set.of(21L));
+        LongOpenHashSet activeAssetIds = new LongOpenHashSet();
+        activeAssetIds.add(21L);
+        queue.retainAssetIds(activeAssetIds);
         require(queue.size() == 1 && queue.asset(21L).equals(otherAsset),
                 "inactive queued assets must be removable without disturbing active ids");
     }
@@ -403,6 +472,16 @@ public final class RtDynamicMeshContractsSelfTest {
                 "a replacement BLAS address with a stable slot must use TLAS update mode");
         require(!RtWorldTlasCache.shouldUpdateWorldTlas(false, beforeTopology, movedTopology),
                 "TLAS update mode requires a bound source TLAS");
+        RtDynamicResidencyState backlog = new RtDynamicResidencyState(9, 4, 7, 2);
+        require(backlog.hasBacklog(), "test setup must represent active asynchronous residency work");
+        require(RtDynamicTlasCache.shouldSubmitSnapshot(false, 12L, 11L, 0x31, 0x31),
+                "residency backlog must not participate in ready-instance transform submission");
+        require(!RtDynamicTlasCache.shouldSubmitSnapshot(true, 12L, 11L, 0x31, 0x31),
+                "one in-flight TLAS submission must remain the only scheduler serialization barrier");
+        require(!RtDynamicTlasCache.shouldSubmitSnapshot(false, 12L, 12L, 0x31, 0x31),
+                "an already-built snapshot must not resubmit");
+        require(RtDynamicTlasCache.shouldSubmitSnapshot(false, 12L, 12L, 0x32, 0x31),
+                "a changed BLAS/custom-index layout must submit even when the scene revision is unchanged");
     }
 
     private static void keepsTlasTopologyStableInsidePersistentCapacity() {
@@ -472,6 +551,59 @@ public final class RtDynamicMeshContractsSelfTest {
                         second
                 )),
                 "custom-index changes must invalidate the material layout");
+    }
+
+    private static void composesDynamicMaterialsAgainstBoundTerrainPrefix() {
+        RtSceneMaterialTable.SectionMaterial terrainA = materialSection(3);
+        RtSceneMaterialTable.SectionMaterial terrainB = materialSection(11);
+        RtSceneMaterialTable.SectionMaterial staleDynamic = materialSection(19);
+        RtSceneMaterialTable.SectionMaterial nextDynamic = materialSection(31);
+        RtSceneMaterialTable.Snapshot boundComposite = RtSceneMaterialTable.Snapshot.fromMaterialSlots(
+                List.of(terrainA, terrainB, staleDynamic),
+                new int[]{0, 4, 8},
+                9,
+                500L,
+                0x1001
+        );
+
+        int dynamicLayoutHash = 0xCAFE;
+        int combinedLayoutHash = RtWorldTlasCache.combinedSplitLayoutHash(2, dynamicLayoutHash);
+        RtSceneMaterialTable.Snapshot terrainPrefix = boundComposite.prefix(2, 500L, combinedLayoutHash);
+        RtSceneMaterialTable.Snapshot dynamicSuffix = RtSceneMaterialTable.Snapshot.fromMaterialSlots(
+                List.of(nextDynamic),
+                new int[]{0},
+                nextDynamic.faceCount(),
+                501L,
+                dynamicLayoutHash
+        );
+        RtSceneMaterialTable.Snapshot recomposed = RtSceneMaterialTable.Snapshot.compose(
+                terrainPrefix,
+                dynamicSuffix,
+                1001L,
+                combinedLayoutHash
+        );
+
+        require(terrainPrefix.sectionMaterials().equals(List.of(terrainA, terrainB)),
+                "split dynamic publication must preserve the descriptor-visible terrain prefix exactly");
+        require(terrainPrefix.faceCount() == 5,
+                "terrain prefix must retain sparse face ranges without leaking the stale dynamic suffix");
+        require(recomposed.sectionMaterials().equals(List.of(terrainA, terrainB, nextDynamic)),
+                "split dynamic publication must replace only the dynamic material suffix");
+        require(recomposed.sectionFirstFaces()[2] == terrainPrefix.faceCount(),
+                "dynamic suffix must begin after the complete sparse terrain face capacity");
+        require(recomposed.instanceLayoutHash() == combinedLayoutHash,
+                "split material generation must carry the matching terrain/dynamic layout hash");
+        require(combinedLayoutHash != RtWorldTlasCache.combinedSplitLayoutHash(2, dynamicLayoutHash + 1),
+                "dynamic TLAS layout changes must invalidate the split material generation");
+        require(combinedLayoutHash != RtWorldTlasCache.combinedSplitLayoutHash(3, dynamicLayoutHash),
+                "terrain namespace changes must invalidate the split material generation");
+        expectFailure(() -> boundComposite.prefix(4, 500L, combinedLayoutHash));
+    }
+
+    private static RtSceneMaterialTable.SectionMaterial materialSection(int marker) {
+        int[] faceRecord = new int[12];
+        faceRecord[0] = marker;
+        return new RtSceneMaterialTable.SectionMaterial(faceRecord);
     }
 
     private static void keepsSurvivingPersistentSlotsStableAcrossRemovalAndReuse() {
@@ -675,16 +807,20 @@ public final class RtDynamicMeshContractsSelfTest {
     private static void validatesDynamicTlasPhysicalSlotAccounting() {
         RtAccelerationStructure.TlasInstance inactive = RtAccelerationStructure.TlasInstance.inactive(0x1000L);
         RtSceneMaterialTable.SectionMaterial tombstone = RtSceneMaterialTable.tombstoneSectionMaterial();
-        RtDynamicBlasCache.TlasBuildInput input = new RtDynamicBlasCache.TlasBuildInput(
+        RtDynamicInstanceSnapshot input = new RtDynamicInstanceSnapshot(
                 1L, 1L, 0L, 0L, 1L, 1L, DynamicRenderScene.empty(),
-                List.of(inactive), List.of(tombstone), new int[]{0}, false, 0, 0L, 0L, 0L
+                List.of(inactive), List.of(tombstone), new int[]{0}, 0, 0L, 0L, 0L
         );
+        RtDynamicResidencyState residency = new RtDynamicResidencyState(1, 1, 1, 0);
+        require(residency.hasBacklog(),
+                "asset residency backlog must remain independently observable");
         require(input.instances().size() == 1 && input.activeInstanceCount() == 0,
                 "inactive physical slots must remain represented without inflating active-instance telemetry");
-        expectFailure(() -> new RtDynamicBlasCache.TlasBuildInput(
+        expectFailure(() -> new RtDynamicInstanceSnapshot(
                 1L, 1L, 0L, 0L, 1L, 1L, DynamicRenderScene.empty(),
-                List.of(inactive), List.of(tombstone), new int[]{0}, false, 2, 0L, 0L, 0L
+                List.of(inactive), List.of(tombstone), new int[]{0}, 2, 0L, 0L, 0L
         ));
+        expectFailure(() -> new RtDynamicResidencyState(-1, 0, 0, 0));
     }
 
     private static DynamicRenderScene.DynamicPrimitive primitive(

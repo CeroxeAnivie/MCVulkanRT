@@ -126,14 +126,40 @@ class RtPendingBlasBuildQueue {
             long maxBytesPerBatch,
             Set<SectionKey> preferredSectionKeys
     ) {
+        return pollNext(
+                builtInPass,
+                trianglesInPass,
+                maxBuildsPerFrame,
+                maxTrianglesPerFrame,
+                bytesInPass,
+                maxBytesPerBatch,
+                Set.of(),
+                preferredSectionKeys
+        );
+    }
+
+    public SectionTriangleMesh pollNext(
+            int builtInPass,
+            long trianglesInPass,
+            int maxBuildsPerFrame,
+            long maxTrianglesPerFrame,
+            long bytesInPass,
+            long maxBytesPerBatch,
+            Set<SectionKey> urgentSectionKeys,
+            Set<SectionKey> preferredSectionKeys
+    ) {
         if (builtInPass >= maxBuildsPerFrame || meshes.isEmpty()) {
             return null;
         }
         if (bytesInPass < 0L || maxBytesPerBatch <= 0L) {
             throw new IllegalArgumentException("pending BLAS byte budget must be positive");
         }
+        Objects.requireNonNull(urgentSectionKeys, "urgentSectionKeys");
         Objects.requireNonNull(preferredSectionKeys, "preferredSectionKeys");
-        SectionTriangleMesh mesh = preferredMesh(preferredSectionKeys);
+        SectionTriangleMesh mesh = preferredMesh(urgentSectionKeys);
+        if (mesh == null) {
+            mesh = preferredMesh(preferredSectionKeys);
+        }
         if (mesh == null) {
             mesh = meshes.entrySet().iterator().next().getValue();
         }

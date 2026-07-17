@@ -466,7 +466,8 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
                         task.snapshot(),
                         task.neighborhood(),
                         mesher,
-                        meshBuilder
+                        meshBuilder,
+                        task.contentRevision()
                 );
                 recordCausality(
                         "cpuWorkerCompleted",
@@ -661,7 +662,8 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
             SectionVoxelSnapshot snapshot,
             SectionNeighborhood neighborhood,
             SectionMesher mesher,
-            SectionMeshBuilder meshBuilder
+            SectionMeshBuilder meshBuilder,
+            long contentRevision
     ) {
         if (snapshot.hasOnlyAir() && !snapshot.hasFluid()) {
             fastEmptySections.incrementAndGet();
@@ -683,6 +685,7 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
                     new byte[0]
             );
             RtSectionGeometryParityRecorder.recordMesh(snapshot, mesh);
+            SectionRenderTraceRecorder.compareRt(snapshot, contentRevision, mesh);
             return new CompletedSectionPayload(
                     SectionMaterialCache.MaterialFacts.fromSnapshot(snapshot),
                     geometry,
@@ -698,6 +701,7 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
         );
         SectionTriangleMesh mesh = meshBuilder.build(geometry);
         RtSectionGeometryParityRecorder.recordMesh(snapshot, mesh);
+        SectionRenderTraceRecorder.compareRt(snapshot, contentRevision, mesh);
         return new CompletedSectionPayload(
                 SectionMaterialCache.MaterialFacts.fromSnapshot(snapshot),
                 geometry,

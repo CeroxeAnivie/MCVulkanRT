@@ -31,7 +31,7 @@ final class VanillaCaptureSession {
     private static final int MAX_CUBES_PER_MODEL = 65_536;
 
     private final Owner owner;
-    private final CameraRenderState camera;
+    private final VanillaFrameCameraSnapshots.Snapshot cameraSnapshot;
     private final Matrix4f submitPrefix;
     private final long frameEpoch;
     private final CaptureMode captureMode;
@@ -40,14 +40,14 @@ final class VanillaCaptureSession {
     private final ModelOrdinalResolver modelOrdinalResolver;
     private final FeatureOrdinalResolver featureOrdinalResolver;
     private final List<SeenSubmission> submissions = new ArrayList<>();
-    private final Map<FeatureOccurrenceKey, Integer> featureOccurrences = new HashMap<>();
-    private final List<DynamicRenderScene.DynamicPrimitive> pendingPrimitives = new ArrayList<>();
+    private Map<FeatureOccurrenceKey, Integer> featureOccurrences;
+    private List<DynamicRenderScene.DynamicPrimitive> pendingPrimitives;
     private final List<DynamicRenderScene.DynamicModelInstance> pendingModelInstances = new ArrayList<>();
-    private final List<DynamicRenderScene.BillboardParticle> pendingParticles = new ArrayList<>();
-    private final List<DynamicRenderScene.Beam> pendingBeams = new ArrayList<>();
+    private List<DynamicRenderScene.BillboardParticle> pendingParticles;
+    private List<DynamicRenderScene.Beam> pendingBeams;
     VanillaCaptureSession(
             Owner owner,
-            CameraRenderState camera,
+            VanillaFrameCameraSnapshots.Snapshot cameraSnapshot,
             long frameEpoch,
             boolean legacyTestSink,
             GeometryAssetResolver geometryAssetResolver,
@@ -55,7 +55,7 @@ final class VanillaCaptureSession {
             FeatureOrdinalResolver featureOrdinalResolver
     ) {
         this.owner = owner;
-        this.camera = copyCamera(camera);
+        this.cameraSnapshot = Objects.requireNonNull(cameraSnapshot, "cameraSnapshot");
         this.submitPrefix = new Matrix4f();
         this.frameEpoch = frameEpoch;
         this.captureMode = CaptureMode.WORLD;
@@ -66,7 +66,7 @@ final class VanillaCaptureSession {
     }
 
     private VanillaCaptureSession(
-            CameraRenderState camera,
+            VanillaFrameCameraSnapshots.Snapshot cameraSnapshot,
             long frameEpoch,
             Matrix4fc submitPrefix,
             GeometryAssetResolver geometryAssetResolver,
@@ -80,7 +80,7 @@ final class VanillaCaptureSession {
                 0x00F0_00F0,
                 "first-person"
         );
-        this.camera = copyCamera(camera);
+        this.cameraSnapshot = Objects.requireNonNull(cameraSnapshot, "cameraSnapshot");
         this.submitPrefix = new Matrix4f(Objects.requireNonNull(submitPrefix, "submitPrefix"));
         this.frameEpoch = frameEpoch;
         this.captureMode = CaptureMode.FIRST_PERSON_OVERLAY;
@@ -91,7 +91,7 @@ final class VanillaCaptureSession {
     }
 
     static VanillaCaptureSession firstPerson(
-            CameraRenderState camera,
+            VanillaFrameCameraSnapshots.Snapshot cameraSnapshot,
             long frameEpoch,
             Matrix4fc submitPrefix,
             GeometryAssetResolver geometryAssetResolver,
@@ -99,7 +99,7 @@ final class VanillaCaptureSession {
             FeatureOrdinalResolver featureOrdinalResolver
     ) {
         return new VanillaCaptureSession(
-                camera,
+                cameraSnapshot,
                 frameEpoch,
                 submitPrefix,
                 geometryAssetResolver,
@@ -115,15 +115,6 @@ final class VanillaCaptureSession {
         return ordinal;
     }
 
-    private static CameraRenderState copyCamera(CameraRenderState source) {
-        Objects.requireNonNull(source, "camera");
-        CameraRenderState copy = new CameraRenderState();
-        Vec3 position = Objects.requireNonNull(source.pos, "camera.pos");
-        copy.pos = new Vec3(position.x, position.y, position.z);
-        copy.viewRotationMatrix = new Matrix4f(source.viewRotationMatrix);
-        return copy;
-    }
-
     Owner owner() {
         return owner;
     }
@@ -137,7 +128,7 @@ final class VanillaCaptureSession {
     }
 
     CameraRenderState diagnosticCamera() {
-        return camera;
+        return cameraSnapshot.camera();
     }
 
     Matrix4fc diagnosticSubmitPrefix() {
@@ -169,14 +160,14 @@ final class VanillaCaptureSession {
                 material,
                 decalProjection
         );
-        for (SeenSubmission submission : submissions) {
-            if (submission.sameSubmission(candidate)) {
+        for (int index = 0; index < submissions.size(); index++) {
+            if (submissions.get(index).sameSubmission(candidate)) {
                 return -1;
             }
         }
         int occurrence = 0;
-        for (SeenSubmission submission : submissions) {
-            if (submission.sameModelPass(candidate)) {
+        for (int index = 0; index < submissions.size(); index++) {
+            if (submissions.get(index).sameModelPass(candidate)) {
                 occurrence++;
             }
         }
@@ -196,19 +187,19 @@ final class VanillaCaptureSession {
         if (modelOrdinal < 0 || modelOrdinal >= MAX_MODELS_PER_OWNER) {
             throw new IllegalArgumentException("vanilla model ordinal outside encoded range");
         }
-        int primitiveStart = legacyTestSink ? pendingPrimitives.size() : pendingModelInstances.size();
+        int primitiveStart = legacyTestSink ? pendingPrimitiveCount() : pendingModelInstances.size();
         VanillaModelRenderStateAdapter.captureInto(
                 model,
                 state,
                 submitPose,
-                camera,
+                cameraSnapshot.camera(),
                 submitPrefix,
                 submitTransformSpace(),
                 material,
                 decalProjection,
                 new ModelSubmissionSink(this, material, modelOrdinal, lightCoords)
         );
-        return (legacyTestSink ? pendingPrimitives.size() : pendingModelInstances.size()) - primitiveStart;
+        return (legacyTestSink ? pendingPrimitiveCount() : pendingModelInstances.size()) - primitiveStart;
     }
 
     FeatureSubmission beginFeature(int submitOrder, FeatureKind kind, Object classifier) {
@@ -239,6 +230,15 @@ final class VanillaCaptureSession {
         ));
     }
 
+    void captureMovingBlock(
+            FeatureSubmission submission,
+            VanillaMovingBlockRenderStateAdapter.Capture capture
+    ) {
+        Objects.requireNonNull(submission, "submission");
+        Objects.requireNonNull(capture, "capture");
+        captureMesh(submission, capture.mesh(), capture.packedLight(), "moving-block");
+    }
+
     void captureGizmoLine(
             FeatureSubmission submission,
             int partOrdinal,
@@ -253,7 +253,7 @@ final class VanillaCaptureSession {
         if (start.equals(end) || !Float.isFinite(width) || width <= 0.0F) {
             return;
         }
-        pendingBeams.add(new DynamicRenderScene.Beam(
+        pendingBeams().add(new DynamicRenderScene.Beam(
                 owner.featurePrimitiveId(submission.kind.id, submission.ordinalForPart(partOrdinal)),
                 DynamicRenderScene.BeamKind.GENERIC,
                 start.x, start.y, start.z, end.x, end.y, end.z,
@@ -273,7 +273,7 @@ final class VanillaCaptureSession {
         if (!Float.isFinite(size) || size <= 0.0F) {
             return;
         }
-        pendingParticles.add(new DynamicRenderScene.BillboardParticle(
+        pendingParticles().add(new DynamicRenderScene.BillboardParticle(
                 owner.featurePrimitiveId(submission.kind.id, submission.ordinalForPart(partOrdinal)),
                 DynamicRenderScene.ParticleKind.OPAQUE_BILLBOARD,
                 position.x, position.y, position.z, size, rgba8, 0,
@@ -321,7 +321,7 @@ final class VanillaCaptureSession {
                 if (start.equals(end)) {
                     continue;
                 }
-                pendingBeams.add(new DynamicRenderScene.Beam(
+                pendingBeams().add(new DynamicRenderScene.Beam(
                         owner.featurePrimitiveId(
                                 submission.kind.id,
                                 submission.ordinalForPart(Math.addExact(Math.multiplyExact(boxOrdinal, 12), edgeOrdinal))
@@ -347,7 +347,17 @@ final class VanillaCaptureSession {
             VanillaFeatureGeometryExtractor.CapturedMesh mesh,
             int packedLight
     ) {
+        captureMesh(submission, mesh, packedLight, "custom");
+    }
+
+    private void captureMesh(
+            FeatureSubmission submission,
+            VanillaFeatureGeometryExtractor.CapturedMesh mesh,
+            int packedLight,
+            String debugSuffix
+    ) {
         Objects.requireNonNull(submission, "submission");
+        Objects.requireNonNull(debugSuffix, "debugSuffix");
         if (mesh == null) {
             return;
         }
@@ -361,7 +371,7 @@ final class VanillaCaptureSession {
                 worldTransform(mesh.transform()),
                 faceMaterials,
                 packedLight,
-                owner.debugName() + "-custom"
+                owner.debugName() + "-" + debugSuffix
         ));
     }
 
@@ -387,7 +397,7 @@ final class VanillaCaptureSession {
             if (start.equals(end)) {
                 continue;
             }
-            pendingBeams.add(new DynamicRenderScene.Beam(
+            pendingBeams().add(new DynamicRenderScene.Beam(
                     owner.featurePrimitiveId(submission.kind.id, submission.ordinalForPart(segmentOrdinal)),
                     DynamicRenderScene.BeamKind.GENERIC,
                     start.x, start.y, start.z,
@@ -403,11 +413,40 @@ final class VanillaCaptureSession {
 
     CommitBatch snapshot() {
         return new CommitBatch(
-                List.copyOf(pendingPrimitives),
+                snapshotList(pendingPrimitives),
                 List.copyOf(pendingModelInstances),
-                List.copyOf(pendingParticles),
-                List.copyOf(pendingBeams)
+                snapshotList(pendingParticles),
+                snapshotList(pendingBeams)
         );
+    }
+
+    private int pendingPrimitiveCount() {
+        return pendingPrimitives == null ? 0 : pendingPrimitives.size();
+    }
+
+    private List<DynamicRenderScene.DynamicPrimitive> pendingPrimitives() {
+        if (pendingPrimitives == null) {
+            pendingPrimitives = new ArrayList<>();
+        }
+        return pendingPrimitives;
+    }
+
+    private List<DynamicRenderScene.BillboardParticle> pendingParticles() {
+        if (pendingParticles == null) {
+            pendingParticles = new ArrayList<>();
+        }
+        return pendingParticles;
+    }
+
+    private List<DynamicRenderScene.Beam> pendingBeams() {
+        if (pendingBeams == null) {
+            pendingBeams = new ArrayList<>();
+        }
+        return pendingBeams;
+    }
+
+    private static <T> List<T> snapshotList(List<T> values) {
+        return values == null || values.isEmpty() ? List.of() : List.copyOf(values);
     }
 
     private List<DynamicMeshInstance.FaceMaterial> applyCaptureMode(
@@ -446,7 +485,7 @@ final class VanillaCaptureSession {
     ) {
         return VanillaModelRenderStateAdapter.worldTransform(
                 submitTransform,
-                camera,
+                cameraSnapshot.camera(),
                 submitPrefix,
                 submitTransformSpace()
         );
@@ -485,6 +524,7 @@ final class VanillaCaptureSession {
 
     enum FeatureKind {
         ITEM(1),
+        MOVING_BLOCK(2),
         LEASH(3),
         SHAPE_OUTLINE(4),
         CUSTOM_GEOMETRY(5),
@@ -631,6 +671,9 @@ final class VanillaCaptureSession {
             }
             if (occurrence < 0) {
                 FeatureOccurrenceKey key = new FeatureOccurrenceKey(kind, submitOrder, classifier);
+                if (featureOccurrences == null) {
+                    featureOccurrences = new HashMap<>();
+                }
                 occurrence = featureOccurrences.getOrDefault(key, 0);
                 featureOccurrences.put(key, Math.addExact(occurrence, 1));
             }
@@ -684,7 +727,7 @@ final class VanillaCaptureSession {
             }
             long primitiveId = session.owner.modelPrimitiveId(modelOrdinal, cubeOrdinal);
             if (session.legacyTestSink) {
-                session.pendingPrimitives.add(new DynamicRenderScene.DynamicPrimitive(
+                session.pendingPrimitives().add(new DynamicRenderScene.DynamicPrimitive(
                         primitiveId,
                         session.owner.primitiveKind(),
                         DynamicRenderScene.PrimitiveGeometryKind.MODEL,

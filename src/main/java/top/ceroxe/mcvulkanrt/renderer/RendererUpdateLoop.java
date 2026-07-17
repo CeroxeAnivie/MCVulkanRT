@@ -108,11 +108,11 @@ public final class RendererUpdateLoop implements AutoCloseable {
     private final AtomicReference<VanillaLightmapState> latestVanillaLightmapState =
             new AtomicReference<>(VanillaLightmapState.unknown());
     private final DynamicRenderSceneCollector dynamicSceneCollector = new DynamicRenderSceneCollector();
+    private final DynamicScenePublicationState dynamicScenePublicationState = new DynamicScenePublicationState();
     private final AtomicLong submittedDynamicScenes = new AtomicLong();
     private final AtomicLong submittedDynamicFacts = new AtomicLong();
     private final AtomicLong drainedDynamicScenes = new AtomicLong();
     private final AtomicLong drainedDynamicElements = new AtomicLong();
-    private long lastDrainedLightmapRevision;
 
     public RendererUpdateLoop(
             SceneDatabase sceneDatabase,
@@ -544,9 +544,9 @@ public final class RendererUpdateLoop implements AutoCloseable {
         sectionBuildGenerations.clear();
         pendingDynamicScene.set(DynamicRenderScene.empty());
         dynamicSceneCollector.reset();
+        dynamicScenePublicationState.reset();
         latestFrameState.set(RendererFrameState.unavailable());
         latestVanillaLightmapState.set(VanillaLightmapState.unknown());
-        lastDrainedLightmapRevision = 0L;
     }
 
     private DynamicRenderScene drainDynamicScene(RendererFrameState frameState) {
@@ -554,33 +554,17 @@ public final class RendererUpdateLoop implements AutoCloseable {
         DynamicRenderScene directScene = pendingDynamicScene.getAndSet(DynamicRenderScene.empty());
         if (directScene.hasSceneUpdate()) {
             dynamicSceneCollector.discardPending();
-            DynamicRenderScene merged = directScene.lightmapState().known()
-                    ? directScene
-                    : directScene.withLightmapState(lightmapState);
-            lastDrainedLightmapRevision = Math.max(lastDrainedLightmapRevision, merged.lightmapState().revision());
+            DynamicRenderScene merged = dynamicScenePublicationState.publishSnapshot(directScene, lightmapState);
             dynamicSceneCollector.rememberRetainedRenderContent(merged.hasRenderContent());
             return merged;
         }
         DynamicRenderScene collectedScene = dynamicSceneCollector.drain(frameState);
         if (collectedScene.hasSceneUpdate()) {
-            DynamicRenderScene merged = collectedScene.withLightmapState(lightmapState);
-            lastDrainedLightmapRevision = Math.max(lastDrainedLightmapRevision, merged.lightmapState().revision());
+            DynamicRenderScene merged = dynamicScenePublicationState.publishSnapshot(collectedScene, lightmapState);
             dynamicSceneCollector.rememberRetainedRenderContent(merged.hasRenderContent());
             return merged;
         }
-        if (lightmapState.revision() > lastDrainedLightmapRevision) {
-            lastDrainedLightmapRevision = lightmapState.revision();
-            return new DynamicRenderScene(
-                    lightmapState.revision(),
-                    List.of(),
-                    List.of(),
-                    List.of(),
-                    List.of(),
-                    List.of(),
-                    lightmapState
-            );
-        }
-        return DynamicRenderScene.empty();
+        return dynamicScenePublicationState.publishLightmapUpdate(lightmapState);
     }
 
     public void updateFrameState(RendererFrameState frameState) {

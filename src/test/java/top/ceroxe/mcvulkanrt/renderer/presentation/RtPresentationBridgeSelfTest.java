@@ -1659,6 +1659,8 @@ public final class RtPresentationBridgeSelfTest {
         Set<SectionKey> firstBatch = epoch.bootstrapPrioritySectionKeys(false);
         require(firstBatch.equals(Set.of(committed, nearA, nearB)),
                 "a bounded successor must retain committed coverage and choose the nearest additions");
+        require(epoch.retainedSourceSectionKeys(false).equals(Set.of(nearA, nearB)),
+                "the bounded source cache must protect successor additions instead of re-pinning the already bound front");
 
         RendererViewState expandedWhilePending = RendererViewState.minecraft(
                 82L, frameState, List.of(committed, nearA, nearB, farA, farB, new SectionKey(3, 4, 0))

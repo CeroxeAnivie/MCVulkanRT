@@ -35,13 +35,13 @@ class _FakeProcess:
 
 
 class SmokeProcessLifecycleTest(unittest.TestCase):
-    def test_smoke_timeout_is_bounded_to_twenty_through_forty_five_seconds(self) -> None:
+    def test_smoke_timeout_is_bounded_to_twenty_through_one_hundred_twenty_seconds(self) -> None:
         run_mc_smoke.validate_smoke_timeout(20.0, False)
-        run_mc_smoke.validate_smoke_timeout(45.0, False)
-        with self.assertRaisesRegex(SystemExit, "within 20..45"):
+        run_mc_smoke.validate_smoke_timeout(120.0, False)
+        with self.assertRaisesRegex(SystemExit, "within 20..120"):
             run_mc_smoke.validate_smoke_timeout(19.999, False)
-        with self.assertRaisesRegex(SystemExit, "within 20..45"):
-            run_mc_smoke.validate_smoke_timeout(45.001, False)
+        with self.assertRaisesRegex(SystemExit, "within 20..120"):
+            run_mc_smoke.validate_smoke_timeout(120.001, False)
         run_mc_smoke.validate_smoke_timeout(120.0, True)
 
     def test_explicit_leave_running_policy_never_signals_the_launched_client(self) -> None:
@@ -377,7 +377,8 @@ class WorldWarmupBoundaryTest(unittest.TestCase):
             + ", totalUs=99000}, bridge{seq=" + str(200 + sample)
             + ", residentFlushUs=0}, native{totalUs=23}, rtRuntimeActivity{frameDispatches=1}, "
             + "dynamicGeneration{observedScene=41, activeBlas=7, activeTopology=5, activeGeometry=3, "
-            + "pendingBuild=false, boundTlas=7, boundTopology=5, boundGeometry=3, descriptor=9, "
+            + "residency={pending=0, queued=0, inactiveSlots=0, replacementSlots=0}, "
+            + "boundTlas=7, boundTopology=5, boundGeometry=3, descriptor=9, "
             + "pipelineScene=41, dispatchedScene=41, completedScene=41}, presentation{blits=1}"
             for sample in range(1, 9)
         )

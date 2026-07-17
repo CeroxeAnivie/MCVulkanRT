@@ -30,6 +30,7 @@ public final class RtDynamicTlasCache implements AutoCloseable {
     private final RtCommandContext commandContext;
     private final int scratchAlignmentBytes;
     private final long placeholderBlasDeviceAddress;
+    private final RtAccelerationStructure.TlasInstance inactiveInstance;
     /** Descriptor-visible TLAS. Only {@link #commitBound(Update, long)} may replace it. */
     private RtAccelerationStructure active;
     private Pending pending;
@@ -65,14 +66,82 @@ public final class RtDynamicTlasCache implements AutoCloseable {
         this.commandContext = Objects.requireNonNull(commandContext, "commandContext");
         this.scratchAlignmentBytes = scratchAlignmentBytes;
         this.placeholderBlasDeviceAddress = placeholderBlasDeviceAddress;
+        this.inactiveInstance = RtAccelerationStructure.TlasInstance.inactive(placeholderBlasDeviceAddress);
     }
 
-    public synchronized Update process(RtDynamicBlasCache.TlasBuildInput input) {
+    public synchronized Update process(RtDynamicInstanceSnapshot input) {
+        return process(input, TRANSFORM_ONLY_UPDATE_INTERVAL_NANOS);
+    }
+
+    /**
+     * Polls GPU completion without constructing the heavyweight physical-slot snapshot.
+     * A topology/geometry-stale candidate was never descriptor-visible and can be
+     * discarded immediately; transform lag is safe and will be coalesced after bind.
+     */
+    public synchronized Update pollCompletedCandidate(RtDynamicInstanceStats input) {
         Objects.requireNonNull(input, "input");
         if (closed) {
             throw new IllegalStateException("dynamic TLAS cache is closed");
         }
-        int candidateLayoutHash = layoutHash(input.instances());
+        pollCompletedCandidate();
+        if (candidate != null
+                && (candidate.topologyRevision() != input.topologyRevision()
+                || candidate.geometryRevision() != input.geometryRevision())) {
+            discardCandidate();
+        }
+        return candidate;
+    }
+
+    /** Returns whether the caller must materialize the full persistent instance table. */
+    public synchronized boolean snapshotRequired(RtDynamicInstanceStats input) {
+        return snapshotRequired(input, TRANSFORM_ONLY_UPDATE_INTERVAL_NANOS);
+    }
+
+    /** Returns whether the caller must materialize the full persistent instance table. */
+    public synchronized boolean snapshotRequired(
+            RtDynamicInstanceStats input,
+            long transformOnlyUpdateIntervalNanos
+    ) {
+        Objects.requireNonNull(input, "input");
+        if (transformOnlyUpdateIntervalNanos <= 0L) {
+            throw new IllegalArgumentException("transform-only update interval must be positive");
+        }
+        if (closed) {
+            throw new IllegalStateException("dynamic TLAS cache is closed");
+        }
+        return shouldMaterializeSnapshot(
+                pending != null,
+                candidate != null,
+                active != null,
+                input.revision(),
+                builtRevision,
+                input.topologyRevision(),
+                builtTopologyRevision,
+                input.geometryRevision(),
+                builtGeometryRevision,
+                input.transformRevision(),
+                builtTransformRevision,
+                System.nanoTime(),
+                nextTransformOnlyUpdateNanos
+        );
+    }
+
+    /**
+     * Advances completed work on every call while coalescing only transform-only successors.
+     * Topology and geometry changes remain immediate correctness barriers.
+     */
+    public synchronized Update process(
+            RtDynamicInstanceSnapshot input,
+            long transformOnlyUpdateIntervalNanos
+    ) {
+        Objects.requireNonNull(input, "input");
+        if (transformOnlyUpdateIntervalNanos <= 0L) {
+            throw new IllegalArgumentException("transform-only update interval must be positive");
+        }
+        if (closed) {
+            throw new IllegalStateException("dynamic TLAS cache is closed");
+        }
+        int candidateLayoutHash = instanceLayoutHash(input.instances());
         pollCompletedCandidate();
         if (candidate != null && candidate.instanceLayoutHash() != candidateLayoutHash) {
             /* The candidate was never published, so the active descriptor owner remains valid. */
@@ -81,12 +150,22 @@ public final class RtDynamicTlasCache implements AutoCloseable {
         if (candidate != null) {
             return candidate;
         }
-        if (isTransformOnlySuccessor(input, candidateLayoutHash)
-                && System.nanoTime() < nextTransformOnlyUpdateNanos) {
+        boolean transformOnlySuccessor = isTransformOnlySuccessor(input, candidateLayoutHash);
+        long nowNanos = System.nanoTime();
+        if (shouldDeferTransformOnlyUpdate(
+                transformOnlySuccessor,
+                nowNanos,
+                nextTransformOnlyUpdateNanos
+        )) {
             return null;
         }
-        if (pending != null || input.pendingBuild()
-                || (input.revision() == builtRevision && candidateLayoutHash == builtInstanceLayoutHash)) {
+        if (!shouldSubmitSnapshot(
+                pending != null,
+                input.revision(),
+                builtRevision,
+                candidateLayoutHash,
+                builtInstanceLayoutHash
+        )) {
             return null;
         }
         List<RtAccelerationStructure.TlasInstance> instances = new ArrayList<>(input.instances());
@@ -94,7 +173,7 @@ public final class RtDynamicTlasCache implements AutoCloseable {
         /* The input already owns stable physical slots, including inactive holes. */
         int nextCapacity = RtWorldTlasCache.persistentInstanceCapacity(Math.max(1, instances.size()), capacity);
         while (instances.size() < nextCapacity) {
-            instances.add(RtAccelerationStructure.TlasInstance.inactive(placeholderBlasDeviceAddress));
+            instances.add(inactiveInstance);
         }
         boolean update = active != null && nextCapacity == capacity;
         RtAccelerationStructure.WorldTlasBuildSubmission submission = update
@@ -110,8 +189,8 @@ public final class RtDynamicTlasCache implements AutoCloseable {
         }
         inputInstances += activeInstances;
         physicalInstances += nextCapacity;
-        if (isTransformOnlySuccessor(input, candidateLayoutHash)) {
-            nextTransformOnlyUpdateNanos = System.nanoTime() + TRANSFORM_ONLY_UPDATE_INTERVAL_NANOS;
+        if (transformOnlySuccessor) {
+            nextTransformOnlyUpdateNanos = nowNanos + transformOnlyUpdateIntervalNanos;
         } else {
             nextTransformOnlyUpdateNanos = 0L;
         }
@@ -209,7 +288,8 @@ public final class RtDynamicTlasCache implements AutoCloseable {
         }
     }
 
-    private static int layoutHash(List<RtAccelerationStructure.TlasInstance> instances) {
+    static int instanceLayoutHash(List<RtAccelerationStructure.TlasInstance> instances) {
+        Objects.requireNonNull(instances, "instances");
         int result = 1;
         for (RtAccelerationStructure.TlasInstance instance : instances) {
             result = 31 * result + instance.customIndex();
@@ -218,8 +298,66 @@ public final class RtDynamicTlasCache implements AutoCloseable {
         return result;
     }
 
+    static boolean shouldSubmitSnapshot(
+            boolean submissionPending,
+            long snapshotRevision,
+            long builtRevision,
+            int snapshotLayoutHash,
+            int builtLayoutHash
+    ) {
+        if (snapshotRevision < 0L || builtRevision < -1L) {
+            throw new IllegalArgumentException("dynamic TLAS revisions are invalid");
+        }
+        return !submissionPending
+                && (snapshotRevision != builtRevision || snapshotLayoutHash != builtLayoutHash);
+    }
+
+    static boolean shouldDeferTransformOnlyUpdate(
+            boolean transformOnlySuccessor,
+            long nowNanos,
+            long nextUpdateNanos
+    ) {
+        /* nanoTime deadlines are compared by subtraction so wraparound remains well-defined. */
+        return transformOnlySuccessor && nowNanos - nextUpdateNanos < 0L;
+    }
+
+    static boolean shouldMaterializeSnapshot(
+            boolean submissionPending,
+            boolean candidatePresent,
+            boolean activePresent,
+            long inputRevision,
+            long builtRevision,
+            long inputTopologyRevision,
+            long builtTopologyRevision,
+            long inputGeometryRevision,
+            long builtGeometryRevision,
+            long inputTransformRevision,
+            long builtTransformRevision,
+            long nowNanos,
+            long nextTransformUpdateNanos
+    ) {
+        if (inputRevision < 0L || builtRevision < -1L
+                || inputTopologyRevision < 0L || builtTopologyRevision < -1L
+                || inputGeometryRevision < 0L || builtGeometryRevision < -1L
+                || inputTransformRevision < 0L || builtTransformRevision < -1L) {
+            throw new IllegalArgumentException("dynamic TLAS scheduler revisions are invalid");
+        }
+        if (submissionPending || candidatePresent || inputRevision == builtRevision) {
+            return false;
+        }
+        boolean transformOnlySuccessor = activePresent
+                && inputTopologyRevision == builtTopologyRevision
+                && inputGeometryRevision == builtGeometryRevision
+                && inputTransformRevision != builtTransformRevision;
+        return !shouldDeferTransformOnlyUpdate(
+                transformOnlySuccessor,
+                nowNanos,
+                nextTransformUpdateNanos
+        );
+    }
+
     private boolean isTransformOnlySuccessor(
-            RtDynamicBlasCache.TlasBuildInput input,
+            RtDynamicInstanceSnapshot input,
             int candidateLayoutHash
     ) {
         return active != null

@@ -1,9 +1,12 @@
 package top.ceroxe.mcvulkanrt.renderer.presentation;
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import net.minecraft.core.SectionPos;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
 
+import java.util.AbstractSet;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -132,14 +135,18 @@ public final class RtStableSceneCoverage {
         private Decision(boolean publish, List<SectionKey> coverage, boolean resetGeneration, String reason) {
             this.publish = publish;
             this.coverage = List.copyOf(Objects.requireNonNull(coverage, "coverage"));
-            this.membership = this.coverage.isEmpty() ? Set.of() : Set.copyOf(this.coverage);
+            this.membership = this.coverage.isEmpty() ? Set.of() : new OrderedSectionMembership(this.coverage);
             this.resetGeneration = resetGeneration;
             this.reason = Objects.requireNonNull(reason, "reason");
             if (!publish && !this.coverage.isEmpty()) {
                 throw new IllegalArgumentException("held decision must not allocate coverage membership");
             }
-            if (publish && this.membership.size() != this.coverage.size()) {
-                throw new IllegalArgumentException("coverage must not contain duplicate section keys");
+            if (publish) {
+                for (int index = 1; index < this.coverage.size(); index++) {
+                    if (SECTION_ORDER.compare(this.coverage.get(index - 1), this.coverage.get(index)) >= 0) {
+                        throw new IllegalArgumentException("coverage must be strictly ordered without duplicates");
+                    }
+                }
             }
         }
 
@@ -169,6 +176,46 @@ public final class RtStableSceneCoverage {
 
         public String reason() {
             return reason;
+        }
+    }
+
+    /**
+     * Immutable set view over canonical coverage with an unboxed containment index.
+     *
+     * <p>The epoch performs many membership probes. A binary-search-only view
+     * moved cost from allocation to CPU, while {@code Set.copyOf} allocated an
+     * object table and repeatedly invoked record equality. Minecraft's packed
+     * section coordinate is the exact identity domain, so this index retains
+     * expected O(1) probes without allocating another graph of SectionKey nodes.</p>
+     */
+    private static final class OrderedSectionMembership extends AbstractSet<SectionKey> {
+        private final List<SectionKey> orderedKeys;
+        private final LongOpenHashSet packedKeys;
+
+        private OrderedSectionMembership(List<SectionKey> orderedKeys) {
+            this.orderedKeys = orderedKeys;
+            this.packedKeys = new LongOpenHashSet(orderedKeys.size());
+            for (SectionKey key : orderedKeys) {
+                packedKeys.add(SectionPos.asLong(key.x(), key.y(), key.z()));
+            }
+        }
+
+        @Override
+        public java.util.Iterator<SectionKey> iterator() {
+            return orderedKeys.iterator();
+        }
+
+        @Override
+        public int size() {
+            return orderedKeys.size();
+        }
+
+        @Override
+        public boolean contains(Object candidate) {
+            if (!(candidate instanceof SectionKey key)) {
+                return false;
+            }
+            return packedKeys.contains(SectionPos.asLong(key.x(), key.y(), key.z()));
         }
     }
 }

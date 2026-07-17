@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer.rt;
 
 import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtFrameSnapshot;
+import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtGBufferSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.rt.runtime.GuardedRtCore;
 import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
 
@@ -69,6 +70,8 @@ public final class RtNativeMicroSceneSelfTest {
                             + ", png=" + SNAPSHOT_PATH
                             + ", expectedAtLeast=" + MIN_EXPECTED_FOREGROUND_PIXELS
             );
+            RtGBufferSnapshot gBuffer = runGBufferScene(capability);
+            assertCenterGBuffer(gBuffer);
             RtFrameSnapshot cameraProbeSnapshot = runCameraProbeScene(capability);
             writeSnapshotPng(cameraProbeSnapshot, CAMERA_PROBE_SNAPSHOT_PATH);
             require(
@@ -101,6 +104,42 @@ public final class RtNativeMicroSceneSelfTest {
                 capability,
                 buildPreparedMeshFrameUpdate(fullSectionPositiveZQuad(new SectionKey(0, 0, 0)), frameState(1L))
         );
+    }
+
+    private static RtGBufferSnapshot runGBufferScene(
+            VulkanRtCapabilityProbe.Result capability
+    ) throws InterruptedException {
+        try (GuardedRtCore rtCore = GuardedRtCore.isolatedHardwareTest()) {
+            rtCore.acceptCapability(capability);
+            require(rtCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES,
+                    "RT core did not open diagnostic G-buffer backend");
+            RendererFrameUpdate initial = buildPreparedMeshFrameUpdate(
+                    fullSectionPositiveZQuad(new SectionKey(0, 0, 0)), frameState(1L));
+            rtCore.acceptFrameUpdate(initial);
+            require(rtCore.requestGBufferCapture(), "diagnostic G-buffer request was rejected");
+            for (int frame = 2; frame <= MAX_PUMP_FRAMES + 1; frame++) {
+                rtCore.acceptFrameUpdate(RendererFrameUpdate.empty(
+                        emptyBatch(), copyFrameStateSequence(initial.frameState(), frame)));
+                RtGBufferSnapshot snapshot = rtCore.latestGBufferSnapshot();
+                if (snapshot != null) {
+                    return snapshot;
+                }
+                require(rtCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES,
+                        "RT core failed during diagnostic G-buffer capture: " + rtCore.summary().asLogFragment());
+                Thread.sleep(PUMP_SLEEP_MILLIS);
+            }
+            throw new AssertionError("diagnostic G-buffer did not complete: " + rtCore.summary().asLogFragment());
+        }
+    }
+
+    private static void assertCenterGBuffer(RtGBufferSnapshot snapshot) {
+        int center = (snapshot.height() / 2) * snapshot.width() + snapshot.width() / 2;
+        require(Float.isFinite(snapshot.depth()[center]) && snapshot.depth()[center] > 0.0F,
+                "center G-buffer depth must describe a real hit");
+        require(snapshot.materialIds()[center] != -1, "center G-buffer material must not be the miss sentinel");
+        require(snapshot.normalOct16()[center] == 0,
+                "center G-buffer normal must encode the fixture's +Z surface exactly");
+        require((snapshot.albedoRgba8()[center] & 0x00ff_ffff) != 0, "center G-buffer albedo must be populated");
     }
 
     private static RtFrameSnapshot runCameraProbeScene(
@@ -868,6 +907,7 @@ public final class RtNativeMicroSceneSelfTest {
     private static Map<String, String> installDiagnosticProperties() {
         Map<String, String> previous = new LinkedHashMap<>();
         set(previous, "mcvulkanrt.rt.output.readback.enabled", "true");
+        set(previous, "mcvulkanrt.oracleGBuffer.enabled", "true");
         set(previous, "mcvulkanrt.rt.output.readback.interval", "1");
         set(previous, "mcvulkanrt.rt.output.dispatchInterval", "1");
         set(previous, "mcvulkanrt.rt.output.width", Integer.toString(OUTPUT_SIZE));

@@ -8,6 +8,7 @@ import jdk.jfr.Name;
 import jdk.jfr.StackTrace;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionOracleRuntimeRecorder;
 
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
@@ -129,6 +130,31 @@ public final class RtSceneCausalityRecorder {
             long dynamicSceneRevision,
             int reasonCode
     ) {
+        recordPublication(
+                frameTransactionTraceId,
+                publicationGeneration,
+                descriptorGeneration,
+                worldTlasRevision,
+                dynamicTlasRevision,
+                dynamicSceneRevision,
+                reasonCode,
+                Map.of()
+        );
+    }
+
+    public static void recordPublication(
+            long frameTransactionTraceId,
+            long publicationGeneration,
+            long descriptorGeneration,
+            long worldTlasRevision,
+            long dynamicTlasRevision,
+            long dynamicSceneRevision,
+            int reasonCode,
+            Map<SectionKey, Long> sectionContentRevisions
+    ) {
+        SectionOracleRuntimeRecorder.recordPublication(
+                publicationGeneration, worldTlasRevision, sectionContentRevisions
+        );
         recordJoinEvent(
                 SCENE_PUBLISHED,
                 -1L,
@@ -154,6 +180,7 @@ public final class RtSceneCausalityRecorder {
             long dispatchSequence,
             int reasonCode
     ) {
+        SectionOracleRuntimeRecorder.recordDispatch(frameSequence, publicationGeneration);
         recordJoinEvent(
                 GPU_DISPATCH,
                 frameSequence,
@@ -193,6 +220,7 @@ public final class RtSceneCausalityRecorder {
 
     /** Starts a new smoke evidence window without clearing or allocating the ring. */
     public static void reset() {
+        SectionOracleRuntimeRecorder.reset();
         if (!ENABLED) {
             return;
         }
@@ -218,6 +246,11 @@ public final class RtSceneCausalityRecorder {
             long value,
             int flags
     ) {
+        if (stage == BLAS_ACTIVE) {
+            SectionOracleRuntimeRecorder.recordBlasActive(key, contentRevision, generation);
+        } else if (stage == SECTION_TLAS_BOUND) {
+            SectionOracleRuntimeRecorder.recordTlasBound(key, contentRevision, generation);
+        }
         if (!ENABLED || key == null) {
             return;
         }
@@ -232,6 +265,11 @@ public final class RtSceneCausalityRecorder {
     }
 
     public static void recordFrame(int stage, long frameSequence, long relatedRevision, long value, int flags) {
+        if (stage == MINECRAFT_TAKEOVER_ACCEPTED || stage == MINECRAFT_TAKEOVER_REJECTED) {
+            SectionOracleRuntimeRecorder.recordPresentation(
+                    frameSequence, stage == MINECRAFT_TAKEOVER_ACCEPTED
+            );
+        }
         if (!ENABLED) {
             return;
         }

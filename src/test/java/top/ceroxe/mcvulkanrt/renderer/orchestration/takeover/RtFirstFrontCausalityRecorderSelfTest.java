@@ -9,7 +9,37 @@ public final class RtFirstFrontCausalityRecorderSelfTest {
 
     public static void main(String[] args) {
         recordsCorrelatedStagesAndDumpsOnlyOnce();
+        boundsTextEvidenceWithoutDroppingExactStageCausality();
+        recordsVisibleAuthorityAsOneBoundedBatch();
         System.out.println("RtFirstFrontCausalityRecorderSelfTest passed");
+    }
+
+    private static void recordsVisibleAuthorityAsOneBoundedBatch() {
+        RtFirstFrontCausalityRecorder.reset();
+        java.util.ArrayList<SectionKey> visible = new java.util.ArrayList<>();
+        for (int index = 0; index < 96; index++) {
+            visible.add(new SectionKey(index, 0, 0));
+        }
+        RtFirstFrontCausalityRecorder.recordVisibleAuthority(96, visible, java.util.Set.copyOf(visible));
+        require(RtFirstFrontCausalityRecorder.recordedTextEventCountForTesting() == 64,
+                "visible authority must fill but never exceed the fixed text window");
+        require(RtFirstFrontCausalityRecorder.omittedTextEventCountForTesting() == 33L,
+                "visible authority must account for its lifecycle plus every omitted section in one batch");
+    }
+
+    private static void boundsTextEvidenceWithoutDroppingExactStageCausality() {
+        RtFirstFrontCausalityRecorder.reset();
+        for (int index = 0; index < 96; index++) {
+            RtFirstFrontCausalityRecorder.recordSectionKey(
+                    "cpuTicket",
+                    new SectionKey(index, 0, 0),
+                    "queue=foreground"
+            );
+        }
+        require(RtFirstFrontCausalityRecorder.recordedTextEventCountForTesting() == 64,
+                "first-front text evidence must retain only its fixed 64-event window");
+        require(RtFirstFrontCausalityRecorder.omittedTextEventCountForTesting() == 32L,
+                "records beyond the text window must be counted rather than overwriting first-front evidence");
     }
 
     private static void recordsCorrelatedStagesAndDumpsOnlyOnce() {

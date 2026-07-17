@@ -33,12 +33,29 @@ public record SectionTriangleMesh(
         int[] faceUv2,
         int[] faceUv3,
         byte[] faceTintFlags,
-        byte[] faceAlphaCutoutFlags
+        byte[] faceAlphaCutoutFlags,
+        byte[] faceRenderLayers,
+        short[] faceSourceBlockIndices,
+        int[] faceTintIndices,
+        int[] faceFluidTypeIds,
+        short[] faceFluidFlowX,
+        short[] faceFluidFlowZ,
+        byte[] faceFluidOverlayFlags,
+        short[] faceFluidHeight0,
+        short[] faceFluidHeight1,
+        short[] faceFluidHeight2,
+        short[] faceFluidHeight3
 ) {
     private static final int COMPONENTS_PER_VERTEX = 3;
     private static final int VERTICES_PER_FACE = 4;
     private static final int INDICES_PER_FACE = 6;
     public static final int POSITION_SCALE = 1024;
+    public static final short UNKNOWN_SOURCE_BLOCK_INDEX = -1;
+    public static final int UNKNOWN_TINT_INDEX = Integer.MIN_VALUE;
+    public static final int NO_TINT_INDEX = -1;
+    public static final int UNKNOWN_FLUID_TYPE_ID = SectionFace.UNKNOWN_FLUID_TYPE_ID;
+    public static final short UNKNOWN_FLUID_SEMANTIC = Short.MIN_VALUE;
+    public static final byte UNKNOWN_FLUID_OVERLAY = -1;
 
     public SectionTriangleMesh {
         key = Objects.requireNonNull(key, "key");
@@ -61,6 +78,27 @@ public record SectionTriangleMesh(
         faceUv3 = copyIntArray(faceUv3, "faceUv3", faceBlockStateIds.length);
         faceTintFlags = copyByteArray(faceTintFlags, "faceTintFlags", faceBlockStateIds.length);
         faceAlphaCutoutFlags = copyByteArray(faceAlphaCutoutFlags, "faceAlphaCutoutFlags", faceBlockStateIds.length);
+        faceRenderLayers = copyByteArray(faceRenderLayers, "faceRenderLayers", faceBlockStateIds.length);
+        faceSourceBlockIndices = copyShortArray(
+                faceSourceBlockIndices, "faceSourceBlockIndices", faceBlockStateIds.length
+        );
+        faceTintIndices = copyIntArray(faceTintIndices, "faceTintIndices", faceBlockStateIds.length);
+        faceFluidTypeIds = copyIntArray(faceFluidTypeIds, "faceFluidTypeIds", faceBlockStateIds.length);
+        faceFluidFlowX = copyShortArray(faceFluidFlowX, "faceFluidFlowX", faceBlockStateIds.length);
+        faceFluidFlowZ = copyShortArray(faceFluidFlowZ, "faceFluidFlowZ", faceBlockStateIds.length);
+        faceFluidOverlayFlags = copyByteArray(
+                faceFluidOverlayFlags, "faceFluidOverlayFlags", faceBlockStateIds.length
+        );
+        faceFluidHeight0 = copyShortArray(faceFluidHeight0, "faceFluidHeight0", faceBlockStateIds.length);
+        faceFluidHeight1 = copyShortArray(faceFluidHeight1, "faceFluidHeight1", faceBlockStateIds.length);
+        faceFluidHeight2 = copyShortArray(faceFluidHeight2, "faceFluidHeight2", faceBlockStateIds.length);
+        faceFluidHeight3 = copyShortArray(faceFluidHeight3, "faceFluidHeight3", faceBlockStateIds.length);
+        validateRenderLayers(faceRenderLayers, faceAlphaCutoutFlags);
+        validateSourceBlockIndices(faceSourceBlockIndices);
+        validateSemanticFields(
+                faceTintIndices, faceFluidTypeIds, faceFluidFlowX, faceFluidFlowZ,
+                faceFluidOverlayFlags, faceFluidHeight0, faceFluidHeight1, faceFluidHeight2, faceFluidHeight3
+        );
 
         if (vertexPositions.length % COMPONENTS_PER_VERTEX != 0) {
             throw new IllegalArgumentException("vertexPositions length must be divisible by " + COMPONENTS_PER_VERTEX);
@@ -78,6 +116,55 @@ public record SectionTriangleMesh(
         }
         validateIndices(indices, vertexCount);
         validateTextureIds(faceTextureIds);
+    }
+
+    /**
+     * Compatibility constructor for pre-oracle mesh producers.
+     *
+     * <p>Those producers never observed the new semantic facts, so this path
+     * marks them unavailable instead of inventing values that could create a
+     * false Vanilla/RT match.</p>
+     */
+    public SectionTriangleMesh(
+            SectionKey key,
+            short[] vertexPositions,
+            int[] indices,
+            int[] faceBlockStateIds,
+            byte[] faceFluidAmounts,
+            byte[] faceDirections,
+            int[] faceMapColors,
+            int[] faceVertexLighting0,
+            int[] faceVertexLighting1,
+            int[] faceVertexLighting2,
+            int[] faceVertexLighting3,
+            byte[] faceLightEmissions,
+            byte[] faceMaterialFlags,
+            int[] faceTextureIds,
+            int[] faceUv0,
+            int[] faceUv1,
+            int[] faceUv2,
+            int[] faceUv3,
+            byte[] faceTintFlags,
+            byte[] faceAlphaCutoutFlags,
+            byte[] faceRenderLayers,
+            short[] faceSourceBlockIndices
+    ) {
+        this(
+                key, vertexPositions, indices, faceBlockStateIds, faceFluidAmounts, faceDirections,
+                faceMapColors, faceVertexLighting0, faceVertexLighting1, faceVertexLighting2,
+                faceVertexLighting3, faceLightEmissions, faceMaterialFlags, faceTextureIds,
+                faceUv0, faceUv1, faceUv2, faceUv3, faceTintFlags, faceAlphaCutoutFlags,
+                faceRenderLayers, faceSourceBlockIndices,
+                unknownIntValues(faceBlockStateIds.length, UNKNOWN_TINT_INDEX),
+                unknownIntValues(faceBlockStateIds.length, UNKNOWN_FLUID_TYPE_ID),
+                unknownShortValues(faceBlockStateIds.length),
+                unknownShortValues(faceBlockStateIds.length),
+                unknownOverlayValues(faceBlockStateIds.length),
+                unknownShortValues(faceBlockStateIds.length),
+                unknownShortValues(faceBlockStateIds.length),
+                unknownShortValues(faceBlockStateIds.length),
+                unknownShortValues(faceBlockStateIds.length)
+        );
     }
 
     public SectionTriangleMesh(
@@ -108,7 +195,9 @@ public record SectionTriangleMesh(
                 defaultUv2(faceBlockStateIds.length),
                 defaultUv3(faceBlockStateIds.length),
                 new byte[faceBlockStateIds.length],
-                new byte[faceBlockStateIds.length]
+                new byte[faceBlockStateIds.length],
+                defaultRenderLayers(defaultMaterialFlags(faceBlockStateIds, faceFluidAmounts), new byte[faceBlockStateIds.length]),
+                unknownSourceBlockIndices(faceBlockStateIds.length)
         );
     }
 
@@ -143,7 +232,9 @@ public record SectionTriangleMesh(
                 defaultUv2(faceBlockStateIds.length),
                 defaultUv3(faceBlockStateIds.length),
                 new byte[faceBlockStateIds.length],
-                new byte[faceBlockStateIds.length]
+                new byte[faceBlockStateIds.length],
+                defaultRenderLayers(faceMaterialFlags, new byte[faceBlockStateIds.length]),
+                unknownSourceBlockIndices(faceBlockStateIds.length)
         );
     }
 
@@ -185,7 +276,89 @@ public record SectionTriangleMesh(
                 faceUv2,
                 faceUv3,
                 faceTintFlags,
-                faceAlphaCutoutFlags
+                faceAlphaCutoutFlags,
+                defaultRenderLayers(faceMaterialFlags, faceAlphaCutoutFlags),
+                unknownSourceBlockIndices(faceBlockStateIds.length)
+        );
+    }
+
+    public SectionTriangleMesh(
+            SectionKey key,
+            short[] vertexPositions,
+            int[] indices,
+            int[] faceBlockStateIds,
+            byte[] faceFluidAmounts,
+            byte[] faceDirections,
+            int[] faceMapColors,
+            int[] faceVertexLighting0,
+            int[] faceVertexLighting1,
+            int[] faceVertexLighting2,
+            int[] faceVertexLighting3,
+            byte[] faceLightEmissions,
+            byte[] faceMaterialFlags,
+            int[] faceTextureIds,
+            int[] faceUv0,
+            int[] faceUv1,
+            int[] faceUv2,
+            int[] faceUv3,
+            byte[] faceTintFlags,
+            byte[] faceAlphaCutoutFlags
+    ) {
+        this(
+                key,
+                vertexPositions,
+                indices,
+                faceBlockStateIds,
+                faceFluidAmounts,
+                faceDirections,
+                faceMapColors,
+                faceVertexLighting0,
+                faceVertexLighting1,
+                faceVertexLighting2,
+                faceVertexLighting3,
+                faceLightEmissions,
+                faceMaterialFlags,
+                faceTextureIds,
+                faceUv0,
+                faceUv1,
+                faceUv2,
+                faceUv3,
+                faceTintFlags,
+                faceAlphaCutoutFlags,
+                defaultRenderLayers(faceMaterialFlags, faceAlphaCutoutFlags),
+                unknownSourceBlockIndices(faceBlockStateIds.length)
+        );
+    }
+
+    public SectionTriangleMesh(
+            SectionKey key,
+            short[] vertexPositions,
+            int[] indices,
+            int[] faceBlockStateIds,
+            byte[] faceFluidAmounts,
+            byte[] faceDirections,
+            int[] faceMapColors,
+            int[] faceVertexLighting0,
+            int[] faceVertexLighting1,
+            int[] faceVertexLighting2,
+            int[] faceVertexLighting3,
+            byte[] faceLightEmissions,
+            byte[] faceMaterialFlags,
+            int[] faceTextureIds,
+            int[] faceUv0,
+            int[] faceUv1,
+            int[] faceUv2,
+            int[] faceUv3,
+            byte[] faceTintFlags,
+            byte[] faceAlphaCutoutFlags,
+            byte[] faceRenderLayers
+    ) {
+        this(
+                key, vertexPositions, indices, faceBlockStateIds, faceFluidAmounts, faceDirections,
+                faceMapColors, faceVertexLighting0, faceVertexLighting1, faceVertexLighting2,
+                faceVertexLighting3, faceLightEmissions, faceMaterialFlags, faceTextureIds,
+                faceUv0, faceUv1, faceUv2, faceUv3, faceTintFlags, faceAlphaCutoutFlags,
+                faceRenderLayers, unknownSourceBlockIndices(faceBlockStateIds.length)
         );
     }
 
@@ -224,7 +397,16 @@ public record SectionTriangleMesh(
                 + Integer.BYTES * faceUv2.length
                 + Integer.BYTES * faceUv3.length
                 + faceTintFlags.length
-                + faceAlphaCutoutFlags.length;
+                + faceAlphaCutoutFlags.length
+                + faceRenderLayers.length
+                + Short.BYTES * faceSourceBlockIndices.length
+                + Integer.BYTES * faceTintIndices.length
+                + Integer.BYTES * faceFluidTypeIds.length
+                + Short.BYTES * faceFluidFlowX.length
+                + Short.BYTES * faceFluidFlowZ.length
+                + faceFluidOverlayFlags.length
+                + Short.BYTES * (faceFluidHeight0.length + faceFluidHeight1.length
+                + faceFluidHeight2.length + faceFluidHeight3.length);
     }
 
     public boolean hasAlphaCutoutFaces() {
@@ -327,6 +509,53 @@ public record SectionTriangleMesh(
     public boolean faceAlphaCutout(int faceIndex) {
         validateFaceIndex(faceIndex);
         return faceAlphaCutoutFlags[faceIndex] != 0;
+    }
+
+    public int faceRenderLayer(int faceIndex) {
+        validateFaceIndex(faceIndex);
+        return Byte.toUnsignedInt(faceRenderLayers[faceIndex]);
+    }
+
+    public int faceSourceBlockIndex(int faceIndex) {
+        validateFaceIndex(faceIndex);
+        return faceSourceBlockIndices[faceIndex];
+    }
+
+    public int faceTintIndex(int faceIndex) {
+        validateFaceIndex(faceIndex);
+        return faceTintIndices[faceIndex];
+    }
+
+    public int faceFluidTypeId(int faceIndex) {
+        validateFaceIndex(faceIndex);
+        return faceFluidTypeIds[faceIndex];
+    }
+
+    public int faceFluidFlowX(int faceIndex) {
+        validateFaceIndex(faceIndex);
+        return semanticShort(faceFluidFlowX[faceIndex]);
+    }
+
+    public int faceFluidFlowZ(int faceIndex) {
+        validateFaceIndex(faceIndex);
+        return semanticShort(faceFluidFlowZ[faceIndex]);
+    }
+
+    public int faceFluidOverlay(int faceIndex) {
+        validateFaceIndex(faceIndex);
+        return faceFluidOverlayFlags[faceIndex];
+    }
+
+    public int faceFluidHeight(int faceIndex, int vertexIndex) {
+        validateFaceIndex(faceIndex);
+        short value = switch (vertexIndex) {
+            case 0 -> faceFluidHeight0[faceIndex];
+            case 1 -> faceFluidHeight1[faceIndex];
+            case 2 -> faceFluidHeight2[faceIndex];
+            case 3 -> faceFluidHeight3[faceIndex];
+            default -> throw new IllegalArgumentException("vertexIndex outside quad range: " + vertexIndex);
+        };
+        return semanticShort(value);
     }
 
     public List<SectionTriangleMesh> splitByAlphaCutout() {
@@ -435,6 +664,17 @@ public record SectionTriangleMesh(
         int[] copiedUv3 = new int[copiedFaceCount];
         byte[] copiedTintFlags = new byte[copiedFaceCount];
         byte[] copiedAlphaCutoutFlags = new byte[copiedFaceCount];
+        byte[] copiedRenderLayers = new byte[copiedFaceCount];
+        short[] copiedSourceBlockIndices = new short[copiedFaceCount];
+        int[] copiedTintIndices = new int[copiedFaceCount];
+        int[] copiedFluidTypeIds = new int[copiedFaceCount];
+        short[] copiedFluidFlowX = new short[copiedFaceCount];
+        short[] copiedFluidFlowZ = new short[copiedFaceCount];
+        byte[] copiedFluidOverlayFlags = new byte[copiedFaceCount];
+        short[] copiedFluidHeight0 = new short[copiedFaceCount];
+        short[] copiedFluidHeight1 = new short[copiedFaceCount];
+        short[] copiedFluidHeight2 = new short[copiedFaceCount];
+        short[] copiedFluidHeight3 = new short[copiedFaceCount];
 
         int targetFace = 0;
         for (int sourceFace = 0; sourceFace < faceCount(); sourceFace++) {
@@ -483,6 +723,17 @@ public record SectionTriangleMesh(
             copiedUv3[targetFace] = faceUv3[sourceFace];
             copiedTintFlags[targetFace] = faceTintFlags[sourceFace];
             copiedAlphaCutoutFlags[targetFace] = faceAlphaCutoutFlags[sourceFace];
+            copiedRenderLayers[targetFace] = faceRenderLayers[sourceFace];
+            copiedSourceBlockIndices[targetFace] = faceSourceBlockIndices[sourceFace];
+            copiedTintIndices[targetFace] = faceTintIndices[sourceFace];
+            copiedFluidTypeIds[targetFace] = faceFluidTypeIds[sourceFace];
+            copiedFluidFlowX[targetFace] = faceFluidFlowX[sourceFace];
+            copiedFluidFlowZ[targetFace] = faceFluidFlowZ[sourceFace];
+            copiedFluidOverlayFlags[targetFace] = faceFluidOverlayFlags[sourceFace];
+            copiedFluidHeight0[targetFace] = faceFluidHeight0[sourceFace];
+            copiedFluidHeight1[targetFace] = faceFluidHeight1[sourceFace];
+            copiedFluidHeight2[targetFace] = faceFluidHeight2[sourceFace];
+            copiedFluidHeight3[targetFace] = faceFluidHeight3[sourceFace];
             targetFace++;
         }
 
@@ -509,7 +760,18 @@ public record SectionTriangleMesh(
                 copiedUv2,
                 copiedUv3,
                 copiedTintFlags,
-                copiedAlphaCutoutFlags
+                copiedAlphaCutoutFlags,
+                copiedRenderLayers,
+                copiedSourceBlockIndices,
+                copiedTintIndices,
+                copiedFluidTypeIds,
+                copiedFluidFlowX,
+                copiedFluidFlowZ,
+                copiedFluidOverlayFlags,
+                copiedFluidHeight0,
+                copiedFluidHeight1,
+                copiedFluidHeight2,
+                copiedFluidHeight3
         );
     }
 
@@ -616,8 +878,163 @@ public record SectionTriangleMesh(
         return Arrays.copyOf(faceAlphaCutoutFlags, faceAlphaCutoutFlags.length);
     }
 
+    @Override
+    public byte[] faceRenderLayers() {
+        return Arrays.copyOf(faceRenderLayers, faceRenderLayers.length);
+    }
+
+    @Override
+    public short[] faceSourceBlockIndices() {
+        return Arrays.copyOf(faceSourceBlockIndices, faceSourceBlockIndices.length);
+    }
+
+    @Override
+    public int[] faceTintIndices() {
+        return Arrays.copyOf(faceTintIndices, faceTintIndices.length);
+    }
+
+    @Override
+    public int[] faceFluidTypeIds() {
+        return Arrays.copyOf(faceFluidTypeIds, faceFluidTypeIds.length);
+    }
+
+    @Override
+    public short[] faceFluidFlowX() {
+        return Arrays.copyOf(faceFluidFlowX, faceFluidFlowX.length);
+    }
+
+    @Override
+    public short[] faceFluidFlowZ() {
+        return Arrays.copyOf(faceFluidFlowZ, faceFluidFlowZ.length);
+    }
+
+    @Override
+    public byte[] faceFluidOverlayFlags() {
+        return Arrays.copyOf(faceFluidOverlayFlags, faceFluidOverlayFlags.length);
+    }
+
+    @Override
+    public short[] faceFluidHeight0() {
+        return Arrays.copyOf(faceFluidHeight0, faceFluidHeight0.length);
+    }
+
+    @Override
+    public short[] faceFluidHeight1() {
+        return Arrays.copyOf(faceFluidHeight1, faceFluidHeight1.length);
+    }
+
+    @Override
+    public short[] faceFluidHeight2() {
+        return Arrays.copyOf(faceFluidHeight2, faceFluidHeight2.length);
+    }
+
+    @Override
+    public short[] faceFluidHeight3() {
+        return Arrays.copyOf(faceFluidHeight3, faceFluidHeight3.length);
+    }
+
+    private static short[] unknownSourceBlockIndices(int faceCount) {
+        short[] indices = new short[faceCount];
+        Arrays.fill(indices, UNKNOWN_SOURCE_BLOCK_INDEX);
+        return indices;
+    }
+
+    private static void validateSourceBlockIndices(short[] indices) {
+        for (short index : indices) {
+            if (index < UNKNOWN_SOURCE_BLOCK_INDEX || index >= SectionVoxelSnapshot.BLOCKS_PER_SECTION) {
+                throw new IllegalArgumentException("source block index outside section: " + index);
+            }
+        }
+    }
+
+    private static void validateSemanticFields(
+            int[] tintIndices,
+            int[] fluidTypeIds,
+            short[] flowX,
+            short[] flowZ,
+            byte[] overlays,
+            short[] height0,
+            short[] height1,
+            short[] height2,
+            short[] height3
+    ) {
+        for (int index = 0; index < tintIndices.length; index++) {
+            if (tintIndices[index] < NO_TINT_INDEX && tintIndices[index] != UNKNOWN_TINT_INDEX) {
+                throw new IllegalArgumentException("face tint index must be non-negative, NO_TINT, or UNKNOWN: "
+                        + tintIndices[index]);
+            }
+            if (fluidTypeIds[index] < UNKNOWN_FLUID_TYPE_ID) {
+                throw new IllegalArgumentException("face fluid type must be non-negative or UNKNOWN: " + fluidTypeIds[index]);
+            }
+            validateFlow(flowX[index], "faceFluidFlowX");
+            validateFlow(flowZ[index], "faceFluidFlowZ");
+            if (overlays[index] < UNKNOWN_FLUID_OVERLAY || overlays[index] > 1) {
+                throw new IllegalArgumentException("face fluid overlay must be UNKNOWN, false, or true");
+            }
+            validateHeight(height0[index]);
+            validateHeight(height1[index]);
+            validateHeight(height2[index]);
+            validateHeight(height3[index]);
+        }
+    }
+
+    private static void validateFlow(short value, String name) {
+        if (value != UNKNOWN_FLUID_SEMANTIC && (value < Byte.MIN_VALUE || value > Byte.MAX_VALUE)) {
+            throw new IllegalArgumentException(name + " must be a signed byte or UNKNOWN: " + value);
+        }
+    }
+
+    private static void validateHeight(short value) {
+        if (value != UNKNOWN_FLUID_SEMANTIC && (value < 0 || value > SectionFace.FLUID_HEIGHT_SCALE)) {
+            throw new IllegalArgumentException("face fluid height must be in [0, "
+                    + SectionFace.FLUID_HEIGHT_SCALE + "] or UNKNOWN: " + value);
+        }
+    }
+
+    private static int semanticShort(short value) {
+        return value == UNKNOWN_FLUID_SEMANTIC ? Integer.MIN_VALUE : value;
+    }
+
+    private static byte[] defaultRenderLayers(byte[] materialFlags, byte[] alphaCutoutFlags) {
+        if (materialFlags.length != alphaCutoutFlags.length) {
+            throw new IllegalArgumentException("material and alpha-cutout arrays must have equal length");
+        }
+        byte[] layers = new byte[materialFlags.length];
+        for (int index = 0; index < layers.length; index++) {
+            if ((Byte.toUnsignedInt(materialFlags[index]) & SectionVoxelSnapshot.FLAG_LIQUID) != 0) {
+                layers[index] = (byte) RtTextureCatalog.RENDER_LAYER_TRANSLUCENT;
+            } else if (alphaCutoutFlags[index] != 0) {
+                layers[index] = (byte) RtTextureCatalog.RENDER_LAYER_CUTOUT;
+            } else {
+                layers[index] = (byte) RtTextureCatalog.RENDER_LAYER_SOLID;
+            }
+        }
+        return layers;
+    }
+
+    private static void validateRenderLayers(byte[] layers, byte[] alphaCutoutFlags) {
+        for (int index = 0; index < layers.length; index++) {
+            int layer = Byte.toUnsignedInt(layers[index]);
+            if (layer < RtTextureCatalog.RENDER_LAYER_SOLID
+                    || layer > RtTextureCatalog.RENDER_LAYER_TRANSLUCENT) {
+                throw new IllegalArgumentException("face render layer outside SOLID/CUTOUT/TRANSLUCENT: " + layer);
+            }
+            if (alphaCutoutFlags[index] != 0 && layer != RtTextureCatalog.RENDER_LAYER_CUTOUT) {
+                throw new IllegalArgumentException("alpha-cutout face must use CUTOUT render layer");
+            }
+        }
+    }
+
     private static short[] copyShortArray(short[] source, String name) {
         Objects.requireNonNull(source, name);
+        return Arrays.copyOf(source, source.length);
+    }
+
+    private static short[] copyShortArray(short[] source, String name, int expectedLength) {
+        Objects.requireNonNull(source, name);
+        if (source.length != expectedLength) {
+            throw new IllegalArgumentException(name + " length must be " + expectedLength + ", got " + source.length);
+        }
         return Arrays.copyOf(source, source.length);
     }
 
@@ -685,6 +1102,24 @@ public record SectionTriangleMesh(
         return new int[faceCount];
     }
 
+    private static int[] unknownIntValues(int faceCount, int unknownValue) {
+        int[] values = new int[faceCount];
+        Arrays.fill(values, unknownValue);
+        return values;
+    }
+
+    private static short[] unknownShortValues(int faceCount) {
+        short[] values = new short[faceCount];
+        Arrays.fill(values, UNKNOWN_FLUID_SEMANTIC);
+        return values;
+    }
+
+    private static byte[] unknownOverlayValues(int faceCount) {
+        byte[] values = new byte[faceCount];
+        Arrays.fill(values, UNKNOWN_FLUID_OVERLAY);
+        return values;
+    }
+
     private static int[] defaultVertexLighting(int faceCount) {
         int[] values = new int[faceCount];
         Arrays.fill(values, VanillaQuadLighting.packVertex(
@@ -717,25 +1152,32 @@ public record SectionTriangleMesh(
 
     private static int[] defaultUv0(int faceCount) {
         int[] values = new int[faceCount];
-        Arrays.fill(values, RtTextureCatalog.packUv16(0.0F, 0.0F));
+        Arrays.fill(values, packUv16(0.0F, 0.0F));
         return values;
     }
 
     private static int[] defaultUv1(int faceCount) {
         int[] values = new int[faceCount];
-        Arrays.fill(values, RtTextureCatalog.packUv16(1.0F, 0.0F));
+        Arrays.fill(values, packUv16(1.0F, 0.0F));
         return values;
     }
 
     private static int[] defaultUv2(int faceCount) {
         int[] values = new int[faceCount];
-        Arrays.fill(values, RtTextureCatalog.packUv16(1.0F, 1.0F));
+        Arrays.fill(values, packUv16(1.0F, 1.0F));
         return values;
     }
 
     private static int[] defaultUv3(int faceCount) {
         int[] values = new int[faceCount];
-        Arrays.fill(values, RtTextureCatalog.packUv16(0.0F, 1.0F));
+        Arrays.fill(values, packUv16(0.0F, 1.0F));
         return values;
+    }
+
+    /** Keeps the geometry staging type independent from the texture catalog's static runtime. */
+    private static int packUv16(float u, float v) {
+        int packedU = Math.round(Math.max(0.0F, Math.min(1.0F, u)) * 65535.0F) & 0xFFFF;
+        int packedV = Math.round(Math.max(0.0F, Math.min(1.0F, v)) * 65535.0F) & 0xFFFF;
+        return packedU | packedV << 16;
     }
 }

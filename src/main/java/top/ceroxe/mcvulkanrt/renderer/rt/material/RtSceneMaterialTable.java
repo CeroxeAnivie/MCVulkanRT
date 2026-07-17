@@ -3014,6 +3014,39 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             );
         }
 
+        /**
+         * Retains an immutable material-prefix generation without exposing face-range ownership.
+         * Split TLAS lanes use this to preserve the descriptor-visible terrain namespace while
+         * replacing only the independently updated dynamic suffix.
+         */
+        public Snapshot prefix(int prefixSections, long revision, int instanceLayoutHash) {
+            if (prefixSections < 0 || prefixSections > sectionCount) {
+                throw new IllegalArgumentException("material prefix must fit the snapshot section count");
+            }
+            if (revision < 0L) {
+                throw new IllegalArgumentException("material prefix revision must not be negative");
+            }
+            if (prefixSections == 0) {
+                return Snapshot.empty();
+            }
+            List<SectionMaterial> materials = sectionMaterials().subList(0, prefixSections);
+            int[] firstFaces = Arrays.copyOf(sectionFirstFaces, prefixSections);
+            int prefixFaceCount = 0;
+            for (int index = 0; index < prefixSections; index++) {
+                prefixFaceCount = Math.max(
+                        prefixFaceCount,
+                        checkedIntAdd(firstFaces[index], materials.get(index).faceCount())
+                );
+            }
+            return Snapshot.fromMaterialSlots(
+                    materials,
+                    firstFaces,
+                    prefixFaceCount,
+                    revision,
+                    instanceLayoutHash
+            );
+        }
+
         public int sectionCount() {
             return sectionCount;
         }

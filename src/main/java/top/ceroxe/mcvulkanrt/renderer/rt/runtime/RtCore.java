@@ -3,6 +3,7 @@ package top.ceroxe.mcvulkanrt.renderer.rt.runtime;
 import top.ceroxe.mcvulkanrt.renderer.rt.RtSceneReadiness;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.interop.Win32HandleSupport;
 import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtFrameSnapshot;
+import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtGBufferSnapshot;
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
 import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
@@ -25,6 +26,14 @@ public interface RtCore extends AutoCloseable {
     void acceptFrameUpdate(RendererFrameUpdate update);
 
     RtFrameSnapshot latestFrameSnapshot();
+
+    default boolean requestGBufferCapture() {
+        return false;
+    }
+
+    default RtGBufferSnapshot latestGBufferSnapshot() {
+        return null;
+    }
 
     long latestSharedFrameSequence();
 
@@ -577,7 +586,10 @@ public interface RtCore extends AutoCloseable {
             long activeBlasRevision,
             long activeTopologyRevision,
             long activeGeometryRevision,
-            boolean pendingBlasBuild,
+            int pendingAssetBuilds,
+            int queuedAssetBuilds,
+            int inactiveAssetSlots,
+            int replacementAssetSlots,
             long boundTlasRevision,
             long boundTlasTopologyRevision,
             long boundTlasGeometryRevision,
@@ -587,7 +599,7 @@ public interface RtCore extends AutoCloseable {
             long completedSceneRevision
     ) {
         private static final DynamicGenerationState UNAVAILABLE = new DynamicGenerationState(
-                -1L, -1L, -1L, -1L, false, -1L, -1L, -1L, -1L, -1L, -1L, -1L
+                -1L, -1L, -1L, -1L, 0, 0, 0, 0, -1L, -1L, -1L, -1L, -1L, -1L, -1L
         );
 
         public DynamicGenerationState {
@@ -599,6 +611,15 @@ public interface RtCore extends AutoCloseable {
                     || completedSceneRevision < -1L) {
                 throw new IllegalArgumentException("dynamic generation revisions must be -1 or greater");
             }
+            if (pendingAssetBuilds < 0 || queuedAssetBuilds < 0
+                    || inactiveAssetSlots < 0 || replacementAssetSlots < 0) {
+                throw new IllegalArgumentException("dynamic residency counts must not be negative");
+            }
+        }
+
+        public boolean assetBuildBacklog() {
+            return pendingAssetBuilds > 0 || queuedAssetBuilds > 0
+                    || inactiveAssetSlots > 0 || replacementAssetSlots > 0;
         }
 
         public static DynamicGenerationState unavailable() {
@@ -610,7 +631,10 @@ public interface RtCore extends AutoCloseable {
                     + ", activeBlas=" + activeBlasRevision
                     + ", activeTopology=" + activeTopologyRevision
                     + ", activeGeometry=" + activeGeometryRevision
-                    + ", pendingBuild=" + pendingBlasBuild
+                    + ", residency={pending=" + pendingAssetBuilds
+                    + ", queued=" + queuedAssetBuilds
+                    + ", inactiveSlots=" + inactiveAssetSlots
+                    + ", replacementSlots=" + replacementAssetSlots + "}"
                     + ", boundTlas=" + boundTlasRevision
                     + ", boundTopology=" + boundTlasTopologyRevision
                     + ", boundGeometry=" + boundTlasGeometryRevision

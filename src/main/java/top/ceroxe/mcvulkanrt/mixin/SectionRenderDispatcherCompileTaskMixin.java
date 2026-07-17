@@ -13,6 +13,9 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import top.ceroxe.mcvulkanrt.bridge.RenderObservationHooks;
+import top.ceroxe.mcvulkanrt.bridge.LiveVanillaSectionTraceCapture;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionRenderTraceRecorder;
 
 /**
  * Preserves Minecraft's section scheduling and visibility metadata while
@@ -41,11 +44,25 @@ public abstract class SectionRenderDispatcherCompileTaskMixin {
             VertexSorting vertexSorting,
             SectionBufferBuilderPack builders
     ) {
-        SectionCompiler.Results results = RenderObservationHooks.renderReplacementOwnsWorldTail()
-                ? mcvulkanrt$compileRtOwnedMetadata(sectionPos, region)
-                : compiler.compile(sectionPos, region, vertexSorting, builders);
-        RenderObservationHooks.compiledSectionMeshProduced(sectionPos, region, results);
-        return results;
+        SectionKey key = new SectionKey(sectionPos.x(), sectionPos.y(), sectionPos.z());
+        boolean captureOwners = SectionRenderTraceRecorder.enabled();
+        if (captureOwners) {
+            LiveVanillaSectionTraceCapture.begin(key);
+        }
+        try {
+            SectionCompiler.Results results = RenderObservationHooks.renderReplacementOwnsWorldTail()
+                    && !captureOwners
+                    ? mcvulkanrt$compileRtOwnedMetadata(sectionPos, region)
+                    : compiler.compile(sectionPos, region, vertexSorting, builders);
+            if (captureOwners) {
+                LiveVanillaSectionTraceCapture.finish(key, results);
+            }
+            RenderObservationHooks.compiledSectionMeshProduced(sectionPos, region, results);
+            return results;
+        } catch (Throwable failure) {
+            LiveVanillaSectionTraceCapture.abort();
+            throw failure;
+        }
     }
 
     /**

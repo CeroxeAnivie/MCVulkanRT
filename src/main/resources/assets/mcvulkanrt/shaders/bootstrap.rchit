@@ -8,6 +8,12 @@ struct RtPayload
     uint blendMode;
     uint hit;
     uint reserved;
+#ifdef MCVULKANRT_GBUFFER
+    uint materialId;
+    uint normalOct16;
+    uint albedoRgba8;
+    uint emissiveRgba8;
+#endif
 };
 
 layout(location = 0) rayPayloadInEXT RtPayload payload;
@@ -180,6 +186,27 @@ vec3 worldFaceNormal(uint direction)
 {
     return normalize(gl_ObjectToWorldEXT * vec4(faceNormal(direction), 0.0));
 }
+
+#ifdef MCVULKANRT_GBUFFER
+uint packRgba8(vec3 color, float alpha)
+{
+    uvec3 rgb = uvec3(round(clamp(color, vec3(0.0), vec3(1.0)) * 255.0));
+    uint a = uint(round(clamp(alpha, 0.0, 1.0) * 255.0));
+    return rgb.x | (rgb.y << 8u) | (rgb.z << 16u) | (a << 24u);
+}
+
+uint packNormalOct16(vec3 normal)
+{
+    vec3 unit = normalize(normal);
+    unit /= max(abs(unit.x) + abs(unit.y) + abs(unit.z), 0.00001);
+    vec2 oct = unit.xy;
+    if (unit.z < 0.0) {
+        oct = (vec2(1.0) - abs(oct.yx)) * sign(oct.xy);
+    }
+    ivec2 packed = ivec2(round(clamp(oct, vec2(-1.0), vec2(1.0)) * 32767.0));
+    return (uint(packed.x) & 0xffffu) | ((uint(packed.y) & 0xffffu) << 16u);
+}
+#endif
 
 vec3 unpackMapColor(uint packedRgb)
 {
@@ -534,7 +561,8 @@ vec3 shadeWithVanillaLightmap(
 
 void main()
 {
-    uvec4 section = sectionRecords.sections[resolveMaterialIndex(gl_InstanceCustomIndexEXT)];
+    uint materialIndex = resolveMaterialIndex(gl_InstanceCustomIndexEXT);
+    uvec4 section = sectionRecords.sections[materialIndex];
     uint totalFaceCount = max(section.y, 1u);
     uint secondGeometryFaceOffset = min(section.z, totalFaceCount);
     uint faceIndex = sectionFaceIndex(gl_GeometryIndexEXT, gl_PrimitiveID, secondGeometryFaceOffset, totalFaceCount);
@@ -560,6 +588,12 @@ void main()
         payload.hitT = gl_HitTEXT;
         payload.blendMode = 0u;
         payload.hit = 1u;
+#ifdef MCVULKANRT_GBUFFER
+        payload.materialId = materialIndex;
+        payload.normalOct16 = packNormalOct16(vec3(0.0, 0.0, 1.0));
+        payload.albedoRgba8 = packRgba8(payload.colorAlpha.rgb, 1.0);
+        payload.emissiveRgba8 = 0u;
+#endif
         return;
     }
 
@@ -645,4 +679,12 @@ void main()
         ? (face.x >> DYNAMIC_BLEND_MODE_SHIFT) & 0x0fu
         : (liquid || ((materialFlags & FLAG_VANILLA_AO_TRANSLUCENT) != 0u && !alphaCutout) ? 1u : 0u);
     payload.hit = 1u;
+#ifdef MCVULKANRT_GBUFFER
+    payload.materialId = dynamicFace
+        ? (0x80000000u | textureId)
+        : face.x;
+    payload.normalOct16 = packNormalOct16(worldFaceNormal(direction));
+    payload.albedoRgba8 = packRgba8(baseColor, textureAlpha);
+    payload.emissiveRgba8 = packRgba8(vec3(emissive), 1.0);
+#endif
 }

@@ -1436,7 +1436,7 @@ public final class RtNativeMaskedMaterialStressSelfTest {
     private static final class MaskedSceneState {
         private final SceneDatabase database = new SceneDatabase();
         private final SectionMaterialCache materialCache = new SectionMaterialCache();
-        private final SectionGeometryCache geometryCache = new SectionGeometryCache();
+        private final SectionGeometryCache geometryCache = SectionGeometryCache.transientProductionStaging();
         private final SectionMeshCache meshCache = new SectionMeshCache();
 
         private RendererFrameUpdate initialUpdate(
@@ -1477,9 +1477,17 @@ public final class RtNativeMaskedMaterialStressSelfTest {
             if (!batch.hasChanges() && !meshes.isEmpty()) {
                 batch = preparedMeshBatch(meshes);
             }
-            SectionMaterialCache.ApplyResult material = materialCache.apply(batch);
-            SectionGeometryCache.ApplyResult geometry = geometryCache.apply(
-                    material.encodedSections(),
+            SectionMaterialCache.MaterialFacts materialFacts = SectionMaterialCache.MaterialFacts.empty();
+            for (SectionVoxelSnapshot snapshot : batch.sectionSnapshots().values()) {
+                materialFacts = materialFacts.plus(SectionMaterialCache.MaterialFacts.fromSnapshot(snapshot));
+            }
+            SectionMaterialCache.ApplyResult material = materialCache.applyMaterialUpdates(
+                    batch,
+                    batch.sectionSnapshots().keySet(),
+                    materialFacts
+            );
+            SectionGeometryCache.ApplyResult geometry = geometryCache.applyPrepared(
+                    Map.of(),
                     batch.removedSections(),
                     batch.fullResyncRequested()
             );

@@ -48,6 +48,7 @@ public final class SceneDatabaseSelfTest {
         protectsSectionVoxelSnapshotImmutability();
         protectsSectionSnapshotAccessorImmutability();
         compressesUniformSectionSnapshotStorage();
+        palettePacksNonUniformSnapshotStorage();
         encodesSectionSnapshotsAsPaletteRle();
         protectsEncodedSnapshotAccessorImmutability();
         preservesCapturedBlockTintLayersThroughEncoding();
@@ -89,9 +90,11 @@ public final class SceneDatabaseSelfTest {
         productionGeometryStagingDoesNotRetainCommittedFaces();
         buildsTriangleMeshFromSectionGeometry();
         keepsBakedModelLightingDirectionsWhenCubeFacesAreCulled();
+        reusesCompleteSectionModelFactsDuringMeshBuild();
         emitsBakedModelQuadsWithPerDirectionLightingAndVanillaCull();
         emitsBakedModelQuadsWithVanillaPerQuadTintLayers();
         emitsBakedFlatCutoutQuadsAsMaskedGeometry();
+        preservesBakedTranslucentLayerWithoutCutoutClassification();
         resolvesLiquidFacesThroughFluidTextureResolver();
         resolvesFlowingFluidTopFacesAsFlowingMaterials();
         reordersStillFluidTopUvsToVanillaVertexOrder();
@@ -807,6 +810,56 @@ public final class SceneDatabaseSelfTest {
                 "non-uniform tint facts must remain fully addressable");
         require(variedTint.estimatedRetainedBytes() < 20L * 1024L,
                 "only the varied tint field should retain full-section storage");
+    }
+
+    private static void palettePacksNonUniformSnapshotStorage() {
+        int count = SectionVoxelSnapshot.BLOCKS_PER_SECTION;
+        int[] integerValues = new int[count];
+        byte[] byteValues = new byte[count];
+        for (int index = 0; index < count; index++) {
+            integerValues[index] = switch (index & 7) {
+                case 0 -> Integer.MIN_VALUE;
+                case 1 -> -1;
+                default -> index & 7;
+            };
+            byteValues[index] = (byte) (index % 5 - 2);
+        }
+
+        int[] packedInts = VoxelPaletteStorage.freezeInts(integerValues, count, "integerValues");
+        byte[] packedBytes = VoxelPaletteStorage.freezeBytes(byteValues, count, "byteValues");
+        require(packedInts.length < count / 2,
+                "small-cardinality integer voxel fields must be palette-packed");
+        require(packedBytes.length < count / 2,
+                "small-cardinality byte voxel fields must be palette-packed");
+        for (int index : new int[]{0, 1, 7, 8, 31, 32, 255, 256, count - 1}) {
+            require(VoxelPaletteStorage.intAt(packedInts, count, index) == integerValues[index],
+                    "packed integer random access mismatch at " + index);
+            require(VoxelPaletteStorage.byteAt(packedBytes, count, index) == byteValues[index],
+                    "packed byte random access mismatch at " + index);
+        }
+        require(Arrays.equals(VoxelPaletteStorage.expandInts(packedInts, count), integerValues),
+                "packed integer expansion must preserve the full logical array");
+        require(Arrays.equals(VoxelPaletteStorage.expandBytes(packedBytes, count), byteValues),
+                "packed byte expansion must preserve the full logical array");
+
+        integerValues[0] = 99;
+        byteValues[0] = 99;
+        require(VoxelPaletteStorage.intAt(packedInts, count, 0) == Integer.MIN_VALUE,
+                "packed integer storage must not retain caller ownership");
+        require(VoxelPaletteStorage.byteAt(packedBytes, count, 0) == -2,
+                "packed byte storage must not retain caller ownership");
+
+        SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(
+                new SectionKey(8, 9, 10),
+                VoxelPaletteStorage.expandInts(packedInts, count),
+                new byte[count],
+                false,
+                false
+        );
+        require(snapshot.blockStateIdAtLinearIndex(255) == (255 & 7),
+                "section snapshot must use O(1) packed random access");
+        require(snapshot.estimatedRetainedBytes() < 8L * 1024L,
+                "one varied low-cardinality field must not retain a dense 4096-int payload");
     }
 
     private static void encodesSectionSnapshotsAsPaletteRle() {
@@ -2382,6 +2435,50 @@ public final class SceneDatabaseSelfTest {
                 "unculled baked quad must prefer its geometric direction lighting");
     }
 
+    private static void reusesCompleteSectionModelFactsDuringMeshBuild() {
+        int blockStateId = 77;
+        int blockIndex = SectionVoxelSnapshot.localBlockIndex(1, 1, 1);
+        RtTextureCatalog.FaceTexture texture = RtTextureCatalog.FaceTexture.missing();
+        List<RtTextureCatalog.ModelQuad> quads = new ArrayList<>(FaceDirection.values().length);
+        List<SectionFace> faces = new ArrayList<>(FaceDirection.values().length);
+        for (FaceDirection direction : FaceDirection.values()) {
+            quads.add(new RtTextureCatalog.ModelQuad(testQuadPositions(), direction, texture, true));
+            faces.add(litFace(direction, blockStateId, true, VanillaQuadLighting.packVertex(64, 80, 1.0F)));
+        }
+        RtTextureCatalog.ModelQuads model = new RtTextureCatalog.ModelQuads(true, quads);
+        SectionModelFacts modelFacts = SectionModelFacts.complete(
+                new int[]{blockIndex},
+                new RtTextureCatalog.ModelQuads[]{model},
+                1
+        );
+        AtomicInteger modelResolverCalls = new AtomicInteger();
+        AtomicInteger faceResolverCalls = new AtomicInteger();
+
+        SectionTriangleMesh mesh = new SectionMeshBuilder(
+                ignored -> {
+                    modelResolverCalls.incrementAndGet();
+                    return RtTextureCatalog.ModelQuads.generatedFaceFallback();
+                },
+                (ignoredBlockStateId, ignoredDirection) -> {
+                    faceResolverCalls.incrementAndGet();
+                    return RtTextureCatalog.FaceTexture.missing();
+                }
+        ).build(new SectionGeometrySnapshot(
+                new SectionKey(0, 0, 0),
+                faces,
+                1,
+                1,
+                modelFacts
+        ));
+
+        require(mesh.faceCount() == FaceDirection.values().length,
+                "complete section model facts must preserve all generated cube faces");
+        require(modelResolverCalls.get() == 0,
+                "mesh build must not resolve a model already published by the mesher");
+        require(faceResolverCalls.get() == 0,
+                "mesh build must reuse directional textures already present in resolved model quads");
+    }
+
     private static void emitsBakedModelQuadsWithVanillaPerQuadTintLayers() {
         int blockStateId = 78;
         RtTextureCatalog.FaceTexture blankLayerTexture = new RtTextureCatalog.FaceTexture(
@@ -2543,6 +2640,58 @@ public final class SceneDatabaseSelfTest {
         List<SectionTriangleMesh> split = mesh.splitByAlphaCutout();
         require(split.size() == 1 && split.get(0).faceAlphaCutoutFlags()[0] == 1,
                 "all-cutout flat foliage should stay masked after BLAS split preparation");
+    }
+
+    private static void preservesBakedTranslucentLayerWithoutCutoutClassification() {
+        int blockStateId = 80;
+        RtTextureCatalog.FaceTexture translucentTexture = new RtTextureCatalog.FaceTexture(
+                15,
+                RtTextureCatalog.packUv16(0.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 0.0F),
+                RtTextureCatalog.packUv16(1.0F, 1.0F),
+                RtTextureCatalog.packUv16(0.0F, 1.0F),
+                false,
+                -1,
+                false,
+                true,
+                RtTextureCatalog.RENDER_LAYER_TRANSLUCENT
+        );
+        RtTextureCatalog.ModelQuads model = new RtTextureCatalog.ModelQuads(
+                false,
+                List.of(new RtTextureCatalog.ModelQuad(
+                        new float[]{
+                                0.0F, 0.0F, 0.0F,
+                                1.0F, 0.0F, 0.0F,
+                                1.0F, 1.0F, 0.0F,
+                                0.0F, 1.0F, 0.0F
+                        },
+                        FaceDirection.POSITIVE_Z,
+                        translucentTexture,
+                        false
+                ))
+        );
+        int mapColor = SectionVoxelSnapshot.packMapColorAndLight(0xffffff, 15, 0);
+        int lighting = VanillaQuadLighting.packFlatVertex(mapColor, FaceDirection.POSITIVE_Z);
+        SectionFace face = new SectionFace(
+                0, 0, 0, FaceDirection.POSITIVE_Z, blockStateId, 0, mapColor, 0,
+                SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN,
+                true, lighting, lighting, lighting, lighting
+        );
+        SectionTriangleMesh mesh = new SectionMeshBuilder(
+                ignored -> model,
+                (ignoredBlockStateId, ignoredDirection) -> RtTextureCatalog.FaceTexture.missing()
+        ).build(new SectionGeometrySnapshot(new SectionKey(0, 0, 0), List.of(face), 1, 1));
+
+        require(mesh.faceRenderLayer(0) == RtTextureCatalog.RENDER_LAYER_TRANSLUCENT,
+                "non-fluid translucent model layer must survive RT mesh construction");
+        require(!mesh.faceAlphaCutout(0),
+                "translucent layer must remain independent from cutout any-hit classification");
+        SectionTriangleMesh retained = mesh.splitByAlphaCutout().getFirst();
+        require(retained.faceRenderLayer(0) == RtTextureCatalog.RENDER_LAYER_TRANSLUCENT,
+                "alpha-cutout partitioning must retain translucent material metadata");
+        require(SectionRenderTrace.rt(mesh, 1L).quads().getFirst().layer()
+                        == RtTextureCatalog.RENDER_LAYER_TRANSLUCENT,
+                "RT trace must expose the retained translucent layer");
     }
 
     private static void tintsNonEmissiveLiquidParticleFallbacks() {

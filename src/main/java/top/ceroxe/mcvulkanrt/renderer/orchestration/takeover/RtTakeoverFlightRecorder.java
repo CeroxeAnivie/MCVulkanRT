@@ -336,7 +336,10 @@ public final class RtTakeoverFlightRecorder {
         private long dynamicActiveBlasRevision;
         private long dynamicActiveTopologyRevision;
         private long dynamicActiveGeometryRevision;
-        private boolean dynamicPendingBlasBuild;
+        private int dynamicPendingAssetBuilds;
+        private int dynamicQueuedAssetBuilds;
+        private int dynamicInactiveAssetSlots;
+        private int dynamicReplacementAssetSlots;
         private long dynamicBoundTlasRevision;
         private long dynamicBoundTlasTopologyRevision;
         private long dynamicBoundTlasGeometryRevision;
@@ -444,7 +447,10 @@ public final class RtTakeoverFlightRecorder {
                 dynamicActiveBlasRevision = dynamicGenerationState.activeBlasRevision();
                 dynamicActiveTopologyRevision = dynamicGenerationState.activeTopologyRevision();
                 dynamicActiveGeometryRevision = dynamicGenerationState.activeGeometryRevision();
-                dynamicPendingBlasBuild = dynamicGenerationState.pendingBlasBuild();
+                dynamicPendingAssetBuilds = dynamicGenerationState.pendingAssetBuilds();
+                dynamicQueuedAssetBuilds = dynamicGenerationState.queuedAssetBuilds();
+                dynamicInactiveAssetSlots = dynamicGenerationState.inactiveAssetSlots();
+                dynamicReplacementAssetSlots = dynamicGenerationState.replacementAssetSlots();
                 dynamicBoundTlasRevision = dynamicGenerationState.boundTlasRevision();
                 dynamicBoundTlasTopologyRevision = dynamicGenerationState.boundTlasTopologyRevision();
                 dynamicBoundTlasGeometryRevision = dynamicGenerationState.boundTlasGeometryRevision();
@@ -523,7 +529,10 @@ public final class RtTakeoverFlightRecorder {
                     + ", activeBlas=" + dynamicActiveBlasRevision
                     + ", activeTopology=" + dynamicActiveTopologyRevision
                     + ", activeGeometry=" + dynamicActiveGeometryRevision
-                    + ", pendingBuild=" + dynamicPendingBlasBuild
+                    + ", residency={pending=" + dynamicPendingAssetBuilds
+                    + ", queued=" + dynamicQueuedAssetBuilds
+                    + ", inactiveSlots=" + dynamicInactiveAssetSlots
+                    + ", replacementSlots=" + dynamicReplacementAssetSlots + "}"
                     + ", boundTlas=" + dynamicBoundTlasRevision
                     + ", boundTopology=" + dynamicBoundTlasTopologyRevision
                     + ", boundGeometry=" + dynamicBoundTlasGeometryRevision
@@ -605,7 +614,10 @@ public final class RtTakeoverFlightRecorder {
             dynamicActiveBlasRevision = -1L;
             dynamicActiveTopologyRevision = -1L;
             dynamicActiveGeometryRevision = -1L;
-            dynamicPendingBlasBuild = false;
+            dynamicPendingAssetBuilds = 0;
+            dynamicQueuedAssetBuilds = 0;
+            dynamicInactiveAssetSlots = 0;
+            dynamicReplacementAssetSlots = 0;
             dynamicBoundTlasRevision = -1L;
             dynamicBoundTlasTopologyRevision = -1L;
             dynamicBoundTlasGeometryRevision = -1L;

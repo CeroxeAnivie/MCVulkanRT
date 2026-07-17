@@ -83,48 +83,6 @@ final class RtWorldSceneConvergencePolicy {
                 || (authoritativeForegroundEstablished && !foregroundCoverageIncomplete);
     }
 
-    static DisplayLaneDecision classifyDisplayLane(
-            boolean terrainSafe,
-            boolean hasBoundWorld,
-            boolean interactiveUrgency,
-            boolean pendingWorldBind,
-            boolean pendingMaterialBind,
-            boolean deferredWorldBind,
-            long nowNanos,
-            long nextConvergenceNanos
-    ) {
-        if (!terrainSafe) {
-            return DisplayLaneDecision.TERRAIN_UNSAFE;
-        }
-        if (!hasBoundWorld) {
-            return DisplayLaneDecision.NO_BOUND_WORLD;
-        }
-        if (interactiveUrgency) {
-            return DisplayLaneDecision.INTERACTIVE_URGENCY;
-        }
-        if (pendingWorldBind || pendingMaterialBind || deferredWorldBind) {
-            return DisplayLaneDecision.PENDING_SCENE_BIND;
-        }
-        return nowNanos >= nextConvergenceNanos
-                ? DisplayLaneDecision.CADENCE_EXPIRED
-                : DisplayLaneDecision.ELIGIBLE;
-    }
-
-    static boolean displayLaneTerrainSafe(RendererFrameUpdate update) {
-        Objects.requireNonNull(update, "update");
-        RendererFrameCommitPlan commitPlan = update.commitPlan();
-        if (!commitPlan.hasTerrainWork()) {
-            return true;
-        }
-        SceneUpdateBatch batch = update.batch();
-        return !commitPlan.fullResyncRequested()
-                && commitPlan.removedSections().isEmpty()
-                && commitPlan.unloadedChunks().isEmpty()
-                && !batch.hasBatchSectionRemovalSource()
-                && !batch.hasBatchBlockMutationSource()
-                && batch.hasBatchChunkStreamingSource();
-    }
-
     static boolean shouldEvaluateStableFramePath(boolean terrainWork) {
         return !terrainWork;
     }
@@ -147,6 +105,9 @@ final class RtWorldSceneConvergencePolicy {
         Objects.requireNonNull(update, "update");
         Objects.requireNonNull(readiness, "readiness");
         RendererFrameCommitPlan commitPlan = update.commitPlan();
+        if (shouldPrioritizeSceneConvergence(readiness)) {
+            return false;
+        }
         if (!commitPlan.hasTerrainWork()) {
             return true;
         }
@@ -166,13 +127,21 @@ final class RtWorldSceneConvergencePolicy {
     static boolean preBuildDispatchRequiresReadiness(RendererFrameUpdate update) {
         Objects.requireNonNull(update, "update");
         RendererFrameCommitPlan commitPlan = update.commitPlan();
-        if (!commitPlan.hasTerrainWork() || commitPlan.fullResyncRequested()) {
-            return false;
-        }
-        SceneUpdateBatch batch = update.batch();
-        return !commitPlan.removedSections().isEmpty()
-                || !commitPlan.unloadedChunks().isEmpty()
-                || batch.hasBatchSectionRemovalSource();
+        return !commitPlan.fullResyncRequested();
+    }
+
+    static boolean shouldPrioritizeSceneConvergence(RtSceneReadiness readiness) {
+        Objects.requireNonNull(readiness, "readiness");
+        /*
+         * Frame traces, section BLAS builds and TLAS builds share one ordered
+         * Vulkan queue. A useful committed front may remain visible while its
+         * successor builds, but inserting another full-resolution trace ahead
+         * of dirty acceleration-structure work turns a millisecond recording
+         * into hundreds of milliseconds of fence latency. Keep the queue's
+         * resource prefix intact until the immutable world generation is
+         * current; stable-frame dispatch resumes immediately afterwards.
+         */
+        return !readiness.builtRevisionIsCurrent() || readiness.hasPendingRtBuilds();
     }
 
     static boolean isBoundWorldTlasSafeForForegroundStreaming(
@@ -188,12 +157,4 @@ final class RtWorldSceneConvergencePolicy {
         );
     }
 
-    enum DisplayLaneDecision {
-        ELIGIBLE,
-        TERRAIN_UNSAFE,
-        NO_BOUND_WORLD,
-        INTERACTIVE_URGENCY,
-        PENDING_SCENE_BIND,
-        CADENCE_EXPIRED
-    }
 }

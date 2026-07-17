@@ -12,6 +12,7 @@ public final class AnalyzeSectionLifecycleJfr {
     private static final String EVENT_NAME = "top.ceroxe.mcvulkanrt.SectionLifecycle";
     private static final String SECTION_MESHER_EVENT = "top.ceroxe.mcvulkanrt.SectionMesherPhase";
     private static final String SECTION_MESHER_LOSS_EVENT = "top.ceroxe.mcvulkanrt.SectionMesherCaptureLoss";
+    private static final String SECTION_TRACE_EVENT = "top.ceroxe.mcvulkanrt.SectionTrace";
 
     private AnalyzeSectionLifecycleJfr() {
     }
@@ -30,6 +31,8 @@ public final class AnalyzeSectionLifecycleJfr {
         long longestMesherNanos = 0L;
         long mesherCaptureLossLowerBound = 0L;
         long jfrDataLossBytes = 0L;
+        Map<String, OracleStats> oracleOutcomes = new HashMap<>();
+        Map<SectionKey, OracleSectionStats> oracleSections = new HashMap<>();
 
         try (RecordingFile recording = new RecordingFile(Path.of(args[0]))) {
             while (recording.hasMoreEvents()) {
@@ -45,6 +48,19 @@ public final class AnalyzeSectionLifecycleJfr {
                             mesherCaptureLossLowerBound,
                             event.getLong("droppedEventsLowerBound")
                     );
+                    continue;
+                }
+                if (SECTION_TRACE_EVENT.equals(eventName)) {
+                    String outcome = event.getString("outcome");
+                    SectionKey key = new SectionKey(
+                            event.getInt("sectionX"), event.getInt("sectionY"), event.getInt("sectionZ")
+                    );
+                    int vanillaQuads = event.getInt("vanillaQuads");
+                    int rtQuads = event.getInt("rtQuads");
+                    String field = event.getString("firstDifferenceField");
+                    long revision = event.getLong("contentRevision");
+                    oracleOutcomes.computeIfAbsent(outcome, ignored -> new OracleStats()).record(key, vanillaQuads, rtQuads, field);
+                    oracleSections.computeIfAbsent(key, ignored -> new OracleSectionStats()).record(outcome, field, revision);
                     continue;
                 }
                 if ("jdk.DataLoss".equals(eventName)) {
@@ -85,6 +101,15 @@ public final class AnalyzeSectionLifecycleJfr {
                 events, maxSequence, maxDropped, sections.size(), snapshots.size());
         System.out.printf("mesher events=%d longestMesherMs=%.3f captureLossLowerBound=%d jfrDataLossBytes=%d%n",
                 mesherEvents, longestMesherNanos / 1_000_000.0, mesherCaptureLossLowerBound, jfrDataLossBytes);
+        long oracleMismatches = oracleOutcomes.getOrDefault("geometryMismatch", OracleStats.EMPTY).events;
+        long oracleMatches = oracleOutcomes.getOrDefault("geometryMatch", OracleStats.EMPTY).events;
+        System.out.printf("section oracle: events=%d matches=%d mismatches=%d uniqueSections=%d%n",
+                oracleOutcomes.values().stream().mapToLong(stats -> stats.events).sum(),
+                oracleMatches, oracleMismatches, oracleSections.size());
+        System.out.println("oracle outcome events uniqueSections maxVanillaQuads maxRtQuads firstDifferenceFields");
+        oracleOutcomes.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry ->
+                System.out.println(entry.getKey() + " " + entry.getValue().asLine())
+        );
         System.out.println("stage source outcome events uniqueKeys uniqueSnapshots maxQueue");
         stages.entrySet().stream()
                 .sorted(Map.Entry.comparingByKey())
@@ -152,6 +177,55 @@ public final class AnalyzeSectionLifecycleJfr {
             maxQueue = Math.max(maxQueue, queueDepth);
             keys.put(key, Boolean.TRUE);
             if (identity != 0) snapshotIdentities.put(identity, Boolean.TRUE);
+        }
+    }
+
+    private static final class OracleStats {
+        private static final OracleStats EMPTY = new OracleStats();
+        private long events;
+        private int maxVanillaQuads;
+        private int maxRtQuads;
+        private final Map<SectionKey, Boolean> keys = new HashMap<>();
+        private final Map<String, Long> fields = new HashMap<>();
+
+        private void record(SectionKey key, int vanillaQuads, int rtQuads, String field) {
+            events++;
+            maxVanillaQuads = Math.max(maxVanillaQuads, vanillaQuads);
+            maxRtQuads = Math.max(maxRtQuads, rtQuads);
+            keys.put(key, Boolean.TRUE);
+            if (field != null && !field.isBlank()) {
+                fields.merge(field, 1L, Long::sum);
+            }
+        }
+
+        private String asLine() {
+            String fieldsLine = fields.entrySet().stream()
+                    .sorted(Map.Entry.<String, Long>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()))
+                    .limit(4)
+                    .map(entry -> entry.getKey() + ':' + entry.getValue())
+                    .reduce((left, right) -> left + ',' + right)
+                    .orElse("-");
+            return events + " " + keys.size() + " " + maxVanillaQuads + " " + maxRtQuads + " " + fieldsLine;
+        }
+    }
+
+    private static final class OracleSectionStats {
+        private long events;
+        private long mismatches;
+        private final Map<String, Long> fields = new HashMap<>();
+        private final Map<Long, Boolean> revisions = new HashMap<>();
+
+        private void record(String outcome, String field, long revision) {
+            events++;
+            if ("geometryMismatch".equals(outcome)) {
+                mismatches++;
+            }
+            if (revision >= 0L) {
+                revisions.put(revision, Boolean.TRUE);
+            }
+            if (field != null && !field.isBlank()) {
+                fields.merge(field, 1L, Long::sum);
+            }
         }
     }
 

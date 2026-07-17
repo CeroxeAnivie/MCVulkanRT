@@ -3,9 +3,11 @@ package top.ceroxe.mcvulkanrt.renderer.orchestration.takeover;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Fixed-memory, cross-layer first-front causality recorder used only by smoke.
@@ -18,12 +20,18 @@ import java.util.Objects;
  * first successfully presented RT frame.</p>
  */
 public final class RtFirstFrontCausalityRecorder {
-    private static final int CAPACITY = 8_192;
+    /*
+     * Exact stage totals live in RtSceneCausalityRecorder. This recorder keeps
+     * only the earliest cross-layer text evidence needed to diagnose first
+     * presentation, so it must never scale with view distance or refresh rate.
+     */
+    private static final int CAPACITY = 64;
     private static final boolean ENABLED = Boolean.getBoolean("mcvulkanrt.takeoverFlightRecorder.enabled");
     private static final Entry[] ENTRIES = ENABLED ? entries() : new Entry[0];
 
     private static long nextSequence;
     private static int nextSlot;
+    private static long omittedTextEvents;
     private static boolean dumped;
 
     private RtFirstFrontCausalityRecorder() {
@@ -36,6 +44,7 @@ public final class RtFirstFrontCausalityRecorder {
         synchronized (ENTRIES) {
             nextSequence = 0L;
             nextSlot = 0;
+            omittedTextEvents = 0L;
             dumped = false;
             for (Entry entry : ENTRIES) {
                 entry.clear();
@@ -46,8 +55,9 @@ public final class RtFirstFrontCausalityRecorder {
     public static void recordSection(String stage, SectionKey key, long contentRevision, String details) {
         Objects.requireNonNull(key, "key");
         recordPrimitiveSection(stage, key, contentRevision);
-        record(stage, "section:" + key + "#" + contentRevision, details);
-        recordSectionKey(stage, key, "revision=" + contentRevision + ", " + details);
+        recordText(stage, key, contentRevision, details, Subject.SECTION);
+        recordPrimitiveSection(stage, key, -1L);
+        recordText(stage, key, contentRevision, details, Subject.SECTION_KEY_WITH_REVISION);
     }
 
     /**
@@ -61,14 +71,14 @@ public final class RtFirstFrontCausalityRecorder {
     public static void recordSectionKey(String stage, SectionKey key, String details) {
         Objects.requireNonNull(key, "key");
         recordPrimitiveSection(stage, key, -1L);
-        record(stage, "sectionKey:" + key, details);
+        recordText(stage, key, 0L, details, Subject.SECTION_KEY);
     }
 
     public static void recordWorld(String stage, long worldRevision, String details) {
         if (stageCode(stage) == RtSceneCausalityRecorder.WORLD_TLAS_BOUND) {
             RtSceneCausalityRecorder.recordWorld(worldRevision, 0L, -1L, 0);
         }
-        record(stage, "world:" + worldRevision, details);
+        recordText(stage, null, worldRevision, details, Subject.WORLD);
     }
 
     public static void recordFrame(String stage, long frameSequence, String details) {
@@ -76,11 +86,68 @@ public final class RtFirstFrontCausalityRecorder {
         if (stageCode != 0) {
             RtSceneCausalityRecorder.recordFrame(stageCode, frameSequence, -1L, 0L, 0);
         }
-        record(stage, "frame:" + frameSequence, details);
+        recordText(stage, null, frameSequence, details, Subject.FRAME);
     }
 
     public static void recordLifecycle(String stage, String details) {
-        record(stage, "lifecycle", details);
+        recordText(stage, null, 0L, details, Subject.LIFECYCLE);
+    }
+
+    /**
+     * Records one complete Minecraft visible-authority publication without
+     * constructing per-section diagnostic strings after the fixed text window
+     * is full.
+     *
+     * <p>The exact entered/retired stage totals are owned by
+     * {@link RtSceneCausalityRecorder}. This recorder retains only the earliest
+     * human-readable cross-layer evidence, so one batch lock and one omitted
+     * count preserve observability without making diagnostics scale with view
+     * distance.</p>
+     */
+    public static void recordVisibleAuthority(
+            int rasterSectionCount,
+            Collection<SectionKey> visibleSections,
+            Set<SectionKey> drawableSections
+    ) {
+        Objects.requireNonNull(visibleSections, "visibleSections");
+        Objects.requireNonNull(drawableSections, "drawableSections");
+        if (rasterSectionCount < 0) {
+            throw new IllegalArgumentException("rasterSectionCount must not be negative");
+        }
+        if (!ENABLED) {
+            return;
+        }
+        synchronized (ENTRIES) {
+            if (dumped) {
+                return;
+            }
+            int retainedBefore = (int) nextSequence;
+            recordTextLocked(
+                    "mcAuthoritativeFrustum",
+                    "lifecycle",
+                    "rasterSections=" + rasterSectionCount
+                            + ", rtRayCoverageSections=" + visibleSections.size()
+                            + ", rasterDrawableSections=" + drawableSections.size()
+            );
+            int remaining = CAPACITY - (int) nextSequence;
+            if (remaining > 0) {
+                for (SectionKey key : visibleSections) {
+                    if (remaining-- == 0) {
+                        break;
+                    }
+                    SectionKey sectionKey = Objects.requireNonNull(key, "visible section");
+                    recordTextLocked(
+                            "mcVisibleAuthority",
+                            "sectionKey:" + sectionKey,
+                            "visibleSections=" + visibleSections.size()
+                                    + ", drawable=" + drawableSections.contains(sectionKey)
+                    );
+                }
+            }
+            long attempted = 1L + visibleSections.size();
+            long retained = nextSequence - retainedBefore;
+            omittedTextEvents += attempted - retained;
+        }
     }
 
     public static void dumpOnce(String trigger, long presentedFrameSequence) {
@@ -92,7 +159,7 @@ public final class RtFirstFrontCausalityRecorder {
                 return;
             }
             dumped = true;
-            long first = Math.max(1L, nextSequence - ENTRIES.length + 1L);
+            long first = 1L;
             StringBuilder trace = new StringBuilder(32_768);
             Map<String, Long> latestBySubject = new HashMap<>();
             long largestGapMillis = -1L;
@@ -118,12 +185,12 @@ public final class RtFirstFrontCausalityRecorder {
             }
             /* This is an explicitly requested flight-recorder dump, not an error. */
             MCVulkanRT.LOGGER.info(
-                    "rt first-front cross-layer recorder: trigger={}, presentedFrame={}, events={}, retained={}, overwritten={}, largestCorrelatedGap={}, trace={}",
+                    "rt first-front cross-layer recorder: trigger={}, presentedFrame={}, events={}, retained={}, omitted={}, largestCorrelatedGap={}, trace={}",
                     trigger,
                     presentedFrameSequence,
                     nextSequence,
                     retained,
-                    Math.max(0L, nextSequence - ENTRIES.length),
+                    omittedTextEvents,
                     largestGap,
                     trace
             );
@@ -138,6 +205,24 @@ public final class RtFirstFrontCausalityRecorder {
         }
         synchronized (ENTRIES) {
             return dumped;
+        }
+    }
+
+    static int recordedTextEventCountForTesting() {
+        if (!ENABLED) {
+            return 0;
+        }
+        synchronized (ENTRIES) {
+            return (int) nextSequence;
+        }
+    }
+
+    static long omittedTextEventCountForTesting() {
+        if (!ENABLED) {
+            return 0L;
+        }
+        synchronized (ENTRIES) {
+            return omittedTextEvents;
         }
     }
 
@@ -158,7 +243,13 @@ public final class RtFirstFrontCausalityRecorder {
         }
     }
 
-    private static void record(String stage, String subject, String details) {
+    private static void recordText(
+            String stage,
+            SectionKey key,
+            long revision,
+            String details,
+            Subject subject
+    ) {
         if (!ENABLED || stage == null || stage.isBlank()) {
             return;
         }
@@ -166,16 +257,80 @@ public final class RtFirstFrontCausalityRecorder {
             if (dumped) {
                 return;
             }
-            long sequence = ++nextSequence;
-            Entry entry = ENTRIES[nextSlot];
-            nextSlot = (nextSlot + 1) % ENTRIES.length;
-            entry.set(
-                    sequence,
-                    RtTakeoverTimeline.elapsedMillis(),
+            if (nextSequence == CAPACITY) {
+                omittedTextEvents++;
+                return;
+            }
+            recordTextLocked(
                     stage,
-                    Objects.requireNonNull(subject, "subject"),
-                    details == null || details.isBlank() ? "none" : details
+                    subject.format(key, revision),
+                    subject.formatDetails(revision, details)
             );
+        }
+    }
+
+    private static void recordTextLocked(String stage, String subject, String details) {
+        if (nextSequence == CAPACITY) {
+            return;
+        }
+        long sequence = ++nextSequence;
+        Entry entry = ENTRIES[nextSlot++];
+        entry.set(
+                sequence,
+                RtTakeoverTimeline.elapsedMillis(),
+                stage,
+                subject,
+                details == null || details.isBlank() ? "none" : details
+        );
+    }
+
+    private enum Subject {
+        SECTION {
+            @Override
+            String format(SectionKey key, long revision) {
+                return "section:" + Objects.requireNonNull(key, "key") + '#' + revision;
+            }
+        },
+        SECTION_KEY {
+            @Override
+            String format(SectionKey key, long revision) {
+                return "sectionKey:" + Objects.requireNonNull(key, "key");
+            }
+        },
+        SECTION_KEY_WITH_REVISION {
+            @Override
+            String format(SectionKey key, long revision) {
+                return "sectionKey:" + Objects.requireNonNull(key, "key");
+            }
+
+            @Override
+            String formatDetails(long revision, String details) {
+                return "revision=" + revision + ", " + details;
+            }
+        },
+        WORLD {
+            @Override
+            String format(SectionKey key, long revision) {
+                return "world:" + revision;
+            }
+        },
+        FRAME {
+            @Override
+            String format(SectionKey key, long revision) {
+                return "frame:" + revision;
+            }
+        },
+        LIFECYCLE {
+            @Override
+            String format(SectionKey key, long revision) {
+                return "lifecycle";
+            }
+        };
+
+        abstract String format(SectionKey key, long revision);
+
+        String formatDetails(long revision, String details) {
+            return details == null || details.isBlank() ? "none" : details;
         }
     }
 

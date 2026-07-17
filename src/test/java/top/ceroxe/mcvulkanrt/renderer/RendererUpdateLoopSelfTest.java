@@ -10,6 +10,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMaterialCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
+import top.ceroxe.mcvulkanrt.renderer.rt.material.RtBlendMode;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -32,6 +33,9 @@ public final class RendererUpdateLoopSelfTest {
         drainsFrameScopedSkyWeatherAndFogTogether();
         publishesCollectedEnvironmentClockChurnWithoutWorldTlasWork();
         drainsFrameScopedDynamicClearWithoutRetainingOldFacts();
+        preservesDynamicContentAcrossLightmapOnlyPublication();
+        keepsPublicationRevisionMonotonicAcrossDirectSceneAndCollectedClear();
+        rejectsConflictingPayloadForOneLightmapRevision();
         directDynamicSceneDiscardsOlderCollectedFacts();
         offloadsLargeChunkSnapshotBatches();
         prioritizesPublishedForegroundBeforeCameraDistance();
@@ -466,6 +470,73 @@ public final class RendererUpdateLoopSelfTest {
                     "direct dynamic scene should take priority over older collected facts");
             RendererFrameUpdate empty = loop.drainFrameUpdates();
             require(!empty.hasChanges(), "older collected fact should not reappear after direct scene drain");
+        }
+    }
+
+    private static void preservesDynamicContentAcrossLightmapOnlyPublication() {
+        SceneDatabase database = new SceneDatabase();
+        try (RendererUpdateLoop loop = updateLoop(database, 1, 1)) {
+            DynamicRenderScene source = representativeModelScene(77L);
+            loop.updateFrameState(frameState(120L, 1280, 720));
+            loop.submitDynamicScene(source);
+
+            RendererFrameUpdate first = loop.drainFrameUpdates();
+            loop.updateVanillaLightmapState(lightmapState(1L, 0.65F));
+            RendererFrameUpdate lightmapOnly = loop.drainFrameUpdates();
+
+            require(lightmapOnly.hasDynamicSceneUpdate(),
+                    "new lightmap state must publish a dynamic-scene uniform update");
+            require(lightmapOnly.dynamicScene().primitives().equals(first.dynamicScene().primitives()),
+                    "lightmap-only publication must retain authoritative dynamic primitives");
+            require(!first.dynamicScene().modelInstances().isEmpty(),
+                    "test setup must contain renderer-owned persistent model geometry");
+            require(lightmapOnly.dynamicScene().modelInstances().equals(first.dynamicScene().modelInstances()),
+                    "lightmap-only publication must retain persistent model instances");
+            require(lightmapOnly.dynamicScene().revision() > first.dynamicScene().revision(),
+                    "independent lightmap publication must advance the shared scene generation");
+            require(lightmapOnly.dynamicScene().lightmapState().revision() == 1L,
+                    "lightmap-only publication must expose the newest lightmap revision");
+        }
+    }
+
+    private static void keepsPublicationRevisionMonotonicAcrossDirectSceneAndCollectedClear() {
+        SceneDatabase database = new SceneDatabase();
+        try (RendererUpdateLoop loop = updateLoop(database, 1, 1)) {
+            loop.updateFrameState(frameState(121L, 1280, 720));
+            loop.submitDynamicScene(representativeDynamicScene(500L));
+            RendererFrameUpdate direct = loop.drainFrameUpdates();
+
+            loop.beginDynamicFrameCollection();
+            loop.endDynamicFrameCollection();
+            RendererFrameUpdate clear = loop.drainFrameUpdates();
+
+            require(clear.dynamicScene().hasSceneUpdate(),
+                    "an authoritative empty collection must publish a clear snapshot");
+            require(!clear.dynamicScene().hasRenderContent(),
+                    "an authoritative empty collection must still clear retained content");
+            require(clear.dynamicScene().revision() > direct.dynamicScene().revision(),
+                    "collector revisions must not move backwards after a direct-scene publication");
+
+            loop.updateVanillaLightmapState(lightmapState(2L, 0.8F));
+            RendererFrameUpdate clearedLightmap = loop.drainFrameUpdates();
+            require(!clearedLightmap.dynamicScene().hasRenderContent(),
+                    "lightmap updates after an explicit clear must not resurrect old dynamic content");
+        }
+    }
+
+    private static void rejectsConflictingPayloadForOneLightmapRevision() {
+        SceneDatabase database = new SceneDatabase();
+        try (RendererUpdateLoop loop = updateLoop(database, 1, 1)) {
+            loop.updateFrameState(frameState(122L, 1280, 720));
+            loop.updateVanillaLightmapState(lightmapState(7L, 0.6F));
+            RendererFrameUpdate first = loop.drainFrameUpdates();
+            require(first.dynamicScene().lightmapState().revision() == 7L,
+                    "test setup must publish the first lightmap payload");
+
+            loop.updateVanillaLightmapState(lightmapState(7L, 0.9F));
+            RuntimeException failure = expectFailure(loop::drainFrameUpdates);
+            require(failure instanceof IllegalArgumentException,
+                    "conflicting payloads for one lightmap revision must fail at the publication boundary");
         }
     }
 
@@ -1386,6 +1457,83 @@ public final class RendererUpdateLoopSelfTest {
                 List.of(),
                 List.of(),
                 List.of()
+        );
+    }
+
+    private static DynamicRenderScene representativeModelScene(long revision) {
+        DynamicMeshAsset asset = new DynamicMeshAsset(
+                91L,
+                1L,
+                new float[]{
+                        0.0F, 0.0F, 0.0F,
+                        1.0F, 0.0F, 0.0F,
+                        1.0F, 1.0F, 0.0F,
+                        0.0F, 1.0F, 0.0F
+                },
+                new int[]{0, 1, 2, 0, 2, 3},
+                List.of(new DynamicMeshAsset.Face(2, true))
+        );
+        DynamicMeshInstance.FaceMaterial material = new DynamicMeshInstance.FaceMaterial(
+                0,
+                0,
+                0,
+                0,
+                0,
+                0xFFFF_FFFF,
+                false,
+                false,
+                RtBlendMode.OPAQUE,
+                0,
+                0,
+                0,
+                false,
+                false,
+                DynamicMeshInstance.FaceMaterial.NO_OVERLAY_COORDS
+        );
+        DynamicRenderScene.DynamicModelInstance instance = new DynamicRenderScene.DynamicModelInstance(
+                0x0400_0000_0100_0000L,
+                DynamicRenderScene.PrimitiveKind.ENTITY,
+                asset,
+                DynamicMeshInstance.AffineTransform.identity(),
+                List.of(material),
+                0x00F0_00F0,
+                "persistent-model"
+        );
+        return new DynamicRenderScene(
+                revision,
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(),
+                DynamicRenderScene.EnvironmentState.unknown(),
+                VanillaLightmapState.unknown(),
+                List.of(instance)
+        );
+    }
+
+    private static VanillaLightmapState lightmapState(long revision, float blockFactor) {
+        return new VanillaLightmapState(
+                revision,
+                1.0F,
+                blockFactor,
+                0.0F,
+                0.0F,
+                0.0F,
+                0.5F,
+                1.0F,
+                0.84F,
+                0.55F,
+                1.0F,
+                1.0F,
+                1.0F,
+                0.04F,
+                0.04F,
+                0.04F,
+                0.6F,
+                0.6F,
+                0.6F
         );
     }
 

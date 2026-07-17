@@ -10,6 +10,7 @@ import top.ceroxe.mcvulkanrt.renderer.rt.RtSceneReadiness;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtResourceScope;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.VulkanRtDeviceContext;
 import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtFrameSnapshot;
+import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtGBufferSnapshot;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 
 import java.util.Objects;
@@ -226,6 +227,32 @@ public final class GuardedRtCore implements RtCore {
     @Override
     public RtFrameSnapshot latestFrameSnapshot() {
         return latestFrameSnapshot.get();
+    }
+
+    @Override
+    public boolean requestGBufferCapture() {
+        if (state.get() != State.READY_FOR_SCENE_UPDATES) {
+            return false;
+        }
+        try {
+            return nativeBackend.get().requestGBufferCapture();
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            recordFailure(FailureKind.OBSERVATION, "requestGBufferCapture", ex);
+            return false;
+        }
+    }
+
+    @Override
+    public RtGBufferSnapshot latestGBufferSnapshot() {
+        if (state.get() != State.READY_FOR_SCENE_UPDATES) {
+            return null;
+        }
+        try {
+            return nativeBackend.get().latestGBufferSnapshot();
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            recordFailure(FailureKind.OBSERVATION, "latestGBufferSnapshot", ex);
+            return null;
+        }
     }
 
     @Override
@@ -623,6 +650,14 @@ public final class GuardedRtCore implements RtCore {
         void acceptFrameUpdate(RendererFrameUpdate update);
 
         default RtFrameSnapshot latestFrameSnapshot() {
+            return null;
+        }
+
+        default boolean requestGBufferCapture() {
+            return false;
+        }
+
+        default RtGBufferSnapshot latestGBufferSnapshot() {
             return null;
         }
 

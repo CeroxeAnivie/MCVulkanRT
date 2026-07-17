@@ -7,11 +7,22 @@ public record SectionGeometrySnapshot(
         SectionKey key,
         List<SectionFace> faces,
         int sourcePaletteSize,
-        int sourceRunCount
+        int sourceRunCount,
+        SectionModelFacts modelFacts
 ) {
+    public SectionGeometrySnapshot(
+            SectionKey key,
+            List<SectionFace> faces,
+            int sourcePaletteSize,
+            int sourceRunCount
+    ) {
+        this(key, faces, sourcePaletteSize, sourceRunCount, SectionModelFacts.unavailable());
+    }
+
     public SectionGeometrySnapshot {
         key = Objects.requireNonNull(key, "key");
         faces = List.copyOf(Objects.requireNonNull(faces, "faces"));
+        modelFacts = Objects.requireNonNull(modelFacts, "modelFacts");
         if (sourcePaletteSize < 0) {
             throw new IllegalArgumentException("sourcePaletteSize must be non-negative");
         }
@@ -30,6 +41,7 @@ public record SectionGeometrySnapshot(
          * 还没定型前，预算系统更需要可重复的压力信号，而不是虚假的精确数字。
          */
         return Integer.BYTES * 6L * faces.size()
-                + Integer.BYTES * 2L;
+                + Integer.BYTES * 2L
+                + modelFacts.estimatedBytes();
     }
 }

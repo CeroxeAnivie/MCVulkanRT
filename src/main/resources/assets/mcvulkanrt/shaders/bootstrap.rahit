@@ -8,6 +8,12 @@ struct RtPayload
     uint blendMode;
     uint hit;
     uint reserved;
+#ifdef MCVULKANRT_GBUFFER
+    uint materialId;
+    uint normalOct16;
+    uint albedoRgba8;
+    uint emissiveRgba8;
+#endif
 };
 
 layout(location = 0) rayPayloadInEXT RtPayload payload;

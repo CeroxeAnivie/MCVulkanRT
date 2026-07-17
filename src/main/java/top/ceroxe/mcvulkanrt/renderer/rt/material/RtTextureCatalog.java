@@ -24,6 +24,9 @@ import java.util.function.Supplier;
  */
 public final class RtTextureCatalog {
     public static final int MISSING_TEXTURE_ID = 0;
+    public static final int RENDER_LAYER_SOLID = 0;
+    public static final int RENDER_LAYER_CUTOUT = 1;
+    public static final int RENDER_LAYER_TRANSLUCENT = 2;
     public static final int INTS_PER_TEXTURE_RECORD = 4;
     static final int TEXTURE_FLAG_HAS_TRANSPARENT_TEXELS = 1;
 
@@ -134,6 +137,22 @@ public final class RtTextureCatalog {
         return materialFactResolver.resolveFaceTexture(blockStateId, Objects.requireNonNull(direction, "direction"));
     }
 
+    public static FaceTexture resolveFaceTexture(
+            int blockStateId,
+            FaceDirection direction,
+            int worldX,
+            int worldY,
+            int worldZ
+    ) {
+        return materialFactResolver.resolveFaceTexture(
+                blockStateId,
+                Objects.requireNonNull(direction, "direction"),
+                worldX,
+                worldY,
+                worldZ
+        );
+    }
+
     public static FaceTexture resolveFluidTexture(
             int blockStateId,
             FaceDirection direction,
@@ -154,8 +173,22 @@ public final class RtTextureCatalog {
         return materialFactResolver.resolveModelQuads(blockStateId);
     }
 
+    public static ModelQuads resolveModelQuads(int blockStateId, int worldX, int worldY, int worldZ) {
+        return materialFactResolver.resolveModelQuads(blockStateId, worldX, worldY, worldZ);
+    }
+
     public interface MaterialFactResolver {
         FaceTexture resolveFaceTexture(int blockStateId, FaceDirection direction);
+
+        default FaceTexture resolveFaceTexture(
+                int blockStateId,
+                FaceDirection direction,
+                int worldX,
+                int worldY,
+                int worldZ
+        ) {
+            return resolveFaceTexture(blockStateId, direction);
+        }
 
         FaceTexture resolveFluidTexture(
                 int blockStateId,
@@ -166,6 +199,10 @@ public final class RtTextureCatalog {
         );
 
         ModelQuads resolveModelQuads(int blockStateId);
+
+        default ModelQuads resolveModelQuads(int blockStateId, int worldX, int worldY, int worldZ) {
+            return resolveModelQuads(blockStateId);
+        }
 
         static MaterialFactResolver missing() {
             return new MaterialFactResolver() {
@@ -277,6 +314,16 @@ public final class RtTextureCatalog {
             }
             TextureEntry texture = TEXTURES.get(textureId);
             return new RegisteredTexture(textureId, texture.hasTransparentTexels());
+        }
+    }
+
+    /** Canonical BakedQuad material fact used by the renderer-neutral Oracle trace. */
+    public static boolean textureAnimated(int textureId) {
+        synchronized (LOCK) {
+            if (textureId < 0 || textureId >= TEXTURES.size()) {
+                return false;
+            }
+            return TEXTURES.get(textureId).animation() != null;
         }
     }
 
@@ -759,7 +806,35 @@ public final class RtTextureCatalog {
         }
     }
 
-    public record FaceTexture(int textureId, int uv0, int uv1, int uv2, int uv3, boolean tinted, int tintIndex, boolean alphaCutout, boolean shade) {
+    public record FaceTexture(
+            int textureId,
+            int uv0,
+            int uv1,
+            int uv2,
+            int uv3,
+            boolean tinted,
+            int tintIndex,
+            boolean alphaCutout,
+            boolean shade,
+            int renderLayer
+    ) {
+        public FaceTexture(
+                int textureId,
+                int uv0,
+                int uv1,
+                int uv2,
+                int uv3,
+                boolean tinted,
+                int tintIndex,
+                boolean alphaCutout,
+                boolean shade
+        ) {
+            this(
+                    textureId, uv0, uv1, uv2, uv3, tinted, tintIndex, alphaCutout, shade,
+                    alphaCutout ? RENDER_LAYER_CUTOUT : RENDER_LAYER_SOLID
+            );
+        }
+
         public FaceTexture(int textureId, int uv0, int uv1, int uv2, int uv3, boolean tinted, boolean alphaCutout, boolean shade) {
             this(textureId, uv0, uv1, uv2, uv3, tinted, tinted ? 0 : -1, alphaCutout, shade);
         }
@@ -769,6 +844,12 @@ public final class RtTextureCatalog {
                 tintIndex = -1;
             } else if (tintIndex < 0) {
                 tintIndex = 0;
+            }
+            if (renderLayer < RENDER_LAYER_SOLID || renderLayer > RENDER_LAYER_TRANSLUCENT) {
+                throw new IllegalArgumentException("renderLayer must be SOLID, CUTOUT, or TRANSLUCENT");
+            }
+            if (alphaCutout && renderLayer != RENDER_LAYER_CUTOUT) {
+                throw new IllegalArgumentException("alpha-cutout texture must use the CUTOUT render layer");
             }
         }
 
@@ -782,7 +863,8 @@ public final class RtTextureCatalog {
                     false,
                     -1,
                     false,
-                    true
+                    true,
+                    RENDER_LAYER_SOLID
             );
         }
     }

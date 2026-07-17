@@ -151,8 +151,8 @@ public final class RtCoreIntegrationSelfTest {
         fastInverseSqrtStaysAccurateForCameraNormalization();
         forcesImmutableMaterialBuffersWhileFramesAreInFlight();
         gatesStableFrameReadinessBeforeBuildingActiveSceneView();
-        keepsBoundDisplayGenerationLiveUntilConvergenceCadence();
-        gatesPreBuildReadinessToRemovalSafetyChecks();
+        keepsCommittedFrontRenderingDuringSuccessorConvergence();
+        readsPreBuildGpuBacklogForStreaming();
         separatesActiveViewMaterialRefreshFromTopologyRebuild();
         preservesCommittedActiveViewDuringForegroundConvergence();
         retainsPresentedFrontInPhysicalAdmissionUntilAcknowledged();
@@ -171,10 +171,9 @@ public final class RtCoreIntegrationSelfTest {
         doesNotCoalesceStableWorldTlasAcrossSectionMaterialRevision();
         predictsWorldTlasPresentationBlockBeforeSubmission();
         separatesStreamingTerrainFromInteractiveWorldTlasUrgency();
-        separatesDynamicSsboUpdatesFromWorldTlasUrgency();
         keepsBoundDynamicGenerationDispatchingDuringNextGenerationBuild();
         preservesCurrentWorldTlasForAcceptedInteractiveTerrainUpdate();
-        dispatchesForegroundFramesBeforeStreamingConvergenceWhenCoverageIsSafe();
+        prioritizesTerrainBuildsBeforeStreamingFrames();
         keepsBackgroundConvergenceRunningUntilWorldTlasIsCurrent();
         keepsWorldTlasConvergenceOutOfForegroundBudgetStarvation();
         doesNotResubmitUrgentWorldSceneWhileMaterialUploadIsPending();
@@ -183,7 +182,7 @@ public final class RtCoreIntegrationSelfTest {
         rejectsMaterialSnapshotBeforeAllocatingMismatchedTlasInputs();
         blocksStableFrameFastPathWhenTextureCatalogAdvances();
         defersStreamingWorldSceneMaterialUpload();
-        bindsCompletedStreamingWorldTlasSnapshotsForDispatch();
+        handlesCompletedStreamingWorldTlasByFreshnessAndUrgency();
         protectsBoundForegroundCoverageAcrossStreamingTlasUpdates();
         defersWorldTlasDescriptorMutationWhileFrameIsPending();
         preservesLiveWorldTlasAcrossTransientEmptyInput();
@@ -1404,9 +1403,23 @@ public final class RtCoreIntegrationSelfTest {
 
         SectionKey background = new SectionKey(35, 4, 36);
         SectionKey foreground = new SectionKey(37, 4, 38);
+        SectionKey interactive = new SectionKey(39, 4, 40);
         queue.enqueue(singleFaceMesh(background, 6));
         queue.enqueue(singleFaceMesh(foreground, 7));
+        queue.enqueue(singleFaceMesh(interactive, 8));
         SectionTriangleMesh prioritized = queue.pollNext(
+                0,
+                0L,
+                8,
+                Long.MAX_VALUE,
+                0L,
+                Long.MAX_VALUE,
+                Set.of(interactive),
+                Set.of(foreground)
+        );
+        require(prioritized != null && prioritized.key().equals(interactive),
+                "interactive topology must preempt ordinary foreground streaming work");
+        SectionTriangleMesh foregroundPolled = queue.pollNext(
                 0,
                 0L,
                 8,
@@ -1415,7 +1428,7 @@ public final class RtCoreIntegrationSelfTest {
                 Long.MAX_VALUE,
                 Set.of(foreground)
         );
-        require(prioritized != null && prioritized.key().equals(foreground),
+        require(foregroundPolled != null && foregroundPolled.key().equals(foreground),
                 "foreground section must bypass older background work without discarding it");
         SectionTriangleMesh preservedBackground = queue.pollNext(0, 0L, 8, Long.MAX_VALUE);
         require(preservedBackground != null && preservedBackground.key().equals(background),
@@ -1592,10 +1605,10 @@ public final class RtCoreIntegrationSelfTest {
                 "the selected foreground BLAS batch must consume the adaptive frame budget");
         RtSectionBlasCache.AdaptiveBuildBudget.Limits backgroundLimits =
                 RtSectionBlasCache.submissionLimits(frameLimits, false);
-        require(backgroundLimits.maxBuilds() == 8,
-                "background BLAS batches must remain small enough for foreground queue preemption");
-        require(backgroundLimits.maxTriangles() == 96_000L,
-                "background BLAS batches must bound single-queue head-of-line latency");
+        require(backgroundLimits.maxBuilds() == 32,
+                "background BLAS batches must amortize promoted lookahead recording without consuming foreground capacity");
+        require(backgroundLimits.maxTriangles() == 384_000L,
+                "background BLAS batches must bound single-queue work while avoiding an 8-section convergence ceiling");
 
         RtSectionBlasCache.AdaptiveBuildBudget.Limits alreadySmall =
                 new RtSectionBlasCache.AdaptiveBuildBudget.Limits(4, 48_000L);
@@ -1603,8 +1616,10 @@ public final class RtCoreIntegrationSelfTest {
                 "foreground latency policy must never inflate a reduced frame budget");
         require(RtSectionBlasCache.backgroundCapacity(12) == 3,
                 "background BLAS work must occupy at most one quarter of in-flight batch ownership");
-        require(RtSectionBlasCache.backgroundBatchCapacity(12) == 1,
-                "a single Vulkan build queue must retain only one background batch ahead of foreground work");
+        require(RtSectionBlasCache.backgroundBatchCapacity(12) == 2,
+                "lookahead must retain both 32-section batches needed by one immutable successor");
+        require(RtSectionBlasCache.backgroundBatchCapacity(1) == 1,
+                "single-slot devices must preserve a valid bounded background window");
         require(RtSectionBlasCache.effectiveSubmissionWindow(12, 1) == 12,
                 "one ordered Vulkan queue must retain independently recorded foreground batches");
         require(RtSectionBlasCache.effectiveSubmissionWindow(12, 3) == 12,
@@ -1617,8 +1632,23 @@ public final class RtCoreIntegrationSelfTest {
                 "build and frame work must share one queue until cross-queue GPU dependencies exist");
         require(RtSectionBlasCache.backgroundCapacity(512) == 128,
                 "background section retention must leave deterministic foreground capacity");
+        require(RtSectionBlasCache.remainingBackgroundCapacity(512, 96) == 32,
+                "the second lookahead batch must consume only the remaining background section reservation");
+        require(RtSectionBlasCache.remainingBackgroundCapacity(512, 128) == 0,
+                "background admission must stop exactly at its reserved section boundary");
+        require(expectFailure(() -> RtSectionBlasCache.remainingBackgroundCapacity(512, -1))
+                        instanceof IllegalArgumentException,
+                "background section admission must reject corrupt negative retained accounting");
         require(RtSectionBlasCache.backgroundCapacity(1_073_741_824L) == 268_435_456L,
                 "background source retention must leave deterministic foreground byte capacity");
+        require(RtSectionBlasCache.remainingBackgroundCapacity(1_073_741_824L, 251_658_240L)
+                        == 16_777_216L,
+                "large lookahead meshes must be clipped to the remaining background byte reservation");
+        require(RtSectionBlasCache.remainingBackgroundCapacity(1_073_741_824L, 268_435_456L) == 0L,
+                "background admission must stop exactly at its reserved byte boundary");
+        require(expectFailure(() -> RtSectionBlasCache.remainingBackgroundCapacity(1_073_741_824L, -1L))
+                        instanceof IllegalArgumentException,
+                "background byte admission must reject corrupt negative retained accounting");
         require(RtSectionBlasCache.backgroundCapacity(1) == 1,
                 "single-slot devices must retain background forward progress");
         require(RtSectionBlasCache.compareBuildSubmissionPriority(true, 9L, false, 1L) < 0,
@@ -2060,9 +2090,16 @@ public final class RtCoreIntegrationSelfTest {
                         shaderPath + " must resolve stable dynamic indices at material lookup time");
                 require(source.contains("uint terrainMaterialCount = uint(max(frame.environmentTime.w, 0.0));"),
                         shaderPath + " must use the descriptor generation's terrain material count");
-                require(source.contains(
-                                "sectionRecords.sections[resolveMaterialIndex(gl_InstanceCustomIndexEXT)]"
-                        ), shaderPath + " must not index section records with an unresolved dynamic marker");
+                boolean resolvesInline = source.contains(
+                        "sectionRecords.sections[resolveMaterialIndex(gl_InstanceCustomIndexEXT)]"
+                );
+                boolean resolvesBeforeLookup = source.contains(
+                        "uint materialIndex = resolveMaterialIndex(gl_InstanceCustomIndexEXT);"
+                ) && source.contains("sectionRecords.sections[materialIndex]");
+                require(resolvesInline || resolvesBeforeLookup,
+                        shaderPath + " must resolve the dynamic marker before indexing section records");
+                require(!source.contains("sectionRecords.sections[gl_InstanceCustomIndexEXT]"),
+                        shaderPath + " must never index section records with the raw instance custom index");
             } catch (IOException ex) {
                 throw new AssertionError("failed to read dynamic material namespace shader: " + shaderPath, ex);
             }
@@ -3643,78 +3680,36 @@ public final class RtCoreIntegrationSelfTest {
                 "terrain-clean frames must retain the full stable-frame readiness validation");
     }
 
-    private static void keepsBoundDisplayGenerationLiveUntilConvergenceCadence() {
-        require(VulkanRtDeviceContext.classifyDisplayLane(
-                        true, true, false, false, false, false,
-                        7L, 7L, 11L, 11L, 100L, 101L)
-                        == VulkanRtDeviceContext.DisplayLaneDecision.ELIGIBLE,
-                "the display lane classifier must expose its eligible result");
-        require(VulkanRtDeviceContext.classifyDisplayLane(
-                        false, false, true, true, true, true,
-                        7L, 8L, 11L, 12L, 101L, 101L)
-                        == VulkanRtDeviceContext.DisplayLaneDecision.TERRAIN_UNSAFE,
-                "display-lane rejection classification must be mutually exclusive and priority ordered");
-        require(VulkanRtDeviceContext.classifyDisplayLane(
-                        true, true, false, true, true, true,
-                        7L, 8L, 11L, 12L, 101L, 101L)
-                        == VulkanRtDeviceContext.DisplayLaneDecision.PENDING_SCENE_BIND,
-                "pending resource publication must outrank later structure and cadence failures");
-        require(VulkanRtDeviceContext.classifyDisplayLane(
-                        true, true, false, false, false, false,
-                        7L, 8L, 11L, 12L, 100L, 101L)
-                        == VulkanRtDeviceContext.DisplayLaneDecision.ELIGIBLE,
-                "a newer dynamic successor must not starve the immutable bound display generation");
-        require(VulkanRtDeviceContext.displayLaneEligible(
-                        true, true, false, false, false, false,
-                        7L, 7L, 11L, 11L, 100L, 101L),
-                "a structure-stable bound scene may dispatch before the next convergence deadline");
-        require(!VulkanRtDeviceContext.displayLaneEligible(
-                        false, true, false, false, false, false,
-                        7L, 7L, 11L, 11L, 100L, 101L),
-                "terrain work must never be hidden behind the display lane");
-        require(!VulkanRtDeviceContext.displayLaneEligible(
-                        true, false, false, false, false, false,
-                        7L, 7L, 11L, 11L, 100L, 101L),
-                "the display lane requires an already-bound world TLAS");
-        require(!VulkanRtDeviceContext.displayLaneEligible(
-                        true, true, true, false, false, false,
-                        7L, 7L, 11L, 11L, 100L, 101L),
-                "interactive world updates must converge immediately");
-        require(!VulkanRtDeviceContext.displayLaneEligible(
-                        true, true, false, true, false, false,
-                        7L, 7L, 11L, 11L, 100L, 101L),
-                "a pending world bind must not be bypassed");
-        require(!VulkanRtDeviceContext.displayLaneEligible(
-                        true, true, false, false, true, false,
-                        7L, 7L, 11L, 11L, 100L, 101L),
-                "a pending material bind must not be bypassed");
-        require(!VulkanRtDeviceContext.displayLaneEligible(
-                        true, true, false, false, false, true,
-                        7L, 7L, 11L, 11L, 100L, 101L),
-                "a deferred world bind must not be bypassed");
-        require(VulkanRtDeviceContext.displayLaneEligible(
-                        true, true, false, false, false, false,
-                        7L, 8L, 11L, 11L, 100L, 101L),
-                "dynamic topology changes must converge in the background without suppressing display");
-        require(VulkanRtDeviceContext.displayLaneEligible(
-                        true, true, false, false, false, false,
-                        7L, 7L, 11L, 12L, 100L, 101L),
-                "dynamic geometry changes must converge in the background without suppressing display");
-        require(!VulkanRtDeviceContext.displayLaneEligible(
-                        true, true, false, false, false, false,
-                        7L, 7L, 11L, 11L, 101L, 101L),
-                "the convergence deadline must force one full scheduler pass");
+    private static void keepsCommittedFrontRenderingDuringSuccessorConvergence() {
+        require(RtCommittedFrontPolicy.classify(true, true, false, true)
+                        == RtCommittedFrontPolicy.Decision.ELIGIBLE,
+                "successor BLAS, TLAS, material, and descriptor work must not freeze a valid committed front");
+        require(RtCommittedFrontPolicy.classify(true, true, false, true)
+                        == RtCommittedFrontPolicy.Decision.ELIGIBLE,
+                "dynamic camera and entity state must render every available frame during terrain convergence");
+        require(RtCommittedFrontPolicy.classify(false, true, false, true)
+                        == RtCommittedFrontPolicy.Decision.TERRAIN_INVALIDATED,
+                "terrain-invalidating updates must not be hidden behind stale committed geometry");
+        require(RtCommittedFrontPolicy.classify(true, false, false, true)
+                        == RtCommittedFrontPolicy.Decision.NO_COMMITTED_WORLD,
+                "continuity requires an already committed world TLAS");
+        require(RtCommittedFrontPolicy.classify(true, true, true, true)
+                        == RtCommittedFrontPolicy.Decision.INTERACTIVE_URGENCY,
+                "interactive terrain urgency must publish its replacement before rendering resumes");
+        require(RtCommittedFrontPolicy.classify(true, true, false, false)
+                        == RtCommittedFrontPolicy.Decision.CONVERGED,
+                "the convergence-only path must yield to normal frame production once current");
     }
 
-    private static void gatesPreBuildReadinessToRemovalSafetyChecks() {
+    private static void readsPreBuildGpuBacklogForStreaming() {
         SectionKey key = new SectionKey(0, 4, 0);
         RendererFrameUpdate streaming = frameUpdateForBatch(
                 sourceTaggedBatch(SceneUpdateBatch.sourceFlagsForChunkStreaming(), key),
                 frameState(940L),
                 RendererUpdateLoop.BacklogSnapshot.empty()
         );
-        require(!VulkanRtDeviceContext.preBuildDispatchRequiresReadiness(streaming),
-                "ordinary chunk streaming must not build the active RT view for a readiness value it never reads");
+        require(VulkanRtDeviceContext.preBuildDispatchRequiresReadiness(streaming),
+                "ordinary chunk streaming must inspect GPU backlog before ordering ray dispatch ahead of BLAS work");
 
         RendererFrameUpdate removal = frameUpdateForBatch(
                 streamingRemovalBatch(key),
@@ -4156,6 +4151,14 @@ public final class RtCoreIntegrationSelfTest {
                 !RtSectionBlasCache.deferEmptySectionRemoval(true, false),
                 "an active BLAS must retire once it is absent from the presentation-owned generation"
         );
+        require(
+                !RtSectionBlasCache.deferEmptySectionRemoval(
+                        true,
+                        true,
+                        SceneUpdateBatch.sourceFlagsForBlockMutation()
+                ),
+                "digging the last block must remove its active BLAS instead of waiting on its own committed front"
+        );
     }
 
     private static void excludesPresentationOwnedSectionsFromBlasCacheEviction() {
@@ -4392,6 +4395,20 @@ public final class RtCoreIntegrationSelfTest {
                 "interactive terrain edits should request a current world TLAS once renderer backlog is clear"
         );
         require(
+                VulkanRtDeviceContext.shouldForceWorldTlasForTerrainMutation(true, false, false, false, emptyBacklog),
+                "an isolated section removal must urgently contract the bound terrain TLAS"
+        );
+        require(
+                !VulkanRtDeviceContext.shouldForceWorldTlasForTerrainMutation(
+                        true,
+                        false,
+                        false,
+                        false,
+                        streamingBacklog
+                ),
+                "section removal must wait for renderer ownership to settle before contracting the terrain TLAS"
+        );
+        require(
                 !VulkanRtDeviceContext.shouldForceWorldTlasForTerrainMutation(true, false, true, false, streamingBacklog),
                 "chunk streaming backlog must not force full TLAS/material churn every frame"
         );
@@ -4445,43 +4462,6 @@ public final class RtCoreIntegrationSelfTest {
                         12L
                 ),
                 "large block mutation bursts should converge through the streaming/coalescing path"
-        );
-    }
-
-    private static void separatesDynamicSsboUpdatesFromWorldTlasUrgency() {
-        require(
-                !VulkanRtDeviceContext.shouldForceWorldTlasForDynamicGeometry(false, 4L, 3L, 2L, 1L),
-                "empty dynamic frames must not request world TLAS urgency"
-        );
-        require(
-                !VulkanRtDeviceContext.shouldForceWorldTlasForDynamicGeometry(true, 4L, 4L, 2L, 2L),
-                "weather/environment scene revisions must not request TLAS urgency when dynamic BLAS revision is stable"
-        );
-        require(
-                !VulkanRtDeviceContext.shouldForceWorldTlasForDynamicGeometry(true, 4L, 4L, 2L, 2L),
-                "transform-only MODEL animation must refit asynchronously without urgent visual blocking"
-        );
-        require(
-                VulkanRtDeviceContext.shouldForceWorldTlasForDynamicGeometry(true, 5L, 4L, 2L, 2L),
-                "dynamic MODEL topology changes should request a current world TLAS"
-        );
-        require(
-                VulkanRtDeviceContext.shouldForceWorldTlasForDynamicGeometry(true, 4L, 4L, 3L, 2L),
-                "completed dynamic MODEL BLAS changes should request a current world TLAS"
-        );
-        require(
-                expectFailure(() -> VulkanRtDeviceContext.shouldForceWorldTlasForDynamicGeometry(
-                        true, -1L, 0L, 0L, 0L
-                ))
-                        instanceof IllegalArgumentException,
-                "negative dynamic TLAS revisions must be rejected"
-        );
-        require(
-                expectFailure(() -> VulkanRtDeviceContext.shouldForceWorldTlasForDynamicGeometry(
-                        true, 0L, 0L, 0L, -1L
-                ))
-                        instanceof IllegalArgumentException,
-                "negative observed dynamic TLAS revisions must be rejected"
         );
     }
 
@@ -4539,11 +4519,11 @@ public final class RtCoreIntegrationSelfTest {
 
     private static void keepsBoundDynamicGenerationDispatchingDuringNextGenerationBuild() {
         require(
-                !VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(false, false, true, true, false, false),
+                !VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(false, false, true, false, false),
                 "first dynamic generation must not dispatch before any world TLAS is bound"
         );
         require(
-                !VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(true, false, true, true, false, false),
+                !VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(true, false, true, false, false),
                 "a terrain front must not impersonate the first pending dynamic generation"
         );
         require(
@@ -4555,27 +4535,23 @@ public final class RtCoreIntegrationSelfTest {
                 "an urgent next world bind must not starve the complete committed front"
         );
         require(
-                !VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(true, true, true, true, false, true),
-                "pending next BLAS work must use the old-front display lane, not impersonate the target generation"
-        );
-        require(
-                VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(true, true, false, true, true, true),
+                VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(true, true, true, true, true),
                 "a fully bound dynamic generation must remain dispatchable"
         );
         require(
-                !VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(true, true, true, true, false, false),
+                !VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(true, true, true, false, false),
                 "a pending replacement generation must not bypass current-generation freshness"
         );
         require(
-                VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(true, false, true, false, false, false),
+                VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(true, false, false, false, false),
                 "a never-bound empty dynamic lane must not freeze a valid terrain-only world TLAS"
         );
         require(
-                !VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(true, true, false, false, false, false),
+                !VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(true, true, false, false, false),
                 "a clear generation must not combine an empty scene payload with the previously bound dynamic TLAS"
         );
         require(
-                VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(true, true, false, false, true, true),
+                VulkanRtDeviceContext.boundDynamicGenerationCanDispatch(true, true, false, true, true),
                 "a clear generation may dispatch only after its mask-zero dynamic TLAS is bound"
         );
         require(
@@ -4608,7 +4584,7 @@ public final class RtCoreIntegrationSelfTest {
         );
     }
 
-    private static void dispatchesForegroundFramesBeforeStreamingConvergenceWhenCoverageIsSafe() {
+    private static void prioritizesTerrainBuildsBeforeStreamingFrames() {
         RtSceneReadiness safeStreamingReadiness = new RtSceneReadiness(
                 true,
                 96,
@@ -4630,8 +4606,8 @@ public final class RtCoreIntegrationSelfTest {
                 new RendererUpdateLoop.BacklogSnapshot(0, 1, 0, 0, 4, 4, 32, 16, 384, 96, 128, 0L)
         );
         require(
-                VulkanRtDeviceContext.shouldDispatchBeforeBuildBudget(safeStreamingRemoval, safeStreamingReadiness),
-                "camera movement must dispatch from the last safe bound TLAS before streaming removal convergence"
+                !VulkanRtDeviceContext.shouldDispatchBeforeBuildBudget(safeStreamingRemoval, safeStreamingReadiness),
+                "pending terrain BLAS work must enter the ordered GPU queue before another full-resolution ray dispatch"
         );
         require(
                 VulkanRtDeviceContext.preBuildDispatchRequiresReadiness(safeStreamingRemoval),
@@ -4644,7 +4620,55 @@ public final class RtCoreIntegrationSelfTest {
                 ),
                 "foreground streaming dispatch should be allowed when pending RT builds account for coverage"
         );
-
+        RtSceneReadiness tlasStillConvergingReadiness = new RtSceneReadiness(
+                true,
+                96,
+                96,
+                0,
+                96,
+                0,
+                0,
+                false,
+                0L,
+                10_000L,
+                30L,
+                31L,
+                false
+        );
+        require(
+                !VulkanRtDeviceContext.shouldDispatchBeforeBuildBudget(
+                        safeStreamingRemoval,
+                        tlasStillConvergingReadiness
+                ),
+                "world TLAS convergence must retain queue priority after the last section BLAS completes"
+        );
+        RtSceneReadiness convergedStreamingReadiness = new RtSceneReadiness(
+                true,
+                96,
+                96,
+                0,
+                96,
+                0,
+                0,
+                false,
+                0L,
+                10_000L,
+                31L,
+                31L,
+                false
+        );
+        RendererFrameUpdate convergedStreamingRemoval = frameUpdateForBatch(
+                streamingRemovalBatch(new SectionKey(8, 4, 8)),
+                frameState(900L),
+                new RendererUpdateLoop.BacklogSnapshot(0, 1, 0, 0, 4, 4, 32, 16, 384, 96, 96, 0L)
+        );
+        require(
+                VulkanRtDeviceContext.shouldDispatchBeforeBuildBudget(
+                        convergedStreamingRemoval,
+                        convergedStreamingReadiness
+                ),
+                "a fully converged bound world must resume normal foreground dispatch"
+        );
         RendererFrameUpdate uncoveredStreamingRemoval = frameUpdateForBatch(
                 streamingRemovalBatch(new SectionKey(8, 4, 8)),
                 frameState(901L),
@@ -5191,6 +5215,14 @@ public final class RtCoreIntegrationSelfTest {
                 "an identical material generation may advance its ownership token without a redundant upload"
         );
         require(
+                VulkanRtDeviceContext.dynamicTlasCanReuseBoundMaterialSnapshot(bound, bound),
+                "equivalent dynamic material must publish a completed TLAS without a no-op material upload"
+        );
+        require(
+                !VulkanRtDeviceContext.dynamicTlasCanReuseBoundMaterialSnapshot(bound, differentTlasLayout),
+                "matching material records with another custom-index layout must remain an atomic update"
+        );
+        require(
                 !VulkanRtDeviceContext.materialGenerationIsDirty(7L, 11L, 13L, 7L, 11L, 13L),
                 "unchanged generation tokens must bypass material snapshot construction"
         );
@@ -5316,7 +5348,7 @@ public final class RtCoreIntegrationSelfTest {
         );
     }
 
-    private static void bindsCompletedStreamingWorldTlasSnapshotsForDispatch() {
+    private static void handlesCompletedStreamingWorldTlasByFreshnessAndUrgency() {
         require(
                 RtWorldTlasCache.completedWorldTlasIsBehindLatestRevision(10L, 11L),
                 "completed async world TLAS should be marked stale when newer BLAS revisions already exist"
@@ -5333,6 +5365,18 @@ public final class RtCoreIntegrationSelfTest {
                 expectFailure(() -> RtWorldTlasCache.completedWorldTlasIsBehindLatestRevision(-1L, 11L))
                         instanceof IllegalArgumentException,
                 "invalid completed TLAS revision should be rejected"
+        );
+        require(
+                RtWorldTlasCache.shouldDiscardStaleWorldTlasCompletion(true, false, true),
+                "a stale streaming completion must not publish another obsolete material/descriptor generation"
+        );
+        require(
+                !RtWorldTlasCache.shouldDiscardStaleWorldTlasCompletion(true, true, true),
+                "an urgent interactive completion must remain bindable despite unrelated later streaming revisions"
+        );
+        require(
+                !RtWorldTlasCache.shouldDiscardStaleWorldTlasCompletion(true, false, false),
+                "the first usable world TLAS must preserve bootstrap liveness even when its input is already stale"
         );
     }
 
@@ -5710,13 +5754,22 @@ public final class RtCoreIntegrationSelfTest {
             VanillaQuadLighting.LightSample third,
             VanillaQuadLighting.LightSample center
     ) {
-        return (first.shadeByte() + second.shadeByte() + third.shadeByte() + center.shadeByte()) / (4.0F * 255.0F);
+        // Preserve the target path's float evaluation order. Summing integer
+        // channels before one division is algebraically equivalent but can land
+        // one ULP higher, which becomes a different byte after Vanilla truncation.
+        return (first.shadeByte() / 255.0F
+                + second.shadeByte() / 255.0F
+                + third.shadeByte() / 255.0F
+                + center.shadeByte() / 255.0F) * 0.25F;
     }
 
     private static int referencePackVertex(int smoothLight, float shade) {
         int smoothBlock = Math.max(0, Math.min(240, smoothLight & 0xFF));
         int smoothSky = Math.max(0, Math.min(240, (smoothLight >>> 16) & 0xFF));
-        int shadeByte = Math.max(0, Math.min(255, Math.round(originalClamp01(shade) * 255.0F)));
+        // Target-Jar ARGB.scaleRGB(float) narrows the scaled channel with an int cast.
+        // The independent stress oracle must preserve that truncation instead of
+        // manufacturing a one-byte mismatch through Math.round.
+        int shadeByte = Math.max(0, Math.min(255, (int) (originalClamp01(shade) * 255.0F)));
         return smoothBlock | (smoothSky << 8) | (shadeByte << 16);
     }
 

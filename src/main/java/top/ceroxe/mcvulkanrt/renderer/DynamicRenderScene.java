@@ -307,6 +307,25 @@ public record DynamicRenderScene(
         );
     }
 
+    DynamicRenderScene withRevision(long nextRevision) {
+        if (revision == nextRevision) {
+            return this;
+        }
+        return new DynamicRenderScene(
+                nextRevision,
+                primitives,
+                particles,
+                beams,
+                celestialBodies,
+                lights,
+                weatherColumns,
+                environmentState,
+                lightmapState,
+                modelInstances,
+                blockDecals
+        );
+    }
+
     private static int totalElements(
             List<?> primitives,
             List<?> particles,

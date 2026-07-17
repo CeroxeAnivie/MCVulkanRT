@@ -163,6 +163,7 @@ public final class RtNativeFluidSceneSelfTest {
             );
             ProbeSamples initialProbe = assertProbePixels(initialSnapshot, FluidVariant.FULL_A, "initial");
             RtNativeStressGuards.assertFrameNotPathological(initialSnapshot, "initial fluid scene frame");
+            scene.resetMutationTimings();
 
             long phaseStartNanos = System.nanoTime();
             long lastCompletedSequence = Math.max(0L, rtCore.runtimeActivity().latestCompletedFrameStateSequence());
@@ -173,6 +174,9 @@ public final class RtNativeFluidSceneSelfTest {
             long maxPendingAge = 0L;
             long maxCompletionStallMillis = 0L;
             long maxSnapshotLag = 0L;
+            long mutationMeshPreparationNanos = 0L;
+            long mutationPublicationNanos = 0L;
+            long acceptFrameNanos = 0L;
             int dynamicBursts = 0;
             FluidVariant expectedProbeVariant = FluidVariant.FULL_A;
             boolean observedFluidA = true;
@@ -187,15 +191,21 @@ public final class RtNativeFluidSceneSelfTest {
                 if (frame % MUTATION_PERIOD_FRAMES == 0) {
                     dynamicBursts++;
                     expectedProbeVariant = (dynamicBursts & 1) == 0 ? FluidVariant.FULL_A : FluidVariant.FULL_B;
-                    update = scene.replacePreparedSections(
-                            mutationPreparedSections(keys, probeKey, textures, dynamicBursts, expectedProbeVariant),
-                            frameState(sequence)
+                    long mutationStageStartNanos = System.nanoTime();
+                    Map<SectionKey, PreparedSection> preparedSections = mutationPreparedSections(
+                            keys, probeKey, textures, dynamicBursts, expectedProbeVariant
                     );
+                    mutationMeshPreparationNanos += System.nanoTime() - mutationStageStartNanos;
+                    mutationStageStartNanos = System.nanoTime();
+                    update = scene.replacePreparedSections(preparedSections, frameState(sequence));
+                    mutationPublicationNanos += System.nanoTime() - mutationStageStartNanos;
                 } else {
                     update = RendererFrameUpdate.empty(emptyBatch(), frameState(sequence));
                 }
 
+                long acceptFrameStartNanos = System.nanoTime();
                 rtCore.acceptFrameUpdate(update);
+                acceptFrameNanos += System.nanoTime() - acceptFrameStartNanos;
                 RtCore.RuntimeActivity activity = rtCore.runtimeActivity();
                 RtSceneReadiness readiness = rtCore.sceneReadiness();
                 long nowNanos = System.nanoTime();
@@ -322,13 +332,23 @@ public final class RtNativeFluidSceneSelfTest {
                 checksums.add(lastSnapshot.checksum());
                 observedFluidB = isFluidB(probeSamples(lastSnapshot).centerColor());
                 RtCore.RuntimeActivity verifiedActivity = rtCore.runtimeActivity();
+                long verifiedCompletedDispatch = verifiedActivity.latestCompletedFrameDispatch();
+                if (verifiedCompletedDispatch > lastCompletedDispatch) {
+                    /*
+                     * The verification pump is part of the measured sustained phase. Its
+                     * completed dispatches must therefore contribute to the same numerator;
+                     * otherwise legal mutation coalescing adds verification time while silently
+                     * discarding the frames completed during that time.
+                     */
+                    completedFrameCount += verifiedCompletedDispatch - lastCompletedDispatch;
+                }
                 lastCompletedSequence = Math.max(
                         lastCompletedSequence,
                         verifiedActivity.latestCompletedFrameStateSequence()
                 );
                 lastCompletedDispatch = Math.max(
                         lastCompletedDispatch,
-                        verifiedActivity.latestCompletedFrameDispatch()
+                        verifiedCompletedDispatch
                 );
                 lastCompletionNanos = System.nanoTime();
             }
@@ -386,6 +406,10 @@ public final class RtNativeFluidSceneSelfTest {
                             + ", minCompletedFps=" + MIN_COMPLETED_FPS
                             + ", completedFrames=" + completedFrameCount
                             + ", elapsedMillis=" + elapsedNanos / 1_000_000L
+                            + ", mutationMeshPreparationMillis=" + mutationMeshPreparationNanos / 1_000_000L
+                            + ", mutationPublicationMillis=" + mutationPublicationNanos / 1_000_000L
+                            + ", mutationPublicationStages=" + scene.mutationTimingSummary()
+                            + ", acceptFrameMillis=" + acceptFrameNanos / 1_000_000L
                             + ", readiness=" + rtCore.sceneReadiness().asLogFragment()
                             + ", activity=" + finalActivity.asLogFragment()
                             + ", summary=" + rtCore.summary().asLogFragment()
@@ -1799,8 +1823,14 @@ public final class RtNativeFluidSceneSelfTest {
     private static final class FluidSceneState {
         private final SceneDatabase database = new SceneDatabase();
         private final SectionMaterialCache materialCache = new SectionMaterialCache();
-        private final SectionGeometryCache geometryCache = new SectionGeometryCache();
+        private final SectionGeometryCache geometryCache = SectionGeometryCache.transientProductionStaging();
         private final SectionMeshCache meshCache = new SectionMeshCache();
+        private long snapshotNanos;
+        private long databaseReplaceNanos;
+        private long databaseDrainNanos;
+        private long materialNanos;
+        private long geometryNanos;
+        private long meshNanos;
 
         private RendererFrameUpdate initialUpdate(
                 Map<SectionKey, PreparedSection> sections,
@@ -1826,9 +1856,16 @@ public final class RtNativeFluidSceneSelfTest {
                 Map<SectionKey, PreparedSection> sections,
                 RendererFrameState frameState
         ) {
-            for (Map.Entry<SectionKey, PreparedSection> entry : sections.entrySet()) {
-                database.replaceBlockMutationSectionSnapshot(sectionSnapshot(entry.getKey(), entry.getValue().fluidPresent()));
+            long stageStartNanos = System.nanoTime();
+            List<SectionVoxelSnapshot> snapshots = sections.entrySet().stream()
+                    .map(entry -> sectionSnapshot(entry.getKey(), entry.getValue().fluidPresent()))
+                    .toList();
+            snapshotNanos += System.nanoTime() - stageStartNanos;
+            stageStartNanos = System.nanoTime();
+            for (SectionVoxelSnapshot snapshot : snapshots) {
+                database.replaceBlockMutationSectionSnapshot(snapshot);
             }
+            databaseReplaceNanos += System.nanoTime() - stageStartNanos;
             return applyPreparedSections(sections, frameState);
         }
 
@@ -1836,27 +1873,61 @@ public final class RtNativeFluidSceneSelfTest {
                 Map<SectionKey, PreparedSection> sections,
                 RendererFrameState frameState
         ) {
+            long stageStartNanos = System.nanoTime();
             SceneUpdateBatch batch = database.drainPendingUpdates();
+            databaseDrainNanos += System.nanoTime() - stageStartNanos;
             if (!batch.hasChanges() && !sections.isEmpty()) {
                 batch = preparedSectionBatch(sections);
             }
-            SectionMaterialCache.ApplyResult material = materialCache.apply(batch);
-            SectionGeometryCache.ApplyResult geometry = geometryCache.apply(
-                    material.encodedSections(),
+            stageStartNanos = System.nanoTime();
+            SectionMaterialCache.MaterialFacts materialFacts = SectionMaterialCache.MaterialFacts.empty();
+            for (SectionVoxelSnapshot snapshot : batch.sectionSnapshots().values()) {
+                materialFacts = materialFacts.plus(SectionMaterialCache.MaterialFacts.fromSnapshot(snapshot));
+            }
+            SectionMaterialCache.ApplyResult material = materialCache.applyMaterialUpdates(
+                    batch,
+                    batch.sectionSnapshots().keySet(),
+                    materialFacts
+            );
+            materialNanos += System.nanoTime() - stageStartNanos;
+            stageStartNanos = System.nanoTime();
+            SectionGeometryCache.ApplyResult geometry = geometryCache.applyPrepared(
+                    Map.of(),
                     batch.removedSections(),
                     batch.fullResyncRequested()
             );
+            geometryNanos += System.nanoTime() - stageStartNanos;
             Map<SectionKey, SectionTriangleMesh> meshes = new LinkedHashMap<>();
             for (Map.Entry<SectionKey, PreparedSection> entry : sections.entrySet()) {
                 meshes.put(entry.getKey(), entry.getValue().mesh());
             }
+            stageStartNanos = System.nanoTime();
             SectionMeshCache.ApplyResult meshResult = meshCache.applyPrepared(
                     meshes,
                     batch.removedSections(),
                     batch.fullResyncRequested()
             );
+            meshNanos += System.nanoTime() - stageStartNanos;
             require(meshResult.trianglesInBatch() > 0, "fluid scene update must submit visible triangles");
             return new RendererFrameUpdate(batch, material, geometry, meshResult, frameState);
+        }
+
+        private void resetMutationTimings() {
+            snapshotNanos = 0L;
+            databaseReplaceNanos = 0L;
+            databaseDrainNanos = 0L;
+            materialNanos = 0L;
+            geometryNanos = 0L;
+            meshNanos = 0L;
+        }
+
+        private String mutationTimingSummary() {
+            return "snapshot=" + snapshotNanos / 1_000_000L
+                    + "ms,dbReplace=" + databaseReplaceNanos / 1_000_000L
+                    + "ms,dbDrain=" + databaseDrainNanos / 1_000_000L
+                    + "ms,material=" + materialNanos / 1_000_000L
+                    + "ms,geometry=" + geometryNanos / 1_000_000L
+                    + "ms,mesh=" + meshNanos / 1_000_000L + "ms";
         }
 
         private static SceneUpdateBatch preparedSectionBatch(Map<SectionKey, PreparedSection> sections) {

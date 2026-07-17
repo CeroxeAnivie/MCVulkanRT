@@ -1,7 +1,6 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
 import java.util.Arrays;
-import java.util.Objects;
 
 /**
  * Renderer-owned samples outside one 16x16x16 section.
@@ -91,39 +90,45 @@ public final class SectionBoundarySnapshot {
     }
 
     public int blockStateIdAt(int x, int y, int z) {
-        return intValueAt(blockStateIds, geometrySampleIndex(x, y, z));
+        return intValueAt(blockStateIds, GEOMETRY_SAMPLE_COUNT, geometrySampleIndex(x, y, z));
     }
 
     public int fluidBlockStateIdAt(int x, int y, int z) {
-        return intValueAt(fluidBlockStateIds, geometrySampleIndex(x, y, z));
+        return intValueAt(fluidBlockStateIds, GEOMETRY_SAMPLE_COUNT, geometrySampleIndex(x, y, z));
     }
 
     public int fluidTypeIdAt(int x, int y, int z) {
-        return intValueAt(fluidTypeIds, geometrySampleIndex(x, y, z));
+        return intValueAt(fluidTypeIds, GEOMETRY_SAMPLE_COUNT, geometrySampleIndex(x, y, z));
     }
 
     public int fluidAmountAt(int x, int y, int z) {
-        return Byte.toUnsignedInt(byteValueAt(fluidAmounts, geometrySampleIndex(x, y, z)));
+        return Byte.toUnsignedInt(byteValueAt(fluidAmounts, GEOMETRY_SAMPLE_COUNT, geometrySampleIndex(x, y, z)));
     }
 
     public int geometryMaterialFlagsAt(int x, int y, int z) {
-        return Byte.toUnsignedInt(byteValueAt(geometryMaterialFlags, geometrySampleIndex(x, y, z)));
+        return Byte.toUnsignedInt(byteValueAt(
+                geometryMaterialFlags, GEOMETRY_SAMPLE_COUNT, geometrySampleIndex(x, y, z)
+        ));
     }
 
     public int packedMapColorAt(int x, int y, int z) {
-        return intValueAt(packedMapColors, lightSampleIndex(x, y, z));
+        return intValueAt(packedMapColors, LIGHT_SAMPLE_COUNT, lightSampleIndex(x, y, z));
     }
 
     public int lightEmissionAt(int x, int y, int z) {
-        return Byte.toUnsignedInt(byteValueAt(lightEmissions, lightSampleIndex(x, y, z)));
+        return Byte.toUnsignedInt(byteValueAt(lightEmissions, LIGHT_SAMPLE_COUNT, lightSampleIndex(x, y, z)));
     }
 
     public int lightMaterialFlagsAt(int x, int y, int z) {
-        return Byte.toUnsignedInt(byteValueAt(lightMaterialFlags, lightSampleIndex(x, y, z)));
+        return Byte.toUnsignedInt(byteValueAt(
+                lightMaterialFlags, LIGHT_SAMPLE_COUNT, lightSampleIndex(x, y, z)
+        ));
     }
 
     public int shadeBrightnessAt(int x, int y, int z) {
-        return Byte.toUnsignedInt(byteValueAt(shadeBrightnesses, lightSampleIndex(x, y, z)));
+        return Byte.toUnsignedInt(byteValueAt(
+                shadeBrightnesses, LIGHT_SAMPLE_COUNT, lightSampleIndex(x, y, z)
+        ));
     }
 
     public boolean hasSameContent(SectionBoundarySnapshot other) {
@@ -273,62 +278,26 @@ public final class SectionBoundarySnapshot {
     }
 
     private static int[] compressedCopy(int[] source, int expectedLength, String name) {
-        Objects.requireNonNull(source, name);
-        if (source.length != expectedLength) {
-            throw new IllegalArgumentException(name + " length must be " + expectedLength + ", got " + source.length);
-        }
-        int first = source[0];
-        for (int index = 1; index < source.length; index++) {
-            if (source[index] != first) {
-                return Arrays.copyOf(source, source.length);
-            }
-        }
-        return new int[]{first};
+        return VoxelPaletteStorage.freezeInts(source, expectedLength, name);
     }
 
     private static byte[] compressedCopy(byte[] source, int expectedLength, String name) {
-        Objects.requireNonNull(source, name);
-        if (source.length != expectedLength) {
-            throw new IllegalArgumentException(name + " length must be " + expectedLength + ", got " + source.length);
-        }
-        byte first = source[0];
-        for (int index = 1; index < source.length; index++) {
-            if (source[index] != first) {
-                return Arrays.copyOf(source, source.length);
-            }
-        }
-        return new byte[]{first};
+        return VoxelPaletteStorage.freezeBytes(source, expectedLength, name);
     }
 
-    private static int intValueAt(int[] values, int index) {
-        return values.length == 1 ? values[0] : values[index];
+    private static int intValueAt(int[] values, int logicalLength, int index) {
+        return VoxelPaletteStorage.intAt(values, logicalLength, index);
     }
 
-    private static byte byteValueAt(byte[] values, int index) {
-        return values.length == 1 ? values[0] : values[index];
+    private static byte byteValueAt(byte[] values, int logicalLength, int index) {
+        return VoxelPaletteStorage.byteAt(values, logicalLength, index);
     }
 
     private static boolean logicalEquals(int[] left, int[] right, int count) {
-        if (left.length == 1 && right.length == 1) {
-            return left[0] == right[0];
-        }
-        for (int index = 0; index < count; index++) {
-            if (intValueAt(left, index) != intValueAt(right, index)) {
-                return false;
-            }
-        }
-        return true;
+        return VoxelPaletteStorage.logicalIntsEqual(left, right, count);
     }
 
     private static boolean logicalEquals(byte[] left, byte[] right, int count) {
-        if (left.length == 1 && right.length == 1) {
-            return left[0] == right[0];
-        }
-        for (int index = 0; index < count; index++) {
-            if (byteValueAt(left, index) != byteValueAt(right, index)) {
-                return false;
-            }
-        }
-        return true;
+        return VoxelPaletteStorage.logicalBytesEqual(left, right, count);
     }
 }

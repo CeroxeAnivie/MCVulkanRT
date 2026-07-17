@@ -7,6 +7,7 @@ import org.lwjgl.vulkan.VK10;
 import org.lwjgl.vulkan.VkPresentInfoKHR;
 import org.lwjgl.vulkan.VkQueue;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
+import top.ceroxe.mcvulkanrt.renderer.rt.device.VulkanQueueHostSync;
 import top.ceroxe.mcvulkanrt.mixin.accessor.VulkanGpuSurfaceAccessor;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftFramePacingPolicy;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.MinecraftVulkanDeviceRegistry;
@@ -348,7 +349,7 @@ public final class VulkanPresentScheduler {
                     info.pWaitSemaphores(stack.longs(token.waitSemaphore()));
                     info.pSwapchains(stack.longs(token.swapchain()));
                     info.pImageIndices(stack.ints(token.imageIndex()));
-                    result = KHRSwapchain.vkQueuePresentKHR(presentQueue, info);
+                    result = VulkanQueueHostSync.present(presentQueue, info);
                     if (result == KHRSwapchain.VK_ERROR_OUT_OF_DATE_KHR) {
                         publishSurfaceFailure("present out of date");
                     } else if (result == KHRSwapchain.VK_SUBOPTIMAL_KHR) {

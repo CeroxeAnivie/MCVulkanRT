@@ -55,6 +55,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
     private final RtCommandContext commandContext;
     private final int scratchAlignmentBytes;
     private final long placeholderBlasDeviceAddress;
+    private final RtAccelerationStructure.TlasInstance inactiveInstance;
     private final long minRebuildIntervalNanos;
     private final long minStreamingRebuildIntervalNanos;
     private final int minInitialInstances;
@@ -78,6 +79,8 @@ public final class RtWorldTlasCache implements AutoCloseable {
     private RtSceneMaterialTable.Snapshot builtMaterialSnapshot = RtMaterialState.emptySnapshot();
     private final RtMaterialState.FactStream dynamicMaterialFacts = new RtMaterialState.FactStream();
     private final RtMaterialState.Composer materialComposer = new RtMaterialState.Composer();
+    private final RtMaterialState.FactStream boundDynamicMaterialFacts = new RtMaterialState.FactStream();
+    private final RtMaterialState.Composer boundDynamicMaterialComposer = new RtMaterialState.Composer();
     private int dynamicMaterialOffset;
     private long builtRevision = UNBUILT_REVISION;
     private long boundRevision = UNBUILT_REVISION;
@@ -116,7 +119,6 @@ public final class RtWorldTlasCache implements AutoCloseable {
     private long latestObservedDynamicMaterialRevision = UNBUILT_REVISION;
     private long latestObservedDynamicSceneRevision;
     private int latestObservedDynamicInstances;
-    private boolean latestObservedPendingDynamicBuild;
     private long latestObservedDynamicPrimitives;
     private long latestObservedDynamicFaces;
     private long latestObservedDynamicTriangles;
@@ -265,6 +267,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
             throw new IllegalArgumentException("placeholder BLAS device address must not be null");
         }
         this.placeholderBlasDeviceAddress = placeholderBlasDeviceAddress;
+        this.inactiveInstance = RtAccelerationStructure.TlasInstance.inactive(placeholderBlasDeviceAddress);
         if (minRebuildIntervalMillis < 0L) {
             throw new IllegalArgumentException("minRebuildIntervalMillis must not be negative");
         }
@@ -312,7 +315,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
 
         SceneTlasBuildStats stats = SceneTlasBuildStats.from(
                 sectionBlasCache.snapshotTlasBuildStats(),
-                dynamicBlasCache.snapshotTlasBuildStats()
+                dynamicBlasCache.snapshotInstanceStats()
         );
         if (RtTakeoverTimeline.edgeLoggingEnabled()) {
             if (stats.sectionRevision() != latestObservedSectionRevision) {
@@ -435,7 +438,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
         RtSectionBlasCache.TlasBuildInput sectionInput = sectionBlasCache.snapshotTlasBuildInput();
         SceneTlasBuildInput input = snapshotTlasBuildInput(
                 sectionInput,
-                dynamicBlasCache.snapshotTlasBuildInput(),
+                dynamicBlasCache.snapshotInstanceState(),
                 coverageContractionAuthorizationGeneration
         );
         if (input.instances().isEmpty()) {
@@ -483,7 +486,6 @@ public final class RtWorldTlasCache implements AutoCloseable {
                 + ", observedSectionInstances=" + latestObservedSectionInstances
                 + ", observedDynamicInstances=" + latestObservedDynamicInstances
                 + ", pendingSectionBuilds=" + latestObservedPendingSectionBuilds
-                + ", pendingDynamicBuild=" + latestObservedPendingDynamicBuild
                 + ", pendingTriangles=" + latestObservedPendingTriangles
                 + ", cachedTriangles=" + latestObservedCachedTriangles
                 + ", dynamicPrimitives=" + latestObservedDynamicPrimitives
@@ -587,7 +589,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
         }
         observe(SceneTlasBuildStats.from(
                 sectionBlasCache.snapshotTlasBuildStats(),
-                dynamicBlasCache.snapshotTlasBuildStats()
+                dynamicBlasCache.snapshotInstanceStats()
         ));
         return readiness();
     }
@@ -612,7 +614,6 @@ public final class RtWorldTlasCache implements AutoCloseable {
         latestObservedDynamicMaterialRevision = stats.dynamicMaterialRevision();
         latestObservedDynamicSceneRevision = stats.dynamicSceneRevision();
         latestObservedDynamicInstances = stats.dynamicInstances();
-        latestObservedPendingDynamicBuild = stats.pendingDynamicBuild();
         latestObservedDynamicPrimitives = stats.dynamicPrimitives();
         latestObservedDynamicFaces = stats.dynamicFaces();
         latestObservedDynamicTriangles = stats.dynamicTriangles();
@@ -704,10 +705,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
         if (sectionInput.revision() != builtSectionRevision) {
             return null;
         }
-        RtDynamicBlasCache.TlasBuildInput dynamicInput = dynamicBlasCache.snapshotTlasBuildInput();
-        if (dynamicInput.pendingBuild()) {
-            return null;
-        }
+        RtDynamicInstanceSnapshot dynamicInput = dynamicBlasCache.snapshotInstanceState();
         /*
          * This path runs only after a material/topology generation changed.
          * Section input is persistent and cache-backed; dynamic instances are
@@ -715,6 +713,59 @@ public final class RtWorldTlasCache implements AutoCloseable {
          * stable frames or texture-only animation ticks.
          */
         return snapshotTlasBuildInput(sectionInput, dynamicInput, 0L).materialSnapshot();
+    }
+
+    /**
+     * Composes the latest dynamic material suffix against the descriptor-visible terrain prefix.
+     *
+     * <p>The dynamic TLAS is an independent physical lane. Requiring the current terrain
+     * successor to match the bound terrain revision couples entity animation to chunk streaming
+     * and reduces animated transforms to the terrain convergence cadence. This path preserves
+     * the exact bound terrain namespace and updates only the dynamic suffix.</p>
+     */
+    public synchronized RtSceneMaterialTable.Snapshot snapshotBoundTerrainWithDynamic(
+            RtSceneMaterialTable.Snapshot boundMaterialSnapshot,
+            int boundTerrainMaterialCount,
+            RtDynamicBlasCache dynamicBlasCache
+    ) {
+        Objects.requireNonNull(boundMaterialSnapshot, "boundMaterialSnapshot");
+        Objects.requireNonNull(dynamicBlasCache, "dynamicBlasCache");
+        if (closed) {
+            throw new IllegalStateException("RT world TLAS cache is already closed");
+        }
+        if (currentTlas == null || boundTerrainMaterialCount <= 0
+                || boundTerrainMaterialCount > boundMaterialSnapshot.sectionCount()) {
+            return null;
+        }
+        RtDynamicInstanceSnapshot dynamicInput = dynamicBlasCache.snapshotInstanceState();
+        int dynamicLayoutHash = RtDynamicTlasCache.instanceLayoutHash(dynamicInput.instances());
+        int combinedLayoutHash = combinedSplitLayoutHash(boundTerrainMaterialCount, dynamicLayoutHash);
+        RtSceneMaterialTable.Snapshot terrainPrefix = boundMaterialSnapshot.prefix(
+                boundTerrainMaterialCount,
+                boundMaterialSnapshot.revision(),
+                combinedLayoutHash
+        );
+        RtSceneMaterialTable.Snapshot dynamicSuffix = boundDynamicMaterialFacts.submit(
+                dynamicInput.materials(),
+                dynamicInput.materialDirtySlots(),
+                dynamicInput.materialRevision(),
+                dynamicLayoutHash
+        );
+        return boundDynamicMaterialComposer.compose(
+                terrainPrefix,
+                dynamicSuffix,
+                combinedRevision(boundMaterialSnapshot.revision(), dynamicInput.materialRevision()),
+                combinedLayoutHash
+        );
+    }
+
+    static int combinedSplitLayoutHash(int terrainMaterialCount, int dynamicLayoutHash) {
+        if (terrainMaterialCount <= 0 || terrainMaterialCount > RtDynamicBlasCache.DYNAMIC_MATERIAL_INDEX_BIT) {
+            throw new IllegalArgumentException("terrain material count must fit the split material namespace");
+        }
+        int result = 1;
+        result = 31 * result + terrainMaterialCount;
+        return 31 * result + dynamicLayoutHash;
     }
 
     public static boolean materialSnapshotRevisionsMatchBuiltGeometry(
@@ -847,6 +898,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
             return;
         }
         currentTlas = update.previousTopLevelAccelerationStructure();
+        latestBuiltViewState = update.previousViewState();
         builtMaterialSnapshot = update.previousMaterialSnapshot();
         builtRevision = update.previousRevision();
         builtSectionRevision = update.previousSectionRevision();
@@ -857,6 +909,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
         builtDynamicMaterialRevision = update.previousDynamicMaterialRevision();
         builtInstanceTopologyHash = update.previousInstanceTopologyHash();
         builtInstances = update.previousInstanceCount();
+        builtTlasInstanceCapacity = update.previousTlasInstanceCapacity();
         builtSectionInstances = update.previousSectionInstanceCount();
         builtDynamicInstances = update.previousDynamicInstanceCount();
         deferredByPendingBacklog = update.previousDeferredByPendingBacklog();
@@ -874,6 +927,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
             return;
         }
         currentTlas = update.previousTopLevelAccelerationStructure();
+        latestBuiltViewState = update.previousViewState();
         builtMaterialSnapshot = update.previousMaterialSnapshot();
         builtRevision = update.previousRevision();
         builtSectionRevision = update.previousSectionRevision();
@@ -884,6 +938,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
         builtDynamicMaterialRevision = update.previousDynamicMaterialRevision();
         builtInstanceTopologyHash = update.previousInstanceTopologyHash();
         builtInstances = update.previousInstanceCount();
+        builtTlasInstanceCapacity = update.previousTlasInstanceCapacity();
         builtSectionInstances = update.previousSectionInstanceCount();
         builtDynamicInstances = update.previousDynamicInstanceCount();
         deferredByPendingBacklog = update.previousDeferredByPendingBacklog();
@@ -931,6 +986,8 @@ public final class RtWorldTlasCache implements AutoCloseable {
         builtMaterialSnapshot = RtMaterialState.emptySnapshot();
         dynamicMaterialFacts.clear();
         materialComposer.clear();
+        boundDynamicMaterialFacts.clear();
+        boundDynamicMaterialComposer.clear();
         builtRevision = revision;
         boundRevision = UNBUILT_REVISION;
         builtSectionRevision = latestObservedSectionRevision;
@@ -989,7 +1046,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
 
     private SceneTlasBuildInput snapshotTlasBuildInput(
             RtSectionBlasCache.TlasBuildInput sectionInput,
-            RtDynamicBlasCache.TlasBuildInput dynamicInput,
+            RtDynamicInstanceSnapshot dynamicInput,
             long coverageContractionAuthorizationGeneration
     ) {
         Objects.requireNonNull(sectionInput, "sectionInput");
@@ -1014,11 +1071,10 @@ public final class RtWorldTlasCache implements AutoCloseable {
                 sectionMaterialSnapshot.revision(),
                 dynamicInput.materialRevision()
         );
-        List<RtAccelerationStructure.TlasInstance> materialLayoutInstances =
-                new ArrayList<>(instances.size() + dynamicInput.instances().size());
-        materialLayoutInstances.addAll(instances);
-        materialLayoutInstances.addAll(dynamicInput.instances());
-        int instanceLayoutHash = instanceLayoutHash(materialLayoutInstances);
+        int instanceLayoutHash = combinedSplitLayoutHash(
+                sectionMaterialSnapshot.sectionCount(),
+                RtDynamicTlasCache.instanceLayoutHash(dynamicInput.instances())
+        );
         RtSceneMaterialTable.Snapshot dynamicMaterialSnapshot = dynamicMaterialFacts.submit(
                 dynamicInput.materials(),
                 dynamicInput.materialDirtySlots(),
@@ -1038,7 +1094,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
 
         int tlasInstanceCapacity = persistentInstanceCapacity(activeInstanceCount, builtTlasInstanceCapacity);
         while (instances.size() < tlasInstanceCapacity) {
-            instances.add(RtAccelerationStructure.TlasInstance.inactive(placeholderBlasDeviceAddress));
+            instances.add(inactiveInstance);
         }
         int instanceTopologyHash = instanceTopologyHash(instances);
 
@@ -1064,7 +1120,6 @@ public final class RtWorldTlasCache implements AutoCloseable {
                 materialSnapshot,
                 coverageContractionAuthorizationGeneration,
                 sectionInput.pendingSectionBuilds(),
-                dynamicInput.pendingBuild(),
                 sectionInput.pendingTriangles(),
                 sectionInput.cachedTriangles() + dynamicInput.triangleCount()
         );
@@ -1179,7 +1234,8 @@ public final class RtWorldTlasCache implements AutoCloseable {
                 input.terrainMaterialCount(),
                 input.materialSnapshot(),
                 input.coverageContractionAuthorizationGeneration(),
-                input.hasPendingSectionBuilds()
+                input.hasPendingSectionBuilds(),
+                urgent
         );
         if (updateExistingTlas) {
             smokeUpdateSubmissions++;
@@ -1260,7 +1316,8 @@ public final class RtWorldTlasCache implements AutoCloseable {
                         + ", instances=" + pending.instanceCount()
                         + ", gpuLatencyMs=" + completed.elapsedNanos() / 1_000_000L
         );
-        if (completedWorldTlasIsBehindLatestRevision(pending.revision(), latestRevision)) {
+        boolean staleCompletion = completedWorldTlasIsBehindLatestRevision(pending.revision(), latestRevision);
+        if (staleCompletion && pending.urgent()) {
             staleWorldTlasCompletionsBoundForDispatch++;
         }
 
@@ -1298,7 +1355,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
             builtDynamicInstances = pending.dynamicInstanceCount();
             totalInstancesBuilt += pending.instanceCount();
             deferredByPendingBacklog = pending.submittedWithPendingBacklog();
-            return new WorldTlasUpdate(
+            WorldTlasUpdate update = new WorldTlasUpdate(
                     currentTlas,
                     builtRevision,
                     builtSectionRevision,
@@ -1322,6 +1379,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
                     pending.coverageContractionAuthorizationGeneration(),
                     pending.submittedWithPendingBacklog(),
                     previous,
+                    previousViewState,
                     previousMaterialSnapshot,
                     previousRevision,
                     previousSectionRevision,
@@ -1337,6 +1395,15 @@ public final class RtWorldTlasCache implements AutoCloseable {
                     previousDynamicInstanceCount,
                     previousDeferredByPendingBacklog
             );
+            if (shouldDiscardStaleWorldTlasCompletion(
+                    staleCompletion,
+                    pending.urgent(),
+                    previous != null
+            )) {
+                discardUnboundWorldTlas(update, "staleStreamingCompletion");
+                return null;
+            }
+            return update;
         } catch (RuntimeException ex) {
             currentTlas = previous;
             latestBuiltViewState = previousViewState;
@@ -1597,6 +1664,14 @@ public final class RtWorldTlasCache implements AutoCloseable {
         return completedRevision < latestRevision;
     }
 
+    public static boolean shouldDiscardStaleWorldTlasCompletion(
+            boolean staleCompletion,
+            boolean urgent,
+            boolean boundWorldTlasPresent
+    ) {
+        return staleCompletion && !urgent && boundWorldTlasPresent;
+    }
+
     public static long protectedSectionRevision(
             boolean currentTlasLive,
             long builtRevision,
@@ -1656,6 +1731,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
             long coverageContractionAuthorizationGeneration,
             boolean submittedWithPendingBacklog,
             RtAccelerationStructure previousTopLevelAccelerationStructure,
+            RendererViewState previousViewState,
             RtSceneMaterialTable.Snapshot previousMaterialSnapshot,
             long previousRevision,
             long previousSectionRevision,
@@ -1679,6 +1755,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
             materialSnapshot = Objects.requireNonNull(materialSnapshot, "materialSnapshot");
             dynamicScene = Objects.requireNonNull(dynamicScene, "dynamicScene");
             viewState = Objects.requireNonNull(viewState, "viewState");
+            previousViewState = Objects.requireNonNull(previousViewState, "previousViewState");
             sectionKeys = Set.copyOf(sectionKeys);
             sectionContentRevisions = java.util.Map.copyOf(Objects.requireNonNull(
                     sectionContentRevisions,
@@ -2119,7 +2196,8 @@ public final class RtWorldTlasCache implements AutoCloseable {
             int terrainMaterialCount,
             RtSceneMaterialTable.Snapshot materialSnapshot,
             long coverageContractionAuthorizationGeneration,
-            boolean submittedWithPendingBacklog
+            boolean submittedWithPendingBacklog,
+            boolean urgent
     ) implements AutoCloseable {
         private PendingWorldTlasBuild {
             submission = Objects.requireNonNull(submission, "submission");
@@ -2182,7 +2260,6 @@ public final class RtWorldTlasCache implements AutoCloseable {
             int sectionInstances,
             int dynamicInstances,
             int pendingSectionBuilds,
-            boolean pendingDynamicBuild,
             long pendingTriangles,
             long cachedTriangles,
             long dynamicPrimitives,
@@ -2208,7 +2285,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
 
         static SceneTlasBuildStats from(
                 RtSectionBlasCache.TlasBuildStats sectionStats,
-                RtDynamicBlasCache.TlasBuildStats dynamicStats
+                RtDynamicInstanceStats dynamicStats
         ) {
             Objects.requireNonNull(sectionStats, "sectionStats");
             Objects.requireNonNull(dynamicStats, "dynamicStats");
@@ -2226,9 +2303,8 @@ public final class RtWorldTlasCache implements AutoCloseable {
                     dynamicStats.latestSceneRevision(),
                     sectionStats.instances(),
                     sectionStats.instances(),
-                    dynamicStats.instances(),
+                    dynamicStats.visibleInstances(),
                     sectionStats.pendingSectionBuilds(),
-                    false,
                     sectionStats.pendingTriangles(),
                     sectionStats.cachedTriangles(),
                     dynamicStats.primitiveCount(),
@@ -2264,19 +2340,26 @@ public final class RtWorldTlasCache implements AutoCloseable {
             RtSceneMaterialTable.Snapshot materialSnapshot,
             long coverageContractionAuthorizationGeneration,
             int pendingSectionBuilds,
-            boolean pendingDynamicBuild,
             long pendingTriangles,
             long cachedTriangles
     ) {
         private SceneTlasBuildInput {
             instances = List.copyOf(instances);
-            sectionKeys = List.copyOf(sectionKeys);
+            sectionKeys = RendererViewState.canonicalSectionKeys(sectionKeys);
             sectionContentRevisions = java.util.Map.copyOf(Objects.requireNonNull(
                     sectionContentRevisions,
                     "sectionContentRevisions"
             ));
-            if (!sectionContentRevisions.keySet().equals(Set.copyOf(sectionKeys))) {
-                throw new IllegalArgumentException("scene TLAS section revisions must exactly cover section keys");
+            if (!RendererViewState.isCanonicalSectionKeyList(sectionKeys)) {
+                throw new IllegalArgumentException("scene TLAS section keys must be canonical and duplicate-free");
+            }
+            if (sectionContentRevisions.size() != sectionKeys.size()) {
+                throw new IllegalArgumentException("scene TLAS section revision count must match section keys");
+            }
+            for (SectionKey sectionKey : sectionKeys) {
+                if (!sectionContentRevisions.containsKey(sectionKey)) {
+                    throw new IllegalArgumentException("scene TLAS section revisions must exactly cover section keys");
+                }
             }
             materialSnapshot = Objects.requireNonNull(materialSnapshot, "materialSnapshot");
             dynamicScene = Objects.requireNonNull(dynamicScene, "dynamicScene");

@@ -2,6 +2,7 @@
   "required": true,
   "minVersion": "0.8",
   "package": "top.ceroxe.mcvulkanrt.mixin",
+  "plugin": "top.ceroxe.mcvulkanrt.mixin.OracleMixinConfigPlugin",
   "client": [
     "MinecraftMixin",
     "RenderSystemFenceTaskMixin",
@@ -9,6 +10,8 @@
     "FontTextureMirrorMixin",
     "GpuSurfacePresentModeMixin",
     "VulkanBackendMixin",
+    "VulkanQueueMixin",
+    "VulkanQueueSubmissionMixin",
     "VulkanGpuSurfaceMixin",
     "GlSurfaceMixin",
     "GameRendererMixin",
@@ -36,11 +39,13 @@
     "accessor.RenderTypeAccessor",
     "accessor.RenderSetupAccessor",
     "accessor.TextureBindingAccessor",
+    "accessor.FluidRendererAccessor",
     "LevelRendererMixin",
     "ClientChunkCacheMixin",
     "ClientLevelMixin",
     "LevelChunkMixin"
-    ,"SectionRenderDispatcherCompileTaskMixin"
+    ,"SectionRenderDispatcherCompileTaskMixin",
+    "SectionCompilerOracleMixin"
   ],
   "injectors": {
     "defaultRequire": 1

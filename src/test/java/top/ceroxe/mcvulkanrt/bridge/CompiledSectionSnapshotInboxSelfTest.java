@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 
 import java.util.Map;
@@ -36,6 +37,19 @@ public final class CompiledSectionSnapshotInboxSelfTest {
                 1L,
                 AsyncRtSectionSnapshotPipeline.AdmissionOutcome.ACCEPTED,
                 0
+        ));
+        SectionVoxelSnapshot mutationSnapshot = snapshot(admissionKey, 9);
+        AsyncRtSectionSnapshotPipeline.CompletedSnapshotBatch mutationBatch =
+                new AsyncRtSectionSnapshotPipeline.CompletedSnapshotBatch(
+                        Map.of(admissionKey, mutationSnapshot),
+                        Map.of(admissionKey, SceneUpdateBatch.sourceFlagsForBlockMutation())
+                );
+        require((mutationBatch.sourceFlags().get(admissionKey)
+                        & SceneUpdateBatch.SOURCE_BLOCK_MUTATION) != 0,
+                "async immutable snapshots must retain player-mutation authority");
+        expectFailure(() -> new AsyncRtSectionSnapshotPipeline.CompletedSnapshotBatch(
+                Map.of(admissionKey, mutationSnapshot),
+                Map.of()
         ));
         CompiledSectionSnapshotInbox inbox = new CompiledSectionSnapshotInbox();
         SectionKey accepted = new SectionKey(3, 4, 5);
