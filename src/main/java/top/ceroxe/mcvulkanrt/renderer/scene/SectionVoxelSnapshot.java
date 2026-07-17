@@ -30,6 +30,11 @@ public record SectionVoxelSnapshot(
         boolean hasFluid,
         SectionBoundarySnapshot capturedBoundary
 ) {
+    /*
+     * Record components expose the logical vanilla section fields, while their
+     * private arrays may use VoxelPaletteStorage. Public accessors always
+     * expand to 4096 elements, preserving the original immutable API contract.
+     */
     public static final int SECTION_SIZE = 16;
     public static final int BLOCKS_PER_SECTION = SECTION_SIZE * SECTION_SIZE * SECTION_SIZE;
     public static final int NO_MAP_COLOR = 0;
@@ -630,102 +635,50 @@ public record SectionVoxelSnapshot(
     }
 
     private static int[] copyIntArray(int[] source, String name) {
-        Objects.requireNonNull(source, name);
-        if (source.length != 1 && source.length != BLOCKS_PER_SECTION) {
-            throw new IllegalArgumentException(name + " length must be 1 or " + BLOCKS_PER_SECTION
-                    + ", got " + source.length);
-        }
-        return source.length == 1 ? Arrays.copyOf(source, 1) : compressedCopy(source);
+        return VoxelPaletteStorage.freezeInts(source, BLOCKS_PER_SECTION, name);
     }
 
     private static int[] copyBlockTintLayerArray(int[] source, String name) {
-        int[] copy = copyIntArray(source, name);
+        Objects.requireNonNull(source, name);
+        if (source.length != 1 && source.length != BLOCKS_PER_SECTION) {
+            return VoxelPaletteStorage.freezeInts(source, BLOCKS_PER_SECTION, name);
+        }
+        int[] copy = Arrays.copyOf(source, source.length);
         for (int index = 0; index < copy.length; index++) {
             int color = copy[index];
             if (color != NO_BLOCK_TINT_LAYER_COLOR) {
                 copy[index] = color & MAP_COLOR_RGB_MASK;
             }
         }
-        return copy;
+        return VoxelPaletteStorage.freezeInts(copy, BLOCKS_PER_SECTION, name);
     }
 
     private static byte[] copyByteArray(byte[] source, String name) {
-        Objects.requireNonNull(source, name);
-        if (source.length != 1 && source.length != BLOCKS_PER_SECTION) {
-            throw new IllegalArgumentException(name + " length must be 1 or " + BLOCKS_PER_SECTION
-                    + ", got " + source.length);
-        }
-        return source.length == 1 ? Arrays.copyOf(source, 1) : compressedCopy(source);
-    }
-
-    private static int[] compressedCopy(int[] source) {
-        int first = source[0];
-        for (int index = 1; index < source.length; index++) {
-            if (source[index] != first) {
-                return Arrays.copyOf(source, source.length);
-            }
-        }
-        return new int[]{first};
-    }
-
-    private static byte[] compressedCopy(byte[] source) {
-        byte first = source[0];
-        for (int index = 1; index < source.length; index++) {
-            if (source[index] != first) {
-                return Arrays.copyOf(source, source.length);
-            }
-        }
-        return new byte[]{first};
+        return VoxelPaletteStorage.freezeBytes(source, BLOCKS_PER_SECTION, name);
     }
 
     private static int intValueAt(int[] values, int index) {
-        return values.length == 1 ? values[0] : values[index];
+        return VoxelPaletteStorage.intAt(values, BLOCKS_PER_SECTION, index);
     }
 
     private static byte byteValueAt(byte[] values, int index) {
-        return values.length == 1 ? values[0] : values[index];
+        return VoxelPaletteStorage.byteAt(values, BLOCKS_PER_SECTION, index);
     }
 
     private static int[] expandedIntArray(int[] values) {
-        if (values.length != 1) {
-            return Arrays.copyOf(values, values.length);
-        }
-        int[] expanded = new int[BLOCKS_PER_SECTION];
-        Arrays.fill(expanded, values[0]);
-        return expanded;
+        return VoxelPaletteStorage.expandInts(values, BLOCKS_PER_SECTION);
     }
 
     private static byte[] expandedByteArray(byte[] values) {
-        if (values.length != 1) {
-            return Arrays.copyOf(values, values.length);
-        }
-        byte[] expanded = new byte[BLOCKS_PER_SECTION];
-        Arrays.fill(expanded, values[0]);
-        return expanded;
+        return VoxelPaletteStorage.expandBytes(values, BLOCKS_PER_SECTION);
     }
 
     private static boolean logicalIntArrayEquals(int[] left, int[] right) {
-        if (left.length == 1 && right.length == 1) {
-            return left[0] == right[0];
-        }
-        for (int index = 0; index < BLOCKS_PER_SECTION; index++) {
-            if (intValueAt(left, index) != intValueAt(right, index)) {
-                return false;
-            }
-        }
-        return true;
+        return VoxelPaletteStorage.logicalIntsEqual(left, right, BLOCKS_PER_SECTION);
     }
 
     private static boolean logicalByteArrayEquals(byte[] left, byte[] right) {
-        if (left.length == 1 && right.length == 1) {
-            return left[0] == right[0];
-        }
-        for (int index = 0; index < BLOCKS_PER_SECTION; index++) {
-            if (byteValueAt(left, index) != byteValueAt(right, index)) {
-                return false;
-            }
-        }
-        return true;
+        return VoxelPaletteStorage.logicalBytesEqual(left, right, BLOCKS_PER_SECTION);
     }
 
     private static int[] defaultMapColors() {

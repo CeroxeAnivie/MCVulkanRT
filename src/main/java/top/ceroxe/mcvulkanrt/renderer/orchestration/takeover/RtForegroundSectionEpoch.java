@@ -851,7 +851,20 @@ public final class RtForegroundSectionEpoch {
             );
         }
         if (!candidate.isEmpty() && frozenEpoch.isEmpty()) {
-            Set<SectionKey> initialFront = selectInitialFrontSections(frameState, candidate);
+            /*
+             * A shared RT frame contains geometry-bearing sections only. An
+             * air section is valid source progress, but it has no BLAS/TLAS
+             * instance and can therefore never appear in sharedFrameKeys.
+             * Freezing it into the first visual contract made the gate wait
+             * forever for a deliberately absent instance. Restrict the
+             * bounded first front to topology already known renderable; later
+             * visible growth, including empty sections, remains successor
+             * ownership rather than presentation coverage.
+             */
+            Set<SectionKey> initialFront = selectInitialFrontSections(
+                    frameState,
+                    intersection(candidate, renderableSections.sectionKeys())
+            );
             if (initialFront.isEmpty()) {
                 return;
             }
@@ -1286,15 +1299,28 @@ public final class RtForegroundSectionEpoch {
     }
 
     /**
-     * Dense source pins cover only the finite transaction required for first
-     * presentation, or the already committed front afterwards. Successor
-     * membership remains authoritative elsewhere; its sources flow through a
-     * bounded cache and CPU queue instead of being retained all at once.
+     * Returns the small source set that must survive dense-cache pressure.
+     *
+     * <p>The committed front already has bound BLAS/TLAS ownership, so retaining
+     * all of its voxel snapshots competes directly with the additions needed to
+     * complete the next atomic successor. At the 4096-source limit that left a
+     * few successor additions without a snapshot, CPU work or native work, and
+     * permanently held the old front. Protect only the successor delta while it
+     * is in flight; once it commits, those additions are represented by the
+     * bound front and no longer need dense source retention.</p>
      */
     public synchronized Set<SectionKey> retainedSourceSectionKeys(boolean firstWorldFrontPending) {
         if (firstWorldFrontPending) {
             /* An unsealed authoritative frustum is not yet a finite source transaction. */
             return frozenEpoch.isEmpty() ? Set.of() : frozenEpoch;
+        }
+        if (!successorGenerationSectionKeys.isEmpty()) {
+            LinkedHashSet<SectionKey> successorAdditions = new LinkedHashSet<>(
+                    successorGenerationSectionKeys
+            );
+            successorAdditions.removeAll(committedFrontSectionKeys);
+            successorAdditions.removeAll(resolvedEmptySuccessorSectionKeys);
+            return Set.copyOf(successorAdditions);
         }
         return committedFrontSectionKeys;
     }
@@ -1635,7 +1661,7 @@ public final class RtForegroundSectionEpoch {
                 sharedFrameSectionKeys
         )) {
             return withoutSections(
-                    Set.copyOf(candidateViewState.visibleSectionKeys()),
+                    candidateViewState.visibleSectionKeySet(),
                     knownEmptyCandidateSections(candidateViewState)
             );
         }
@@ -1716,7 +1742,7 @@ public final class RtForegroundSectionEpoch {
                         sharedFrameSectionKeys
                 )) {
             currentForeground = withoutSections(
-                    Set.copyOf(candidateViewState.visibleSectionKeys()),
+                    candidateViewState.visibleSectionKeySet(),
                     knownEmptyCandidateSections(candidateViewState)
             );
             /*
@@ -1854,27 +1880,23 @@ public final class RtForegroundSectionEpoch {
         }
         /*
          * This runs on every presentation decision. Keep the common all-mesh
-         * path allocation-free; zero-triangle topology is exceptional.
+         * path allocation-free; zero-triangle topology is exceptional. Walk
+         * the ordered candidate once and probe the existing topology sets.
+         * Probing the candidate list once per known-empty member turns sparse
+         * streamed views into O(visible * empty) work on the render thread.
          */
         LinkedHashSet<SectionKey> knownEmpty = null;
-        for (SectionKey section : resolvedEmptySuccessorSectionKeys) {
-            if (candidateViewState.visibleSectionKeys().contains(section)) {
+        boolean currentSuccessorTopology = successorTopologyResolved
+                && candidateViewState.revision() == successorGenerationViewRevision;
+        for (SectionKey section : candidateViewState.visibleSectionKeys()) {
+            if (resolvedEmptySuccessorSectionKeys.contains(section)
+                    || (currentSuccessorTopology
+                    && successorGenerationSectionKeys.contains(section)
+                    && !successorPresentationSectionKeys.contains(section))) {
                 if (knownEmpty == null) {
                     knownEmpty = new LinkedHashSet<>();
                 }
                 knownEmpty.add(section);
-            }
-        }
-        if (successorTopologyResolved
-                && candidateViewState.revision() == successorGenerationViewRevision) {
-            for (SectionKey section : successorGenerationSectionKeys) {
-                if (!successorPresentationSectionKeys.contains(section)
-                        && candidateViewState.visibleSectionKeys().contains(section)) {
-                    if (knownEmpty == null) {
-                        knownEmpty = new LinkedHashSet<>();
-                    }
-                    knownEmpty.add(section);
-                }
             }
         }
         return knownEmpty == null ? Set.of() : Set.copyOf(knownEmpty);
@@ -1902,7 +1924,7 @@ public final class RtForegroundSectionEpoch {
                 && candidateViewState.authoritative()
                 && successorGenerationViewRevision >= committedFrontViewRevision
                 && candidateViewState.revision() == successorGenerationViewRevision
-                && (candidateViewState.visibleSectionKeys().containsAll(successorGenerationSectionKeys)
+                && (candidateViewState.containsAllVisibleSections(successorGenerationSectionKeys)
                 || sameMembership(successorPresentationSectionKeys, candidateViewState.visibleSectionKeys()));
     }
 

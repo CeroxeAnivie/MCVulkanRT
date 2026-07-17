@@ -23,9 +23,22 @@ struct RtPayload
     uint blendMode;
     uint hit;
     uint reserved;
+#ifdef MCVULKANRT_GBUFFER
+    uint materialId;
+    uint normalOct16;
+    uint albedoRgba8;
+    uint emissiveRgba8;
+#endif
 };
 
 layout(location = 0) rayPayloadEXT RtPayload payload;
+
+#ifdef MCVULKANRT_GBUFFER
+layout(set = 0, binding = 9, std430) buffer DiagnosticGBuffer
+{
+    uvec4 pixels[];
+} diagnosticGBuffer;
+#endif
 
 layout(set = 0, binding = 4, std430) readonly buffer FrameUniformBuffer
 {
@@ -563,7 +576,27 @@ void resetPayload()
     payload.blendMode = BLEND_OPAQUE;
     payload.hit = 0u;
     payload.reserved = 0u;
+#ifdef MCVULKANRT_GBUFFER
+    payload.materialId = 0u;
+    payload.normalOct16 = 0u;
+    payload.albedoRgba8 = 0u;
+    payload.emissiveRgba8 = 0u;
+#endif
 }
+
+#ifdef MCVULKANRT_GBUFFER
+void storeDiagnosticGBuffer(ivec2 pixel, bool hasSurface, RtPayload surface)
+{
+    uint pixelIndex = uint(pixel.y) * gl_LaunchSizeEXT.x + uint(pixel.x);
+    uint base = pixelIndex * 2u;
+    diagnosticGBuffer.pixels[base] = hasSurface
+        ? uvec4(floatBitsToUint(surface.hitT), surface.normalOct16, surface.albedoRgba8, surface.materialId)
+        : uvec4(0x7f800000u, 0u, 0u, 0xffffffffu);
+    diagnosticGBuffer.pixels[base + 1u] = hasSurface
+        ? uvec4(surface.emissiveRgba8, frame.frameInfo.w & 0xffu, 0u, 0u)
+        : uvec4(0u, frame.frameInfo.w & 0xffu, 0u, 0u);
+}
+#endif
 
 vec3 blendMaterialLayer(vec4 source, uint blendMode, vec3 destination)
 {
@@ -651,6 +684,10 @@ void main()
     float nextHitT = 0.001;
     float firstHitT = rayTMax;
     vec3 background = vec3(0.0);
+#ifdef MCVULKANRT_GBUFFER
+    RtPayload firstSurface;
+    bool firstSurfaceFound = false;
+#endif
 
     for (uint layer = 0u; layer < MAX_TRANSPARENCY_LAYERS; layer++) {
         resetPayload();
@@ -686,6 +723,8 @@ void main()
         RtPayload dynamicSample = payload;
 
         bool selected = false;
+        bool selectedRayPayload = false;
+        RtPayload selectedSample = terrainSample;
         vec4 selectedColorAlpha = vec4(0.0);
         float selectedHitT = rayTMax;
         uint selectedBlendMode = BLEND_OPAQUE;
@@ -694,6 +733,7 @@ void main()
             selectedColorAlpha = terrainSample.colorAlpha;
             selectedHitT = terrainSample.hitT;
             selectedBlendMode = terrainSample.blendMode;
+            selectedRayPayload = true;
         } else {
             background = terrainSample.colorAlpha.rgb;
         }
@@ -702,6 +742,8 @@ void main()
             selectedColorAlpha = dynamicSample.colorAlpha;
             selectedHitT = dynamicSample.hitT;
             selectedBlendMode = dynamicSample.blendMode;
+            selectedRayPayload = true;
+            selectedSample = dynamicSample;
         } else if (dynamicSample.hit == 0u && terrainSample.hit != 0u) {
             background = dynamicSample.colorAlpha.rgb;
         }
@@ -723,6 +765,7 @@ void main()
             selectedColorAlpha = analyticColorAlpha;
             selectedHitT = analyticHitT;
             selectedBlendMode = analyticBlendMode;
+            selectedRayPayload = false;
         }
 #endif
 
@@ -730,6 +773,12 @@ void main()
             break;
         }
         firstHitT = min(firstHitT, selectedHitT);
+#ifdef MCVULKANRT_GBUFFER
+        if (!firstSurfaceFound && selectedRayPayload) {
+            firstSurface = selectedSample;
+            firstSurfaceFound = true;
+        }
+#endif
         layerColorAlpha[layerCount] = selectedColorAlpha;
         layerBlendMode[layerCount] = selectedBlendMode;
         layerCount++;
@@ -791,5 +840,8 @@ void main()
             composedColor
         );
     }
+#ifdef MCVULKANRT_GBUFFER
+    storeDiagnosticGBuffer(ivec2(x, y), firstSurfaceFound, firstSurface);
+#endif
     imageStore(outputImage, ivec2(x, y), vec4(clamp(composedColor, vec3(0.0), vec3(1.0)), 1.0));
 }

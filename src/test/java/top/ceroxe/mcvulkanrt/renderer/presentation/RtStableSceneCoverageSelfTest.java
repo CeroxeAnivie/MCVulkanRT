@@ -30,6 +30,9 @@ public final class RtStableSceneCoverageSelfTest {
         );
         require(initial.publish() && !initial.resetGeneration(), "first resident discovery must establish persistent ownership");
         require(initial.coverage().equals(List.of(north)), "initial coverage must retain raster source");
+        require(initial.membership().contains(north), "ordered coverage membership must support indexed containment");
+        require(expectFailure(() -> initial.membership().remove(north)) instanceof UnsupportedOperationException,
+                "published coverage membership must remain immutable");
 
         RtStableSceneCoverage.Decision turn = coverage.observe(true, camera, List.of(), residency(
                 1L, localWindow, Set.of(north, east), Set.of(), Set.of(), Set.of(east), Set.of()
@@ -119,5 +122,14 @@ public final class RtStableSceneCoverageSelfTest {
         if (!condition) {
             throw new AssertionError(message);
         }
+    }
+
+    private static RuntimeException expectFailure(Runnable runnable) {
+        try {
+            runnable.run();
+        } catch (RuntimeException ex) {
+            return ex;
+        }
+        throw new AssertionError("expected failure");
     }
 }

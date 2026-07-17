@@ -14,12 +14,16 @@ public final class SectionMeshBuilder {
     private static final int VERTICES_PER_FACE = 4;
     private static final int INDICES_PER_FACE = 6;
 
-    private final IntFunction<RtTextureCatalog.ModelQuads> modelResolver;
-    private final FaceTextureResolver faceTextureResolver;
+    private final PositionedModelResolver modelResolver;
+    private final PositionedFaceTextureResolver faceTextureResolver;
     private final FluidTextureResolver fluidTextureResolver;
 
     public SectionMeshBuilder() {
-        this(RtTextureCatalog::resolveModelQuads, RtTextureCatalog::resolveFaceTexture, RtTextureCatalog::resolveFluidTexture);
+        this(
+                (PositionedModelResolver) RtTextureCatalog::resolveModelQuads,
+                (PositionedFaceTextureResolver) RtTextureCatalog::resolveFaceTexture,
+                RtTextureCatalog::resolveFluidTexture
+        );
     }
 
     SectionMeshBuilder(
@@ -35,6 +39,21 @@ public final class SectionMeshBuilder {
             FaceTextureResolver faceTextureResolver,
             FluidTextureResolver fluidTextureResolver
     ) {
+        this(
+                (blockStateId, ignoredX, ignoredY, ignoredZ) ->
+                        Objects.requireNonNull(modelResolver, "modelResolver").apply(blockStateId),
+                (blockStateId, direction, ignoredX, ignoredY, ignoredZ) ->
+                        Objects.requireNonNull(faceTextureResolver, "faceTextureResolver")
+                                .resolve(blockStateId, direction),
+                fluidTextureResolver
+        );
+    }
+
+    private SectionMeshBuilder(
+            PositionedModelResolver modelResolver,
+            PositionedFaceTextureResolver faceTextureResolver,
+            FluidTextureResolver fluidTextureResolver
+    ) {
         this.modelResolver = Objects.requireNonNull(modelResolver, "modelResolver");
         this.faceTextureResolver = Objects.requireNonNull(faceTextureResolver, "faceTextureResolver");
         this.fluidTextureResolver = Objects.requireNonNull(fluidTextureResolver, "fluidTextureResolver");
@@ -44,7 +63,7 @@ public final class SectionMeshBuilder {
         Objects.requireNonNull(geometry, "geometry");
 
         List<SectionFace> faces = geometry.faces();
-        List<QuadEmission> emissions = collectQuadEmissions(faces);
+        List<QuadEmission> emissions = collectQuadEmissions(geometry);
         int faceCount = emissions.size();
         short[] positions = new short[faceCount * VERTICES_PER_FACE * COMPONENTS_PER_VERTEX];
         int[] indices = new int[faceCount * INDICES_PER_FACE];
@@ -65,6 +84,17 @@ public final class SectionMeshBuilder {
         int[] faceUv3 = new int[faceCount];
         byte[] faceTintFlags = new byte[faceCount];
         byte[] faceAlphaCutoutFlags = new byte[faceCount];
+        byte[] faceRenderLayers = new byte[faceCount];
+        short[] faceSourceBlockIndices = new short[faceCount];
+        int[] faceTintIndices = new int[faceCount];
+        int[] faceFluidTypeIds = new int[faceCount];
+        short[] faceFluidFlowX = new short[faceCount];
+        short[] faceFluidFlowZ = new short[faceCount];
+        byte[] faceFluidOverlayFlags = new byte[faceCount];
+        short[] faceFluidHeight0 = new short[faceCount];
+        short[] faceFluidHeight1 = new short[faceCount];
+        short[] faceFluidHeight2 = new short[faceCount];
+        short[] faceFluidHeight3 = new short[faceCount];
 
         for (int faceIndex = 0; faceIndex < emissions.size(); faceIndex++) {
             QuadEmission emission = emissions.get(faceIndex);
@@ -104,6 +134,39 @@ public final class SectionMeshBuilder {
             faceUv3[faceIndex] = uvTexture.uv3();
             faceTintFlags[faceIndex] = (byte) (applyTint ? 1 : 0);
             faceAlphaCutoutFlags[faceIndex] = (byte) (texture.alphaCutout() ? 1 : 0);
+            faceRenderLayers[faceIndex] = (byte) texture.renderLayer();
+            faceSourceBlockIndices[faceIndex] = (short) SectionVoxelSnapshot.localBlockIndex(
+                    face.x(), face.y(), face.z()
+            );
+            faceTintIndices[faceIndex] = texture.tinted()
+                    ? texture.tintIndex()
+                    : SectionTriangleMesh.NO_TINT_INDEX;
+            boolean fluid = (face.materialFlags() & SectionVoxelSnapshot.FLAG_LIQUID) != 0
+                    && face.fluidAmount() > 0;
+            faceFluidTypeIds[faceIndex] = fluid
+                    ? face.fluidTypeId()
+                    : SectionTriangleMesh.UNKNOWN_FLUID_TYPE_ID;
+            faceFluidFlowX[faceIndex] = fluid
+                    ? (short) face.fluidFlowX()
+                    : SectionTriangleMesh.UNKNOWN_FLUID_SEMANTIC;
+            faceFluidFlowZ[faceIndex] = fluid
+                    ? (short) face.fluidFlowZ()
+                    : SectionTriangleMesh.UNKNOWN_FLUID_SEMANTIC;
+            faceFluidOverlayFlags[faceIndex] = fluid
+                    ? (byte) (face.fluidOverlay() ? 1 : 0)
+                    : SectionTriangleMesh.UNKNOWN_FLUID_OVERLAY;
+            faceFluidHeight0[faceIndex] = fluid
+                    ? (short) face.fluidHeight0()
+                    : SectionTriangleMesh.UNKNOWN_FLUID_SEMANTIC;
+            faceFluidHeight1[faceIndex] = fluid
+                    ? (short) face.fluidHeight1()
+                    : SectionTriangleMesh.UNKNOWN_FLUID_SEMANTIC;
+            faceFluidHeight2[faceIndex] = fluid
+                    ? (short) face.fluidHeight2()
+                    : SectionTriangleMesh.UNKNOWN_FLUID_SEMANTIC;
+            faceFluidHeight3[faceIndex] = fluid
+                    ? (short) face.fluidHeight3()
+                    : SectionTriangleMesh.UNKNOWN_FLUID_SEMANTIC;
         }
 
         return new SectionTriangleMesh(
@@ -126,20 +189,38 @@ public final class SectionMeshBuilder {
                 faceUv2,
                 faceUv3,
                 faceTintFlags,
-                faceAlphaCutoutFlags
+                faceAlphaCutoutFlags,
+                faceRenderLayers,
+                faceSourceBlockIndices,
+                faceTintIndices,
+                faceFluidTypeIds,
+                faceFluidFlowX,
+                faceFluidFlowZ,
+                faceFluidOverlayFlags,
+                faceFluidHeight0,
+                faceFluidHeight1,
+                faceFluidHeight2,
+                faceFluidHeight3
         );
     }
 
-    private List<QuadEmission> collectQuadEmissions(List<SectionFace> faces) {
+    private List<QuadEmission> collectQuadEmissions(SectionGeometrySnapshot geometry) {
+        SectionKey sectionKey = geometry.key();
+        List<SectionFace> faces = geometry.faces();
+        SectionModelFacts modelFacts = geometry.modelFacts();
         List<QuadEmission> emissions = new ArrayList<>(faces.size());
-        Map<Long, RtTextureCatalog.FaceTexture> textureCache = new HashMap<>();
-        Map<Integer, RtTextureCatalog.ModelQuads> modelCache = new HashMap<>();
+        Map<Long, RtTextureCatalog.FaceTexture> fluidTextureCache = new HashMap<>();
+        Map<Integer, RtTextureCatalog.ModelQuads> modelCache = modelFacts.complete()
+                ? Map.of()
+                : new HashMap<>();
         Map<Integer, BakedModelEmission> bakedModelBlocks = new LinkedHashMap<>();
+        int previousBlockIndex = -1;
+        RtTextureCatalog.ModelQuads previousModel = null;
 
         for (SectionFace face : faces) {
             if ((face.materialFlags() & SectionVoxelSnapshot.FLAG_LIQUID) != 0 && face.fluidAmount() > 0) {
                 boolean flowingSurface = isFlowingFluidSurface(face);
-                RtTextureCatalog.FaceTexture texture = textureCache.computeIfAbsent(
+                RtTextureCatalog.FaceTexture texture = fluidTextureCache.computeIfAbsent(
                         textureCacheKey(face.blockStateId(), face.direction(), face.fluidAmount(), flowingSurface, face.fluidOverlay()),
                         ignored -> fluidTextureResolver.resolve(
                                 face.blockStateId(),
@@ -153,21 +234,39 @@ public final class SectionMeshBuilder {
                 continue;
             }
 
-            RtTextureCatalog.ModelQuads model = modelCache.computeIfAbsent(
-                    face.blockStateId(),
-                    blockStateId -> modelResolver.apply(blockStateId)
-            );
+            int blockIndex = SectionVoxelSnapshot.localBlockIndex(face.x(), face.y(), face.z());
+            int worldX = (sectionKey.x() << 4) + face.x();
+            int worldY = (sectionKey.y() << 4) + face.y();
+            int worldZ = (sectionKey.z() << 4) + face.z();
+            RtTextureCatalog.ModelQuads model;
+            if (blockIndex == previousBlockIndex) {
+                model = previousModel;
+            } else {
+                model = modelFacts.complete()
+                        ? Objects.requireNonNull(
+                                modelFacts.modelAt(blockIndex),
+                                "complete section model facts must cover every block face source"
+                        )
+                        : modelCache.computeIfAbsent(
+                                blockIndex,
+                                ignored -> modelResolver.resolve(face.blockStateId(), worldX, worldY, worldZ)
+                        );
+                previousBlockIndex = blockIndex;
+                previousModel = model;
+            }
             if (model.usesBakedGeometry()) {
-                int blockIndex = SectionVoxelSnapshot.localBlockIndex(face.x(), face.y(), face.z());
                 bakedModelBlocks
                         .computeIfAbsent(blockIndex, ignored -> new BakedModelEmission(model))
                         .addFace(face);
                 continue;
             }
 
-            RtTextureCatalog.FaceTexture texture = textureCache.computeIfAbsent(
-                    textureCacheKey(face.blockStateId(), face.direction()),
-                    ignored -> faceTextureResolver.resolve(face.blockStateId(), face.direction())
+            RtTextureCatalog.FaceTexture texture = generatedFaceTexture(
+                    model,
+                    face,
+                    worldX,
+                    worldY,
+                    worldZ
             );
             emissions.add(QuadEmission.generated(face, texture));
         }
@@ -182,8 +281,30 @@ public final class SectionMeshBuilder {
         return emissions;
     }
 
-    private static long textureCacheKey(int blockStateId, FaceDirection direction) {
-        return ((long) blockStateId << 32) ^ direction.ordinal();
+    private RtTextureCatalog.FaceTexture generatedFaceTexture(
+            RtTextureCatalog.ModelQuads model,
+            SectionFace face,
+            int worldX,
+            int worldY,
+            int worldZ
+    ) {
+        for (RtTextureCatalog.ModelQuad quad : model.quads()) {
+            if (quad.directionalCull() && quad.direction() == face.direction()) {
+                return quad.texture();
+            }
+        }
+        for (RtTextureCatalog.ModelQuad quad : model.quads()) {
+            if (!quad.directionalCull() && quad.direction() == face.direction()) {
+                return quad.texture();
+            }
+        }
+        return faceTextureResolver.resolve(
+                face.blockStateId(),
+                face.direction(),
+                worldX,
+                worldY,
+                worldZ
+        );
     }
 
     private static long textureCacheKey(int blockStateId, FaceDirection direction, int fluidAmount) {
@@ -347,6 +468,22 @@ public final class SectionMeshBuilder {
     @FunctionalInterface
     interface FaceTextureResolver {
         RtTextureCatalog.FaceTexture resolve(int blockStateId, FaceDirection direction);
+    }
+
+    @FunctionalInterface
+    private interface PositionedModelResolver {
+        RtTextureCatalog.ModelQuads resolve(int blockStateId, int worldX, int worldY, int worldZ);
+    }
+
+    @FunctionalInterface
+    private interface PositionedFaceTextureResolver {
+        RtTextureCatalog.FaceTexture resolve(
+                int blockStateId,
+                FaceDirection direction,
+                int worldX,
+                int worldY,
+                int worldZ
+        );
     }
 
     @FunctionalInterface

@@ -1,13 +1,17 @@
 package top.ceroxe.mcvulkanrt.renderer.rt.acceleration;
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import net.minecraft.core.SectionPos;
 import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 
+import java.util.AbstractSet;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -263,7 +267,7 @@ public final class RtSectionInstanceAdmission {
             List<SectionKey> baseSections = baseAvailableSections.stream()
                     .sorted(stableSectionOrder())
                     .toList();
-            Set<SectionKey> baseSet = Set.copyOf(baseSections);
+            Set<SectionKey> baseSet = baseAvailableSections;
             if (baseSet.containsAll(residentSections)) {
                 /*
                  * Every resident primitive already has an exact Base slot.
@@ -443,11 +447,11 @@ public final class RtSectionInstanceAdmission {
          * source membership remains stable during asynchronous BLAS warm-up.
          */
         if (!residentStable) {
-            cachedResidentSections = Set.copyOf(residentSectionKeys);
+            cachedResidentSections = PackedSectionSet.copyOf(residentSectionKeys);
             cachedResidentSnapshotRevision = residentMembershipRevision;
         }
         if (!baseAvailableStable) {
-            cachedBaseAvailableSections = Set.copyOf(baseAvailableSectionKeys);
+            cachedBaseAvailableSections = PackedSectionSet.copyOf(baseAvailableSectionKeys);
             cachedBaseAvailabilitySnapshotRevision = baseAvailabilityRevision;
         }
         if (!cachedResidentSections.containsAll(cachedBaseAvailableSections)) {
@@ -680,7 +684,57 @@ public final class RtSectionInstanceAdmission {
         if (sectionKeys instanceof Set<?>) {
             return (Set<SectionKey>) sectionKeys;
         }
-        return Set.copyOf(sectionKeys);
+        return PackedSectionSet.copyOf(sectionKeys);
+    }
+
+    /**
+     * Immutable, value-equivalent Set publication backed by packed Minecraft
+     * section coordinates. This changes neither admission membership nor
+     * ordering decisions: every planner branch still applies its existing
+     * canonical sort before publishing Base/FarField output. It only avoids
+     * rebuilding an object-probed SetN table on each BLAS-availability revision.
+     */
+    private static final class PackedSectionSet extends AbstractSet<SectionKey> {
+        private final List<SectionKey> keys;
+        private final LongOpenHashSet packedKeys;
+
+        private PackedSectionSet(Collection<SectionKey> source) {
+            Objects.requireNonNull(source, "source");
+            ArrayList<SectionKey> copiedKeys = new ArrayList<>(source.size());
+            LongOpenHashSet copiedPackedKeys = new LongOpenHashSet(source.size());
+            for (SectionKey key : source) {
+                SectionKey nonNullKey = Objects.requireNonNull(key, "section membership key");
+                if (!copiedPackedKeys.add(packedSection(nonNullKey))) {
+                    throw new IllegalArgumentException("section membership must not contain duplicates: " + nonNullKey);
+                }
+                copiedKeys.add(nonNullKey);
+            }
+            keys = List.copyOf(copiedKeys);
+            packedKeys = copiedPackedKeys;
+        }
+
+        static PackedSectionSet copyOf(Collection<SectionKey> source) {
+            return source instanceof PackedSectionSet packed ? packed : new PackedSectionSet(source);
+        }
+
+        @Override
+        public Iterator<SectionKey> iterator() {
+            return keys.iterator();
+        }
+
+        @Override
+        public int size() {
+            return keys.size();
+        }
+
+        @Override
+        public boolean contains(Object candidate) {
+            return candidate instanceof SectionKey key && packedKeys.contains(packedSection(key));
+        }
+
+        private static long packedSection(SectionKey key) {
+            return SectionPos.asLong(key.x(), key.y(), key.z());
+        }
     }
 
     private record MembershipSnapshot(
@@ -701,18 +755,8 @@ public final class RtSectionInstanceAdmission {
             if (visibleResidentSections < 0 || uncoveredSections < 0 || uncoveredSections > visibleResidentSections) {
                 throw new IllegalArgumentException("invalid admission coverage counts");
             }
-            Set<SectionKey> coveredSections = new HashSet<>(baseSections);
-            if (coveredSections.size() != baseSections.size()) {
-                throw new IllegalArgumentException("base admission must not contain duplicate sections");
-            }
-            for (FarFieldCell cell : farFieldCells) {
-                for (SectionKey sourceSection : cell.sourceSections()) {
-                    if (!coveredSections.add(sourceSection)) {
-                        throw new IllegalArgumentException("section admitted to multiple Base/FarField layers");
-                    }
-                }
-            }
-            if (coveredSections.size() + uncoveredSections != visibleResidentSections) {
+            int coveredSections = validateCoveredSections(baseSections, farFieldCells);
+            if (coveredSections + uncoveredSections != visibleResidentSections) {
                 throw new IllegalArgumentException("admission coverage must equal visible resident section count");
             }
         }
@@ -723,6 +767,41 @@ public final class RtSectionInstanceAdmission {
 
         public int coveredSections() {
             return visibleResidentSections - uncoveredSections;
+        }
+
+        private static int validateCoveredSections(
+                List<SectionKey> baseSections,
+                List<FarFieldCell> farFieldCells
+        ) {
+            /*
+             * JFR proved the old HashSet<SectionKey> validation allocated a
+             * HashMap node per section on the ACTIVE path.  Keep the same
+             * duplicate/overlap invariant, but validate packed section
+             * coordinates: the admission boundary cares about Minecraft's
+             * section identity, not record-object allocation.
+             */
+            int expectedSize = baseSections.size();
+            for (FarFieldCell cell : farFieldCells) {
+                expectedSize = Math.addExact(expectedSize, cell.sourceSections().size());
+            }
+            LongOpenHashSet covered = new LongOpenHashSet(expectedSize);
+            for (SectionKey section : baseSections) {
+                if (!covered.add(packedSection(section))) {
+                    throw new IllegalArgumentException("base admission must not contain duplicate sections");
+                }
+            }
+            for (FarFieldCell cell : farFieldCells) {
+                for (SectionKey sourceSection : cell.sourceSections()) {
+                    if (!covered.add(packedSection(sourceSection))) {
+                        throw new IllegalArgumentException("section admitted to multiple Base/FarField layers");
+                    }
+                }
+            }
+            return covered.size();
+        }
+
+        private static long packedSection(SectionKey key) {
+            return SectionPos.asLong(key.x(), key.y(), key.z());
         }
     }
 

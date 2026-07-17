@@ -157,7 +157,7 @@ public final class RtCommandContext implements AutoCloseable {
                         .sType$Default()
                         .pCommandBuffers(commandBuffers);
                 long submitStart = System.nanoTime();
-                synchronized (queueSubmitLock) {
+                synchronized (queueSubmitLock.monitor()) {
                     checkVk(VK10.vkQueueSubmit(queue, submitInfo, VK10.VK_NULL_HANDLE), "vkQueueSubmit");
                     submitted = true;
                     checkVk(VK10.vkQueueWaitIdle(queue), "vkQueueWaitIdle");
@@ -280,7 +280,7 @@ public final class RtCommandContext implements AutoCloseable {
                 long submitStart = System.nanoTime();
                 long queueLockAcquiredNanos;
                 long submitCompleteNanos;
-                synchronized (queueSubmitLock) {
+                synchronized (queueSubmitLock.monitor()) {
                     queueLockAcquiredNanos = System.nanoTime();
                     checkVk(VK10.vkQueueSubmit(queue, submitInfo, pooledFence.fence()), "vkQueueSubmit.recordedAsync");
                     submitCompleteNanos = System.nanoTime();
@@ -324,7 +324,7 @@ public final class RtCommandContext implements AutoCloseable {
 
     void waitQueueIdle(String operation) {
         Objects.requireNonNull(operation, "operation");
-        synchronized (queueSubmitLock) {
+        synchronized (queueSubmitLock.monitor()) {
             checkVk(VK10.vkQueueWaitIdle(queue), operation);
         }
     }
@@ -407,7 +407,7 @@ public final class RtCommandContext implements AutoCloseable {
     }
 
     private void waitQueueIdleUnchecked() {
-        synchronized (queueSubmitLock) {
+        synchronized (queueSubmitLock.monitor()) {
             VK10.vkQueueWaitIdle(queue);
         }
     }
@@ -582,12 +582,20 @@ public final class RtCommandContext implements AutoCloseable {
 
     static final class QueueSubmitLock {
         private final long queueAddress;
+        private final Object monitor;
 
         private QueueSubmitLock(long queueAddress) {
             if (queueAddress == 0L) {
                 throw new IllegalArgumentException("queueAddress must not be null");
             }
             this.queueAddress = queueAddress;
+            // This token never owns a private lock. Every token for the same
+            // native queue resolves the process-wide Minecraft/RT monitor.
+            this.monitor = VulkanQueueHostSync.monitor(queueAddress);
+        }
+
+        private Object monitor() {
+            return monitor;
         }
 
         private void requireQueue(VkQueue queue) {

@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.model.Model;
 import net.minecraft.client.gui.Font;
@@ -15,6 +16,7 @@ import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.client.resources.model.ModelBakery;
 import net.minecraft.client.renderer.item.ItemStackRenderState;
+import net.minecraft.client.renderer.block.MovingBlockRenderState;
 import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.phys.Vec3;
@@ -26,13 +28,11 @@ import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAssetIdAllocator;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 
 import java.util.ArrayDeque;
-import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.function.Consumer;
 
 /** Owns frame-local vanilla submit sessions and commits model captures atomically. */
@@ -41,11 +41,17 @@ public final class VanillaSubmitCaptureContext {
     private static final int MAX_OWNER_MODEL_SLOT_TABLES = 16_384;
     private static final Object LOCK = new Object();
     private static final IdentityHashMap<Object, VanillaCaptureSession.Owner> OWNERS = new IdentityHashMap<>();
-    private static final Set<Long> COMMITTED_PRIMITIVE_IDS = new HashSet<>();
+    /*
+     * Dynamic IDs are a renderer-owned, frame-local primitive domain. Keep them
+     * unboxed: this validation runs for every vanilla submit batch and must not
+     * turn duplicate detection itself into a GC source.
+     */
+    private static final LongOpenHashSet COMMITTED_PRIMITIVE_IDS = new LongOpenHashSet();
     private static final LinkedHashMap<CustomGeometrySlotKey, VersionedCustomAsset> OWNER_CUSTOM_ASSETS =
             new LinkedHashMap<>(256, 0.75F, true);
     private static final VanillaOwnerSubmissionSlots OWNER_SUBMISSION_SLOTS =
             new VanillaOwnerSubmissionSlots(MAX_OWNER_MODEL_SLOT_TABLES);
+    private static final VanillaFrameCameraSnapshots FRAME_CAMERAS = new VanillaFrameCameraSnapshots();
     private static final ThreadLocal<ArrayDeque<VanillaCaptureSession>> ACTIVE_SESSIONS =
             ThreadLocal.withInitial(ArrayDeque::new);
     private static Consumer<DynamicRenderScene.DynamicPrimitive> primitiveSink =
@@ -68,6 +74,7 @@ public final class VanillaSubmitCaptureContext {
             frameEpoch = Math.addExact(frameEpoch, 1L);
             OWNERS.clear();
             COMMITTED_PRIMITIVE_IDS.clear();
+            FRAME_CAMERAS.clear();
         }
         VanillaCaptureDiagnostics.frameStart(completedFrameEpoch);
         ACTIVE_SESSIONS.get().clear();
@@ -120,11 +127,13 @@ public final class VanillaSubmitCaptureContext {
         Objects.requireNonNull(camera, "camera");
         Objects.requireNonNull(modelViewMatrix, "modelViewMatrix");
         long epoch;
+        VanillaFrameCameraSnapshots.Snapshot cameraSnapshot;
         synchronized (LOCK) {
             epoch = frameEpoch;
+            cameraSnapshot = FRAME_CAMERAS.snapshot(camera);
         }
         VanillaCaptureSession session = VanillaCaptureSession.firstPerson(
-                camera,
+                cameraSnapshot,
                 epoch,
                 modelViewMatrix,
                 VanillaSubmitCaptureContext::customGeometryAsset,
@@ -300,6 +309,30 @@ public final class VanillaSubmitCaptureContext {
                 new ItemFeatureClassifier(submissionKind, displayContext)
         );
         session.captureSubmittedItem(submission, capture, lightCoords);
+    }
+
+    /** Captures the final vanilla moving-block tessellation without routing it through item semantics. */
+    public static void captureMovingBlock(
+            int submitOrder,
+            PoseStack poseStack,
+            MovingBlockRenderState movingBlockRenderState,
+            int outlineColor
+    ) {
+        VanillaCaptureSession session = ACTIVE_SESSIONS.get().peek();
+        if (session == null || !session.hasOwner()) {
+            return;
+        }
+        VanillaMovingBlockRenderStateAdapter.Capture capture =
+                VanillaMovingBlockRenderStateAdapter.capture(poseStack, movingBlockRenderState, outlineColor);
+        if (capture == null) {
+            return;
+        }
+        VanillaCaptureSession.FeatureSubmission submission = session.beginFeature(
+                submitOrder,
+                VanillaCaptureSession.FeatureKind.MOVING_BLOCK,
+                FixedFeatureClassifier.MOVING_BLOCK
+        );
+        session.captureMovingBlock(submission, capture);
     }
 
     public static void captureFlame(
@@ -547,9 +580,11 @@ public final class VanillaSubmitCaptureContext {
         Objects.requireNonNull(camera.pos, "camera.pos");
         VanillaCaptureSession.Owner owner;
         long epoch;
+        VanillaFrameCameraSnapshots.Snapshot cameraSnapshot;
         synchronized (LOCK) {
             owner = OWNERS.remove(state);
             epoch = frameEpoch;
+            cameraSnapshot = FRAME_CAMERAS.snapshot(camera);
         }
         if (owner != null) {
             VanillaCaptureDiagnostics.ownerOpened(owner, epoch);
@@ -560,7 +595,7 @@ public final class VanillaSubmitCaptureContext {
         }
         VanillaCaptureSession session = new VanillaCaptureSession(
                 owner,
-                camera,
+                cameraSnapshot,
                 epoch,
                 legacyTestSink,
                 VanillaSubmitCaptureContext::customGeometryAsset,
@@ -610,7 +645,7 @@ public final class VanillaSubmitCaptureContext {
         );
         stageStart = profile ? System.nanoTime() : 0L;
         synchronized (LOCK) {
-            HashSet<Long> batchIds = new HashSet<>(committed.size());
+            LongOpenHashSet batchIds = new LongOpenHashSet(committed.size());
             for (DynamicRenderScene.DynamicPrimitive primitive : committed) {
                 if (!batchIds.add(primitive.id()) || COMMITTED_PRIMITIVE_IDS.contains(primitive.id())) {
                     throw new IllegalStateException("duplicate dynamic primitive id in vanilla submit frame: "
@@ -824,8 +859,7 @@ public final class VanillaSubmitCaptureContext {
 
     enum ItemSubmissionKind {
         ITEM,
-        BLOCK_MODEL,
-        MOVING_BLOCK
+        BLOCK_MODEL
     }
 
     enum TextSubmissionKind {
@@ -845,7 +879,8 @@ public final class VanillaSubmitCaptureContext {
         GIZMO_QUAD,
         GIZMO_FAN,
         OUTLINE_BEFORE_TERRAIN,
-        OUTLINE_AFTER_TERRAIN
+        OUTLINE_AFTER_TERRAIN,
+        MOVING_BLOCK
     }
 
     private record ItemFeatureClassifier(ItemSubmissionKind kind, ItemDisplayContext displayContext) {

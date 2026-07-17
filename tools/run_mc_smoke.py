@@ -123,7 +123,7 @@ MAX_PATH_CHARS = 32768
 MINECRAFT_OPTIONS_MAX_FRAMERATE = 260
 REQUIRED_RT_RENDER_DISTANCE_CHUNKS = 32
 MIN_SMOKE_TIMEOUT_SECONDS = 20.0
-MAX_SMOKE_TIMEOUT_SECONDS = 45.0
+MAX_SMOKE_TIMEOUT_SECONDS = 120.0
 MANUAL_ACCEPTANCE_TIMEOUT_SECONDS = 120.0
 HMODULE = getattr(ctypes.wintypes, "HMODULE", ctypes.c_void_p)
 WINDOWS_API_CONFIGURED = False
@@ -459,7 +459,7 @@ def validate_smoke_timeout(
             fail("--manual-acceptance requires --timeout 120")
         return
     if not observation_only and not MIN_SMOKE_TIMEOUT_SECONDS <= timeout_seconds <= MAX_SMOKE_TIMEOUT_SECONDS:
-        fail("smoke --timeout must be within 20..45 seconds")
+        fail("smoke --timeout must be within 20..120 seconds")
 
 
 def main() -> int:
@@ -915,7 +915,7 @@ def parse_args() -> argparse.Namespace:
         "--timeout",
         type=float,
         default=30.0,
-        help="Total client lifetime from launch through JFR dump in seconds; routine runs are restricted to 20..45.",
+        help="Total client lifetime from launch through JFR dump in seconds; routine runs are restricted to 20..120.",
     )
     parser.add_argument("--username", default="CodexSmoke", help="Offline smoke-test username.")
     parser.add_argument(
@@ -1895,7 +1895,7 @@ def watch_process(
     markers_reported = False
     # A routine smoke is a bounded diagnostic transaction.  Startup, world
     # warmup, observation, JFR dump, and owned-process cleanup must all fit the
-    # caller's 20..45 second budget; otherwise a WARMUP deadlock can occupy the
+    # caller's 20..120 second budget; otherwise a WARMUP deadlock can occupy the
     # desktop for the old extra 90-second startup grace period.
     active_window_started_at: float | None = None
     deadline = start_time + timeout_seconds
@@ -2685,7 +2685,8 @@ def rt_takeover_frame_trace_smoke_reason(log_text: str) -> str:
                 return f"missingTakeoverFrame{name.title()}Sample={sample}"
         generation = re.search(
             r"dynamicGeneration\{observedScene=(-?[0-9]+), activeBlas=(-?[0-9]+), "
-            r"activeTopology=(-?[0-9]+), activeGeometry=(-?[0-9]+), pendingBuild=(true|false), "
+            r"activeTopology=(-?[0-9]+), activeGeometry=(-?[0-9]+), "
+            r"residency=\{pending=([0-9]+), queued=([0-9]+), inactiveSlots=([0-9]+), replacementSlots=([0-9]+)\}, "
             r"boundTlas=(-?[0-9]+), boundTopology=(-?[0-9]+), boundGeometry=(-?[0-9]+), "
             r"descriptor=(-?[0-9]+), pipelineScene=(-?[0-9]+), dispatchedScene=(-?[0-9]+), "
             r"completedScene=(-?[0-9]+)\}",

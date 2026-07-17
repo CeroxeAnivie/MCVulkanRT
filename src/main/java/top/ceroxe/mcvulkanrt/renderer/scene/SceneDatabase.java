@@ -36,7 +36,7 @@ public final class SceneDatabase {
             new LinkedHashMap<>(16, 0.75f, true);
     private final Map<SectionKey, Long> sectionGeometryRevisions = new HashMap<>();
     private final Map<SectionKey, Integer> sectionSourceFlags = new HashMap<>();
-    /* Dense source ownership is a bounded cache, never the RT generation authority. */
+    /* Logical dense sources are palette-packed and bounded; they are never the RT generation authority. */
     private final int maxResidentSectionSnapshots;
     private Set<SectionKey> visibleResidentSections = Set.of();
     private Set<SectionKey> retainedGenerationSections = Set.of();
@@ -1077,7 +1077,7 @@ public final class SceneDatabase {
     private void requireBoundedSourcePins(Set<SectionKey> sectionKeys, String name) {
         if (sectionKeys.size() > maxResidentSectionSnapshots) {
             throw new IllegalArgumentException(
-                    name + " exceeds dense source cache capacity: "
+                    name + " exceeds resident source cache capacity: "
                             + sectionKeys.size() + " > " + maxResidentSectionSnapshots
             );
         }

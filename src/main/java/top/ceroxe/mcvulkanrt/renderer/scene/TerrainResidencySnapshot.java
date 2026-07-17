@@ -32,7 +32,9 @@ public record TerrainResidencySnapshot(
         if (revision < 0L) {
             throw new IllegalArgumentException("terrain residency revision must not be negative");
         }
-        residentChunks = immutableNonNullSet(residentChunks, "residentChunks");
+        residentChunks = residentChunks instanceof ChunkMembershipSet
+                ? residentChunks
+                : immutableNonNullSet(residentChunks, "residentChunks");
         geometrySections = geometrySections instanceof ChunkGeometrySet
                 ? geometrySections
                 : immutableNonNullSet(geometrySections, "geometrySections");
@@ -93,7 +95,12 @@ public record TerrainResidencySnapshot(
              */
             immutableResidentChunks = previous.residentChunks();
         } else {
-            immutableResidentChunks = immutableNonNullSet(residentChunks, "residentChunks");
+            immutableResidentChunks = ChunkMembershipSet.copyOf(
+                    previous.residentChunks(),
+                    residentChunks,
+                    enteredChunks,
+                    retiredChunks
+            );
         }
         return new TerrainResidencySnapshot(
                 revision,
@@ -115,7 +122,15 @@ public record TerrainResidencySnapshot(
     }
 
     public static TerrainResidencySnapshot empty() {
-        return new TerrainResidencySnapshot(0L, Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of());
+        return new TerrainResidencySnapshot(
+                0L,
+                ChunkMembershipSet.empty(),
+                Set.of(),
+                Set.of(),
+                Set.of(),
+                Set.of(),
+                Set.of()
+        );
     }
 
     public boolean hasChunkMembershipDelta() {
@@ -159,6 +174,184 @@ public record TerrainResidencySnapshot(
         return true;
     }
 
+    private static long packedChunkCoordinate(ChunkKey chunk) {
+        return ((long) chunk.x() << 32)
+                | ((chunk.z() ^ Integer.MIN_VALUE) & 0xFFFF_FFFFL);
+    }
+
+    private static ChunkKey unpackedChunkCoordinate(long coordinate) {
+        return new ChunkKey(
+                (int) (coordinate >> 32),
+                (int) coordinate ^ Integer.MIN_VALUE
+        );
+    }
+
+    /**
+     * Immutable primitive chunk authority updated from the coordinator's net
+     * delta. A streaming window changes a few columns at a time; rebuilding a
+     * hash-based {@code SetN} for thousands of unchanged columns made
+     * publication cost proportional to view distance instead of the change.
+     */
+    private static final class ChunkMembershipSet extends AbstractSet<ChunkKey> {
+        private static final ChunkMembershipSet EMPTY = new ChunkMembershipSet(new long[0]);
+        private final long[] coordinates;
+
+        private ChunkMembershipSet(long[] coordinates) {
+            this.coordinates = coordinates;
+        }
+
+        private static ChunkMembershipSet empty() {
+            return EMPTY;
+        }
+
+        private static ChunkMembershipSet copyOf(
+                Set<ChunkKey> previous,
+                Set<ChunkKey> authoritative,
+                Set<ChunkKey> entered,
+                Set<ChunkKey> retired
+        ) {
+            Objects.requireNonNull(previous, "previous");
+            Objects.requireNonNull(authoritative, "authoritative");
+            Objects.requireNonNull(entered, "entered");
+            Objects.requireNonNull(retired, "retired");
+            if (!(previous instanceof ChunkMembershipSet membership)) {
+                return rebuild(authoritative);
+            }
+            if (entered.isEmpty() && retired.isEmpty()) {
+                if (membership.size() != authoritative.size()) {
+                    throw new IllegalArgumentException("unchanged chunk delta changed resident membership size");
+                }
+                return membership;
+            }
+
+            long[] enteredCoordinates = sortedCoordinates(entered, "enteredChunks");
+            long[] retiredCoordinates = sortedCoordinates(retired, "retiredChunks");
+            for (ChunkKey chunk : entered) {
+                if (!authoritative.contains(chunk)) {
+                    throw new IllegalArgumentException("entered chunk is absent from resident authority: " + chunk);
+                }
+            }
+            for (ChunkKey chunk : retired) {
+                if (authoritative.contains(chunk)) {
+                    throw new IllegalArgumentException("retired chunk remains in resident authority: " + chunk);
+                }
+            }
+            for (long coordinate : enteredCoordinates) {
+                if (Arrays.binarySearch(membership.coordinates, coordinate) >= 0) {
+                    throw new IllegalArgumentException("entered chunk was already resident");
+                }
+            }
+            for (long coordinate : retiredCoordinates) {
+                if (Arrays.binarySearch(membership.coordinates, coordinate) < 0) {
+                    throw new IllegalArgumentException("retired chunk was not resident");
+                }
+            }
+
+            int expectedSize = Math.subtractExact(
+                    Math.addExact(membership.coordinates.length, enteredCoordinates.length),
+                    retiredCoordinates.length
+            );
+            if (expectedSize != authoritative.size()) {
+                throw new IllegalArgumentException("chunk delta does not reconcile resident authority size");
+            }
+            long[] result = new long[expectedSize];
+            int previousIndex = 0;
+            int enteredIndex = 0;
+            int retiredIndex = 0;
+            int resultIndex = 0;
+            while (previousIndex < membership.coordinates.length || enteredIndex < enteredCoordinates.length) {
+                while (previousIndex < membership.coordinates.length
+                        && retiredIndex < retiredCoordinates.length
+                        && membership.coordinates[previousIndex] == retiredCoordinates[retiredIndex]) {
+                    previousIndex++;
+                    retiredIndex++;
+                }
+                boolean hasPrevious = previousIndex < membership.coordinates.length;
+                boolean hasEntered = enteredIndex < enteredCoordinates.length;
+                if (!hasPrevious && !hasEntered) {
+                    break;
+                }
+                if (!hasPrevious) {
+                    result[resultIndex++] = enteredCoordinates[enteredIndex++];
+                    continue;
+                }
+                if (!hasEntered) {
+                    result[resultIndex++] = membership.coordinates[previousIndex++];
+                    continue;
+                }
+                long previousCoordinate = membership.coordinates[previousIndex];
+                long enteredCoordinate = enteredCoordinates[enteredIndex];
+                if (enteredCoordinate < previousCoordinate) {
+                    result[resultIndex++] = enteredCoordinate;
+                    enteredIndex++;
+                } else if (previousCoordinate < enteredCoordinate) {
+                    result[resultIndex++] = previousCoordinate;
+                    previousIndex++;
+                } else {
+                    throw new IllegalArgumentException("chunk delta produced duplicate resident coordinate");
+                }
+            }
+            if (resultIndex != expectedSize || retiredIndex != retiredCoordinates.length) {
+                throw new IllegalArgumentException("chunk delta did not produce the expected resident authority");
+            }
+            return result.length == 0 ? EMPTY : new ChunkMembershipSet(result);
+        }
+
+        private static ChunkMembershipSet rebuild(Set<ChunkKey> chunks) {
+            long[] coordinates = sortedCoordinates(chunks, "residentChunks");
+            return coordinates.length == 0 ? EMPTY : new ChunkMembershipSet(coordinates);
+        }
+
+        private static long[] sortedCoordinates(Set<ChunkKey> chunks, String name) {
+            long[] coordinates = new long[chunks.size()];
+            int index = 0;
+            for (ChunkKey chunk : chunks) {
+                if (chunk == null) {
+                    throw new NullPointerException(name + " element");
+                }
+                coordinates[index++] = packedChunkCoordinate(chunk);
+            }
+            Arrays.sort(coordinates);
+            for (int duplicateIndex = 1; duplicateIndex < coordinates.length; duplicateIndex++) {
+                if (coordinates[duplicateIndex - 1] == coordinates[duplicateIndex]) {
+                    throw new IllegalArgumentException(name + " contains duplicate chunk coordinates");
+                }
+            }
+            return coordinates;
+        }
+
+        @Override
+        public Iterator<ChunkKey> iterator() {
+            return new Iterator<>() {
+                private int index;
+
+                @Override
+                public boolean hasNext() {
+                    return index < coordinates.length;
+                }
+
+                @Override
+                public ChunkKey next() {
+                    if (!hasNext()) {
+                        throw new NoSuchElementException();
+                    }
+                    return unpackedChunkCoordinate(coordinates[index++]);
+                }
+            };
+        }
+
+        @Override
+        public int size() {
+            return coordinates.length;
+        }
+
+        @Override
+        public boolean contains(Object candidate) {
+            return candidate instanceof ChunkKey chunk
+                    && Arrays.binarySearch(coordinates, packedChunkCoordinate(chunk)) >= 0;
+        }
+    }
+
     /** Immutable set facade backed by immutable per-chunk geometry sets. */
     private static final class ChunkGeometrySet extends AbstractSet<SectionKey> {
         private static final Comparator<ChunkKey> CHUNK_ORDER = Comparator
@@ -196,28 +389,63 @@ public record TerrainResidencySnapshot(
                 changedChunks.addAll(retiredChunks);
                 enteredSections.forEach(section -> changedChunks.add(section.chunkKey()));
                 retiredSections.forEach(section -> changedChunks.add(section.chunkKey()));
-                if (enteredChunks.isEmpty()
-                        && retiredChunks.isEmpty()
-                        && previous.chunkCoordinates.length == residentChunks.size()) {
-                    Set<SectionKey>[] updatedSections = previous.sectionsByChunk.clone();
-                    long sectionCount = previous.size;
-                    for (ChunkKey chunk : changedChunks) {
-                        int index = Arrays.binarySearch(previous.chunkCoordinates, packedChunkCoordinate(chunk));
-                        if (index < 0) {
-                            return rebuild(residentChunks, source);
-                        }
-                        Set<SectionKey> replacement = snapshotChunkSections(chunk, source);
-                        sectionCount += replacement.size() - updatedSections[index].size();
-                        updatedSections[index] = replacement;
-                    }
-                    return new ChunkGeometrySet(
-                            previous.chunkCoordinates,
-                            updatedSections,
-                            checkedSectionCount(sectionCount)
-                    );
+                if (residentChunks instanceof ChunkMembershipSet membership) {
+                    return updateFromMembership(previous, membership, source, changedChunks);
                 }
             }
+            if (residentChunks instanceof ChunkMembershipSet membership) {
+                return rebuildFromMembership(membership, source);
+            }
             return rebuild(residentChunks, source);
+        }
+
+        private static ChunkGeometrySet rebuildFromMembership(
+                ChunkMembershipSet membership,
+                Map<ChunkKey, Set<SectionKey>> source
+        ) {
+            Set<SectionKey>[] sections = newSectionArray(membership.coordinates.length);
+            long sectionCount = 0L;
+            for (int index = 0; index < membership.coordinates.length; index++) {
+                sections[index] = snapshotChunkSections(
+                        unpackedChunkCoordinate(membership.coordinates[index]),
+                        source
+                );
+                sectionCount += sections[index].size();
+            }
+            return new ChunkGeometrySet(
+                    membership.coordinates,
+                    sections,
+                    checkedSectionCount(sectionCount)
+            );
+        }
+
+        private static ChunkGeometrySet updateFromMembership(
+                ChunkGeometrySet previous,
+                ChunkMembershipSet membership,
+                Map<ChunkKey, Set<SectionKey>> source,
+                Set<ChunkKey> changedChunks
+        ) {
+            long[] changedCoordinates = ChunkMembershipSet.sortedCoordinates(changedChunks, "changedChunks");
+            Set<SectionKey>[] updatedSections = newSectionArray(membership.coordinates.length);
+            long sectionCount = 0L;
+            for (int index = 0; index < membership.coordinates.length; index++) {
+                long coordinate = membership.coordinates[index];
+                int previousIndex = Arrays.binarySearch(previous.chunkCoordinates, coordinate);
+                boolean changed = Arrays.binarySearch(changedCoordinates, coordinate) >= 0;
+                Set<SectionKey> sections;
+                if (previousIndex >= 0 && !changed) {
+                    sections = previous.sectionsByChunk[previousIndex];
+                } else {
+                    sections = snapshotChunkSections(unpackedChunkCoordinate(coordinate), source);
+                }
+                updatedSections[index] = sections;
+                sectionCount += sections.size();
+            }
+            return new ChunkGeometrySet(
+                    membership.coordinates,
+                    updatedSections,
+                    checkedSectionCount(sectionCount)
+            );
         }
 
         private static ChunkGeometrySet rebuild(
@@ -247,11 +475,6 @@ public record TerrainResidencySnapshot(
                 throw new IllegalArgumentException("terrain geometry section count exceeds integer capacity");
             }
             return (int) sectionCount;
-        }
-
-        private static long packedChunkCoordinate(ChunkKey chunk) {
-            return ((long) chunk.x() << 32)
-                    | ((chunk.z() ^ Integer.MIN_VALUE) & 0xFFFF_FFFFL);
         }
 
         private static Set<SectionKey> snapshotChunkSections(

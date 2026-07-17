@@ -5,6 +5,7 @@ import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverBridgeTel
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
 
 import java.util.List;
@@ -57,6 +58,7 @@ public final class RendererObservationFacade implements RendererObservationPort 
     @Override public void onSectionDirtyWithNeighbors(int x, int y, int z) { core.sceneIngress().onSectionDirtyWithNeighbors(x, y, z); }
     @Override public void onSectionRangeDirty(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) { core.sceneIngress().onSectionRangeDirty(minX, minY, minZ, maxX, maxY, maxZ); }
     @Override public void onBlockMutation(int x, int y, int z, boolean changed) { core.sceneIngress().onBlockMutation(x, y, z, changed); }
+    @Override public void onBlockMutationSectionSnapshot(SectionVoxelSnapshot snapshot) { core.sceneIngress().onBlockMutationSectionSnapshot(snapshot); }
     @Override public void onChunkPacketReplacement(int x, int z) { core.sceneIngress().onChunkPacketReplacement(x, z); }
     @Override public void onChunkUnload(int x, int z) { core.sceneIngress().onChunkUnload(x, z); }
     @Override public void onTerrainResidency(TerrainResidencySnapshot snapshot) { core.onObservedTerrainResidency(snapshot); }

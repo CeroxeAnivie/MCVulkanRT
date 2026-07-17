@@ -253,6 +253,12 @@ public final class DynamicMeshInstance {
             float m10, float m11, float m12, float m13,
             float m20, float m21, float m22, float m23
     ) {
+        private static final AffineTransform IDENTITY = new AffineTransform(
+                1.0F, 0.0F, 0.0F, 0.0F,
+                0.0F, 1.0F, 0.0F, 0.0F,
+                0.0F, 0.0F, 1.0F, 0.0F
+        );
+
         public AffineTransform {
             if (!Float.isFinite(m00) || !Float.isFinite(m01) || !Float.isFinite(m02) || !Float.isFinite(m03)
                     || !Float.isFinite(m10) || !Float.isFinite(m11) || !Float.isFinite(m12) || !Float.isFinite(m13)
@@ -268,11 +274,10 @@ public final class DynamicMeshInstance {
         }
 
         public static AffineTransform identity() {
-            return new AffineTransform(
-                    1.0F, 0.0F, 0.0F, 0.0F,
-                    0.0F, 1.0F, 0.0F, 0.0F,
-                    0.0F, 0.0F, 1.0F, 0.0F
-            );
+            // The value is deeply immutable and appears in every inactive or
+            // untranslated physical TLAS slot. Reusing it prevents stable
+            // capacity padding from manufacturing transforms every frame.
+            return IDENTITY;
         }
 
         public float translateX() {

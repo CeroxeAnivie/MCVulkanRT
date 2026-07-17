@@ -34,9 +34,11 @@ public record SectionFace(
         int fluidHeight3,
         int fluidFlowX,
         int fluidFlowZ,
-        boolean fluidOverlay
+        boolean fluidOverlay,
+        int fluidTypeId
 ) {
     public static final int FLUID_HEIGHT_SCALE = 255;
+    public static final int UNKNOWN_FLUID_TYPE_ID = -1;
 
     public SectionFace {
         SectionVoxelSnapshot.localBlockIndex(x, y, z);
@@ -60,6 +62,46 @@ public record SectionFace(
         fluidHeight3 = validateFluidHeight(fluidHeight3);
         fluidFlowX = validateFluidFlow(fluidFlowX, "fluidFlowX");
         fluidFlowZ = validateFluidFlow(fluidFlowZ, "fluidFlowZ");
+        if (fluidTypeId < UNKNOWN_FLUID_TYPE_ID) {
+            throw new IllegalArgumentException("fluidTypeId must be non-negative or UNKNOWN: " + fluidTypeId);
+        }
+    }
+
+    public SectionFace(
+            int x,
+            int y,
+            int z,
+            FaceDirection direction,
+            int blockStateId,
+            int fluidAmount,
+            int mapColor,
+            int blockTintLayer0Color,
+            int blockTintLayer1Color,
+            int blockTintLayer2Color,
+            int blockTintLayer3Color,
+            int lightEmission,
+            int materialFlags,
+            boolean faceVisible,
+            int vertexLighting0,
+            int vertexLighting1,
+            int vertexLighting2,
+            int vertexLighting3,
+            int fluidHeight0,
+            int fluidHeight1,
+            int fluidHeight2,
+            int fluidHeight3,
+            int fluidFlowX,
+            int fluidFlowZ,
+            boolean fluidOverlay
+    ) {
+        this(
+                x, y, z, direction, blockStateId, fluidAmount, mapColor,
+                blockTintLayer0Color, blockTintLayer1Color, blockTintLayer2Color, blockTintLayer3Color,
+                lightEmission, materialFlags, faceVisible,
+                vertexLighting0, vertexLighting1, vertexLighting2, vertexLighting3,
+                fluidHeight0, fluidHeight1, fluidHeight2, fluidHeight3,
+                fluidFlowX, fluidFlowZ, fluidOverlay, UNKNOWN_FLUID_TYPE_ID
+        );
     }
 
     public SectionFace(
@@ -330,7 +372,8 @@ public record SectionFace(
                 height3,
                 fluidFlowX,
                 fluidFlowZ,
-                fluidOverlay
+                fluidOverlay,
+                fluidTypeId
         );
     }
 
@@ -360,7 +403,8 @@ public record SectionFace(
                 fluidHeight3,
                 flowX,
                 flowZ,
-                fluidOverlay
+                fluidOverlay,
+                fluidTypeId
         );
     }
 
@@ -390,7 +434,19 @@ public record SectionFace(
                 fluidHeight3,
                 fluidFlowX,
                 fluidFlowZ,
-                overlay
+                overlay,
+                fluidTypeId
+        );
+    }
+
+    public SectionFace withFluidTypeId(int typeId) {
+        return new SectionFace(
+                x, y, z, direction, blockStateId, fluidAmount, mapColor,
+                blockTintLayer0Color, blockTintLayer1Color, blockTintLayer2Color, blockTintLayer3Color,
+                lightEmission, materialFlags, faceVisible,
+                vertexLighting0, vertexLighting1, vertexLighting2, vertexLighting3,
+                fluidHeight0, fluidHeight1, fluidHeight2, fluidHeight3,
+                fluidFlowX, fluidFlowZ, fluidOverlay, typeId
         );
     }
 

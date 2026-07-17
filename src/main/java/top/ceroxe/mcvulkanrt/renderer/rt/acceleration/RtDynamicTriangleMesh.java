@@ -146,7 +146,7 @@ public final class RtDynamicTriangleMesh {
                 asset.revision(),
                 asset.vertexPositions(),
                 asset.indices(),
-                materialFor(asset, instance, 0x00F000F0, asset.id()),
+                materialFor(asset, instance.faceMaterials(), 0x00F000F0, asset.id()),
                 1
         );
     }
@@ -263,14 +263,14 @@ public final class RtDynamicTriangleMesh {
                 primitive.meshInstance(),
                 "primitive.meshInstance"
         );
-        return materialFor(instance.asset(), instance, primitive.packedLight(), primitive.id());
+        return materialFor(instance.asset(), instance.faceMaterials(), primitive.packedLight(), primitive.id());
     }
 
     static RtSceneMaterialTable.SectionMaterial materialFor(DynamicRenderScene.DynamicModelInstance instance) {
         Objects.requireNonNull(instance, "instance");
         return materialFor(
                 instance.asset(),
-                new DynamicMeshInstance(instance.asset(), instance.transform(), instance.faceMaterials()),
+                instance.faceMaterials(),
                 instance.packedLight(),
                 instance.id()
         );
@@ -572,10 +572,15 @@ public final class RtDynamicTriangleMesh {
 
     private static RtSceneMaterialTable.SectionMaterial materialFor(
             DynamicMeshAsset asset,
-            DynamicMeshInstance instance,
+            List<DynamicMeshInstance.FaceMaterial> faceMaterials,
             int packedLight,
             long primitiveId
     ) {
+        Objects.requireNonNull(asset, "asset");
+        List<DynamicMeshInstance.FaceMaterial> materials = Objects.requireNonNull(faceMaterials, "faceMaterials");
+        if (materials.size() != asset.faceCount()) {
+            throw new IllegalArgumentException("dynamic mesh material count must match asset face count");
+        }
         boolean diagnosticsEnabled = RtMaterialDiagnostics.dynamicMaterialDiagnosticsEnabled();
         int[] faceRecords = new int[Math.multiplyExact(asset.faceCount(), INTS_PER_FACE_RECORD)];
         int texturedFaces = 0;
@@ -590,7 +595,7 @@ public final class RtDynamicTriangleMesh {
         int materialSignature = 1;
         for (int faceIndex = 0; faceIndex < asset.faceCount(); faceIndex++) {
             DynamicMeshAsset.Face face = asset.faces().get(faceIndex);
-            DynamicMeshInstance.FaceMaterial material = instance.faceMaterial(faceIndex);
+            DynamicMeshInstance.FaceMaterial material = materials.get(faceIndex);
             int recordOffset = faceIndex * INTS_PER_FACE_RECORD;
             FaceDirection direction = FaceDirection.values()[face.directionOrdinal()];
             boolean tinted = material.tinted();

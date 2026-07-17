@@ -7,7 +7,6 @@ import net.minecraft.client.model.Model;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.block.MovingBlockRenderState;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
-import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.feature.ModelFeatureRenderer;
 import net.minecraft.client.renderer.gizmos.DrawableGizmoPrimitives;
@@ -24,7 +23,6 @@ import net.minecraft.util.ARGB;
 import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.core.Direction;
-import net.minecraft.util.RandomSource;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import org.joml.Quaternionf;
@@ -223,23 +221,7 @@ public final class RtModelCaptureSubmitCollector implements SubmitNodeCollector 
 
     @Override
     public void submitMovingBlock(PoseStack poseStack, MovingBlockRenderState movingBlockRenderState, int outlineColor) {
-        BlockStateModel model = Minecraft.getInstance().getModelManager().getBlockStateModelSet()
-                .get(movingBlockRenderState.blockState);
-        ArrayList<BlockStateModelPart> parts = new ArrayList<>();
-        model.collectParts(
-                RandomSource.create(movingBlockRenderState.blockState.getSeed(movingBlockRenderState.randomSeedPos)),
-                parts
-        );
-        VanillaSubmitCaptureContext.captureSubmittedItem(
-                order,
-                VanillaSubmitCaptureContext.ItemSubmissionKind.MOVING_BLOCK,
-                poseStack,
-                ItemDisplayContext.NONE,
-                0x00F0_00F0,
-                ItemStackRenderState.LayerRenderState.EMPTY_TINTS,
-                collectBlockModelQuads(parts),
-                ItemStackRenderState.FoilType.NONE
-        );
+        VanillaSubmitCaptureContext.captureMovingBlock(order, poseStack, movingBlockRenderState, outlineColor);
     }
 
     @Override

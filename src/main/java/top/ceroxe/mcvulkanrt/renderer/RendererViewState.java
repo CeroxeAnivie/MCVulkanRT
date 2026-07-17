@@ -5,9 +5,12 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.AbstractSet;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Immutable renderer view produced by Minecraft's completed section-visibility pass.
@@ -37,7 +40,7 @@ public record RendererViewState(
             throw new IllegalArgumentException("view revision must not be negative");
         }
         Objects.requireNonNull(visibleSectionKeys, "visibleSectionKeys");
-        visibleSectionKeys = canonicalVisibleSections(visibleSectionKeys);
+        visibleSectionKeys = canonicalSectionKeys(visibleSectionKeys);
         if (!authoritative && !visibleSectionKeys.isEmpty()) {
             throw new IllegalArgumentException("non-authoritative view must not carry visible section keys");
         }
@@ -47,10 +50,23 @@ public record RendererViewState(
     }
 
     public static List<SectionKey> canonicalVisibleSections(List<SectionKey> sectionKeys) {
+        return canonicalSectionKeys(sectionKeys);
+    }
+
+    /**
+     * Publishes section-key membership in the single canonical spatial order used
+     * by renderer view, foreground epochs, and RT coverage snapshots.
+     *
+     * <p>Keeping this ordering here prevents downstream systems from rebuilding
+     * ad-hoc {@code HashSet}/{@code Set.copyOf} mirrors merely to recover set
+     * semantics on a hot path. The returned list is strictly ordered, immutable,
+     * and duplicate-free.</p>
+     */
+    public static List<SectionKey> canonicalSectionKeys(List<SectionKey> sectionKeys) {
         Objects.requireNonNull(sectionKeys, "sectionKeys");
         boolean canonical = true;
         for (int index = 0; index < sectionKeys.size(); index++) {
-            SectionKey current = Objects.requireNonNull(sectionKeys.get(index), "visible section key");
+            SectionKey current = Objects.requireNonNull(sectionKeys.get(index), "section key");
             if (index > 0 && SECTION_ORDER.compare(sectionKeys.get(index - 1), current) >= 0) {
                 canonical = false;
                 break;
@@ -60,6 +76,23 @@ public record RendererViewState(
             return List.copyOf(sectionKeys);
         }
         return new LinkedHashSet<>(sectionKeys).stream().sorted(SECTION_ORDER).toList();
+    }
+
+    public static boolean isCanonicalSectionKeyList(List<SectionKey> sectionKeys) {
+        Objects.requireNonNull(sectionKeys, "sectionKeys");
+        for (int index = 0; index < sectionKeys.size(); index++) {
+            SectionKey current = Objects.requireNonNull(sectionKeys.get(index), "section key");
+            if (index > 0 && SECTION_ORDER.compare(sectionKeys.get(index - 1), current) >= 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static boolean containsCanonicalSection(List<SectionKey> canonicalSectionKeys, SectionKey key) {
+        Objects.requireNonNull(canonicalSectionKeys, "canonicalSectionKeys");
+        Objects.requireNonNull(key, "section key");
+        return Collections.binarySearch(canonicalSectionKeys, key, SECTION_ORDER) >= 0;
     }
 
     public static RendererViewState allResident() {
@@ -107,11 +140,25 @@ public record RendererViewState(
         }
         for (SectionKey key : sectionKeys) {
             Objects.requireNonNull(key, "section key");
-            if (Collections.binarySearch(visibleSectionKeys, key, SECTION_ORDER) < 0) {
+            if (!containsCanonicalSection(visibleSectionKeys, key)) {
                 return false;
             }
         }
         return true;
+    }
+
+    /**
+     * Exposes the canonical visible generation as immutable set semantics
+     * without materializing a second hash table.
+     *
+     * <p>The view is safe to retain because {@link #visibleSectionKeys} is an
+     * immutable publication. Membership remains logarithmic and iteration
+     * preserves the canonical spatial order used by successor admission.</p>
+     */
+    public Set<SectionKey> visibleSectionKeySet() {
+        return visibleSectionKeys.isEmpty()
+                ? Set.of()
+                : new CanonicalVisibleSectionSet(visibleSectionKeys);
     }
 
     public String asLogFragment() {
@@ -124,5 +171,29 @@ public record RendererViewState(
 
     private static int blockToSection(double coordinate) {
         return (int) Math.floor(coordinate / 16.0D);
+    }
+
+    private static final class CanonicalVisibleSectionSet extends AbstractSet<SectionKey> {
+        private final List<SectionKey> orderedKeys;
+
+        private CanonicalVisibleSectionSet(List<SectionKey> orderedKeys) {
+            this.orderedKeys = orderedKeys;
+        }
+
+        @Override
+        public Iterator<SectionKey> iterator() {
+            return orderedKeys.iterator();
+        }
+
+        @Override
+        public int size() {
+            return orderedKeys.size();
+        }
+
+        @Override
+        public boolean contains(Object candidate) {
+            return candidate instanceof SectionKey key
+                    && containsCanonicalSection(orderedKeys, key);
+        }
     }
 }

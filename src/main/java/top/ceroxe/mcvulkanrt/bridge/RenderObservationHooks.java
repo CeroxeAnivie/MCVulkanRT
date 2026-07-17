@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.bridge;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.vertex.MeshData;
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import com.mojang.blaze3d.platform.FramerateLimitTracker;
 import net.minecraft.client.CloudStatus;
 import net.minecraft.client.Minecraft;
@@ -66,6 +67,8 @@ import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.RtSectionGeometryParityRecorder;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMesher;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionRenderTrace;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionRenderTraceRecorder;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
@@ -302,6 +305,7 @@ public final class RenderObservationHooks {
     private static final ChunkKeyIndex BACKGROUND_CHUNK_INVALIDATION_KEYS = new ChunkKeyIndex();
     private static final AtomicReference<ClientLevel> ACTIVE_LEVEL = new AtomicReference<>();
     private static final VisibleSectionsTiming VISIBLE_SECTIONS_TIMING = new VisibleSectionsTiming();
+    private static final VisibleSectionKeyCache VISIBLE_SECTION_KEY_CACHE = new VisibleSectionKeyCache(65_536);
     private static VisibleSectionPublication lastVisibleSectionPublication = VisibleSectionPublication.empty();
     private static String lastVisibleSectionClassification = emptyVisibleSectionClassification();
     private static final ChunkSectionExtractor CHUNK_SECTION_EXTRACTOR = new ChunkSectionExtractor();
@@ -370,6 +374,7 @@ public final class RenderObservationHooks {
         }
         LATEST_FRAME_STATE.set(RendererFrameState.unavailable());
         VISIBLE_SECTION_TARGET.set(ExtractionTarget.empty());
+        VISIBLE_SECTION_KEY_CACHE.clear();
         RT_SOURCE_PREPARATION_TARGET.set(ExtractionTarget.empty());
         EFFECTIVE_EXTRACTION_TARGET.set(ExtractionTarget.empty());
         IMMUTABLE_SOURCE_ADMISSION_TARGET.set(Set.of());
@@ -504,27 +509,42 @@ public final class RenderObservationHooks {
         Set<SectionKey> target = extractionTargetSectionKeys();
         ASYNC_FALLBACK_SNAPSHOT_PIPELINE.reconcileTarget(target);
         CompiledSectionSnapshotInbox.DrainResult drainResult = COMPILED_SECTION_SNAPSHOT_INBOX.drain(target);
-        Map<SectionKey, SectionVoxelSnapshot> asyncCompleted =
+        AsyncRtSectionSnapshotPipeline.CompletedSnapshotBatch asyncBatch =
                 ASYNC_FALLBACK_SNAPSHOT_PIPELINE.drainForTarget(target);
+        Map<SectionKey, SectionVoxelSnapshot> asyncCompleted = asyncBatch.snapshots();
         Set<SectionKey> asyncFailed = ASYNC_FALLBACK_SNAPSHOT_PIPELINE.drainFailuresForTarget(target);
+        LinkedHashMap<SectionKey, SectionVoxelSnapshot> mutationCompleted = new LinkedHashMap<>();
+        LinkedHashMap<SectionKey, SectionVoxelSnapshot> streamingCompleted = new LinkedHashMap<>();
+        for (Map.Entry<SectionKey, SectionVoxelSnapshot> entry : asyncCompleted.entrySet()) {
+            int sourceFlags = asyncBatch.sourceFlags().getOrDefault(entry.getKey(), 0);
+            if ((sourceFlags & SceneUpdateBatch.SOURCE_BLOCK_MUTATION) != 0) {
+                mutationCompleted.put(entry.getKey(), entry.getValue());
+            } else {
+                streamingCompleted.put(entry.getKey(), entry.getValue());
+            }
+        }
+        LinkedHashMap<SectionKey, SectionVoxelSnapshot> compiledCompleted =
+                new LinkedHashMap<>(drainResult.accepted());
+        /* The mutation-tagged immutable source is authoritative for a same-key duplicate. */
+        mutationCompleted.keySet().forEach(compiledCompleted::remove);
         Map<SectionKey, SectionVoxelSnapshot> completed;
-        if (asyncCompleted.isEmpty()) {
-            completed = drainResult.accepted();
-        } else if (drainResult.accepted().isEmpty()) {
-            completed = asyncCompleted;
+        if (streamingCompleted.isEmpty()) {
+            completed = Map.copyOf(compiledCompleted);
+        } else if (compiledCompleted.isEmpty()) {
+            completed = Map.copyOf(streamingCompleted);
         } else {
-            LinkedHashMap<SectionKey, SectionVoxelSnapshot> merged = new LinkedHashMap<>(asyncCompleted);
+            LinkedHashMap<SectionKey, SectionVoxelSnapshot> merged = new LinkedHashMap<>(streamingCompleted);
             /* Vanilla compiler output wins for a same-frame duplicate source. */
-            merged.putAll(drainResult.accepted());
+            merged.putAll(compiledCompleted);
             completed = Map.copyOf(merged);
         }
         recordSmokeCompiledInboxDrain(
                 drainResult.examinedPending(),
-                completed.size(),
+                completed.size() + mutationCompleted.size(),
                 drainResult.stalePending(),
                 drainResult.pendingAfter()
         );
-        if (completed.isEmpty() && asyncFailed.isEmpty()) {
+        if (completed.isEmpty() && mutationCompleted.isEmpty() && asyncFailed.isEmpty()) {
             return;
         }
         for (Map.Entry<SectionKey, SectionVoxelSnapshot> entry : drainResult.accepted().entrySet()) {
@@ -536,12 +556,29 @@ public final class RenderObservationHooks {
             );
         }
         for (Map.Entry<SectionKey, SectionVoxelSnapshot> entry : asyncCompleted.entrySet()) {
+            int sourceFlags = asyncBatch.sourceFlags().getOrDefault(entry.getKey(), 0);
             SectionLifecycleFlightRecorder.record(
                     SectionLifecycleFlightRecorder.STAGE_INBOX_DRAINED,
                     SectionLifecycleFlightRecorder.SOURCE_ASYNC_FALLBACK,
                     SectionLifecycleFlightRecorder.OUTCOME_ACCEPTED,
-                    entry.getValue(), -1L, -1L, -1L, 0, asyncCompleted.size(), 0L
+                    entry.getValue(), -1L, -1L, -1L,
+                    sourceFlags, asyncCompleted.size(), 0L
             );
+        }
+        if (!mutationCompleted.isEmpty()) {
+            mutateScene(ingress -> mutationCompleted.values().forEach(
+                    ingress::onBlockMutationSectionSnapshot
+            ));
+            for (SectionVoxelSnapshot snapshot : mutationCompleted.values()) {
+                SectionLifecycleFlightRecorder.record(
+                        SectionLifecycleFlightRecorder.STAGE_SCENE_PUBLISHED,
+                        SectionLifecycleFlightRecorder.SOURCE_ASYNC_FALLBACK,
+                        SectionLifecycleFlightRecorder.OUTCOME_ACCEPTED,
+                        snapshot, -1L, -1L, -1L,
+                        SceneUpdateBatch.SOURCE_BLOCK_MUTATION,
+                        mutationCompleted.size(), 0L
+                );
+            }
         }
         Map<ChunkKey, List<SectionVoxelSnapshot>> byChunk = new LinkedHashMap<>();
         for (SectionVoxelSnapshot snapshot : completed.values()) {
@@ -805,7 +842,7 @@ public final class RenderObservationHooks {
                 sectionNodes = Arrays.copyOf(sectionNodes, nextCapacity);
                 drawableByNode = Arrays.copyOf(drawableByNode, nextCapacity);
             }
-            SectionKey key = new SectionKey(SectionPos.x(node), SectionPos.y(node), SectionPos.z(node));
+            SectionKey key = VISIBLE_SECTION_KEY_CACHE.key(node);
             keys.add(key);
             SectionMesh mesh = section.getSectionMesh();
             boolean drawable = mesh != CompiledSectionMesh.UNCOMPILED
@@ -881,19 +918,11 @@ public final class RenderObservationHooks {
         VISIBLE_SECTIONS_TIMING.freezeMicros += elapsedMicros(stageStartNanos);
         stageStartNanos = System.nanoTime();
         RtForegroundAdmissionFlightRecorder.observeVisibleAuthority(nextVisibleKeys);
-        RtFirstFrontCausalityRecorder.recordLifecycle(
-                "mcAuthoritativeFrustum",
-                "rasterSections=" + rasterVisibleKeys.size()
-                        + ", rtRayCoverageSections=" + nextVisibleKeys.size()
-                        + ", rasterDrawableSections=" + drawableKeys.size()
+        RtFirstFrontCausalityRecorder.recordVisibleAuthority(
+                rasterVisibleKeys.size(),
+                nextVisibleKeys,
+                drawableKeys
         );
-        for (SectionKey key : nextVisibleKeys) {
-            RtFirstFrontCausalityRecorder.recordSectionKey(
-                    "mcVisibleAuthority",
-                    key,
-                    "visibleSections=" + nextVisibleKeys.size() + ", drawable=" + drawableKeys.contains(key)
-            );
-        }
         VISIBLE_SECTIONS_TIMING.flightRecorderMicros += elapsedMicros(stageStartNanos);
         stageStartNanos = System.nanoTime();
         ExtractionTarget previousVisibleTarget = VISIBLE_SECTION_TARGET.get();
@@ -1145,6 +1174,54 @@ public final class RenderObservationHooks {
         }
     }
 
+    /**
+     * Owns stable renderer keys for Minecraft section nodes without retaining
+     * mutable vanilla render-section objects.
+     *
+     * <p>A frustum delta normally changes only a small number of nodes. Reusing
+     * their value identities makes allocation proportional to that delta rather
+     * than to the complete 32-chunk view. Access-order eviction keeps the active
+     * view resident while remaining render-thread owned, bounded, and cleared on
+     * world replacement. Published immutable sets continue to own any evicted
+     * keys they still use.</p>
+     */
+    static final class VisibleSectionKeyCache {
+        private final int capacity;
+        private final Long2ObjectLinkedOpenHashMap<SectionKey> keys = new Long2ObjectLinkedOpenHashMap<>();
+
+        VisibleSectionKeyCache(int capacity) {
+            if (capacity <= 0) {
+                throw new IllegalArgumentException("capacity must be positive");
+            }
+            this.capacity = capacity;
+        }
+
+        SectionKey key(long sectionNode) {
+            SectionKey existing = keys.getAndMoveToLast(sectionNode);
+            if (existing != null) {
+                return existing;
+            }
+            SectionKey created = new SectionKey(
+                    SectionPos.x(sectionNode),
+                    SectionPos.y(sectionNode),
+                    SectionPos.z(sectionNode)
+            );
+            keys.putAndMoveToLast(sectionNode, created);
+            if (keys.size() > capacity) {
+                keys.removeFirst();
+            }
+            return created;
+        }
+
+        int size() {
+            return keys.size();
+        }
+
+        void clear() {
+            keys.clear();
+        }
+    }
+
     private static Set<SectionKey> foregroundRayGeometrySectionKeys(Set<SectionKey> rasterVisibleKeys) {
         Objects.requireNonNull(rasterVisibleKeys, "rasterVisibleKeys");
         return foregroundRayGeometrySectionKeys(
@@ -1252,6 +1329,9 @@ public final class RenderObservationHooks {
             return;
         }
         SectionKey key = new SectionKey(sectionPos.x(), sectionPos.y(), sectionPos.z());
+        SectionRenderTrace liveTrace = SectionRenderTraceRecorder.enabled()
+                ? LiveVanillaSectionTraceCapture.consume(key, results)
+                : null;
         /*
          * Minecraft compiles sections outside the RT build generation as part of
          * its own streaming and invalidation work.  Its immutable region is
@@ -1266,6 +1346,19 @@ public final class RenderObservationHooks {
             long snapshotStartNanos = System.nanoTime();
             try {
                 SectionVoxelSnapshot snapshot = CHUNK_SECTION_EXTRACTOR.extractCompiledSection(region, sectionPos);
+                if (SectionRenderTraceRecorder.enabled()) {
+                    /*
+                     * MeshData is transient and the original CompileTask closes it
+                     * immediately after this hook. Bind its decoded quads to the
+                     * exact immutable snapshot that will later drive the RT worker.
+                     */
+                    SectionRenderTraceRecorder.attachVanilla(
+                            snapshot,
+                            liveTrace != null
+                                    ? liveTrace
+                                    : VanillaCompiledSectionTraceCapture.capture(key, results.renderedLayers)
+                    );
+                }
                 SectionLifecycleFlightRecorder.record(
                         SectionLifecycleFlightRecorder.STAGE_SOURCE_CAPTURED,
                         SectionLifecycleFlightRecorder.SOURCE_VANILLA_COMPILE,
@@ -1395,6 +1488,14 @@ public final class RenderObservationHooks {
             long sectionNode,
             RenderSectionRegion region
     ) {
+        return levelExtractorSectionUpdateSource(sectionNode, region, false);
+    }
+
+    public static ImmutableSourceAdmission levelExtractorSectionUpdateSource(
+            long sectionNode,
+            RenderSectionRegion region,
+            boolean playerChanged
+    ) {
         if (region == null) {
             return ImmutableSourceAdmission.RETRY_REQUIRED;
         }
@@ -1403,11 +1504,29 @@ public final class RenderObservationHooks {
         if (!shouldExtractCompiledSectionSnapshot(key, extractionTarget)) {
             return ImmutableSourceAdmission.NOT_REQUIRED;
         }
-        if (!IMMUTABLE_SOURCE_ADMISSION_TARGET.get().contains(key)) {
+        int pendingSourceFlags = PENDING_SECTION_REFRESHES.sourceFlagsFor(key);
+        boolean mutationTicketPresent = playerChanged
+                || (pendingSourceFlags & SceneUpdateBatch.SOURCE_BLOCK_MUTATION) != 0;
+        if (!immutableSourceTicketPermitsAdmission(
+                mutationTicketPresent,
+                IMMUTABLE_SOURCE_ADMISSION_TARGET.get().contains(key)
+        )) {
             return ImmutableSourceAdmission.RETRY_REQUIRED;
         }
+        int sourceFlags = mutationTicketPresent
+                ? pendingSourceFlags | SceneUpdateBatch.sourceFlagsForBlockMutation()
+                : SceneUpdateBatch.sourceFlagsForChunkStreaming();
         AsyncRtSectionSnapshotPipeline.SourceAdmission admission =
-                ASYNC_FALLBACK_SNAPSHOT_PIPELINE.submitExistingRegion(key, region);
+                ASYNC_FALLBACK_SNAPSHOT_PIPELINE.submitExistingRegion(key, region, sourceFlags);
+        if (admission.accepted() && mutationTicketPresent) {
+            /*
+             * The accepted RenderSectionRegion is the immutable payload for
+             * this mutation ticket. Consume it now; waiting until worker drain
+             * would run after latestVersion is cleared and requeue the same
+             * edit forever. A later block edit creates a fresh ticket.
+             */
+            PENDING_SECTION_REFRESHES.remove(key);
+        }
         SectionLifecycleFlightRecorder.record(
                 admission.accepted()
                         ? SectionLifecycleFlightRecorder.STAGE_SOURCE_ADMITTED
@@ -1415,7 +1534,7 @@ public final class RenderObservationHooks {
                 SectionLifecycleFlightRecorder.SOURCE_ASYNC_FALLBACK,
                 admission.outcome().jfrOutcome(),
                 key,
-                0,
+                sourceFlags,
                 admission.version(),
                 -1L,
                 -1L,
@@ -1426,6 +1545,17 @@ public final class RenderObservationHooks {
         return admission.retryRequired()
                 ? ImmutableSourceAdmission.RETRY_REQUIRED
                 : ImmutableSourceAdmission.ACCEPTED;
+    }
+
+    static boolean immutableSourceTicketPermitsAdmission(
+            boolean mutationTicketPresent,
+            boolean bootstrapTicketPresent
+    ) {
+        /*
+         * A player mutation updates an already-resident section and therefore
+         * must not depend on the missing-source bootstrap ticket set.
+         */
+        return mutationTicketPresent || bootstrapTicketPresent;
     }
 
     public enum ImmutableSourceAdmission {
@@ -1588,17 +1718,49 @@ public final class RenderObservationHooks {
         return "visible=0, uncompiled=0, empty=0, drawable=0, uncompiledKeys=[], drawableKeys=[]";
     }
 
+    private static final int VISIBLE_SECTION_DIAGNOSTIC_KEY_LIMIT = 8;
+
     private static void addDiagnosticKey(List<SectionKey> keys, SectionKey key) {
-        if (keys.size() < 32) {
+        if (keys.size() < VISIBLE_SECTION_DIAGNOSTIC_KEY_LIMIT) {
             keys.add(key);
         }
     }
 
     private static String diagnosticKeys(List<SectionKey> keys, int totalCount) {
-        if (totalCount <= keys.size()) {
-            return keys.toString();
+        if (totalCount <= 0 || keys.isEmpty()) {
+            return "[]";
         }
-        return keys + "...(" + totalCount + " total)";
+        /*
+         * This method sits on the vanilla visibility publication path.  JFR
+         * showed humongous String allocation rooted at Collection.toString()
+         * here; diagnostics must describe the phase, not serialize a 32-view
+         * distance worth of section objects.  Build a tiny deterministic sample
+         * by hand so even a future caller that forgets to pre-sample cannot
+         * turn smoke logging into the dominant renderer allocation.
+         */
+        int sampleCount = Math.min(Math.min(keys.size(), totalCount), VISIBLE_SECTION_DIAGNOSTIC_KEY_LIMIT);
+        StringBuilder builder = new StringBuilder(sampleCount * 18 + 24);
+        builder.append('[');
+        for (int index = 0; index < sampleCount; index++) {
+            if (index > 0) {
+                builder.append(", ");
+            }
+            appendDiagnosticKey(builder, keys.get(index));
+        }
+        if (totalCount > sampleCount) {
+            builder.append("...(").append(totalCount).append(" total)");
+        }
+        return builder.append(']').toString();
+    }
+
+    private static void appendDiagnosticKey(StringBuilder builder, SectionKey key) {
+        builder.append('(')
+                .append(key.x())
+                .append(',')
+                .append(key.y())
+                .append(',')
+                .append(key.z())
+                .append(')');
     }
 
     private static CameraFluidMedium cameraFluidMedium(Vec3 cameraPos) {
@@ -2145,6 +2307,17 @@ public final class RenderObservationHooks {
         mutateScene(ingress -> ingress.onBlockMutation(pos.getX(), pos.getY(), pos.getZ(), changed));
     }
 
+    public static void blockStateChanged(ClientLevel level, BlockPos pos, boolean changed) {
+        if (level == null || pos == null) {
+            return;
+        }
+        if (!changed) {
+            blockStateChanged(pos, false);
+            return;
+        }
+        enqueueBlockDirtyRefreshes(level, pos);
+    }
+
     public static void blockStateChanged(LevelChunk chunk, BlockPos pos, boolean changed) {
         if (chunk == null || pos == null) {
             return;
@@ -2152,19 +2325,7 @@ public final class RenderObservationHooks {
         if (!(chunk.getLevel() instanceof ClientLevel clientLevel)) {
             return;
         }
-        if (!changed) {
-            blockStateChanged(pos, false);
-            return;
-        }
-
-        /*
-         * LevelChunk.setBlockState also materializes packet/world data and can
-         * fire tens of thousands of times before one frame boundary. Vanilla
-         * records section dirtiness and compiles once later; mirror that here.
-         * PendingSectionRefreshes coalesces writes by SectionKey and preserves
-         * the stronger mutation source for RT scheduling.
-         */
-        enqueueBlockDirtyRefreshes(clientLevel, pos);
+        blockStateChanged(clientLevel, pos, changed);
     }
 
     public static void chunkPacketReplaced(ChunkPos pos) {
@@ -2805,12 +2966,18 @@ public final class RenderObservationHooks {
         }
         SectionKey key = new SectionKey(sectionX, sectionY, sectionZ);
         refreshResidentRayGeometrySection(level, key);
-        if (!VISIBLE_SECTION_TARGET.get().keys().contains(key)) {
+        TerrainResidencySnapshot residency = TERRAIN_RESIDENCY.snapshot();
+        if (!shouldRetainSectionRefreshTicket(
+                sourceFlags,
+                VISIBLE_SECTION_TARGET.get().keys().contains(key),
+                residency.residentChunks().contains(key.chunkKey())
+        )) {
             return;
         }
         try {
             LevelChunk chunk = level.getChunk(sectionX, sectionZ);
-            if (chunk != null) {
+            int sectionIndex = chunk == null ? -1 : chunk.getSectionIndexFromSectionY(sectionY);
+            if (chunk != null && sectionIndex >= 0 && sectionIndex < chunk.getSections().length) {
                 PENDING_SECTION_REFRESHES.enqueue(key, chunk, sectionY, sourceFlags);
             }
         } catch (RuntimeException | LinkageError throwable) {
@@ -2826,6 +2993,22 @@ public final class RenderObservationHooks {
                 );
             }
         }
+    }
+
+    /**
+     * A server mutation in a resident column remains relevant even while the
+     * section is behind the camera. Keeping the coalesced ticket lets the next
+     * immutable LevelExtractor region replace stale RT geometry when that
+     * section is compiled or becomes visible. Ordinary light/render dirtiness
+     * stays frustum-bounded so background lighting cannot flood this lane.
+     */
+    static boolean shouldRetainSectionRefreshTicket(
+            int sourceFlags,
+            boolean visible,
+            boolean residentChunk
+    ) {
+        return visible || residentChunk
+                && (sourceFlags & SceneUpdateBatch.SOURCE_BLOCK_MUTATION) != 0;
     }
 
     private static void flushPendingSectionRefreshes() {
@@ -4713,6 +4896,17 @@ public final class RenderObservationHooks {
                 keySnapshotDirty = false;
             }
             return cachedKeySnapshot;
+        }
+
+        synchronized int sourceFlagsFor(SectionKey key) {
+            PendingSectionRefresh<T> pending = pendingSections.get(key);
+            return pending == null ? 0 : pending.sourceFlags();
+        }
+
+        synchronized PendingSectionRefresh<T> remove(SectionKey key) {
+            PendingSectionRefresh<T> removed = pendingSections.remove(key);
+            keySnapshotDirty |= removed != null;
+            return removed;
         }
 
         synchronized boolean hasPending() {

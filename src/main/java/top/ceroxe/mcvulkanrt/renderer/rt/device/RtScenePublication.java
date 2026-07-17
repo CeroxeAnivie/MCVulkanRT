@@ -65,6 +65,44 @@ final class RtScenePublication {
             int terrainMaterialCount,
             Reason reason
     ) {
+        this(
+                generation,
+                descriptorGeneration,
+                worldTlas,
+                worldTlasRevision,
+                dynamicTlas,
+                dynamicTlasRevision,
+                worldSectionKeys,
+                worldSectionContentRevisions,
+                worldViewState,
+                materialSnapshot,
+                sectionMaterialRevision,
+                dynamicMaterialRevision,
+                dynamicScene,
+                terrainMaterialCount,
+                reason,
+                true
+        );
+    }
+
+    private RtScenePublication(
+            long generation,
+            long descriptorGeneration,
+            RtAccelerationStructure worldTlas,
+            long worldTlasRevision,
+            RtAccelerationStructure dynamicTlas,
+            long dynamicTlasRevision,
+            Set<SectionKey> worldSectionKeys,
+            Map<SectionKey, Long> worldSectionContentRevisions,
+            RendererViewState worldViewState,
+            RtSceneMaterialTable.Snapshot materialSnapshot,
+            long sectionMaterialRevision,
+            long dynamicMaterialRevision,
+            DynamicRenderScene dynamicScene,
+            int terrainMaterialCount,
+            Reason reason,
+            boolean validateWorldCoverage
+    ) {
         if (generation < 0L || descriptorGeneration <= 0L) {
             throw new IllegalArgumentException("scene publication generations are invalid");
         }
@@ -86,7 +124,7 @@ final class RtScenePublication {
         this.dynamicScene = Objects.requireNonNull(dynamicScene, "dynamicScene");
         this.terrainMaterialCount = terrainMaterialCount;
         this.reason = Objects.requireNonNull(reason, "reason");
-        validate();
+        validate(validateWorldCoverage);
         recordPublicationEvent();
     }
 
@@ -158,7 +196,8 @@ final class RtScenePublication {
                 nextDynamicMaterialRevision,
                 update.dynamicScene(),
                 terrainMaterialCount,
-                publicationReason
+                publicationReason,
+                false
         );
     }
 
@@ -184,7 +223,8 @@ final class RtScenePublication {
                 nextDynamicMaterialRevision,
                 dynamicScene,
                 terrainMaterialCount,
-                publicationReason
+                publicationReason,
+                false
         );
     }
 
@@ -264,8 +304,15 @@ final class RtScenePublication {
         return Math.addExact(generation, 1L);
     }
 
-    private void validate() {
-        if (!worldSectionContentRevisions.keySet().equals(worldSectionKeys)) {
+    private void validate(boolean validateWorldCoverage) {
+        /*
+         * World coverage is an invariant of publishWorld(). Dynamic TLAS and
+         * material-only publications deliberately carry forward the already
+         * validated immutable world sets; re-running keySet.equals() there was
+         * sampled in JFR as ACTIVE main-thread SetN/MapN probing with no new
+         * correctness signal.
+         */
+        if (validateWorldCoverage && !worldSectionContentRevisions.keySet().equals(worldSectionKeys)) {
             throw new IllegalArgumentException("published section revisions must exactly cover section keys");
         }
         if (worldTlas == null) {
@@ -292,10 +339,6 @@ final class RtScenePublication {
         if (generation == 0L) {
             return;
         }
-        ScenePublicationEvent event = new ScenePublicationEvent();
-        if (!event.isEnabled()) {
-            return;
-        }
         RtSceneCausalityRecorder.recordPublication(
                 RtFrameTraceContext.activeTraceId(),
                 generation,
@@ -303,8 +346,13 @@ final class RtScenePublication {
                 worldTlasRevision,
                 dynamicTlasRevision,
                 dynamicScene.revision(),
-                reason.code
+                reason.code,
+                worldSectionContentRevisions
         );
+        ScenePublicationEvent event = new ScenePublicationEvent();
+        if (!event.isEnabled()) {
+            return;
+        }
         event.frameTransactionTraceId = RtFrameTraceContext.activeTraceId();
         event.publicationGeneration = generation;
         event.descriptorGeneration = descriptorGeneration;

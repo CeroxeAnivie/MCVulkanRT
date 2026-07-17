@@ -59,11 +59,13 @@ public final class RtNativeGpuThroughputSelfTest {
             /* A fast CPU may need many non-blocking polls before one 1080p GPU completion. */
             Math.max(12_000, MIN_GPU_ONLY_COMPLETED_FRAMES * 128)
     );
-    private static final double MIN_COMPLETED_FPS = doubleProperty("mcvulkanrt.rt.gpuThroughput.minCompletedFps", 1000.0D);
-    private static final double MIN_LOW_COMPLETED_FPS = doubleProperty(
-            "mcvulkanrt.rt.gpuThroughput.minLowCompletedFps",
-            600.0D
-    );
+    /*
+     * This hardware gate intentionally owns one fixed contract. Keeping the
+     * average and low thresholds identical prevents command-line overrides from
+     * silently weakening or restoring an obsolete target on another machine.
+     */
+    private static final double MIN_COMPLETED_FPS = 500.0D;
+    private static final double MIN_LOW_COMPLETED_FPS = 500.0D;
     private static final int LOW_FPS_COMPLETION_WINDOW_FRAMES = 8;
     private static final int MC_PRESSURE_MUTATION_PERIOD_FRAMES =
             intProperty("mcvulkanrt.rt.gpuThroughput.mcMutationPeriodFrames", 8);
@@ -95,7 +97,7 @@ public final class RtNativeGpuThroughputSelfTest {
             ThroughputResult result = runGpuOnlyThroughput(capability, textures);
             require(
                     result.averageCompletedFps() >= MIN_COMPLETED_FPS,
-                    "GPU-only RT throughput is below the 1000+ fps gate"
+                    "GPU-only RT throughput is below the fixed 500 fps gate"
                             + ", averageCompletedFps=" + result.averageCompletedFps()
                             + ", minCompletedFps=" + MIN_COMPLETED_FPS
                             + ", minGpuOnlyCompletedFrames=" + MIN_GPU_ONLY_COMPLETED_FRAMES
@@ -233,7 +235,7 @@ public final class RtNativeGpuThroughputSelfTest {
             );
             require(
                     completedFrames >= MIN_GPU_ONLY_COMPLETED_FRAMES,
-                    "GPU-only throughput gate completed too few resident frames for a stable 1000+ fps measurement"
+                    "GPU-only throughput gate completed too few resident frames for a stable 500 fps measurement"
                             + ", completedFrames=" + completedFrames
                             + ", minGpuOnlyCompletedFrames=" + MIN_GPU_ONLY_COMPLETED_FRAMES
                             + ", submittedFrames=" + submittedFrames

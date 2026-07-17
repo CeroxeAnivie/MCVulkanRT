@@ -7,6 +7,8 @@ import com.mojang.blaze3d.vulkan.VulkanGpuSurface;
 import it.unimi.dsi.fastutil.longs.LongList;
 import org.lwjgl.vulkan.KHRSwapchain;
 import org.lwjgl.vulkan.VkDevice;
+import org.lwjgl.vulkan.VkPresentInfoKHR;
+import org.lwjgl.vulkan.VkQueue;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -23,6 +25,7 @@ import top.ceroxe.mcvulkanrt.renderer.MinecraftFramePacingPolicy;
 import top.ceroxe.mcvulkanrt.renderer.presentation.wsi.VulkanPresentScheduler;
 import top.ceroxe.mcvulkanrt.renderer.presentation.wsi.VulkanPresentFlightRecorder;
 import top.ceroxe.mcvulkanrt.renderer.presentation.wsi.VulkanSurfaceFrameTransaction;
+import top.ceroxe.mcvulkanrt.renderer.rt.device.VulkanQueueHostSync;
 import top.ceroxe.mcvulkanrt.mixin.accessor.VulkanGpuSurfaceAccessor;
 
 import java.nio.IntBuffer;
@@ -36,6 +39,18 @@ import java.nio.IntBuffer;
 @Mixin(value = VulkanGpuSurface.class, remap = false)
 public abstract class VulkanGpuSurfaceMixin {
     private static final int VK_NOT_READY = 1;
+
+    @Redirect(
+            method = "present()V",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lorg/lwjgl/vulkan/KHRSwapchain;vkQueuePresentKHR(Lorg/lwjgl/vulkan/VkQueue;Lorg/lwjgl/vulkan/VkPresentInfoKHR;)I"
+            ),
+            remap = false
+    )
+    private int mcvulkanrt$externallySynchronizeQueuePresent(VkQueue queue, VkPresentInfoKHR presentInfo) {
+        return VulkanQueueHostSync.present(queue, presentInfo);
+    }
 
     @Shadow @Final private LongList swapchainImages;
     @Shadow @Final private VulkanDevice device;

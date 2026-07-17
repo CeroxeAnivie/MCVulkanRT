@@ -18,8 +18,10 @@ import net.minecraft.core.BlockPos;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import top.ceroxe.mcvulkanrt.bridge.RenderObservationHooks;
 import top.ceroxe.mcvulkanrt.bridge.RtEntityCoverageCausalityRecorder;
@@ -32,6 +34,9 @@ import java.util.Set;
 
 @Mixin(value = LevelExtractor.class, remap = false)
 public abstract class LevelExtractorMixin {
+    @Unique
+    private RenderRegionCache mcvulkanrt$frameRegionCache;
+
     @Shadow
     private ClientLevel level;
 
@@ -57,6 +62,8 @@ public abstract class LevelExtractorMixin {
             float deltaPartialTick,
             CallbackInfo callbackInfo
     ) {
+        /* Never retain immutable section copies beyond their extraction frame. */
+        mcvulkanrt$frameRegionCache = null;
         /*
          * Entity and particle render states are produced during extraction, not
          * during LevelRenderer submission. Opening the frame here matches
@@ -64,6 +71,26 @@ public abstract class LevelExtractorMixin {
          * already-captured dynamic facts.
          */
         RenderObservationHooks.dynamicFrameCollectionStart();
+    }
+
+    @Redirect(
+            method = "extract(Lnet/minecraft/client/DeltaTracker;Lnet/minecraft/client/Camera;F)V",
+            at = @At(
+                    value = "NEW",
+                    target = "()Lnet/minecraft/client/renderer/chunk/RenderRegionCache;"
+            ),
+            remap = false
+    )
+    private RenderRegionCache mcvulkanrt$captureFrameRegionCache() {
+        /*
+         * Vanilla and RT both need immutable SectionCopy neighborhoods in this
+         * extraction frame. Sharing the cache preserves vanilla snapshot
+         * semantics while ensuring overlapping visible/ray-coverage regions
+         * copy each LevelChunkSection only once.
+         */
+        RenderRegionCache cache = new RenderRegionCache();
+        mcvulkanrt$frameRegionCache = cache;
+        return cache;
     }
 
     @Inject(
@@ -90,7 +117,11 @@ public abstract class LevelExtractorMixin {
         );
         for (SectionUpdateRenderState update : levelRenderState.sectionUpdateRenderStates) {
             RenderObservationHooks.ImmutableSourceAdmission admission =
-                    RenderObservationHooks.levelExtractorSectionUpdateSource(update.sectionNode(), update.region());
+                    RenderObservationHooks.levelExtractorSectionUpdateSource(
+                            update.sectionNode(),
+                            update.region(),
+                            update.playerChanged()
+                    );
             if (admission.retryRequired() && sectionUpdateTracker != null) {
                 sectionUpdateTracker.setDirty(
                         net.minecraft.core.SectionPos.x(update.sectionNode()),
@@ -130,6 +161,8 @@ public abstract class LevelExtractorMixin {
             float deltaPartialTick,
             CallbackInfo callbackInfo
     ) {
+        RenderRegionCache cache = mcvulkanrt$frameRegionCache;
+        mcvulkanrt$frameRegionCache = null;
         if (sectionUpdateTracker == null || level == null) {
             return;
         }
@@ -147,7 +180,10 @@ public abstract class LevelExtractorMixin {
             alreadyScheduled.add(update.sectionNode());
         }
 
-        RenderRegionCache cache = new RenderRegionCache();
+        if (cache == null) {
+            /* Defensive fallback for a future vanilla branch that skips its cache. */
+            cache = new RenderRegionCache();
+        }
         for (SectionKey key : target) {
             long node = net.minecraft.core.SectionPos.asLong(key.x(), key.y(), key.z());
             if (!alreadyScheduled.add(node)) {
@@ -173,7 +209,11 @@ public abstract class LevelExtractorMixin {
             // visible update list, so publish this appended immutable source
             // immediately instead of waiting an extra extraction frame.
             RenderObservationHooks.ImmutableSourceAdmission admission =
-                    RenderObservationHooks.levelExtractorSectionUpdateSource(node, region);
+                    RenderObservationHooks.levelExtractorSectionUpdateSource(
+                            node,
+                            region,
+                            dirtyState.isDirtyFromPlayer()
+                    );
             if (!admission.retryRequired()) {
                 dirtyState.setNotDirty();
             }

@@ -3,6 +3,7 @@ package top.ceroxe.mcvulkanrt.bridge;
 import net.minecraft.client.renderer.chunk.RenderSectionRegion;
 import net.minecraft.core.SectionPos;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.SectionLifecycleFlightRecorder;
 import top.ceroxe.mcvulkanrt.renderer.scene.RtSectionGeometryParityRecorder;
@@ -75,8 +76,19 @@ final class AsyncRtSectionSnapshotPipeline {
      * cost; this method must remain O(1) and must not inspect ClientLevel.
      */
     SourceAdmission submitExistingRegion(SectionKey key, RenderSectionRegion region) {
+        return submitExistingRegion(
+                key,
+                region,
+                SceneUpdateBatch.sourceFlagsForChunkStreaming()
+        );
+    }
+
+    SourceAdmission submitExistingRegion(SectionKey key, RenderSectionRegion region, int sourceFlags) {
         if (key == null || region == null) {
             return new SourceAdmission(key, -1L, AdmissionOutcome.INVALID_SOURCE, workers.getQueue().size());
+        }
+        if (sourceFlags == 0) {
+            throw new IllegalArgumentException("immutable section source flags must not be empty");
         }
         long admissionStart = System.nanoTime();
         try {
@@ -92,7 +104,7 @@ final class AsyncRtSectionSnapshotPipeline {
             long version = versions.incrementAndGet();
             latestVersion.put(key, version);
             try {
-                workers.execute(new SnapshotTask(region, key, version));
+                workers.execute(new SnapshotTask(region, key, version, sourceFlags));
                 submitted.incrementAndGet();
                 return new SourceAdmission(
                         key,
@@ -157,9 +169,9 @@ final class AsyncRtSectionSnapshotPipeline {
      * Returns completed immutable work only for the current target. Results for
      * temporarily hidden sections deliberately remain owned by this pipeline.
      */
-    Map<SectionKey, SectionVoxelSnapshot> drainForTarget(Set<SectionKey> target) {
+    CompletedSnapshotBatch drainForTarget(Set<SectionKey> target) {
         if (target == null || target.isEmpty() || completed.isEmpty()) {
-            return Map.of();
+            return CompletedSnapshotBatch.empty();
         }
         List<CompletedSnapshot> drained = new ArrayList<>();
         for (SectionKey key : target) {
@@ -173,17 +185,19 @@ final class AsyncRtSectionSnapshotPipeline {
             }
         }
         if (drained.isEmpty()) {
-            return Map.of();
+            return CompletedSnapshotBatch.empty();
         }
         drained.sort(Comparator
                 .comparingInt((CompletedSnapshot snapshot) -> snapshot.key().x())
                 .thenComparingInt(snapshot -> snapshot.key().y())
                 .thenComparingInt(snapshot -> snapshot.key().z()));
         Map<SectionKey, SectionVoxelSnapshot> result = new LinkedHashMap<>(drained.size());
+        Map<SectionKey, Integer> sourceFlags = new LinkedHashMap<>(drained.size());
         for (CompletedSnapshot snapshot : drained) {
             result.put(snapshot.key(), snapshot.snapshot());
+            sourceFlags.put(snapshot.key(), snapshot.sourceFlags());
         }
-        return Map.copyOf(result);
+        return new CompletedSnapshotBatch(result, sourceFlags);
     }
 
     /** Worker failures retain their key until the render thread performs the safe fallback. */
@@ -223,7 +237,7 @@ final class AsyncRtSectionSnapshotPipeline {
                 + ", workerMicros=" + workerNanos.getAndSet(0L) / 1_000L + '}';
     }
 
-    private void extract(RenderSectionRegion region, SectionKey key, long version) {
+    private void extract(RenderSectionRegion region, SectionKey key, long version, int sourceFlags) {
         long start = System.nanoTime();
         try {
             SectionVoxelSnapshot snapshot = extractor.extractCompiledSection(
@@ -238,7 +252,8 @@ final class AsyncRtSectionSnapshotPipeline {
                     SectionLifecycleFlightRecorder.STAGE_SOURCE_CAPTURED,
                     SectionLifecycleFlightRecorder.SOURCE_ASYNC_FALLBACK,
                     SectionLifecycleFlightRecorder.OUTCOME_ACCEPTED,
-                    snapshot, version, -1L, -1L, 0, workers.getQueue().size(), snapshot.primitivePayloadBytes()
+                    snapshot, version, -1L, -1L, sourceFlags,
+                    workers.getQueue().size(), snapshot.primitivePayloadBytes()
             );
             if (latestVersion.getOrDefault(key, -1L) != version) {
                 SectionLifecycleFlightRecorder.record(
@@ -246,14 +261,14 @@ final class AsyncRtSectionSnapshotPipeline {
                         SectionLifecycleFlightRecorder.SOURCE_ASYNC_FALLBACK,
                         SectionLifecycleFlightRecorder.OUTCOME_STALE,
                         snapshot, version, -1L, latestVersion.getOrDefault(key, -1L),
-                        0, workers.getQueue().size(), 0L
+                        sourceFlags, workers.getQueue().size(), 0L
                 );
                 superseded.incrementAndGet();
                 return;
             }
             completed.merge(
                     key,
-                    new CompletedSnapshot(key, version, snapshot),
+                    new CompletedSnapshot(key, version, snapshot, sourceFlags),
                     (left, right) -> left.version() >= right.version() ? left : right
             );
             workerCompleted.incrementAndGet();
@@ -261,7 +276,7 @@ final class AsyncRtSectionSnapshotPipeline {
                     SectionLifecycleFlightRecorder.STAGE_SOURCE_PUBLISHED,
                     SectionLifecycleFlightRecorder.SOURCE_ASYNC_FALLBACK,
                     SectionLifecycleFlightRecorder.OUTCOME_ACCEPTED,
-                    snapshot, version, -1L, -1L, 0, completed.size(), 0L
+                    snapshot, version, -1L, -1L, sourceFlags, completed.size(), 0L
             );
         } catch (RuntimeException | LinkageError failure) {
             failures.incrementAndGet();
@@ -273,23 +288,47 @@ final class AsyncRtSectionSnapshotPipeline {
         }
     }
 
-    private record CompletedSnapshot(SectionKey key, long version, SectionVoxelSnapshot snapshot) {
+    record CompletedSnapshotBatch(
+            Map<SectionKey, SectionVoxelSnapshot> snapshots,
+            Map<SectionKey, Integer> sourceFlags
+    ) {
+        CompletedSnapshotBatch {
+            snapshots = Map.copyOf(snapshots);
+            sourceFlags = Map.copyOf(sourceFlags);
+            if (!snapshots.keySet().equals(sourceFlags.keySet())) {
+                throw new IllegalArgumentException("snapshot and source-flag keys must match");
+            }
+        }
+
+        static CompletedSnapshotBatch empty() {
+            return new CompletedSnapshotBatch(Map.of(), Map.of());
+        }
+    }
+
+    private record CompletedSnapshot(
+            SectionKey key,
+            long version,
+            SectionVoxelSnapshot snapshot,
+            int sourceFlags
+    ) {
     }
 
     private final class SnapshotTask implements Runnable {
         private final RenderSectionRegion region;
         private final SectionKey key;
         private final long version;
+        private final int sourceFlags;
 
-        private SnapshotTask(RenderSectionRegion region, SectionKey key, long version) {
+        private SnapshotTask(RenderSectionRegion region, SectionKey key, long version, int sourceFlags) {
             this.region = region;
             this.key = key;
             this.version = version;
+            this.sourceFlags = sourceFlags;
         }
 
         @Override
         public void run() {
-            extract(region, key, version);
+            extract(region, key, version, sourceFlags);
         }
     }
 

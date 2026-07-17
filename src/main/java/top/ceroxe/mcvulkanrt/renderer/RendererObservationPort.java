@@ -5,6 +5,7 @@ import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverBridgeTel
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
 
 import java.util.List;
@@ -58,6 +59,7 @@ public interface RendererObservationPort {
     void onSectionRangeDirty(int sectionMinX, int sectionMinY, int sectionMinZ,
                              int sectionMaxX, int sectionMaxY, int sectionMaxZ);
     void onBlockMutation(int blockX, int blockY, int blockZ, boolean changed);
+    void onBlockMutationSectionSnapshot(SectionVoxelSnapshot snapshot);
     void onChunkPacketReplacement(int chunkX, int chunkZ);
     void onChunkUnload(int chunkX, int chunkZ);
     void onTerrainResidency(TerrainResidencySnapshot snapshot);

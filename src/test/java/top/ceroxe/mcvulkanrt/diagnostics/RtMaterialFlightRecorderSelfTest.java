@@ -73,6 +73,7 @@ public final class RtMaterialFlightRecorderSelfTest {
     }
 
     public static void main(String[] arguments) throws Exception {
+        verifiesHotCacheHitSamplingPolicy();
         System.setProperty("mcvulkanrt.takeoverFlightRecorder.enabled", "true");
         System.setProperty(
                 "mcvulkanrt.takeoverFlightRecorder.materialMaxEvents",
@@ -151,6 +152,19 @@ public final class RtMaterialFlightRecorderSelfTest {
             Files.deleteIfExists(recordingPath);
         }
         System.out.println("RtMaterialFlightRecorderSelfTest passed");
+    }
+
+    private static void verifiesHotCacheHitSamplingPolicy() {
+        require(RtMaterialDiagnostics.shouldCaptureTextureCacheAccess(true, 1L),
+                "early cache hits must retain full-fidelity evidence");
+        require(RtMaterialDiagnostics.shouldCaptureTextureCacheAccess(true, 4_096L),
+                "the last initial cache hit must retain full-fidelity evidence");
+        require(!RtMaterialDiagnostics.shouldCaptureTextureCacheAccess(true, 4_097L),
+                "steady-state cache hits must not enter the JFR recorder on every voxel");
+        require(RtMaterialDiagnostics.shouldCaptureTextureCacheAccess(true, 5_120L),
+                "steady-state cache hits must retain deterministic sampled evidence");
+        require(RtMaterialDiagnostics.shouldCaptureTextureCacheAccess(false, 4_097L),
+                "cache misses must remain lossless before the recorder's own overflow policy");
     }
 
     private static void emitEveryMaterialStage() {

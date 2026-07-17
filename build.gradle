@@ -117,6 +117,215 @@ tasks.register('sceneDatabaseSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabaseSelfTest'
 }
 
+tasks.register('sectionRenderTraceSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies immutable vanilla/RT section trace comparison contracts.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.scene.SectionRenderTraceSelfTest'
+}
+
+tasks.register('sectionOracleRuntimeRecorderSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies bounded dynamic runtime capture, codec, and causal replay contracts.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.scene.SectionOracleRuntimeRecorderSelfTest'
+    systemProperty 'mcvulkanrt.oracleReplay.enabled', 'true'
+}
+
+tasks.register('sectionOracleReplayArtifactValidator', JavaExec) {
+    group = 'verification'
+    description = 'Replays and validates one external runtime dynamic-oracle .mcor artifact.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.oracle.SectionOracleReplayArtifactValidator'
+}
+
+tasks.register('sectionVoxelSnapshotCodecSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies bounded cross-JVM SectionVoxelSnapshot transport for the headless vanilla Oracle.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshotCodecSelfTest'
+}
+
+tasks.register('headlessVanillaOracleBootstrap', JavaExec) {
+    group = 'verification'
+    description = 'Bootstraps vanilla registries for the no-window Oracle JVM without constructing Minecraft.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.oracle.HeadlessVanillaOracleBootstrap'
+}
+
+tasks.register('headlessVanillaOracleHost', JavaExec) {
+    group = 'verification'
+    description = 'Runs one no-window target-Jar JVM host for a bounded external MCVS batch.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.oracle.HeadlessVanillaOracleHost'
+}
+
+tasks.register('headlessVanillaOracleHostSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies two-case batch artifacts, hashes, result publication, and path safety.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.oracle.HeadlessVanillaOracleHostSelfTest'
+}
+
+tasks.register('headlessVanillaModelOracleSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Bakes real vanilla block and fluid model dispatches without a Minecraft window or GPU atlas upload.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.oracle.HeadlessVanillaModelOracleSelfTest'
+}
+
+tasks.register('headlessVanillaSectionCompilerSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs vanilla SectionCompiler with real baked models against a controlled no-window section region.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.oracle.HeadlessVanillaSectionCompilerSelfTest'
+}
+
+tasks.register('headlessVanillaRtSectionParitySelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Strictly compares target-Jar terrain material/light traces with the renderer-owned RT mesh.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.oracle.HeadlessVanillaRtSectionParitySelfTest'
+}
+
+tasks.register('headlessVanillaRtDynamicSectionParitySelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Strictly compares same-coordinate dynamic BlockState transitions across target-Jar and RT scene caches.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.oracle.HeadlessVanillaRtDynamicSectionParitySelfTest'
+}
+
+tasks.register('headlessVanillaOracleTraceExporter', JavaExec) {
+    group = 'verification'
+    description = 'Exports controlled real-vanilla SectionCompiler traces to an explicit directory outside the repository.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.oracle.HeadlessVanillaOracleTraceExporter'
+}
+
+tasks.register('headlessVanillaSnapshotTraceExporter', JavaExec) {
+    group = 'verification'
+    description = 'Replays an external MCVS runtime snapshot through target-Jar SectionCompiler and exports an MCRT trace.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.oracle.HeadlessVanillaSnapshotTraceExporter'
+}
+
+tasks.register('headlessVanillaSnapshotTraceExporterSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs a complete MCVS runtime snapshot to target-Jar MCRT trace handoff outside the repository.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.oracle.HeadlessVanillaSnapshotTraceExporterSelfTest'
+}
+
+tasks.register('headlessVanillaSnapshotGBufferExporter', JavaExec) {
+    group = 'verification'
+    description = 'Rasterizes target-Jar SectionCompiler evidence from an external MCVS into a semantic MCGB artifact.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.oracle.HeadlessVanillaSnapshotGBufferExporter'
+}
+
+tasks.register('headlessVanillaSnapshotGBufferExporterSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the external MCVS to target-Jar semantic MCGB handoff and comparator.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.oracle.HeadlessVanillaSnapshotGBufferExporterSelfTest'
+}
+
+tasks.register('headlessVanillaSnapshotForwardColorExporter', JavaExec) {
+    group = 'verification'
+    description = 'Rasterizes target-Jar terrain from an external MCVS into a final-color MCFC artifact.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.oracle.HeadlessVanillaSnapshotForwardColorExporter'
+}
+
+tasks.register('headlessVanillaSnapshotForwardColorExporterSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the external MCVS to target-Jar MCFC handoff and RT-format comparator.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.oracle.HeadlessVanillaSnapshotForwardColorExporterSelfTest'
+}
+
+tasks.register('forwardColorArtifactComparator', JavaExec) {
+    group = 'verification'
+    description = 'Compares standalone Vanilla and RT final-color MCFC artifacts.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.oracle.ForwardColorArtifactComparator'
+}
+
+tasks.register('vanillaRtOracleCheck') {
+    group = 'verification'
+    description = 'Runs the pinned target-Jar trace, replay, G-buffer, and final-color Oracle gate.'
+    dependsOn 'sectionRenderTraceSelfTest'
+    dependsOn 'sectionVoxelSnapshotCodecSelfTest'
+    dependsOn 'sectionOracleRuntimeRecorderSelfTest'
+    dependsOn 'rtGBufferComparatorSelfTest'
+    dependsOn 'forwardColorSnapshotSelfTest'
+    dependsOn 'vanillaLightmapArtifactCodecSelfTest'
+    dependsOn 'liveVanillaSectionTraceCaptureSelfTest'
+    dependsOn 'oracleMixinConfigPluginSelfTest'
+    dependsOn 'fabricRendererOracleBoundarySelfTest'
+    dependsOn 'hookSignatureAuditSelfTest'
+    dependsOn 'headlessVanillaSectionCompilerSelfTest'
+    dependsOn 'headlessVanillaRtSectionParitySelfTest'
+    dependsOn 'headlessVanillaRtDynamicSectionParitySelfTest'
+    dependsOn 'headlessVanillaSemanticRasterizerSelfTest'
+    dependsOn 'headlessVanillaSemanticGBufferSelfTest'
+    dependsOn 'headlessVanillaSnapshotTraceExporterSelfTest'
+    dependsOn 'headlessVanillaSnapshotGBufferExporterSelfTest'
+    dependsOn 'headlessVanillaSnapshotForwardColorExporterSelfTest'
+    dependsOn 'headlessVanillaOracleHostSelfTest'
+}
+
+tasks.register('headlessVanillaSemanticGBufferSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Validates controlled target-Jar semantic frames for solid, cutout, emissive, and fluid scenes.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.oracle.HeadlessVanillaSemanticGBufferSelfTest'
+}
+
+tasks.register('headlessVanillaSemanticRasterizerSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies CPU semantic raster near clipping and perspective-correct interpolation.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.oracle.HeadlessVanillaSemanticRasterizerSelfTest'
+}
+
+tasks.register('gBufferArtifactComparator', JavaExec) {
+    group = 'verification'
+    description = 'Compares standalone Vanilla and RT semantic MCGB artifacts.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.oracle.GBufferArtifactComparator'
+}
+
+tasks.register('sectionTraceArtifactComparator', JavaExec) {
+    group = 'verification'
+    description = 'Compares standalone vanilla and RT MCRT artifacts without starting Minecraft.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.oracle.SectionTraceArtifactComparator'
+}
+
 tasks.register('compiledSectionSnapshotInboxSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs worker-to-render-thread compiled section generation transfer checks.'
@@ -366,12 +575,44 @@ tasks.register('hookSignatureAuditSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.diagnostics.HookSignatureAuditSelfTest'
 }
 
+tasks.register('liveVanillaSectionTraceCaptureSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs worker-thread lifecycle checks for live vanilla owner capture.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.bridge.LiveVanillaSectionTraceCaptureSelfTest'
+}
+
+tasks.register('oracleMixinConfigPluginSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Proves disabled Oracle observation omits per-block SectionCompiler mixins.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.mixin.OracleMixinConfigPluginSelfTest'
+}
+
+tasks.register('fabricRendererOracleBoundarySelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Audits the exact deployed Fabric renderer final-quad ABI without starting Minecraft.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.diagnostics.FabricRendererOracleBoundarySelfTest'
+}
+
 tasks.register('rtResourceScopeSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs dependency-free self checks for RT native resource close ordering and failure aggregation.'
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.device.RtResourceScopeSelfTest'
+}
+
+tasks.register('vulkanQueueHostSyncSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies canonical per-VkQueue host synchronization across Minecraft and RT owners.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.device.VulkanQueueHostSyncSelfTest'
 }
 
 tasks.register('rtRuntimeSelfTest', JavaExec) {
@@ -414,12 +655,52 @@ tasks.register('rtPipelineFrameLifecycleSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtPipelineFrameLifecycleSelfTest'
 }
 
+tasks.register('rtGBufferComparatorSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies immutable RT G-buffer comparison and depth tolerance contracts.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtGBufferComparatorSelfTest'
+}
+
+tasks.register('forwardColorSnapshotSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs final-color snapshot, RT conversion, codec, and tolerance comparison checks.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.oracle.ForwardColorSnapshotSelfTest'
+}
+
+tasks.register('vanillaLightmapArtifactCodecSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies exact 16x16 Vanilla lightmap artifact transport.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.oracle.VanillaLightmapArtifactCodecSelfTest'
+}
+
 tasks.register('rtCoreIntegrationSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs only RT scenarios that intentionally cross acceleration, material, runtime, device, and pipeline boundaries.'
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.device.RtCoreIntegrationSelfTest'
+}
+
+tasks.register('rtWorldSceneConvergencePolicySelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies ordered GPU queue priority between world convergence and committed-front refresh.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.device.RtWorldSceneConvergencePolicySelfTest'
+}
+
+tasks.register('rtCommittedFrontPolicySelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies per-frame committed-front continuity during asynchronous RT scene convergence.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.device.RtCommittedFrontPolicySelfTest'
 }
 
 tasks.register('renderSystemFenceTaskDiagnosticsSelfTest', JavaExec) {
@@ -593,7 +874,7 @@ def mcvulkanRtHardwareGateLock = gradle.sharedServices.registerIfAbsent(
 }
 
 /*
- * Measure the strict 1000+ FPS resident path on a thermally unpolluted GPU.
+ * Measure the fixed 500 FPS resident path on a thermally unpolluted GPU.
  * The shared service above prevents concurrent Vulkan devices, but it does not
  * define task order; Gradle was free to run this benchmark after every visual
  * stress scene, turning the gate into a laptop power/thermal soak.  Visual
@@ -662,6 +943,8 @@ tasks.named('check') {
     dependsOn tasks.named('cameraRayMathSelfTest')
     dependsOn tasks.named('minecraftSkySceneAdapterSelfTest')
     dependsOn tasks.named('hookSignatureAuditSelfTest')
+    dependsOn tasks.named('liveVanillaSectionTraceCaptureSelfTest')
+    dependsOn tasks.named('oracleMixinConfigPluginSelfTest')
     dependsOn tasks.named('hardwarePressureMonitorSelfTest')
     dependsOn tasks.named('smokeScreenshotCaptureSelfTest')
     dependsOn tasks.named('smokeCameraPoseControllerSelfTest')
@@ -673,6 +956,7 @@ tasks.named('check') {
     dependsOn tasks.named('rtShaderBindingTableSelfTest')
     dependsOn tasks.named('rtPipelineFrameLifecycleSelfTest')
     dependsOn tasks.named('rtCoreIntegrationSelfTest')
+    dependsOn tasks.named('rtCommittedFrontPolicySelfTest')
     dependsOn tasks.named('frameLowFpsWindowSelfTest')
     dependsOn tasks.named('frameTelemetryFormattingSelfTest')
     dependsOn tasks.named('rendererFrameTransactionExecutorSelfTest')

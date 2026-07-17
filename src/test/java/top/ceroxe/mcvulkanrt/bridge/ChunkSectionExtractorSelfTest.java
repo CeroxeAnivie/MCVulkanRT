@@ -20,6 +20,9 @@ public final class ChunkSectionExtractorSelfTest {
         visibleCenterRetainsRadiusTwoDependencyCube();
         fluidCenterRetainsRadiusTwoDependencyCube();
         rejectsMalformedStateArrays();
+        uniformTintCaptureStaysScalar();
+        variedTintCaptureExpandsWithoutLosingValues();
+        tintCaptureRejectsIncompleteOrOutOfOrderWrites();
         System.out.println("ChunkSectionExtractorSelfTest passed");
     }
 
@@ -53,6 +56,42 @@ public final class ChunkSectionExtractorSelfTest {
         BlockState[] states = filled(Blocks.AIR.defaultBlockState());
         states[index(8, 8, 8)] = null;
         expectFailure(() -> ChunkSectionExtractor.buildLightingDependencyMask(states));
+    }
+
+    private static void uniformTintCaptureStaysScalar() {
+        ChunkSectionExtractor.TintLayerCapture capture = new ChunkSectionExtractor.TintLayerCapture();
+        for (int index = 0; index < SectionVoxelSnapshot.BLOCKS_PER_SECTION; index++) {
+            capture.set(index, 0x12_3456);
+        }
+        int[] values = capture.values();
+        require(values.length == 1, "uniform tint capture must retain the scalar snapshot representation");
+        require(values[0] == 0x12_3456, "uniform tint capture must preserve its RGB24 value");
+    }
+
+    private static void variedTintCaptureExpandsWithoutLosingValues() {
+        int changedIndex = SectionVoxelSnapshot.BLOCKS_PER_SECTION / 2;
+        ChunkSectionExtractor.TintLayerCapture capture = new ChunkSectionExtractor.TintLayerCapture();
+        for (int index = 0; index < SectionVoxelSnapshot.BLOCKS_PER_SECTION; index++) {
+            int color = index == changedIndex ? 0xAB_CDEF : SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR;
+            capture.set(index, color);
+        }
+        int[] values = capture.values();
+        require(values.length == SectionVoxelSnapshot.BLOCKS_PER_SECTION,
+                "a varied tint layer must expand to the dense snapshot representation");
+        require(values[changedIndex - 1] == SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
+                "dense expansion must preserve values written before the transition");
+        require(values[changedIndex] == 0xAB_CDEF, "dense expansion must retain the tint that caused it");
+        require(values[changedIndex + 1] == SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
+                "dense expansion must preserve values written after the transition");
+    }
+
+    private static void tintCaptureRejectsIncompleteOrOutOfOrderWrites() {
+        ChunkSectionExtractor.TintLayerCapture incomplete = new ChunkSectionExtractor.TintLayerCapture();
+        incomplete.set(0, SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR);
+        expectFailure(incomplete::values);
+
+        ChunkSectionExtractor.TintLayerCapture outOfOrder = new ChunkSectionExtractor.TintLayerCapture();
+        expectFailure(() -> outOfOrder.set(1, 0xFF_FFFF));
     }
 
     private static BlockState[] filled(BlockState state) {

@@ -33,7 +33,7 @@ public final class VanillaQuadLighting {
     public static int packVertex(int smoothBlock, int smoothSky, float shade) {
         int block = clampSmoothLight(smoothBlock);
         int sky = clampSmoothLight(smoothSky);
-        int shadeByte = clampByte(Math.round(clamp01(shade) * 255.0F));
+        int shadeByte = quantizeShade(shade);
         return block | (sky << SMOOTH_SKY_SHIFT) | (shadeByte << SHADE_SHIFT);
     }
 
@@ -62,7 +62,17 @@ public final class VanillaQuadLighting {
 
     public static int withShade(int packedVertex, float shade) {
         return (packedVertex & 0x0000_FFFF)
-                | (clampByte(Math.round(clamp01(shade) * 255.0F)) << SHADE_SHIFT);
+                | (quantizeShade(shade) << SHADE_SHIFT);
+    }
+
+    /**
+     * Matches {@code ARGB.scaleRGB(float)} exactly. Vanilla narrows the scaled
+     * channel with a Java float-to-int conversion, which truncates toward zero;
+     * rounding here changes a downward face from 127 to 128 and therefore makes
+     * the RT vertex payload observably different before any shader runs.
+     */
+    private static int quantizeShade(float shade) {
+        return clampByte((int) (clamp01(shade) * 255.0F));
     }
 
     public static int removeCardinalShade(int packedVertex, FaceDirection direction) {
@@ -323,8 +333,16 @@ public final class VanillaQuadLighting {
     }
 
     private static float packedAverageShade(long a, long b, long c, long d) {
-        return (((a >>> 16) & 0xFFL) + ((b >>> 16) & 0xFFL)
-                + ((c >>> 16) & 0xFFL) + ((d >>> 16) & 0xFFL)) / (4.0F * 255.0F);
+        /*
+         * Keep the packed hot path bit-identical to LightSample.shade() and
+         * averageShade(). Reassociating this as an integer sum followed by one
+         * division is mathematically equivalent, but can round one ULP higher;
+         * Vanilla's final float-to-int truncation then exposes a one-byte seam.
+         */
+        return (((a >>> 16) & 0xFFL) / 255.0F
+                + ((b >>> 16) & 0xFFL) / 255.0F
+                + ((c >>> 16) & 0xFFL) / 255.0F
+                + ((d >>> 16) & 0xFFL) / 255.0F) * 0.25F;
     }
 
     private static boolean packedAoTranslucent(long sample) {

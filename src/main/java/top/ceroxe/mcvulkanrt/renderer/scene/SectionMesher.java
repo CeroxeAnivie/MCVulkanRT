@@ -11,7 +11,6 @@ import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
 
 import java.util.ArrayList;
 import java.util.EnumMap;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -34,7 +33,8 @@ public final class SectionMesher {
     private static volatile boolean minecraftFluidOcclusionShapesEnabled;
 
     private final VoxelMaterialClassifier classifier;
-    private final IntPredicate bakedModelResolver;
+    private final PositionedModelResolver modelResolver;
+    private final PositionedBakedModelResolver bakedModelResolver;
     private final FluidOcclusionShapeResolver fluidOcclusionShapeResolver;
 
     public SectionMesher() {
@@ -42,7 +42,12 @@ public final class SectionMesher {
     }
 
     public SectionMesher(VoxelMaterialClassifier classifier) {
-        this(classifier, blockStateId -> RtTextureCatalog.resolveModelQuads(blockStateId).usesBakedGeometry());
+        this(
+                classifier,
+                RtTextureCatalog::resolveModelQuads,
+                null,
+                SectionMesher::minecraftFluidOcclusionShape
+        );
     }
 
     SectionMesher(VoxelMaterialClassifier classifier, IntPredicate bakedModelResolver) {
@@ -54,8 +59,27 @@ public final class SectionMesher {
             IntPredicate bakedModelResolver,
             FluidOcclusionShapeResolver fluidOcclusionShapeResolver
     ) {
+        this(
+                classifier,
+                null,
+                (blockStateId, ignoredX, ignoredY, ignoredZ) ->
+                        Objects.requireNonNull(bakedModelResolver, "bakedModelResolver").test(blockStateId),
+                fluidOcclusionShapeResolver
+        );
+    }
+
+    private SectionMesher(
+            VoxelMaterialClassifier classifier,
+            PositionedModelResolver modelResolver,
+            PositionedBakedModelResolver bakedModelResolver,
+            FluidOcclusionShapeResolver fluidOcclusionShapeResolver
+    ) {
         this.classifier = Objects.requireNonNull(classifier, "classifier");
-        this.bakedModelResolver = Objects.requireNonNull(bakedModelResolver, "bakedModelResolver");
+        if ((modelResolver == null) == (bakedModelResolver == null)) {
+            throw new IllegalArgumentException("exactly one model resolver must be supplied");
+        }
+        this.modelResolver = modelResolver;
+        this.bakedModelResolver = bakedModelResolver;
         this.fluidOcclusionShapeResolver = Objects.requireNonNull(
                 fluidOcclusionShapeResolver,
                 "fluidOcclusionShapeResolver"
@@ -203,8 +227,6 @@ public final class SectionMesher {
         int[] lightEmissionValues = scratch.lightEmissionValues;
         int[] materialFlagValues = scratch.materialFlagValues;
         int[] shadeBrightnessValues = scratch.shadeBrightnessValues;
-        Map<Integer, Boolean> bakedModelBlockCache = scratch.bakedModelBlockCache;
-        bakedModelBlockCache.clear();
         scratch.lightSampler.configure(
                 mapColorValues,
                 lightEmissionValues,
@@ -273,6 +295,7 @@ public final class SectionMesher {
                 : 0L;
 
         List<SectionFace> faces = new ArrayList<>(Math.min(renderableFaceSources * FACE_DIRECTIONS.length, 4096));
+        int modelFactCount = 0;
         for (int y = 0; y < SECTION_SIZE; y++) {
             for (int z = 0; z < SECTION_SIZE; z++) {
                 for (int x = 0; x < SECTION_SIZE; x++) {
@@ -281,7 +304,21 @@ public final class SectionMesher {
                     int fluidAmount = fluidValues[index];
                     int flags = materialFlagValues[index];
                     if (blockRenderable[index]) {
-                        boolean bakedModelBlock = isBakedModelBlock(blockStateId, bakedModelBlockCache);
+                        int blockFaceStart = faces.size();
+                        RtTextureCatalog.ModelQuads resolvedModel = modelResolver == null
+                                ? null
+                                : Objects.requireNonNull(
+                                        modelResolver.resolve(
+                                                blockStateId,
+                                                (key.x() << 4) + x,
+                                                (key.y() << 4) + y,
+                                                (key.z() << 4) + z
+                                        ),
+                                        "resolved model"
+                                );
+                        boolean bakedModelBlock = resolvedModel == null
+                                ? isBakedModelBlock(blockStateId, key, x, y, z)
+                                : resolvedModel.usesBakedGeometry();
                         for (FaceDirection direction : FACE_DIRECTIONS) {
                             boolean faceVisible = shouldRenderBlockFace(
                                     blockStateId,
@@ -336,6 +373,11 @@ public final class SectionMesher {
                                         vertexLighting[3]
                                 ));
                             }
+                        }
+                        if (resolvedModel != null && faces.size() > blockFaceStart) {
+                            scratch.modelBlockIndices[modelFactCount] = index;
+                            scratch.models[modelFactCount] = resolvedModel;
+                            modelFactCount++;
                         }
                     }
 
@@ -419,6 +461,8 @@ public final class SectionMesher {
                                 ).withFluidFlow(
                                         fluidFlowXValues[index],
                                         fluidFlowZValues[index]
+                                ).withFluidTypeId(
+                                        fluidTypeValues[index]
                                 ).withFluidOverlay(
                                         shouldUseFluidSideOverlay(
                                                 blockStateValues,
@@ -436,7 +480,20 @@ public final class SectionMesher {
             }
         }
 
-        SectionGeometrySnapshot geometry = new SectionGeometrySnapshot(key, faces, sourcePaletteSize, sourceRunCount);
+        SectionModelFacts modelFacts = modelResolver == null
+                ? SectionModelFacts.unavailable()
+                : SectionModelFacts.complete(
+                        scratch.modelBlockIndices,
+                        scratch.models,
+                        modelFactCount
+                );
+        SectionGeometrySnapshot geometry = new SectionGeometrySnapshot(
+                key,
+                faces,
+                sourcePaletteSize,
+                sourceRunCount,
+                modelFacts
+        );
         if (phaseRecording) {
             SectionMesherFlightRecorder.record(
                     key,
@@ -472,7 +529,9 @@ public final class SectionMesher {
         private final int[] lightEmissionValues = new int[BLOCKS_PER_SECTION];
         private final int[] materialFlagValues = new int[BLOCKS_PER_SECTION];
         private final int[] shadeBrightnessValues = new int[BLOCKS_PER_SECTION];
-        private final Map<Integer, Boolean> bakedModelBlockCache = new HashMap<>();
+        private final int[] modelBlockIndices = new int[BLOCKS_PER_SECTION];
+        private final RtTextureCatalog.ModelQuads[] models =
+                new RtTextureCatalog.ModelQuads[BLOCKS_PER_SECTION];
         private final SectionLightSampler lightSampler = new SectionLightSampler();
         private final int[] vertexLighting = new int[VanillaQuadLighting.VERTICES_PER_QUAD];
         private final int[] fluidCornerHeights = new int[4];
@@ -523,14 +582,32 @@ public final class SectionMesher {
         }
     }
 
-    private boolean isBakedModelBlock(int blockStateId, Map<Integer, Boolean> bakedModelBlockCache) {
+    private boolean isBakedModelBlock(
+            int blockStateId,
+            SectionKey sectionKey,
+            int localX,
+            int localY,
+            int localZ
+    ) {
         if (blockStateId == 0) {
             return false;
         }
-        return bakedModelBlockCache.computeIfAbsent(
+        return bakedModelResolver.test(
                 blockStateId,
-                ignored -> bakedModelResolver.test(blockStateId)
+                (sectionKey.x() << 4) + localX,
+                (sectionKey.y() << 4) + localY,
+                (sectionKey.z() << 4) + localZ
         );
+    }
+
+    @FunctionalInterface
+    private interface PositionedModelResolver {
+        RtTextureCatalog.ModelQuads resolve(int blockStateId, int worldX, int worldY, int worldZ);
+    }
+
+    @FunctionalInterface
+    private interface PositionedBakedModelResolver {
+        boolean test(int blockStateId, int worldX, int worldY, int worldZ);
     }
 
     private boolean shouldRenderBlockFace(

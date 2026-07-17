@@ -52,7 +52,6 @@ final class VulkanAcceptFrameTiming {
     final VulkanAcceptNanoTiming dispatchInteractivePolicy = new VulkanAcceptNanoTiming("dispatchInteractivePolicy");
     final VulkanAcceptNanoTiming dispatchPipeline = new VulkanAcceptNanoTiming("dispatchPipeline");
     final VulkanAcceptNanoTiming dispatchRecorders = new VulkanAcceptNanoTiming("dispatchRecorders");
-    final VulkanAcceptNanoTiming displayLane = new VulkanAcceptNanoTiming("displayLane");
     long smokeWindowStartNanos;
     long smokeLastSamples;
     long smokeLastTotalMicros;
@@ -94,8 +93,6 @@ final class VulkanAcceptFrameTiming {
     long smokeLastDispatchInteractivePolicyMicros;
     long smokeLastDispatchPipelineMicros;
     long smokeLastDispatchRecordersMicros;
-    long smokeLastDisplayLaneMicros;
-    long smokeLastDisplayLaneSamples;
     long dispatchAttempts;
     long dispatchCapacityRejects;
     long dispatchDescriptorRejects;
@@ -110,13 +107,12 @@ final class VulkanAcceptFrameTiming {
     long dynamicShadowGeometryBlocked;
     long dynamicShadowNoBoundWorld;
     long dynamicShadowMaxRevisionLag;
-    private final long[] displayLaneDecisions = new long[VulkanRtDeviceContext.DisplayLaneDecision.values().length];
-    private final long[] smokeLastDisplayLaneDecisions =
-            new long[VulkanRtDeviceContext.DisplayLaneDecision.values().length];
-    long displayLaneDispatches;
-    long displayLaneConvergenceDeferrals;
-    long smokeLastDisplayLaneDispatches;
-    long smokeLastDisplayLaneConvergenceDeferrals;
+    private final long[] committedFrontDecisions =
+            new long[RtCommittedFrontPolicy.Decision.values().length];
+    private final long[] smokeLastCommittedFrontDecisions =
+            new long[RtCommittedFrontPolicy.Decision.values().length];
+    long committedFrontDispatches;
+    long smokeLastCommittedFrontDispatches;
     long smokeLastDispatchAttempts;
     long smokeLastDispatchCapacityRejects;
     long smokeLastDispatchDescriptorRejects;
@@ -222,12 +218,9 @@ final class VulkanAcceptFrameTiming {
                         + ", geometryBlocked=" + dynamicShadowGeometryBlocked
                         + ", noBoundWorld=" + dynamicShadowNoBoundWorld
                         + ", maxRevisionLag=" + dynamicShadowMaxRevisionLag + "}"
-                        + ", displayLane={dispatches="
-                        + delta(displayLaneDispatches, smokeLastDisplayLaneDispatches)
-                        + ", convergenceDeferrals="
-                        + delta(displayLaneConvergenceDeferrals, smokeLastDisplayLaneConvergenceDeferrals)
-                        + ", decisions=" + displayLaneDecisionWindowSummary()
-                        + ", micros=" + delta(displayLane.totalMicros, smokeLastDisplayLaneMicros) + "}"
+                        + ", committedFront={dispatches="
+                        + delta(committedFrontDispatches, smokeLastCommittedFrontDispatches)
+                        + ", decisions=" + committedFrontDecisionWindowSummary() + "}"
         );
         smokeWindowStartNanos = now;
         rememberSmokeTotals();
@@ -239,25 +232,24 @@ final class VulkanAcceptFrameTiming {
         dynamicShadowMaxRevisionLag = 0L;
     }
 
-    void recordDisplayLaneDecision(VulkanRtDeviceContext.DisplayLaneDecision decision) {
-        displayLaneDecisions[Objects.requireNonNull(decision, "decision").ordinal()]++;
+    void recordCommittedFrontDecision(RtCommittedFrontPolicy.Decision decision) {
+        committedFrontDecisions[Objects.requireNonNull(decision, "decision").ordinal()]++;
     }
 
-    void recordDisplayLaneDispatchAndDeferral() {
-        displayLaneDispatches++;
-        displayLaneConvergenceDeferrals++;
+    void recordCommittedFrontDispatch() {
+        committedFrontDispatches++;
     }
 
-    private String displayLaneDecisionWindowSummary() {
+    private String committedFrontDecisionWindowSummary() {
         StringBuilder summary = new StringBuilder("{");
-        VulkanRtDeviceContext.DisplayLaneDecision[] decisions = VulkanRtDeviceContext.DisplayLaneDecision.values();
+        RtCommittedFrontPolicy.Decision[] decisions = RtCommittedFrontPolicy.Decision.values();
         for (int index = 0; index < decisions.length; index++) {
             if (index > 0) {
                 summary.append(',');
             }
             summary.append(decisions[index].name().toLowerCase())
                     .append('=')
-                    .append(delta(displayLaneDecisions[index], smokeLastDisplayLaneDecisions[index]));
+                    .append(delta(committedFrontDecisions[index], smokeLastCommittedFrontDecisions[index]));
         }
         return summary.append('}').toString();
     }
@@ -333,16 +325,13 @@ final class VulkanAcceptFrameTiming {
         smokeLastDispatchInteractivePolicyMicros = dispatchInteractivePolicy.totalMicros;
         smokeLastDispatchPipelineMicros = dispatchPipeline.totalMicros;
         smokeLastDispatchRecordersMicros = dispatchRecorders.totalMicros;
-        smokeLastDisplayLaneMicros = displayLane.totalMicros;
-        smokeLastDisplayLaneSamples = displayLane.samples;
-        smokeLastDisplayLaneDispatches = displayLaneDispatches;
-        smokeLastDisplayLaneConvergenceDeferrals = displayLaneConvergenceDeferrals;
+        smokeLastCommittedFrontDispatches = committedFrontDispatches;
         System.arraycopy(
-                displayLaneDecisions,
+                committedFrontDecisions,
                 0,
-                smokeLastDisplayLaneDecisions,
+                smokeLastCommittedFrontDecisions,
                 0,
-                displayLaneDecisions.length
+                committedFrontDecisions.length
         );
         smokeLastDispatchAttempts = dispatchAttempts;
         smokeLastDispatchCapacityRejects = dispatchCapacityRejects;

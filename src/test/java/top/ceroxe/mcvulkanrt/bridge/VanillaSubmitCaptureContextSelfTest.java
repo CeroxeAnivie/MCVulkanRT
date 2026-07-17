@@ -7,6 +7,7 @@ import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.util.LightCoordsUtil;
 import org.joml.Matrix4f;
 import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialPass;
+import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractor;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAsset;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
@@ -31,6 +32,7 @@ public final class VanillaSubmitCaptureContextSelfTest {
         abortsFailedSubmitsWithoutLeakingFacts();
         preservesNestedSubmitOrdering();
         rejectsDuplicateRegistrationAndClearsAtFrameStart();
+        reusesDetachedCameraSnapshotPerFrame();
         sustainsFrameLocalOwnerPressure();
         keepsSmokeAggregateWindowsIndependentAndBounded();
         extractsFeatureGeometryWithoutSessionOwnership();
@@ -46,6 +48,7 @@ public final class VanillaSubmitCaptureContextSelfTest {
         keepsDynamicPayloadOutsideFeatureIdentity();
         rejectsUnboundedSameFrameFeatures();
         versionsCustomGeometryPerOwnerSlot();
+        preservesMovingBlockTopologyMaterialAndTransform();
         System.out.println("VanillaSubmitCaptureContextSelfTest passed");
     }
 
@@ -160,6 +163,35 @@ public final class VanillaSubmitCaptureContextSelfTest {
                 + ", sessionsPerSecond=" + Math.round(expectedSessions / elapsedSeconds));
     }
 
+    private static void reusesDetachedCameraSnapshotPerFrame() {
+        VanillaFrameCameraSnapshots snapshots = new VanillaFrameCameraSnapshots();
+        CameraRenderState source = camera();
+        source.pos = new Vec3(3.0D, 4.0D, 5.0D);
+        source.viewRotationMatrix = new Matrix4f().translation(7.0F, 8.0F, 9.0F);
+
+        VanillaFrameCameraSnapshots.Snapshot first = snapshots.snapshot(source);
+        CameraRenderState firstCamera = first.camera();
+        source.pos = new Vec3(30.0D, 40.0D, 50.0D);
+        source.viewRotationMatrix.translation(70.0F, 80.0F, 90.0F);
+
+        VanillaFrameCameraSnapshots.Snapshot shared = snapshots.snapshot(source);
+        require(first == shared, "one vanilla camera must produce one shared frame snapshot");
+        require(shared.camera() != source, "capture sessions must not retain vanilla's mutable camera state");
+        require(firstCamera.pos.equals(new Vec3(3.0D, 4.0D, 5.0D)),
+                "mutating vanilla camera state must not alter the active capture snapshot");
+        requireNear(firstCamera.viewRotationMatrix.m30(), 7.0F,
+                "snapshot matrix must remain isolated from source mutation");
+        require(snapshots.count() == 1, "same-frame owners must share one detached camera snapshot");
+
+        snapshots.clear();
+        VanillaFrameCameraSnapshots.Snapshot nextFrame = snapshots.snapshot(source);
+        require(nextFrame != first, "a new frame must publish a fresh camera snapshot");
+        require(nextFrame.camera().pos.equals(new Vec3(30.0D, 40.0D, 50.0D)),
+                "the next frame must capture the new vanilla camera position");
+        requireNear(nextFrame.camera().viewRotationMatrix.m30(), 70.0F,
+                "the next frame must capture the new vanilla camera matrix");
+    }
+
     private static void keepsSmokeAggregateWindowsIndependentAndBounded() {
         long captureStart = 10_000_000_000L;
         long ownerStart = captureStart + 400_000_000L;
@@ -222,6 +254,110 @@ public final class VanillaSubmitCaptureContextSelfTest {
         );
         require(otherOrdinal.id() != changed.id(),
                 "different custom ordinals for one owner must remain independent assets");
+    }
+
+    private static void preservesMovingBlockTopologyMaterialAndTransform() {
+        PoseStack poseStack = new PoseStack();
+        poseStack.translate(7.25D, 3.5D, -2.75D);
+        List<VanillaMovingBlockRenderStateAdapter.EmittedQuad> cube = List.of(
+                movingQuad(FaceDirection.NEGATIVE_X, quad(0.0F, 0.0F, 0.0F, 0.0F, 1.0F, 1.0F), 2, 5),
+                movingQuad(FaceDirection.POSITIVE_X, quad(1.0F, 0.0F, 0.0F, 1.0F, 1.0F, 1.0F), 3, 6),
+                movingQuad(FaceDirection.NEGATIVE_Y, quad(0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 1.0F), 4, 7),
+                movingQuad(FaceDirection.POSITIVE_Y, quad(0.0F, 1.0F, 0.0F, 1.0F, 1.0F, 1.0F), 5, 8),
+                movingQuad(FaceDirection.NEGATIVE_Z, quad(0.0F, 0.0F, 0.0F, 1.0F, 1.0F, 0.0F), 6, 9),
+                movingQuad(FaceDirection.POSITIVE_Z, quad(0.0F, 0.0F, 1.0F, 1.0F, 1.0F, 1.0F), 7, 10)
+        );
+        VanillaMovingBlockRenderStateAdapter.Capture capture =
+                VanillaMovingBlockRenderStateAdapter.buildCapture(poseStack, cube, false, 0);
+        require(capture != null, "six emitted moving-block faces must produce an RT capture");
+        DynamicMeshAsset asset = capture.mesh().geometry().createAsset(9_101L, 1L);
+        require(asset.vertexCount() == 24 && asset.faceCount() == 6 && asset.triangleCount() == 12,
+                "a full moving cube must remain six quads instead of collapsing to crossed item planes");
+        requireNear(capture.mesh().transform().translateX(), 7.25F, "moving-block pose x");
+        requireNear(capture.mesh().transform().translateY(), 3.5F, "moving-block pose y");
+        requireNear(capture.mesh().transform().translateZ(), -2.75F, "moving-block pose z");
+        require(LightCoordsUtil.block(capture.packedLight()) == 7
+                        && LightCoordsUtil.sky(capture.packedLight()) == 10,
+                "moving-block capture must retain the brightest emitted block and sky light channels");
+        for (DynamicMeshInstance.FaceMaterial material : capture.mesh().faceMaterials()) {
+            require(material.textureId() == 37 && material.tintRgba8() == 0xFF66_99CC,
+                    "moving-block capture must retain final vanilla texture and tint facts");
+            require(material.blendMode() == RtBlendMode.OPAQUE && !material.alphaCutout(),
+                    "ordinary moving cube faces must retain their opaque material lane");
+        }
+
+        VanillaMovingBlockRenderStateAdapter.EmittedQuad leafLike = new VanillaMovingBlockRenderStateAdapter.EmittedQuad(
+                quad(0.0F, 0.0F, 0.0F, 1.0F, 1.0F, 0.0F),
+                movingFace(FaceDirection.POSITIVE_Z, true, true),
+                0xFF22_8844,
+                LightCoordsUtil.pack(11, 13)
+        );
+        VanillaMovingBlockRenderStateAdapter.Capture forcedOpaque =
+                VanillaMovingBlockRenderStateAdapter.buildCapture(new PoseStack(), List.of(leafLike), true, 0);
+        DynamicMeshInstance.FaceMaterial forcedMaterial = forcedOpaque.mesh().faceMaterials().getFirst();
+        require(forcedMaterial.blendMode() == RtBlendMode.OPAQUE && !forcedMaterial.alphaCutout(),
+                "disabled cutout leaves must use vanilla's forced-solid moving-block material lane");
+
+        VanillaCaptureSession session = worldSession(featureOwner(0x00FF_FF21L, "moving-block"), 401L);
+        session.captureMovingBlock(
+                session.beginFeature(0, VanillaCaptureSession.FeatureKind.MOVING_BLOCK, "moving-block"),
+                capture
+        );
+        DynamicRenderScene.DynamicModelInstance instance = session.snapshot().modelInstances().getFirst();
+        require(instance.debugName().endsWith("-moving-block"),
+                "moving blocks must stay in their dedicated dynamic model lane instead of the item fallback");
+        require(instance.packedLight() == capture.packedLight(),
+                "moving-block packed light must reach the dynamic material publication");
+    }
+
+    private static VanillaMovingBlockRenderStateAdapter.EmittedQuad movingQuad(
+            FaceDirection direction,
+            float[] positions,
+            int blockLight,
+            int skyLight
+    ) {
+        return new VanillaMovingBlockRenderStateAdapter.EmittedQuad(
+                positions,
+                movingFace(direction, false, false),
+                0xFF66_99CC,
+                LightCoordsUtil.pack(blockLight, skyLight)
+        );
+    }
+
+    private static VanillaMaterialExtractor.DynamicMeshFaceData movingFace(
+            FaceDirection direction,
+            boolean alphaCutout,
+            boolean translucent
+    ) {
+        return new VanillaMaterialExtractor.DynamicMeshFaceData(
+                direction.ordinal(),
+                37,
+                0x0001_0002,
+                0x0003_0004,
+                0x0005_0006,
+                0x0007_0008,
+                true,
+                alphaCutout,
+                translucent,
+                true,
+                0
+        );
+    }
+
+    private static float[] quad(
+            float minX,
+            float minY,
+            float minZ,
+            float maxX,
+            float maxY,
+            float maxZ
+    ) {
+        return new float[]{
+                minX, minY, minZ,
+                maxX, minY, minZ,
+                maxX, maxY, maxZ,
+                minX, maxY, maxZ
+        };
     }
 
     private static void extractsFeatureGeometryWithoutSessionOwnership() {
@@ -340,7 +476,7 @@ public final class VanillaSubmitCaptureContextSelfTest {
         camera.pos = Vec3.ZERO;
         camera.viewRotationMatrix = new Matrix4f();
         VanillaCaptureSession session = VanillaCaptureSession.firstPerson(
-                camera,
+                new VanillaFrameCameraSnapshots().snapshot(camera),
                 7L,
                 new Matrix4f().translation(3.0F, 4.0F, 5.0F),
                 (owner, ordinal, geometry) -> geometry.createAsset(10_000L + ordinal, 1L),
@@ -557,7 +693,7 @@ public final class VanillaSubmitCaptureContextSelfTest {
     private static VanillaCaptureSession worldSession(VanillaCaptureSession.Owner owner, long epoch) {
         return new VanillaCaptureSession(
                 owner,
-                camera(),
+                new VanillaFrameCameraSnapshots().snapshot(camera()),
                 epoch,
                 false,
                 (assetOwner, ordinal, geometry) -> geometry.createAsset(20_000L + ordinal, 1L),

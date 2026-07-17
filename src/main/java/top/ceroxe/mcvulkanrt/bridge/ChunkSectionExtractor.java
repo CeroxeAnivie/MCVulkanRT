@@ -391,10 +391,10 @@ public final class ChunkSectionExtractor {
             byte[] fluidFlowX = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
             byte[] fluidFlowZ = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
             int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-            int[] blockTintLayer0Colors = SectionVoxelSnapshot.defaultBlockTintLayerColors();
-            int[] blockTintLayer1Colors = SectionVoxelSnapshot.defaultBlockTintLayerColors();
-            int[] blockTintLayer2Colors = SectionVoxelSnapshot.defaultBlockTintLayerColors();
-            int[] blockTintLayer3Colors = SectionVoxelSnapshot.defaultBlockTintLayerColors();
+            TintLayerCapture blockTintLayer0Colors = new TintLayerCapture();
+            TintLayerCapture blockTintLayer1Colors = new TintLayerCapture();
+            TintLayerCapture blockTintLayer2Colors = new TintLayerCapture();
+            TintLayerCapture blockTintLayer3Colors = new TintLayerCapture();
             int[] fluidMapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
             byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
             byte[] materialFlags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
@@ -447,7 +447,7 @@ public final class ChunkSectionExtractor {
                         if (callFacts != null) {
                             callFacts.observeTintCall(facts.tintSource(0), 0);
                         }
-                        blockTintLayer0Colors[index] = tintLayer0Color;
+                        blockTintLayer0Colors.set(index, tintLayer0Color);
                         int skyLight = 0;
                         int blockLight = 0;
                         if (lightingDependencies[index]) {
@@ -464,15 +464,15 @@ public final class ChunkSectionExtractor {
                                 skyLight,
                                 blockLight
                         );
-                        blockTintLayer1Colors[index] = extractBlockTintLayerColor(
+                        blockTintLayer1Colors.set(index, extractBlockTintLayerColor(
                                 state, level, blockPos, facts.tintSource(1), 1
-                        );
-                        blockTintLayer2Colors[index] = extractBlockTintLayerColor(
+                        ));
+                        blockTintLayer2Colors.set(index, extractBlockTintLayerColor(
                                 state, level, blockPos, facts.tintSource(2), 2
-                        );
-                        blockTintLayer3Colors[index] = extractBlockTintLayerColor(
+                        ));
+                        blockTintLayer3Colors.set(index, extractBlockTintLayerColor(
                                 state, level, blockPos, facts.tintSource(3), 3
-                        );
+                        ));
                         if (callFacts != null) {
                             callFacts.observeTintCall(facts.tintSource(1), 1);
                             callFacts.observeTintCall(facts.tintSource(2), 2);
@@ -535,10 +535,10 @@ public final class ChunkSectionExtractor {
                     fluidFlowX,
                     fluidFlowZ,
                     mapColors,
-                    blockTintLayer0Colors,
-                    blockTintLayer1Colors,
-                    blockTintLayer2Colors,
-                    blockTintLayer3Colors,
+                    blockTintLayer0Colors.values(),
+                    blockTintLayer1Colors.values(),
+                    blockTintLayer2Colors.values(),
+                    blockTintLayer3Colors.values(),
                     fluidMapColors,
                     lightEmissions,
                     materialFlags,
@@ -780,10 +780,10 @@ public final class ChunkSectionExtractor {
             }
         }
         int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        int[] blockTintLayer0Colors = SectionVoxelSnapshot.defaultBlockTintLayerColors();
-        int[] blockTintLayer1Colors = SectionVoxelSnapshot.defaultBlockTintLayerColors();
-        int[] blockTintLayer2Colors = SectionVoxelSnapshot.defaultBlockTintLayerColors();
-        int[] blockTintLayer3Colors = SectionVoxelSnapshot.defaultBlockTintLayerColors();
+        TintLayerCapture blockTintLayer0Colors = new TintLayerCapture();
+        TintLayerCapture blockTintLayer1Colors = new TintLayerCapture();
+        TintLayerCapture blockTintLayer2Colors = new TintLayerCapture();
+        TintLayerCapture blockTintLayer3Colors = new TintLayerCapture();
         fillSingletonBlockTintColors(
                 state,
                 level,
@@ -813,10 +813,10 @@ public final class ChunkSectionExtractor {
                 fluidFlowX,
                 fluidFlowZ,
                 mapColors,
-                blockTintLayer0Colors,
-                blockTintLayer1Colors,
-                blockTintLayer2Colors,
-                blockTintLayer3Colors,
+                blockTintLayer0Colors.values(),
+                blockTintLayer1Colors.values(),
+                blockTintLayer2Colors.values(),
+                blockTintLayer3Colors.values(),
                 fluidMapColors,
                 lightEmissions,
                 materialFlags,
@@ -875,16 +875,12 @@ public final class ChunkSectionExtractor {
             BlockAndTintGetter level,
             SectionKey key,
             int[] mapColors,
-            int[] blockTintLayer0Colors,
-            int[] blockTintLayer1Colors,
-            int[] blockTintLayer2Colors,
-            int[] blockTintLayer3Colors
+            TintLayerCapture blockTintLayer0Colors,
+            TintLayerCapture blockTintLayer1Colors,
+            TintLayerCapture blockTintLayer2Colors,
+            TintLayerCapture blockTintLayer3Colors
     ) {
-        if (mapColors.length != SectionVoxelSnapshot.BLOCKS_PER_SECTION
-                || blockTintLayer0Colors.length != SectionVoxelSnapshot.BLOCKS_PER_SECTION
-                || blockTintLayer1Colors.length != SectionVoxelSnapshot.BLOCKS_PER_SECTION
-                || blockTintLayer2Colors.length != SectionVoxelSnapshot.BLOCKS_PER_SECTION
-                || blockTintLayer3Colors.length != SectionVoxelSnapshot.BLOCKS_PER_SECTION) {
+        if (mapColors.length != SectionVoxelSnapshot.BLOCKS_PER_SECTION) {
             throw new IllegalArgumentException("singleton block tint targets must match section size");
         }
         BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
@@ -896,7 +892,7 @@ public final class ChunkSectionExtractor {
                     blockPos.set((key.x() << 4) + x, (key.y() << 4) + y, (key.z() << 4) + z);
                     int index = SectionVoxelSnapshot.localBlockIndex(x, y, z);
                     int tintLayer0Color = extractBlockTintLayerColor(state, level, blockPos, facts.tintSource(0), 0);
-                    blockTintLayer0Colors[index] = tintLayer0Color;
+                    blockTintLayer0Colors.set(index, tintLayer0Color);
                     mapColors[index] = SectionVoxelSnapshot.packMapColorAndLight(
                             tintLayer0Color != SectionVoxelSnapshot.NO_MAP_COLOR
                                     ? tintLayer0Color
@@ -904,9 +900,15 @@ public final class ChunkSectionExtractor {
                             extractLight(level, LightLayer.SKY, blockPos),
                             extractLight(level, LightLayer.BLOCK, blockPos)
                     );
-                    blockTintLayer1Colors[index] = extractBlockTintLayerColor(state, level, blockPos, facts.tintSource(1), 1);
-                    blockTintLayer2Colors[index] = extractBlockTintLayerColor(state, level, blockPos, facts.tintSource(2), 2);
-                    blockTintLayer3Colors[index] = extractBlockTintLayerColor(state, level, blockPos, facts.tintSource(3), 3);
+                    blockTintLayer1Colors.set(
+                            index, extractBlockTintLayerColor(state, level, blockPos, facts.tintSource(1), 1)
+                    );
+                    blockTintLayer2Colors.set(
+                            index, extractBlockTintLayerColor(state, level, blockPos, facts.tintSource(2), 2)
+                    );
+                    blockTintLayer3Colors.set(
+                            index, extractBlockTintLayerColor(state, level, blockPos, facts.tintSource(3), 3)
+                    );
                 }
             }
         }
@@ -971,7 +973,8 @@ public final class ChunkSectionExtractor {
         }
     }
 
-    private static byte quantizeFluidFlow(double component) {
+    /** Shared snapshot/oracle quantization for a normalized Vanilla fluid-flow component. */
+    public static byte quantizeFluidFlow(double component) {
         if (!Double.isFinite(component)) {
             return 0;
         }
@@ -979,7 +982,8 @@ public final class ChunkSectionExtractor {
         return (byte) Math.max(Byte.MIN_VALUE, Math.min(Byte.MAX_VALUE, signed));
     }
 
-    private static int fluidTypeFamilyId(Fluid fluid) {
+    /** Stable family identity that merges still/flowing registry entries for the same fluid. */
+    public static int fluidTypeFamilyId(Fluid fluid) {
         if (fluid == null) {
             return 0;
         }
@@ -1317,6 +1321,47 @@ public final class ChunkSectionExtractor {
             return "mode=" + mode
                     + ", skyLayer=" + (sky == null ? "missing" : "present")
                     + ", blockLayer=" + (block == null ? "missing" : "present");
+        }
+    }
+
+    /**
+     * Builds the snapshot's existing scalar-or-dense tint representation
+     * without first allocating a dense array that the snapshot immediately
+     * compresses again. Extraction visits every voxel in linear-index order;
+     * enforcing that order prevents an unwritten slot from being mistaken for
+     * the no-tint sentinel during the uniform-to-dense transition.
+     */
+    static final class TintLayerCapture {
+        private int uniformColor = SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR;
+        private int written;
+        private int[] denseColors;
+
+        void set(int index, int color) {
+            if (index != written || index < 0 || index >= SectionVoxelSnapshot.BLOCKS_PER_SECTION) {
+                throw new IllegalArgumentException("tint capture indices must be written once in ascending order");
+            }
+            int normalizedColor = color == SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR
+                    ? color
+                    : color & SectionVoxelSnapshot.MAP_COLOR_RGB_MASK;
+            if (denseColors == null && written == 0) {
+                uniformColor = normalizedColor;
+            } else if (denseColors == null && normalizedColor != uniformColor) {
+                denseColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+                java.util.Arrays.fill(denseColors, uniformColor);
+            }
+            if (denseColors != null) {
+                denseColors[index] = normalizedColor;
+            }
+            written++;
+        }
+
+        int[] values() {
+            if (written != SectionVoxelSnapshot.BLOCKS_PER_SECTION) {
+                throw new IllegalStateException(
+                        "incomplete tint capture: " + written + '/' + SectionVoxelSnapshot.BLOCKS_PER_SECTION
+                );
+            }
+            return denseColors == null ? new int[]{uniformColor} : denseColors;
         }
     }
 

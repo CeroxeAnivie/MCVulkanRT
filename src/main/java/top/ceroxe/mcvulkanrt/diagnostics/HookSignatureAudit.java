@@ -314,10 +314,20 @@ public final class HookSignatureAudit {
                     "net.minecraft.world.level.ChunkPos"
             ),
             TargetMethod.of(
-                    "block mutation",
-                    "net.minecraft.world.level.chunk.LevelChunk",
-                    "setBlockState",
+                    "client block mutation authority",
+                    "net.minecraft.client.multiplayer.ClientLevel",
+                    "setBlock",
+                    "boolean",
+                    "net.minecraft.core.BlockPos",
                     "net.minecraft.world.level.block.state.BlockState",
+                    "int",
+                    "int"
+            ),
+            TargetMethod.of(
+                    "server verified block mutation authority",
+                    "net.minecraft.client.multiplayer.ClientLevel",
+                    "setServerVerifiedBlockState",
+                    "void",
                     "net.minecraft.core.BlockPos",
                     "net.minecraft.world.level.block.state.BlockState",
                     "int"
@@ -330,6 +340,32 @@ public final class HookSignatureAudit {
                     "net.minecraft.network.FriendlyByteBuf",
                     "java.util.Map",
                     "java.util.function.Consumer"
+            ),
+            TargetMethod.of(
+                    "section compiler oracle owner boundary",
+                    "net.minecraft.client.renderer.block.ModelBlockRenderer",
+                    "tesselateBlock",
+                    "void",
+                    "net.minecraft.client.renderer.block.BlockQuadOutput",
+                    "float",
+                    "float",
+                    "float",
+                    "net.minecraft.client.renderer.block.BlockAndTintGetter",
+                    "net.minecraft.core.BlockPos",
+                    "net.minecraft.world.level.block.state.BlockState",
+                    "net.minecraft.client.renderer.block.dispatch.BlockStateModel",
+                    "long"
+            ),
+            TargetMethod.of(
+                    "section compiler oracle fluid boundary",
+                    "net.minecraft.client.renderer.block.FluidRenderer",
+                    "tesselate",
+                    "void",
+                    "net.minecraft.client.renderer.block.BlockAndTintGetter",
+                    "net.minecraft.core.BlockPos",
+                    "net.minecraft.client.renderer.block.FluidRenderer$Output",
+                    "net.minecraft.world.level.block.state.BlockState",
+                    "net.minecraft.world.level.material.FluidState"
             )
     );
 

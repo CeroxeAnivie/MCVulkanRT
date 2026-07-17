@@ -1,0 +1,122 @@
+package top.ceroxe.mcvulkanrt.renderer.rt.device;
+
+import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
+import top.ceroxe.mcvulkanrt.renderer.rt.RtSceneReadiness;
+import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtWorldTlasCache;
+
+/** Focused dependency-free checks for ordered GPU scene convergence. */
+public final class RtWorldSceneConvergencePolicySelfTest {
+    private RtWorldSceneConvergencePolicySelfTest() {
+    }
+
+    public static void main(String[] args) {
+        prioritizesSectionBlasAndWorldTlasGenerations();
+        isolatesInteractiveTerrainUrgencyFromStreaming();
+        discardsOnlyNonUrgentStaleStreamingCompletions();
+        System.out.println("RtWorldSceneConvergencePolicySelfTest passed");
+    }
+
+    private static void prioritizesSectionBlasAndWorldTlasGenerations() {
+        RtSceneReadiness sectionBlasPending = readiness(31L, 32L, 24, 18_000L);
+        require(
+                RtWorldSceneConvergencePolicy.shouldPrioritizeSceneConvergence(sectionBlasPending),
+                "section BLAS backlog must outrank another full-resolution frame"
+        );
+        RtSceneReadiness worldTlasPending = readiness(31L, 32L, 0, 0L);
+        require(
+                RtWorldSceneConvergencePolicy.shouldPrioritizeSceneConvergence(worldTlasPending),
+                "world TLAS publication must retain queue priority after BLAS completion"
+        );
+
+        RtSceneReadiness converged = readiness(32L, 32L, 0, 0L);
+        require(
+                !RtWorldSceneConvergencePolicy.shouldPrioritizeSceneConvergence(converged),
+                "a current immutable world must leave convergence mode"
+        );
+    }
+
+    private static RtSceneReadiness readiness(
+            long builtRevision,
+            long latestRevision,
+            int pendingSections,
+            long pendingTriangles
+    ) {
+        return new RtSceneReadiness(
+                true,
+                96,
+                96,
+                0,
+                96,
+                0,
+                pendingSections,
+                false,
+                pendingTriangles,
+                10_000L,
+                builtRevision,
+                latestRevision,
+                pendingSections > 0
+        );
+    }
+
+    private static void isolatesInteractiveTerrainUrgencyFromStreaming() {
+        RendererUpdateLoop.BacklogSnapshot emptyBacklog = RendererUpdateLoop.BacklogSnapshot.empty();
+        RendererUpdateLoop.BacklogSnapshot streamingBacklog =
+                new RendererUpdateLoop.BacklogSnapshot(8, 0, 2, 0, 4, 4, 32, 16, 384, 64, 128, 0L);
+
+        require(
+                VulkanRtDeviceContext.shouldForceWorldTlasForTerrainMutation(
+                        true,
+                        true,
+                        false,
+                        true,
+                        emptyBacklog
+                ),
+                "an isolated nearby block edit must request an urgent terrain generation"
+        );
+        require(
+                VulkanRtDeviceContext.shouldForceWorldTlasForTerrainMutation(
+                        true,
+                        false,
+                        false,
+                        false,
+                        emptyBacklog
+                ),
+                "an isolated section removal must urgently contract the terrain TLAS"
+        );
+        require(
+                !VulkanRtDeviceContext.shouldForceWorldTlasForTerrainMutation(
+                        true,
+                        true,
+                        true,
+                        true,
+                        emptyBacklog
+                ),
+                "chunk streaming must stay on the coalesced terrain path even when it carries mutation marks"
+        );
+        require(
+                !VulkanRtDeviceContext.shouldForceWorldTlasForTerrainMutation(
+                        true,
+                        false,
+                        false,
+                        false,
+                        streamingBacklog
+                ),
+                "terrain removal must not bypass unfinished renderer ownership"
+        );
+    }
+
+    private static void discardsOnlyNonUrgentStaleStreamingCompletions() {
+        require(RtWorldTlasCache.shouldDiscardStaleWorldTlasCompletion(true, false, true),
+                "stale streaming completions must not publish obsolete material generations");
+        require(!RtWorldTlasCache.shouldDiscardStaleWorldTlasCompletion(true, true, true),
+                "urgent interactive completions must remain bindable");
+        require(!RtWorldTlasCache.shouldDiscardStaleWorldTlasCompletion(true, false, false),
+                "first-front liveness must outrank streaming freshness");
+    }
+
+    private static void require(boolean condition, String message) {
+        if (!condition) {
+            throw new AssertionError(message);
+        }
+    }
+}

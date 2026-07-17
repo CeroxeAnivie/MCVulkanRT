@@ -208,7 +208,7 @@ primitive/particle/beam scene, dynamic MODEL BLAS/TLAS replacement-and-clear
 stress scene, GPU-only throughput scene, general stress scene,
 masked/cutout material stress scene, vanilla dynamic lighting / per-vertex
 lighting gradient scene, and fluid surface/drain stress scene without launching
-Minecraft. The GPU-only throughput gate is the normal way to verify 1000+
+Minecraft. The GPU-only throughput gate uses a fixed 500 FPS average/low
 RTCore dispatch capacity without CPU diagnostic readback distorting FPS.
 
 Optional Vulkan validation is an explicitly opt-in diagnostic mode. It writes
@@ -227,7 +227,7 @@ The logger validates layer/extension availability before creating the RT
 instance and fails closed when the requested layer is missing. If no log path
 is supplied, output is written to
 `%USERPROFILE%\.mcvulkanrt\logs\vulkan-validation-<timestamp>.jsonl`.
-Enable this mode for micro/stress correctness runs, not for the 1000+ FPS
+Enable this mode for micro/stress correctness runs, not for the 500 FPS GPU-only
 throughput gate.
 
 Deploy the remapped jar to the local HMCL test version:

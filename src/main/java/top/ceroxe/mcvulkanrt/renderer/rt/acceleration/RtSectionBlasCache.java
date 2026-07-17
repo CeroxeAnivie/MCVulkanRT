@@ -68,8 +68,20 @@ public final class RtSectionBlasCache implements AutoCloseable {
     private static final int DEFAULT_MAX_ASYNC_BUILD_SECTIONS_IN_FLIGHT = 512;
     private static final long DEFAULT_MAX_ASYNC_BUILD_BYTES_IN_FLIGHT = 1024L * 1024L * 1024L;
     private static final int BACKGROUND_ASYNC_BUILD_CAPACITY_DIVISOR = 4;
-    private static final int BACKGROUND_SUBMISSION_MAX_SECTIONS = 8;
-    private static final long BACKGROUND_SUBMISSION_MAX_TRIANGLES = 96_000L;
+    private static final int ACTIVE_TLAS_INSTANCE_CACHE_MAX_ENTRIES = 65_536;
+    /*
+     * Source lookahead admits work before it becomes the next immutable
+     * successor. Once that work is promoted, the single recording executor
+     * cannot merge its already-admitted tiny batches; an 8-section cap then
+     * limits visible terrain convergence to roughly one small recording at a
+     * time. Keep a bounded preemptible background window large enough to cover
+     * one complete 64-section successor while amortizing command recording and
+     * Vulkan submission for an RTX-class device.
+     * Foreground ownership, adaptive frame limits and the async-capacity
+     * reservation remain the hard latency and memory boundaries.
+     */
+    private static final int BACKGROUND_SUBMISSION_MAX_SECTIONS = 32;
+    private static final long BACKGROUND_SUBMISSION_MAX_TRIANGLES = 384_000L;
     private static final long TARGET_BUILD_NANOS = 4_000_000L;
     private static final long HIGH_BUILD_NANOS = 8_000_000L;
     private static final int MIN_ADAPTIVE_BUILDS_PER_FRAME = 1;
@@ -209,6 +221,8 @@ public final class RtSectionBlasCache implements AutoCloseable {
      * in every mixed TLAS built while the atomic successor is still incomplete.
      */
     private final Set<SectionKey> deferredEmptySectionRemovals = new HashSet<>();
+    /** Interactive topology edits preempt streaming without bypassing global memory limits. */
+    private final Set<SectionKey> interactiveBuildPrioritySectionKeys = new LinkedHashSet<>();
     private Set<SectionKey> authoritativeForegroundSectionKeys = Set.of();
     private Set<SectionKey> buildPrioritySectionKeys = Set.of();
     private long sourceMeshMembershipRevision;
@@ -217,6 +231,9 @@ public final class RtSectionBlasCache implements AutoCloseable {
     private long authoritativeForegroundMembershipRevision;
     private ActiveViewSnapshot cachedActiveView = ActiveViewSnapshot.empty();
     private List<ActiveInstanceIdentity> activeInstanceIdentities = List.of();
+    private final Map<Object, ActiveInstanceIdentity> activeIdentityCache = new HashMap<>();
+    private final Map<ActiveInstanceIdentity, RtAccelerationStructure.TlasInstance> activeTlasInstanceCache =
+            new LinkedHashMap<>();
     private final RtMaterialState.Composer materialComposer = new RtMaterialState.Composer();
     /*
      * A world-TLAS scheduler may query readiness many times between actual
@@ -602,6 +619,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
             }
             sectionSourceMeshes.clear();
             deferredEmptySectionRemovals.clear();
+            interactiveBuildPrioritySectionKeys.clear();
             residentSectionKeys.clear();
             sectionGeometryGenerations.clear();
             desiredSectionContentRevisions.clear();
@@ -649,7 +667,11 @@ public final class RtSectionBlasCache implements AutoCloseable {
             } else if (!desiredSectionContentRevisions.containsKey(mesh.key())) {
                 desiredSectionContentRevisions.put(mesh.key(), 0L);
             }
-            desiredSectionSourceFlags.put(mesh.key(), sourceFlags.getOrDefault(mesh.key(), 0));
+            int meshSourceFlags = sourceFlags.getOrDefault(mesh.key(), 0);
+            desiredSectionSourceFlags.put(mesh.key(), meshSourceFlags);
+            if (interactiveTopologySource(meshSourceFlags)) {
+                interactiveBuildPrioritySectionKeys.add(mesh.key());
+            }
             firstFrontFlightRecorder.record(
                     "cpuGeneration",
                     mesh.key(),
@@ -978,12 +1000,18 @@ public final class RtSectionBlasCache implements AutoCloseable {
     }
 
     public synchronized String summary(String name) {
+        /*
+         * Diagnostics observe the last renderer-owned publication. They must
+         * never trigger admission, FarField reconciliation, sorting, or scene
+         * revision changes merely because a log line was requested.
+         */
+        ActiveViewSnapshot activeView = cachedActiveView;
         return name
                 + "{cachedSections=" + sections.size()
-                + ", activeViewSections=" + activeViewSnapshot().coveredSectionKeys().size()
-                + ", activeBaseInstances=" + activeViewSnapshot().baseEntries().size()
-                + ", activeFarFieldInstances=" + activeViewSnapshot().farFieldCells().size()
-                + ", uncoveredViewSections=" + activeViewSnapshot().uncoveredSections()
+                + ", activeViewSections=" + activeView.coveredSectionKeys().size()
+                + ", activeBaseInstances=" + activeView.baseEntries().size()
+                + ", activeFarFieldInstances=" + activeView.farFieldCells().size()
+                + ", uncoveredViewSections=" + activeView.uncoveredSections()
                 + ", requestedViewSections=" + viewState.visibleSectionKeys().size()
                 + ", authoritativeView=" + viewState.authoritative()
                 + ", viewRevision=" + viewState.revision()
@@ -1031,6 +1059,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
                 + ", removedSections=" + removedSections
                 + ", emptyMeshes=" + emptyMeshes
                 + ", deferredEmptySectionRemovals=" + deferredEmptySectionRemovals.size()
+                + ", interactivePrioritySections=" + interactiveBuildPrioritySectionKeys.size()
                 + ", cachedTriangles=" + cachedTriangles
                 + ", cachedBlasBytes=" + cachedBlasBytes
                 + ", cachedSourceMeshBytes=" + cachedSourceMeshBytes
@@ -1203,36 +1232,14 @@ public final class RtSectionBlasCache implements AutoCloseable {
         }
         tlasBuildInputCacheMisses++;
         recordTlasBuildInputCacheMiss(cacheMissMask);
-        List<RtAccelerationStructure.TlasInstance> instances = new ArrayList<>(
-                activeView.baseEntries().size() + activeView.farFieldCells().size()
-        );
+        List<RtAccelerationStructure.TlasInstance> instances = activeView.instances();
         for (Map.Entry<SectionKey, RtAccelerationStructure> entry : activeView.baseEntries()) {
-            Integer materialSlot = materialState.slotFor(entry.getKey());
-            if (materialSlot == null) {
-                throw new IllegalStateException("missing RT section material slot for " + entry.getKey());
-            }
-            instances.add(RtAccelerationStructure.TlasInstance.section(
-                    entry.getKey(),
-                    entry.getValue().deviceAddress(),
-                    materialSlot
-            ));
             RtSceneMaterialTable.SectionMaterial material = sectionMaterials.get(entry.getKey());
             if (material == null) {
                 throw new IllegalStateException("missing RT section material for " + entry.getKey());
             }
         }
-        int farFieldMaterialSlotOffset = materialState.slotCount();
-        for (RtFarFieldBlasCache.ActiveCell farFieldCell : activeView.farFieldCells()) {
-            RtFarFieldProxyMeshBuilder.ProxyMesh proxyMesh = farFieldCell.proxyMesh();
-            instances.add(new RtAccelerationStructure.TlasInstance(
-                    farFieldCell.blas().deviceAddress(),
-                    proxyMesh.originBlockX(),
-                    proxyMesh.originBlockY(),
-                    proxyMesh.originBlockZ(),
-                    Math.addExact(farFieldMaterialSlotOffset, farFieldCell.materialSlot())
-            ));
-        }
-        int instanceLayoutHash = sectionInstanceLayoutHash(instances, activeView.coveredSectionKeys());
+        int instanceLayoutHash = activeView.instanceLayoutHash();
         RtSceneMaterialTable.Snapshot previousComposedMaterialSnapshot = materialComposer.current();
         RtSceneMaterialTable.Snapshot baseMaterialSnapshot = materialState.snapshot(materialRevision, instanceLayoutHash);
         RtSceneMaterialTable.Snapshot farFieldMaterialSnapshot = farFieldBlasCache.materialSnapshot(materialRevision);
@@ -1484,6 +1491,12 @@ public final class RtSectionBlasCache implements AutoCloseable {
             );
             activeViewFarFieldMicros += (System.nanoTime() - stageStartNanos) / 1_000L;
             cachedActiveViewMaterialRevision = materialRevision;
+            cachedActiveView = cachedActiveView.withTlasInstances(tlasInstancesForActiveView(
+                    cachedActiveView.baseEntries(),
+                    cachedActiveView.farFieldCells(),
+                    activeInstanceIdentities,
+                    cachedActiveView.coveredSectionKeys()
+            ));
             activeViewMaterialInvalidations++;
             maybeLogActiveViewWindow();
             return cachedActiveView;
@@ -1544,7 +1557,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
             if (materialSlot == null) {
                 throw new IllegalStateException("missing RT section material slot for " + entry.getKey());
             }
-            nextIdentities.add(new ActiveInstanceIdentity(
+            nextIdentities.add(cachedActiveInstanceIdentity(
                     entry.getKey(),
                     entry.getValue().deviceAddress(),
                     materialSlot
@@ -1553,21 +1566,20 @@ public final class RtSectionBlasCache implements AutoCloseable {
         }
         int farFieldMaterialSlotOffset = materialState.slotCount();
         for (RtFarFieldBlasCache.ActiveCell farFieldCell : farFieldCells) {
-            nextIdentities.add(new ActiveInstanceIdentity(
+            nextIdentities.add(cachedActiveInstanceIdentity(
                     farFieldCell.cell().key(),
                     farFieldCell.blas().deviceAddress(),
                     Math.addExact(farFieldMaterialSlotOffset, farFieldCell.materialSlot())
             ));
             coveredSectionKeys.addAll(farFieldCell.cell().sourceSections());
         }
+        coveredSectionKeys = RendererViewState.canonicalSectionKeys(coveredSectionKeys);
         List<ActiveInstanceIdentity> immutableIdentities = List.copyOf(nextIdentities);
         if (!immutableIdentities.equals(activeInstanceIdentities)) {
             if (RtTakeoverTimeline.edgeLoggingEnabled()) {
-                Set<ActiveInstanceIdentity> previousIdentities = Set.copyOf(activeInstanceIdentities);
-                Set<ActiveInstanceIdentity> currentIdentities = Set.copyOf(immutableIdentities);
                 activeViewIdentityChanges++;
-                activeViewIdentityAdded += differenceCount(currentIdentities, previousIdentities);
-                activeViewIdentityRemoved += differenceCount(previousIdentities, currentIdentities);
+                activeViewIdentityAdded += differenceCount(immutableIdentities, activeInstanceIdentities);
+                activeViewIdentityRemoved += differenceCount(activeInstanceIdentities, immutableIdentities);
             }
             activeInstanceIdentities = immutableIdentities;
             sceneRevision++;
@@ -1580,11 +1592,19 @@ public final class RtSectionBlasCache implements AutoCloseable {
                 coveredSectionKeys
         );
         activeViewCoverageMicros += (System.nanoTime() - stageStartNanos) / 1_000L;
+        ActiveViewTlasInstances tlasInstances = tlasInstancesForActiveView(
+                baseEntries,
+                farFieldCells,
+                immutableIdentities,
+                coveredSectionKeys
+        );
         cachedActiveView = new ActiveViewSnapshot(
                 baseEntries,
                 farFieldCells,
                 admission.farFieldCells(),
                 coveredSectionKeys,
+                tlasInstances.instances(),
+                tlasInstances.instanceLayoutHash(),
                 uncoveredSections
         );
         cachedActiveViewGeometryRevision = geometryRevision;
@@ -1594,6 +1614,120 @@ public final class RtSectionBlasCache implements AutoCloseable {
         cachedAdmissionRequiresView = admissionRequiresView;
         maybeLogActiveViewWindow();
         return cachedActiveView;
+    }
+
+    private ActiveViewTlasInstances tlasInstancesForActiveView(
+            List<Map.Entry<SectionKey, RtAccelerationStructure>> baseEntries,
+            List<RtFarFieldBlasCache.ActiveCell> farFieldCells,
+            List<ActiveInstanceIdentity> activeIdentities,
+            List<SectionKey> coveredSectionKeys
+    ) {
+        List<RtAccelerationStructure.TlasInstance> instances = new ArrayList<>(
+                baseEntries.size() + farFieldCells.size()
+        );
+        int identityIndex = 0;
+        for (Map.Entry<SectionKey, RtAccelerationStructure> entry : baseEntries) {
+            ActiveInstanceIdentity identity = activeIdentities.get(identityIndex++);
+            Integer materialSlot = materialState.slotFor(entry.getKey());
+            if (materialSlot == null) {
+                throw new IllegalStateException("missing RT section material slot for " + entry.getKey());
+            }
+            instances.add(cachedSectionTlasInstance(
+                    identity,
+                    entry.getKey(),
+                    entry.getValue().deviceAddress(),
+                    materialSlot
+            ));
+        }
+        int farFieldMaterialSlotOffset = materialState.slotCount();
+        for (RtFarFieldBlasCache.ActiveCell farFieldCell : farFieldCells) {
+            ActiveInstanceIdentity identity = activeIdentities.get(identityIndex++);
+            RtFarFieldProxyMeshBuilder.ProxyMesh proxyMesh = farFieldCell.proxyMesh();
+            instances.add(cachedFarFieldTlasInstance(
+                    identity,
+                    farFieldCell.blas().deviceAddress(),
+                    proxyMesh.originBlockX(),
+                    proxyMesh.originBlockY(),
+                    proxyMesh.originBlockZ(),
+                    Math.addExact(farFieldMaterialSlotOffset, farFieldCell.materialSlot())
+            ));
+        }
+        if (identityIndex != activeIdentities.size()) {
+            throw new IllegalStateException("active TLAS identity count must match emitted instances");
+        }
+        if (activeTlasInstanceCache.size() > ACTIVE_TLAS_INSTANCE_CACHE_MAX_ENTRIES) {
+            /*
+             * The cache is an allocation throttle, not a lifetime owner. Clear
+             * the advisory table rather than retaining a travelled-through
+             * world's stale identities indefinitely; the next frame will
+             * repopulate only the active immutable instances.
+             */
+            activeTlasInstanceCache.clear();
+            activeIdentityCache.clear();
+        }
+        List<RtAccelerationStructure.TlasInstance> immutableInstances = List.copyOf(instances);
+        return new ActiveViewTlasInstances(
+                immutableInstances,
+                sectionInstanceLayoutHash(immutableInstances, coveredSectionKeys)
+        );
+    }
+
+    private ActiveInstanceIdentity cachedActiveInstanceIdentity(
+            Object key,
+            long blasDeviceAddress,
+            int materialSlot
+    ) {
+        ActiveInstanceIdentity cached = activeIdentityCache.get(key);
+        if (cached != null
+                && cached.blasDeviceAddress() == blasDeviceAddress
+                && cached.materialSlot() == materialSlot) {
+            return cached;
+        }
+        ActiveInstanceIdentity created = new ActiveInstanceIdentity(key, blasDeviceAddress, materialSlot);
+        activeIdentityCache.put(key, created);
+        return created;
+    }
+
+    private RtAccelerationStructure.TlasInstance cachedSectionTlasInstance(
+            ActiveInstanceIdentity identity,
+            SectionKey sectionKey,
+            long blasDeviceAddress,
+            int materialSlot
+    ) {
+        RtAccelerationStructure.TlasInstance instance = activeTlasInstanceCache.get(identity);
+        if (instance != null) {
+            return instance;
+        }
+        RtAccelerationStructure.TlasInstance created = RtAccelerationStructure.TlasInstance.section(
+                sectionKey,
+                blasDeviceAddress,
+                materialSlot
+        );
+        activeTlasInstanceCache.put(identity, created);
+        return created;
+    }
+
+    private RtAccelerationStructure.TlasInstance cachedFarFieldTlasInstance(
+            ActiveInstanceIdentity identity,
+            long blasDeviceAddress,
+            float originBlockX,
+            float originBlockY,
+            float originBlockZ,
+            int materialSlot
+    ) {
+        RtAccelerationStructure.TlasInstance instance = activeTlasInstanceCache.get(identity);
+        if (instance != null) {
+            return instance;
+        }
+        RtAccelerationStructure.TlasInstance created = new RtAccelerationStructure.TlasInstance(
+                blasDeviceAddress,
+                originBlockX,
+                originBlockY,
+                originBlockZ,
+                materialSlot
+        );
+        activeTlasInstanceCache.put(identity, created);
+        return created;
     }
 
     public static RendererViewState physicalAdmissionView(
@@ -1777,12 +1911,22 @@ public final class RtSectionBlasCache implements AutoCloseable {
                 && !sameAdmissionInputs(cachedAdmissionViewState, viewState);
     }
 
-    private static int differenceCount(Set<?> left, Set<?> right) {
+    private static int differenceCount(List<ActiveInstanceIdentity> left, List<ActiveInstanceIdentity> right) {
         int count = 0;
-        for (Object value : left) {
-            if (!right.contains(value)) {
+        int leftIndex = 0;
+        int rightIndex = 0;
+        while (leftIndex < left.size()) {
+            ActiveInstanceIdentity leftIdentity = left.get(leftIndex);
+            while (rightIndex < right.size()
+                    && right.get(rightIndex).materialSlot() < leftIdentity.materialSlot()) {
+                rightIndex++;
+            }
+            if (rightIndex >= right.size()
+                    || right.get(rightIndex).materialSlot() != leftIdentity.materialSlot()
+                    || !right.get(rightIndex).equals(leftIdentity)) {
                 count++;
             }
+            leftIndex++;
         }
         return count;
     }
@@ -1978,10 +2122,9 @@ public final class RtSectionBlasCache implements AutoCloseable {
         if (!viewState.authoritative()) {
             return 0;
         }
-        Set<SectionKey> covered = Set.copyOf(coveredSectionKeys);
         int uncovered = 0;
         for (SectionKey visibleSectionKey : viewState.visibleSectionKeys()) {
-            if (!covered.contains(visibleSectionKey)) {
+            if (!RendererViewState.containsCanonicalSection(coveredSectionKeys, visibleSectionKey)) {
                 uncovered++;
             }
         }
@@ -2033,6 +2176,39 @@ public final class RtSectionBlasCache implements AutoCloseable {
                 pendingSectionBuildTriangles(),
                 Math.addExact(cachedTriangles, farFieldBlasCache.activeTriangles())
         );
+    }
+
+    /**
+     * Proves that interactive topology targets are represented by live BLAS ownership.
+     * The device uses this before bypassing streaming TLAS coalescing, so urgency
+     * can never be consumed by a rebuild that still references pre-edit geometry.
+     */
+    public synchronized boolean matchesActiveContentTargets(
+            Map<SectionKey, Long> expectedPresentRevisions,
+            Set<SectionKey> expectedAbsentSections
+    ) {
+        Objects.requireNonNull(expectedPresentRevisions, "expectedPresentRevisions");
+        Objects.requireNonNull(expectedAbsentSections, "expectedAbsentSections");
+        if (!Collections.disjoint(expectedPresentRevisions.keySet(), expectedAbsentSections)) {
+            throw new IllegalArgumentException("interactive terrain targets must be disjoint");
+        }
+        for (Map.Entry<SectionKey, Long> target : expectedPresentRevisions.entrySet()) {
+            if (target.getValue() < 0L) {
+                throw new IllegalArgumentException("interactive content revisions must not be negative");
+            }
+            Long activeRevision = activeSectionContentRevisions.get(target.getKey());
+            if (!sections.containsKey(target.getKey())
+                    || activeRevision == null
+                    || activeRevision < target.getValue()) {
+                return false;
+            }
+        }
+        for (SectionKey key : expectedAbsentSections) {
+            if (sections.containsKey(Objects.requireNonNull(key, "expected absent section"))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -2095,6 +2271,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
             sourceMeshMaterials.clear();
             sectionSourceMeshes.clear();
             deferredEmptySectionRemovals.clear();
+            interactiveBuildPrioritySectionKeys.clear();
             residentSectionKeys.clear();
             cachedActiveSectionContentRevisions = Map.of();
             cachedContentRevisionView = ActiveViewSnapshot.empty();
@@ -2121,14 +2298,21 @@ public final class RtSectionBlasCache implements AutoCloseable {
             invalidatePendingAsyncBuild(mesh.key());
             emptyMeshes++;
             pendingBuilds.cancel(mesh.key());
+            int effectiveSourceFlags = desiredSectionSourceFlags.getOrDefault(mesh.key(), 0);
+            if (interactiveBuildPrioritySectionKeys.contains(mesh.key())) {
+                /* Preserve interactive authority across a later streaming snapshot of the same target. */
+                effectiveSourceFlags |= SceneUpdateBatch.SOURCE_BLOCK_MUTATION;
+            }
             if (deferEmptySectionRemoval(
                     sections.containsKey(mesh.key()),
-                    retainedPresentationSectionKeys.contains(mesh.key())
+                    retainedPresentationSectionKeys.contains(mesh.key()),
+                    effectiveSourceFlags
             )) {
                 deferredEmptySectionRemovals.add(mesh.key());
                 return;
             }
             deferredEmptySectionRemovals.remove(mesh.key());
+            interactiveBuildPrioritySectionKeys.remove(mesh.key());
             removeSection(mesh.key());
             return;
         }
@@ -2184,7 +2368,9 @@ public final class RtSectionBlasCache implements AutoCloseable {
         );
         invalidatePendingAsyncBuild(mesh.key());
         pendingBuilds.cancel(mesh.key());
+        promoteCompatibleActiveContentRevision(mesh.key());
         if (material.equals(sectionMaterials.get(mesh.key()))) {
+            interactiveBuildPrioritySectionKeys.remove(mesh.key());
             return true;
         }
         recordSourceMesh(mesh, false, true);
@@ -2192,7 +2378,33 @@ public final class RtSectionBlasCache implements AutoCloseable {
         sectionMaterials.put(mesh.key(), material);
         updateMaterialSlot(mesh.key(), material);
         materialRevision++;
+        interactiveBuildPrioritySectionKeys.remove(mesh.key());
         return true;
+    }
+
+    private void promoteCompatibleActiveContentRevision(SectionKey key) {
+        Long desiredRevision = desiredSectionContentRevisions.get(key);
+        Long activeRevision = activeSectionContentRevisions.get(key);
+        if (desiredRevision == null || activeRevision == null) {
+            throw new IllegalStateException("compatible resident section is missing content ownership: " + key);
+        }
+        if (desiredRevision <= activeRevision) {
+            return;
+        }
+
+        activeSectionContentRevisions.put(key, desiredRevision);
+        cachedContentRevisionSceneRevision = -1L;
+        cachedTlasBuildInput = null;
+        if (interactiveBuildPrioritySectionKeys.contains(key)
+                || interactiveTopologySource(desiredSectionSourceFlags.getOrDefault(key, 0))) {
+            /*
+             * A material-compatible block edit keeps the same BLAS address, but
+             * its content revision still has to cross the atomic world-scene
+             * publication boundary. Advance the publication generation so the
+             * urgent TLAS transaction cannot be mistaken for an unchanged scene.
+             */
+            sceneRevision = Math.incrementExact(sceneRevision);
+        }
     }
 
     private static RtSceneMaterialTable.SectionMaterial materialForMesh(
@@ -2555,7 +2767,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
             long trianglesSubmittedInPass,
             Set<SectionKey> foregroundSectionKeys
     ) {
-        boolean foregroundSubmission = pendingBuilds.hasPreferred(foregroundSectionKeys);
+        boolean foregroundSubmission = hasPendingPriorityBuilds(foregroundSectionKeys);
         AdaptiveBuildBudget.Limits submissionLimits = submissionLimits(limits, foregroundSubmission);
         int remainingBuilds = Math.min(
                 submissionLimits.maxBuilds(),
@@ -2565,11 +2777,29 @@ public final class RtSectionBlasCache implements AutoCloseable {
                 remainingBuilds,
                 maxAsyncBuildSectionsInFlight - pendingAsyncRetainedSectionCount()
         );
+        if (!foregroundSubmission) {
+            remainingBuilds = Math.min(
+                    remainingBuilds,
+                    remainingBackgroundCapacity(
+                            maxAsyncBuildSectionsInFlight,
+                            pendingBackgroundRetainedSectionCount()
+                    )
+            );
+        }
         long remainingTriangles = Math.min(
                 submissionLimits.maxTriangles(),
                 limits.maxTriangles() - trianglesSubmittedInPass
         );
         long remainingBytes = maxAsyncBuildBytesInFlight - pendingAsyncRetainedBuildBytes();
+        if (!foregroundSubmission) {
+            remainingBytes = Math.min(
+                    remainingBytes,
+                    remainingBackgroundCapacity(
+                            maxAsyncBuildBytesInFlight,
+                            pendingBackgroundRetainedBuildBytes()
+                    )
+            );
+        }
         if (remainingBuilds <= 0 || remainingTriangles <= 0L || remainingBytes <= 0L) {
             return List.of();
         }
@@ -2578,7 +2808,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
         long trianglesInBatch = 0L;
         long bytesInBatch = 0L;
         while (buildBatch.size() < remainingBuilds) {
-            if (foregroundSubmission && !pendingBuilds.hasPreferred(foregroundSectionKeys)) {
+            if (foregroundSubmission && !hasPendingPriorityBuilds(foregroundSectionKeys)) {
                 break;
             }
             SectionTriangleMesh mesh = pendingBuilds.pollNext(
@@ -2588,6 +2818,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
                     remainingTriangles,
                     bytesInBatch,
                     remainingBytes,
+                    interactiveBuildPrioritySectionKeys,
                     foregroundSectionKeys
             );
             if (mesh == null) {
@@ -2789,6 +3020,9 @@ public final class RtSectionBlasCache implements AutoCloseable {
         totalTrianglesBuilt += mesh.triangleCount();
         geometryRevision++;
         materialRevision++;
+        if (contentRevision == desiredSectionContentRevisions.getOrDefault(key, -1L)) {
+            interactiveBuildPrioritySectionKeys.remove(key);
+        }
         releaseCompletedSourceMesh(mesh);
         trimSourceMeshesUntilWithinBudget(null);
         evictCachedSectionsUntilWithinBudget(key);
@@ -2989,7 +3223,21 @@ public final class RtSectionBlasCache implements AutoCloseable {
     }
 
     public static boolean deferEmptySectionRemoval(boolean activeBlasPresent, boolean retainedByPresentation) {
-        return activeBlasPresent && retainedByPresentation;
+        return deferEmptySectionRemoval(activeBlasPresent, retainedByPresentation, 0);
+    }
+
+    public static boolean deferEmptySectionRemoval(
+            boolean activeBlasPresent,
+            boolean retainedByPresentation,
+            int sourceFlags
+    ) {
+        return activeBlasPresent
+                && retainedByPresentation
+                && !interactiveTopologySource(sourceFlags);
+    }
+
+    private static boolean interactiveTopologySource(int sourceFlags) {
+        return (sourceFlags & SceneUpdateBatch.SOURCE_BLOCK_MUTATION) != 0;
     }
 
     private void releaseUnretainedEmptySections() {
@@ -3041,6 +3289,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
         desiredSectionContentRevisions.remove(key);
         activeSectionContentRevisions.remove(key);
         desiredSectionSourceFlags.remove(key);
+        interactiveBuildPrioritySectionKeys.remove(key);
         sectionMaterialGenerations.remove(key);
         if (sourceRemoved) {
             cachedRendererViewRevision = -1L;
@@ -3363,7 +3612,12 @@ public final class RtSectionBlasCache implements AutoCloseable {
     }
 
     private boolean hasPendingForegroundBuilds() {
-        return pendingBuilds.hasPreferred(buildPrioritySectionKeys);
+        return hasPendingPriorityBuilds(buildPrioritySectionKeys);
+    }
+
+    private boolean hasPendingPriorityBuilds(Set<SectionKey> foregroundSectionKeys) {
+        return pendingBuilds.hasPreferred(interactiveBuildPrioritySectionKeys)
+                || pendingBuilds.hasPreferred(foregroundSectionKeys);
     }
 
     private boolean hasIncompleteForegroundCoverage() {
@@ -3539,6 +3793,13 @@ public final class RtSectionBlasCache implements AutoCloseable {
         return Math.max(1, capacity / BACKGROUND_ASYNC_BUILD_CAPACITY_DIVISOR);
     }
 
+    public static int remainingBackgroundCapacity(int capacity, int retained) {
+        if (retained < 0) {
+            throw new IllegalArgumentException("retained capacity must not be negative");
+        }
+        return Math.max(0, backgroundCapacity(capacity) - retained);
+    }
+
     public static int effectiveSubmissionWindow(int configuredCapacity, int orderedQueueCount) {
         if (configuredCapacity <= 0) {
             throw new IllegalArgumentException("configuredCapacity must be positive");
@@ -3559,7 +3820,8 @@ public final class RtSectionBlasCache implements AutoCloseable {
         if (capacity <= 0) {
             throw new IllegalArgumentException("capacity must be positive");
         }
-        return 1;
+        /* Two 32-section batches exactly cover one immutable successor delta. */
+        return Math.min(2, backgroundCapacity(capacity));
     }
 
     public static long backgroundCapacity(long capacity) {
@@ -3567,6 +3829,13 @@ public final class RtSectionBlasCache implements AutoCloseable {
             throw new IllegalArgumentException("capacity must be positive");
         }
         return Math.max(1L, capacity / BACKGROUND_ASYNC_BUILD_CAPACITY_DIVISOR);
+    }
+
+    public static long remainingBackgroundCapacity(long capacity, long retained) {
+        if (retained < 0L) {
+            throw new IllegalArgumentException("retained capacity must not be negative");
+        }
+        return Math.max(0L, backgroundCapacity(capacity) - retained);
     }
 
     private int pendingBackgroundBuildBatchCount() {
@@ -5015,7 +5284,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
 
         public TlasBuildInput {
             viewState = Objects.requireNonNull(viewState, "viewState");
-            sectionKeys = List.copyOf(sectionKeys);
+            sectionKeys = RendererViewState.canonicalSectionKeys(sectionKeys);
             sectionContentRevisions = Map.copyOf(Objects.requireNonNull(
                     sectionContentRevisions,
                     "sectionContentRevisions"
@@ -5025,11 +5294,16 @@ public final class RtSectionBlasCache implements AutoCloseable {
             if (revision < 0L || resourceRevision < 0L || materialRevision < 0L) {
                 throw new IllegalArgumentException("scene and resource revisions must not be negative");
             }
-            if (new java.util.HashSet<>(sectionKeys).size() != sectionKeys.size()) {
-                throw new IllegalArgumentException("section coverage keys must not contain duplicates");
+            if (!RendererViewState.isCanonicalSectionKeyList(sectionKeys)) {
+                throw new IllegalArgumentException("section coverage keys must be canonical and duplicate-free");
             }
-            if (!sectionContentRevisions.keySet().equals(Set.copyOf(sectionKeys))) {
-                throw new IllegalArgumentException("section content revisions must exactly cover section keys");
+            if (sectionContentRevisions.size() != sectionKeys.size()) {
+                throw new IllegalArgumentException("section content revision count must match section keys");
+            }
+            for (SectionKey sectionKey : sectionKeys) {
+                if (!sectionContentRevisions.containsKey(sectionKey)) {
+                    throw new IllegalArgumentException("section content revisions must exactly cover section keys");
+                }
             }
             if (!instances.isEmpty() && materialSnapshot.sectionCount() == 0) {
                 throw new IllegalArgumentException("TLAS instances require at least one material slot");
@@ -5106,6 +5380,8 @@ public final class RtSectionBlasCache implements AutoCloseable {
             List<RtFarFieldBlasCache.ActiveCell> farFieldCells,
             List<RtSectionInstanceAdmission.FarFieldCell> admittedFarFieldCells,
             List<SectionKey> coveredSectionKeys,
+            List<RtAccelerationStructure.TlasInstance> instances,
+            int instanceLayoutHash,
             int uncoveredSections
     ) {
         private ActiveViewSnapshot {
@@ -5113,16 +5389,42 @@ public final class RtSectionBlasCache implements AutoCloseable {
             farFieldCells = List.copyOf(farFieldCells);
             admittedFarFieldCells = List.copyOf(admittedFarFieldCells);
             coveredSectionKeys = List.copyOf(coveredSectionKeys);
-            if (new java.util.HashSet<>(coveredSectionKeys).size() != coveredSectionKeys.size()) {
-                throw new IllegalArgumentException("active Base/FarField coverage must not overlap");
+            instances = List.copyOf(instances);
+            if (!RendererViewState.isCanonicalSectionKeyList(coveredSectionKeys)) {
+                throw new IllegalArgumentException("active Base/FarField coverage must be canonical and duplicate-free");
+            }
+            int instanceCount = baseEntries.size() + farFieldCells.size();
+            if (instances.size() != instanceCount) {
+                throw new IllegalArgumentException("active TLAS instance count must match Base/FarField entries");
             }
             if (uncoveredSections < 0) {
                 throw new IllegalArgumentException("active view uncovered section count must not be negative");
             }
         }
 
+        private ActiveViewSnapshot withTlasInstances(ActiveViewTlasInstances tlasInstances) {
+            return new ActiveViewSnapshot(
+                    baseEntries,
+                    farFieldCells,
+                    admittedFarFieldCells,
+                    coveredSectionKeys,
+                    tlasInstances.instances(),
+                    tlasInstances.instanceLayoutHash(),
+                    uncoveredSections
+            );
+        }
+
         private static ActiveViewSnapshot empty() {
-            return new ActiveViewSnapshot(List.of(), List.of(), List.of(), List.of(), 0);
+            return new ActiveViewSnapshot(List.of(), List.of(), List.of(), List.of(), List.of(), 0, 0);
+        }
+    }
+
+    private record ActiveViewTlasInstances(
+            List<RtAccelerationStructure.TlasInstance> instances,
+            int instanceLayoutHash
+    ) {
+        private ActiveViewTlasInstances {
+            instances = List.copyOf(instances);
         }
     }
 

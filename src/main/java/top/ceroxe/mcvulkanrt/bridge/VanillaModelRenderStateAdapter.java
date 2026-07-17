@@ -44,6 +44,8 @@ public final class VanillaModelRenderStateAdapter {
      */
     private static final ThreadLocal<ArrayDeque<PoseStack>> WORLD_POSE_STACKS =
             ThreadLocal.withInitial(ArrayDeque::new);
+    private static final ThreadLocal<ArrayDeque<Matrix4f>> MATRIX_SCRATCHES =
+            ThreadLocal.withInitial(ArrayDeque::new);
 
     private VanillaModelRenderStateAdapter() {
     }
@@ -637,17 +639,30 @@ public final class VanillaModelRenderStateAdapter {
         if (!destination.isEmpty()) {
             throw new IllegalStateException("reused world pose stack must be at its root frame");
         }
-        Matrix4f objectToCamera = new Matrix4f(Objects.requireNonNull(submitPrefix, "submitPrefix"))
-                .mul(Objects.requireNonNull(submitPose, "submitPose").pose());
-        Matrix4f objectToWorld = objectToWorld(
-                objectToCamera,
-                cameraPosition,
-                viewRotationMatrix,
-                new Matrix4f(),
-                transformSpace
-        );
         destination.setIdentity();
-        destination.mulPose(objectToWorld);
+        destination.translate(
+                finiteFloat(cameraPosition.x, "cameraPosition.x"),
+                finiteFloat(cameraPosition.y, "cameraPosition.y"),
+                finiteFloat(cameraPosition.z, "cameraPosition.z")
+        );
+        if (Objects.requireNonNull(transformSpace, "transformSpace")
+                == SubmitTransformSpace.MODEL_VIEW_RELATIVE) {
+            Matrix4f cameraToWorld = acquireMatrixScratch().set(Objects.requireNonNull(
+                    viewRotationMatrix,
+                    "viewRotationMatrix"
+            ));
+            try {
+                float determinant = cameraToWorld.determinant();
+                if (!Float.isFinite(determinant) || Math.abs(determinant) < 1.0E-8F) {
+                    throw new IllegalArgumentException("camera view rotation matrix must be invertible");
+                }
+                destination.mulPose(cameraToWorld.invert());
+            } finally {
+                releaseMatrixScratch(cameraToWorld);
+            }
+        }
+        destination.mulPose(Objects.requireNonNull(submitPrefix, "submitPrefix"));
+        destination.mulPose(Objects.requireNonNull(submitPose, "submitPose").pose());
     }
 
     private static Matrix4f objectToWorld(
@@ -697,6 +712,15 @@ public final class VanillaModelRenderStateAdapter {
         }
         pose.setIdentity();
         WORLD_POSE_STACKS.get().offerFirst(pose);
+    }
+
+    private static Matrix4f acquireMatrixScratch() {
+        Matrix4f matrix = MATRIX_SCRATCHES.get().pollFirst();
+        return matrix == null ? new Matrix4f() : matrix;
+    }
+
+    private static void releaseMatrixScratch(Matrix4f matrix) {
+        MATRIX_SCRATCHES.get().offerFirst(Objects.requireNonNull(matrix, "matrix").identity());
     }
 
     static DynamicMeshAsset asset(ModelPart.Cube cube) {

@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
+import net.minecraft.core.SectionPos;
 import org.joml.Quaternionf;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
@@ -25,6 +26,8 @@ public final class RenderObservationHooksSelfTest {
     }
 
     public static void main(String[] args) {
+        admitsPlayerMutationWithoutBootstrapSourceTicket();
+        retainsResidentOffCameraMutationTickets();
         admitsNewSectionInsideAlreadyVisibleChunkColumn();
         admitsFrozenForegroundColumnsAsOneFiniteTransaction();
         coalescesChunkReplacementByKey();
@@ -62,6 +65,7 @@ public final class RenderObservationHooksSelfTest {
         preservesChunkGeometryIdentityForNoOpUpdates();
         coalescesResidentGeometryPublicationAtSnapshotBoundary();
         preservesLargeChunkIndexedResidencySnapshotsAcrossSingleChunkDelta();
+        appliesChunkMembershipDeltaWithoutMutatingPreviousAuthority();
         cancelsOppositeGeometryDeltasBeforePublication();
         prioritizesPlayerNeighborhoodDuringLoadingPrewarm();
         preservesVanillaLoadingReleaseWhileRtPrewarms();
@@ -76,11 +80,50 @@ public final class RenderObservationHooksSelfTest {
         admitsOnlyEnteredOrSourceMissingRtGenerationColumns();
         classifiesForegroundPacketGenerationAdmissions();
         maintainsPersistentDirtyChunkIndexWithImmutableSnapshots();
+        boundsAndClearsVisibleSectionKeyIdentity();
         retainsOnlyExactVisibleSectionProfiles();
         republishesUnchangedRasterProfileWhenBootstrapCommits();
         defaultsToMinecraftExtremeRenderDistance();
         decodesMinecraftCameraOrientationHandedness();
         System.out.println("RenderObservationHooksSelfTest passed");
+    }
+
+    private static void admitsPlayerMutationWithoutBootstrapSourceTicket() {
+        require(RenderObservationHooks.immutableSourceTicketPermitsAdmission(true, false),
+                "player mutation must bypass the missing-source bootstrap ticket gate");
+        require(RenderObservationHooks.immutableSourceTicketPermitsAdmission(false, true),
+                "streaming source must retain ordinary bootstrap admission");
+        require(!RenderObservationHooks.immutableSourceTicketPermitsAdmission(false, false),
+                "unrequested streaming sources must remain rejected");
+    }
+
+    private static void retainsResidentOffCameraMutationTickets() {
+        int mutation = SceneUpdateBatch.sourceFlagsForBlockMutation();
+        int renderDirty = SceneUpdateBatch.sourceFlagsForRenderDirty();
+        require(RenderObservationHooks.shouldRetainSectionRefreshTicket(mutation, false, true),
+                "resident off-camera placement, decay and scheduled ticks must retain a mutation ticket");
+        require(RenderObservationHooks.shouldRetainSectionRefreshTicket(renderDirty, true, true),
+                "visible render dirtiness must retain the ordinary refresh path");
+        require(!RenderObservationHooks.shouldRetainSectionRefreshTicket(renderDirty, false, true),
+                "off-camera light/render dirtiness must remain outside the interactive mutation lane");
+        require(!RenderObservationHooks.shouldRetainSectionRefreshTicket(mutation, false, false),
+                "mutations outside resident terrain may wait for a fresh chunk-stream snapshot");
+    }
+
+    private static void boundsAndClearsVisibleSectionKeyIdentity() {
+        RenderObservationHooks.VisibleSectionKeyCache cache =
+                new RenderObservationHooks.VisibleSectionKeyCache(2);
+        long firstNode = SectionPos.asLong(1, 2, 3);
+        SectionKey first = cache.key(firstNode);
+        require(cache.key(firstNode) == first,
+                "an unchanged Minecraft section node must reuse its renderer key identity");
+        cache.key(SectionPos.asLong(4, 5, 6));
+        cache.key(SectionPos.asLong(7, 8, 9));
+        require(cache.size() == 2, "visible-section identity cache must enforce its fixed capacity");
+        require(cache.key(firstNode) != first,
+                "an evicted node may be recreated without retaining stale world identity");
+        cache.clear();
+        require(cache.size() == 0, "world replacement must clear visible-section key identity");
     }
 
     private static void classifiesRayGeometryWithoutTreatingPureAirAsARequiredBuild() {
@@ -279,6 +322,51 @@ public final class RenderObservationHooksSelfTest {
                 "a one-for-one section replacement must preserve exact snapshot cardinality");
         require(updated.residentChunks() == initial.residentChunks(),
                 "a geometry-only delta must share the unchanged immutable resident chunk authority");
+    }
+
+    private static void appliesChunkMembershipDeltaWithoutMutatingPreviousAuthority() {
+        ChunkKey retained = new ChunkKey(-7, 11);
+        ChunkKey retired = new ChunkKey(Integer.MIN_VALUE, Integer.MAX_VALUE);
+        ChunkKey entered = new ChunkKey(Integer.MAX_VALUE, Integer.MAX_VALUE);
+        SectionKey retainedSection = new SectionKey(retained.x(), 4, retained.z());
+        SectionKey retiredSection = new SectionKey(retired.x(), 5, retired.z());
+        SectionKey enteredSection = new SectionKey(entered.x(), 6, entered.z());
+        Map<ChunkKey, Set<SectionKey>> sectionsByChunk = new LinkedHashMap<>();
+        sectionsByChunk.put(retained, Set.of(retainedSection));
+        sectionsByChunk.put(retired, Set.of(retiredSection));
+        TerrainResidencySnapshot initial = TerrainResidencySnapshot.fromChunkGeometry(
+                TerrainResidencySnapshot.empty(),
+                1L,
+                Set.of(retained, retired),
+                sectionsByChunk,
+                Set.of(retained, retired),
+                Set.of(),
+                Set.of(retainedSection, retiredSection),
+                Set.of()
+        );
+
+        sectionsByChunk.remove(retired);
+        sectionsByChunk.put(entered, Set.of(enteredSection));
+        TerrainResidencySnapshot updated = TerrainResidencySnapshot.fromChunkGeometry(
+                initial,
+                2L,
+                Set.of(retained, entered),
+                sectionsByChunk,
+                Set.of(entered),
+                Set.of(retired),
+                Set.of(enteredSection),
+                Set.of(retiredSection)
+        );
+
+        require(initial.residentChunks().equals(Set.of(retained, retired)),
+                "chunk delta must not mutate the previous resident authority");
+        require(updated.residentChunks().equals(Set.of(retained, entered)),
+                "chunk delta must publish the exact authoritative membership");
+        require(updated.geometrySections().equals(Set.of(retainedSection, enteredSection)),
+                "chunk delta must share retained geometry and replace only changed columns");
+        require(updated.residentChunks().contains(entered)
+                        && !updated.residentChunks().contains(retired),
+                "primitive membership lookup must preserve extreme signed chunk coordinates");
     }
 
     private static void cancelsOppositeGeometryDeltasBeforePublication() {
@@ -953,6 +1041,12 @@ public final class RenderObservationHooksSelfTest {
 
         require(pending.pendingSections() == 1,
                 "repeated block writes must coalesce to one section extraction at the frame boundary");
+        require((pending.sourceFlagsFor(key) & SceneUpdateBatch.SOURCE_BLOCK_MUTATION) != 0,
+                "immutable source admission must observe the retained mutation ticket");
+        require(pending.remove(key) != null && pending.sourceFlagsFor(key) == 0,
+                "accepted immutable mutation source must atomically consume its pending ticket");
+        pending.enqueue(key, "old", key.y(), SceneUpdateBatch.sourceFlagsForRenderDirty());
+        pending.enqueue(key, "new", key.y(), SceneUpdateBatch.sourceFlagsForBlockMutation());
         RenderObservationHooks.PendingSectionRefresh<String> refresh =
                 pending.drainOne(frameStateAt(1L, 40.0D, 72.0D, 56.0D));
         require(refresh != null && "new".equals(refresh.value()),

@@ -29,6 +29,8 @@ public final class RtMaterialDiagnostics {
     private static final long INITIAL_DETAIL_EVENTS = 8L;
     private static final long PERIODIC_DETAIL_EVENTS = 4_096L;
     private static final long PERIODIC_HOT_DETAIL_EVENTS = 4_096L;
+    private static final long CACHE_HIT_JFR_INITIAL_EVENTS = 4_096L;
+    private static final long CACHE_HIT_JFR_SAMPLE_MASK = 1_023L;
     private static final long SUMMARY_INTERVAL_NANOS = 1_000_000_000L;
     private static final int MODEL_MATERIAL_FINGERPRINT_SLOTS = 512;
     private static final int DYNAMIC_MATERIAL_FINGERPRINT_SLOTS = 1_024;
@@ -363,9 +365,9 @@ public final class RtMaterialDiagnostics {
         if (hit) {
             textureCacheHits.incrementAndGet();
         }
-        RtMaterialFlightRecorder.TextureEvent event = RtMaterialFlightRecorder.beginTexture(
-                "textureResolutionCacheAccess", sequence, false
-        );
+        RtMaterialFlightRecorder.TextureEvent event = shouldCaptureTextureCacheAccess(hit, sequence)
+                ? RtMaterialFlightRecorder.beginTexture("textureResolutionCacheAccess", sequence, false)
+                : null;
         if (event != null) {
             event.cacheKind = cacheKind;
             event.cacheHit = hit;
@@ -381,7 +383,22 @@ public final class RtMaterialDiagnostics {
                     sequence, cacheKind, hit, primaryKey, secondaryKey, cacheEntries, resolvedValue
             );
         }
-        maybeLogSummary();
+        if (shouldPollHotSummary(sequence)) {
+            maybeLogSummary();
+        }
+    }
+
+    static boolean shouldCaptureTextureCacheAccess(boolean hit, long sequence) {
+        if (sequence <= 0L) {
+            throw new IllegalArgumentException("texture cache sequence must be positive");
+        }
+        return !hit
+                || sequence <= CACHE_HIT_JFR_INITIAL_EVENTS
+                || (sequence & CACHE_HIT_JFR_SAMPLE_MASK) == 0L;
+    }
+
+    private static boolean shouldPollHotSummary(long sequence) {
+        return sequence <= INITIAL_DETAIL_EVENTS || sequence % PERIODIC_HOT_DETAIL_EVENTS == 0L;
     }
 
     public static void textureResolutionCacheStored(
