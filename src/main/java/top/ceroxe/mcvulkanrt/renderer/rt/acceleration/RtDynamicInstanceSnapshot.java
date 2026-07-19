@@ -72,7 +72,7 @@ public record RtDynamicInstanceSnapshot(
     public RtDynamicInstanceSnapshot {
         dynamicScene = Objects.requireNonNull(dynamicScene, "dynamicScene");
         causality = Objects.requireNonNull(causality, "causality");
-        instances = List.copyOf(Objects.requireNonNull(instances, "instances"));
+        instances = freezeInstances(Objects.requireNonNull(instances, "instances"));
         materials = List.copyOf(Objects.requireNonNull(materials, "materials"));
         materialDirtySlots = Arrays.copyOf(
                 Objects.requireNonNull(materialDirtySlots, "materialDirtySlots"),
@@ -106,6 +106,12 @@ public record RtDynamicInstanceSnapshot(
     @Override
     public int[] materialDirtySlots() {
         return Arrays.copyOf(materialDirtySlots, materialDirtySlots.length);
+    }
+
+    private static List<RtAccelerationStructure.TlasInstance> freezeInstances(
+            List<RtAccelerationStructure.TlasInstance> instances
+    ) {
+        return instances instanceof RtImmutableTlasInstances ? instances : List.copyOf(instances);
     }
 
     static RtDynamicInstanceSnapshot empty(

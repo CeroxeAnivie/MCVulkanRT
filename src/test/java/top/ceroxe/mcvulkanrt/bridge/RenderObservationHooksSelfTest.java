@@ -602,7 +602,7 @@ public final class RenderObservationHooksSelfTest {
                 "target grouping must retain every vertical section in its chunk column");
         require(grouped.get(third.chunkKey()).equals(Set.of(third)),
                 "target grouping must preserve negative section coordinates");
-        RenderObservationHooks.ExtractionTarget target = RenderObservationHooks.ExtractionTarget.from(
+        ExtractionTarget target = ExtractionTarget.from(
                 Set.of(first, second, third)
         );
         require(target.keys().size() == 3 && target.sectionsByChunk().equals(grouped),
@@ -621,9 +621,9 @@ public final class RenderObservationHooksSelfTest {
         require(visible.size() == 3 && visible.contains(lower) && visible.contains(entered),
                 "packed visibility must deduplicate and provide primitive section containment");
 
-        RenderObservationHooks.ExtractionTarget target =
-                RenderObservationHooks.ExtractionTarget.fromMembership(
-                        visible, RenderObservationHooks.ExtractionTarget.empty()
+        ExtractionTarget target =
+                ExtractionTarget.fromMembership(
+                        visible, ExtractionTarget.empty()
                 );
         require(target.keys() == visible,
                 "extraction must consume the exact visible membership publication by identity");
@@ -890,10 +890,10 @@ public final class RenderObservationHooksSelfTest {
         SectionKey retainedUpper = new SectionKey(4, 3, 6);
         SectionKey replaced = new SectionKey(5, 2, 6);
         SectionKey entered = new SectionKey(6, 2, 6);
-        RenderObservationHooks.ExtractionTarget previous = RenderObservationHooks.ExtractionTarget.from(
+        ExtractionTarget previous = ExtractionTarget.from(
                 Set.of(retainedLower, retainedUpper, replaced)
         );
-        RenderObservationHooks.ExtractionTarget next = RenderObservationHooks.ExtractionTarget.from(
+        ExtractionTarget next = ExtractionTarget.from(
                 Set.of(retainedLower, retainedUpper, entered),
                 previous
         );
@@ -902,12 +902,12 @@ public final class RenderObservationHooksSelfTest {
                 "a coverage delta must retain the immutable section set for an unchanged chunk column");
         require(next.sectionsByChunk().get(entered.chunkKey()) != null,
                 "a changed column must receive its own immutable section set");
-        require(RenderObservationHooks.ExtractionTarget.from(next.keys(), next) == next,
+        require(ExtractionTarget.from(next.keys(), next) == next,
                 "equal extraction coverage must preserve the full ticket identity");
         Set<SectionKey> equalKeysWithRendererIdentity = java.util.Collections.unmodifiableSet(
                 new java.util.LinkedHashSet<>(next.keys())
         );
-        RenderObservationHooks.ExtractionTarget rebound = next.withKeysIdentity(equalKeysWithRendererIdentity);
+        ExtractionTarget rebound = next.withKeysIdentity(equalKeysWithRendererIdentity);
         require(rebound.keys() == equalKeysWithRendererIdentity,
                 "an equal renderer generation must become the O(1) steady-state key identity");
         require(rebound.sectionsByChunk() == next.sectionsByChunk(),
@@ -945,12 +945,9 @@ public final class RenderObservationHooksSelfTest {
     private static void keepsEffectiveExtractionTicketStableUntilCoverageChanges() {
         SectionKey first = new SectionKey(-2, 3, 7);
         SectionKey second = new SectionKey(-2, 4, 7);
-        RenderObservationHooks.ExtractionTarget previous =
-                RenderObservationHooks.ExtractionTarget.from(Set.of(first, second));
-        RenderObservationHooks.ExtractionTarget equalGeneration =
-                RenderObservationHooks.ExtractionTarget.from(Set.of(first, second));
-        RenderObservationHooks.ExtractionTarget visibleSubset =
-                RenderObservationHooks.ExtractionTarget.from(Set.of(first));
+        ExtractionTarget previous = ExtractionTarget.from(Set.of(first, second));
+        ExtractionTarget equalGeneration = ExtractionTarget.from(Set.of(first, second));
+        ExtractionTarget visibleSubset = ExtractionTarget.from(Set.of(first));
         require(
                 RenderObservationHooks.stableEffectiveExtractionTarget(
                         previous,
@@ -961,11 +958,11 @@ public final class RenderObservationHooksSelfTest {
         );
 
         SectionKey entered = new SectionKey(-2, 5, 7);
-        RenderObservationHooks.ExtractionTarget expanded =
+        ExtractionTarget expanded =
                 RenderObservationHooks.stableEffectiveExtractionTarget(
                         previous,
                         equalGeneration,
-                        RenderObservationHooks.ExtractionTarget.from(Set.of(first, second, entered))
+                        ExtractionTarget.from(Set.of(first, second, entered))
                 );
         require(
                 expanded == previous,

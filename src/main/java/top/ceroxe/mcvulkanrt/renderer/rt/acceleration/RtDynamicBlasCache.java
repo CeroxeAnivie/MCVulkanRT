@@ -20,6 +20,7 @@ import top.ceroxe.mcvulkanrt.renderer.rt.device.RtCommandContext;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtSceneMaterialTable;
 
 import java.util.ArrayList;
+import java.util.AbstractList;
 import java.util.BitSet;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -28,6 +29,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.RandomAccess;
 import java.util.Set;
 
 /**
@@ -1002,10 +1004,123 @@ public final class RtDynamicBlasCache implements AutoCloseable {
              slot = dirtyMeshTlasSlots.nextSetBit(slot + 1)) {
             cachedTlasInstanceSlots.set(Math.addExact(1, slot), tlasInstanceForSlot(slot));
         }
+        cachedTlasInstances = PersistentTlasInstances.update(
+                cachedTlasInstances,
+                cachedTlasInstanceSlots,
+                dirtyMeshTlasSlots
+        );
         dirtyMeshTlasSlots.clear();
-        cachedTlasInstances = List.copyOf(cachedTlasInstanceSlots);
         cachedTlasInstanceRevision = revision;
         return cachedTlasInstances;
+    }
+
+    /**
+     * Immutable copy-on-write physical slot publication.
+     *
+     * <p>Transform animation commonly changes only a handful of model cubes. Copying one flat
+     * array for every transform revision turns that sparse fact into O(capacity) allocation before
+     * the TLAS update even starts. Fixed pages keep random access for Vulkan command recording while
+     * preserving prior generations retained by an in-flight submission.</p>
+     */
+    private static final class PersistentTlasInstances
+            extends AbstractList<RtAccelerationStructure.TlasInstance>
+            implements RandomAccess, RtImmutableTlasInstances {
+        private static final int PAGE_SHIFT = 6;
+        private static final int PAGE_SIZE = 1 << PAGE_SHIFT;
+        private static final int PAGE_MASK = PAGE_SIZE - 1;
+
+        private final RtAccelerationStructure.TlasInstance[][] pages;
+        private final int size;
+
+        private PersistentTlasInstances(
+                RtAccelerationStructure.TlasInstance[][] pages,
+                int size
+        ) {
+            this.pages = Objects.requireNonNull(pages, "pages");
+            if (size <= 0 || pages.length != pageCount(size)) {
+                throw new IllegalArgumentException("invalid persistent TLAS instance table size");
+            }
+            this.size = size;
+        }
+
+        static List<RtAccelerationStructure.TlasInstance> update(
+                List<RtAccelerationStructure.TlasInstance> previous,
+                List<RtAccelerationStructure.TlasInstance> slots,
+                BitSet dirtyModelSlots
+        ) {
+            Objects.requireNonNull(previous, "previous");
+            Objects.requireNonNull(slots, "slots");
+            Objects.requireNonNull(dirtyModelSlots, "dirtyModelSlots");
+            if (slots.isEmpty()) {
+                throw new IllegalArgumentException("dynamic TLAS slot table must retain its legacy slot");
+            }
+            if (!(previous instanceof PersistentTlasInstances persistent)
+                    || persistent.size != slots.size()) {
+                return copyOf(slots);
+            }
+
+            RtAccelerationStructure.TlasInstance[][] nextPages = persistent.pages.clone();
+            BitSet copiedPages = new BitSet(nextPages.length);
+            if (!Objects.equals(persistent.get(0), slots.get(0))) {
+                replace(nextPages, copiedPages, 0, slots.get(0));
+            }
+            for (int modelSlot = dirtyModelSlots.nextSetBit(0);
+                 modelSlot >= 0;
+                 modelSlot = dirtyModelSlots.nextSetBit(modelSlot + 1)) {
+                int tableSlot = Math.addExact(modelSlot, 1);
+                if (tableSlot >= slots.size()) {
+                    break;
+                }
+                replace(nextPages, copiedPages, tableSlot, slots.get(tableSlot));
+            }
+            return copiedPages.isEmpty()
+                    ? persistent
+                    : new PersistentTlasInstances(nextPages, persistent.size);
+        }
+
+        private static PersistentTlasInstances copyOf(
+                List<RtAccelerationStructure.TlasInstance> slots
+        ) {
+            int size = slots.size();
+            RtAccelerationStructure.TlasInstance[][] pages =
+                    new RtAccelerationStructure.TlasInstance[pageCount(size)][PAGE_SIZE];
+            for (int index = 0; index < size; index++) {
+                pages[index >>> PAGE_SHIFT][index & PAGE_MASK] = Objects.requireNonNull(
+                        slots.get(index),
+                        "TLAS instance"
+                );
+            }
+            return new PersistentTlasInstances(pages, size);
+        }
+
+        private static void replace(
+                RtAccelerationStructure.TlasInstance[][] pages,
+                BitSet copiedPages,
+                int index,
+                RtAccelerationStructure.TlasInstance instance
+        ) {
+            int pageIndex = index >>> PAGE_SHIFT;
+            if (!copiedPages.get(pageIndex)) {
+                pages[pageIndex] = pages[pageIndex].clone();
+                copiedPages.set(pageIndex);
+            }
+            pages[pageIndex][index & PAGE_MASK] = Objects.requireNonNull(instance, "TLAS instance");
+        }
+
+        private static int pageCount(int size) {
+            return Math.addExact(size, PAGE_MASK) >>> PAGE_SHIFT;
+        }
+
+        @Override
+        public RtAccelerationStructure.TlasInstance get(int index) {
+            Objects.checkIndex(index, size);
+            return pages[index >>> PAGE_SHIFT][index & PAGE_MASK];
+        }
+
+        @Override
+        public int size() {
+            return size;
+        }
     }
 
     private RtAccelerationStructure.TlasInstance tlasInstanceForSlot(int slot) {

@@ -1264,7 +1264,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
     /** One immutable, array-backed publication for an actual terrain TLAS build. */
     private static final class ImmutableTlasInstances
             extends AbstractList<RtAccelerationStructure.TlasInstance>
-            implements RandomAccess {
+            implements RandomAccess, RtImmutableTlasInstances {
         private final RtAccelerationStructure.TlasInstance[] instances;
 
         private ImmutableTlasInstances(
@@ -2552,7 +2552,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
         long cachedTriangles
     ) {
         private SceneTlasBuildInput {
-            instances = instances instanceof ImmutableTlasInstances
+            instances = instances instanceof RtImmutableTlasInstances
                     ? instances
                     : List.copyOf(instances);
             sectionMembership = Objects.requireNonNull(sectionMembership, "sectionMembership");

@@ -1060,7 +1060,7 @@ public final class RenderObservationHooks {
          */
         ExtractionTarget previousVisibleTarget = VISIBLE_SECTION_TARGET.get();
         PackedSectionMembership nextVisibleKeys = rayGeometry.buildCanonical(
-                previousVisibleTarget.membership
+                previousVisibleTarget.membership()
         );
         List<SectionKey> immutableKeys = nextVisibleKeys.orderedKeys();
         VisibleSectionPublication publication = new VisibleSectionPublication(
@@ -2268,87 +2268,55 @@ public final class RenderObservationHooks {
     }
 
     public static void dynamicScene(DynamicRenderScene dynamicScene) {
-        if (dynamicScene == null) {
-            return;
-        }
-        invokeScene("dynamicScene", renderer -> renderer.onObservedDynamicScene(dynamicScene));
+        invokeScene("dynamicScene", renderer -> DynamicObservationBridge.scene(renderer, dynamicScene));
     }
 
     public static void dynamicFrameCollectionStart() {
-        invokeScene("dynamicFrameCollectionStart",
-                RendererSceneObservationPort::onObservedDynamicFrameCollectionStart);
+        invokeScene("dynamicFrameCollectionStart", DynamicObservationBridge::collectionStart);
     }
 
     public static void dynamicFrameCollectionEnd() {
-        invokeScene("dynamicFrameCollectionEnd",
-                RendererSceneObservationPort::onObservedDynamicFrameCollectionEnd);
+        invokeScene("dynamicFrameCollectionEnd", DynamicObservationBridge::collectionEnd);
     }
 
     public static void dynamicPrimitive(DynamicRenderScene.DynamicPrimitive primitive) {
-        if (primitive == null) {
-            return;
-        }
-        invokeScene("dynamicPrimitive", renderer -> renderer.onObservedDynamicPrimitive(primitive));
+        invokeScene("dynamicPrimitive", renderer -> DynamicObservationBridge.primitive(renderer, primitive));
     }
 
     public static void dynamicModelInstance(DynamicRenderScene.DynamicModelInstance instance) {
-        if (instance == null) {
-            return;
-        }
-        invokeScene("dynamicModelInstance", renderer -> renderer.onObservedDynamicModelInstance(instance));
+        invokeScene("dynamicModelInstance", renderer -> DynamicObservationBridge.model(renderer, instance));
     }
 
     public static void dynamicParticle(DynamicRenderScene.BillboardParticle particle) {
-        if (particle == null) {
-            return;
-        }
-        invokeScene("dynamicParticle", renderer -> renderer.onObservedDynamicParticle(particle));
+        invokeScene("dynamicParticle", renderer -> DynamicObservationBridge.particle(renderer, particle));
     }
 
     public static void dynamicBeam(DynamicRenderScene.Beam beam) {
-        if (beam == null) {
-            return;
-        }
-        invokeScene("dynamicBeam", renderer -> renderer.onObservedDynamicBeam(beam));
+        invokeScene("dynamicBeam", renderer -> DynamicObservationBridge.beam(renderer, beam));
     }
 
     public static void dynamicBlockDecal(DynamicRenderScene.BlockDecal decal) {
-        if (decal == null) {
-            return;
-        }
-        invokeScene("dynamicBlockDecal", renderer -> renderer.onObservedDynamicBlockDecal(decal));
+        invokeScene("dynamicBlockDecal", renderer -> DynamicObservationBridge.blockDecal(renderer, decal));
     }
 
     public static void dynamicWeatherColumn(DynamicRenderScene.WeatherColumn column) {
-        if (column == null) {
-            return;
-        }
-        invokeScene("dynamicWeatherColumn", renderer -> renderer.onObservedDynamicWeatherColumn(column));
+        invokeScene("dynamicWeatherColumn", renderer -> DynamicObservationBridge.weather(renderer, column));
     }
 
     public static void dynamicCelestialBody(DynamicRenderScene.CelestialBody body) {
-        if (body == null) {
-            return;
-        }
-        invokeScene("dynamicCelestialBody", renderer -> renderer.onObservedDynamicCelestialBody(body));
+        invokeScene("dynamicCelestialBody", renderer -> DynamicObservationBridge.celestial(renderer, body));
     }
 
     public static void dynamicLight(DynamicRenderScene.SceneLight light) {
-        if (light == null) {
-            return;
-        }
-        invokeScene("dynamicLight", renderer -> renderer.onObservedDynamicLight(light));
+        invokeScene("dynamicLight", renderer -> DynamicObservationBridge.light(renderer, light));
     }
 
     public static void dynamicEnvironmentState(DynamicRenderScene.EnvironmentState state) {
-        if (state == null) {
-            return;
-        }
-        invokeScene("dynamicEnvironmentState", renderer -> renderer.onObservedDynamicEnvironmentState(state));
+        invokeScene("dynamicEnvironmentState", renderer -> DynamicObservationBridge.environment(renderer, state));
     }
 
     public static void clearDynamicScene() {
-        invokeScene("clearDynamicScene", RendererSceneObservationPort::onObservedDynamicSceneClear);
+        invokeScene("clearDynamicScene", DynamicObservationBridge::clear);
     }
 
     public static boolean tryReplaceLevelRender(RenderTarget mainRenderTarget) {
@@ -3580,121 +3548,6 @@ public final class RenderObservationHooks {
      * GPUScene primitive index: publish a new immutable payload only for an
      * actual coverage delta, and preserve unchanged per-column payloads.</p>
      */
-    static final class ExtractionTarget {
-        private static final ExtractionTarget EMPTY = new ExtractionTarget(
-                PackedSectionMembership.empty(), PackedSectionMembership.empty()
-        );
-
-        private final Set<SectionKey> keys;
-        private final PackedSectionMembership membership;
-
-        private ExtractionTarget(
-                Set<SectionKey> trustedFrozenKeys,
-                PackedSectionMembership membership
-        ) {
-            this.keys = trustedFrozenKeys;
-            this.membership = membership;
-        }
-
-        Set<SectionKey> keys() {
-            return keys;
-        }
-
-        PackedSectionMembership membership() {
-            return membership;
-        }
-
-        Map<ChunkKey, Set<SectionKey>> sectionsByChunk() {
-            return membership.sectionsByChunk();
-        }
-
-        static ExtractionTarget empty() {
-            return EMPTY;
-        }
-
-        static ExtractionTarget from(Set<SectionKey> keys) {
-            return from(keys, EMPTY);
-        }
-
-        static ExtractionTarget from(Set<SectionKey> keys, ExtractionTarget reusableColumns) {
-            Objects.requireNonNull(keys, "keys");
-            Objects.requireNonNull(reusableColumns, "reusableColumns");
-            if (keys.isEmpty()) {
-                return EMPTY;
-            }
-            PackedSectionMembership frozen = PackedSectionMembership.copyOf(
-                    keys, reusableColumns.membership
-            );
-            return reusableColumns.membership.equals(frozen)
-                    ? reusableColumns.withKeysIdentity(frozen)
-                    : new ExtractionTarget(frozen, frozen);
-        }
-
-        static ExtractionTarget fromMembership(
-                PackedSectionMembership membership,
-                ExtractionTarget reusableColumns
-        ) {
-            Objects.requireNonNull(membership, "membership");
-            Objects.requireNonNull(reusableColumns, "reusableColumns");
-            if (membership.isEmpty()) {
-                return EMPTY;
-            }
-            if (reusableColumns.membership.equals(membership)) {
-                return reusableColumns.keys == membership
-                        ? reusableColumns
-                        : new ExtractionTarget(membership, reusableColumns.membership);
-            }
-            return new ExtractionTarget(membership, membership);
-        }
-
-        /**
-         * Publishes a key set already frozen at the authoritative frustum
-         * boundary.  It deliberately takes ownership without copying because
-         * the only caller is this class's {@code Set.copyOf} publication path.
-         */
-        static ExtractionTarget fromFrozenKeys(Set<SectionKey> frozenKeys, ExtractionTarget reusableColumns) {
-            Objects.requireNonNull(frozenKeys, "frozenKeys");
-            Objects.requireNonNull(reusableColumns, "reusableColumns");
-            if (frozenKeys.isEmpty()) {
-                return EMPTY;
-            }
-            if (reusableColumns.keys.equals(frozenKeys)) {
-                return reusableColumns;
-            }
-            PackedSectionMembership membership = PackedSectionMembership.copyOf(
-                    frozenKeys, reusableColumns.membership
-            );
-            return new ExtractionTarget(frozenKeys, membership);
-        }
-
-        ExtractionTarget withKeysIdentity(Set<SectionKey> equalFrozenKeys) {
-            Objects.requireNonNull(equalFrozenKeys, "equalFrozenKeys");
-            if (keys == equalFrozenKeys) {
-                return this;
-            }
-            if (!keys.equals(equalFrozenKeys)) {
-                throw new IllegalArgumentException("extraction target key membership must remain unchanged");
-            }
-            return new ExtractionTarget(equalFrozenKeys, membership);
-        }
-
-        @Override
-        public boolean equals(Object other) {
-            if (this == other) {
-                return true;
-            }
-            if (!(other instanceof ExtractionTarget target)) {
-                return false;
-            }
-            return keys.equals(target.keys);
-        }
-
-        @Override
-        public int hashCode() {
-            return keys.hashCode();
-        }
-    }
-
     private static Set<ChunkKey> extractionTargetChunkColumns() {
         /* ExtractionTarget already freezes this index with the section ticket. */
         return extractionTarget().sectionsByChunk().keySet();

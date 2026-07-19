@@ -282,45 +282,46 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
             return this != NONE;
         }
     }
-    private final AtomicLong observedFrameEnds = new AtomicLong();
-    private final AtomicLong loggedRtCoreFrameUpdates = new AtomicLong();
-    private final AtomicLong loggedRtFrameSnapshots = new AtomicLong();
-    private final AtomicLong lastLoggedRtFrameSnapshotSequence = new AtomicLong(-1L);
-    private final AtomicLong loggedRtRuntimeActivity = new AtomicLong();
-    private final AtomicLong nextSuccessorEvidenceLogNanos = new AtomicLong();
-    private final AtomicLong lastLoggedRtRuntimeDispatches = new AtomicLong();
-    private final AtomicLong lastLoggedRtRuntimePendingPolls = new AtomicLong();
-    private final AtomicLong loggedPresentationFrames = new AtomicLong();
-    private final AtomicLong lastLoggedPresentationBlits = new AtomicLong();
-    private final AtomicLong lastLoggedPresentationFailures = new AtomicLong();
-    private final AtomicLong renderReplacementAttempts = new AtomicLong();
-    private final AtomicLong renderReplacementFrames = new AtomicLong();
-    private final AtomicLong currentWorldRenderReplacementFrames = new AtomicLong();
-    private final AtomicLong failClosedRenderReplacementFrames = new AtomicLong();
-    private final AtomicLong clearedFailClosedRenderReplacementFrames = new AtomicLong();
-    private final AtomicLong heldRenderReplacementFrames = new AtomicLong();
-    private final AtomicLong deferredPreTakeoverRenderReplacementFrames = new AtomicLong();
-    private final AtomicLong failedFailClosedRenderReplacementClears = new AtomicLong();
-    private final AtomicLong vanillaFallbackRenderReplacementFrames = new AtomicLong();
-    private final AtomicLong failedSuccessfulRenderReplacementCallbacks = new AtomicLong();
-    private final AtomicLong skippedRenderReplacementDisabled = new AtomicLong();
-    private final AtomicLong skippedRenderReplacementMissingSnapshot = new AtomicLong();
-    private final AtomicLong skippedRenderReplacementSceneNotReady = new AtomicLong();
-    private final AtomicLong skippedRenderReplacementPresentation = new AtomicLong();
-    private final AtomicLong deferredMinecraftPresentationSequence = new AtomicLong(-1L);
-    private final AtomicLong skippedPresentationSceneNotReady = new AtomicLong();
-    private final AtomicLong skippedPostVanillaPresentation = new AtomicLong();
-    private final AtomicLong skippedInvalidFrameEndAccepts = new AtomicLong();
-    private final AtomicLong loggedSceneGateSkips = new AtomicLong();
-    private final AtomicBoolean vulkanCapabilityProbeScheduled = new AtomicBoolean();
-    private final AtomicBoolean minecraftGpuInteropProbeLogged = new AtomicBoolean();
-    private final AtomicBoolean minecraftGpuInteropFallbackProbeLogged = new AtomicBoolean();
-    private final AtomicBoolean openGlExternalMemoryInteropCandidate = new AtomicBoolean();
-    private final AtomicBoolean openGlExternalMemoryInteropProbeStarted = new AtomicBoolean();
-    private final AtomicBoolean openGlExternalMemoryInteropProbeLogged = new AtomicBoolean();
-    private final AtomicBoolean openGlExternalSemaphoreInteropProbeStarted = new AtomicBoolean();
-    private final AtomicBoolean openGlExternalSemaphoreInteropProbeLogged = new AtomicBoolean();
-    private final AtomicReference<VulkanRtCapabilityProbe.Result> vulkanRtCapability = new AtomicReference<>();
+    private final RendererObservabilityState observability = new RendererObservabilityState();
+    private final AtomicLong observedFrameEnds = observability.observedFrameEnds;
+    private final AtomicLong loggedRtCoreFrameUpdates = observability.loggedRtCoreFrameUpdates;
+    private final AtomicLong loggedRtFrameSnapshots = observability.loggedRtFrameSnapshots;
+    private final AtomicLong lastLoggedRtFrameSnapshotSequence = observability.lastLoggedRtFrameSnapshotSequence;
+    private final AtomicLong loggedRtRuntimeActivity = observability.loggedRtRuntimeActivity;
+    private final AtomicLong nextSuccessorEvidenceLogNanos = observability.nextSuccessorEvidenceLogNanos;
+    private final AtomicLong lastLoggedRtRuntimeDispatches = observability.lastLoggedRtRuntimeDispatches;
+    private final AtomicLong lastLoggedRtRuntimePendingPolls = observability.lastLoggedRtRuntimePendingPolls;
+    private final AtomicLong loggedPresentationFrames = observability.loggedPresentationFrames;
+    private final AtomicLong lastLoggedPresentationBlits = observability.lastLoggedPresentationBlits;
+    private final AtomicLong lastLoggedPresentationFailures = observability.lastLoggedPresentationFailures;
+    private final AtomicLong renderReplacementAttempts = observability.renderReplacementAttempts;
+    private final AtomicLong renderReplacementFrames = observability.renderReplacementFrames;
+    private final AtomicLong currentWorldRenderReplacementFrames = observability.currentWorldRenderReplacementFrames;
+    private final AtomicLong failClosedRenderReplacementFrames = observability.failClosedRenderReplacementFrames;
+    private final AtomicLong clearedFailClosedRenderReplacementFrames = observability.clearedFailClosedRenderReplacementFrames;
+    private final AtomicLong heldRenderReplacementFrames = observability.heldRenderReplacementFrames;
+    private final AtomicLong deferredPreTakeoverRenderReplacementFrames = observability.deferredPreTakeoverRenderReplacementFrames;
+    private final AtomicLong failedFailClosedRenderReplacementClears = observability.failedFailClosedRenderReplacementClears;
+    private final AtomicLong vanillaFallbackRenderReplacementFrames = observability.vanillaFallbackRenderReplacementFrames;
+    private final AtomicLong failedSuccessfulRenderReplacementCallbacks = observability.failedSuccessfulRenderReplacementCallbacks;
+    private final AtomicLong skippedRenderReplacementDisabled = observability.skippedRenderReplacementDisabled;
+    private final AtomicLong skippedRenderReplacementMissingSnapshot = observability.skippedRenderReplacementMissingSnapshot;
+    private final AtomicLong skippedRenderReplacementSceneNotReady = observability.skippedRenderReplacementSceneNotReady;
+    private final AtomicLong skippedRenderReplacementPresentation = observability.skippedRenderReplacementPresentation;
+    private final AtomicLong deferredMinecraftPresentationSequence = observability.deferredMinecraftPresentationSequence;
+    private final AtomicLong skippedPresentationSceneNotReady = observability.skippedPresentationSceneNotReady;
+    private final AtomicLong skippedPostVanillaPresentation = observability.skippedPostVanillaPresentation;
+    private final AtomicLong skippedInvalidFrameEndAccepts = observability.skippedInvalidFrameEndAccepts;
+    private final AtomicLong loggedSceneGateSkips = observability.loggedSceneGateSkips;
+    private final AtomicBoolean vulkanCapabilityProbeScheduled = observability.vulkanCapabilityProbeScheduled;
+    private final AtomicBoolean minecraftGpuInteropProbeLogged = observability.minecraftGpuInteropProbeLogged;
+    private final AtomicBoolean minecraftGpuInteropFallbackProbeLogged = observability.minecraftGpuInteropFallbackProbeLogged;
+    private final AtomicBoolean openGlExternalMemoryInteropCandidate = observability.openGlExternalMemoryInteropCandidate;
+    private final AtomicBoolean openGlExternalMemoryInteropProbeStarted = observability.openGlExternalMemoryInteropProbeStarted;
+    private final AtomicBoolean openGlExternalMemoryInteropProbeLogged = observability.openGlExternalMemoryInteropProbeLogged;
+    private final AtomicBoolean openGlExternalSemaphoreInteropProbeStarted = observability.openGlExternalSemaphoreInteropProbeStarted;
+    private final AtomicBoolean openGlExternalSemaphoreInteropProbeLogged = observability.openGlExternalSemaphoreInteropProbeLogged;
+    private final AtomicReference<VulkanRtCapabilityProbe.Result> vulkanRtCapability = observability.vulkanRtCapability;
     /*
      * Capability enumeration is safe off-thread, but opening a backend borrowed
      * from Minecraft owns VMA resources and submits to Minecraft's graphics
@@ -328,7 +329,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
      * only from the RenderSystem owner thread at frame end.
      */
     private final AtomicReference<VulkanRtCapabilityProbe.Result> pendingRenderThreadCapability =
-            new AtomicReference<>();
+            observability.pendingRenderThreadCapability;
     private final Set<SectionKey> rtMeshBackfillSubmitted = new HashSet<>();
     private volatile MinecraftBridge bridge;
     private volatile Thread vulkanCapabilityProbeThread;
@@ -2591,7 +2592,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
                 readinessSnapshot.readiness(),
                 readinessSnapshot.backlog()
         );
-        RendererUpdateLoop.PendingTerrainMetadata pendingTerrain =
+        PendingTerrainMetadata pendingTerrain =
                 updateLoop.snapshotPendingTerrainMetadata();
         RtScenePresentationGate.Decision candidateDecision = foregroundSectionEpoch.evaluatePresentationFrame(
                 updateLoop.latestFrameState(),
@@ -2691,19 +2692,11 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
     }
 
     public static RtVisualOutputGate.Decision postVanillaPresentationDecision(RtVisualOutputGate.Decision visualDecision) {
-        Objects.requireNonNull(visualDecision, "visualDecision");
-        return RtVisualOutputGate.Decision
-                .rejected("postVanillaPresentationDisabled", visualDecision.sceneDecision())
-                .withStabilityDecision(visualDecision.stabilityDecision());
+        return RendererPresentationPolicy.postVanillaPresentationDecision(visualDecision);
     }
 
     public static boolean renderReplacementDecisionAllowsPresentation(RtVisualOutputGate.Decision visualDecision) {
-        Objects.requireNonNull(visualDecision, "visualDecision");
-        String sceneReason = visualDecision.sceneDecision().reason();
-        return visualDecision.accepted()
-                && visualDecision.sceneDecision().accepted()
-                && (RtSceneReadiness.READY_REASON.equals(sceneReason)
-                || RtForegroundSectionEpoch.READY_REASON.equals(sceneReason));
+        return RendererPresentationPolicy.renderReplacementDecisionAllowsPresentation(visualDecision);
     }
 
     public static boolean renderReplacementAllowsFreshSharedRefresh(
@@ -2712,12 +2705,8 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
             long expectedFrameStateSequence,
             boolean committedReplacementFrame
     ) {
-        return renderReplacementAllowsFreshSharedRefresh(
-                visualDecision,
-                sharedFrameSequence,
-                expectedFrameStateSequence,
-                committedReplacementFrame,
-                false
+        return RendererPresentationPolicy.renderReplacementAllowsFreshSharedRefresh(
+                visualDecision, sharedFrameSequence, expectedFrameStateSequence, committedReplacementFrame
         );
     }
 
@@ -2728,51 +2717,13 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
             boolean committedReplacementFrame,
             boolean completedForegroundCompatible
     ) {
-        Objects.requireNonNull(visualDecision, "visualDecision");
-        if (renderReplacementDecisionAllowsPresentation(visualDecision)
-                || sharedFrameSequence < 0L
-                || !RtPresentationBridge.sharedFrameFreshEnough(sharedFrameSequence, expectedFrameStateSequence)) {
-            return false;
-        }
-        /*
-         * A completed shared frame is the current immutable RT generation. Its
-         * frozen-epoch check independently proves geometry, content revisions,
-         * TLAS coverage, and frame freshness, so successor streaming must not
-         * prevent that generation from performing the initial takeover. This
-         * mirrors UE's current/successor resource ownership: pending work may
-         * delay promotion of the successor, never usefully invalidate the
-         * complete generation that is already safe to dispatch and present.
-         */
-        if (completedForegroundCompatible && completedForegroundRefreshAllowed(visualDecision)) {
-            return true;
-        }
-        return committedReplacementFrame && visualDecisionIsStrictReadyFreshnessWait(visualDecision);
-    }
-
-    private static boolean completedForegroundRefreshAllowed(RtVisualOutputGate.Decision visualDecision) {
-        String sceneReason = visualDecision.sceneDecision().reason();
-        String decisionReason = visualDecision.reason();
-        return !RtSceneReadiness.WORLD_TLAS_NOT_READY_REASON.equals(decisionReason)
-                && !RtSceneReadiness.WORLD_TLAS_HAS_NO_WORLD_GEOMETRY_REASON.equals(decisionReason)
-                && !RtSceneReadiness.WORLD_TLAS_NOT_READY_REASON.equals(sceneReason)
-                && !RtSceneReadiness.WORLD_TLAS_HAS_NO_WORLD_GEOMETRY_REASON.equals(sceneReason);
-    }
-
-    private static boolean visualDecisionIsStrictReadyFreshnessWait(RtVisualOutputGate.Decision visualDecision) {
-        /*
-         * A fresh shared RT image may replace a stale held image only while the
-         * complete scene is waiting for stability/freshness bookkeeping. Do not
-         * refresh the visible window for transient scene failures: a stale or
-         * partial world TLAS is exactly how terrain holes, floating tree crowns,
-         * and giant black silhouettes leak into the user's main view.
-         */
-        if (!visualDecision.sceneDecision().accepted()
-                || !RtSceneReadiness.READY_REASON.equals(visualDecision.sceneDecision().reason())) {
-            return false;
-        }
-        String reason = visualDecision.reason();
-        return RtVisualStabilityTracker.WAITING_FOR_STABLE_READY_FRAMES_REASON.equals(reason)
-                || RtVisualStabilityTracker.WAITING_FOR_FRESH_FRAME_REASON.equals(reason);
+        return RendererPresentationPolicy.renderReplacementAllowsFreshSharedRefresh(
+                visualDecision,
+                sharedFrameSequence,
+                expectedFrameStateSequence,
+                committedReplacementFrame,
+                completedForegroundCompatible
+        );
     }
 
     private static long positiveLongProperty(String name, long defaultValue) {
@@ -2831,21 +2782,11 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
     }
 
     public static boolean renderReplacementEnabled() {
-        String configured = System.getProperty(RENDER_REPLACEMENT_ENABLED_PROPERTY);
-        if (configured == null || configured.isBlank()) {
-            return DEFAULT_RENDER_REPLACEMENT_ENABLED;
-        }
-        return !"false".equalsIgnoreCase(configured);
+        return RendererPresentationPolicy.renderReplacementEnabled();
     }
 
     public static boolean renderReplacementFailClosedEnabled() {
-        /*
-         * Render replacement is now fail-closed by policy. The legacy system
-         * property remains readable for old launch scripts, but it must not
-         * re-enable the vanilla/OpenGL fallback path after RT has claimed the
-         * main world render target.
-         */
-        return true;
+        return RendererPresentationPolicy.renderReplacementFailClosedEnabled();
     }
 
     private static int visualOutputMinStableFramesByProperty() {

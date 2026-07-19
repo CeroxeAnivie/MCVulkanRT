@@ -25,6 +25,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
 
 import java.util.ArrayList;
+import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -89,6 +90,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
     private static final long BACKGROUND_SUBMISSION_MAX_TRIANGLES = 384_000L;
     private static final int FOREGROUND_SUBMISSION_MAX_SECTIONS = 16;
     private static final long FOREGROUND_SUBMISSION_MAX_TRIANGLES = 384_000L;
+    private static final int FOREGROUND_RECOVERY_MAX_INSPECTIONS_PER_FRAME = 128;
     private static final long TARGET_BUILD_NANOS = 4_000_000L;
     private static final long HIGH_BUILD_NANOS = 8_000_000L;
     private static final int MIN_ADAPTIVE_BUILDS_PER_FRAME = 1;
@@ -239,6 +241,13 @@ public final class RtSectionBlasCache implements AutoCloseable {
      * foreground queue entry be re-admitted on the next budget pass.
      */
     private final Set<SectionKey> requiredForegroundWork = new LinkedHashSet<>();
+    /**
+     * Persistent fair cursor for required work that temporarily lost queue/async ownership.
+     * Membership remains authoritative in {@link #requiredForegroundWork}; this deque only owns
+     * bounded recovery order, so a 4096-section successor cannot refill and evict a 512-slot queue
+     * before the first Vulkan submission gets a chance to run.
+     */
+    private final ArrayDeque<SectionKey> requiredForegroundRecoveryQueue = new ArrayDeque<>();
     private RendererForegroundWork foregroundWork = RendererForegroundWork.untraced(
             RendererViewState.allResident(),
             Set.of()
@@ -773,6 +782,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
             activeSectionCausalities.clear();
             desiredSectionSourceFlags.clear();
             requiredForegroundWork.clear();
+            requiredForegroundRecoveryQueue.clear();
             firstFrontFlightRecorder.reset();
             sectionMaterialGenerations.clear();
             clearMaterialSlots();
@@ -2741,41 +2751,68 @@ public final class RtSectionBlasCache implements AutoCloseable {
             throw new IllegalStateException("foreground work identity must match accepted view authority");
         }
         requiredForegroundWork.retainAll(requiredSections);
+        requiredForegroundRecoveryQueue.removeIf(key -> !requiredForegroundWork.contains(key));
         for (SectionKey key : requiredSections) {
             long desiredRevision = desiredSectionContentRevisions.getOrDefault(key, -1L);
             long activeRevision = activeSectionContentRevisions.getOrDefault(key, -1L);
             if (!sections.containsKey(key) || activeRevision != desiredRevision) {
-                requiredForegroundWork.add(key);
+                if (requiredForegroundWork.add(key)) {
+                    requiredForegroundRecoveryQueue.addLast(key);
+                }
             } else {
                 requiredForegroundWork.remove(key);
             }
         }
+        requiredForegroundRecoveryQueue.removeIf(key -> !requiredForegroundWork.contains(key));
     }
 
-    /** Re-admits source meshes whose queue/async ownership was lost to a bounded eviction. */
+    /**
+     * Re-admits source meshes whose queue/async ownership was lost without overflowing the queue.
+     *
+     * <p>The old repair scan walked every required section before the 500-microsecond frame budget
+     * was checked. Because all required keys were foreground, a successor larger than the pending
+     * queue repeatedly evicted its own oldest entries; the next frame reconstructed the same churn.
+     * This persistent round-robin queue inspects bounded work and admits only into real free slots.
+     * Owned or source-missing keys rotate to the tail, while completed keys leave both owners.</p>
+     */
     private void recoverRequiredForegroundWork() {
-        if (requiredForegroundWork.isEmpty()) {
+        if (requiredForegroundWork.isEmpty() || requiredForegroundRecoveryQueue.isEmpty()) {
             return;
         }
-        Iterator<SectionKey> iterator = requiredForegroundWork.iterator();
-        while (iterator.hasNext()) {
-            SectionKey key = iterator.next();
+        int availableQueueSlots = pendingBuilds.availableSectionCapacity();
+        if (availableQueueSlots <= 0) {
+            return;
+        }
+        int inspections = Math.min(
+                FOREGROUND_RECOVERY_MAX_INSPECTIONS_PER_FRAME,
+                requiredForegroundRecoveryQueue.size()
+        );
+        while (inspections-- > 0 && availableQueueSlots > 0) {
+            SectionKey key = requiredForegroundRecoveryQueue.removeFirst();
+            if (!requiredForegroundWork.contains(key)) {
+                continue;
+            }
             long desiredRevision = desiredSectionContentRevisions.getOrDefault(key, -1L);
             long activeRevision = activeSectionContentRevisions.getOrDefault(key, -1L);
             if (sections.containsKey(key) && activeRevision == desiredRevision) {
-                iterator.remove();
+                requiredForegroundWork.remove(key);
                 continue;
             }
             SectionTriangleMesh sourceMesh = sectionSourceMeshes.get(key);
             if (sourceMesh == null || pendingBuildOwnership.ownsSection(key, pendingBuilds)) {
+                requiredForegroundRecoveryQueue.addLast(key);
                 continue;
             }
-            pendingBuildOwnership.enqueueIfUnowned(
+            boolean enqueued = pendingBuildOwnership.enqueueIfUnowned(
                     sourceMesh,
                     pendingBuilds,
                     interactiveBuildPrioritySectionKeys,
                     buildPrioritySectionKeys
             );
+            requiredForegroundRecoveryQueue.addLast(key);
+            if (enqueued) {
+                availableQueueSlots--;
+            }
         }
     }
 
@@ -4843,9 +4880,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
         return failure;
     }
 
-    public static final class AdaptiveBuildBudget {
-        private final RtBlasBuildBudgetController controller;
-
+    public static final class AdaptiveBuildBudget extends RtAdaptiveBuildBudget {
         public AdaptiveBuildBudget(
                 int maxBuilds,
                 long maxTriangles,
@@ -4854,38 +4889,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
                 long targetNanos,
                 long highNanos
         ) {
-            this.controller = new RtBlasBuildBudgetController(
-                    maxBuilds,
-                    maxTriangles,
-                    minBuilds,
-                    minTriangles,
-                    targetNanos,
-                    highNanos
-            );
-        }
-
-        public Limits currentLimits() {
-            RtBlasBuildBudgetController.Limits limits = controller.currentLimits();
-            return new Limits(limits.maxBuilds(), limits.maxTriangles());
-        }
-
-        public void recordBuild(long elapsedNanos, boolean hasBacklog) {
-            controller.recordBuild(elapsedNanos, hasBacklog);
-        }
-
-        public void recordIdle(boolean hasBacklog) {
-            controller.recordIdle(hasBacklog);
-        }
-
-        public record Limits(int maxBuilds, long maxTriangles) {
-            public Limits {
-                if (maxBuilds <= 0) {
-                    throw new IllegalArgumentException("maxBuilds must be positive");
-                }
-                if (maxTriangles <= 0L) {
-                    throw new IllegalArgumentException("maxTriangles must be positive");
-                }
-            }
+            super(maxBuilds, maxTriangles, minBuilds, minTriangles, targetNanos, highNanos);
         }
     }
 

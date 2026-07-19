@@ -6054,37 +6054,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     }
 
     static FrameSlotState transitionFrameSlotState(FrameSlotState state, FrameSlotEvent event) {
-        Objects.requireNonNull(state, "state");
-        Objects.requireNonNull(event, "event");
-        return switch (event) {
-            case BEGIN_WRITE -> requireFrameSlotState(state, FrameSlotState.WRITABLE, FrameSlotState.WRITING, event);
-            case ABORT_WRITE -> requireFrameSlotState(state, FrameSlotState.WRITING, FrameSlotState.WRITABLE, event);
-            case COMPLETE_WRITE -> requireFrameSlotState(state, FrameSlotState.WRITING, FrameSlotState.COMPLETED, event);
-            case PRESENT -> {
-                if (state != FrameSlotState.COMPLETED && state != FrameSlotState.PRESENTED) {
-                    throw new IllegalStateException("cannot apply " + event + " to frame slot in " + state);
-                }
-                yield FrameSlotState.PRESENTED;
-            }
-            case SUPERSEDE_COMPLETED ->
-                    requireFrameSlotState(state, FrameSlotState.COMPLETED, FrameSlotState.WRITABLE, event);
-            case RELEASE_PRESENTED_TO_COMPLETED ->
-                    requireFrameSlotState(state, FrameSlotState.PRESENTED, FrameSlotState.COMPLETED, event);
-            case RELEASE_PRESENTED_TO_WRITABLE ->
-                    requireFrameSlotState(state, FrameSlotState.PRESENTED, FrameSlotState.WRITABLE, event);
-        };
-    }
-
-    private static FrameSlotState requireFrameSlotState(
-            FrameSlotState actual,
-            FrameSlotState required,
-            FrameSlotState next,
-            FrameSlotEvent event
-    ) {
-        if (actual != required) {
-            throw new IllegalStateException("cannot apply " + event + " to frame slot in " + actual);
-        }
-        return next;
+        return RtFrameSlotStateMachine.transition(state, event);
     }
 
     private static final class FrameSlot implements AutoCloseable {

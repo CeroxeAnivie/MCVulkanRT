@@ -55,6 +55,10 @@ class RtPendingBlasBuildQueue {
         return sectionCapacity;
     }
 
+    int availableSectionCapacity() {
+        return Math.max(0, sectionCapacity - meshes.size());
+    }
+
     public void enqueue(SectionTriangleMesh mesh) {
         enqueue(mesh, Set.of(), Set.of());
     }
