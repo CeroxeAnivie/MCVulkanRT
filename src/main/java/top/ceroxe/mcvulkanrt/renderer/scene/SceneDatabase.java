@@ -1003,7 +1003,10 @@ public final class SceneDatabase {
         long stamp = lock.acquire(SceneDatabaseLock.Stage.DRAIN);
         try {
             SceneUpdateBatch batch = batchLocked();
-            boolean hadPendingSectionMetadata = !dirtySections.isEmpty() || !removedSections.isEmpty();
+            boolean hadPendingSectionMetadata = !dirtySections.isEmpty()
+                    || !removedSections.isEmpty()
+                    || !unloadedChunks.isEmpty()
+                    || fullResyncRequested;
             dirtySections.clear();
             dirtyChunks.clear();
             removedSections.clear();
@@ -1023,7 +1026,10 @@ public final class SceneDatabase {
     public void clear() {
         long stamp = lock.acquire(SceneDatabaseLock.Stage.RESET);
         try {
-            boolean hadPendingSectionMetadata = !dirtySections.isEmpty() || !removedSections.isEmpty();
+            boolean hadPendingSectionMetadata = !dirtySections.isEmpty()
+                    || !removedSections.isEmpty()
+                    || !unloadedChunks.isEmpty()
+                    || fullResyncRequested;
             dirtySections.clear();
             dirtyChunks.clear();
             removedSections.clear();

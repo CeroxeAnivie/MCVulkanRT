@@ -1089,9 +1089,17 @@ public record DynamicRenderScene(
                     && !transform.equals(normalizedTransform);
             boolean materialChanged = faceMaterials != observedMaterials
                     && !faceMaterials.equals(observedMaterials);
-            DynamicRenderLane observedRenderLane = nextRenderLane == null
+            /*
+             * Render lane is a material fact. Transform-only animation must
+             * not rescan every cube face merely because the model publication
+             * advances. Reuse the retained lane whenever the material payload
+             * is equal; an explicit producer lane still wins when supplied.
+             */
+            DynamicRenderLane observedRenderLane = nextRenderLane != null
+                    ? nextRenderLane
+                    : materialChanged
                     ? DynamicRenderLane.fromFaceMaterials(observedMaterials)
-                    : nextRenderLane;
+                    : renderLane;
             boolean renderLaneChanged = renderLane != observedRenderLane;
             boolean lightChanged = packedLight != nextPackedLight;
             if (!topologyChanged && !transformChanged && !materialChanged && !renderLaneChanged && !lightChanged) {

@@ -1,6 +1,5 @@
 package top.ceroxe.mcvulkanrt.renderer.rt.acceleration;
 
-import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.core.SectionPos;
 import org.lwjgl.vulkan.VkDevice;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
@@ -73,7 +72,6 @@ public final class RtSectionBlasCache implements AutoCloseable {
     private static final int DEFAULT_MAX_ASYNC_BUILDS_IN_FLIGHT = 12;
     private static final int DEFAULT_MAX_ASYNC_BUILD_SECTIONS_IN_FLIGHT = 512;
     private static final long DEFAULT_MAX_ASYNC_BUILD_BYTES_IN_FLIGHT = 1024L * 1024L * 1024L;
-    private static final int BACKGROUND_ASYNC_BUILD_CAPACITY_DIVISOR = 4;
     private static final int ACTIVE_TLAS_INSTANCE_CACHE_MAX_ENTRIES = 65_536;
     /*
      * Source lookahead admits work before it becomes the next immutable
@@ -209,7 +207,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
                     return sceneRevision;
                 }
             };
-    private final List<RetiredSectionBlas> retiredSectionBlases = new ArrayList<>();
+    private final RtSectionBlasRetirementQueue retirementQueue = new RtSectionBlasRetirementQueue();
     private final List<PendingSectionBlasBuild> pendingAsyncBuilds = new ArrayList<>();
     private final List<PendingSectionBlasRecording> pendingAsyncRecordings = new ArrayList<>();
     /*
@@ -221,8 +219,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
     private final NativeTerrainOwnershipCache terrainOwnershipCache = new NativeTerrainOwnershipCache();
     private final ThreadPoolExecutor asyncBuildSubmissionExecutor = createBuildSubmissionExecutor();
     private final AtomicLong nextBuildSubmissionSequence = new AtomicLong();
-    private final FirstFrontBlasFlightRecorder firstFrontFlightRecorder = new FirstFrontBlasFlightRecorder();
-    private final EnqueueTiming enqueueTiming = new EnqueueTiming();
+    private final RtSectionBlasTelemetry telemetry;
     private RendererViewState viewState = RendererViewState.allResident();
     private Set<SectionKey> retainedPresentationSectionKeys = Set.of();
     /*
@@ -366,9 +363,6 @@ public final class RtSectionBlasCache implements AutoCloseable {
     private long peakCachedBlasBytes;
     private long evictedCachedSections;
     private long totalTrianglesBuilt;
-    private long retiredSectionBlasesClosed;
-    private long retiredSectionBlasBytes;
-    private long peakRetiredSectionBlasBytes;
     private long lastBuildBatchMillis;
     private long maxBuildBatchMillis;
     private long totalBuildBatchMillis;
@@ -442,7 +436,6 @@ public final class RtSectionBlasCache implements AutoCloseable {
     private long warmupPlanInvocations;
     private long tlasBuildStatsCalls;
     private long tlasBuildInputCalls;
-    private final FrameBudgetTiming frameBudgetTiming = new FrameBudgetTiming();
     private long sourceGeneration;
     private long sourceGeometryPublicationRevision;
     private long sourceMaterialPublicationRevision;
@@ -461,6 +454,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
     private final StageCoverageProof firstFrontBoundCoverage = new StageCoverageProof();
     private final StageCoverageProof activeViewForegroundCoverage = new StageCoverageProof();
     private final RendererRtDiagnostics diagnostics;
+    private final RtFirstFrontBlasFlightRecorder firstFrontFlightRecorder;
     private boolean closed;
 
     public RtSectionBlasCache(
@@ -589,6 +583,9 @@ public final class RtSectionBlasCache implements AutoCloseable {
         this.allocator = allocator;
         this.commandContext = Objects.requireNonNull(commandContext, "commandContext");
         this.diagnostics = Objects.requireNonNull(diagnostics, "diagnostics");
+        this.firstFrontFlightRecorder =
+                new RtFirstFrontBlasFlightRecorder(() -> this.diagnostics.edges().elapsedMillis());
+        this.telemetry = new RtSectionBlasTelemetry(diagnostics.builds());
         this.materialState = new RtMaterialState<>(diagnostics.materials());
         if (scratchAlignmentBytes <= 0) {
             throw new IllegalArgumentException("scratchAlignmentBytes must be positive");
@@ -892,7 +889,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
             appliedBatches++;
         }
         if (profileEnqueue) {
-            enqueueTiming.record(
+            telemetry.recordEnqueue(
                     System.nanoTime() - enqueueStartNanos,
                     lifecycleNanos,
                     priorityNanos,
@@ -1106,10 +1103,10 @@ public final class RtSectionBlasCache implements AutoCloseable {
         long stageStartNanos = passStartNanos;
         recoverRequiredForegroundWork();
         pollPendingAsyncRecordings(passStartNanos, maxElapsedNanos, firstWorldFrontPending);
-        frameBudgetTiming.recordingPollMicros += elapsedMicros(stageStartNanos);
+        telemetry.recordingPoll(elapsedMicros(stageStartNanos));
         stageStartNanos = System.nanoTime();
         pollPendingAsyncBuilds(passStartNanos, maxElapsedNanos, firstWorldFrontPending);
-        frameBudgetTiming.gpuPollApplyMicros += elapsedMicros(stageStartNanos);
+        telemetry.gpuPollApply(elapsedMicros(stageStartNanos));
 
         stageStartNanos = System.nanoTime();
         boolean foregroundCoverageIncomplete = hasIncompleteForegroundCoverage();
@@ -1119,7 +1116,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
                 maxTrianglesPerFrame,
                 foregroundCoverageIncomplete
         );
-        frameBudgetTiming.coverageLimitsMicros += elapsedMicros(stageStartNanos);
+        telemetry.coverageLimits(elapsedMicros(stageStartNanos));
         int submittedInPass = 0;
         long trianglesSubmittedInPass = 0L;
         while (!pendingBuilds.isEmpty()
@@ -1128,13 +1125,13 @@ public final class RtSectionBlasCache implements AutoCloseable {
             boolean foregroundPending = hasPendingForegroundBuilds();
             stageStartNanos = System.nanoTime();
             if (!asyncBuildCapacityAvailable(foregroundPending)) {
-                frameBudgetTiming.capacityMicros += elapsedMicros(stageStartNanos);
+                telemetry.capacity(elapsedMicros(stageStartNanos));
                 if (!foregroundPending) {
                     backgroundBuildReservationDeferrals++;
                 }
                 break;
             }
-            frameBudgetTiming.capacityMicros += elapsedMicros(stageStartNanos);
+            telemetry.capacity(elapsedMicros(stageStartNanos));
             stageStartNanos = System.nanoTime();
             List<SectionTriangleMesh> buildBatch = drainBuildBatch(
                     limits,
@@ -1142,13 +1139,13 @@ public final class RtSectionBlasCache implements AutoCloseable {
                     trianglesSubmittedInPass,
                     buildPrioritySectionKeys
             );
-            frameBudgetTiming.drainMicros += elapsedMicros(stageStartNanos);
+            telemetry.drain(elapsedMicros(stageStartNanos));
             if (buildBatch.isEmpty()) {
                 break;
             }
             stageStartNanos = System.nanoTime();
             List<SectionTriangleMesh> submittedMeshes = submitAsyncBuildBatch(buildBatch, foregroundPending);
-            frameBudgetTiming.recordingEnqueueMicros += elapsedMicros(stageStartNanos);
+            telemetry.recordingEnqueue(elapsedMicros(stageStartNanos));
             submittedInPass += submittedMeshes.size();
             for (SectionTriangleMesh mesh : submittedMeshes) {
                 trianglesSubmittedInPass += mesh.triangleCount();
@@ -1168,7 +1165,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
         if (!pendingBuilds.isEmpty()) {
             budgetLimitedPasses++;
         }
-        frameBudgetTiming.bookkeepingMicros += elapsedMicros(stageStartNanos);
+        telemetry.bookkeeping(elapsedMicros(stageStartNanos));
 
         long elapsedNanos = System.nanoTime() - passStartNanos;
         if (shouldProcessFarFieldBuilds(
@@ -1197,11 +1194,9 @@ public final class RtSectionBlasCache implements AutoCloseable {
                         farFieldBudgetNanos
                 );
             }
-            frameBudgetTiming.farFieldMicros += elapsedMicros(stageStartNanos);
+            telemetry.farField(elapsedMicros(stageStartNanos));
         }
-        frameBudgetTiming.totalMicros += elapsedMicros(passStartNanos);
-        frameBudgetTiming.passes++;
-        frameBudgetTiming.maybeLog();
+        telemetry.completePass(elapsedMicros(passStartNanos));
     }
 
     private static long elapsedMicros(long startNanos) {
@@ -1311,10 +1306,10 @@ public final class RtSectionBlasCache implements AutoCloseable {
                 + ", pendingTriangles=" + pendingSectionBuildTriangles()
                 + ", pendingBytes=" + pendingSectionBuildBytes()
                 + ", totalTrianglesBuilt=" + totalTrianglesBuilt
-                + ", retiredSectionBlases=" + retiredSectionBlases.size()
-                + ", retiredSectionBlasesClosed=" + retiredSectionBlasesClosed
-                + ", retiredSectionBlasBytes=" + retiredSectionBlasBytes
-                + ", peakRetiredSectionBlasBytes=" + peakRetiredSectionBlasBytes
+                + ", retiredSectionBlases=" + retirementQueue.size()
+                + ", retiredSectionBlasesClosed=" + retirementQueue.closedCount()
+                + ", retiredSectionBlasBytes=" + retirementQueue.retainedBytes()
+                + ", peakRetiredSectionBlasBytes=" + retirementQueue.peakRetainedBytes()
                 + ", lastBuildBatchSections=" + lastBuildBatchSections
                 + ", lastBuildBatchTriangles=" + lastBuildBatchTriangles
                 + ", lastBuildBatchMillis=" + lastBuildBatchMillis
@@ -2327,189 +2322,6 @@ public final class RtSectionBlasCache implements AutoCloseable {
         return count;
     }
 
-    /**
-     * Separates section admission bookkeeping from the later Vulkan build
-     * scheduler.  A large acceptFrameUpdate sectionEnqueue sample must not be
-     * attributed to GPU work until this ledger proves which owner consumed the
-     * CPU time.  Logging is bounded to one aggregate per smoke second.
-     */
-    private final class EnqueueTiming {
-        private long windowStartNanos;
-        private long calls;
-        private long totalNanos;
-        private long lifecycleNanos;
-        private long priorityNanos;
-        private long sourceBookkeepingNanos;
-        private long materialCompatibilityNanos;
-        private long queueAdmissionNanos;
-        private long meshes;
-        private long removals;
-        private long materialOnlyUpdates;
-        private long queuedGeometryUpdates;
-        private long fullResyncs;
-
-        private void record(
-                long totalNanos,
-                long lifecycleNanos,
-                long priorityNanos,
-                long sourceBookkeepingNanos,
-                long materialCompatibilityNanos,
-                long queueAdmissionNanos,
-                int meshes,
-                int removals,
-                int materialOnlyUpdates,
-                int queuedGeometryUpdates,
-                boolean fullResync
-        ) {
-            long now = System.nanoTime();
-            if (windowStartNanos == 0L) {
-                windowStartNanos = now;
-            }
-            calls++;
-            this.totalNanos += totalNanos;
-            this.lifecycleNanos += lifecycleNanos;
-            this.priorityNanos += priorityNanos;
-            this.sourceBookkeepingNanos += sourceBookkeepingNanos;
-            this.materialCompatibilityNanos += materialCompatibilityNanos;
-            this.queueAdmissionNanos += queueAdmissionNanos;
-            this.meshes += meshes;
-            this.removals += removals;
-            this.materialOnlyUpdates += materialOnlyUpdates;
-            this.queuedGeometryUpdates += queuedGeometryUpdates;
-            if (fullResync) {
-                fullResyncs++;
-            }
-            if (now - windowStartNanos < 1_000_000_000L) {
-                return;
-            }
-            diagnostics.builds().aggregate(
-                    "sectionBlasEnqueue",
-                    "windowMs=" + (now - windowStartNanos) / 1_000_000L
-                            + ", calls=" + calls
-                            + ", meshes=" + this.meshes
-                            + ", removals=" + this.removals
-                            + ", materialOnly=" + this.materialOnlyUpdates
-                            + ", queuedGeometry=" + this.queuedGeometryUpdates
-                            + ", fullResyncs=" + fullResyncs
-                            + ", micros={total=" + this.totalNanos / 1_000L
-                            + ", lifecycle=" + this.lifecycleNanos / 1_000L
-                            + ", priority=" + this.priorityNanos / 1_000L
-                            + ", sourceBookkeeping=" + this.sourceBookkeepingNanos / 1_000L
-                            + ", materialCompatibility=" + this.materialCompatibilityNanos / 1_000L
-                            + ", queueAdmission=" + this.queueAdmissionNanos / 1_000L + "}"
-            );
-            clear(now);
-        }
-
-        private void clear(long now) {
-            windowStartNanos = now;
-            calls = 0L;
-            totalNanos = 0L;
-            lifecycleNanos = 0L;
-            priorityNanos = 0L;
-            sourceBookkeepingNanos = 0L;
-            materialCompatibilityNanos = 0L;
-            queueAdmissionNanos = 0L;
-            meshes = 0L;
-            removals = 0L;
-            materialOnlyUpdates = 0L;
-            queuedGeometryUpdates = 0L;
-            fullResyncs = 0L;
-        }
-    }
-
-    private final class FrameBudgetTiming {
-        private long passes;
-        private long totalMicros;
-        private long recordingPollMicros;
-        private long recordingScanMicros;
-        private long recordingCompleteMicros;
-        private long recordingNativeSubmitMicros;
-        private long gpuPollApplyMicros;
-        private long gpuPollMicros;
-        private long gpuApplyMicros;
-        private long coverageLimitsMicros;
-        private long capacityMicros;
-        private long drainMicros;
-        private long recordingEnqueueMicros;
-        private long bookkeepingMicros;
-        private long farFieldMicros;
-        private long windowStartNanos;
-        private long lastPasses;
-        private long lastTotalMicros;
-        private long lastRecordingPollMicros;
-        private long lastRecordingScanMicros;
-        private long lastRecordingCompleteMicros;
-        private long lastRecordingNativeSubmitMicros;
-        private long lastGpuPollApplyMicros;
-        private long lastGpuPollMicros;
-        private long lastGpuApplyMicros;
-        private long lastCoverageLimitsMicros;
-        private long lastCapacityMicros;
-        private long lastDrainMicros;
-        private long lastRecordingEnqueueMicros;
-        private long lastBookkeepingMicros;
-        private long lastFarFieldMicros;
-
-        private void maybeLog() {
-            if (!diagnostics.builds().enabled()) {
-                return;
-            }
-            long now = System.nanoTime();
-            if (windowStartNanos == 0L) {
-                windowStartNanos = now;
-                remember();
-                return;
-            }
-            if (now - windowStartNanos < 1_000_000_000L) {
-                return;
-            }
-            diagnostics.builds().aggregate(
-                    "sectionBlasBudget",
-                    "windowMs=" + (now - windowStartNanos) / 1_000_000L
-                            + ", passes=" + delta(passes, lastPasses)
-                            + ", totalMicros=" + delta(totalMicros, lastTotalMicros)
-                            + ", stages={recordingPoll=" + delta(recordingPollMicros, lastRecordingPollMicros)
-                            + ", gpuPollApply=" + delta(gpuPollApplyMicros, lastGpuPollApplyMicros)
-                            + ", coverageLimits=" + delta(coverageLimitsMicros, lastCoverageLimitsMicros)
-                            + ", capacity=" + delta(capacityMicros, lastCapacityMicros)
-                            + ", drain=" + delta(drainMicros, lastDrainMicros)
-                            + ", recordingEnqueue=" + delta(recordingEnqueueMicros, lastRecordingEnqueueMicros)
-                            + ", bookkeeping=" + delta(bookkeepingMicros, lastBookkeepingMicros)
-                            + ", farField=" + delta(farFieldMicros, lastFarFieldMicros) + "}"
-                            + ", recordingDetail={scan=" + delta(recordingScanMicros, lastRecordingScanMicros)
-                            + ", complete=" + delta(recordingCompleteMicros, lastRecordingCompleteMicros)
-                            + ", nativeSubmit=" + delta(recordingNativeSubmitMicros, lastRecordingNativeSubmitMicros) + "}"
-                            + ", gpuDetail={poll=" + delta(gpuPollMicros, lastGpuPollMicros)
-                            + ", apply=" + delta(gpuApplyMicros, lastGpuApplyMicros) + "}"
-            );
-            windowStartNanos = now;
-            remember();
-        }
-
-        private void remember() {
-            lastPasses = passes;
-            lastTotalMicros = totalMicros;
-            lastRecordingPollMicros = recordingPollMicros;
-            lastRecordingScanMicros = recordingScanMicros;
-            lastRecordingCompleteMicros = recordingCompleteMicros;
-            lastRecordingNativeSubmitMicros = recordingNativeSubmitMicros;
-            lastGpuPollApplyMicros = gpuPollApplyMicros;
-            lastGpuPollMicros = gpuPollMicros;
-            lastGpuApplyMicros = gpuApplyMicros;
-            lastCoverageLimitsMicros = coverageLimitsMicros;
-            lastCapacityMicros = capacityMicros;
-            lastDrainMicros = drainMicros;
-            lastRecordingEnqueueMicros = recordingEnqueueMicros;
-            lastBookkeepingMicros = bookkeepingMicros;
-            lastFarFieldMicros = farFieldMicros;
-        }
-
-        private static long delta(long current, long previous) {
-            return Math.max(0L, current - previous);
-        }
-    }
-
     public static int uncoveredAuthoritativeViewSections(
             RendererViewState viewState,
             Set<SectionKey> residentSectionKeys,
@@ -2661,7 +2473,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
             failure = appendFailure(failure, ex);
         }
         failure = closeAllSectionsCollecting(failure);
-        failure = closeAllRetiredSectionBlasesCollecting(failure);
+        failure = retirementQueue.closeAllCollecting(failure);
         try {
             sections.clear();
             activeBaseEntryCache.clear();
@@ -2685,7 +2497,6 @@ public final class RtSectionBlasCache implements AutoCloseable {
             cachedTriangles = 0L;
             cachedBlasBytes = 0L;
             cachedSourceMeshBytes = 0L;
-            retiredSectionBlasBytes = 0L;
         } finally {
             if (failure != null) {
                 throw failure;
@@ -2901,84 +2712,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
      * fingerprint. {@link RtSceneMaterialTable.SectionMaterial#matchesMesh(SectionTriangleMesh)}
      * remains the authority, so collisions cannot publish the wrong material or retain BLAS state.
      */
-    static final class MaterialReuseCache {
-        private static final int MAX_ENTRIES = 8_192;
-        private static final long MAX_RETAINED_BYTES = 16L * 1024L * 1024L;
-
-        private final Long2ObjectOpenHashMap<List<RtSceneMaterialTable.SectionMaterial>> materials =
-                new Long2ObjectOpenHashMap<>();
-        private int materialCount;
-        private long retainedBytes;
-
-        MaterialReuseResult materialFor(SectionTriangleMesh mesh) {
-            Objects.requireNonNull(mesh, "mesh");
-            RtSceneMaterialTable.SectionMaterial published = mesh.packedMaterialPublication();
-            if (published != null && !published.meshBackedPublication()) {
-                return new MaterialReuseResult(
-                        published,
-                        MaterialReuseOutcome.GENERATION_HIT
-                );
-            }
-            long fingerprint = materialFingerprint(mesh);
-            List<RtSceneMaterialTable.SectionMaterial> candidates = materials.get(fingerprint);
-            if (candidates != null) {
-                for (RtSceneMaterialTable.SectionMaterial candidate : candidates) {
-                    if (candidate.matchesMesh(mesh)) {
-                        /*
-                         * A first miss may have installed a lazy publication in the mesh's
-                         * one-shot cell before this bounded cache detached it. Resolve that same
-                         * generation through the retained compact candidate instead of allocating
-                         * another packed array on every retry.
-                         */
-                        if (published == null) {
-                            mesh.publishPackedMaterial(candidate);
-                        }
-                        return new MaterialReuseResult(
-                                candidate,
-                                published == null
-                                        ? MaterialReuseOutcome.HIT
-                                        : MaterialReuseOutcome.GENERATION_HIT
-                        );
-                    }
-                }
-            }
-
-            MaterialReuseOutcome missCause = candidates == null
-                    ? materialCount == 0
-                    ? MaterialReuseOutcome.EMPTY
-                    : MaterialReuseOutcome.FINGERPRINT_MISS
-                    : MaterialReuseOutcome.FINGERPRINT_COLLISION;
-            RtSceneMaterialTable.SectionMaterial material = RtSceneMaterialTable.SectionMaterial
-                    .fromMesh(mesh)
-                    .detachedPublication();
-            long materialBytes = material.estimatedBytes();
-            if (materialCount >= MAX_ENTRIES || retainedBytes + materialBytes > MAX_RETAINED_BYTES) {
-                materials.clear();
-                materialCount = 0;
-                retainedBytes = 0L;
-                candidates = null;
-                missCause = MaterialReuseOutcome.CAPACITY_EVICTION;
-            }
-            if (candidates == null) {
-                candidates = new ArrayList<>(1);
-                materials.put(fingerprint, candidates);
-            }
-            candidates.add(material);
-            materialCount++;
-            retainedBytes += materialBytes;
-            return new MaterialReuseResult(material, missCause);
-        }
-
-        void clear() {
-            materials.clear();
-            materialCount = 0;
-            retainedBytes = 0L;
-        }
-
-        private static long materialFingerprint(SectionTriangleMesh mesh) {
-            return ((long) RtSceneMaterialTable.SectionMaterial.meshRecordHash(mesh) << Integer.SIZE)
-                    ^ Integer.toUnsignedLong(mesh.faceCount());
-        }
+    static final class MaterialReuseCache extends RtSectionMaterialReuseCache {
     }
 
     enum MaterialReuseOutcome {
@@ -3152,7 +2886,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
                     foregroundCoverageIncomplete,
                     firstWorldFrontPending
             );
-            frameBudgetTiming.recordingScanMicros += elapsedMicros(detailStartNanos);
+            telemetry.recordingScan(elapsedMicros(detailStartNanos));
             if (recordingIndex < 0) {
                 if (foregroundSubmissionGateActive(
                         viewState.authoritative(),
@@ -3175,11 +2909,11 @@ public final class RtSectionBlasCache implements AutoCloseable {
                 pendingBuildOwnership.releaseAsync(recording.meshes());
                 throw ex;
             }
-            frameBudgetTiming.recordingCompleteMicros += elapsedMicros(detailStartNanos);
+            telemetry.recordingComplete(elapsedMicros(detailStartNanos));
             recordAsyncWorkerCompletion(recording, submitted.submitElapsedNanos());
             detailStartNanos = System.nanoTime();
             RtAccelerationStructure.SectionBlasBuildSubmission submission = submitted.recorded().submit(commandContext);
-            frameBudgetTiming.recordingNativeSubmitMicros += elapsedMicros(detailStartNanos);
+            telemetry.recordingNativeSubmit(elapsedMicros(detailStartNanos));
             PendingSectionBlasBuild pending = new PendingSectionBlasBuild(
                     submission,
                     recording.meshes(),
@@ -3351,7 +3085,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
             if (!pending.hasCompletedResults()) {
                 long detailStartNanos = System.nanoTime();
                 RtAccelerationStructure.CompletedSectionBlasBuild completed = pending.submission().completeIfReady();
-                frameBudgetTiming.gpuPollMicros += elapsedMicros(detailStartNanos);
+                telemetry.gpuPoll(elapsedMicros(detailStartNanos));
                 if (completed == null) {
                     asyncBuildPollsNotReady++;
                     continue;
@@ -3382,7 +3116,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
                     }
                     throw ex;
                 }
-                frameBudgetTiming.gpuApplyMicros += elapsedMicros(detailStartNanos);
+                telemetry.gpuApply(elapsedMicros(detailStartNanos));
                 appliedResults++;
             }
             if (pending.hasCompletedResults()) {
@@ -4138,7 +3872,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
      * Selects an active-cache slot without invalidating either the successor or an in-flight build.
      *
      * <p>The bound front keeps its own immutable TLAS/material publication, while removed BLAS
-     * resources enter {@link #retiredSectionBlases} until the protected resource revision passes.
+     * resources enter {@link #retirementQueue} until the protected resource revision passes.
      * Consequently a committed-front member that is absent from the current successor may release
      * its active cache slot immediately; retaining it in both owners would require an overlap budget
      * and let every camera step grow the dense active map beyond its configured limit.</p>
@@ -4230,67 +3964,19 @@ public final class RtSectionBlasCache implements AutoCloseable {
     }
 
     private void retireAllSections(long safeAfterRevision) {
-        for (Map.Entry<SectionKey, RtAccelerationStructure> entry : sections.entrySet()) {
-            retireSectionBlas(entry.getKey(), safeAfterRevision, entry.getValue());
-        }
+        retirementQueue.retireAll(sections, safeAfterRevision);
     }
 
     private void retireSectionBlas(SectionKey key, long safeAfterRevision, RtAccelerationStructure blas) {
-        Objects.requireNonNull(key, "key");
-        retiredSectionBlases.add(new RetiredSectionBlas(key, safeAfterRevision, blas));
-        retiredSectionBlasBytes += blas.storageBytes();
-        peakRetiredSectionBlasBytes = Math.max(peakRetiredSectionBlasBytes, retiredSectionBlasBytes);
+        retirementQueue.retire(key, safeAfterRevision, blas);
     }
 
     private void closeRetiredBlasesThrough(long protectedRevision) {
-        RuntimeException failure = null;
-        Iterator<RetiredSectionBlas> iterator = retiredSectionBlases.iterator();
-        while (iterator.hasNext()) {
-            RetiredSectionBlas retired = iterator.next();
-            if (!retiredBlasIsReleasable(retired.safeAfterRevision(), protectedRevision)) {
-                continue;
-            }
-            failure = closeRetiredSectionBlasCollecting(failure, retired);
-            iterator.remove();
-        }
-        if (failure != null) {
-            throw failure;
-        }
+        retirementQueue.releaseThrough(protectedRevision);
     }
 
     public static boolean retiredBlasIsReleasable(long safeAfterRevision, long protectedRevision) {
-        if (safeAfterRevision < 0L) {
-            throw new IllegalArgumentException("safeAfterRevision must not be negative");
-        }
-        if (protectedRevision < 0L) {
-            throw new IllegalArgumentException("protectedRevision must not be negative");
-        }
-        return safeAfterRevision <= protectedRevision;
-    }
-
-    private RuntimeException closeAllRetiredSectionBlasesCollecting(RuntimeException failure) {
-        for (RetiredSectionBlas retired : retiredSectionBlases) {
-            failure = closeRetiredSectionBlasCollecting(failure, retired);
-        }
-        retiredSectionBlases.clear();
-        return failure;
-    }
-
-    private RuntimeException closeRetiredSectionBlasCollecting(RuntimeException failure, RetiredSectionBlas retired) {
-        long storageBytes = retired.accelerationStructure().storageBytes();
-        try {
-            retired.accelerationStructure().close();
-            retiredSectionBlasesClosed++;
-            return failure;
-        } catch (RuntimeException ex) {
-            if (failure == null) {
-                return ex;
-            }
-            failure.addSuppressed(ex);
-            return failure;
-        } finally {
-            retiredSectionBlasBytes = Math.max(0L, retiredSectionBlasBytes - storageBytes);
-        }
+        return RtSectionBlasRetirementQueue.isReleasable(safeAfterRevision, protectedRevision);
     }
 
     private void invalidatePendingAsyncBuild(SectionKey key) {
@@ -4578,7 +4264,17 @@ public final class RtSectionBlasCache implements AutoCloseable {
                 bound
         );
         if (complete) {
-            firstFrontFlightRecorder.dumpOnce(authoritativeForegroundSectionKeys);
+            RtFirstFrontBlasFlightRecorder.Dump dump =
+                    firstFrontFlightRecorder.dumpOnce(authoritativeForegroundSectionKeys);
+            if (dump != null) {
+                MCVulkanRT.LOGGER.info(
+                        "rt first-front BLAS flight recorder: events={}, retained={}, overwritten={}, trace={}",
+                        dump.events(),
+                        dump.retained(),
+                        dump.overwritten(),
+                        dump.trace()
+                );
+            }
         }
         long signature = source;
         signature = signature * 31L + queued;
@@ -4739,55 +4435,27 @@ public final class RtSectionBlasCache implements AutoCloseable {
     }
 
     public static int backgroundCapacity(int capacity) {
-        if (capacity <= 0) {
-            throw new IllegalArgumentException("capacity must be positive");
-        }
-        return Math.max(1, capacity / BACKGROUND_ASYNC_BUILD_CAPACITY_DIVISOR);
+        return RtSectionBlasAdmissionPlanner.backgroundCapacity(capacity);
     }
 
     public static int remainingBackgroundCapacity(int capacity, int retained) {
-        if (retained < 0) {
-            throw new IllegalArgumentException("retained capacity must not be negative");
-        }
-        return Math.max(0, backgroundCapacity(capacity) - retained);
+        return RtSectionBlasAdmissionPlanner.remainingBackgroundCapacity(capacity, retained);
     }
 
     public static int effectiveSubmissionWindow(int configuredCapacity, int orderedQueueCount) {
-        if (configuredCapacity <= 0) {
-            throw new IllegalArgumentException("configuredCapacity must be positive");
-        }
-        if (orderedQueueCount <= 0) {
-            throw new IllegalArgumentException("orderedQueueCount must be positive");
-        }
-        /*
-         * Command buffers are recorded from the dedicated section-BLAS pool and
-         * every vkQueueSubmit remains serialized by QueueSubmitLock. The physical
-         * queue count limits driver submission concurrency, not the number of
-         * independently recorded foreground batches retained in the ordered lane.
-         */
-        return configuredCapacity;
+        return RtSectionBlasAdmissionPlanner.effectiveSubmissionWindow(configuredCapacity, orderedQueueCount);
     }
 
     public static int backgroundBatchCapacity(int capacity) {
-        if (capacity <= 0) {
-            throw new IllegalArgumentException("capacity must be positive");
-        }
-        /* Two 32-section batches exactly cover one immutable successor delta. */
-        return Math.min(2, backgroundCapacity(capacity));
+        return RtSectionBlasAdmissionPlanner.backgroundBatchCapacity(capacity);
     }
 
     public static long backgroundCapacity(long capacity) {
-        if (capacity <= 0L) {
-            throw new IllegalArgumentException("capacity must be positive");
-        }
-        return Math.max(1L, capacity / BACKGROUND_ASYNC_BUILD_CAPACITY_DIVISOR);
+        return RtSectionBlasAdmissionPlanner.backgroundCapacity(capacity);
     }
 
     public static long remainingBackgroundCapacity(long capacity, long retained) {
-        if (retained < 0L) {
-            throw new IllegalArgumentException("retained capacity must not be negative");
-        }
-        return Math.max(0L, backgroundCapacity(capacity) - retained);
+        return RtSectionBlasAdmissionPlanner.remainingBackgroundCapacity(capacity, retained);
     }
 
     private int pendingBackgroundBuildBatchCount() {
@@ -5721,137 +5389,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
         }
     }
 
-    static final class NativeTerrainOwnershipCache {
-        private NativeTerrainOwnership snapshot;
-        private long sourceRevision = -1L;
-        private long queuedRevision = -1L;
-        private long recordingRevision = -1L;
-        private long gpuRevision = -1L;
-        private long activeRevision = -1L;
-        private long boundRevision = Long.MIN_VALUE;
-        private long authorityRevision = -1L;
-        private long frozenSourceRevision = Long.MIN_VALUE;
-        private PackedSectionMembership frozenSourceKeys = PackedSectionMembership.empty();
-        private long frozenActiveRevision = Long.MIN_VALUE;
-        private PackedSectionMembership frozenActiveKeys = PackedSectionMembership.empty();
-        private long frozenBoundRevision = Long.MIN_VALUE;
-        private PackedSectionMembership frozenBoundKeys = PackedSectionMembership.empty();
-        private long frozenAuthorityRevision = Long.MIN_VALUE;
-        private PackedSectionMembership frozenAuthorityKeys = PackedSectionMembership.empty();
-        private long ownershipGeneration = -1L;
-        private long generationSourceRevision = Long.MIN_VALUE;
-        private long generationQueuedRevision = Long.MIN_VALUE;
-        private long generationRecordingRevision = Long.MIN_VALUE;
-        private long generationGpuRevision = Long.MIN_VALUE;
-        private long generationActiveRevision = Long.MIN_VALUE;
-        private long generationBoundRevision = Long.MIN_VALUE;
-        private long generationAuthorityRevision = Long.MIN_VALUE;
-
-        long observeGeneration(
-                long nextSourceRevision,
-                long nextQueuedRevision,
-                long nextRecordingRevision,
-                long nextGpuRevision,
-                long nextActiveRevision,
-                long nextBoundRevision,
-                long nextAuthorityRevision
-        ) {
-            if (generationSourceRevision == nextSourceRevision
-                    && generationQueuedRevision == nextQueuedRevision
-                    && generationRecordingRevision == nextRecordingRevision
-                    && generationGpuRevision == nextGpuRevision
-                    && generationActiveRevision == nextActiveRevision
-                    && generationBoundRevision == nextBoundRevision
-                    && generationAuthorityRevision == nextAuthorityRevision) {
-                return ownershipGeneration;
-            }
-            ownershipGeneration = ownershipGeneration < 0L
-                    ? 0L
-                    : Math.incrementExact(ownershipGeneration);
-            generationSourceRevision = nextSourceRevision;
-            generationQueuedRevision = nextQueuedRevision;
-            generationRecordingRevision = nextRecordingRevision;
-            generationGpuRevision = nextGpuRevision;
-            generationActiveRevision = nextActiveRevision;
-            generationBoundRevision = nextBoundRevision;
-            generationAuthorityRevision = nextAuthorityRevision;
-            return ownershipGeneration;
-        }
-
-        PackedSectionMembership freezeSource(PackedSectionMembership sourceKeys, long revision) {
-            if (frozenSourceRevision != revision) {
-                frozenSourceKeys = Objects.requireNonNull(sourceKeys, "sourceKeys");
-                frozenSourceRevision = revision;
-            }
-            return frozenSourceKeys;
-        }
-
-        PackedSectionMembership freezeActive(PackedSectionMembership activeKeys, long revision) {
-            if (frozenActiveRevision != revision) {
-                frozenActiveKeys = Objects.requireNonNull(activeKeys, "activeKeys");
-                frozenActiveRevision = revision;
-            }
-            return frozenActiveKeys;
-        }
-
-        PackedSectionMembership freezeBound(PackedSectionMembership boundKeys, long revision) {
-            if (frozenBoundRevision != revision) {
-                frozenBoundKeys = Objects.requireNonNull(boundKeys, "boundKeys");
-                frozenBoundRevision = revision;
-            }
-            return frozenBoundKeys;
-        }
-
-        PackedSectionMembership freezeAuthority(PackedSectionMembership authorityKeys, long revision) {
-            if (frozenAuthorityRevision != revision) {
-                frozenAuthorityKeys = Objects.requireNonNull(authorityKeys, "authorityKeys");
-                frozenAuthorityRevision = revision;
-            }
-            return frozenAuthorityKeys;
-        }
-
-        boolean isCurrent(
-                long nextSourceRevision,
-                long nextQueuedRevision,
-                long nextRecordingRevision,
-                long nextGpuRevision,
-                long nextActiveRevision,
-                long nextBoundRevision,
-                long nextAuthorityRevision
-        ) {
-            return snapshot != null
-                    && sourceRevision == nextSourceRevision
-                    && queuedRevision == nextQueuedRevision
-                    && recordingRevision == nextRecordingRevision
-                    && gpuRevision == nextGpuRevision
-                    && activeRevision == nextActiveRevision
-                    && boundRevision == nextBoundRevision
-                    && authorityRevision == nextAuthorityRevision;
-        }
-
-        void publish(
-                NativeTerrainOwnership nextSnapshot,
-                long nextSourceRevision,
-                long nextQueuedRevision,
-                long nextRecordingRevision,
-                long nextGpuRevision,
-                long nextActiveRevision,
-                long nextBoundRevision,
-                long nextAuthorityRevision
-        ) {
-            snapshot = Objects.requireNonNull(nextSnapshot, "nextSnapshot");
-            sourceRevision = nextSourceRevision;
-            queuedRevision = nextQueuedRevision;
-            recordingRevision = nextRecordingRevision;
-            gpuRevision = nextGpuRevision;
-            activeRevision = nextActiveRevision;
-            boundRevision = nextBoundRevision;
-            authorityRevision = nextAuthorityRevision;
-        }
-
-        NativeTerrainOwnership snapshot() {
-            return Objects.requireNonNull(snapshot, "snapshot");
-        }
+    static final class NativeTerrainOwnershipCache extends RtNativeTerrainOwnershipCache {
     }
 
     private record SubmittedSectionBlasBuild(
@@ -5936,258 +5474,7 @@ public final class RtSectionBlasCache implements AutoCloseable {
         }
     }
 
-    /**
-     * Fixed-memory, single-write diagnostic for the first authoritative front.
-     * Events stay in RAM while scheduling is timing-sensitive and are emitted
-     * as one log record only after every required section is bound.
-     */
-    private final class FirstFrontBlasFlightRecorder {
-        private static final int CAPACITY = 4096;
-
-        private final boolean enabled = Boolean.getBoolean("mcvulkanrt.takeoverFlightRecorder.enabled");
-        private final Entry[] entries = enabled ? entries() : new Entry[0];
-        private long nextSequence;
-        private int nextSlot;
-        private boolean dumped;
-
-        private void reset() {
-            if (!enabled) {
-                return;
-            }
-            nextSequence = 0L;
-            nextSlot = 0;
-            dumped = false;
-            for (Entry entry : entries) {
-                entry.clear();
-            }
-        }
-
-        private void record(
-                String edge,
-                SectionKey key,
-                long buildSequence,
-                long desiredRevision,
-                long activeRevision,
-                int sourceFlags,
-                boolean activeExists,
-                boolean baseMatches,
-                boolean invalidated
-        ) {
-            if (!enabled || dumped) {
-                return;
-            }
-            Entry entry = nextEntry();
-            entry.setSection(
-                    nextSequence,
-                    diagnostics.edges().elapsedMillis(),
-                    edge,
-                    key,
-                    buildSequence,
-                    desiredRevision,
-                    activeRevision,
-                    sourceFlags,
-                    activeExists,
-                    baseMatches,
-                    invalidated
-            );
-        }
-
-        private void recordProgress(
-                long viewRevision,
-                int required,
-                int source,
-                int queued,
-                int recording,
-                int gpu,
-                int active,
-                int bound
-        ) {
-            if (!enabled || dumped) {
-                return;
-            }
-            Entry entry = nextEntry();
-            entry.setProgress(
-                    nextSequence,
-                    diagnostics.edges().elapsedMillis(),
-                    viewRevision,
-                    required,
-                    source,
-                    queued,
-                    recording,
-                    gpu,
-                    active,
-                    bound
-            );
-        }
-
-        private Entry nextEntry() {
-            nextSequence++;
-            Entry entry = entries[nextSlot];
-            nextSlot = (nextSlot + 1) % entries.length;
-            return entry;
-        }
-
-        private void dumpOnce(Set<SectionKey> foregroundKeys) {
-            if (!enabled || dumped) {
-                return;
-            }
-            dumped = true;
-            long firstSequence = Math.max(1L, nextSequence - entries.length + 1L);
-            StringBuilder trace = new StringBuilder(16_384);
-            int retained = 0;
-            for (long sequence = firstSequence; sequence <= nextSequence; sequence++) {
-                Entry entry = entries[(int) ((sequence - 1L) % entries.length)];
-                if (entry.sequence != sequence
-                        || (entry.key != null && !foregroundKeys.contains(entry.key))) {
-                    continue;
-                }
-                if (retained++ > 0) {
-                    trace.append(';');
-                }
-                entry.appendTo(trace);
-            }
-            MCVulkanRT.LOGGER.info(
-                    "rt first-front BLAS flight recorder: events={}, retained={}, overwritten={}, trace={}",
-                    nextSequence,
-                    retained,
-                    Math.max(0L, nextSequence - entries.length),
-                    trace
-            );
-        }
-
-        private static Entry[] entries() {
-            Entry[] result = new Entry[CAPACITY];
-            for (int index = 0; index < result.length; index++) {
-                result[index] = new Entry();
-            }
-            return result;
-        }
-
-        private static final class Entry {
-            private long sequence;
-            private long elapsedMillis;
-            private String edge;
-            private SectionKey key;
-            private long buildSequence;
-            private long desiredRevision;
-            private long activeRevision;
-            private int sourceFlags;
-            private boolean activeExists;
-            private boolean baseMatches;
-            private boolean invalidated;
-            private long viewRevision;
-            private int required;
-            private int source;
-            private int queued;
-            private int recording;
-            private int gpu;
-            private int active;
-            private int bound;
-
-            private void setSection(
-                    long sequence,
-                    long elapsedMillis,
-                    String edge,
-                    SectionKey key,
-                    long buildSequence,
-                    long desiredRevision,
-                    long activeRevision,
-                    int sourceFlags,
-                    boolean activeExists,
-                    boolean baseMatches,
-                    boolean invalidated
-            ) {
-                clear();
-                this.sequence = sequence;
-                this.elapsedMillis = elapsedMillis;
-                this.edge = Objects.requireNonNull(edge, "edge");
-                this.key = Objects.requireNonNull(key, "key");
-                this.buildSequence = buildSequence;
-                this.desiredRevision = desiredRevision;
-                this.activeRevision = activeRevision;
-                this.sourceFlags = sourceFlags;
-                this.activeExists = activeExists;
-                this.baseMatches = baseMatches;
-                this.invalidated = invalidated;
-            }
-
-            private void setProgress(
-                    long sequence,
-                    long elapsedMillis,
-                    long viewRevision,
-                    int required,
-                    int source,
-                    int queued,
-                    int recording,
-                    int gpu,
-                    int active,
-                    int bound
-            ) {
-                clear();
-                this.sequence = sequence;
-                this.elapsedMillis = elapsedMillis;
-                this.edge = "progress";
-                this.viewRevision = viewRevision;
-                this.required = required;
-                this.source = source;
-                this.queued = queued;
-                this.recording = recording;
-                this.gpu = gpu;
-                this.active = active;
-                this.bound = bound;
-            }
-
-            private void appendTo(StringBuilder output) {
-                output.append('{').append(sequence).append('@').append(elapsedMillis).append("ms:").append(edge);
-                if (key == null) {
-                    output.append(",view=").append(viewRevision)
-                            .append(",required=").append(required)
-                            .append(",source=").append(source)
-                            .append(",queued=").append(queued)
-                            .append(",recording=").append(recording)
-                            .append(",gpu=").append(gpu)
-                            .append(",active=").append(active)
-                            .append(",bound=").append(bound);
-                } else {
-                    output.append(",key=").append(key)
-                            .append(",build=").append(buildSequence)
-                            .append(",desired=").append(desiredRevision)
-                            .append(",activeRevision=").append(activeRevision)
-                            .append(",flags=0x").append(Integer.toHexString(sourceFlags))
-                            .append(",activeExists=").append(activeExists)
-                            .append(",baseMatches=").append(baseMatches)
-                            .append(",invalidated=").append(invalidated);
-                }
-                output.append('}');
-            }
-
-            private void clear() {
-                sequence = 0L;
-                elapsedMillis = 0L;
-                edge = null;
-                key = null;
-                buildSequence = -1L;
-                desiredRevision = -1L;
-                activeRevision = -1L;
-                sourceFlags = 0;
-                activeExists = false;
-                baseMatches = false;
-                invalidated = false;
-                viewRevision = -1L;
-                required = 0;
-                source = 0;
-                queued = 0;
-                recording = 0;
-                gpu = 0;
-                active = 0;
-                bound = 0;
-            }
-        }
-    }
-
-    public static final class PendingBuildOwnership {
-        private final Map<SectionKey, SectionTriangleMesh> asyncOwners = new HashMap<>();
-
+    public static final class PendingBuildOwnership extends RtPendingBlasBuildOwnership {
         public boolean enqueueIfUnowned(SectionTriangleMesh mesh, PendingBuildQueue queue) {
             return enqueueIfUnowned(mesh, (RtPendingBlasBuildQueue) queue);
         }
@@ -6196,82 +5483,35 @@ public final class RtSectionBlasCache implements AutoCloseable {
             return enqueueIfUnowned(mesh, queue, Set.of(), Set.of());
         }
 
-        boolean enqueueIfUnowned(
-                SectionTriangleMesh mesh,
-                RtPendingBlasBuildQueue queue,
-                Set<SectionKey> urgentSectionKeys,
-                Set<SectionKey> preferredSectionKeys
-        ) {
-            Objects.requireNonNull(mesh, "mesh");
-            Objects.requireNonNull(queue, "queue");
-            Objects.requireNonNull(urgentSectionKeys, "urgentSectionKeys");
-            Objects.requireNonNull(preferredSectionKeys, "preferredSectionKeys");
-            if (queue.owns(mesh) || asyncOwners.get(mesh.key()) == mesh) {
-                return false;
-            }
-            queue.enqueue(mesh, urgentSectionKeys, preferredSectionKeys);
-            return true;
-        }
-
         public boolean ownsSection(SectionKey key, PendingBuildQueue queue) {
             return ownsSection(key, (RtPendingBlasBuildQueue) queue);
         }
 
-        boolean ownsSection(SectionKey key, RtPendingBlasBuildQueue queue) {
-            Objects.requireNonNull(key, "key");
-            Objects.requireNonNull(queue, "queue");
-            return queue.contains(key) || asyncOwners.containsKey(key);
-        }
-
+        @Override
         public List<SectionTriangleMesh> claimAsync(List<SectionTriangleMesh> meshes) {
-            Objects.requireNonNull(meshes, "meshes");
-            LinkedHashMap<SectionKey, SectionTriangleMesh> claimed = new LinkedHashMap<>();
-            for (SectionTriangleMesh mesh : meshes) {
-                Objects.requireNonNull(mesh, "mesh");
-                SectionTriangleMesh duplicate = claimed.putIfAbsent(mesh.key(), mesh);
-                if (duplicate != null && duplicate != mesh) {
-                    throw new IllegalArgumentException("async BLAS batch contains multiple source generations: " + mesh.key());
-                }
-            }
-            List<SectionTriangleMesh> accepted = new ArrayList<>(claimed.size());
-            for (SectionTriangleMesh mesh : claimed.values()) {
-                SectionTriangleMesh currentOwner = asyncOwners.get(mesh.key());
-                if (currentOwner == mesh) {
-                    continue;
-                }
-                /*
-                 * A real Minecraft content update may arrive while the previous
-                 * generation is still recording or executing on the build queue.
-                 * The old submission remains alive until its fence retires, but
-                 * logical ownership must move to the newest immutable source
-                 * mesh. Late completion uses identity-conditional release and
-                 * cannot erase this replacement owner.
-                 */
-                asyncOwners.put(mesh.key(), mesh);
-                accepted.add(mesh);
-            }
-            return List.copyOf(accepted);
+            return super.claimAsync(meshes);
         }
 
+        @Override
         public void invalidateAsync(SectionKey key) {
-            asyncOwners.remove(Objects.requireNonNull(key, "key"));
+            super.invalidateAsync(key);
         }
 
+        @Override
         public void releaseAsync(SectionTriangleMesh mesh) {
-            Objects.requireNonNull(mesh, "mesh");
-            asyncOwners.remove(mesh.key(), mesh);
+            super.releaseAsync(mesh);
         }
 
+        @Override
         public void releaseAsync(Collection<SectionTriangleMesh> meshes) {
-            Objects.requireNonNull(meshes, "meshes");
-            for (SectionTriangleMesh mesh : meshes) {
-                releaseAsync(mesh);
-            }
+            super.releaseAsync(meshes);
         }
 
+        @Override
         public void clearAsync() {
-            asyncOwners.clear();
+            super.clearAsync();
         }
+
     }
 
     public record TlasBuildInput(
@@ -6593,16 +5833,6 @@ public final class RtSectionBlasCache implements AutoCloseable {
             if (materialSlot < 0) {
                 throw new IllegalArgumentException("active instance material slot must not be negative");
             }
-        }
-    }
-
-    private record RetiredSectionBlas(SectionKey key, long safeAfterRevision, RtAccelerationStructure accelerationStructure) {
-        private RetiredSectionBlas {
-            key = Objects.requireNonNull(key, "key");
-            if (safeAfterRevision < 0L) {
-                throw new IllegalArgumentException("safeAfterRevision must not be negative");
-            }
-            accelerationStructure = Objects.requireNonNull(accelerationStructure, "accelerationStructure");
         }
     }
 

@@ -5,9 +5,12 @@ import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameCausality;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtCommandContext;
 
+import java.util.AbstractList;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import java.util.RandomAccess;
 
 /**
  * Owns the high-churn animated-instance TLAS separately from terrain.
@@ -26,18 +29,21 @@ public final class RtDynamicTlasCache implements AutoCloseable {
      * immediate correctness barriers.
      */
     private static final long TRANSFORM_ONLY_UPDATE_INTERVAL_NANOS = 8_000_000L;
+    private static final int MAX_REUSABLE_DESTINATION_TLAS = 2;
     private final VkDevice device;
     private final long allocator;
     private final RtCommandContext commandContext;
     private final int scratchAlignmentBytes;
     private final long placeholderBlasDeviceAddress;
     private final RtAccelerationStructure.TlasInstance inactiveInstance;
+    private final RtAccelerationStructure.PersistentTlasBuildInputs persistentBuildInputs;
     /** Descriptor-visible TLAS. Only {@link #commitBound(Update, long)} may replace it. */
     private RtAccelerationStructure active;
     private Pending pending;
     /** GPU-complete TLAS candidate retained until a descriptor generation publishes it. */
     private Update candidate;
     private final List<Retired> retired = new ArrayList<>();
+    private final List<RtAccelerationStructure> reusableDestinations = new ArrayList<>();
     private int capacity;
     private long builtRevision = -1L;
     private long builtTopologyRevision = -1L;
@@ -47,6 +53,8 @@ public final class RtDynamicTlasCache implements AutoCloseable {
     private long submissions;
     private long updates;
     private long completions;
+    private long destinationReuses;
+    private long destinationRecycles;
     private long inputInstances;
     private long physicalInstances;
     private long nextTransformOnlyUpdateNanos;
@@ -71,6 +79,11 @@ public final class RtDynamicTlasCache implements AutoCloseable {
         this.scratchAlignmentBytes = scratchAlignmentBytes;
         this.placeholderBlasDeviceAddress = placeholderBlasDeviceAddress;
         this.inactiveInstance = RtAccelerationStructure.TlasInstance.inactive(placeholderBlasDeviceAddress);
+        this.persistentBuildInputs = new RtAccelerationStructure.PersistentTlasBuildInputs(
+                device,
+                allocator,
+                commandContext.stallTelemetry()
+        );
     }
 
     public synchronized Update process(RtDynamicInstanceSnapshot input) {
@@ -210,22 +223,41 @@ public final class RtDynamicTlasCache implements AutoCloseable {
         }
         List<RtAccelerationStructure.TlasInstance> instances = input.instances();
         int activeInstances = input.activeInstanceCount();
+        int logicalInstanceCount = instances.size();
         /* The input already owns stable physical slots, including inactive holes. */
         int nextCapacity = RtWorldTlasCache.persistentInstanceCapacity(Math.max(1, instances.size()), capacity);
         if (instances.size() < nextCapacity) {
-            ArrayList<RtAccelerationStructure.TlasInstance> padded = new ArrayList<>(nextCapacity);
-            padded.addAll(instances);
-            while (padded.size() < nextCapacity) {
-                padded.add(inactiveInstance);
-            }
-            instances = padded;
+            instances = new PaddedTlasInstances(instances, nextCapacity, inactiveInstance);
         }
         boolean update = active != null && nextCapacity == capacity;
+        int[] dirtyInstanceSlots = submissionDirtySlots(
+                input,
+                logicalInstanceCount,
+                nextCapacity,
+                update
+        );
+        RtAccelerationStructure reusableDestination = update ? takeReusableDestination() : null;
         RtAccelerationStructure.WorldTlasBuildSubmission submission = update
-                ? RtAccelerationStructure.submitWorldTlasUpdateAsync(
-                        device, allocator, commandContext, scratchAlignmentBytes, active, instances)
-                : RtAccelerationStructure.submitWorldTlasAsync(
-                        device, allocator, commandContext, scratchAlignmentBytes, instances);
+                ? RtAccelerationStructure.submitPersistentWorldTlasUpdateAsync(
+                        device,
+                        allocator,
+                        commandContext,
+                        scratchAlignmentBytes,
+                        active,
+                        reusableDestination,
+                        instances,
+                        dirtyInstanceSlots,
+                        persistentBuildInputs
+                )
+                : RtAccelerationStructure.submitPersistentWorldTlasAsync(
+                        device,
+                        allocator,
+                        commandContext,
+                        scratchAlignmentBytes,
+                        instances,
+                        dirtyInstanceSlots,
+                        persistentBuildInputs
+                );
         pending = new Pending(
                 submission,
                 input,
@@ -303,14 +335,14 @@ public final class RtDynamicTlasCache implements AutoCloseable {
             throw new IllegalStateException("cannot discard a dynamic TLAS update not owned by the pending bind");
         }
         candidate = null;
-        update.topLevelAccelerationStructure().close();
+        recycleDestination(update.topLevelAccelerationStructure());
     }
 
     public synchronized void releaseRetiredThrough(long completedDescriptorGeneration) {
         for (int index = retired.size() - 1; index >= 0; index--) {
             Retired candidate = retired.get(index);
             if (candidate.descriptorGeneration() <= completedDescriptorGeneration) {
-                retired.remove(index).accelerationStructure().close();
+                recycleDestination(retired.remove(index).accelerationStructure());
             }
         }
     }
@@ -321,7 +353,11 @@ public final class RtDynamicTlasCache implements AutoCloseable {
                 + ", capacity=" + capacity + ", builtRevision=" + builtRevision
                 + ", transformRevision=" + builtTransformRevision + ", submissions=" + submissions
                 + ", updates=" + updates + ", completions=" + completions
-                + ", inputInstances=" + inputInstances + ", physicalInstances=" + physicalInstances + "}";
+                + ", inputInstances=" + inputInstances + ", physicalInstances=" + physicalInstances
+                + ", destinationReuses=" + destinationReuses
+                + ", destinationRecycles=" + destinationRecycles
+                + ", reusableDestinations=" + reusableDestinations.size()
+                + ", " + persistentBuildInputs.summary() + "}";
     }
 
     private void pollCompletedCandidate() {
@@ -351,12 +387,97 @@ public final class RtDynamicTlasCache implements AutoCloseable {
         );
     }
 
-    private void discardCandidate() {
-        Update discarded = candidate;
-        candidate = null;
-        if (discarded != null) {
-            discarded.topLevelAccelerationStructure().close();
+    private int[] submissionDirtySlots(
+            RtDynamicInstanceSnapshot input,
+            int logicalInstanceCount,
+            int nextCapacity,
+            boolean update
+    ) {
+        if (!update) {
+            return allSlots(nextCapacity);
         }
+        int[] source = input.instanceDirtySlots();
+        boolean topologyChanged = input.topologyRevision() != builtTopologyRevision
+                || input.geometryRevision() != builtGeometryRevision;
+        if (logicalInstanceCount >= nextCapacity || !topologyChanged) {
+            return source;
+        }
+        int paddingCount = nextCapacity - logicalInstanceCount;
+        int[] merged = Arrays.copyOf(source, source.length + paddingCount);
+        for (int index = 0; index < paddingCount; index++) {
+            merged[source.length + index] = logicalInstanceCount + index;
+        }
+        return merged;
+    }
+
+    private static int[] allSlots(int size) {
+        int[] slots = new int[size];
+        for (int index = 0; index < size; index++) {
+            slots[index] = index;
+        }
+        return slots;
+    }
+
+    /** Immutable capacity view; inactive tail slots do not allocate a duplicate full table. */
+    private static final class PaddedTlasInstances
+            extends AbstractList<RtAccelerationStructure.TlasInstance>
+            implements RandomAccess, RtImmutableTlasInstances {
+        private final List<RtAccelerationStructure.TlasInstance> base;
+        private final int capacity;
+        private final RtAccelerationStructure.TlasInstance inactive;
+
+        private PaddedTlasInstances(
+                List<RtAccelerationStructure.TlasInstance> base,
+                int capacity,
+                RtAccelerationStructure.TlasInstance inactive
+        ) {
+            this.base = Objects.requireNonNull(base, "base");
+            if (capacity <= 0 || capacity < base.size()) {
+                throw new IllegalArgumentException("padded TLAS capacity must cover its immutable base");
+            }
+            this.capacity = capacity;
+            this.inactive = Objects.requireNonNull(inactive, "inactive");
+        }
+
+        @Override
+        public RtAccelerationStructure.TlasInstance get(int index) {
+            Objects.checkIndex(index, capacity);
+            return index < base.size() ? base.get(index) : inactive;
+        }
+
+        @Override
+        public int size() {
+            return capacity;
+        }
+    }
+
+    private RtAccelerationStructure takeReusableDestination() {
+        if (reusableDestinations.isEmpty()) {
+            return null;
+        }
+        int largestIndex = 0;
+        long largestBytes = reusableDestinations.get(0).storageBytes();
+        for (int index = 1; index < reusableDestinations.size(); index++) {
+            long candidateBytes = reusableDestinations.get(index).storageBytes();
+            if (candidateBytes > largestBytes) {
+                largestIndex = index;
+                largestBytes = candidateBytes;
+            }
+        }
+        destinationReuses++;
+        return reusableDestinations.remove(largestIndex);
+    }
+
+    private void recycleDestination(RtAccelerationStructure destination) {
+        if (destination == null) {
+            return;
+        }
+        if (reusableDestinations.size() >= MAX_REUSABLE_DESTINATION_TLAS) {
+            destination.close();
+            return;
+        }
+        reusableDestinations.add(destination);
+        destinationRecycles++;
     }
 
     static int instanceLayoutHash(List<RtAccelerationStructure.TlasInstance> instances) {
@@ -455,19 +576,51 @@ public final class RtDynamicTlasCache implements AutoCloseable {
             return;
         }
         closed = true;
+        RuntimeException failure = null;
         if (pending != null) {
-            pending.submission().close();
+            try {
+                pending.submission().close();
+            } catch (RuntimeException ex) {
+                failure = ex;
+            }
             pending = null;
         }
-        discardCandidate();
+        Update discarded = candidate;
+        candidate = null;
+        if (discarded != null) {
+            failure = closeCollecting(failure, discarded.topLevelAccelerationStructure());
+        }
         if (active != null) {
-            active.close();
+            failure = closeCollecting(failure, active);
             active = null;
         }
         for (Retired candidate : retired) {
-            candidate.accelerationStructure().close();
+            failure = closeCollecting(failure, candidate.accelerationStructure());
         }
         retired.clear();
+        for (RtAccelerationStructure destination : reusableDestinations) {
+            failure = closeCollecting(failure, destination);
+        }
+        reusableDestinations.clear();
+        failure = closeCollecting(failure, persistentBuildInputs);
+        if (failure != null) {
+            throw failure;
+        }
+    }
+
+    private static RuntimeException closeCollecting(RuntimeException failure, AutoCloseable resource) {
+        if (resource == null) {
+            return failure;
+        }
+        try {
+            resource.close();
+        } catch (Exception ex) {
+            if (failure == null) {
+                return ex instanceof RuntimeException runtime ? runtime : new RuntimeException(ex);
+            }
+            failure.addSuppressed(ex);
+        }
+        return failure;
     }
 
     public record Update(

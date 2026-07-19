@@ -427,6 +427,22 @@ tasks.register('rtDynamicMeshContractsSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtDynamicMeshContractsSelfTest'
 }
 
+tasks.register('rtSectionBlasRetirementQueueSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies bootstrap-safe and revision-protected deferred section BLAS release.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionBlasRetirementQueueSelfTest'
+}
+
+tasks.register('rtFirstFrontBlasFlightRecorderSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies bounded first-front BLAS flight recording, overwrite, dump, and reset semantics.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtFirstFrontBlasFlightRecorderSelfTest'
+}
+
 tasks.register('vanillaParticleRenderStateAdapterSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs vanilla quad-particle extraction, packing, and high-pressure checks.'
@@ -501,6 +517,16 @@ tasks.register('rtDynamicInstanceFlightRecorderSelfTest', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtDynamicInstanceFlightRecorderSelfTest'
     jvmArgs '-Dmcvulkanrt.takeoverFlightRecorder.enabled=true'
+}
+
+tasks.register('rtFrameDispatchFlightRecorderSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies correlated RT frame dispatch submit, completion, rejection, and JFR loss evidence.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtFrameDispatchFlightRecorderSelfTest'
+    jvmArgs '-Dmcvulkanrt.takeoverFlightRecorder.enabled=true'
+    jvmArgs '-Dmcvulkanrt.takeoverFlightRecorder.frameDispatchMaxEvents=3'
 }
 
 tasks.register('rtFirstFrontCausalityRecorderSelfTest', JavaExec) {
@@ -646,6 +672,14 @@ tasks.register('vulkanRtDeviceCapabilitySelfTest', JavaExec) {
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.device.VulkanRtDeviceCapabilitySelfTest'
+}
+
+tasks.register('rtVulkanDeviceCapabilitiesSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies Vulkan RT extension and feature policy independently from device lifetime state.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.device.RtVulkanDeviceCapabilitiesSelfTest'
 }
 
 tasks.register('rtDeviceFrameAdmissionSelfTest', JavaExec) {
@@ -923,7 +957,8 @@ def mcvulkanRtHardwareGateLock = gradle.sharedServices.registerIfAbsent(
 }
 
 /*
- * Measure the fixed 500 FPS resident path on a thermally unpolluted GPU.
+ * Measure the 1000 FPS average / 500 FPS low-window resident contract on a
+ * thermally unpolluted GPU.
  * The shared service above prevents concurrent Vulkan devices, but it does not
  * define task order; Gradle was free to run this benchmark after every visual
  * stress scene, turning the gate into a laptop power/thermal soak.  Visual
@@ -1010,11 +1045,14 @@ tasks.named('check') {
     dependsOn tasks.named('rtResourceScopeSelfTest')
     dependsOn tasks.named('rtRuntimeSelfTest')
     dependsOn tasks.named('vulkanRtDeviceCapabilitySelfTest')
+    dependsOn tasks.named('rtVulkanDeviceCapabilitiesSelfTest')
     dependsOn tasks.named('rtDeviceFrameAdmissionSelfTest')
     dependsOn tasks.named('rtShaderBindingTableSelfTest')
     dependsOn tasks.named('rtPipelineFrameLifecycleSelfTest')
     dependsOn tasks.named('rtCoreIntegrationSelfTest')
     dependsOn tasks.named('rtCommittedFrontPolicySelfTest')
+    dependsOn tasks.named('rtSectionBlasRetirementQueueSelfTest')
+    dependsOn tasks.named('rtFirstFrontBlasFlightRecorderSelfTest')
     dependsOn tasks.named('frameLowFpsWindowSelfTest')
     dependsOn tasks.named('frameTelemetryFormattingSelfTest')
     dependsOn tasks.named('rendererFrameTransactionExecutorSelfTest')
@@ -1033,6 +1071,10 @@ tasks.named('check') {
     dependsOn tasks.named('rendererUpdateLoopSelfTest')
     dependsOn tasks.named('rendererSceneAuthoritySelfTest')
     dependsOn tasks.named('rtTakeoverFlightRecorderSelfTest')
+    dependsOn tasks.named('rtMaterialFlightRecorderSelfTest')
+    dependsOn tasks.named('rtDynamicInstanceFlightRecorderSelfTest')
+    dependsOn tasks.named('rtFrameDispatchFlightRecorderSelfTest')
+    dependsOn tasks.named('vanillaCaptureFlightRecorderSelfTest')
     dependsOn tasks.named('sectionLifecycleFlightRecorderSelfTest')
     dependsOn tasks.named('rtFirstFrontCausalityRecorderSelfTest')
     dependsOn tasks.named('rtSceneCausalityRecorderSelfTest')

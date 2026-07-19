@@ -99,6 +99,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
     private List<RtAccelerationStructure.TlasInstance> cachedTlasInstances = List.of();
     private final ArrayList<RtAccelerationStructure.TlasInstance> cachedTlasInstanceSlots = new ArrayList<>();
     private long cachedTlasInstanceRevision = -1L;
+    private int[] cachedTlasInstanceDirtySlots = new int[0];
     private final BitSet dirtyMeshTlasSlots = new BitSet();
     private final ArrayList<RtSceneMaterialTable.SectionMaterial> cachedMeshMaterials = new ArrayList<>();
     private final BitSet dirtyMeshMaterialSlots = new BitSet();
@@ -949,7 +950,8 @@ public final class RtDynamicBlasCache implements AutoCloseable {
             );
         }
         DynamicMaterialSnapshot materialSnapshot = materialSnapshotForReadyAssets();
-        List<RtAccelerationStructure.TlasInstance> instances = tlasInstanceTableSnapshot();
+        TlasInstancePublication tlasPublication = tlasInstanceTableSnapshot();
+        List<RtAccelerationStructure.TlasInstance> instances = tlasPublication.instances();
         List<RtSceneMaterialTable.SectionMaterial> materials = materialSnapshot.materials();
         int[] materialDirtySlots = materialSnapshot.dirtySlots();
         return new RtDynamicInstanceSnapshot(
@@ -962,6 +964,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
                 latestDynamicCausality,
                 activeScene,
                 instances,
+                tlasPublication.dirtySlots(),
                 materials,
                 materialDirtySlots,
                 visibleInstanceCount,
@@ -977,41 +980,73 @@ public final class RtDynamicBlasCache implements AutoCloseable {
      * immutable records because neither changes BLAS address, transform,
      * custom index, visibility mask, or physical capacity.
      */
-    private List<RtAccelerationStructure.TlasInstance> tlasInstanceTableSnapshot() {
+    private TlasInstancePublication tlasInstanceTableSnapshot() {
         if (cachedTlasInstanceRevision == revision) {
-            return cachedTlasInstances;
+            return new TlasInstancePublication(cachedTlasInstances, cachedTlasInstanceDirtySlots);
         }
         int requiredSlots = Math.addExact(1, activeMeshInstances.capacity());
+        boolean tableResized = cachedTlasInstances.size() != requiredSlots;
         while (cachedTlasInstanceSlots.size() < requiredSlots) {
             cachedTlasInstanceSlots.add(inactiveInstance);
         }
         while (cachedTlasInstanceSlots.size() > requiredSlots) {
             cachedTlasInstanceSlots.remove(cachedTlasInstanceSlots.size() - 1);
         }
-        cachedTlasInstanceSlots.set(0, dynamicBlas != null && dynamicMaterial != null
+        RtAccelerationStructure.TlasInstance legacyInstance = dynamicBlas != null && dynamicMaterial != null
                 ? new RtAccelerationStructure.TlasInstance(
                         dynamicBlas.deviceAddress(),
                         DynamicMeshInstance.AffineTransform.identity(),
                         dynamicMaterialCustomIndex(0),
                         WORLD_VISIBILITY_MASK
                 )
-                : inactiveInstance);
-        if (cachedTlasInstanceRevision < 0L) {
-            dirtyMeshTlasSlots.set(0, activeMeshInstances.capacity());
+                : inactiveInstance;
+        boolean legacySlotDirty = tableResized
+                || cachedTlasInstances.isEmpty()
+                || !Objects.equals(cachedTlasInstances.get(0), legacyInstance);
+        cachedTlasInstanceSlots.set(0, legacyInstance);
+        BitSet dirtyTableSlots = new BitSet(requiredSlots);
+        if (tableResized || cachedTlasInstanceRevision < 0L) {
+            dirtyTableSlots.set(0, requiredSlots);
+        } else if (legacySlotDirty) {
+            dirtyTableSlots.set(0);
         }
         for (int slot = dirtyMeshTlasSlots.nextSetBit(0);
              slot >= 0 && slot < activeMeshInstances.capacity();
              slot = dirtyMeshTlasSlots.nextSetBit(slot + 1)) {
             cachedTlasInstanceSlots.set(Math.addExact(1, slot), tlasInstanceForSlot(slot));
+            dirtyTableSlots.set(Math.addExact(1, slot));
         }
         cachedTlasInstances = PersistentTlasInstances.update(
                 cachedTlasInstances,
                 cachedTlasInstanceSlots,
-                dirtyMeshTlasSlots
+                dirtyTableSlots
         );
+        cachedTlasInstanceDirtySlots = bitSetToSortedArray(dirtyTableSlots);
         dirtyMeshTlasSlots.clear();
         cachedTlasInstanceRevision = revision;
-        return cachedTlasInstances;
+        return new TlasInstancePublication(cachedTlasInstances, cachedTlasInstanceDirtySlots);
+    }
+
+    private static int[] bitSetToSortedArray(BitSet bits) {
+        int[] slots = new int[bits.cardinality()];
+        int cursor = 0;
+        for (int slot = bits.nextSetBit(0); slot >= 0; slot = bits.nextSetBit(slot + 1)) {
+            slots[cursor++] = slot;
+        }
+        return slots;
+    }
+
+    private record TlasInstancePublication(
+            List<RtAccelerationStructure.TlasInstance> instances,
+            int[] dirtySlots
+    ) {
+        private TlasInstancePublication {
+            instances = Objects.requireNonNull(instances, "instances");
+            dirtySlots = java.util.Arrays.copyOf(
+                    Objects.requireNonNull(dirtySlots, "dirtySlots"),
+                    dirtySlots.length
+            );
+        }
     }
 
     /**
@@ -1046,11 +1081,11 @@ public final class RtDynamicBlasCache implements AutoCloseable {
         static List<RtAccelerationStructure.TlasInstance> update(
                 List<RtAccelerationStructure.TlasInstance> previous,
                 List<RtAccelerationStructure.TlasInstance> slots,
-                BitSet dirtyModelSlots
+                BitSet dirtyTableSlots
         ) {
             Objects.requireNonNull(previous, "previous");
             Objects.requireNonNull(slots, "slots");
-            Objects.requireNonNull(dirtyModelSlots, "dirtyModelSlots");
+            Objects.requireNonNull(dirtyTableSlots, "dirtyTableSlots");
             if (slots.isEmpty()) {
                 throw new IllegalArgumentException("dynamic TLAS slot table must retain its legacy slot");
             }
@@ -1061,13 +1096,9 @@ public final class RtDynamicBlasCache implements AutoCloseable {
 
             RtAccelerationStructure.TlasInstance[][] nextPages = persistent.pages.clone();
             BitSet copiedPages = new BitSet(nextPages.length);
-            if (!Objects.equals(persistent.get(0), slots.get(0))) {
-                replace(nextPages, copiedPages, 0, slots.get(0));
-            }
-            for (int modelSlot = dirtyModelSlots.nextSetBit(0);
-                 modelSlot >= 0;
-                 modelSlot = dirtyModelSlots.nextSetBit(modelSlot + 1)) {
-                int tableSlot = Math.addExact(modelSlot, 1);
+            for (int tableSlot = dirtyTableSlots.nextSetBit(0);
+                 tableSlot >= 0;
+                 tableSlot = dirtyTableSlots.nextSetBit(tableSlot + 1)) {
                 if (tableSlot >= slots.size()) {
                     break;
                 }
@@ -1613,6 +1644,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
         cachedTlasInstances = List.of();
         cachedTlasInstanceSlots.clear();
         cachedTlasInstanceRevision = -1L;
+        cachedTlasInstanceDirtySlots = new int[0];
         dirtyMeshMaterialSlots.clear();
         dirtyMeshTlasSlots.clear();
         observedMeshInstanceIds.clear();
