@@ -198,12 +198,12 @@ public final class RendererUpdateLoopSelfTest {
         SceneDatabase database = new SceneDatabase();
         SectionKey key = new SectionKey(23, 0, 24);
         try (RendererUpdateLoop loop = updateLoop(database, 1, 1)) {
-            RendererUpdateLoop.PendingTerrainMetadata empty = loop.snapshotPendingTerrainMetadata();
+            PendingTerrainMetadata empty = loop.snapshotPendingTerrainMetadata();
             require(loop.snapshotPendingTerrainMetadata() == empty,
                     "stable pending terrain reads must retain one immutable publication");
 
             database.replaceBlockMutationSectionSnapshot(filledSection(key, 71));
-            RendererUpdateLoop.PendingTerrainMetadata scenePending = loop.snapshotPendingTerrainMetadata();
+            PendingTerrainMetadata scenePending = loop.snapshotPendingTerrainMetadata();
             int expectedFlags = SceneUpdateBatch.sourceFlagsForDirectContent(
                     SceneUpdateBatch.sourceFlagsForBlockMutation()
             );
@@ -225,7 +225,7 @@ public final class RendererUpdateLoopSelfTest {
                     "shared pending source lane must reject external mutation");
 
             loop.drainFrameUpdates();
-            RendererUpdateLoop.PendingTerrainMetadata buildPending = loop.snapshotPendingTerrainMetadata();
+            PendingTerrainMetadata buildPending = loop.snapshotPendingTerrainMetadata();
             require(buildPending != scenePending && buildPending.sectionKeys().equals(Set.of(key)),
                     "queue drain and build-ticket publication must invalidate metadata once");
             require(buildPending.revisions().get(key) == 1L,
@@ -241,7 +241,7 @@ public final class RendererUpdateLoopSelfTest {
                     "completed build ticket must retire pending terrain metadata");
 
             database.replaceBlockMutationSectionSnapshot(filledSection(key, 72));
-            RendererUpdateLoop.PendingTerrainMetadata successor = loop.snapshotPendingTerrainMetadata();
+            PendingTerrainMetadata successor = loop.snapshotPendingTerrainMetadata();
             require(successor.revisions().get(key) == 2L,
                     "successor scene mutation must derive revision from the committed content generation");
             require((successor.sourceFlags().get(key) & expectedFlags) == expectedFlags,

@@ -1168,7 +1168,7 @@ public final class RtAccelerationStructure implements AutoCloseable {
                 throw new IllegalArgumentException("scratchAddress must not be null");
             }
             this.scratchAddress = scratchAddress;
-            this.instances = List.copyOf(instances);
+            this.instances = freezeTlasInstances(instances);
             this.sourceTlas = sourceTlas;
             this.update = update;
             this.recycledDestination = recycledDestination;
@@ -1334,7 +1334,7 @@ public final class RtAccelerationStructure implements AutoCloseable {
         if (scratchAlignmentBytes <= 0) {
             throw new IllegalArgumentException("scratchAlignmentBytes must be positive");
         }
-        List<TlasInstance> instances = List.copyOf(sourceInstances);
+        List<TlasInstance> instances = freezeTlasInstances(sourceInstances);
         if (instances.isEmpty()) {
             throw new IllegalArgumentException(label + " must contain at least one instance");
         }
@@ -1724,6 +1724,14 @@ public final class RtAccelerationStructure implements AutoCloseable {
                 null,
                 null
         );
+    }
+
+    private static List<TlasInstance> freezeTlasInstances(Collection<TlasInstance> instances) {
+        Objects.requireNonNull(instances, "instances");
+        if (instances instanceof RtImmutableTlasInstances immutable) {
+            return immutable;
+        }
+        return List.copyOf(instances);
     }
 
     private static void writeTlasInstance(VkAccelerationStructureInstanceKHR target, TlasInstance instance) {

@@ -1754,6 +1754,25 @@ public final class RtForegroundSectionEpoch {
             Set<SectionKey> missingSections
     ) {
         RendererViewState candidateViewState = sharedFrameState.viewState();
+        /*
+         * Rejection diagnostics are sampled on the render thread, often once per frame while a
+         * successor is incomplete. The old code built six HashSets before checking its signature,
+         * and included the Minecraft frame sequence in that signature; therefore every frame was
+         * treated as a new rejection and allocated a full copy of the visible section set. The
+         * immutable membership fingerprints below are the diagnostic identity. They deliberately
+         * omit frame sequence: a new frame is not a new ownership generation.
+         */
+        long identitySignature = edge.hashCode();
+        identitySignature = identitySignature * 31L + candidateViewState.revision();
+        identitySignature = identitySignature * 31L + keySetSignature(requiredSections);
+        identitySignature = identitySignature * 31L + keySetSignature(missingSections);
+        identitySignature = identitySignature * 31L + keySetSignature(candidateViewState.visibleSectionKeys());
+        identitySignature = identitySignature * 31L + keySetSignature(sharedFrameState.sectionKeys());
+        identitySignature = identitySignature * 31L + keySetSignature(renderableSectionKeys);
+        if (identitySignature == lastCommittedRejectSignature) {
+            return;
+        }
+        lastCommittedRejectSignature = identitySignature;
         Set<SectionKey> candidateVisibleSections = new HashSet<>(candidateViewState.visibleSectionKeys());
         Set<SectionKey> candidateMissingSections = new HashSet<>(candidateVisibleSections);
         candidateMissingSections.removeAll(sharedFrameState.sectionKeys());
@@ -1761,18 +1780,6 @@ public final class RtForegroundSectionEpoch {
         candidateRenderableSections.retainAll(renderableSectionKeys);
         Set<SectionKey> candidateRenderableMissingSections = new HashSet<>(candidateRenderableSections);
         candidateRenderableMissingSections.removeAll(sharedFrameState.sectionKeys());
-        long signature = keySetSignature(requiredSections);
-        signature = signature * 31L + keySetSignature(missingSections);
-        signature = signature * 31L + keySetSignature(candidateVisibleSections);
-        signature = signature * 31L + keySetSignature(candidateMissingSections);
-        signature = signature * 31L + keySetSignature(candidateRenderableSections);
-        signature = signature * 31L + keySetSignature(candidateRenderableMissingSections);
-        signature = signature * 31L + sharedFrameState.frameStateSequence();
-        signature = signature * 31L + candidateViewState.revision();
-        if (signature == lastCommittedRejectSignature) {
-            return;
-        }
-        lastCommittedRejectSignature = signature;
         /*
          * Rejecting a stale or incomplete shared frame is the normal
          * fail-closed path, including during view changes.  Keep its full

@@ -838,64 +838,6 @@ public final class RendererUpdateLoop implements AutoCloseable {
         return revision + 1L;
     }
 
-    /**
-     * One immutable publication owns all pending-terrain metadata lanes.
-     *
-     * <p>The old record defensively rebuilt a set and two maps from the same key membership.
-     * That triplicated the publication graph every time a section build advanced. This owner
-     * freezes the two freshly-built backing maps exactly once and exposes their shared key set
-     * as an unmodifiable view. No mutable reference escapes the factory.</p>
-     */
-    static final class PendingTerrainMetadata {
-        private static final PendingTerrainMetadata EMPTY = new PendingTerrainMetadata(Map.of(), Map.of());
-
-        private final Set<SectionKey> sectionKeys;
-        private final Map<SectionKey, Long> revisions;
-        private final Map<SectionKey, Integer> sourceFlags;
-
-        private PendingTerrainMetadata(
-                Map<SectionKey, Long> ownedRevisions,
-                Map<SectionKey, Integer> ownedSourceFlags
-        ) {
-            if (!ownedRevisions.keySet().equals(ownedSourceFlags.keySet())) {
-                throw new IllegalArgumentException(
-                        "pending terrain revisions and source flags must cover the same immutable membership"
-                );
-            }
-            revisions = Collections.unmodifiableMap(ownedRevisions);
-            sourceFlags = Collections.unmodifiableMap(ownedSourceFlags);
-            sectionKeys = Collections.unmodifiableSet(ownedSourceFlags.keySet());
-        }
-
-        private static PendingTerrainMetadata freezeOwned(
-                Map<SectionKey, Long> ownedRevisions,
-                Map<SectionKey, Integer> ownedSourceFlags
-        ) {
-            Objects.requireNonNull(ownedRevisions, "ownedRevisions");
-            Objects.requireNonNull(ownedSourceFlags, "ownedSourceFlags");
-            if (ownedRevisions.isEmpty() && ownedSourceFlags.isEmpty()) {
-                return EMPTY;
-            }
-            return new PendingTerrainMetadata(ownedRevisions, ownedSourceFlags);
-        }
-
-        Set<SectionKey> sectionKeys() {
-            return sectionKeys;
-        }
-
-        Map<SectionKey, Long> revisions() {
-            return revisions;
-        }
-
-        Map<SectionKey, Integer> sourceFlags() {
-            return sourceFlags;
-        }
-
-        private static PendingTerrainMetadata empty() {
-            return EMPTY;
-        }
-    }
-
     OwnershipSnapshot ownershipSnapshot() {
         return new OwnershipSnapshot(
                 snapshotPendingTerrainSectionKeys(),
