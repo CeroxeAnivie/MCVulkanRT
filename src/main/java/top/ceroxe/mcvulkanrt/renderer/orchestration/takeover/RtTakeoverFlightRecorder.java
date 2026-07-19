@@ -7,6 +7,7 @@ import top.ceroxe.mcvulkanrt.renderer.presentation.RtPresentationBridge;
 import top.ceroxe.mcvulkanrt.renderer.presentation.RtScenePresentationGate;
 import top.ceroxe.mcvulkanrt.renderer.presentation.RtVisualOutputGate;
 import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
+import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.NativeTerrainOwnership;
 import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtFrameSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.rt.RtSceneReadiness;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
@@ -125,7 +126,7 @@ public final class RtTakeoverFlightRecorder {
     public void recordForegroundDiagnostic(
             long sequence,
             RtForegroundSectionEpoch.CommittedFrontDiagnostic diagnostic,
-            RtCore.NativeTerrainOwnership terrainOwnership
+            NativeTerrainOwnership terrainOwnership
     ) {
         Entry entry = entry(sequence);
         if (entry == null || diagnostic == null || !diagnostic.available()) {
@@ -234,10 +235,10 @@ public final class RtTakeoverFlightRecorder {
 
     private static String formatForegroundDiagnostic(
             RtForegroundSectionEpoch.CommittedFrontDiagnostic diagnostic,
-            RtCore.NativeTerrainOwnership terrainOwnership
+            NativeTerrainOwnership terrainOwnership
     ) {
-        RtCore.NativeTerrainOwnership ownership = terrainOwnership == null
-                ? RtCore.NativeTerrainOwnership.unavailable()
+        NativeTerrainOwnership ownership = terrainOwnership == null
+                ? NativeTerrainOwnership.unavailable()
                 : terrainOwnership;
         StringBuilder result = new StringBuilder(384);
         result.append("frontDiag{edge=").append(diagnostic.edge())

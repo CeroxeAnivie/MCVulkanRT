@@ -66,24 +66,7 @@ import java.util.function.Supplier;
 public final class VanillaMaterialExtractor {
 
     private static final Object LOCK = new Object();
-    private static final Map<String, Integer> TEXTURE_IDS = new HashMap<>();
-    private static final List<TextureEntry> TEXTURES = new ArrayList<>();
-    private static final Map<ModelFaceKey, FaceTexture> FACE_TEXTURE_CACHE =
-            new LinkedHashMap<>(256, 0.75F, true);
-    private static final Map<ModelPrimitiveSelectionCache.SelectionKey, ModelQuads> MODEL_QUAD_CACHE =
-            new LinkedHashMap<>(256, 0.75F, true);
-    private static final Map<ModelPrimitiveSelectionCache.SelectionKey, SelectedModelPublication>
-            MODEL_PUBLICATION_CACHE = new LinkedHashMap<>(256, 0.75F, true);
-    private static final ModelPrimitiveSelectionCache<BlockStateModelPart> MODEL_SELECTIONS =
-            new ModelPrimitiveSelectionCache<>(65_536);
-    private static final PositionedModelSelectionCache<SelectedModelPublication> POSITIONED_MODEL_SELECTIONS =
-            new PositionedModelSelectionCache<>(65_536);
-    private static final KeyedSingleFlight<String> TEXTURE_LOADS = new KeyedSingleFlight<>();
-    private static final KeyedSingleFlight<ModelFaceKey> FACE_TEXTURE_RESOLUTIONS = new KeyedSingleFlight<>();
-    private static final KeyedSingleFlight<ModelPrimitiveSelectionCache.SelectionKey> MODEL_QUAD_RESOLUTIONS =
-            new KeyedSingleFlight<>();
-    private static final KeyedSingleFlight<ModelPrimitiveSelectionCache.SelectionKey> MODEL_PUBLICATION_RESOLUTIONS =
-            new KeyedSingleFlight<>();
+    private static final MaterialCacheOwner CACHES = new MaterialCacheOwner();
     private static final ThreadLocal<ModelSelectionScratch> MODEL_SELECTION_SCRATCH =
             ThreadLocal.withInitial(ModelSelectionScratch::new);
     private static final ThreadLocal<BlockPos.MutableBlockPos> MODEL_SEED_POS =
@@ -96,8 +79,6 @@ public final class VanillaMaterialExtractor {
     private static final int QUAD_POSITION_FLOATS = QUAD_VERTEX_COUNT * POSITION_COMPONENTS;
     private static final float SIMPLE_CUBE_POSITION_EPSILON = 1.0e-4F;
     private static final float[] UNIT_SCALE_CANDIDATES = {1.0F, 1.0F / 16.0F};
-    private static volatile MaterialModelSource materialModelSource = MaterialModelSource.client();
-    private static volatile Object activeModelGeneration;
     private static final float[][] GENERATED_FACE_VERTICES = {
             {
                     0.0F, 0.0F, 0.0F,
@@ -192,8 +173,8 @@ public final class VanillaMaterialExtractor {
     public static MaterialModelSourceScope installMaterialModelSource(MaterialModelSource source) {
         Objects.requireNonNull(source, "source");
         synchronized (LOCK) {
-            MaterialModelSource previous = materialModelSource;
-            materialModelSource = source;
+            MaterialModelSource previous = CACHES.materialModelSource;
+            CACHES.materialModelSource = source;
             clearModelCachesLocked();
             return new MaterialModelSourceScope(source, previous);
         }
@@ -267,10 +248,10 @@ public final class VanillaMaterialExtractor {
                 if (closed) {
                     return;
                 }
-                if (materialModelSource != installed) {
+                if (CACHES.materialModelSource != installed) {
                     throw new IllegalStateException("material model source scopes must close in LIFO order");
                 }
-                materialModelSource = previous;
+                CACHES.materialModelSource = previous;
                 clearModelCachesLocked();
                 closed = true;
             }
@@ -278,40 +259,54 @@ public final class VanillaMaterialExtractor {
     }
 
     private static void clearModelCachesLocked() {
-        FACE_TEXTURE_CACHE.clear();
-        MODEL_QUAD_CACHE.clear();
-        MODEL_PUBLICATION_CACHE.clear();
-        MODEL_SELECTIONS.clear();
-        POSITIONED_MODEL_SELECTIONS.clear(PositionedModelSelectionCache.MissReason.MODEL_SOURCE_CHANGE);
-        activeModelGeneration = null;
+        CACHES.faceTextures.clear();
+        CACHES.modelQuads.clear();
+        CACHES.modelPublications.clear();
+        CACHES.modelSelections.clear();
+        CACHES.positionedModelSelections.clear(PositionedModelSelectionCache.MissReason.MODEL_SOURCE_CHANGE);
+        CACHES.activeModelGeneration = null;
+    }
+
+    /** Clears world-scoped model selection and position caches without changing the client source. */
+    public static void resetWorldCaches() {
+        synchronized (LOCK) {
+            clearModelCachesLocked();
+        }
+    }
+
+    /** Clears reload-sensitive derived caches; stable copied texture slots remain catalog-owned. */
+    public static void resetClientCaches() {
+        synchronized (LOCK) {
+            clearModelCachesLocked();
+        }
     }
 
     private static long ensureModelGeneration(Object generationIdentity) {
         Objects.requireNonNull(generationIdentity, "generationIdentity");
-        if (activeModelGeneration == generationIdentity) {
-            return POSITIONED_MODEL_SELECTIONS.generation();
+        if (CACHES.activeModelGeneration == generationIdentity) {
+            return CACHES.positionedModelSelections.generation();
         }
         int clearedPositions;
         String clearReason;
         long positionedGeneration;
         synchronized (LOCK) {
-            if (activeModelGeneration == generationIdentity) {
-                return POSITIONED_MODEL_SELECTIONS.generation();
+            if (CACHES.activeModelGeneration == generationIdentity) {
+                return CACHES.positionedModelSelections.generation();
             }
-            PositionedModelSelectionCache.MissReason missReason = activeModelGeneration == null
+            PositionedModelSelectionCache.MissReason missReason = CACHES.activeModelGeneration == null
                     ? PositionedModelSelectionCache.MissReason.MODEL_SOURCE_CHANGE
                     : PositionedModelSelectionCache.MissReason.RESOURCE_RELOAD;
             clearReason = missReason == PositionedModelSelectionCache.MissReason.RESOURCE_RELOAD
                     ? "resourceReload"
                     : "modelSourceChange";
-            clearedPositions = POSITIONED_MODEL_SELECTIONS.size();
-            FACE_TEXTURE_CACHE.clear();
-            MODEL_QUAD_CACHE.clear();
-            MODEL_PUBLICATION_CACHE.clear();
-            MODEL_SELECTIONS.clear();
-            POSITIONED_MODEL_SELECTIONS.clear(missReason);
-            activeModelGeneration = generationIdentity;
-            positionedGeneration = POSITIONED_MODEL_SELECTIONS.generation();
+            clearedPositions = CACHES.positionedModelSelections.size();
+            CACHES.faceTextures.clear();
+            CACHES.modelQuads.clear();
+            CACHES.modelPublications.clear();
+            CACHES.modelSelections.clear();
+            CACHES.positionedModelSelections.clear(missReason);
+            CACHES.activeModelGeneration = generationIdentity;
+            positionedGeneration = CACHES.positionedModelSelections.generation();
         }
         if (clearedPositions > 0) {
             RtMaterialDiagnostics.textureResolutionCacheCleared(
@@ -420,7 +415,7 @@ public final class VanillaMaterialExtractor {
 
         ModelSelectionScratch scratch = MODEL_SELECTION_SCRATCH.get();
         try {
-            MaterialModelSource source = materialModelSource;
+            MaterialModelSource source = CACHES.materialModelSource;
             BlockModelLookup modelLookup = source.blockModelLookup(state);
             long positionedGeneration = ensureModelGeneration(modelLookup.generationIdentity());
             BlockStateModel model = modelLookup.model();
@@ -481,8 +476,8 @@ public final class VanillaMaterialExtractor {
         FaceTexture cached;
         int cacheEntries;
         synchronized (LOCK) {
-            cached = FACE_TEXTURE_CACHE.get(key);
-            cacheEntries = FACE_TEXTURE_CACHE.size();
+            cached = CACHES.faceTextures.get(key);
+            cacheEntries = CACHES.faceTextures.size();
         }
         RtMaterialDiagnostics.textureResolutionCacheAccess(
                 "blockFace",
@@ -496,7 +491,7 @@ public final class VanillaMaterialExtractor {
             return cached;
         }
 
-        return FACE_TEXTURE_RESOLUTIONS.run(
+        return CACHES.faceTextureResolutions.run(
                 key,
                 () -> resolveAndCacheFaceTexture(
                         key,
@@ -552,7 +547,7 @@ public final class VanillaMaterialExtractor {
                         resolveFaceTexture(blockStateId, direction)
                 );
             }
-            FluidModel model = materialModelSource.fluidModel(fluidState);
+            FluidModel model = CACHES.materialModelSource.fluidModel(fluidState);
             if (model == null) {
                 return observedFluidTexture(
                         blockStateId,
@@ -653,7 +648,7 @@ public final class VanillaMaterialExtractor {
 
         ModelSelectionScratch scratch = MODEL_SELECTION_SCRATCH.get();
         try {
-            MaterialModelSource source = materialModelSource;
+            MaterialModelSource source = CACHES.materialModelSource;
             BlockModelLookup modelLookup = source.blockModelLookup(state);
             long positionedGeneration = ensureModelGeneration(modelLookup.generationIdentity());
             BlockStateModel model = modelLookup.model();
@@ -710,8 +705,8 @@ public final class VanillaMaterialExtractor {
         ModelQuads cached;
         int cacheEntries;
         synchronized (LOCK) {
-            cached = MODEL_QUAD_CACHE.get(key);
-            cacheEntries = MODEL_QUAD_CACHE.size();
+            cached = CACHES.modelQuads.get(key);
+            cacheEntries = CACHES.modelQuads.size();
         }
         RtMaterialDiagnostics.textureResolutionCacheAccess(
                 "modelQuads",
@@ -725,7 +720,7 @@ public final class VanillaMaterialExtractor {
             return cached;
         }
 
-        return MODEL_QUAD_RESOLUTIONS.run(
+        return CACHES.modelQuadResolutions.run(
                 key,
                 () -> resolveAndCacheModelQuads(key, blockStateId, selectedParts)
         );
@@ -752,7 +747,7 @@ public final class VanillaMaterialExtractor {
             ModelSelectionScratch scratch
     ) {
         while (true) {
-            SelectedModelPublication cached = POSITIONED_MODEL_SELECTIONS.find(
+            SelectedModelPublication cached = CACHES.positionedModelSelections.find(
                     positionedGeneration,
                     blockStateId,
                     worldX,
@@ -762,7 +757,7 @@ public final class VanillaMaterialExtractor {
             if (cached != null) {
                 return cached;
             }
-            if (!POSITIONED_MODEL_SELECTIONS.isCurrent(positionedGeneration)) {
+            if (!CACHES.positionedModelSelections.isCurrent(positionedGeneration)) {
                 // The worker captured its model before reload. Finish privately, but never let
                 // that old client generation acquire a slot in the new page publication.
                 return resolveModelPublication(
@@ -773,7 +768,7 @@ public final class VanillaMaterialExtractor {
                         scratch
                 );
             }
-            boolean owner = POSITIONED_MODEL_SELECTIONS.beginMiss(
+            boolean owner = CACHES.positionedModelSelections.beginMiss(
                     positionedGeneration,
                     blockStateId,
                     worldX,
@@ -791,7 +786,7 @@ public final class VanillaMaterialExtractor {
                         model,
                         scratch
                 );
-                POSITIONED_MODEL_SELECTIONS.publishMiss(
+                CACHES.positionedModelSelections.publishMiss(
                         positionedGeneration,
                         blockStateId,
                         worldX,
@@ -801,7 +796,7 @@ public final class VanillaMaterialExtractor {
                 );
                 return resolved;
             } catch (RuntimeException | Error failure) {
-                POSITIONED_MODEL_SELECTIONS.failMiss(
+                CACHES.positionedModelSelections.failMiss(
                         positionedGeneration,
                         blockStateId,
                         worldX,
@@ -824,15 +819,15 @@ public final class VanillaMaterialExtractor {
         scratch.random.setSeed(modelSeed);
         model.collectParts(scratch.random, scratch.parts);
         ModelPrimitiveSelectionCache.SelectionKey selectionKey =
-                MODEL_SELECTIONS.resolve(blockStateId, model, scratch.parts);
+                CACHES.modelSelections.resolve(blockStateId, model, scratch.parts);
         SelectedModelPublication cached;
         synchronized (LOCK) {
-            cached = MODEL_PUBLICATION_CACHE.get(selectionKey);
+            cached = CACHES.modelPublications.get(selectionKey);
         }
         if (cached != null) {
             return cached;
         }
-        return MODEL_PUBLICATION_RESOLUTIONS.run(
+        return CACHES.modelPublicationResolutions.run(
                 selectionKey,
                 () -> resolveAndCacheModelPublication(
                         blockStateId,
@@ -852,7 +847,7 @@ public final class VanillaMaterialExtractor {
             ModelPrimitiveSelectionCache.SelectionKey selectionKey
     ) {
         synchronized (LOCK) {
-            SelectedModelPublication existing = MODEL_PUBLICATION_CACHE.get(selectionKey);
+            SelectedModelPublication existing = CACHES.modelPublications.get(selectionKey);
             if (existing != null) {
                 return existing;
             }
@@ -865,16 +860,16 @@ public final class VanillaMaterialExtractor {
                 resolvePublicationFaceTextures(modelQuads, particleTexture)
         );
         synchronized (LOCK) {
-            SelectedModelPublication existing = MODEL_PUBLICATION_CACHE.get(selectionKey);
+            SelectedModelPublication existing = CACHES.modelPublications.get(selectionKey);
             if (existing != null) {
                 return existing;
             }
             // A reload may finish while a worker is decoding the old client generation. The
             // worker may finish its already-started build, but old client objects must never be
             // retained by the new renderer publication table.
-            if (activeModelGeneration == generationIdentity) {
-                evictEldestIfFull(MODEL_PUBLICATION_CACHE, MAX_MODEL_QUAD_CACHE_ENTRIES);
-                MODEL_PUBLICATION_CACHE.put(selectionKey, resolved);
+            if (CACHES.activeModelGeneration == generationIdentity) {
+                evictEldestIfFull(CACHES.modelPublications, MAX_MODEL_QUAD_CACHE_ENTRIES);
+                CACHES.modelPublications.put(selectionKey, resolved);
             }
         }
         return resolved;
@@ -941,7 +936,7 @@ public final class VanillaMaterialExtractor {
             List<BlockStateModelPart> selectedParts
     ) {
         synchronized (LOCK) {
-            FaceTexture existing = FACE_TEXTURE_CACHE.get(key);
+            FaceTexture existing = CACHES.faceTextures.get(key);
             if (existing != null) {
                 return existing;
             }
@@ -955,13 +950,13 @@ public final class VanillaMaterialExtractor {
         int clearedEntries = 0;
         int cacheEntries;
         synchronized (LOCK) {
-            FaceTexture existing = FACE_TEXTURE_CACHE.get(key);
+            FaceTexture existing = CACHES.faceTextures.get(key);
             if (existing != null) {
                 return existing;
             }
-            clearedEntries = evictEldestIfFull(FACE_TEXTURE_CACHE, MAX_FACE_TEXTURE_CACHE_ENTRIES);
-            FACE_TEXTURE_CACHE.put(key, resolved);
-            cacheEntries = FACE_TEXTURE_CACHE.size();
+            clearedEntries = evictEldestIfFull(CACHES.faceTextures, MAX_FACE_TEXTURE_CACHE_ENTRIES);
+            CACHES.faceTextures.put(key, resolved);
+            cacheEntries = CACHES.faceTextures.size();
         }
         if (clearedEntries > 0) {
             RtMaterialDiagnostics.textureResolutionCacheCleared(
@@ -987,7 +982,7 @@ public final class VanillaMaterialExtractor {
             List<BlockStateModelPart> selectedParts
     ) {
         synchronized (LOCK) {
-            ModelQuads existing = MODEL_QUAD_CACHE.get(key);
+            ModelQuads existing = CACHES.modelQuads.get(key);
             if (existing != null) {
                 return existing;
             }
@@ -996,13 +991,13 @@ public final class VanillaMaterialExtractor {
         int clearedEntries = 0;
         int cacheEntries;
         synchronized (LOCK) {
-            ModelQuads existing = MODEL_QUAD_CACHE.get(key);
+            ModelQuads existing = CACHES.modelQuads.get(key);
             if (existing != null) {
                 return existing;
             }
-            clearedEntries = evictEldestIfFull(MODEL_QUAD_CACHE, MAX_MODEL_QUAD_CACHE_ENTRIES);
-            MODEL_QUAD_CACHE.put(key, resolved);
-            cacheEntries = MODEL_QUAD_CACHE.size();
+            clearedEntries = evictEldestIfFull(CACHES.modelQuads, MAX_MODEL_QUAD_CACHE_ENTRIES);
+            CACHES.modelQuads.put(key, resolved);
+            cacheEntries = CACHES.modelQuads.size();
         }
         if (clearedEntries > 0) {
             RtMaterialDiagnostics.textureResolutionCacheCleared(
@@ -1035,8 +1030,8 @@ public final class VanillaMaterialExtractor {
             int animatedTextures = 0;
             int changedTextures = 0;
             int changedPixels = 0;
-            for (int textureId = 0; textureId < TEXTURES.size(); textureId++) {
-                TextureEntry texture = TEXTURES.get(textureId);
+            for (int textureId = 0; textureId < CACHES.textures.size(); textureId++) {
+                TextureEntry texture = CACHES.textures.get(textureId);
                 TextureAnimation animation = texture.animation();
                 if (animation == null) {
                     continue;
@@ -1553,17 +1548,17 @@ public final class VanillaMaterialExtractor {
         SpriteContents contents = sprite.contents();
         String textureName = contents.name().toString();
         synchronized (LOCK) {
-            Integer existing = TEXTURE_IDS.get(textureName);
+            Integer existing = CACHES.textureIds.get(textureName);
             if (existing != null) {
                 return existing;
             }
         }
-        return TEXTURE_LOADS.run(textureName, () -> registerSpriteSingleFlight(textureName, contents));
+        return CACHES.textureLoads.run(textureName, () -> registerSpriteSingleFlight(textureName, contents));
     }
 
     private static int registerSpriteSingleFlight(String textureName, SpriteContents contents) {
         synchronized (LOCK) {
-            Integer existing = TEXTURE_IDS.get(textureName);
+            Integer existing = CACHES.textureIds.get(textureName);
             if (existing != null) {
                 return existing;
             }
@@ -1573,13 +1568,13 @@ public final class VanillaMaterialExtractor {
         long catalogRevision;
         int catalogTextureCount;
         synchronized (LOCK) {
-            Integer existing = TEXTURE_IDS.get(textureName);
+            Integer existing = CACHES.textureIds.get(textureName);
             if (existing != null) {
                 return existing;
             }
             textureId = addTextureEntryLocked(loaded);
             catalogRevision = revision;
-            catalogTextureCount = TEXTURES.size();
+            catalogTextureCount = CACHES.textures.size();
         }
         logTextureRegistered(textureId, catalogRevision, catalogTextureCount, loaded);
         return textureId;
@@ -1594,12 +1589,12 @@ public final class VanillaMaterialExtractor {
         Objects.requireNonNull(textureResource, "textureResource");
         String textureName = textureResource.toString();
         synchronized (LOCK) {
-            Integer existing = TEXTURE_IDS.get(textureName);
+            Integer existing = CACHES.textureIds.get(textureName);
             if (existing != null) {
-                return new RegisteredTexture(existing, TEXTURES.get(existing).hasTransparentTexels());
+                return new RegisteredTexture(existing, CACHES.textures.get(existing).hasTransparentTexels());
             }
         }
-        return TEXTURE_LOADS.run(
+        return CACHES.textureLoads.run(
                 textureName,
                 () -> registerDynamicTextureSingleFlight(textureName, textureResource)
         );
@@ -1610,9 +1605,9 @@ public final class VanillaMaterialExtractor {
             Identifier textureResource
     ) {
         synchronized (LOCK) {
-            Integer existing = TEXTURE_IDS.get(textureName);
+            Integer existing = CACHES.textureIds.get(textureName);
             if (existing != null) {
-                return new RegisteredTexture(existing, TEXTURES.get(existing).hasTransparentTexels());
+                return new RegisteredTexture(existing, CACHES.textures.get(existing).hasTransparentTexels());
             }
         }
         TextureEntry loaded = loadTextureEntry(textureName, textureResource);
@@ -1621,11 +1616,11 @@ public final class VanillaMaterialExtractor {
         int catalogTextureCount = -1;
         boolean registered = false;
         synchronized (LOCK) {
-            Integer existing = TEXTURE_IDS.get(textureName);
+            Integer existing = CACHES.textureIds.get(textureName);
             if (existing == null) {
                 textureId = addTextureEntryLocked(loaded);
                 catalogRevision = revision;
-                catalogTextureCount = TEXTURES.size();
+                catalogTextureCount = CACHES.textures.size();
                 registered = true;
             } else {
                 textureId = existing;
@@ -1835,12 +1830,12 @@ public final class VanillaMaterialExtractor {
 
     private static int addTextureEntryLocked(TextureEntry texture) {
         texture = Objects.requireNonNull(texture, "texture");
-        if (TEXTURE_IDS.containsKey(texture.name())) {
+        if (CACHES.textureIds.containsKey(texture.name())) {
             throw new IllegalArgumentException("texture name already exists: " + texture.name());
         }
-        int textureId = TEXTURES.size();
-        TEXTURES.add(texture);
-        TEXTURE_IDS.put(texture.name(), textureId);
+        int textureId = CACHES.textures.size();
+        CACHES.textures.add(texture);
+        CACHES.textureIds.put(texture.name(), textureId);
         RtTextureCatalog.RegisteredTexture materialTexture = RtTextureCatalog.registerTexture(
                 texture.name(),
                 texture.width(),
@@ -1858,7 +1853,7 @@ public final class VanillaMaterialExtractor {
     }
 
     private static TextureEntry missingTextureEntry(String requestedName) {
-        TextureEntry missing = TEXTURES.get(RtTextureCatalog.MISSING_TEXTURE_ID);
+        TextureEntry missing = CACHES.textures.get(RtTextureCatalog.MISSING_TEXTURE_ID);
         return new TextureEntry(
                 requestedName,
                 missing.width(),
@@ -1894,7 +1889,9 @@ public final class VanillaMaterialExtractor {
 
     private static boolean textureHasTransparentTexels(int textureId) {
         synchronized (LOCK) {
-            return textureId >= 0 && textureId < TEXTURES.size() && TEXTURES.get(textureId).hasTransparentTexels();
+            return textureId >= 0
+                    && textureId < CACHES.textures.size()
+                    && CACHES.textures.get(textureId).hasTransparentTexels();
         }
     }
 
@@ -1924,8 +1921,8 @@ public final class VanillaMaterialExtractor {
     static boolean textureRegionHasAlphaCutoutTexels(int textureId, int uv0, int uv1, int uv2, int uv3) {
         synchronized (LOCK) {
             return textureId >= 0
-                    && textureId < TEXTURES.size()
-                    && TEXTURES.get(textureId).regionHasAlphaCutoutTexels(uv0, uv1, uv2, uv3);
+                    && textureId < CACHES.textures.size()
+                    && CACHES.textures.get(textureId).regionHasAlphaCutoutTexels(uv0, uv1, uv2, uv3);
         }
     }
 
@@ -2446,6 +2443,35 @@ public final class VanillaMaterialExtractor {
                 throw new IllegalArgumentException("changed texture count cannot exceed animated texture count");
             }
         }
+    }
+
+    /**
+     * Owns every mutable extractor cache as one client-lifetime aggregate.
+     * World reloads invalidate only model-derived members; copied texture slots
+     * remain stable because their integer identities are already published to
+     * the renderer-owned texture catalog.
+     */
+    private static final class MaterialCacheOwner {
+        private final Map<String, Integer> textureIds = new HashMap<>();
+        private final List<TextureEntry> textures = new ArrayList<>();
+        private final Map<ModelFaceKey, FaceTexture> faceTextures =
+                new LinkedHashMap<>(256, 0.75F, true);
+        private final Map<ModelPrimitiveSelectionCache.SelectionKey, ModelQuads> modelQuads =
+                new LinkedHashMap<>(256, 0.75F, true);
+        private final Map<ModelPrimitiveSelectionCache.SelectionKey, SelectedModelPublication> modelPublications =
+                new LinkedHashMap<>(256, 0.75F, true);
+        private final ModelPrimitiveSelectionCache<BlockStateModelPart> modelSelections =
+                new ModelPrimitiveSelectionCache<>(65_536);
+        private final PositionedModelSelectionCache<SelectedModelPublication> positionedModelSelections =
+                new PositionedModelSelectionCache<>(65_536);
+        private final KeyedSingleFlight<String> textureLoads = new KeyedSingleFlight<>();
+        private final KeyedSingleFlight<ModelFaceKey> faceTextureResolutions = new KeyedSingleFlight<>();
+        private final KeyedSingleFlight<ModelPrimitiveSelectionCache.SelectionKey> modelQuadResolutions =
+                new KeyedSingleFlight<>();
+        private final KeyedSingleFlight<ModelPrimitiveSelectionCache.SelectionKey> modelPublicationResolutions =
+                new KeyedSingleFlight<>();
+        private volatile MaterialModelSource materialModelSource = MaterialModelSource.client();
+        private volatile Object activeModelGeneration;
     }
 
     static final class KeyedSingleFlight<K> {

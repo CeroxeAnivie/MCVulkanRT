@@ -84,14 +84,14 @@ public final class RtWorldSceneConvergencePolicySelfTest {
                 "an isolated section removal must urgently contract the terrain TLAS"
         );
         require(
-                !VulkanRtDeviceContext.shouldForceWorldTlasForTerrainMutation(
+                VulkanRtDeviceContext.shouldForceWorldTlasForTerrainMutation(
                         true,
                         true,
                         true,
                         true,
                         emptyBacklog
                 ),
-                "chunk streaming must stay on the coalesced terrain path even when it carries mutation marks"
+                "an exact interactive mutation fence must retain urgency even when the batch also carries streaming"
         );
         require(
                 !VulkanRtDeviceContext.shouldForceWorldTlasForTerrainMutation(

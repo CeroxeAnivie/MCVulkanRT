@@ -1,5 +1,8 @@
-package top.ceroxe.mcvulkanrt.renderer.orchestration.takeover;
+package top.ceroxe.mcvulkanrt.renderer.diagnostics;
 
+import top.ceroxe.mcvulkanrt.renderer.RendererCausalityTrace;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameCausality;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameSubmission;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 
 /** Verifies exact stage totals and bounded recent detail for smoke causality. */
@@ -33,6 +36,22 @@ public final class RtSceneCausalityRecorderSelfTest {
                 "single-stage totals must remain exact");
         require(RtSceneCausalityRecorder.stageEventCountForTesting(RtSceneCausalityRecorder.CPU_TICKET) == 97L,
                 "overwritten recent detail must not reduce exact stage totals");
+        RendererFrameCausality causality = new RendererFrameCausality(
+                73L,
+                RendererFrameSubmission.Source.FRAME_END,
+                128L
+        );
+        RtSceneCausalityRecorder.recordPublication(73L, 11L, 12L, 13L, 14L, 15L, 0);
+        RtSceneCausalityRecorder.recordDispatch(causality, 128L, 11L, 12L, 16L, 0);
+        RendererCausalityTrace trace = RtSceneCausalityRecorder.trace(73L);
+        require(trace.available() && trace.eventCount() == 2L && trace.eventsOutsideWindow() == 0L,
+                "typed trace lookup must retain every bounded production edge");
+        require(trace.retainedStages().stream().map(RendererCausalityTrace.StageEvidence::stage).toList()
+                        .equals(java.util.List.of(
+                                RtSceneCausalityRecorder.SCENE_PUBLISHED,
+                                RtSceneCausalityRecorder.GPU_DISPATCH
+                        )),
+                "trace lookup must expose ordered stage evidence rather than only the last stage");
         RtSceneCausalityRecorder.dumpOnce("selfTest", 128L);
         System.out.println("RtSceneCausalityRecorderSelfTest passed");
     }

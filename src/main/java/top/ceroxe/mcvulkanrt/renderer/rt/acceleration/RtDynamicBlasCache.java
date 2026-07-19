@@ -11,9 +11,11 @@ import it.unimi.dsi.fastutil.longs.LongSet;
 import it.unimi.dsi.fastutil.objects.ObjectIterator;
 import org.lwjgl.vulkan.VkDevice;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
+import top.ceroxe.mcvulkanrt.renderer.DynamicModelIdentity;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameCausality;
+import top.ceroxe.mcvulkanrt.renderer.RendererRtDiagnostics;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAsset;
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverTimeline;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtCommandContext;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtSceneMaterialTable;
 
@@ -120,6 +122,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
     private long geometryRevision;
     private long materialRevision;
     private long latestObservedSceneRevision;
+    private RendererFrameCausality latestDynamicCausality = RendererFrameCausality.untraced(0L);
     private long latestObservedLegacySceneRevision;
     private long activeLegacyMeshRevision;
     private long submittedBuilds;
@@ -173,6 +176,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
     private long smokeTransformDirtySlots;
     private long smokeMaterialDirtySlots;
     private boolean lastAcceptedSceneTopologyChanged;
+    private final RendererRtDiagnostics diagnostics;
     private boolean closed;
 
     public RtDynamicBlasCache(
@@ -182,12 +186,25 @@ public final class RtDynamicBlasCache implements AutoCloseable {
             int scratchAlignmentBytes,
             long placeholderBlasDeviceAddress
     ) {
+        this(device, allocator, commandContext, scratchAlignmentBytes,
+                placeholderBlasDeviceAddress, RendererRtDiagnostics.noop());
+    }
+
+    public RtDynamicBlasCache(
+            VkDevice device,
+            long allocator,
+            RtCommandContext commandContext,
+            int scratchAlignmentBytes,
+            long placeholderBlasDeviceAddress,
+            RendererRtDiagnostics diagnostics
+    ) {
         this.device = Objects.requireNonNull(device, "device");
         if (allocator == 0L) {
             throw new IllegalArgumentException("allocator must not be null");
         }
         this.allocator = allocator;
         this.commandContext = Objects.requireNonNull(commandContext, "commandContext");
+        this.diagnostics = Objects.requireNonNull(diagnostics, "diagnostics");
         if (scratchAlignmentBytes <= 0 || placeholderBlasDeviceAddress == 0L) {
             throw new IllegalArgumentException("scratchAlignmentBytes must be positive");
         }
@@ -197,7 +214,15 @@ public final class RtDynamicBlasCache implements AutoCloseable {
     }
 
     public synchronized boolean acceptDynamicScene(DynamicRenderScene scene) {
+        return acceptDynamicScene(scene, RendererFrameCausality.untraced(0L));
+    }
+
+    public synchronized boolean acceptDynamicScene(
+            DynamicRenderScene scene,
+            RendererFrameCausality causality
+    ) {
         Objects.requireNonNull(scene, "scene");
+        Objects.requireNonNull(causality, "causality");
         if (closed) {
             throw new IllegalStateException("RT dynamic BLAS cache is already closed");
         }
@@ -205,9 +230,10 @@ public final class RtDynamicBlasCache implements AutoCloseable {
             return false;
         }
         latestObservedSceneRevision = Math.max(latestObservedSceneRevision, scene.revision());
+        latestDynamicCausality = causality;
         activeScene = scene;
 
-        DynamicInstanceChange change = updateMeshInstances(scene);
+        DynamicInstanceChange change = updateMeshInstances(scene, causality);
         recordSmokeSceneClassification(change);
 
         RtDynamicTriangleMesh mesh = null;
@@ -235,7 +261,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
                         scratchAlignmentBytes,
                         mesh
                 );
-        pendingBuild = new PendingDynamicBlasBuild(submission, mesh);
+        pendingBuild = new PendingDynamicBlasBuild(submission, mesh, causality);
         submittedBuilds++;
         submitNextAssetBuild();
         return true;
@@ -250,9 +276,12 @@ public final class RtDynamicBlasCache implements AutoCloseable {
         submitNextAssetBuild();
     }
 
-    private DynamicInstanceChange updateMeshInstances(DynamicRenderScene scene) {
+    private DynamicInstanceChange updateMeshInstances(
+            DynamicRenderScene scene,
+            RendererFrameCausality causality
+    ) {
         if (scene.modelFrameDelta().isAuthoritative() && !containsLegacyModelInstances(scene)) {
-            return updateMeshInstancesFromDelta(scene);
+            return updateMeshInstancesFromDelta(scene, causality);
         }
         collectorOwnsPhysicalModelSlots = false;
         observedAssets.clear();
@@ -270,10 +299,10 @@ public final class RtDynamicBlasCache implements AutoCloseable {
                     meshInstance.faceMaterials(),
                     instancedPrimitive.packedLight(),
                     instancedPrimitive.debugName()
-            ), observedAssets, updates, scene.revision());
+            ), observedAssets, updates, scene.revision(), causality);
         }
         for (DynamicRenderScene.DynamicModelInstance instancedPrimitive : scene.modelInstances()) {
-            acceptObservedMeshInstance(instancedPrimitive, observedAssets, updates, scene.revision());
+            acceptObservedMeshInstance(instancedPrimitive, observedAssets, updates, scene.revision(), causality);
         }
 
         removeUnobservedPersistentMeshInstances(updates);
@@ -323,7 +352,10 @@ public final class RtDynamicBlasCache implements AutoCloseable {
         return false;
     }
 
-    private DynamicInstanceChange updateMeshInstancesFromDelta(DynamicRenderScene scene) {
+    private DynamicInstanceChange updateMeshInstancesFromDelta(
+            DynamicRenderScene scene,
+            RendererFrameCausality causality
+    ) {
         DynamicRenderScene.DynamicModelFrameDelta delta = scene.modelFrameDelta();
         observedAssets.clear();
         SlotUpdateSummary updates = new SlotUpdateSummary();
@@ -341,11 +373,11 @@ public final class RtDynamicBlasCache implements AutoCloseable {
             updates.rebased(previousActiveCount, activeMeshInstances.activeCount());
             for (DynamicRenderScene.DynamicModelInstance instance : activeMeshInstances) {
                 if (instance != null) {
-                    observeDeltaAsset(scene, instance);
+                    observeDeltaAsset(scene, instance, causality);
                 }
             }
         } else {
-            applyAuthoritativeDeltaUpdates(scene, delta, updates);
+            applyAuthoritativeDeltaUpdates(scene, delta, updates, causality);
         }
 
         boolean topologyChanged = updates.topologyChanged();
@@ -381,7 +413,8 @@ public final class RtDynamicBlasCache implements AutoCloseable {
     private void applyAuthoritativeDeltaUpdates(
             DynamicRenderScene scene,
             DynamicRenderScene.DynamicModelFrameDelta delta,
-            SlotUpdateSummary updates
+            SlotUpdateSummary updates,
+            RendererFrameCausality causality
     ) {
         for (int update = 0; update < delta.updateCount(); update++) {
             int slot = delta.slotAt(update);
@@ -446,7 +479,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
                 }
                 applyDeltaToPersistentSlot(slot, previous, next, mask, updates);
             }
-            observeDeltaAsset(scene, next);
+            observeDeltaAsset(scene, next, causality);
         }
     }
 
@@ -493,13 +526,14 @@ public final class RtDynamicBlasCache implements AutoCloseable {
 
     private void observeDeltaAsset(
             DynamicRenderScene scene,
-            DynamicRenderScene.DynamicModelInstance instance
+            DynamicRenderScene.DynamicModelInstance instance,
+            RendererFrameCausality causality
     ) {
         observeAsset(observedAssets, instance.asset());
         AssetBlasEntry cached = assetBlases.get(instance.asset().id());
         if (cached == null || !cached.asset().equals(instance.asset())) {
             smokeAssetBuildRequests++;
-            queueAssetBuild(instance.asset(), cached);
+            queueAssetBuild(instance.asset(), cached, causality);
         } else {
             cached.lastSeenSceneRevision = scene.revision();
         }
@@ -590,7 +624,8 @@ public final class RtDynamicBlasCache implements AutoCloseable {
             DynamicRenderScene.DynamicModelInstance instance,
             Long2ObjectMap<DynamicMeshAsset> observedAssets,
             SlotUpdateSummary updates,
-            long sceneRevision
+            long sceneRevision,
+            RendererFrameCausality causality
     ) {
         DynamicMeshAsset asset = instance.asset();
         observeAsset(observedAssets, asset);
@@ -598,7 +633,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
         AssetBlasEntry cached = assetBlases.get(asset.id());
         if (cached == null || !cached.asset().equals(asset)) {
             smokeAssetBuildRequests++;
-            queueAssetBuild(asset, cached);
+            queueAssetBuild(asset, cached, causality);
         } else {
             cached.lastSeenSceneRevision = sceneRevision;
         }
@@ -686,29 +721,35 @@ public final class RtDynamicBlasCache implements AutoCloseable {
         activeMeshInstances.trimTrailingVacancies();
     }
 
-    private void queueAssetBuild(DynamicMeshAsset asset, AssetBlasEntry cached) {
+    private void queueAssetBuild(
+            DynamicMeshAsset asset,
+            AssetBlasEntry cached,
+            RendererFrameCausality causality
+    ) {
+        Objects.requireNonNull(causality, "causality");
         PendingAssetBlasBuild pending = pendingAssetBuilds.get(asset.id());
         DynamicMeshAsset pendingAsset = pending == null ? null : pending.asset();
         DynamicMeshAsset cachedAsset = cached == null ? null : cached.asset();
-        queuedAssetBuilds.offer(asset, pendingAsset, cachedAsset);
+        queuedAssetBuilds.offer(asset, causality, pendingAsset, cachedAsset);
     }
 
     private void submitNextAssetBuild() {
         while (pendingAssetBuilds.size() < MAX_PENDING_ASSET_BUILDS && !queuedAssetBuilds.isEmpty()) {
-            DynamicMeshAsset asset = queuedAssetBuilds.poll();
+            QueuedAssetBuild queued = queuedAssetBuilds.pollEntry();
+            DynamicMeshAsset asset = queued.asset();
             AssetBlasEntry cached = assetBlases.get(asset.id());
             if (cached != null && cached.asset().equals(asset)) {
                 continue;
             }
             if (pendingAssetBuilds.containsKey(asset.id())) {
-                queuedAssetBuilds.offer(asset, pendingAssetBuilds.get(asset.id()).asset(),
+                queuedAssetBuilds.offer(asset, queued.causality(), pendingAssetBuilds.get(asset.id()).asset(),
                         cached == null ? null : cached.asset());
                 continue;
             }
             if (cached != null) {
                 requireNewerAssetVersion(asset, cached.asset(), "cached BLAS");
             }
-            RtDynamicTriangleMesh mesh = RtDynamicTriangleMesh.fromAsset(asset);
+            RtDynamicTriangleMesh mesh = RtDynamicTriangleMesh.fromAsset(asset, diagnostics.materials());
             RtAccelerationStructure.DynamicBlasBuildSubmission submission =
                     RtAccelerationStructure.submitDynamicBlasAsync(
                             device,
@@ -717,7 +758,10 @@ public final class RtDynamicBlasCache implements AutoCloseable {
                             scratchAlignmentBytes,
                             mesh
                     );
-            pendingAssetBuilds.put(asset.id(), new PendingAssetBlasBuild(asset, submission));
+            pendingAssetBuilds.put(
+                    asset.id(),
+                    new PendingAssetBlasBuild(asset, submission, queued.causality())
+            );
             submittedBuilds++;
         }
     }
@@ -796,7 +840,12 @@ public final class RtDynamicBlasCache implements AutoCloseable {
             }
             assetBlases.put(
                     pending.asset().id(),
-                    new AssetBlasEntry(pending.asset(), completed.accelerationStructure(), latestObservedSceneRevision)
+                    new AssetBlasEntry(
+                            pending.asset(),
+                            completed.accelerationStructure(),
+                            latestObservedSceneRevision,
+                            pending.causality()
+                    )
             );
             totalTrianglesBuilt += completed.mesh().triangleCount();
             revision++;
@@ -893,6 +942,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
                     geometryRevision,
                     materialRevision,
                     latestObservedSceneRevision,
+                    latestDynamicCausality,
                     activeScene
             );
         }
@@ -907,6 +957,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
                 geometryRevision,
                 materialRevision,
                 latestObservedSceneRevision,
+                latestDynamicCausality,
                 activeScene,
                 instances,
                 materials,
@@ -1052,7 +1103,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
                 AssetBlasEntry entry = assetBlases.get(asset.id());
                 if (entry != null && residentAssetUsableDuringReplacement(asset, entry.asset())) {
                     material = entry.asset().equals(asset)
-                            ? RtDynamicTriangleMesh.materialFor(primitive)
+                            ? RtDynamicTriangleMesh.materialFor(primitive, diagnostics.materials())
                             : previousMaterial;
                 }
             }
@@ -1135,6 +1186,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
                 geometryRevision,
                 materialRevision,
                 latestObservedSceneRevision,
+                latestDynamicCausality,
                 visibleInstanceCount,
                 primitiveCount,
                 faceCount,
@@ -1166,6 +1218,98 @@ public final class RtDynamicBlasCache implements AutoCloseable {
         return residencyState(latestInactiveAssetSlots, latestReplacementAssetSlots);
     }
 
+    /**
+     * Returns the complete dynamic asset admission projection without exposing mutable cache
+     * entries. This is intentionally a diagnostic query: production scheduling continues to use
+     * the owner maps directly, while JFR/debug tooling can join queued, pending and active
+     * generations by asset id and admission causality.
+     */
+    public synchronized List<RtDynamicAssetDebugState> snapshotAssetDebugState() {
+        List<RtDynamicAssetDebugState> states = new ArrayList<>(
+                queuedAssetBuilds.size() + pendingAssetBuilds.size() + assetBlases.size()
+        );
+        for (QueuedAssetBuild queued : queuedAssetBuilds.entries()) {
+            states.add(new RtDynamicAssetDebugState(
+                    queued.asset().id(),
+                    queued.asset().revision(),
+                    RtDynamicAssetDebugState.Phase.QUEUED,
+                    latestObservedSceneRevision,
+                    queued.causality()
+            ));
+        }
+        for (PendingAssetBlasBuild pending : pendingAssetBuilds.values()) {
+            states.add(new RtDynamicAssetDebugState(
+                    pending.asset().id(),
+                    pending.asset().revision(),
+                    RtDynamicAssetDebugState.Phase.PENDING_BLAS,
+                    latestObservedSceneRevision,
+                    pending.causality()
+            ));
+        }
+        for (AssetBlasEntry active : assetBlases.values()) {
+            states.add(new RtDynamicAssetDebugState(
+                    active.asset().id(),
+                    active.asset().revision(),
+                    RtDynamicAssetDebugState.Phase.ACTIVE_BLAS,
+                    active.lastSeenSceneRevision,
+                    active.causality()
+            ));
+        }
+        return List.copyOf(states);
+    }
+
+    /**
+     * Joins the persistent primitive table to its asset admission owner for one
+     * vanilla entity.  This is computed only on an explicit diagnostic query;
+     * the hot path retains no parallel entity registry.
+     */
+    public synchronized RtDynamicEntityDebugState snapshotEntityDebugState(long entityId) {
+        if (entityId < 0L || entityId > 0xFFFF_FFFFL) {
+            throw new IllegalArgumentException("entity id must be an unsigned 32-bit value");
+        }
+        LongOpenHashSet assets = new LongOpenHashSet();
+        int primitives = 0;
+        long newestAssetRevision = -1L;
+        for (DynamicRenderScene.DynamicModelInstance instance : activeMeshInstances) {
+            if (instance == null || DynamicModelIdentity.entityIdFromPrimitiveId(instance.id()) != entityId) {
+                continue;
+            }
+            primitives++;
+            assets.add(instance.asset().id());
+            newestAssetRevision = Math.max(newestAssetRevision, instance.asset().revision());
+        }
+        if (primitives == 0) {
+            return RtDynamicEntityDebugState.absent(entityId);
+        }
+        int queued = 0;
+        int pending = 0;
+        int resident = 0;
+        LongIterator iterator = assets.iterator();
+        while (iterator.hasNext()) {
+            long assetId = iterator.nextLong();
+            if (queuedAssetBuilds.asset(assetId) != null) {
+                queued++;
+            }
+            if (pendingAssetBuilds.containsKey(assetId)) {
+                pending++;
+            }
+            if (assetBlases.containsKey(assetId)) {
+                resident++;
+            }
+        }
+        return new RtDynamicEntityDebugState(
+                entityId,
+                latestObservedSceneRevision,
+                primitives,
+                assets.size(),
+                queued,
+                pending,
+                resident,
+                newestAssetRevision,
+                latestDynamicCausality
+        );
+    }
+
     private RtDynamicResidencyState residencyState(
             int inactiveAssetSlots,
             int replacementAssetSlots
@@ -1184,6 +1328,10 @@ public final class RtDynamicBlasCache implements AutoCloseable {
 
     public synchronized long latestObservedSceneRevision() {
         return latestObservedSceneRevision;
+    }
+
+    public synchronized RendererFrameCausality latestCausality() {
+        return latestDynamicCausality;
     }
 
     public synchronized void releaseRetiredBlasesThrough(long protectedRevision) {
@@ -1231,7 +1379,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
     }
 
     private void recordSmokeSceneClassification(DynamicInstanceChange change) {
-        if (!RtTakeoverTimeline.edgeLoggingEnabled()) {
+        if (!diagnostics.builds().enabled()) {
             return;
         }
         smokeSceneEvents++;
@@ -1256,7 +1404,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
         if (now - smokeWindowStartNanos < 1_000_000_000L) {
             return;
         }
-        RtTakeoverTimeline.logSmokeAggregate(
+        diagnostics.builds().aggregate(
                 "dynamicBlas",
                 "windowMs=" + (now - smokeWindowStartNanos) / 1_000_000L
                         + ", sceneEvents=" + smokeSceneEvents
@@ -1453,7 +1601,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
     }
 
     private void recordSmokeTransformDelta(TransformDelta delta) {
-        if (!RtTakeoverTimeline.edgeLoggingEnabled()) {
+        if (!diagnostics.builds().enabled()) {
             return;
         }
         smokeTransformChangedInstances += delta.changedInstances();
@@ -1467,7 +1615,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
     }
 
     private void recordSmokePersistentSlotUpdates(SlotUpdateSummary updates) {
-        if (!RtTakeoverTimeline.edgeLoggingEnabled()) {
+        if (!diagnostics.builds().enabled()) {
             return;
         }
         smokePersistentSlotReuses += updates.reusedSlots();
@@ -1505,7 +1653,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
             List<DynamicRenderScene.DynamicModelInstance> previous,
             List<DynamicRenderScene.DynamicModelInstance> current
     ) {
-        if (!RtTakeoverTimeline.edgeLoggingEnabled()) {
+        if (!diagnostics.builds().enabled()) {
             return;
         }
         if (sameInstanceTopology(previous, current)) {
@@ -2011,11 +2159,13 @@ public final class RtDynamicBlasCache implements AutoCloseable {
 
     private record PendingDynamicBlasBuild(
             RtAccelerationStructure.DynamicBlasBuildSubmission submission,
-            RtDynamicTriangleMesh mesh
+            RtDynamicTriangleMesh mesh,
+            RendererFrameCausality causality
     ) implements AutoCloseable {
         private PendingDynamicBlasBuild {
             submission = Objects.requireNonNull(submission, "submission");
             mesh = Objects.requireNonNull(mesh, "mesh");
+            causality = Objects.requireNonNull(causality, "causality");
         }
 
         @Override
@@ -2026,11 +2176,13 @@ public final class RtDynamicBlasCache implements AutoCloseable {
 
     private record PendingAssetBlasBuild(
             DynamicMeshAsset asset,
-            RtAccelerationStructure.DynamicBlasBuildSubmission submission
+            RtAccelerationStructure.DynamicBlasBuildSubmission submission,
+            RendererFrameCausality causality
     ) implements AutoCloseable {
         private PendingAssetBlasBuild {
             asset = Objects.requireNonNull(asset, "asset");
             submission = Objects.requireNonNull(submission, "submission");
+            causality = Objects.requireNonNull(causality, "causality");
         }
 
         @Override
@@ -2040,15 +2192,18 @@ public final class RtDynamicBlasCache implements AutoCloseable {
     }
 
     static final class AssetBuildQueue {
-        private final Long2ObjectLinkedOpenHashMap<DynamicMeshAsset> assets = new Long2ObjectLinkedOpenHashMap<>();
+        private final Long2ObjectLinkedOpenHashMap<QueuedAssetBuild> assets = new Long2ObjectLinkedOpenHashMap<>();
 
         void offer(
                 DynamicMeshAsset candidate,
+                RendererFrameCausality causality,
                 DynamicMeshAsset pending,
                 DynamicMeshAsset cached
         ) {
             Objects.requireNonNull(candidate, "candidate");
-            DynamicMeshAsset queued = assets.get(candidate.id());
+            Objects.requireNonNull(causality, "causality");
+            QueuedAssetBuild queuedEntry = assets.get(candidate.id());
+            DynamicMeshAsset queued = queuedEntry == null ? null : queuedEntry.asset();
             DynamicMeshAsset newestKnown = newestVersionForId(candidate.id(), queued, pending, cached);
             if (newestKnown != null) {
                 if (candidate.equals(newestKnown)) {
@@ -2056,10 +2211,22 @@ public final class RtDynamicBlasCache implements AutoCloseable {
                 }
                 requireNewerAssetVersion(candidate, newestKnown, "known asset");
             }
-            assets.put(candidate.id(), candidate);
+            assets.put(candidate.id(), new QueuedAssetBuild(candidate, causality));
+        }
+
+        void offer(
+                DynamicMeshAsset candidate,
+                DynamicMeshAsset pending,
+                DynamicMeshAsset cached
+        ) {
+            offer(candidate, RendererFrameCausality.untraced(0L), pending, cached);
         }
 
         DynamicMeshAsset poll() {
+            return pollEntry().asset();
+        }
+
+        QueuedAssetBuild pollEntry() {
             if (assets.isEmpty()) {
                 throw new IllegalStateException("dynamic mesh asset build queue is empty");
             }
@@ -2067,7 +2234,13 @@ public final class RtDynamicBlasCache implements AutoCloseable {
         }
 
         DynamicMeshAsset asset(long id) {
-            return assets.get(id);
+            QueuedAssetBuild queued = assets.get(id);
+            return queued == null ? null : queued.asset();
+        }
+
+        RendererFrameCausality causality(long id) {
+            QueuedAssetBuild queued = assets.get(id);
+            return queued == null ? null : queued.causality();
         }
 
         void retainAssetIds(LongSet activeAssetIds) {
@@ -2086,6 +2259,10 @@ public final class RtDynamicBlasCache implements AutoCloseable {
 
         int size() {
             return assets.size();
+        }
+
+        List<QueuedAssetBuild> entries() {
+            return List.copyOf(assets.values());
         }
 
         void clear() {
@@ -2123,6 +2300,16 @@ public final class RtDynamicBlasCache implements AutoCloseable {
                 return current;
             }
             return candidate.revision() > current.revision() ? candidate : current;
+        }
+    }
+
+    private record QueuedAssetBuild(
+            DynamicMeshAsset asset,
+            RendererFrameCausality causality
+    ) {
+        private QueuedAssetBuild {
+            asset = Objects.requireNonNull(asset, "asset");
+            causality = Objects.requireNonNull(causality, "causality");
         }
     }
 
@@ -2284,11 +2471,13 @@ public final class RtDynamicBlasCache implements AutoCloseable {
         private final DynamicMeshAsset asset;
         private final RtAccelerationStructure blas;
         private long lastSeenSceneRevision;
+        private final RendererFrameCausality causality;
 
         private AssetBlasEntry(
                 DynamicMeshAsset asset,
                 RtAccelerationStructure blas,
-                long lastSeenSceneRevision
+                long lastSeenSceneRevision,
+                RendererFrameCausality causality
         ) {
             this.asset = Objects.requireNonNull(asset, "asset");
             this.blas = Objects.requireNonNull(blas, "blas");
@@ -2296,6 +2485,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
                 throw new IllegalArgumentException("asset last-seen revision must not be negative");
             }
             this.lastSeenSceneRevision = lastSeenSceneRevision;
+            this.causality = Objects.requireNonNull(causality, "causality");
         }
 
         private DynamicMeshAsset asset() {
@@ -2304,6 +2494,10 @@ public final class RtDynamicBlasCache implements AutoCloseable {
 
         private RtAccelerationStructure blas() {
             return blas;
+        }
+
+        private RendererFrameCausality causality() {
+            return causality;
         }
     }
 

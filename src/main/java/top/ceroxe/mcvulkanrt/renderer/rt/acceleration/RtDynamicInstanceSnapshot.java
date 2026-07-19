@@ -1,6 +1,8 @@
 package top.ceroxe.mcvulkanrt.renderer.rt.acceleration;
 
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameCausality;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameSubmission;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtSceneMaterialTable;
 
 import java.util.Arrays;
@@ -22,6 +24,7 @@ public record RtDynamicInstanceSnapshot(
         long geometryRevision,
         long materialRevision,
         long latestSceneRevision,
+        RendererFrameCausality causality,
         DynamicRenderScene dynamicScene,
         List<RtAccelerationStructure.TlasInstance> instances,
         List<RtSceneMaterialTable.SectionMaterial> materials,
@@ -31,8 +34,44 @@ public record RtDynamicInstanceSnapshot(
         long faceCount,
         long triangleCount
 ) {
+    public RtDynamicInstanceSnapshot(
+            long revision,
+            long topologyRevision,
+            long transformRevision,
+            long geometryRevision,
+            long materialRevision,
+            long latestSceneRevision,
+            DynamicRenderScene dynamicScene,
+            List<RtAccelerationStructure.TlasInstance> instances,
+            List<RtSceneMaterialTable.SectionMaterial> materials,
+            int[] materialDirtySlots,
+            int activeInstanceCount,
+            long primitiveCount,
+            long faceCount,
+            long triangleCount
+    ) {
+        this(
+                revision,
+                topologyRevision,
+                transformRevision,
+                geometryRevision,
+                materialRevision,
+                latestSceneRevision,
+                RendererFrameCausality.untraced(0L),
+                dynamicScene,
+                instances,
+                materials,
+                materialDirtySlots,
+                activeInstanceCount,
+                primitiveCount,
+                faceCount,
+                triangleCount
+        );
+    }
+
     public RtDynamicInstanceSnapshot {
         dynamicScene = Objects.requireNonNull(dynamicScene, "dynamicScene");
+        causality = Objects.requireNonNull(causality, "causality");
         instances = List.copyOf(Objects.requireNonNull(instances, "instances"));
         materials = List.copyOf(Objects.requireNonNull(materials, "materials"));
         materialDirtySlots = Arrays.copyOf(
@@ -76,6 +115,7 @@ public record RtDynamicInstanceSnapshot(
             long geometryRevision,
             long materialRevision,
             long latestSceneRevision,
+            RendererFrameCausality causality,
             DynamicRenderScene dynamicScene
     ) {
         return new RtDynamicInstanceSnapshot(
@@ -85,6 +125,7 @@ public record RtDynamicInstanceSnapshot(
                 geometryRevision,
                 materialRevision,
                 latestSceneRevision,
+                causality,
                 dynamicScene,
                 List.of(),
                 List.of(),

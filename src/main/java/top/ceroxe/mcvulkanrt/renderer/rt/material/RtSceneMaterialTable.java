@@ -7,7 +7,8 @@ import org.lwjgl.vulkan.VkBufferCopy;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkDevice;
 import org.lwjgl.vulkan.VkMemoryBarrier;
-import top.ceroxe.mcvulkanrt.diagnostics.RtMaterialDiagnostics;
+import top.ceroxe.mcvulkanrt.renderer.RtMaterialTelemetrySink;
+import top.ceroxe.mcvulkanrt.renderer.RtStallTelemetrySink;
 import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtFarFieldProxyMeshBuilder;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtCommandContext;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtGpuBuffer;
@@ -57,6 +58,8 @@ public final class RtSceneMaterialTable implements AutoCloseable {
 
     private final VkDevice device;
     private final long allocator;
+    private final RtMaterialTelemetrySink materialTelemetry;
+    private final RtStallTelemetrySink stallTelemetry;
     private RtGpuBuffer sectionRecordBuffer;
     private RtGpuBuffer faceRecordBuffer;
     private RtGpuBuffer textureRecordBuffer;
@@ -103,11 +106,30 @@ public final class RtSceneMaterialTable implements AutoCloseable {
     private boolean closed;
 
     public RtSceneMaterialTable(VkDevice device, long allocator) {
+        this(device, allocator, RtMaterialTelemetrySink.NOOP, RtStallTelemetrySink.NOOP);
+    }
+
+    public RtSceneMaterialTable(
+            VkDevice device,
+            long allocator,
+            RtMaterialTelemetrySink materialTelemetry
+    ) {
+        this(device, allocator, materialTelemetry, RtStallTelemetrySink.NOOP);
+    }
+
+    public RtSceneMaterialTable(
+            VkDevice device,
+            long allocator,
+            RtMaterialTelemetrySink materialTelemetry,
+            RtStallTelemetrySink stallTelemetry
+    ) {
         this.device = Objects.requireNonNull(device, "device");
         if (allocator == 0L) {
             throw new IllegalArgumentException("allocator must not be null");
         }
         this.allocator = allocator;
+        this.materialTelemetry = Objects.requireNonNull(materialTelemetry, "materialTelemetry");
+        this.stallTelemetry = Objects.requireNonNull(stallTelemetry, "stallTelemetry");
     }
 
     public synchronized boolean upload(RtCommandContext commandContext, Snapshot snapshot) {
@@ -145,7 +167,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         }
         SnapshotSignature snapshotSignature = snapshot.signature();
         if (snapshotSignature.equals(uploadedSnapshot)) {
-            RtMaterialDiagnostics.materialUploadDeduplicated(
+            materialTelemetry.materialUploadDeduplicated(
                     snapshot.revision(),
                     snapshot.textureSnapshot().revision(),
                     snapshot.sectionCount(),
@@ -388,7 +410,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             textureRecordStagingBuffer = null;
             texturePixelStagingBuffer = null;
             asyncUploadSubmissions++;
-            RtMaterialDiagnostics.materialUploadSubmitted(
+            materialTelemetry.materialUploadSubmitted(
                     snapshot.revision(),
                     textureSnapshot.revision(),
                     snapshot.sectionCount(),
@@ -416,7 +438,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             );
             return pendingUpload;
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
-            RtMaterialDiagnostics.materialFailure(
+            materialTelemetry.materialFailure(
                     "submitUploadAsync",
                     snapshot.revision(),
                     snapshot.textureSnapshot().revision(),
@@ -657,7 +679,8 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                 device,
                 allocator,
                 requiredBytes,
-                materialStorageBufferUsageFlags()
+                materialStorageBufferUsageFlags(),
+                stallTelemetry
         );
     }
 
@@ -737,7 +760,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         return bestIndex < 0 ? null : reusableMaterialBuffers.remove(bestIndex);
     }
 
-    private static void recordMaterialBufferDecision(
+    private void recordMaterialBufferDecision(
             boolean allowInPlaceUpdate,
             MaterialBuffers currentBuffers,
             long requiredSectionBytes,
@@ -748,7 +771,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             boolean reusedBatch,
             boolean allocatedBatch
     ) {
-        RtMaterialDiagnostics.materialBufferDecision(
+        materialTelemetry.materialBufferDecision(
                 allowInPlaceUpdate,
                 currentBuffers != null,
                 requiredSectionBytes,
@@ -770,7 +793,8 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                 device,
                 allocator,
                 requiredBytes,
-                VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+                VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                stallTelemetry
         );
     }
 
@@ -891,7 +915,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         textureRecordBuffer = pendingUpload.materialBuffers().textureRecordBuffer();
         texturePixelBuffer = pendingUpload.materialBuffers().texturePixelBuffer();
         pendingUpload.markActivated();
-        RtMaterialDiagnostics.materialUploadActivated(
+        materialTelemetry.materialUploadActivated(
                 pendingUpload.snapshot().revision(),
                 pendingUpload.snapshot().textureSnapshot().revision(),
                 pendingUpload.materialBuffersChanged(),
@@ -967,7 +991,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         if (materialBuffersChanged) {
             retireMaterialBuffers(previousBuffers, retiredDescriptorGeneration);
         }
-        RtMaterialDiagnostics.materialUploadCommitted(
+        materialTelemetry.materialUploadCommitted(
                 materialSnapshot.revision(),
                 materialSnapshot.textureSnapshot().revision(),
                 retiredDescriptorGeneration,
@@ -1093,7 +1117,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         }
         retiredMaterialBuffers.add(new RetiredMaterialBuffers(previousBuffers, descriptorGeneration));
         retiredMaterialBufferBatches++;
-        RtMaterialDiagnostics.materialBuffersRetired(descriptorGeneration, retiredMaterialBuffers.size());
+        materialTelemetry.materialBuffersRetired(descriptorGeneration, retiredMaterialBuffers.size());
     }
 
     private RuntimeException closeRetiredMaterialBuffersThrough(
@@ -1111,7 +1135,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             releasedRetiredMaterialBufferBatches++;
             releasedBatches++;
         }
-        RtMaterialDiagnostics.materialBuffersReleased(
+        materialTelemetry.materialBuffersReleased(
                 completedDescriptorGeneration,
                 releasedBatches,
                 reusableMaterialBuffers.size(),
@@ -1179,8 +1203,8 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         return replacementIndex;
     }
 
-    private static void recordOverflowClose(MaterialBuffers buffers) {
-        RtMaterialDiagnostics.materialBufferOverflowClosed(
+    private void recordOverflowClose(MaterialBuffers buffers) {
+        materialTelemetry.materialBufferOverflowClosed(
                 buffers.sectionRecordBuffer().sizeBytes(),
                 buffers.faceRecordBuffer().sizeBytes(),
                 buffers.textureRecordBuffer().sizeBytes(),
@@ -1669,7 +1693,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             maxAsyncUploadLatencyMillis = Math.max(maxAsyncUploadLatencyMillis, elapsedMillis);
             totalAsyncUploadLatencyMillis += elapsedMillis;
             RtCommandContext.Timing commandTiming = submission.timing();
-            RtMaterialDiagnostics.materialUploadCompleted(
+            materialTelemetry.materialUploadCompleted(
                     snapshot.revision(),
                     snapshot.textureSnapshot().revision(),
                     elapsedMillis,
@@ -1786,7 +1810,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                 failure = recycleOrCloseReusableMaterialBuffers(failure, materialBuffers);
             }
             if (!activated) {
-                RtMaterialDiagnostics.materialUploadRolledBack(
+                materialTelemetry.materialUploadRolledBack(
                         snapshot.revision(),
                         snapshot.textureSnapshot().revision(),
                         materialBuffersChanged,
@@ -1903,7 +1927,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                 return;
             }
             resolved = true;
-            RtMaterialDiagnostics.materialUploadRolledBack(
+            materialTelemetry.materialUploadRolledBack(
                     materialSnapshot.revision(),
                     materialSnapshot.textureSnapshot().revision(),
                     materialBuffersChanged,

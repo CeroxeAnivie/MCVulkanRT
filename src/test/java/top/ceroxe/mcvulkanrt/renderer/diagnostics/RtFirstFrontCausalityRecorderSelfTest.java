@@ -1,4 +1,4 @@
-package top.ceroxe.mcvulkanrt.renderer.orchestration.takeover;
+package top.ceroxe.mcvulkanrt.renderer.diagnostics;
 
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 

@@ -1,7 +1,6 @@
 package top.ceroxe.mcvulkanrt.renderer.rt.device;
 
-import top.ceroxe.mcvulkanrt.MCVulkanRT;
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverTimeline;
+import top.ceroxe.mcvulkanrt.renderer.RtStallTelemetrySink;
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
@@ -35,7 +34,6 @@ public final class RtGpuBuffer implements AutoCloseable {
      * reserve WARN for a stall that can actually disturb a visible frame.
      */
     private static final long MEMORY_STAGE_DIAGNOSTIC_NANOS = 2_000_000L;
-    private static final long MEMORY_STAGE_WARN_NANOS = 16_000_000L;
     private final VkDevice device;
     private final long allocator;
     private final long buffer;
@@ -44,6 +42,7 @@ public final class RtGpuBuffer implements AutoCloseable {
     private final int usageFlags;
     private final long deviceAddress;
     private final boolean hostVisible;
+    private final RtStallTelemetrySink stallTelemetry;
     private boolean closed;
 
     private RtGpuBuffer(
@@ -54,7 +53,8 @@ public final class RtGpuBuffer implements AutoCloseable {
             long sizeBytes,
             int usageFlags,
             long deviceAddress,
-            boolean hostVisible
+            boolean hostVisible,
+            RtStallTelemetrySink stallTelemetry
     ) {
         this.device = Objects.requireNonNull(device, "device");
         this.allocator = allocator;
@@ -64,6 +64,7 @@ public final class RtGpuBuffer implements AutoCloseable {
         this.usageFlags = usageFlags;
         this.deviceAddress = deviceAddress;
         this.hostVisible = hostVisible;
+        this.stallTelemetry = Objects.requireNonNull(stallTelemetry, "stallTelemetry");
     }
 
     public static RtGpuBuffer createDeviceAddressBuffer(
@@ -71,6 +72,16 @@ public final class RtGpuBuffer implements AutoCloseable {
             long allocator,
             long sizeBytes,
             int usageFlags
+    ) {
+        return createDeviceAddressBuffer(device, allocator, sizeBytes, usageFlags, RtStallTelemetrySink.NOOP);
+    }
+
+    public static RtGpuBuffer createDeviceAddressBuffer(
+            VkDevice device,
+            long allocator,
+            long sizeBytes,
+            int usageFlags,
+            RtStallTelemetrySink stallTelemetry
     ) {
         return createBuffer(
                 device,
@@ -80,7 +91,8 @@ public final class RtGpuBuffer implements AutoCloseable {
                 Vma.VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
                 0,
                 true,
-                false
+                false,
+                stallTelemetry
         );
     }
 
@@ -90,6 +102,16 @@ public final class RtGpuBuffer implements AutoCloseable {
             long sizeBytes,
             int usageFlags
     ) {
+        return createHostVisibleBuffer(device, allocator, sizeBytes, usageFlags, RtStallTelemetrySink.NOOP);
+    }
+
+    public static RtGpuBuffer createHostVisibleBuffer(
+            VkDevice device,
+            long allocator,
+            long sizeBytes,
+            int usageFlags,
+            RtStallTelemetrySink stallTelemetry
+    ) {
         return createBuffer(
                 device,
                 allocator,
@@ -98,7 +120,8 @@ public final class RtGpuBuffer implements AutoCloseable {
                 Vma.VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
                 Vma.VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT,
                 false,
-                true
+                true,
+                stallTelemetry
         );
     }
 
@@ -108,6 +131,17 @@ public final class RtGpuBuffer implements AutoCloseable {
             long sizeBytes,
             int usageFlags
     ) {
+        return createHostVisibleUploadBuffer(device, allocator, sizeBytes, usageFlags,
+                RtStallTelemetrySink.NOOP);
+    }
+
+    public static RtGpuBuffer createHostVisibleUploadBuffer(
+            VkDevice device,
+            long allocator,
+            long sizeBytes,
+            int usageFlags,
+            RtStallTelemetrySink stallTelemetry
+    ) {
         return createBuffer(
                 device,
                 allocator,
@@ -116,7 +150,8 @@ public final class RtGpuBuffer implements AutoCloseable {
                 Vma.VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
                 Vma.VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT,
                 false,
-                true
+                true,
+                stallTelemetry
         );
     }
 
@@ -328,7 +363,8 @@ public final class RtGpuBuffer implements AutoCloseable {
             int memoryUsage,
             int allocationFlags,
             boolean queryDeviceAddress,
-            boolean hostVisible
+            boolean hostVisible,
+            RtStallTelemetrySink stallTelemetry
     ) {
         Objects.requireNonNull(device, "device");
         if (allocator == 0L) {
@@ -372,9 +408,10 @@ public final class RtGpuBuffer implements AutoCloseable {
                         sizeBytes,
                         usageFlags,
                         deviceAddress,
-                        hostVisible
+                        hostVisible,
+                        stallTelemetry
                 );
-                logSlowMemoryStage(
+                stallTelemetry.gpuMemoryHostStall(
                         "createBuffer:usage=0x" + Integer.toHexString(usageFlags),
                         sizeBytes,
                         System.nanoTime() - createStartNanos
@@ -424,23 +461,11 @@ public final class RtGpuBuffer implements AutoCloseable {
         );
     }
 
-    private static void logSlowMemoryStage(String stage, long bytes, long elapsedNanos) {
+    private void logSlowMemoryStage(String stage, long bytes, long elapsedNanos) {
         if (elapsedNanos < MEMORY_STAGE_DIAGNOSTIC_NANOS) {
             return;
         }
-        String message = "rt gpu memory host stall: T={}ms, thread={}, stage={}, bytes={}, elapsedMs={}";
-        Object[] arguments = {
-                RtTakeoverTimeline.elapsedMillis(),
-                Thread.currentThread().getName(),
-                stage,
-                bytes,
-                elapsedNanos / 1_000_000L
-        };
-        if (elapsedNanos >= MEMORY_STAGE_WARN_NANOS) {
-            MCVulkanRT.LOGGER.warn(message, arguments);
-        } else {
-            MCVulkanRT.LOGGER.debug(message, arguments);
-        }
+        stallTelemetry.gpuMemoryHostStall(stage, bytes, elapsedNanos);
     }
 
     private static long queryDeviceAddress(MemoryStack stack, VkDevice device, long buffer) {

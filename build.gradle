@@ -117,6 +117,14 @@ tasks.register('sceneDatabaseSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabaseSelfTest'
 }
 
+tasks.register('rendererClientLifecycleSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies explicit bridge/client lifecycle reset boundaries.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.bridge.RendererClientLifecycleSelfTest'
+}
+
 tasks.register('sectionRenderTraceSelfTest', JavaExec) {
     group = 'verification'
     description = 'Verifies immutable vanilla/RT section trace comparison contracts.'
@@ -499,7 +507,7 @@ tasks.register('rtFirstFrontCausalityRecorderSelfTest', JavaExec) {
     group = 'verification'
     description = 'Verifies the smoke-only cross-layer first-front recorder contract.'
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtFirstFrontCausalityRecorderSelfTest'
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.diagnostics.RtFirstFrontCausalityRecorderSelfTest'
     jvmArgs '-Dmcvulkanrt.takeoverFlightRecorder.enabled=true'
 }
 
@@ -508,7 +516,7 @@ tasks.register('rtSceneCausalityRecorderSelfTest', JavaExec) {
     description = 'Verifies exact causality stage totals with 64-event bounded recent detail.'
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtSceneCausalityRecorderSelfTest'
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.diagnostics.RtSceneCausalityRecorderSelfTest'
     jvmArgs '-Dmcvulkanrt.takeoverFlightRecorder.enabled=true'
 }
 
@@ -742,6 +750,38 @@ tasks.register('rendererFrameTransactionExecutorSelfTest', JavaExec) {
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.orchestration.transaction.RendererFrameTransactionExecutorSelfTest'
+}
+
+tasks.register('rendererArchitectureBoundarySelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies renderer dependency direction and explicit causality boundaries.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RendererArchitectureBoundarySelfTest'
+}
+
+tasks.register('packedSectionMembershipArchitectureSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies PackedSectionMembership internal owner decomposition and transition identity.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembershipArchitectureSelfTest'
+}
+
+tasks.register('sectionCausalitySnapshotSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies section revision and causality membership alignment.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.SectionCausalitySnapshotSelfTest'
+}
+
+tasks.register('rendererCausalityChainArchitectureSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies explicit causality identity across submission, async products, TLAS and publication.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RendererCausalityChainArchitectureSelfTest'
 }
 
 tasks.register('vulkanSurfaceFrameTransactionSelfTest', JavaExec) {
@@ -978,6 +1018,10 @@ tasks.named('check') {
     dependsOn tasks.named('frameLowFpsWindowSelfTest')
     dependsOn tasks.named('frameTelemetryFormattingSelfTest')
     dependsOn tasks.named('rendererFrameTransactionExecutorSelfTest')
+    dependsOn tasks.named('rendererArchitectureBoundarySelfTest')
+    dependsOn tasks.named('packedSectionMembershipArchitectureSelfTest')
+    dependsOn tasks.named('sectionCausalitySnapshotSelfTest')
+    dependsOn tasks.named('rendererCausalityChainArchitectureSelfTest')
     dependsOn tasks.named('vulkanSurfaceFrameTransactionSelfTest')
     dependsOn tasks.named('vulkanSwapchainImagePolicySelfTest')
     dependsOn tasks.named('rtPresentationBridgeSelfTest')

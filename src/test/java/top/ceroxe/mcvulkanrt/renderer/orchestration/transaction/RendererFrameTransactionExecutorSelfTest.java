@@ -1,9 +1,11 @@
 package top.ceroxe.mcvulkanrt.renderer.orchestration.transaction;
 
 import top.ceroxe.mcvulkanrt.renderer.CameraFluidMedium;
+import top.ceroxe.mcvulkanrt.renderer.RendererChainIdentity;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameCausality;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameSubmission;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
-import top.ceroxe.mcvulkanrt.renderer.rt.RtFrameTraceContext;
 import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
 
@@ -19,7 +21,8 @@ public final class RendererFrameTransactionExecutorSelfTest {
         rejectsEmptyCameraLessUpdate();
         acceptsValidFrameState();
         exposesExplicitSnapshotAvailability();
-        restoresNestedNativeTraceContext();
+        retainsExplicitSubmissionCausality();
+        marksCompatibilitySubmissionUntraced();
         System.out.println("RendererFrameTransactionExecutorSelfTest passed");
     }
 
@@ -51,21 +54,43 @@ public final class RendererFrameTransactionExecutorSelfTest {
                 "accepted snapshot must retain its trace and resource-epoch evidence");
     }
 
-    private static void restoresNestedNativeTraceContext() {
-        long outerPrevious = RtFrameTraceContext.enter(71L);
-        try {
-            require(RtFrameTraceContext.activeTraceId() == 71L, "outer native trace must be visible");
-            long nestedPrevious = RtFrameTraceContext.enter(72L);
-            try {
-                require(RtFrameTraceContext.activeTraceId() == 72L, "nested native trace must override outer trace");
-            } finally {
-                RtFrameTraceContext.restore(nestedPrevious);
-            }
-            require(RtFrameTraceContext.activeTraceId() == 71L, "nested native trace must restore outer trace");
-        } finally {
-            RtFrameTraceContext.restore(outerPrevious);
-        }
-        require(RtFrameTraceContext.activeTraceId() == -1L, "native trace must not leak after transaction completion");
+    private static void retainsExplicitSubmissionCausality() {
+        RendererChainIdentity identity = new RendererChainIdentity(
+                71L,
+                RendererFrameSubmission.Source.FRAME_END,
+                73L,
+                11L,
+                12L,
+                13L,
+                14L,
+                15L,
+                16L,
+                17L
+        );
+        RendererFrameSubmission submission = new RendererFrameSubmission(
+                identity,
+                RendererFrameUpdate.empty(emptyBatch(), validFrameState(73L))
+        );
+        RendererFrameCausality causality = submission.causality();
+        require(causality.traceId() == 71L, "causality must retain the admitted transaction trace");
+        require(causality.frameSequence() == 73L, "causality must retain the submitted frame sequence");
+        require(causality.source() == RendererFrameSubmission.Source.FRAME_END,
+                "causality must retain the submission source");
+        require(causality.traced(), "production submission causality must be traceable");
+        require(causality.chainIdentity() == identity,
+                "asynchronous causality must retain the exact admitted chain identity");
+        require(causality.chainIdentity().nativeOwnershipGeneration() == 12L
+                        && causality.chainIdentity().successorGeneration() == 13L,
+                "causality must retain cross-owner generation anchors");
+    }
+
+    private static void marksCompatibilitySubmissionUntraced() {
+        RendererFrameSubmission submission = RendererFrameSubmission.untraced(
+                RendererFrameUpdate.empty(emptyBatch(), validFrameState(74L))
+        );
+        require(submission.causality().traceId() == RendererFrameCausality.UNTRACED_TRACE_ID,
+                "compatibility submission must not impersonate a production transaction");
+        require(!submission.causality().traced(), "compatibility submission must remain explicitly untraced");
     }
 
     private static SceneUpdateBatch emptyBatch() {

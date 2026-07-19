@@ -35,7 +35,10 @@ import org.lwjgl.vulkan.VkShaderModuleCreateInfo;
 import org.lwjgl.vulkan.VkStridedDeviceAddressRegionKHR;
 import org.lwjgl.vulkan.VkWriteDescriptorSet;
 import org.lwjgl.vulkan.VkWriteDescriptorSetAccelerationStructureKHR;
-import top.ceroxe.mcvulkanrt.diagnostics.RtMaterialDiagnostics;
+import top.ceroxe.mcvulkanrt.renderer.RendererRtDiagnostics;
+import top.ceroxe.mcvulkanrt.renderer.RendererCausalityEvidence;
+import top.ceroxe.mcvulkanrt.renderer.RtCausalitySink;
+import top.ceroxe.mcvulkanrt.renderer.RtStallTelemetrySink;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -53,12 +56,10 @@ import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.RendererCore;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameEnvironment;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameCausality;
 import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
 import top.ceroxe.mcvulkanrt.renderer.SectionRevisionSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.presentation.RtPresentationBridge;
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtFirstFrontCausalityRecorder;
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtSceneCausalityRecorder;
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverTimeline;
 import top.ceroxe.mcvulkanrt.renderer.oracle.RtGBufferCaptureRequests;
 import top.ceroxe.mcvulkanrt.renderer.oracle.RtGBufferArtifactWriter;
 import top.ceroxe.mcvulkanrt.renderer.VanillaLightmapLut;
@@ -378,6 +379,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     private long dispatchCpuWindowStartNanos;
     private long dispatchCpuWindowSamples;
     private final long[] dispatchCpuWindowNanos = new long[DispatchCpuStage.values().length];
+    private final RendererRtDiagnostics diagnostics;
     private boolean closed;
     private RtCore.NativeDispatchDecision latestDispatchDecision = RtCore.NativeDispatchDecision.unavailable();
 
@@ -412,7 +414,8 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             boolean diagnosticGBufferEnabled,
             boolean frameDispatchRequiresPresentationEligibility,
             boolean committedFrontContinuityRequired,
-            long activeDescriptorGeneration
+            long activeDescriptorGeneration,
+            RendererRtDiagnostics diagnostics
     ) {
         this.device = Objects.requireNonNull(device, "device");
         this.physicalDevice = Objects.requireNonNull(physicalDevice, "physicalDevice");
@@ -462,6 +465,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         this.diagnosticGBufferEnabled = diagnosticGBufferEnabled;
         this.frameDispatchRequiresPresentationEligibility = frameDispatchRequiresPresentationEligibility;
         this.committedFrontContinuityRequired = committedFrontContinuityRequired;
+        this.diagnostics = Objects.requireNonNull(diagnostics, "diagnostics");
         if (activeDescriptorGeneration <= 0L) {
             throw new IllegalArgumentException("activeDescriptorGeneration must be positive");
         }
@@ -499,12 +503,30 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             RtSceneMaterialTable sceneMaterialTable,
             RtRayTracingPipelineProperties properties
     ) {
+        return create(device, physicalDevice, allocator, externalOutputExportEnabled,
+                externalOutputDedicatedAllocation, commandContext, topLevelAccelerationStructure,
+                sceneMaterialTable, properties, RendererRtDiagnostics.noop());
+    }
+
+    public static RtRayTracingPipeline create(
+            VkDevice device,
+            VkPhysicalDevice physicalDevice,
+            long allocator,
+            boolean externalOutputExportEnabled,
+            boolean externalOutputDedicatedAllocation,
+            RtCommandContext commandContext,
+            RtAccelerationStructure topLevelAccelerationStructure,
+            RtSceneMaterialTable sceneMaterialTable,
+            RtRayTracingPipelineProperties properties,
+            RendererRtDiagnostics diagnostics
+    ) {
         Objects.requireNonNull(device, "device");
         Objects.requireNonNull(physicalDevice, "physicalDevice");
         Objects.requireNonNull(commandContext, "commandContext");
         Objects.requireNonNull(topLevelAccelerationStructure, "topLevelAccelerationStructure");
         Objects.requireNonNull(sceneMaterialTable, "sceneMaterialTable");
         Objects.requireNonNull(properties, "properties");
+        Objects.requireNonNull(diagnostics, "diagnostics");
         if (allocator == 0L) {
             throw new IllegalArgumentException("allocator must not be null");
         }
@@ -529,22 +551,26 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 raygenModule = createShaderModule(
                         stack,
                         device,
-                        compileShader("assets/mcvulkanrt/shaders/bootstrap.rgen", Shaderc.shaderc_raygen_shader)
+                        compileShader("assets/mcvulkanrt/shaders/bootstrap.rgen", Shaderc.shaderc_raygen_shader,
+                                diagnostics.edges())
                 );
                 missModule = createShaderModule(
                         stack,
                         device,
-                        compileShader("assets/mcvulkanrt/shaders/bootstrap.rmiss", Shaderc.shaderc_miss_shader)
+                        compileShader("assets/mcvulkanrt/shaders/bootstrap.rmiss", Shaderc.shaderc_miss_shader,
+                                diagnostics.edges())
                 );
                 closestHitModule = createShaderModule(
                         stack,
                         device,
-                        compileShader("assets/mcvulkanrt/shaders/bootstrap.rchit", Shaderc.shaderc_closesthit_shader)
+                        compileShader("assets/mcvulkanrt/shaders/bootstrap.rchit", Shaderc.shaderc_closesthit_shader,
+                                diagnostics.edges())
                 );
                 anyHitModule = createShaderModule(
                         stack,
                         device,
-                        compileShader("assets/mcvulkanrt/shaders/bootstrap.rahit", Shaderc.shaderc_anyhit_shader)
+                        compileShader("assets/mcvulkanrt/shaders/bootstrap.rahit", Shaderc.shaderc_anyhit_shader,
+                                diagnostics.edges())
                 );
                 descriptorSetLayout = createDescriptorSetLayout(stack, device, diagnosticGBufferEnabled);
                 boolean explicitFrameReadbackEnabled = Boolean.getBoolean(FRAME_READBACK_ENABLED_PROPERTY);
@@ -591,12 +617,13 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                         visualOutputExperimentEnabled,
                         frameResourceRingSize
                 );
-                frameUniformBuffer = createFrameUniformBuffer(device, allocator);
+                frameUniformBuffer = createFrameUniformBuffer(device, allocator, diagnostics.stalls());
                 bootstrapReadbackBuffer = createReadbackBuffer(
                         device,
                         allocator,
                         BOOTSTRAP_OUTPUT_WIDTH,
-                        BOOTSTRAP_OUTPUT_HEIGHT
+                        BOOTSTRAP_OUTPUT_HEIGHT,
+                        diagnostics.stalls()
                 );
                 int descriptorSetCount = descriptorSetCountForFrameSlots(frameResourceRingSize);
                 descriptorPool = createDescriptorPool(stack, device, descriptorSetCount, diagnosticGBufferEnabled);
@@ -623,7 +650,8 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                         frameUniformBuffer,
                         initialOutputExtent,
                         frameOutputConfig.primaryRayUpscaleFactor(),
-                        1L
+                        1L,
+                        diagnostics
                 );
                 pipelineLayout = createPipelineLayout(stack, device, descriptorSetLayout);
                 pipeline = createPipeline(
@@ -710,7 +738,8 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                                 renderReplacementEnabled,
                                 visualOutputExperimentEnabled
                         ),
-                        1L
+                        1L,
+                        diagnostics
                 );
                 descriptorSetLayout = 0L;
                 descriptorPool = 0L;
@@ -830,7 +859,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         boundSceneMaterialTable = sceneMaterialTable;
         boundTerrainMaterialCount = terrainMaterialCount;
         activeDescriptorGeneration = nextDescriptorGeneration;
-        RtMaterialDiagnostics.descriptorGenerationBound(
+        diagnostics.materials().descriptorGenerationBound(
                 "worldScene",
                 previousDescriptorGeneration,
                 nextDescriptorGeneration,
@@ -898,7 +927,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         boundSceneMaterialTable = sceneMaterialTable;
         boundTerrainMaterialCount = terrainMaterialCount;
         activeDescriptorGeneration = nextDescriptorGeneration;
-        RtMaterialDiagnostics.descriptorGenerationBound(
+        diagnostics.materials().descriptorGenerationBound(
                 "worldSceneLazy",
                 previousDescriptorGeneration,
                 nextDescriptorGeneration,
@@ -985,6 +1014,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
 
     public synchronized RtFrameSnapshot dispatchFrameIfDue(
             RtCommandContext commandContext,
+            RendererFrameCausality causality,
             RendererFrameState frameState,
             DynamicRenderScene dynamicScene,
             long boundTlasDynamicSceneRevision,
@@ -994,6 +1024,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             boolean presentationEligible
     ) {
         Objects.requireNonNull(commandContext, "commandContext");
+        Objects.requireNonNull(causality, "causality");
         Objects.requireNonNull(frameState, "frameState");
         Objects.requireNonNull(dynamicScene, "dynamicScene");
         if (boundTlasDynamicSceneRevision < 0L) {
@@ -1042,7 +1073,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             return lastFrameReadback;
         }
         DynamicRenderScene dispatchDynamicScene = resolveDynamicSceneForDispatch(dynamicScene);
-        boolean profileDispatch = RtTakeoverTimeline.edgeLoggingEnabled();
+        boolean profileDispatch = diagnostics.edges().enabled();
         long[] dispatchStageNanos = profileDispatch ? new long[DispatchCpuStage.values().length] : null;
         long dispatchStageStart = profileDispatch ? System.nanoTime() : 0L;
 
@@ -1277,6 +1308,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 submission,
                 dispatchFrameSlot,
                 frameState.sequence(),
+                causality,
                 boundSectionKeys,
                 boundSectionContentRevisions,
                 boundViewState,
@@ -1302,7 +1334,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             throw ex;
         }
         frameDispatches = dispatchOrdinal;
-        RtTakeoverTimeline.logEdge(
+        diagnostics.edges().edge(
                 "frameSubmitted",
                 "dispatchOrdinal=" + dispatchOrdinal
                         + ", frameSequence=" + frameState.sequence()
@@ -1358,7 +1390,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             details.append(stage.logName).append('=').append(dispatchCpuWindowNanos[stage.ordinal()] / 1_000L);
         }
         details.append('}');
-        RtTakeoverTimeline.logSmokeAggregate("rtDispatchCpu", details.toString());
+        diagnostics.builds().aggregate("rtDispatchCpu", details.toString());
         dispatchCpuWindowStartNanos = now;
         dispatchCpuWindowSamples = 0L;
         java.util.Arrays.fill(dispatchCpuWindowNanos, 0L);
@@ -1424,6 +1456,74 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         return latestDispatchedDynamicSceneRevision;
     }
 
+    /** Diagnostic-only exact progress for one immutable section content generation. */
+    public synchronized RtCore.FrameGenerationProgress sectionFrameProgress(
+            SectionKey key,
+            long contentRevision
+    ) {
+        Objects.requireNonNull(key, "key");
+        if (contentRevision < 0L) {
+            return RtCore.FrameGenerationProgress.unavailable();
+        }
+        long dispatched = -1L;
+        for (PendingFrameSubmission pending : pendingFrameSubmissions) {
+            Long revision = pending.sectionContentRevisions.get(key);
+            if (revision != null && revision == contentRevision) {
+                dispatched = Math.max(dispatched, pending.frameStateSequence());
+            }
+        }
+        long completed = frameSequenceForSection(latestCompletedSharedFrameState, key, contentRevision);
+        long presented = frameSequenceForSection(presentedSharedFrameState, key, contentRevision);
+        if (completed >= 0L) {
+            dispatched = Math.max(dispatched, completed);
+        }
+        if (presented >= 0L) {
+            completed = Math.max(completed, presented);
+            dispatched = Math.max(dispatched, presented);
+        }
+        return new RtCore.FrameGenerationProgress(dispatched, completed, presented, presented);
+    }
+
+    /** Diagnostic-only progress for a dynamic scene generation containing an entity. */
+    public synchronized RtCore.FrameGenerationProgress dynamicFrameProgress(long sceneRevision) {
+        if (sceneRevision < 0L) {
+            return RtCore.FrameGenerationProgress.unavailable();
+        }
+        long dispatched = -1L;
+        for (PendingFrameSubmission pending : pendingFrameSubmissions) {
+            if (pending.dynamicSceneRevision() >= sceneRevision) {
+                dispatched = Math.max(dispatched, pending.frameStateSequence());
+            }
+        }
+        long completed = latestCompletedDynamicSceneRevision >= sceneRevision
+                ? latestCompletedFrameStateSequence
+                : -1L;
+        long presented = presentedFrameSlot != null
+                && presentedFrameSlot.dynamicSceneRevision() >= sceneRevision
+                ? presentedSharedFrameState.frameStateSequence()
+                : -1L;
+        if (completed >= 0L) {
+            dispatched = Math.max(dispatched, completed);
+        }
+        if (presented >= 0L) {
+            completed = Math.max(completed, presented);
+            dispatched = Math.max(dispatched, presented);
+        }
+        return new RtCore.FrameGenerationProgress(dispatched, completed, presented, presented);
+    }
+
+    private static long frameSequenceForSection(
+            RtCore.SharedFrameState state,
+            SectionKey key,
+            long contentRevision
+    ) {
+        if (!state.available()) {
+            return -1L;
+        }
+        Long revision = state.sectionContentRevisions().get(key);
+        return revision != null && revision == contentRevision ? state.frameStateSequence() : -1L;
+    }
+
     public synchronized long latestCompletedDynamicSceneRevision() {
         pollPendingFrameSubmissionsForActiveFrame();
         return latestCompletedDynamicSceneRevision;
@@ -1434,12 +1534,12 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     }
 
     private void recordDispatchDecision(long frameStateSequence, boolean dispatched, String stage, String reason) {
-        RtSceneCausalityRecorder.recordFrame(
-                dispatched ? RtSceneCausalityRecorder.GPU_DISPATCH : RtSceneCausalityRecorder.FRAME_REJECTED,
+        diagnostics.causality().frameReason(
+                dispatched ? RtCausalitySink.Stage.GPU_DISPATCH : RtCausalitySink.Stage.FRAME_REJECTED,
                 frameStateSequence,
                 latestCompletedFrameStateSequence,
                 pendingFrameSubmissions.size(),
-                RtSceneCausalityRecorder.reasonCode(reason)
+                RtCausalitySink.dispatchReason(reason)
         );
         if (!TAKEOVER_FLIGHT_RECORDER_ENABLED) {
             return;
@@ -1643,6 +1743,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         try {
             return new RtCore.SharedFrameImage(
                     latestCompletedFrameStateSequence,
+                    latestCompletedSharedFrameState.causality(),
                     sharedImage.width(),
                     sharedImage.height(),
                     sharedImage.format(),
@@ -1774,7 +1875,8 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                         frameUniformBuffer,
                         desiredExtent,
                         frameOutputConfig.primaryRayUpscaleFactor(),
-                        activeDescriptorGeneration
+                        activeDescriptorGeneration,
+                        diagnostics
                 );
             }
 
@@ -1866,7 +1968,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 boundSceneMaterialTable,
                 frameSlot.hasDiagnosticGBuffer() ? frameSlot.diagnosticGBuffer() : null
         );
-        RtMaterialDiagnostics.descriptorSetWritten(
+        diagnostics.materials().descriptorSetWritten(
                 activeDescriptorGeneration,
                 descriptorIndex,
                 frameSlot.descriptorSet(descriptorIndex),
@@ -2169,7 +2271,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             } else if (!pending.submission().pollComplete()) {
                 asyncFramePollsNotReady++;
                 pending.incrementPolls();
-                RtTakeoverTimeline.logEdgeOnce(
+                diagnostics.edges().edgeOnce(
                         "frameNotReady:" + pending.dispatchOrdinal(),
                         "framePollNotReady",
                         "dispatchOrdinal=" + pending.dispatchOrdinal()
@@ -2215,7 +2317,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
 
     private void completePendingFrameSubmission(PendingFrameSubmission pending) {
         asyncFrameCompletions++;
-        RtTakeoverTimeline.logEdge(
+        diagnostics.edges().edge(
                 "frameCompleted",
                 "dispatchOrdinal=" + pending.dispatchOrdinal()
                         + ", frameSequence=" + pending.frameStateSequence()
@@ -2243,22 +2345,25 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 pending.frameStateSequence(),
                 pending.sectionKeys,
                 pending.viewState,
-                pending.sectionContentRevisions
+                pending.sectionContentRevisions,
+                pending.causality
         );
         replaceLatestSharedFrameSignalSemaphore(pending.signalSemaphore());
-        RtFirstFrontCausalityRecorder.recordFrame(
+        diagnostics.causality().firstFrontFrame(
                 "gpuFrameCompleted",
                 pending.frameStateSequence(),
                 "dispatchOrdinal=" + pending.dispatchOrdinal()
                         + ", gpuLatencyMs=" + pendingFrameAgeMillis(pending, System.nanoTime())
                         + ", sections=" + pending.sectionKeys.size()
         );
-        RtSceneCausalityRecorder.recordFrame(
-                RtSceneCausalityRecorder.GPU_COMPLETED,
-                pending.frameStateSequence(),
-                pending.dynamicSceneRevision(),
-                pending.sectionKeys.size(),
-                0
+        diagnostics.causality().frameCausality(
+                RtCausalitySink.Stage.GPU_COMPLETED,
+                pending.causality,
+                new RendererCausalityEvidence(
+                        pending.dynamicSceneRevision(),
+                        pending.sectionKeys.size(),
+                        RtCausalitySink.Reason.NONE
+                )
         );
         if (pending.captureReadback()) {
             frameReadbacks++;
@@ -2975,7 +3080,8 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 allocator,
                 bufferBytes,
                 VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT
-                        | KHRRayTracingPipeline.VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR
+                        | KHRRayTracingPipeline.VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR,
+                commandContext.stallTelemetry()
         );
         boolean uploaded = false;
         try {
@@ -3028,43 +3134,65 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         );
     }
 
-    private static RtGpuBuffer createFrameUniformBuffer(VkDevice device, long allocator) {
+    private static RtGpuBuffer createFrameUniformBuffer(
+            VkDevice device,
+            long allocator,
+            RtStallTelemetrySink stalls
+    ) {
         return RtGpuBuffer.createDeviceAddressBuffer(
                 device,
                 allocator,
                 FRAME_UNIFORM_BYTES,
-                VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+                VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                stalls
         );
     }
 
-    private static RtGpuBuffer createDynamicSceneBuffer(VkDevice device, long allocator) {
+    private static RtGpuBuffer createDynamicSceneBuffer(
+            VkDevice device,
+            long allocator,
+            RtStallTelemetrySink stalls
+    ) {
         return RtGpuBuffer.createDeviceAddressBuffer(
                 device,
                 allocator,
                 DYNAMIC_SCENE_BUFFER_BYTES,
-                VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+                VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                stalls
         );
     }
 
-    private static RtGpuBuffer createReadbackBuffer(VkDevice device, long allocator, int width, int height) {
-        return createReadbackBuffer(device, allocator, checkedImageByteSize(width, height, Integer.BYTES));
+    private static RtGpuBuffer createReadbackBuffer(
+            VkDevice device, long allocator, int width, int height, RtStallTelemetrySink stalls
+    ) {
+        return createReadbackBuffer(
+                device, allocator, checkedImageByteSize(width, height, Integer.BYTES), stalls);
     }
 
-    private static RtGpuBuffer createDiagnosticGBuffer(VkDevice device, long allocator, int width, int height) {
+    private static RtGpuBuffer createDiagnosticGBuffer(
+            VkDevice device, long allocator, int width, int height, RtStallTelemetrySink stalls
+    ) {
         return RtGpuBuffer.createDeviceAddressBuffer(
                 device,
                 allocator,
                 checkedImageByteSize(width, height, DIAGNOSTIC_GBUFFER_BYTES_PER_PIXEL),
-                VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+                VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                stalls
         );
     }
 
-    private static RtGpuBuffer createDiagnosticGBufferReadback(VkDevice device, long allocator, int width, int height) {
-        return createReadbackBuffer(device, allocator, checkedImageByteSize(width, height, DIAGNOSTIC_GBUFFER_BYTES_PER_PIXEL));
+    private static RtGpuBuffer createDiagnosticGBufferReadback(
+            VkDevice device, long allocator, int width, int height, RtStallTelemetrySink stalls
+    ) {
+        return createReadbackBuffer(device, allocator,
+                checkedImageByteSize(width, height, DIAGNOSTIC_GBUFFER_BYTES_PER_PIXEL), stalls);
     }
 
-    private static RtGpuBuffer createReadbackBuffer(VkDevice device, long allocator, long sizeBytes) {
-        return RtGpuBuffer.createHostVisibleBuffer(device, allocator, sizeBytes, VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    private static RtGpuBuffer createReadbackBuffer(
+            VkDevice device, long allocator, long sizeBytes, RtStallTelemetrySink stalls
+    ) {
+        return RtGpuBuffer.createHostVisibleBuffer(
+                device, allocator, sizeBytes, VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT, stalls);
     }
 
     private static long checkedImageByteSize(int width, int height, int bytesPerPixel) {
@@ -3090,7 +3218,8 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             RtGpuBuffer frameUniformBuffer,
             FrameOutputExtent extent,
             int primaryRayUpscaleFactor,
-            long descriptorGeneration
+            long descriptorGeneration,
+            RendererRtDiagnostics diagnostics
     ) {
         Objects.requireNonNull(topLevelAccelerationStructure, "topLevelAccelerationStructure");
         Objects.requireNonNull(dynamicTopLevelAccelerationStructure, "dynamicTopLevelAccelerationStructure");
@@ -3110,7 +3239,8 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 frameUniformBuffer,
                 extent,
                 primaryRayUpscaleFactor,
-                descriptorGeneration
+                descriptorGeneration,
+                diagnostics
         );
     }
 
@@ -3130,13 +3260,15 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             RtGpuBuffer frameUniformBuffer,
             FrameOutputExtent extent,
             int primaryRayUpscaleFactor,
-            long descriptorGeneration
+            long descriptorGeneration,
+            RendererRtDiagnostics diagnostics
     ) {
         Objects.requireNonNull(stack, "stack");
         Objects.requireNonNull(descriptorSets, "descriptorSets");
         Objects.requireNonNull(sceneMaterialTable, "sceneMaterialTable");
         Objects.requireNonNull(frameUniformBuffer, "frameUniformBuffer");
         Objects.requireNonNull(extent, "extent");
+        Objects.requireNonNull(diagnostics, "diagnostics");
         if (allocator == 0L) {
             throw new IllegalArgumentException("allocator must not be null");
         }
@@ -3188,16 +3320,19 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                             BOOTSTRAP_OUTPUT_FORMAT
                     );
                     readbackBuffer = frameReadbackResourcesEnabled
-                            ? createReadbackBuffer(device, allocator, extent.width(), extent.height())
+                            ? createReadbackBuffer(
+                                    device, allocator, extent.width(), extent.height(), diagnostics.stalls())
                             : null;
                     diagnosticGBuffer = diagnosticGBufferResourcesEnabled
-                            ? createDiagnosticGBuffer(device, allocator, traceExtent.width(), traceExtent.height())
+                            ? createDiagnosticGBuffer(
+                                    device, allocator, traceExtent.width(), traceExtent.height(), diagnostics.stalls())
                             : null;
                     diagnosticGBufferReadback = diagnosticGBufferResourcesEnabled
-                            ? createDiagnosticGBufferReadback(device, allocator, traceExtent.width(), traceExtent.height())
+                            ? createDiagnosticGBufferReadback(
+                                    device, allocator, traceExtent.width(), traceExtent.height(), diagnostics.stalls())
                             : null;
-                    frameSlotUniformBuffer = createFrameUniformBuffer(device, allocator);
-                    dynamicSceneBuffer = createDynamicSceneBuffer(device, allocator);
+                    frameSlotUniformBuffer = createFrameUniformBuffer(device, allocator, diagnostics.stalls());
+                    dynamicSceneBuffer = createDynamicSceneBuffer(device, allocator, diagnostics.stalls());
                     for (int descriptorIndex = 0; descriptorIndex < frameDescriptorSets.length; descriptorIndex++) {
                         long descriptorSet = frameDescriptorSets[descriptorIndex];
                         updateDescriptors(
@@ -3212,7 +3347,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                                 dynamicSceneBuffer,
                                 diagnosticGBuffer
                         );
-                        RtMaterialDiagnostics.descriptorSetWritten(
+                        diagnostics.materials().descriptorSetWritten(
                                 descriptorGeneration,
                                 descriptorIndex,
                                 descriptorSet,
@@ -4360,7 +4495,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
      * churn from the upload planner's already-computed ranges. Diagnostics must
      * never rescan or copy the complete frame buffer after the upload decision.
      */
-    private static final class DynamicSceneRangeDiffLedger {
+    private final class DynamicSceneRangeDiffLedger {
         private static final DynamicSceneRange[] RANGES = {
                 new DynamicSceneRange("header", DYNAMIC_HEADER_RECORD, 12),
                 new DynamicSceneRange("lightmapLut", 12, DYNAMIC_SCENE_LIGHTMAP_RGBA_RECORDS),
@@ -4383,7 +4518,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         private long windowStartNanos;
 
         void record(List<UploadRange> dirtyRanges) {
-            if (!RtTakeoverTimeline.edgeLoggingEnabled()) {
+            if (!diagnostics.builds().enabled()) {
                 return;
             }
             for (int index = 0; index < RANGES.length; index++) {
@@ -4430,7 +4565,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                         .append("/capacity=").append(range.byteCount());
             }
             details.append('}');
-            RtTakeoverTimeline.logSmokeAggregate("dynamicSceneRangeDiff", details.toString());
+            diagnostics.builds().aggregate("dynamicSceneRangeDiff", details.toString());
             windowStartNanos = now;
             samples = 0L;
             java.util.Arrays.fill(changedFrames, 0L);
@@ -4543,7 +4678,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     }
 
     private void recordParticleTileIndex(int particleCount, ParticleTileMetrics index) {
-        if (!RtTakeoverTimeline.edgeLoggingEnabled()) {
+        if (!diagnostics.builds().enabled()) {
             return;
         }
         long now = System.nanoTime();
@@ -4580,7 +4715,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 fallbackSummary.append(fallback.name()).append(':').append(samples);
             }
         }
-        RtTakeoverTimeline.logSmokeAggregate(
+        diagnostics.builds().aggregate(
                 "particleTileIndex",
                 "samples=" + particleTileWindowSamples
                         + ", particles=" + particleTileWindowParticles
@@ -5670,7 +5805,30 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         return compileShader(resourcePath, shaderKind, true);
     }
 
-    private static byte[] compileShader(String resourcePath, int shaderKind, boolean diagnosticGBufferEnabled) {
+    private static byte[] compileShader(
+            String resourcePath,
+            int shaderKind,
+            boolean diagnosticGBufferEnabled
+    ) {
+        return compileShader(resourcePath, shaderKind, diagnosticGBufferEnabled,
+                top.ceroxe.mcvulkanrt.renderer.RtEdgeSink.NOOP);
+    }
+
+    private static byte[] compileShader(
+            String resourcePath,
+            int shaderKind,
+            top.ceroxe.mcvulkanrt.renderer.RtEdgeSink edges
+    ) {
+        return compileShader(resourcePath, shaderKind,
+                Boolean.getBoolean(DIAGNOSTIC_GBUFFER_ENABLED_PROPERTY), edges);
+    }
+
+    private static byte[] compileShader(
+            String resourcePath,
+            int shaderKind,
+            boolean diagnosticGBufferEnabled,
+            top.ceroxe.mcvulkanrt.renderer.RtEdgeSink edges
+    ) {
         String source = readUtf8Resource(resourcePath);
         long compiler = Shaderc.shaderc_compiler_initialize();
         if (compiler == 0L) {
@@ -5691,7 +5849,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             );
             Shaderc.shaderc_compile_options_set_optimization_level(options, Shaderc.shaderc_optimization_level_performance);
             boolean disableDynamicAnalyticLoop = "assets/mcvulkanrt/shaders/bootstrap.rgen".equals(resourcePath)
-                    && RtTakeoverTimeline.edgeLoggingEnabled()
+                    && edges.enabled()
                     && Boolean.getBoolean(SMOKE_DISABLE_DYNAMIC_ANALYTIC_LOOP_PROPERTY);
             if (disableDynamicAnalyticLoop) {
                 Shaderc.shaderc_compile_options_add_macro_definition(
@@ -5699,7 +5857,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                         "MCVULKANRT_DISABLE_DYNAMIC_ANALYTIC_LOOP",
                         "1"
                 );
-                RtTakeoverTimeline.logEdge(
+                edges.edge(
                         "shaderCausality",
                         "dynamicAnalyticLoop=disabledForCausality"
                 );
@@ -6092,6 +6250,10 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             dynamicSceneFrameSequence = frameSequence;
         }
 
+        private long dynamicSceneRevision() {
+            return dynamicSceneRevision == Long.MIN_VALUE ? -1L : dynamicSceneRevision;
+        }
+
         private int imageLayout() {
             return imageLayout;
         }
@@ -6362,6 +6524,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         private final RtCommandContext.AsyncSubmission submission;
         private final FrameSlot frameSlot;
         private final long frameStateSequence;
+        private final RendererFrameCausality causality;
         private final PackedSectionMembership sectionKeys;
         private final SectionRevisionSnapshot sectionContentRevisions;
         private final RendererViewState viewState;
@@ -6382,6 +6545,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 RtCommandContext.AsyncSubmission submission,
                 FrameSlot frameSlot,
                 long frameStateSequence,
+                RendererFrameCausality causality,
                 PackedSectionMembership sectionKeys,
                 SectionRevisionSnapshot sectionContentRevisions,
                 RendererViewState viewState,
@@ -6403,6 +6567,10 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 throw new IllegalArgumentException("pending frame sequence must not be negative");
             }
             this.frameStateSequence = frameStateSequence;
+            this.causality = Objects.requireNonNull(causality, "causality");
+            if (causality.frameSequence() != frameStateSequence) {
+                throw new IllegalArgumentException("pending frame causality must match its frame sequence");
+            }
             this.sectionKeys = Objects.requireNonNull(sectionKeys, "sectionKeys");
             this.sectionContentRevisions = Objects.requireNonNull(
                     sectionContentRevisions,

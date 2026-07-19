@@ -2,6 +2,8 @@ package top.ceroxe.mcvulkanrt.renderer;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverBridgeTelemetry;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtSuccessorWorkLedger;
+import top.ceroxe.mcvulkanrt.renderer.RendererQueryPort.ForegroundReuseCoverage;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
@@ -15,9 +17,10 @@ import java.util.Set;
 
 /**
  * Allocation-free adapter that keeps renderer implementation owners behind
- * {@link RendererObservationPort}. It intentionally owns no mutable state.
+ * the renderer's narrow platform ports. It intentionally owns no mutable state.
  */
-public final class RendererObservationFacade implements RendererObservationPort {
+public final class RendererObservationFacade implements RendererFrameObservationPort,
+        RendererSceneObservationPort, RendererPresentationPort, RendererQueryPort {
     private final RendererCore core;
 
     public RendererObservationFacade(RendererCore core) {
@@ -85,4 +88,5 @@ public final class RendererObservationFacade implements RendererObservationPort 
             case RETAINED_RENDERER_OUTPUT -> ForegroundReuseCoverage.RETAINED_RENDERER_OUTPUT;
         };
     }
+    @Override public RtSuccessorWorkLedger successorWorkLedger() { return core.successorWorkLedger(); }
 }

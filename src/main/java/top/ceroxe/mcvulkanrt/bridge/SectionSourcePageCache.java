@@ -69,21 +69,23 @@ final class SectionSourcePageCache {
         worldIdentity = null;
     }
 
-    synchronized int size() {
-        return entries.size();
-    }
-
-    synchronized int indexedChunkCount() {
-        return sectionKeysByChunk.size();
-    }
-
-    private void selectWorld(Object requestedWorldIdentity) {
+    /** Selects the owning world before any section source is admitted. */
+    public synchronized void selectWorld(Object requestedWorldIdentity) {
+        Objects.requireNonNull(requestedWorldIdentity, "requestedWorldIdentity");
         if (worldIdentity == requestedWorldIdentity) {
             return;
         }
         entries.clear();
         sectionKeysByChunk.clear();
         worldIdentity = requestedWorldIdentity;
+    }
+
+    synchronized int size() {
+        return entries.size();
+    }
+
+    synchronized int indexedChunkCount() {
+        return sectionKeysByChunk.size();
     }
 
     private static final class Entry {

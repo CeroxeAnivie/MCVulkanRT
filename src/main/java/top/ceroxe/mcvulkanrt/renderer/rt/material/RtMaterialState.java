@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer.rt.material;
 
+import top.ceroxe.mcvulkanrt.renderer.RtMaterialTelemetrySink;
+
 import java.util.Objects;
 import java.util.List;
 
@@ -13,8 +15,16 @@ import java.util.List;
  * the material system alone decides where its shader material lives.</p>
  */
 public final class RtMaterialState<K> {
-    private final MaterialSlotAllocator<K> slots = new MaterialSlotAllocator<>();
+    private final MaterialSlotAllocator<K> slots;
     private RtSceneMaterialTable.Snapshot cachedSnapshot = RtSceneMaterialTable.Snapshot.empty();
+
+    public RtMaterialState() {
+        this(RtMaterialTelemetrySink.NOOP);
+    }
+
+    public RtMaterialState(RtMaterialTelemetrySink materialTelemetry) {
+        slots = new MaterialSlotAllocator<>(materialTelemetry);
+    }
 
     /** Submits the complete immutable material fact for one stable key. */
     public void submit(K key, RtSceneMaterialTable.SectionMaterial material) {

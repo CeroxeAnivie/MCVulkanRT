@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.renderer.rt.acceleration;
 
 import org.lwjgl.vulkan.VkDevice;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameCausality;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtCommandContext;
 
 import java.util.ArrayList;
@@ -73,7 +74,18 @@ public final class RtDynamicTlasCache implements AutoCloseable {
     }
 
     public synchronized Update process(RtDynamicInstanceSnapshot input) {
-        return process(input, TRANSFORM_ONLY_UPDATE_INTERVAL_NANOS);
+        return process(
+                input,
+                TRANSFORM_ONLY_UPDATE_INTERVAL_NANOS,
+                RendererFrameCausality.untraced(0L)
+        );
+    }
+
+    public synchronized Update process(
+            RtDynamicInstanceSnapshot input,
+            RendererFrameCausality causality
+    ) {
+        return process(input, TRANSFORM_ONLY_UPDATE_INTERVAL_NANOS, causality);
     }
 
     /**
@@ -141,7 +153,20 @@ public final class RtDynamicTlasCache implements AutoCloseable {
             RtDynamicInstanceSnapshot input,
             long transformOnlyUpdateIntervalNanos
     ) {
+        return process(
+                input,
+                transformOnlyUpdateIntervalNanos,
+                RendererFrameCausality.untraced(0L)
+        );
+    }
+
+    public synchronized Update process(
+            RtDynamicInstanceSnapshot input,
+            long transformOnlyUpdateIntervalNanos,
+            RendererFrameCausality causality
+    ) {
         Objects.requireNonNull(input, "input");
+        Objects.requireNonNull(causality, "causality");
         if (transformOnlyUpdateIntervalNanos <= 0L) {
             throw new IllegalArgumentException("transform-only update interval must be positive");
         }
@@ -204,6 +229,7 @@ public final class RtDynamicTlasCache implements AutoCloseable {
         pending = new Pending(
                 submission,
                 input,
+                input.causality(),
                 candidateLayoutHash,
                 activeInstances,
                 nextCapacity,
@@ -320,7 +346,8 @@ public final class RtDynamicTlasCache implements AutoCloseable {
                 completedPending.snapshot().dynamicScene(),
                 completedPending.activeInstances(),
                 completedPending.capacity(),
-                completedPending.snapshot()
+                completedPending.snapshot(),
+                completedPending.snapshot().causality()
         );
     }
 
@@ -454,7 +481,8 @@ public final class RtDynamicTlasCache implements AutoCloseable {
             DynamicRenderScene dynamicScene,
             int activeInstances,
             int capacity,
-            RtDynamicInstanceSnapshot instanceSnapshot
+            RtDynamicInstanceSnapshot instanceSnapshot,
+            RendererFrameCausality causality
     ) {
         public Update {
             topLevelAccelerationStructure = Objects.requireNonNull(
@@ -463,6 +491,7 @@ public final class RtDynamicTlasCache implements AutoCloseable {
             );
             dynamicScene = Objects.requireNonNull(dynamicScene, "dynamicScene");
             instanceSnapshot = Objects.requireNonNull(instanceSnapshot, "instanceSnapshot");
+            causality = Objects.requireNonNull(causality, "causality");
             if (topLevelAccelerationStructure == previous) {
                 throw new IllegalArgumentException("dynamic TLAS candidate must not alias its active predecessor");
             }
@@ -485,6 +514,7 @@ public final class RtDynamicTlasCache implements AutoCloseable {
     private record Pending(
             RtAccelerationStructure.WorldTlasBuildSubmission submission,
             RtDynamicInstanceSnapshot snapshot,
+            RendererFrameCausality causality,
             int instanceLayoutHash,
             int activeInstances,
             int capacity,
@@ -493,11 +523,15 @@ public final class RtDynamicTlasCache implements AutoCloseable {
         private Pending {
             submission = Objects.requireNonNull(submission, "submission");
             snapshot = Objects.requireNonNull(snapshot, "snapshot");
+            causality = Objects.requireNonNull(causality, "causality");
             if (activeInstances < 0 || capacity <= 0 || activeInstances > capacity) {
                 throw new IllegalArgumentException("pending dynamic TLAS instance counts are invalid");
             }
             if (snapshot.activeInstanceCount() != activeInstances) {
                 throw new IllegalArgumentException("pending dynamic TLAS snapshot count is inconsistent");
+            }
+            if (snapshot.causality() != causality) {
+                throw new IllegalArgumentException("pending dynamic TLAS causality must retain snapshot identity");
             }
         }
     }

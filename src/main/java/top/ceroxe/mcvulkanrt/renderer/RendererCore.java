@@ -14,6 +14,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionMaterialCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshCache;
 import top.ceroxe.mcvulkanrt.renderer.rt.runtime.GuardedRtCore;
 import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
+import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.NativeTerrainOwnership;
 import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtFrameSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.rt.RtSceneReadiness;
 import top.ceroxe.mcvulkanrt.renderer.presentation.RtPresentationBridge;
@@ -22,12 +23,14 @@ import top.ceroxe.mcvulkanrt.renderer.presentation.RtStableSceneCoverage;
 import top.ceroxe.mcvulkanrt.renderer.presentation.RtVisualOutputGate;
 import top.ceroxe.mcvulkanrt.renderer.presentation.wsi.VulkanSurfaceFrameTransaction;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.MinecraftRenderFrameTiming;
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtFirstFrontCausalityRecorder;
+import top.ceroxe.mcvulkanrt.renderer.diagnostics.RtFirstFrontCausalityRecorder;
+import top.ceroxe.mcvulkanrt.renderer.diagnostics.ProductionRtDiagnostics;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtForegroundSectionEpoch;
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtSceneCausalityRecorder;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtSuccessorWorkLedger;
+import top.ceroxe.mcvulkanrt.renderer.diagnostics.RtSceneCausalityRecorder;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverFlightRecorder;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverTelemetry;
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverTimeline;
+import top.ceroxe.mcvulkanrt.renderer.diagnostics.RtTakeoverTimeline;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.telemetry.RtFrameEndTelemetry;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.telemetry.FrameEndTimingSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.telemetry.FrameEndTimingLogGate;
@@ -116,7 +119,8 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
     private final SectionMaterialCache sectionMaterialCache = new SectionMaterialCache();
     private final SectionGeometryCache sectionGeometryCache = SectionGeometryCache.transientProductionStaging();
     private final SectionMeshCache sectionMeshCache = new SectionMeshCache();
-    private final RtCore rtCore = GuardedRtCore.production();
+    private final RendererRtDiagnostics rtDiagnostics = ProductionRtDiagnostics.create();
+    private final RtCore rtCore = GuardedRtCore.production(rtDiagnostics);
     private final RtPresentationBridge presentationBridge = new RtPresentationBridge();
     private final RtTakeoverControlState takeoverControl = new RtTakeoverControlState(
             visualOutputMinStableFramesByProperty(),
@@ -161,7 +165,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
             sectionMeshCache
     );
     private final RendererFrameTransactionExecutor frameTransactionExecutor =
-            new RendererFrameTransactionExecutor(rtCore, takeoverTelemetry);
+            new RendererFrameTransactionExecutor(rtCore, takeoverTelemetry, this::captureRendererChainIdentity);
     private final RendererDiagnosticsPublisher diagnosticsPublisher = new RendererDiagnosticsPublisher();
     private final RendererFrameEndCoordinator frameEndCoordinator = new RendererFrameEndCoordinator(
             telemetry,
@@ -186,6 +190,31 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
          * RT never replaces vanilla with a known-incomplete first TLAS.
          */
         foregroundSectionEpoch.requireInitialViewSettlement();
+    }
+
+    /**
+     * Captures only cross-owner scalar identities at the unique native admission boundary. Scene
+     * payloads and section-level revisions remain in RendererFrameUpdate/SectionRevisionSnapshot.
+     */
+    private RendererChainIdentity captureRendererChainIdentity(
+            long traceId,
+            RendererFrameSubmission.Source source,
+            long frameSequence
+    ) {
+        RendererViewState authority = latestRendererView.get();
+        RtCore.ScenePublicationState publication = rtCore.scenePublicationState();
+        return new RendererChainIdentity(
+                traceId,
+                source,
+                frameSequence,
+                authority.revision(),
+                rtCore.nativeTerrainOwnershipGeneration(),
+                foregroundSectionEpoch.successorGeneration(),
+                publication.publicationGeneration(),
+                publication.descriptorGeneration(),
+                publication.worldTlasRevision(),
+                publication.materialRevision()
+        );
     }
 
     /**
@@ -218,6 +247,11 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
         Objects.requireNonNull(requestedSectionKeys, "requestedSectionKeys");
         Set<SectionKey> resolved = sectionMeshCache.snapshotKnownRenderableSections().resolvedSectionKeys();
         return sceneDatabase.missingResidentSectionSourcesWithoutResolvedOutput(requestedSectionKeys, resolved);
+    }
+
+    /** Exposes one coherent successor ledger without exposing the mutable epoch owner. */
+    public RtSuccessorWorkLedger successorWorkLedger() {
+        return foregroundSectionEpoch.successorWorkLedger();
     }
 
     static Set<SectionKey> missingAfterResolvedOutput(
@@ -400,6 +434,26 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
     @Override
     public top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtFrameSnapshot latestRtFrameSnapshot() {
         return rtCore.latestFrameSnapshot();
+    }
+
+    @Override
+    public RtCore.SectionGenerationState sectionDebugState(SectionKey key) {
+        return rtCore.sectionGenerationState(Objects.requireNonNull(key, "key"));
+    }
+
+    @Override
+    public RtCore.DynamicEntityGenerationState entityDebugState(long entityId) {
+        return rtCore.dynamicEntityGenerationState(entityId);
+    }
+
+    @Override
+    public RtCore.ScenePublicationState publicationDebugState() {
+        return rtCore.scenePublicationState();
+    }
+
+    @Override
+    public RendererCausalityTrace causalityTrace(long traceId) {
+        return RtSceneCausalityRecorder.trace(traceId);
     }
 
     public SectionMaterialCache sectionMaterialCache() {
@@ -1596,7 +1650,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
         Set<SectionKey> priority = foregroundSectionEpoch.bootstrapPrioritySectionKeys(false);
         Set<SectionKey> renderable = sectionMeshCache.snapshotKnownRenderableSections().sectionKeys();
         Set<SectionKey> pendingCpu = updateLoop.snapshotPendingTerrainSectionKeys();
-        RtCore.NativeTerrainOwnership nativeOwnership = rtCore.nativeTerrainOwnership();
+        NativeTerrainOwnership nativeOwnership = rtCore.nativeTerrainOwnership();
         RtCore.SharedFrameState shared = rtCore.latestSharedFrameState();
         MCVulkanRT.LOGGER.warn(
                 "rt successor generation evidence: recorderEnabled={}, replacementFrames={}, committedFrame={}, viewRevision={}, visible={}, committed={}@{}, buildTarget={}@{}, resolvedEmpty={}, residentSections={}/{}, renderable={}/{}, pendingCpu={}/{}, native{authority={}/{}, source={}/{}, queued={}/{}, recording={}/{}, gpu={}/{}, active={}/{}, bound={}/{}}, shared{available={}, frame={}, viewRevision={}, sections={}/{}}",
@@ -1696,7 +1750,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
     private String takeoverAdmissionSummary() {
         RendererViewState minecraftView = latestRendererView.get();
         RendererUpdateLoop.BacklogSnapshot backlog = rendererBacklogSnapshot();
-        RtCore.NativeTerrainOwnership ownership = rtCore.nativeTerrainOwnership();
+        NativeTerrainOwnership ownership = rtCore.nativeTerrainOwnership();
         RtForegroundSectionEpoch.CommittedFrontDiagnostic committed = foregroundSectionEpoch.committedFrontDiagnostic();
         RtPresentationBridge.PresentationSummary presentation = presentationBridge.summary();
         return "minecraftView=" + minecraftView.asLogFragment()
@@ -1731,14 +1785,16 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
          * the bound TLAS/front stays visible while one immutable successor
          * generation advances to complete shared-frame coverage.
          */
-        rtCore.acceptViewState(
-                foregroundSectionEpoch.nativeBuildGenerationView(
-                        currentView,
-                        updateLoop.latestFrameState(),
-                        !firstWorldFrontCommitted
-                ),
-                foregroundSectionEpoch.nativeFrontSectionKeys()
+        RendererViewState nativeBuildView = foregroundSectionEpoch.nativeBuildGenerationView(
+                currentView,
+                updateLoop.latestFrameState(),
+                !firstWorldFrontCommitted
         );
+        rtCore.acceptForegroundWork(new RendererForegroundWork(
+                nativeBuildView,
+                foregroundSectionEpoch.successorGeneration(),
+                foregroundSectionEpoch.nativeFrontSectionKeys()
+        ));
     }
 
     /** Publishes the empty/renderable topology split exactly once per successor. */
@@ -1806,7 +1862,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
         }
 
         Set<SectionKey> requestedSections = activeRtBuildSectionKeys();
-        RtCore.NativeTerrainOwnership nativeOwnership = rtCore.nativeTerrainOwnership();
+        NativeTerrainOwnership nativeOwnership = rtCore.nativeTerrainOwnership();
         sectionMeshCache.releaseTransferredToRt(nativeOwnership.activeSectionKeys());
         /*
          * The native view and the foreground scheduler now share the same immutable authority
@@ -1814,7 +1870,8 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
          * target; running the repair scanner would only rediscover that every requested section is
          * accounted for. This is the steady-state path, so it must remain allocation- and scan-free.
          */
-        if (nativeOwnership.authoritativeForegroundSectionKeys() == requestedSections) {
+        if (nativeOwnership.authoritativeForegroundSectionKeys() == requestedSections
+                && requestedSections.stream().allMatch(nativeOwnership::ownsSection)) {
             rtMeshBackfillSubmitted.clear();
             return null;
         }
@@ -2271,7 +2328,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
     private OwnershipChainSnapshot ownershipChainSnapshot() {
         SceneDatabase.OwnershipSnapshot scene = sceneDatabase.ownershipSnapshot();
         RendererUpdateLoop.OwnershipSnapshot cpu = updateLoop.ownershipSnapshot();
-        RtCore.NativeTerrainOwnership nativeOwnership = rtCore.nativeTerrainOwnership();
+        NativeTerrainOwnership nativeOwnership = rtCore.nativeTerrainOwnership();
         Set<ChunkKey> visiblePins = scene.visibleChunkPins();
         Set<ChunkKey> streamingPins = scene.streamingChunkPins();
         Set<SectionKey> foreground = cpu.foregroundSectionKeys();

@@ -6,10 +6,12 @@ import jdk.jfr.Label;
 import jdk.jfr.Name;
 import jdk.jfr.StackTrace;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
+import top.ceroxe.mcvulkanrt.renderer.DynamicModelIdentity;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameCausality;
+import top.ceroxe.mcvulkanrt.renderer.SectionCausalitySnapshot;
 import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
 import top.ceroxe.mcvulkanrt.renderer.SectionRevisionSnapshot;
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtSceneCausalityRecorder;
-import top.ceroxe.mcvulkanrt.renderer.rt.RtFrameTraceContext;
+import top.ceroxe.mcvulkanrt.renderer.RtCausalitySink;
 import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtAccelerationStructure;
 import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtDynamicBlasCache;
 import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtDynamicTlasCache;
@@ -20,6 +22,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 
 import java.util.Map;
+import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
 
@@ -42,6 +45,7 @@ final class RtScenePublication {
     private final long dynamicTlasRevision;
     private final PackedSectionMembership worldSectionKeys;
     private final SectionRevisionSnapshot worldSectionContentRevisions;
+    private final SectionCausalitySnapshot worldSectionCausalities;
     private final RendererViewState worldViewState;
     private final RtSceneMaterialTable.Snapshot materialSnapshot;
     private final long sectionMaterialRevision;
@@ -49,6 +53,8 @@ final class RtScenePublication {
     private final DynamicRenderScene dynamicScene;
     private final int terrainMaterialCount;
     private final Reason reason;
+    private final RendererFrameCausality causality;
+    private final RtCausalitySink causalitySink;
 
     private RtScenePublication(
             long generation,
@@ -59,13 +65,16 @@ final class RtScenePublication {
             long dynamicTlasRevision,
             PackedSectionMembership worldSectionKeys,
             SectionRevisionSnapshot worldSectionContentRevisions,
+            SectionCausalitySnapshot worldSectionCausalities,
             RendererViewState worldViewState,
             RtSceneMaterialTable.Snapshot materialSnapshot,
             long sectionMaterialRevision,
             long dynamicMaterialRevision,
             DynamicRenderScene dynamicScene,
             int terrainMaterialCount,
-            Reason reason
+            Reason reason,
+            RendererFrameCausality causality,
+            RtCausalitySink causalitySink
     ) {
         this(
                 generation,
@@ -76,6 +85,7 @@ final class RtScenePublication {
                 dynamicTlasRevision,
                 worldSectionKeys,
                 worldSectionContentRevisions,
+                worldSectionCausalities,
                 worldViewState,
                 materialSnapshot,
                 sectionMaterialRevision,
@@ -83,6 +93,8 @@ final class RtScenePublication {
                 dynamicScene,
                 terrainMaterialCount,
                 reason,
+                causality,
+                causalitySink,
                 true
         );
     }
@@ -96,6 +108,7 @@ final class RtScenePublication {
             long dynamicTlasRevision,
             PackedSectionMembership worldSectionKeys,
             SectionRevisionSnapshot worldSectionContentRevisions,
+            SectionCausalitySnapshot worldSectionCausalities,
             RendererViewState worldViewState,
             RtSceneMaterialTable.Snapshot materialSnapshot,
             long sectionMaterialRevision,
@@ -103,6 +116,8 @@ final class RtScenePublication {
             DynamicRenderScene dynamicScene,
             int terrainMaterialCount,
             Reason reason,
+            RendererFrameCausality causality,
+            RtCausalitySink causalitySink,
             boolean validateWorldCoverage
     ) {
         if (generation < 0L || descriptorGeneration <= 0L) {
@@ -119,6 +134,10 @@ final class RtScenePublication {
                 worldSectionContentRevisions,
                 "worldSectionContentRevisions"
         );
+        this.worldSectionCausalities = Objects.requireNonNull(worldSectionCausalities, "worldSectionCausalities");
+        if (worldSectionCausalities.membership() != worldSectionKeys) {
+            throw new IllegalArgumentException("publication section causalities must retain exact section membership");
+        }
         this.worldViewState = Objects.requireNonNull(worldViewState, "worldViewState");
         this.materialSnapshot = Objects.requireNonNull(materialSnapshot, "materialSnapshot");
         this.sectionMaterialRevision = sectionMaterialRevision;
@@ -126,11 +145,17 @@ final class RtScenePublication {
         this.dynamicScene = Objects.requireNonNull(dynamicScene, "dynamicScene");
         this.terrainMaterialCount = terrainMaterialCount;
         this.reason = Objects.requireNonNull(reason, "reason");
+        this.causality = Objects.requireNonNull(causality, "causality");
+        this.causalitySink = Objects.requireNonNull(causalitySink, "causalitySink");
         validate(validateWorldCoverage);
-        recordPublicationEvent();
+        recordPublicationEvent(validateWorldCoverage);
     }
 
-    static RtScenePublication bootstrap(RtAccelerationStructure bootstrapTlas, long descriptorGeneration) {
+    static RtScenePublication bootstrap(
+            RtAccelerationStructure bootstrapTlas,
+            long descriptorGeneration,
+            RtCausalitySink causalitySink
+    ) {
         return new RtScenePublication(
                 0L,
                 descriptorGeneration,
@@ -140,20 +165,24 @@ final class RtScenePublication {
                 -1L,
                 PackedSectionMembership.empty(),
                 SectionRevisionSnapshot.empty(),
+                SectionCausalitySnapshot.empty(),
                 RendererViewState.allResident(),
                 RtSceneMaterialTable.Snapshot.empty(),
                 -1L,
                 -1L,
                 DynamicRenderScene.empty(),
                 0,
-                Reason.BOOTSTRAP
+                Reason.BOOTSTRAP,
+                RendererFrameCausality.untraced(0L),
+                causalitySink
         );
     }
 
     RtScenePublication publishWorld(
             RtWorldTlasCache.WorldTlasUpdate update,
             long nextDescriptorGeneration,
-            Reason publicationReason
+            Reason publicationReason,
+            RendererFrameCausality causality
     ) {
         Objects.requireNonNull(update, "update");
         return new RtScenePublication(
@@ -165,13 +194,16 @@ final class RtScenePublication {
                 dynamicTlasRevision,
                 update.sectionKeys(),
                 update.sectionContentRevisions(),
+                update.sectionCausalities(),
                 update.viewState(),
                 update.materialSnapshot(),
                 update.sectionMaterialRevision(),
                 update.dynamicMaterialRevision(),
                 dynamicScene,
                 update.terrainMaterialCount(),
-                publicationReason
+                publicationReason,
+                causality,
+                causalitySink
         );
     }
 
@@ -180,7 +212,8 @@ final class RtScenePublication {
             RtSceneMaterialTable.Snapshot nextMaterialSnapshot,
             long nextDynamicMaterialRevision,
             long nextDescriptorGeneration,
-            Reason publicationReason
+            Reason publicationReason,
+            RendererFrameCausality causality
     ) {
         Objects.requireNonNull(update, "update");
         return new RtScenePublication(
@@ -192,6 +225,7 @@ final class RtScenePublication {
                 update.revision(),
                 worldSectionKeys,
                 worldSectionContentRevisions,
+                worldSectionCausalities,
                 worldViewState,
                 Objects.requireNonNull(nextMaterialSnapshot, "nextMaterialSnapshot"),
                 sectionMaterialRevision,
@@ -199,6 +233,8 @@ final class RtScenePublication {
                 update.dynamicScene(),
                 terrainMaterialCount,
                 publicationReason,
+                causality,
+                causalitySink,
                 false
         );
     }
@@ -208,7 +244,8 @@ final class RtScenePublication {
             long nextSectionMaterialRevision,
             long nextDynamicMaterialRevision,
             long nextDescriptorGeneration,
-            Reason publicationReason
+            Reason publicationReason,
+            RendererFrameCausality causality
     ) {
         return new RtScenePublication(
                 nextGeneration(),
@@ -219,6 +256,7 @@ final class RtScenePublication {
                 dynamicTlasRevision,
                 worldSectionKeys,
                 worldSectionContentRevisions,
+                worldSectionCausalities,
                 worldViewState,
                 Objects.requireNonNull(nextMaterialSnapshot, "nextMaterialSnapshot"),
                 nextSectionMaterialRevision,
@@ -226,6 +264,8 @@ final class RtScenePublication {
                 dynamicScene,
                 terrainMaterialCount,
                 publicationReason,
+                causality,
+                causalitySink,
                 false
         );
     }
@@ -238,7 +278,10 @@ final class RtScenePublication {
      * the exact TLAS, material, membership and revision identities while making
      * the completed transaction visible to frame dispatch and presentation.</p>
      */
-    RtScenePublication promoteWorldView(RendererViewState nextWorldViewState) {
+    RtScenePublication promoteWorldView(
+            RendererViewState nextWorldViewState,
+            RendererFrameCausality causality
+    ) {
         RendererViewState promotedViewState = Objects.requireNonNull(
                 nextWorldViewState,
                 "nextWorldViewState"
@@ -255,6 +298,7 @@ final class RtScenePublication {
                 dynamicTlasRevision,
                 worldSectionKeys,
                 worldSectionContentRevisions,
+                worldSectionCausalities,
                 promotedViewState,
                 materialSnapshot,
                 sectionMaterialRevision,
@@ -262,6 +306,8 @@ final class RtScenePublication {
                 dynamicScene,
                 terrainMaterialCount,
                 Reason.WORLD_VIEW_METADATA_ONLY,
+                causality,
+                causalitySink,
                 false
         );
     }
@@ -288,12 +334,20 @@ final class RtScenePublication {
         return dynamicTlas;
     }
 
+    long dynamicTlasRevision() {
+        return dynamicTlasRevision;
+    }
+
     PackedSectionMembership worldSectionKeys() {
         return worldSectionKeys;
     }
 
     SectionRevisionSnapshot worldSectionContentRevisions() {
         return worldSectionContentRevisions;
+    }
+
+    SectionCausalitySnapshot worldSectionCausalities() {
+        return worldSectionCausalities;
     }
 
     RendererViewState worldViewState() {
@@ -330,6 +384,14 @@ final class RtScenePublication {
 
     long generation() {
         return generation;
+    }
+
+    RendererFrameCausality causality() {
+        return causality;
+    }
+
+    RendererFrameCausality worldSectionCausality(SectionKey key) {
+        return worldSectionCausalities.causality(Objects.requireNonNull(key, "key"));
     }
 
     RtCore.ScenePublicationState snapshot() {
@@ -385,12 +447,49 @@ final class RtScenePublication {
         }
     }
 
-    private void recordPublicationEvent() {
+    private void recordPublicationEvent(boolean worldGenerationChanged) {
         if (generation == 0L) {
             return;
         }
-        RtSceneCausalityRecorder.recordPublication(
-                RtFrameTraceContext.activeTraceId(),
+        if (causalitySink.generationEventsEnabled()) {
+            if (worldGenerationChanged) {
+                for (SectionKey key : worldSectionKeys) {
+                    RendererFrameCausality sectionCausality = worldSectionCausalities.causality(key);
+                    causalitySink.sectionGeneration(
+                            sectionCausality == null ? causality : sectionCausality,
+                            key,
+                            worldSectionContentRevisions.get(key),
+                            -1L,
+                            sectionMaterialRevision,
+                            -1L,
+                            -1L,
+                            worldTlasRevision,
+                            generation,
+                            0
+                    );
+                }
+            }
+            if (reason == Reason.DYNAMIC_TLAS || reason == Reason.DYNAMIC_TLAS_WITH_MATERIAL) {
+                Set<Long> entityIds = new HashSet<>();
+                for (DynamicRenderScene.DynamicModelInstance instance : dynamicScene.modelInstances()) {
+                    long entityId = DynamicModelIdentity.entityIdFromPrimitiveId(instance.id());
+                    if (entityId >= 0L && entityIds.add(entityId)) {
+                        causalitySink.entityGeneration(
+                                causality,
+                                entityId,
+                                instance.asset().revision(),
+                                dynamicScene.revision(),
+                                dynamicTlasRevision,
+                                dynamicTlasRevision,
+                                generation,
+                                0
+                        );
+                    }
+                }
+            }
+        }
+        causalitySink.publication(
+                causality,
                 generation,
                 descriptorGeneration,
                 worldTlasRevision,
@@ -403,7 +502,9 @@ final class RtScenePublication {
         if (!event.isEnabled()) {
             return;
         }
-        event.frameTransactionTraceId = RtFrameTraceContext.activeTraceId();
+        event.frameTransactionTraceId = causality.traceId();
+        event.frameSequence = causality.frameSequence();
+        event.submissionSource = causality.source().ordinal();
         event.publicationGeneration = generation;
         event.descriptorGeneration = descriptorGeneration;
         event.worldTlasRevision = worldTlasRevision;
@@ -444,6 +545,8 @@ final class RtScenePublication {
     @StackTrace(false)
     static final class ScenePublicationEvent extends Event {
         long frameTransactionTraceId;
+        long frameSequence;
+        int submissionSource;
         long publicationGeneration;
         long descriptorGeneration;
         long worldTlasRevision;

@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer.orchestration.takeover;
 
+import top.ceroxe.mcvulkanrt.renderer.diagnostics.RtTakeoverTimeline;
+
 import jdk.jfr.Category;
 import jdk.jfr.Event;
 import jdk.jfr.Label;

@@ -1,17 +1,20 @@
 package top.ceroxe.mcvulkanrt.renderer.rt.runtime;
 
 import top.ceroxe.mcvulkanrt.renderer.rt.RtSceneReadiness;
+import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.NativeTerrainOwnership;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.interop.Win32HandleSupport;
 import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtFrameSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtGBufferSnapshot;
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameSubmission;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameCausality;
+import top.ceroxe.mcvulkanrt.renderer.RendererForegroundWork;
 import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
 import top.ceroxe.mcvulkanrt.renderer.SectionRevisionSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import com.mojang.blaze3d.pipeline.RenderTarget;
-import net.minecraft.core.SectionPos;
 
 import java.util.Map;
 import java.util.Objects;
@@ -26,7 +29,18 @@ public interface RtCore extends AutoCloseable {
 
     void acceptViewState(RendererViewState viewState, Set<SectionKey> retainedPresentationSections);
 
+    /** Typed authority/successor handoff consumed by BLAS foreground recovery. */
+    default void acceptForegroundWork(RendererForegroundWork work) {
+        Objects.requireNonNull(work, "work");
+        acceptViewState(work.viewState(), work.retainedPresentationSectionKeys());
+    }
+
     void acceptFrameUpdate(RendererFrameUpdate update);
+
+    /** Production transaction boundary; implementations must preserve the envelope identity. */
+    default void acceptFrameSubmission(RendererFrameSubmission submission) {
+        acceptFrameUpdate(Objects.requireNonNull(submission, "submission").update());
+    }
 
     RtFrameSnapshot latestFrameSnapshot();
 
@@ -105,6 +119,16 @@ public interface RtCore extends AutoCloseable {
         return DynamicGenerationState.unavailable();
     }
 
+    /** On-demand section chain projection; implementations must not expose mutable cache owners. */
+    default SectionGenerationState sectionGenerationState(SectionKey key) {
+        return SectionGenerationState.unavailable(Objects.requireNonNull(key, "key"));
+    }
+
+    /** On-demand aggregate for every model primitive currently owned by one vanilla entity. */
+    default DynamicEntityGenerationState dynamicEntityGenerationState(long entityId) {
+        return DynamicEntityGenerationState.unavailable(entityId);
+    }
+
     /** Atomic descriptor-visible scene generation; diagnostics must not reconstruct this from separate caches. */
     default ScenePublicationState scenePublicationState() {
         return ScenePublicationState.unavailable();
@@ -112,6 +136,11 @@ public interface RtCore extends AutoCloseable {
 
     default NativeTerrainOwnership nativeTerrainOwnership() {
         return NativeTerrainOwnership.unavailable();
+    }
+
+    /** Scalar ownership anchor for frame admission; must not materialize section collections. */
+    default long nativeTerrainOwnershipGeneration() {
+        return -1L;
     }
 
     RtSceneReadiness sceneReadiness();
@@ -158,19 +187,24 @@ public interface RtCore extends AutoCloseable {
                         -1L,
                         PackedSectionMembership.empty(),
                         RendererViewState.allResident(),
-                        SectionRevisionSnapshot.empty()
+                        SectionRevisionSnapshot.empty(),
+                        RendererFrameCausality.untraced(0L),
+                        true
                 );
         private final long frameStateSequence;
         private final PackedSectionMembership sectionKeys;
         private final RendererViewState viewState;
         private final SectionRevisionSnapshot sectionContentRevisions;
+        private final RendererFrameCausality causality;
 
         public SharedFrameState(long frameStateSequence, Set<SectionKey> sectionKeys) {
-            this(frameStateSequence, sectionKeys, RendererViewState.allResident(), zeroRevisions(sectionKeys));
+            this(frameStateSequence, sectionKeys, RendererViewState.allResident(), zeroRevisions(sectionKeys),
+                    RendererFrameCausality.untraced(Math.max(0L, frameStateSequence)));
         }
 
         public SharedFrameState(long frameStateSequence, Set<SectionKey> sectionKeys, RendererViewState viewState) {
-            this(frameStateSequence, sectionKeys, viewState, zeroRevisions(sectionKeys));
+            this(frameStateSequence, sectionKeys, viewState, zeroRevisions(sectionKeys),
+                    RendererFrameCausality.untraced(Math.max(0L, frameStateSequence)));
         }
 
         /**
@@ -186,7 +220,8 @@ public interface RtCore extends AutoCloseable {
                 long frameStateSequence,
                 PackedSectionMembership sectionKeys,
                 RendererViewState viewState,
-                SectionRevisionSnapshot sectionContentRevisions
+                SectionRevisionSnapshot sectionContentRevisions,
+                RendererFrameCausality causality
         ) {
             Objects.requireNonNull(sectionContentRevisions, "sectionContentRevisions");
             if (sectionContentRevisions.membership() != sectionKeys) {
@@ -200,6 +235,7 @@ public interface RtCore extends AutoCloseable {
                     sectionKeys,
                     viewState,
                     sectionContentRevisions,
+                    causality,
                     true
             );
         }
@@ -213,15 +249,68 @@ public interface RtCore extends AutoCloseable {
                 long frameStateSequence,
                 Set<SectionKey> sectionKeys,
                 RendererViewState viewState,
-                SectionRevisionSnapshot sectionContentRevisions
+                SectionRevisionSnapshot sectionContentRevisions,
+                RendererFrameCausality causality
         ) {
             validate(frameStateSequence, sectionKeys, viewState, sectionContentRevisions);
             return trustedFrozen(
                     frameStateSequence,
                     sectionContentRevisions.membership(),
                     viewState,
-                    sectionContentRevisions
+                    sectionContentRevisions,
+                    causality
             );
+        }
+
+        /** Compatibility boundary for untraced tests and diagnostic fixtures. */
+        public static SharedFrameState trustedFrozen(
+                long frameStateSequence,
+                PackedSectionMembership sectionKeys,
+                RendererViewState viewState,
+                SectionRevisionSnapshot sectionContentRevisions
+        ) {
+            return trustedFrozen(
+                    frameStateSequence,
+                    sectionKeys,
+                    viewState,
+                    sectionContentRevisions,
+                    RendererFrameCausality.untraced(Math.max(0L, frameStateSequence))
+            );
+        }
+
+        /** Compatibility boundary for untraced tests and diagnostic fixtures. */
+        public static SharedFrameState trustedFrozen(
+                long frameStateSequence,
+                Set<SectionKey> sectionKeys,
+                RendererViewState viewState,
+                SectionRevisionSnapshot sectionContentRevisions
+        ) {
+            return trustedFrozen(
+                    frameStateSequence,
+                    sectionKeys,
+                    viewState,
+                    sectionContentRevisions,
+                    RendererFrameCausality.untraced(Math.max(0L, frameStateSequence))
+            );
+        }
+
+        private SharedFrameState(
+                long frameStateSequence,
+                Set<SectionKey> sectionKeys,
+                RendererViewState viewState,
+                SectionRevisionSnapshot sectionContentRevisions,
+                RendererFrameCausality causality
+        ) {
+            validateHeader(frameStateSequence, sectionKeys, viewState);
+            Objects.requireNonNull(sectionContentRevisions, "sectionContentRevisions");
+            if (!sectionContentRevisions.membership().equals(sectionKeys)) {
+                throw new IllegalArgumentException("shared-frame revisions must exactly cover section keys");
+            }
+            this.frameStateSequence = frameStateSequence;
+            this.sectionKeys = sectionContentRevisions.membership();
+            this.viewState = viewState;
+            this.sectionContentRevisions = sectionContentRevisions;
+            this.causality = Objects.requireNonNull(causality, "causality");
         }
 
         private SharedFrameState(
@@ -229,6 +318,7 @@ public interface RtCore extends AutoCloseable {
                 PackedSectionMembership sectionKeys,
                 RendererViewState viewState,
                 SectionRevisionSnapshot sectionContentRevisions,
+                RendererFrameCausality causality,
                 boolean trustedFrozen
         ) {
             this.frameStateSequence = frameStateSequence;
@@ -238,6 +328,7 @@ public interface RtCore extends AutoCloseable {
                     sectionContentRevisions,
                     "sectionContentRevisions"
             );
+            this.causality = Objects.requireNonNull(causality, "causality");
         }
 
         public SharedFrameState(
@@ -252,6 +343,7 @@ public interface RtCore extends AutoCloseable {
             this.sectionKeys = frozenRevisions.membership();
             this.viewState = viewState;
             this.sectionContentRevisions = frozenRevisions;
+            this.causality = RendererFrameCausality.untraced(Math.max(0L, frameStateSequence));
         }
 
         public long frameStateSequence() {
@@ -268,6 +360,10 @@ public interface RtCore extends AutoCloseable {
 
         public SectionRevisionSnapshot sectionContentRevisions() {
             return sectionContentRevisions;
+        }
+
+        public RendererFrameCausality causality() {
+            return causality;
         }
 
         private static void validate(
@@ -317,12 +413,13 @@ public interface RtCore extends AutoCloseable {
             return frameStateSequence == state.frameStateSequence
                     && sectionKeys.equals(state.sectionKeys)
                     && viewState.equals(state.viewState)
-                    && sectionContentRevisions.equals(state.sectionContentRevisions);
+                    && sectionContentRevisions.equals(state.sectionContentRevisions)
+                    && causality.equals(state.causality);
         }
 
         @Override
         public int hashCode() {
-            return java.util.Objects.hash(frameStateSequence, sectionKeys, viewState, sectionContentRevisions);
+            return java.util.Objects.hash(frameStateSequence, sectionKeys, viewState, sectionContentRevisions, causality);
         }
 
         @Override
@@ -330,7 +427,8 @@ public interface RtCore extends AutoCloseable {
             return "SharedFrameState[frameStateSequence=" + frameStateSequence
                     + ", sectionKeys=" + sectionKeys
                     + ", viewState=" + viewState
-                    + ", sectionContentRevisions=" + sectionContentRevisions + ']';
+                    + ", sectionContentRevisions=" + sectionContentRevisions
+                    + ", causality=" + causality + ']';
         }
 
         private static SectionRevisionSnapshot zeroRevisions(Set<SectionKey> keys) {
@@ -358,6 +456,7 @@ public interface RtCore extends AutoCloseable {
 
     record SharedFrameImage(
             long frameStateSequence,
+            RendererFrameCausality causality,
             int width,
             int height,
             int vulkanFormat,
@@ -374,6 +473,10 @@ public interface RtCore extends AutoCloseable {
         public SharedFrameImage {
             if (frameStateSequence < 0L) {
                 throw new IllegalArgumentException("frameStateSequence must not be negative");
+            }
+            causality = Objects.requireNonNull(causality, "causality");
+            if (causality.frameSequence() != frameStateSequence) {
+                throw new IllegalArgumentException("shared frame image causality must match its frame sequence");
             }
             if (width <= 0 || height <= 0) {
                 throw new IllegalArgumentException("shared frame dimensions must be positive");
@@ -626,6 +729,7 @@ public interface RtCore extends AutoCloseable {
             long activeBlasRevision,
             long activeTopologyRevision,
             long activeGeometryRevision,
+            RendererFrameCausality causality,
             int pendingAssetBuilds,
             int queuedAssetBuilds,
             int inactiveAssetSlots,
@@ -639,7 +743,8 @@ public interface RtCore extends AutoCloseable {
             long completedSceneRevision
     ) {
         private static final DynamicGenerationState UNAVAILABLE = new DynamicGenerationState(
-                -1L, -1L, -1L, -1L, 0, 0, 0, 0, -1L, -1L, -1L, -1L, -1L, -1L, -1L
+                -1L, -1L, -1L, -1L, RendererFrameCausality.untraced(0L),
+                0, 0, 0, 0, -1L, -1L, -1L, -1L, -1L, -1L, -1L
         );
 
         public DynamicGenerationState {
@@ -655,6 +760,7 @@ public interface RtCore extends AutoCloseable {
                     || inactiveAssetSlots < 0 || replacementAssetSlots < 0) {
                 throw new IllegalArgumentException("dynamic residency counts must not be negative");
             }
+            causality = java.util.Objects.requireNonNull(causality, "causality");
         }
 
         public boolean assetBuildBacklog() {
@@ -671,6 +777,9 @@ public interface RtCore extends AutoCloseable {
                     + ", activeBlas=" + activeBlasRevision
                     + ", activeTopology=" + activeTopologyRevision
                     + ", activeGeometry=" + activeGeometryRevision
+                    + ", causality={traceId=" + causality.traceId()
+                    + ", source=" + causality.source()
+                    + ", frame=" + causality.frameSequence() + "}"
                     + ", residency={pending=" + pendingAssetBuilds
                     + ", queued=" + queuedAssetBuilds
                     + ", inactiveSlots=" + inactiveAssetSlots
@@ -745,129 +854,154 @@ public interface RtCore extends AutoCloseable {
         }
     }
 
-    final class NativeTerrainOwnership {
-        private static final NativeTerrainOwnership UNAVAILABLE = fromFrozenSets(
-                Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of()
-        );
+    record FrameGenerationProgress(
+            long dispatchedFrameSequence,
+            long completedFrameSequence,
+            long presentedFrameSequence,
+            long acknowledgedFrameSequence
+    ) {
+        private static final FrameGenerationProgress UNAVAILABLE =
+                new FrameGenerationProgress(-1L, -1L, -1L, -1L);
 
-        private final Set<SectionKey> sourceSectionKeys;
-        private final Set<SectionKey> queuedSectionKeys;
-        private final Set<SectionKey> recordingSectionKeys;
-        private final Set<SectionKey> gpuInFlightSectionKeys;
-        private final Set<SectionKey> activeSectionKeys;
-        private final Set<SectionKey> boundSectionKeys;
-        private final Set<SectionKey> authoritativeForegroundSectionKeys;
-        private final PackedSectionMembership sourcePackedSectionKeys;
-        private final PackedSectionMembership queuedPackedSectionKeys;
-        private final PackedSectionMembership recordingPackedSectionKeys;
-        private final PackedSectionMembership gpuInFlightPackedSectionKeys;
-        private final PackedSectionMembership activePackedSectionKeys;
-        private final PackedSectionMembership boundPackedSectionKeys;
-        private final PackedSectionMembership authoritativeForegroundPackedSectionKeys;
-
-        public NativeTerrainOwnership(
-                Set<SectionKey> sourceSectionKeys,
-                Set<SectionKey> queuedSectionKeys,
-                Set<SectionKey> recordingSectionKeys,
-                Set<SectionKey> gpuInFlightSectionKeys,
-                Set<SectionKey> activeSectionKeys,
-                Set<SectionKey> boundSectionKeys,
-                Set<SectionKey> authoritativeForegroundSectionKeys
-        ) {
-            this(
-                    Set.copyOf(sourceSectionKeys), Set.copyOf(queuedSectionKeys), Set.copyOf(recordingSectionKeys),
-                    Set.copyOf(gpuInFlightSectionKeys), Set.copyOf(activeSectionKeys), Set.copyOf(boundSectionKeys),
-                    Set.copyOf(authoritativeForegroundSectionKeys), true
-            );
+        public FrameGenerationProgress {
+            if (dispatchedFrameSequence < -1L || completedFrameSequence < -1L
+                    || presentedFrameSequence < -1L || acknowledgedFrameSequence < -1L) {
+                throw new IllegalArgumentException("frame generation progress must be -1 or greater");
+            }
+            if (completedFrameSequence >= 0L && dispatchedFrameSequence < 0L) {
+                throw new IllegalArgumentException("completed generation requires a dispatch");
+            }
+            if (presentedFrameSequence >= 0L && completedFrameSequence < 0L) {
+                throw new IllegalArgumentException("presented generation requires completion");
+            }
+            if (acknowledgedFrameSequence >= 0L && presentedFrameSequence < 0L) {
+                throw new IllegalArgumentException("acknowledged generation requires presentation");
+            }
         }
 
-        /** Creates a snapshot from sets already frozen by their owning lifecycle stage. */
-        public static NativeTerrainOwnership fromFrozenSets(
-                Set<SectionKey> sourceSectionKeys,
-                Set<SectionKey> queuedSectionKeys,
-                Set<SectionKey> recordingSectionKeys,
-                Set<SectionKey> gpuInFlightSectionKeys,
-                Set<SectionKey> activeSectionKeys,
-                Set<SectionKey> boundSectionKeys,
-                Set<SectionKey> authoritativeForegroundSectionKeys
-        ) {
-            return new NativeTerrainOwnership(
-                    sourceSectionKeys, queuedSectionKeys, recordingSectionKeys, gpuInFlightSectionKeys,
-                    activeSectionKeys, boundSectionKeys, authoritativeForegroundSectionKeys, true
-            );
-        }
-
-        private NativeTerrainOwnership(
-                Set<SectionKey> sourceSectionKeys, Set<SectionKey> queuedSectionKeys,
-                Set<SectionKey> recordingSectionKeys, Set<SectionKey> gpuInFlightSectionKeys,
-                Set<SectionKey> activeSectionKeys, Set<SectionKey> boundSectionKeys,
-                Set<SectionKey> authoritativeForegroundSectionKeys, boolean frozen
-        ) {
-            this.sourceSectionKeys = Objects.requireNonNull(sourceSectionKeys, "sourceSectionKeys");
-            this.queuedSectionKeys = Objects.requireNonNull(queuedSectionKeys, "queuedSectionKeys");
-            this.recordingSectionKeys = Objects.requireNonNull(recordingSectionKeys, "recordingSectionKeys");
-            this.gpuInFlightSectionKeys = Objects.requireNonNull(gpuInFlightSectionKeys, "gpuInFlightSectionKeys");
-            this.activeSectionKeys = Objects.requireNonNull(activeSectionKeys, "activeSectionKeys");
-            this.boundSectionKeys = Objects.requireNonNull(boundSectionKeys, "boundSectionKeys");
-            this.authoritativeForegroundSectionKeys = Objects.requireNonNull(authoritativeForegroundSectionKeys, "authoritativeForegroundSectionKeys");
-            this.sourcePackedSectionKeys = packedView(sourceSectionKeys);
-            this.queuedPackedSectionKeys = packedView(queuedSectionKeys);
-            this.recordingPackedSectionKeys = packedView(recordingSectionKeys);
-            this.gpuInFlightPackedSectionKeys = packedView(gpuInFlightSectionKeys);
-            this.activePackedSectionKeys = packedView(activeSectionKeys);
-            this.boundPackedSectionKeys = packedView(boundSectionKeys);
-            this.authoritativeForegroundPackedSectionKeys = packedView(authoritativeForegroundSectionKeys);
-        }
-
-        public Set<SectionKey> sourceSectionKeys() { return sourceSectionKeys; }
-        public Set<SectionKey> queuedSectionKeys() { return queuedSectionKeys; }
-        public Set<SectionKey> recordingSectionKeys() { return recordingSectionKeys; }
-        public Set<SectionKey> gpuInFlightSectionKeys() { return gpuInFlightSectionKeys; }
-        public Set<SectionKey> activeSectionKeys() { return activeSectionKeys; }
-        public Set<SectionKey> boundSectionKeys() { return boundSectionKeys; }
-        public Set<SectionKey> authoritativeForegroundSectionKeys() { return authoritativeForegroundSectionKeys; }
-
-        public static NativeTerrainOwnership unavailable() {
+        public static FrameGenerationProgress unavailable() {
             return UNAVAILABLE;
         }
+    }
 
-        /**
-         * Tests lifecycle ownership without synthesizing a seventh, overlapping terrain set.
-         *
-         * <p>The component sets are already immutable snapshots from their respective BLAS stages.
-         * Backfill only needs membership, so materializing their union per frame wastes memory and
-         * creates a second owner for the same lifecycle fact.</p>
-         */
-        public boolean ownsSection(SectionKey key) {
-            Objects.requireNonNull(key, "section key");
-            long packedSection = SectionPos.asLong(key.x(), key.y(), key.z());
-            return containsOwned(sourcePackedSectionKeys, sourceSectionKeys, key, packedSection)
-                    || containsOwned(queuedPackedSectionKeys, queuedSectionKeys, key, packedSection)
-                    || containsOwned(recordingPackedSectionKeys, recordingSectionKeys, key, packedSection)
-                    || containsOwned(gpuInFlightPackedSectionKeys, gpuInFlightSectionKeys, key, packedSection)
-                    || containsOwned(activePackedSectionKeys, activeSectionKeys, key, packedSection)
-                    || containsOwned(boundPackedSectionKeys, boundSectionKeys, key, packedSection)
-                    || containsOwned(
-                            authoritativeForegroundPackedSectionKeys,
-                            authoritativeForegroundSectionKeys,
-                            key,
-                            packedSection
-                    );
+    record SectionGenerationState(
+            SectionKey sectionKey,
+            long desiredContentRevision,
+            long activeContentRevision,
+            long publishedContentRevision,
+            long geometryGeneration,
+            long materialGeneration,
+            long buildSequence,
+            boolean queued,
+            boolean recording,
+            boolean gpuInFlight,
+            boolean active,
+            boolean bound,
+            boolean published,
+            long worldTlasRevision,
+            long publicationGeneration,
+            FrameGenerationProgress frameProgress,
+            RendererFrameCausality causality,
+            RendererFrameCausality publishedCausality
+    ) {
+        public SectionGenerationState {
+            sectionKey = Objects.requireNonNull(sectionKey, "sectionKey");
+            if (desiredContentRevision < -1L || activeContentRevision < -1L
+                    || publishedContentRevision < -1L
+                    || geometryGeneration < -1L || materialGeneration < -1L || buildSequence < -1L
+                    || worldTlasRevision < -1L || publicationGeneration < -1L) {
+                throw new IllegalArgumentException("section generation values must be -1 or greater");
+            }
+            frameProgress = Objects.requireNonNull(frameProgress, "frameProgress");
+            causality = Objects.requireNonNull(causality, "causality");
+            publishedCausality = Objects.requireNonNull(publishedCausality, "publishedCausality");
+            if (!observed() && (queued || recording || gpuInFlight || active || bound || published)) {
+                throw new IllegalArgumentException("unobserved section must not claim downstream ownership");
+            }
+            if (published && (!bound || publicationGeneration < 0L)) {
+                throw new IllegalArgumentException("published section requires a bound publication generation");
+            }
         }
 
-        private static PackedSectionMembership packedView(Set<SectionKey> sectionKeys) {
-            return sectionKeys instanceof PackedSectionMembership packed ? packed : null;
+        public boolean observed() {
+            return desiredContentRevision >= 0L || activeContentRevision >= 0L || publishedContentRevision >= 0L;
         }
 
-        private static boolean containsOwned(
-                PackedSectionMembership packedSectionKeys,
-                Set<SectionKey> sectionKeys,
-                SectionKey key,
-                long packedSection
-        ) {
-            return packedSectionKeys != null
-                    ? packedSectionKeys.containsPacked(packedSection)
-                    : sectionKeys.contains(key);
+        public static SectionGenerationState unavailable(SectionKey key) {
+            return new SectionGenerationState(
+                    key, -1L, -1L, -1L, -1L, -1L, -1L,
+                    false, false, false, false, false, false,
+                    -1L, -1L, FrameGenerationProgress.unavailable(),
+                    RendererFrameCausality.untraced(0L), RendererFrameCausality.untraced(0L)
+            );
+        }
+    }
+
+    record DynamicEntityGenerationState(
+            long entityId,
+            long observedSceneRevision,
+            int primitiveCount,
+            int assetCount,
+            int queuedAssetCount,
+            int pendingAssetCount,
+            int residentAssetCount,
+            long newestAssetRevision,
+            long dynamicBlasRevision,
+            long boundDynamicTlasRevision,
+            boolean published,
+            int publishedPrimitiveCount,
+            long publishedNewestAssetRevision,
+            long publicationGeneration,
+            long publishedDynamicTlasRevision,
+            long publishedSceneRevision,
+            FrameGenerationProgress frameProgress,
+            RendererFrameCausality causality,
+            RendererFrameCausality publishedCausality
+    ) {
+        public DynamicEntityGenerationState {
+            if (entityId < 0L || entityId > 0xFFFF_FFFFL) {
+                throw new IllegalArgumentException("entity id must be an unsigned 32-bit value");
+            }
+            if (observedSceneRevision < -1L || newestAssetRevision < -1L
+                    || dynamicBlasRevision < -1L || boundDynamicTlasRevision < -1L
+                    || publishedNewestAssetRevision < -1L
+                    || publicationGeneration < -1L || publishedDynamicTlasRevision < -1L
+                    || publishedSceneRevision < -1L) {
+                throw new IllegalArgumentException("dynamic entity generations must be -1 or greater");
+            }
+            if (primitiveCount < 0 || assetCount < 0 || queuedAssetCount < 0
+                    || pendingAssetCount < 0 || residentAssetCount < 0
+                    || publishedPrimitiveCount < 0
+                    || queuedAssetCount > assetCount || pendingAssetCount > assetCount
+                    || residentAssetCount > assetCount) {
+                throw new IllegalArgumentException("dynamic entity counts are inconsistent");
+            }
+            frameProgress = Objects.requireNonNull(frameProgress, "frameProgress");
+            causality = Objects.requireNonNull(causality, "causality");
+            publishedCausality = Objects.requireNonNull(publishedCausality, "publishedCausality");
+            if (published && publicationGeneration < 0L) {
+                throw new IllegalArgumentException("published entity requires a publication generation");
+            }
+            if (published != (publishedPrimitiveCount > 0)) {
+                throw new IllegalArgumentException("published entity flag and primitive count must agree");
+            }
+        }
+
+        public boolean observed() {
+            return primitiveCount > 0;
+        }
+
+        public boolean assetBuildBacklog() {
+            return queuedAssetCount > 0 || pendingAssetCount > 0 || residentAssetCount < assetCount;
+        }
+
+        public static DynamicEntityGenerationState unavailable(long entityId) {
+            return new DynamicEntityGenerationState(
+                    entityId, -1L, 0, 0, 0, 0, 0, -1L,
+                    -1L, -1L, false, 0, -1L, -1L, -1L, -1L,
+                    FrameGenerationProgress.unavailable(), RendererFrameCausality.untraced(0L),
+                    RendererFrameCausality.untraced(0L)
+            );
         }
     }
 

@@ -28,11 +28,40 @@ public final class HookSignatureAudit {
                     "org.lwjgl.vulkan.VkDevice"
             ),
             TargetMethod.of(
-            "frame lifecycle",
+                    "frame lifecycle",
                     "net.minecraft.client.Minecraft",
                     "renderFrame",
                     "void",
                     "boolean"
+            ),
+            TargetMethod.of(
+                    "client world install lifecycle",
+                    "net.minecraft.client.Minecraft",
+                    "setLevel",
+                    "void",
+                    "net.minecraft.client.multiplayer.ClientLevel"
+            ),
+            TargetMethod.of(
+                    "client disconnect lifecycle",
+                    "net.minecraft.client.Minecraft",
+                    "disconnect",
+                    "void",
+                    "net.minecraft.client.gui.screens.Screen",
+                    "boolean",
+                    "boolean"
+            ),
+            TargetMethod.of(
+                    "client level clear lifecycle",
+                    "net.minecraft.client.Minecraft",
+                    "clearClientLevel",
+                    "void",
+                    "net.minecraft.client.gui.screens.Screen"
+            ),
+            TargetMethod.of(
+                    "client shutdown lifecycle",
+                    "net.minecraft.client.Minecraft",
+                    "close",
+                    "void"
             ),
             TargetMethod.of(
                     "texture animation tick",

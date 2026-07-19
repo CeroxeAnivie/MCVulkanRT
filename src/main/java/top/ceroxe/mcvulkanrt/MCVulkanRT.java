@@ -6,18 +6,26 @@ import net.fabricmc.loader.api.FabricLoader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import top.ceroxe.mcvulkanrt.bridge.MinecraftBridge;
+import top.ceroxe.mcvulkanrt.bridge.RendererClientLifecycle;
 import top.ceroxe.mcvulkanrt.diagnostics.HookSignatureAudit;
 import top.ceroxe.mcvulkanrt.diagnostics.HookSignatureReport;
 import top.ceroxe.mcvulkanrt.diagnostics.RuntimeProbe;
 import top.ceroxe.mcvulkanrt.renderer.RendererCore;
 import top.ceroxe.mcvulkanrt.renderer.RendererDiagnosticsPort;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameObservationPort;
 import top.ceroxe.mcvulkanrt.renderer.RendererObservationFacade;
-import top.ceroxe.mcvulkanrt.renderer.RendererObservationPort;
+import top.ceroxe.mcvulkanrt.renderer.RendererPresentationPort;
+import top.ceroxe.mcvulkanrt.renderer.RendererQueryPort;
+import top.ceroxe.mcvulkanrt.renderer.RendererSceneObservationPort;
+import top.ceroxe.mcvulkanrt.renderer.RendererRtDiagnostics;
+import top.ceroxe.mcvulkanrt.renderer.diagnostics.ProductionRtDiagnostics;
+import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
 import java.util.Properties;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Minecraft 26.2 的 Loader-only 入口。
@@ -30,9 +38,19 @@ public final class MCVulkanRT implements ModInitializer, ClientModInitializer {
     public static final String MOD_ID = "mcvulkanrt";
     public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
 
+    /*
+     * RtTextureCatalog is a process-wide Minecraft material store. Its
+     * telemetry scope therefore belongs to this composition root, not to each
+     * RendererCore instance. Direct renderer instances used by tests and
+     * diagnostics remain isolated and cannot steal the production owner.
+     */
+    private static final RendererRtDiagnostics RT_DIAGNOSTICS = ProductionRtDiagnostics.create();
+    private static final RtTextureCatalog.TelemetryScope TEXTURE_CATALOG_TELEMETRY =
+            RtTextureCatalog.installMaterialTelemetry(RT_DIAGNOSTICS.materials());
     private static final RendererCore RENDERER = new RendererCore();
-    private static final RendererObservationPort OBSERVATION = new RendererObservationFacade(RENDERER);
+    private static final RendererObservationFacade OBSERVATIONS = new RendererObservationFacade(RENDERER);
     private static final String BUILD_IDENTITY = loadBuildIdentity();
+    private static final AtomicBoolean CLIENT_SHUTDOWN = new AtomicBoolean();
 
     @Override
     public void onInitialize() {
@@ -67,14 +85,55 @@ public final class MCVulkanRT implements ModInitializer, ClientModInitializer {
         return RENDERER;
     }
 
-    /** Returns the renderer command boundary used by Minecraft observation hooks. */
-    public static RendererObservationPort observation() {
-        return OBSERVATION;
+    public static RendererFrameObservationPort frameObservations() {
+        return OBSERVATIONS;
+    }
+
+    public static RendererSceneObservationPort sceneObservations() {
+        return OBSERVATIONS;
+    }
+
+    public static RendererPresentationPort presentation() {
+        return OBSERVATIONS;
+    }
+
+    public static RendererQueryPort rendererQueries() {
+        return OBSERVATIONS;
     }
 
     /** Exposes renderer diagnostics without granting access to mutable renderer owners. */
     public static RendererDiagnosticsPort diagnostics() {
         return RENDERER;
+    }
+
+    /**
+     * Releases renderer-owned client and device generations before Minecraft
+     * destroys its Vulkan surface and backend. The guard makes duplicate close
+     * hooks harmless while preserving Minecraft's own shutdown if RT cleanup
+     * encounters an isolated failure.
+     */
+    public static void shutdownClient() {
+        if (!CLIENT_SHUTDOWN.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            RendererClientLifecycle.resetClient();
+        } catch (RuntimeException | LinkageError exception) {
+            LOGGER.error("failed to reset renderer client lifecycle during shutdown", exception);
+        }
+        try {
+            try {
+                RENDERER.close();
+            } catch (RuntimeException | LinkageError exception) {
+                LOGGER.error("failed to close renderer resources during shutdown", exception);
+            }
+        } finally {
+            try {
+                TEXTURE_CATALOG_TELEMETRY.close();
+            } catch (RuntimeException | LinkageError exception) {
+                LOGGER.error("failed to close texture catalog telemetry during shutdown", exception);
+            }
+        }
     }
 
     private static String loadBuildIdentity() {

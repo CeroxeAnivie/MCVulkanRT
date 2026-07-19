@@ -1,4 +1,4 @@
-package top.ceroxe.mcvulkanrt.renderer.orchestration.takeover;
+package top.ceroxe.mcvulkanrt.renderer.diagnostics;
 
 import jdk.jfr.Category;
 import jdk.jfr.Event;
@@ -27,9 +27,9 @@ public final class RtTakeoverTimeline {
     private static final Set<String> OBSERVED_EDGE_KEYS = ConcurrentHashMap.newKeySet();
     private static final AtomicLong NEXT_EVENT_SEQUENCE = new AtomicLong();
 
-    static final int KIND_EDGE = 1;
-    static final int KIND_SMOKE_AGGREGATE = 2;
-    static final int KIND_COMMAND_HOST_STALL = 3;
+    public static final int KIND_EDGE = 1;
+    public static final int KIND_SMOKE_AGGREGATE = 2;
+    public static final int KIND_COMMAND_HOST_STALL = 3;
 
     private RtTakeoverTimeline() {
     }
@@ -142,7 +142,7 @@ public final class RtTakeoverTimeline {
      * A fixed FNV-1a implementation makes legacy call-site labels queryable
      * as primitive values without depending on JVM-specific String hash salts.
      */
-    static long stableTokenCode(String token) {
+    public static long stableTokenCode(String token) {
         if (token == null || token.isBlank()) {
             return 0L;
         }

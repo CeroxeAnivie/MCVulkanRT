@@ -1,7 +1,7 @@
 package top.ceroxe.mcvulkanrt.diagnostics;
 
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverTimeline;
+import top.ceroxe.mcvulkanrt.renderer.diagnostics.RtTakeoverTimeline;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtBlendMode;
 
 import java.util.concurrent.atomic.AtomicLong;

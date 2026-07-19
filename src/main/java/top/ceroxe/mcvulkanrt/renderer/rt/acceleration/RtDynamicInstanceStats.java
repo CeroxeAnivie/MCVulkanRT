@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer.rt.acceleration;
 
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameCausality;
+
 /** Compact scheduler statistics for the persistent dynamic-instance lane. */
 public record RtDynamicInstanceStats(
         long revision,
@@ -8,6 +10,7 @@ public record RtDynamicInstanceStats(
         long geometryRevision,
         long materialRevision,
         long latestSceneRevision,
+        RendererFrameCausality causality,
         int visibleInstances,
         long primitiveCount,
         long faceCount,
@@ -19,6 +22,7 @@ public record RtDynamicInstanceStats(
                 || latestSceneRevision < 0L) {
             throw new IllegalArgumentException("dynamic instance revisions must not be negative");
         }
+        causality = java.util.Objects.requireNonNull(causality, "causality");
         if (visibleInstances < 0) {
             throw new IllegalArgumentException("visible dynamic instances must not be negative");
         }
