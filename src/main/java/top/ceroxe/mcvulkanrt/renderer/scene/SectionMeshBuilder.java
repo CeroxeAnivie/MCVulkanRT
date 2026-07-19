@@ -1,8 +1,6 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -13,6 +11,9 @@ public final class SectionMeshBuilder {
     private static final int COMPONENTS_PER_VERTEX = 3;
     private static final int VERTICES_PER_FACE = 4;
     private static final int INDICES_PER_FACE = 6;
+    private static final FaceDirection[] DIRECTIONS = FaceDirection.values();
+    private static final ThreadLocal<EmissionStaging> EMISSION_STAGING =
+            ThreadLocal.withInitial(() -> new EmissionStaging(1));
 
     private final PositionedModelResolver modelResolver;
     private final PositionedFaceTextureResolver faceTextureResolver;
@@ -60,11 +61,14 @@ public final class SectionMeshBuilder {
     }
 
     public SectionTriangleMesh build(SectionGeometrySnapshot geometry) {
-        Objects.requireNonNull(geometry, "geometry");
+        return build(SectionFaceStaging.fromSnapshot(geometry));
+    }
 
-        List<SectionFace> faces = geometry.faces();
-        List<QuadEmission> emissions = collectQuadEmissions(geometry);
-        int faceCount = emissions.size();
+    SectionTriangleMesh build(SectionFaceStaging staging) {
+        Objects.requireNonNull(staging, "staging");
+
+        EmissionStaging emissions = collectQuadEmissions(staging);
+        int faceCount = emissions.count();
         short[] positions = new short[faceCount * VERTICES_PER_FACE * COMPONENTS_PER_VERTEX];
         int[] indices = new int[faceCount * INDICES_PER_FACE];
         int[] faceBlockStateIds = new int[faceCount];
@@ -96,13 +100,13 @@ public final class SectionMeshBuilder {
         short[] faceFluidHeight2 = new short[faceCount];
         short[] faceFluidHeight3 = new short[faceCount];
 
-        for (int faceIndex = 0; faceIndex < emissions.size(); faceIndex++) {
-            QuadEmission emission = emissions.get(faceIndex);
-            SectionFace face = emission.sourceFace();
-            RtTextureCatalog.FaceTexture texture = emission.texture();
+        for (int faceIndex = 0; faceIndex < emissions.count(); faceIndex++) {
+            int sourceFaceIndex = emissions.sourceFaceIndex(faceIndex);
+            FaceDirection direction = emissions.direction(faceIndex);
+            RtTextureCatalog.FaceTexture texture = emissions.texture(faceIndex);
             int vertexBase = faceIndex * VERTICES_PER_FACE;
             int positionBase = vertexBase * COMPONENTS_PER_VERTEX;
-            writeEmissionVertices(emission, positions, positionBase);
+            writeEmissionVertices(staging, sourceFaceIndex, emissions.modelQuad(faceIndex), positions, positionBase);
 
             int indexBase = faceIndex * INDICES_PER_FACE;
             indices[indexBase] = vertexBase;
@@ -112,22 +116,22 @@ public final class SectionMeshBuilder {
             indices[indexBase + 4] = vertexBase + 2;
             indices[indexBase + 5] = vertexBase + 3;
 
-            faceBlockStateIds[faceIndex] = face.blockStateId();
-            faceFluidAmounts[faceIndex] = (byte) face.fluidAmount();
-            faceDirections[faceIndex] = (byte) emission.direction().ordinal();
-            int tintColor = tintColorForTexture(face, texture);
+            faceBlockStateIds[faceIndex] = staging.blockStateId(sourceFaceIndex);
+            faceFluidAmounts[faceIndex] = (byte) staging.fluidAmount(sourceFaceIndex);
+            faceDirections[faceIndex] = (byte) direction.ordinal();
+            int tintColor = tintColorForTexture(staging, sourceFaceIndex, texture);
             boolean applyTint = texture.tinted() && tintColor != SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR;
             faceMapColors[faceIndex] = applyTint
-                    ? SectionVoxelSnapshot.replaceMapColorRgb(face.mapColor(), tintColor)
-                    : face.mapColor();
-            faceVertexLighting0[faceIndex] = faceVertexLighting(face.vertexLighting0(), emission.direction(), texture);
-            faceVertexLighting1[faceIndex] = faceVertexLighting(face.vertexLighting1(), emission.direction(), texture);
-            faceVertexLighting2[faceIndex] = faceVertexLighting(face.vertexLighting2(), emission.direction(), texture);
-            faceVertexLighting3[faceIndex] = faceVertexLighting(face.vertexLighting3(), emission.direction(), texture);
-            faceLightEmissions[faceIndex] = (byte) face.lightEmission();
-            faceMaterialFlags[faceIndex] = (byte) face.materialFlags();
+                    ? SectionVoxelSnapshot.replaceMapColorRgb(staging.mapColor(sourceFaceIndex), tintColor)
+                    : staging.mapColor(sourceFaceIndex);
+            faceVertexLighting0[faceIndex] = faceVertexLighting(staging.vertexLight(sourceFaceIndex, 0), direction, texture);
+            faceVertexLighting1[faceIndex] = faceVertexLighting(staging.vertexLight(sourceFaceIndex, 1), direction, texture);
+            faceVertexLighting2[faceIndex] = faceVertexLighting(staging.vertexLight(sourceFaceIndex, 2), direction, texture);
+            faceVertexLighting3[faceIndex] = faceVertexLighting(staging.vertexLight(sourceFaceIndex, 3), direction, texture);
+            faceLightEmissions[faceIndex] = (byte) staging.lightEmission(sourceFaceIndex);
+            faceMaterialFlags[faceIndex] = (byte) staging.materialFlags(sourceFaceIndex);
             faceTextureIds[faceIndex] = texture.textureId();
-            RtTextureCatalog.FaceTexture uvTexture = fluidUvTexture(face, texture);
+            RtTextureCatalog.FaceTexture uvTexture = fluidUvTexture(staging, sourceFaceIndex, texture);
             faceUv0[faceIndex] = uvTexture.uv0();
             faceUv1[faceIndex] = uvTexture.uv1();
             faceUv2[faceIndex] = uvTexture.uv2();
@@ -136,41 +140,41 @@ public final class SectionMeshBuilder {
             faceAlphaCutoutFlags[faceIndex] = (byte) (texture.alphaCutout() ? 1 : 0);
             faceRenderLayers[faceIndex] = (byte) texture.renderLayer();
             faceSourceBlockIndices[faceIndex] = (short) SectionVoxelSnapshot.localBlockIndex(
-                    face.x(), face.y(), face.z()
+                    staging.x(sourceFaceIndex), staging.y(sourceFaceIndex), staging.z(sourceFaceIndex)
             );
             faceTintIndices[faceIndex] = texture.tinted()
                     ? texture.tintIndex()
                     : SectionTriangleMesh.NO_TINT_INDEX;
-            boolean fluid = (face.materialFlags() & SectionVoxelSnapshot.FLAG_LIQUID) != 0
-                    && face.fluidAmount() > 0;
+            boolean fluid = (staging.materialFlags(sourceFaceIndex) & SectionVoxelSnapshot.FLAG_LIQUID) != 0
+                    && staging.fluidAmount(sourceFaceIndex) > 0;
             faceFluidTypeIds[faceIndex] = fluid
-                    ? face.fluidTypeId()
+                    ? staging.fluidTypeId(sourceFaceIndex)
                     : SectionTriangleMesh.UNKNOWN_FLUID_TYPE_ID;
             faceFluidFlowX[faceIndex] = fluid
-                    ? (short) face.fluidFlowX()
+                    ? (short) staging.fluidFlowX(sourceFaceIndex)
                     : SectionTriangleMesh.UNKNOWN_FLUID_SEMANTIC;
             faceFluidFlowZ[faceIndex] = fluid
-                    ? (short) face.fluidFlowZ()
+                    ? (short) staging.fluidFlowZ(sourceFaceIndex)
                     : SectionTriangleMesh.UNKNOWN_FLUID_SEMANTIC;
             faceFluidOverlayFlags[faceIndex] = fluid
-                    ? (byte) (face.fluidOverlay() ? 1 : 0)
+                    ? (byte) (staging.fluidOverlay(sourceFaceIndex) ? 1 : 0)
                     : SectionTriangleMesh.UNKNOWN_FLUID_OVERLAY;
             faceFluidHeight0[faceIndex] = fluid
-                    ? (short) face.fluidHeight0()
+                    ? (short) staging.fluidHeight(sourceFaceIndex, 0)
                     : SectionTriangleMesh.UNKNOWN_FLUID_SEMANTIC;
             faceFluidHeight1[faceIndex] = fluid
-                    ? (short) face.fluidHeight1()
+                    ? (short) staging.fluidHeight(sourceFaceIndex, 1)
                     : SectionTriangleMesh.UNKNOWN_FLUID_SEMANTIC;
             faceFluidHeight2[faceIndex] = fluid
-                    ? (short) face.fluidHeight2()
+                    ? (short) staging.fluidHeight(sourceFaceIndex, 2)
                     : SectionTriangleMesh.UNKNOWN_FLUID_SEMANTIC;
             faceFluidHeight3[faceIndex] = fluid
-                    ? (short) face.fluidHeight3()
+                    ? (short) staging.fluidHeight(sourceFaceIndex, 3)
                     : SectionTriangleMesh.UNKNOWN_FLUID_SEMANTIC;
         }
 
-        return new SectionTriangleMesh(
-                geometry.key(),
+        SectionTriangleMesh mesh = SectionTriangleMesh.fromOwnedArrays(
+                staging.key(),
                 positions,
                 indices,
                 faceBlockStateIds,
@@ -202,42 +206,48 @@ public final class SectionMeshBuilder {
                 faceFluidHeight2,
                 faceFluidHeight3
         );
+        mesh.publishWorkerMaterial();
+        return mesh;
     }
 
-    private List<QuadEmission> collectQuadEmissions(SectionGeometrySnapshot geometry) {
-        SectionKey sectionKey = geometry.key();
-        List<SectionFace> faces = geometry.faces();
-        SectionModelFacts modelFacts = geometry.modelFacts();
-        List<QuadEmission> emissions = new ArrayList<>(faces.size());
-        Map<Long, RtTextureCatalog.FaceTexture> fluidTextureCache = new HashMap<>();
+    private EmissionStaging collectQuadEmissions(SectionFaceStaging staging) {
+        SectionKey sectionKey = staging.key();
+        SectionModelFacts modelFacts = staging.modelFacts();
+        EmissionStaging emissions = EMISSION_STAGING.get();
+        emissions.reset(staging.faceCount());
+        Map<Long, RtTextureCatalog.FaceTexture> fluidTextureCache = emissions.fluidTextureCache();
         Map<Integer, RtTextureCatalog.ModelQuads> modelCache = modelFacts.complete()
                 ? Map.of()
-                : new HashMap<>();
-        Map<Integer, BakedModelEmission> bakedModelBlocks = new LinkedHashMap<>();
+                : emissions.modelCache();
+        Map<Integer, BakedModelEmission> bakedModelBlocks = emissions.bakedModelBlocks();
         int previousBlockIndex = -1;
         RtTextureCatalog.ModelQuads previousModel = null;
 
-        for (SectionFace face : faces) {
-            if ((face.materialFlags() & SectionVoxelSnapshot.FLAG_LIQUID) != 0 && face.fluidAmount() > 0) {
-                boolean flowingSurface = isFlowingFluidSurface(face);
+        for (int sourceFaceIndex = 0; sourceFaceIndex < staging.faceCount(); sourceFaceIndex++) {
+            int stagedFaceIndex = sourceFaceIndex;
+            if ((staging.materialFlags(sourceFaceIndex) & SectionVoxelSnapshot.FLAG_LIQUID) != 0
+                    && staging.fluidAmount(sourceFaceIndex) > 0) {
+                boolean flowingSurface = isFlowingFluidSurface(staging, sourceFaceIndex);
                 RtTextureCatalog.FaceTexture texture = fluidTextureCache.computeIfAbsent(
-                        textureCacheKey(face.blockStateId(), face.direction(), face.fluidAmount(), flowingSurface, face.fluidOverlay()),
+                        textureCacheKey(staging.blockStateId(sourceFaceIndex), staging.direction(sourceFaceIndex),
+                                staging.fluidAmount(sourceFaceIndex), flowingSurface, staging.fluidOverlay(sourceFaceIndex)),
                         ignored -> fluidTextureResolver.resolve(
-                                face.blockStateId(),
-                                face.direction(),
-                                face.fluidAmount(),
+                                staging.blockStateId(stagedFaceIndex),
+                                staging.direction(stagedFaceIndex),
+                                staging.fluidAmount(stagedFaceIndex),
                                 flowingSurface,
-                                face.fluidOverlay()
+                                staging.fluidOverlay(stagedFaceIndex)
                         )
                 );
-                emissions.add(QuadEmission.generated(face, liquidTexture(face, texture)));
+                emissions.appendGenerated(sourceFaceIndex, staging.direction(sourceFaceIndex), liquidTexture(staging, sourceFaceIndex, texture));
                 continue;
             }
 
-            int blockIndex = SectionVoxelSnapshot.localBlockIndex(face.x(), face.y(), face.z());
-            int worldX = (sectionKey.x() << 4) + face.x();
-            int worldY = (sectionKey.y() << 4) + face.y();
-            int worldZ = (sectionKey.z() << 4) + face.z();
+            int blockIndex = SectionVoxelSnapshot.localBlockIndex(
+                    staging.x(sourceFaceIndex), staging.y(sourceFaceIndex), staging.z(sourceFaceIndex));
+            int worldX = (sectionKey.x() << 4) + staging.x(sourceFaceIndex);
+            int worldY = (sectionKey.y() << 4) + staging.y(sourceFaceIndex);
+            int worldZ = (sectionKey.z() << 4) + staging.z(sourceFaceIndex);
             RtTextureCatalog.ModelQuads model;
             if (blockIndex == previousBlockIndex) {
                 model = previousModel;
@@ -249,7 +259,7 @@ public final class SectionMeshBuilder {
                         )
                         : modelCache.computeIfAbsent(
                                 blockIndex,
-                                ignored -> modelResolver.resolve(face.blockStateId(), worldX, worldY, worldZ)
+                                ignored -> modelResolver.resolve(staging.blockStateId(stagedFaceIndex), worldX, worldY, worldZ)
                         );
                 previousBlockIndex = blockIndex;
                 previousModel = model;
@@ -257,24 +267,25 @@ public final class SectionMeshBuilder {
             if (model.usesBakedGeometry()) {
                 bakedModelBlocks
                         .computeIfAbsent(blockIndex, ignored -> new BakedModelEmission(model))
-                        .addFace(face);
+                        .addFace(sourceFaceIndex, staging);
                 continue;
             }
 
             RtTextureCatalog.FaceTexture texture = generatedFaceTexture(
                     model,
-                    face,
+                    staging,
+                    sourceFaceIndex,
                     worldX,
                     worldY,
                     worldZ
             );
-            emissions.add(QuadEmission.generated(face, texture));
+            emissions.appendGenerated(sourceFaceIndex, staging.direction(sourceFaceIndex), texture);
         }
         for (BakedModelEmission bakedModelBlock : bakedModelBlocks.values()) {
             for (RtTextureCatalog.ModelQuad quad : bakedModelBlock.model().quads()) {
-                SectionFace sourceFace = bakedModelBlock.sourceFaceFor(quad);
-                if (sourceFace != null) {
-                    emissions.add(QuadEmission.model(sourceFace, quad));
+                int sourceFaceIndex = bakedModelBlock.sourceFaceFor(quad, staging);
+                if (sourceFaceIndex >= 0) {
+                    emissions.appendModel(sourceFaceIndex, quad);
                 }
             }
         }
@@ -283,24 +294,25 @@ public final class SectionMeshBuilder {
 
     private RtTextureCatalog.FaceTexture generatedFaceTexture(
             RtTextureCatalog.ModelQuads model,
-            SectionFace face,
+            SectionFaceStaging staging,
+            int sourceFaceIndex,
             int worldX,
             int worldY,
             int worldZ
     ) {
         for (RtTextureCatalog.ModelQuad quad : model.quads()) {
-            if (quad.directionalCull() && quad.direction() == face.direction()) {
+            if (quad.directionalCull() && quad.direction() == staging.direction(sourceFaceIndex)) {
                 return quad.texture();
             }
         }
         for (RtTextureCatalog.ModelQuad quad : model.quads()) {
-            if (!quad.directionalCull() && quad.direction() == face.direction()) {
+            if (!quad.directionalCull() && quad.direction() == staging.direction(sourceFaceIndex)) {
                 return quad.texture();
             }
         }
         return faceTextureResolver.resolve(
-                face.blockStateId(),
-                face.direction(),
+                staging.blockStateId(sourceFaceIndex),
+                staging.direction(sourceFaceIndex),
                 worldX,
                 worldY,
                 worldZ
@@ -323,15 +335,17 @@ public final class SectionMeshBuilder {
                 ^ (overlaySide ? 0x4000_0000_0000_0000L : 0L);
     }
 
-    private static boolean isFlowingFluidSurface(SectionFace face) {
-        return face.direction() != FaceDirection.NEGATIVE_Y
-                && (face.direction() != FaceDirection.POSITIVE_Y
-                || face.fluidFlowX() != 0
-                || face.fluidFlowZ() != 0);
+    private static boolean isFlowingFluidSurface(SectionFaceStaging staging, int sourceFaceIndex) {
+        FaceDirection direction = staging.direction(sourceFaceIndex);
+        return direction != FaceDirection.NEGATIVE_Y
+                && (direction != FaceDirection.POSITIVE_Y
+                || staging.fluidFlowX(sourceFaceIndex) != 0
+                || staging.fluidFlowZ(sourceFaceIndex) != 0);
     }
 
     private static RtTextureCatalog.FaceTexture liquidTexture(
-            SectionFace face,
+            SectionFaceStaging staging,
+            int sourceFaceIndex,
             RtTextureCatalog.FaceTexture texture
     ) {
         /*
@@ -343,8 +357,8 @@ public final class SectionMeshBuilder {
          * their authored texture color, but tint non-emissive fluid surfaces with
          * the captured Minecraft material color.
          */
-        int mapRgb = SectionVoxelSnapshot.mapColorRgb(face.mapColor());
-        if (texture.tinted() || mapRgb == SectionVoxelSnapshot.NO_MAP_COLOR || face.lightEmission() > 0) {
+        int mapRgb = SectionVoxelSnapshot.mapColorRgb(staging.mapColor(sourceFaceIndex));
+        if (texture.tinted() || mapRgb == SectionVoxelSnapshot.NO_MAP_COLOR || staging.lightEmission(sourceFaceIndex) > 0) {
             return texture;
         }
         return new RtTextureCatalog.FaceTexture(
@@ -360,47 +374,54 @@ public final class SectionMeshBuilder {
         );
     }
 
-    private static int tintColorForTexture(SectionFace face, RtTextureCatalog.FaceTexture texture) {
+    private static int tintColorForTexture(
+            SectionFaceStaging staging,
+            int sourceFaceIndex,
+            RtTextureCatalog.FaceTexture texture
+    ) {
         if (!texture.tinted()) {
             return SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR;
         }
-        if ((face.materialFlags() & SectionVoxelSnapshot.FLAG_LIQUID) != 0 && face.fluidAmount() > 0) {
-            int fluidTint = SectionVoxelSnapshot.mapColorRgb(face.mapColor());
+        if ((staging.materialFlags(sourceFaceIndex) & SectionVoxelSnapshot.FLAG_LIQUID) != 0
+                && staging.fluidAmount(sourceFaceIndex) > 0) {
+            int fluidTint = SectionVoxelSnapshot.mapColorRgb(staging.mapColor(sourceFaceIndex));
             return fluidTint == SectionVoxelSnapshot.NO_MAP_COLOR
                     ? SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR
                     : fluidTint;
         }
         return switch (texture.tintIndex()) {
-            case 0 -> face.blockTintLayer0Color();
-            case 1 -> face.blockTintLayer1Color();
-            case 2 -> face.blockTintLayer2Color();
-            case 3 -> face.blockTintLayer3Color();
+            case 0 -> staging.tint(sourceFaceIndex, 0);
+            case 1 -> staging.tint(sourceFaceIndex, 1);
+            case 2 -> staging.tint(sourceFaceIndex, 2);
+            case 3 -> staging.tint(sourceFaceIndex, 3);
             default -> SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR;
         };
     }
 
     private static RtTextureCatalog.FaceTexture fluidUvTexture(
-            SectionFace face,
+            SectionFaceStaging staging,
+            int sourceFaceIndex,
             RtTextureCatalog.FaceTexture texture
     ) {
-        if ((face.materialFlags() & SectionVoxelSnapshot.FLAG_LIQUID) == 0
-                || face.fluidAmount() <= 0) {
+        if ((staging.materialFlags(sourceFaceIndex) & SectionVoxelSnapshot.FLAG_LIQUID) == 0
+                || staging.fluidAmount(sourceFaceIndex) <= 0) {
             return texture;
         }
-        if (face.direction() == FaceDirection.POSITIVE_Y) {
-            return fluidTopUvTexture(face, texture);
+        if (staging.direction(sourceFaceIndex) == FaceDirection.POSITIVE_Y) {
+            return fluidTopUvTexture(staging, sourceFaceIndex, texture);
         }
-        if (face.direction() != FaceDirection.NEGATIVE_Y) {
-            return fluidSideUvTexture(face, texture);
+        if (staging.direction(sourceFaceIndex) != FaceDirection.NEGATIVE_Y) {
+            return fluidSideUvTexture(staging, sourceFaceIndex, texture);
         }
         return texture;
     }
 
     private static RtTextureCatalog.FaceTexture fluidTopUvTexture(
-            SectionFace face,
+            SectionFaceStaging staging,
+            int sourceFaceIndex,
             RtTextureCatalog.FaceTexture texture
     ) {
-        if (face.fluidFlowX() == 0 && face.fluidFlowZ() == 0) {
+        if (staging.fluidFlowX(sourceFaceIndex) == 0 && staging.fluidFlowZ(sourceFaceIndex) == 0) {
             return new RtTextureCatalog.FaceTexture(
                     texture.textureId(),
                     RtTextureCatalog.packUv16(0.0F, 1.0F),
@@ -420,8 +441,8 @@ public final class SectionMeshBuilder {
          * same orientation here keeps the shader data-oriented and avoids adding
          * a frame-varying branch to closest-hit.
          */
-        float flowX = face.fluidFlowX() / (float) Byte.MAX_VALUE;
-        float flowZ = face.fluidFlowZ() / (float) Byte.MAX_VALUE;
+        float flowX = staging.fluidFlowX(sourceFaceIndex) / (float) Byte.MAX_VALUE;
+        float flowZ = staging.fluidFlowZ(sourceFaceIndex) / (float) Byte.MAX_VALUE;
         float lengthSquared = flowX * flowX + flowZ * flowZ;
         if (!Float.isFinite(lengthSquared) || lengthSquared <= 1.0e-8F) {
             return texture;
@@ -447,11 +468,12 @@ public final class SectionMeshBuilder {
     }
 
     private static RtTextureCatalog.FaceTexture fluidSideUvTexture(
-            SectionFace face,
+            SectionFaceStaging staging,
+            int sourceFaceIndex,
             RtTextureCatalog.FaceTexture texture
     ) {
-        float v2 = (1.0F - fluidHeight(face.fluidHeight2())) * 0.5F;
-        float v3 = (1.0F - fluidHeight(face.fluidHeight3())) * 0.5F;
+        float v2 = (1.0F - fluidHeight(staging.fluidHeight(sourceFaceIndex, 2))) * 0.5F;
+        float v3 = (1.0F - fluidHeight(staging.fluidHeight(sourceFaceIndex, 3))) * 0.5F;
         return new RtTextureCatalog.FaceTexture(
                 texture.textureId(),
                 RtTextureCatalog.packUv16(0.5F, 0.5F),
@@ -507,41 +529,50 @@ public final class SectionMeshBuilder {
                 : VanillaQuadLighting.removeCardinalShade(packedVertexLighting, direction);
     }
 
-    private static void writeEmissionVertices(QuadEmission emission, short[] positions, int offset) {
-        RtTextureCatalog.ModelQuad modelQuad = emission.modelQuad();
+    private static void writeEmissionVertices(
+            SectionFaceStaging staging,
+            int sourceFaceIndex,
+            RtTextureCatalog.ModelQuad modelQuad,
+            short[] positions,
+            int offset
+    ) {
         if (modelQuad == null) {
-            SectionFace face = emission.sourceFace();
-            if ((face.materialFlags() & SectionVoxelSnapshot.FLAG_LIQUID) != 0 && face.fluidAmount() > 0) {
-                writeFluidFaceVertices(face, positions, offset);
+            if ((staging.materialFlags(sourceFaceIndex) & SectionVoxelSnapshot.FLAG_LIQUID) != 0
+                    && staging.fluidAmount(sourceFaceIndex) > 0) {
+                writeFluidFaceVertices(staging, sourceFaceIndex, positions, offset);
                 return;
             }
-            writeFaceVertices(emission.sourceFace(), positions, offset);
+            writeFaceVertices(staging, sourceFaceIndex, positions, offset);
             return;
         }
 
         float[] localPositions = modelQuad.positions();
-        SectionFace face = emission.sourceFace();
         for (int vertex = 0; vertex < VERTICES_PER_FACE; vertex++) {
             int localOffset = vertex * COMPONENTS_PER_VERTEX;
             writeVertex(
                     positions,
                     offset + localOffset,
-                    face.x() + localPositions[localOffset],
-                    face.y() + localPositions[localOffset + 1],
-                    face.z() + localPositions[localOffset + 2]
+                    staging.x(sourceFaceIndex) + localPositions[localOffset],
+                    staging.y(sourceFaceIndex) + localPositions[localOffset + 1],
+                    staging.z(sourceFaceIndex) + localPositions[localOffset + 2]
             );
         }
     }
 
-    private static void writeFaceVertices(SectionFace face, short[] positions, int offset) {
-        int x0 = face.x();
-        int y0 = face.y();
-        int z0 = face.z();
+    private static void writeFaceVertices(
+            SectionFaceStaging staging,
+            int sourceFaceIndex,
+            short[] positions,
+            int offset
+    ) {
+        int x0 = staging.x(sourceFaceIndex);
+        int y0 = staging.y(sourceFaceIndex);
+        int z0 = staging.z(sourceFaceIndex);
         int x1 = x0 + 1;
         int y1 = y0 + 1;
         int z1 = z0 + 1;
 
-        switch (face.direction()) {
+        switch (staging.direction(sourceFaceIndex)) {
             case NEGATIVE_X -> {
                 writeVertex(positions, offset, x0, y0, z0);
                 writeVertex(positions, offset + 3, x0, y0, z1);
@@ -581,18 +612,23 @@ public final class SectionMeshBuilder {
         }
     }
 
-    private static void writeFluidFaceVertices(SectionFace face, short[] positions, int offset) {
-        int x0 = face.x();
-        int y0 = face.y();
-        int z0 = face.z();
+    private static void writeFluidFaceVertices(
+            SectionFaceStaging staging,
+            int sourceFaceIndex,
+            short[] positions,
+            int offset
+    ) {
+        int x0 = staging.x(sourceFaceIndex);
+        int y0 = staging.y(sourceFaceIndex);
+        int z0 = staging.z(sourceFaceIndex);
         int x1 = x0 + 1;
         int z1 = z0 + 1;
-        float yv0 = y0 + fluidHeight(face.fluidHeight0());
-        float yv1 = y0 + fluidHeight(face.fluidHeight1());
-        float yv2 = y0 + fluidHeight(face.fluidHeight2());
-        float yv3 = y0 + fluidHeight(face.fluidHeight3());
+        float yv0 = y0 + fluidHeight(staging.fluidHeight(sourceFaceIndex, 0));
+        float yv1 = y0 + fluidHeight(staging.fluidHeight(sourceFaceIndex, 1));
+        float yv2 = y0 + fluidHeight(staging.fluidHeight(sourceFaceIndex, 2));
+        float yv3 = y0 + fluidHeight(staging.fluidHeight(sourceFaceIndex, 3));
 
-        switch (face.direction()) {
+        switch (staging.direction(sourceFaceIndex)) {
             case NEGATIVE_X -> {
                 writeVertex(positions, offset, x0, y0, z0);
                 writeVertex(positions, offset + 3, x0, y0, z1);
@@ -657,56 +693,162 @@ public final class SectionMeshBuilder {
         return (short) fixed;
     }
 
-    private record QuadEmission(
-            SectionFace sourceFace,
-            FaceDirection direction,
-            RtTextureCatalog.FaceTexture texture,
-            RtTextureCatalog.ModelQuad modelQuad
-    ) {
-        private QuadEmission {
-            sourceFace = Objects.requireNonNull(sourceFace, "sourceFace");
-            direction = Objects.requireNonNull(direction, "direction");
-            texture = Objects.requireNonNull(texture, "texture");
-        }
-
-        private static QuadEmission generated(SectionFace face, RtTextureCatalog.FaceTexture texture) {
-            return new QuadEmission(face, face.direction(), texture, null);
-        }
-
-        private static QuadEmission model(SectionFace face, RtTextureCatalog.ModelQuad quad) {
-            Objects.requireNonNull(quad, "quad");
-            return new QuadEmission(face, quad.direction(), quad.texture(), quad);
-        }
-    }
-
     private static final class BakedModelEmission {
         private final RtTextureCatalog.ModelQuads model;
-        private final SectionFace[] facesByDirection = new SectionFace[FaceDirection.values().length];
-        private SectionFace firstFace;
+        private final int[] facesByDirection = new int[FaceDirection.values().length];
+        private int firstFaceIndex = -1;
 
         private BakedModelEmission(RtTextureCatalog.ModelQuads model) {
             this.model = Objects.requireNonNull(model, "model");
+            java.util.Arrays.fill(facesByDirection, -1);
         }
 
         private RtTextureCatalog.ModelQuads model() {
             return model;
         }
 
-        private void addFace(SectionFace face) {
-            Objects.requireNonNull(face, "face");
-            if (firstFace == null) {
-                firstFace = face;
+        private void addFace(int sourceFaceIndex, SectionFaceStaging staging) {
+            if (sourceFaceIndex < 0 || sourceFaceIndex >= staging.faceCount()) {
+                throw new IllegalArgumentException("source face index outside staging range");
             }
-            facesByDirection[face.direction().ordinal()] = face;
+            if (firstFaceIndex < 0) {
+                firstFaceIndex = sourceFaceIndex;
+            }
+            facesByDirection[staging.direction(sourceFaceIndex).ordinal()] = sourceFaceIndex;
         }
 
-        private SectionFace sourceFaceFor(RtTextureCatalog.ModelQuad quad) {
+        private int sourceFaceFor(RtTextureCatalog.ModelQuad quad, SectionFaceStaging staging) {
             Objects.requireNonNull(quad, "quad");
-            SectionFace directionalFace = facesByDirection[quad.direction().ordinal()];
+            int directionalFaceIndex = facesByDirection[quad.direction().ordinal()];
             if (quad.directionalCull()) {
-                return directionalFace != null && directionalFace.faceVisible() ? directionalFace : null;
+                return directionalFaceIndex >= 0 && staging.faceVisible(directionalFaceIndex)
+                        ? directionalFaceIndex
+                        : -1;
             }
-            return directionalFace != null ? directionalFace : firstFace;
+            return directionalFaceIndex >= 0 ? directionalFaceIndex : firstFaceIndex;
+        }
+    }
+
+    /**
+     * Builder-private output order. It keeps only scalar source indexes and the catalog objects
+     * that already own texture/model data, avoiding one temporary Java object per emitted quad.
+     */
+    private static final class EmissionStaging {
+        private int[] sourceFaceIndices;
+        private byte[] directions;
+        private RtTextureCatalog.FaceTexture[] textures;
+        private RtTextureCatalog.ModelQuad[] modelQuads;
+        private final Map<Long, RtTextureCatalog.FaceTexture> fluidTextureCache = new HashMap<>();
+        private final Map<Integer, RtTextureCatalog.ModelQuads> modelCache = new HashMap<>();
+        private final Map<Integer, BakedModelEmission> bakedModelBlocks = new LinkedHashMap<>();
+        private int count;
+
+        private EmissionStaging(int expectedEmissions) {
+            int capacity = Math.max(1, expectedEmissions);
+            sourceFaceIndices = new int[capacity];
+            directions = new byte[capacity];
+            textures = new RtTextureCatalog.FaceTexture[capacity];
+            modelQuads = new RtTextureCatalog.ModelQuad[capacity];
+        }
+
+        private int count() {
+            return count;
+        }
+
+        private void reset(int expectedEmissions) {
+            if (expectedEmissions < 0) {
+                throw new IllegalArgumentException("expectedEmissions must not be negative");
+            }
+            ensureCapacity(expectedEmissions);
+            /* The arena is retained by a worker thread, not by a mesh publication. */
+            java.util.Arrays.fill(textures, 0, count, null);
+            java.util.Arrays.fill(modelQuads, 0, count, null);
+            fluidTextureCache.clear();
+            modelCache.clear();
+            bakedModelBlocks.clear();
+            count = 0;
+        }
+
+        private Map<Long, RtTextureCatalog.FaceTexture> fluidTextureCache() {
+            return fluidTextureCache;
+        }
+
+        private Map<Integer, RtTextureCatalog.ModelQuads> modelCache() {
+            return modelCache;
+        }
+
+        private Map<Integer, BakedModelEmission> bakedModelBlocks() {
+            return bakedModelBlocks;
+        }
+
+        private int sourceFaceIndex(int emissionIndex) {
+            checkIndex(emissionIndex);
+            return sourceFaceIndices[emissionIndex];
+        }
+
+        private FaceDirection direction(int emissionIndex) {
+            checkIndex(emissionIndex);
+            return DIRECTIONS[directions[emissionIndex]];
+        }
+
+        private RtTextureCatalog.FaceTexture texture(int emissionIndex) {
+            checkIndex(emissionIndex);
+            return textures[emissionIndex];
+        }
+
+        private RtTextureCatalog.ModelQuad modelQuad(int emissionIndex) {
+            checkIndex(emissionIndex);
+            return modelQuads[emissionIndex];
+        }
+
+        private void appendGenerated(int sourceFaceIndex, FaceDirection direction, RtTextureCatalog.FaceTexture texture) {
+            append(sourceFaceIndex, direction, texture, null);
+        }
+
+        private void appendModel(int sourceFaceIndex, RtTextureCatalog.ModelQuad modelQuad) {
+            Objects.requireNonNull(modelQuad, "modelQuad");
+            append(sourceFaceIndex, modelQuad.direction(), modelQuad.texture(), modelQuad);
+        }
+
+        private void append(
+                int sourceFaceIndex,
+                FaceDirection direction,
+                RtTextureCatalog.FaceTexture texture,
+                RtTextureCatalog.ModelQuad modelQuad
+        ) {
+            if (sourceFaceIndex < 0) {
+                throw new IllegalArgumentException("sourceFaceIndex must not be negative");
+            }
+            ensureCapacity();
+            sourceFaceIndices[count] = sourceFaceIndex;
+            directions[count] = (byte) Objects.requireNonNull(direction, "direction").ordinal();
+            textures[count] = Objects.requireNonNull(texture, "texture");
+            modelQuads[count] = modelQuad;
+            count++;
+        }
+
+        private void ensureCapacity() {
+            ensureCapacity(Math.addExact(count, 1));
+        }
+
+        private void ensureCapacity(int requiredCapacity) {
+            if (requiredCapacity <= sourceFaceIndices.length) {
+                return;
+            }
+            int capacity = sourceFaceIndices.length;
+            while (capacity < requiredCapacity) {
+                capacity = Math.multiplyExact(capacity, 2);
+            }
+            sourceFaceIndices = java.util.Arrays.copyOf(sourceFaceIndices, capacity);
+            directions = java.util.Arrays.copyOf(directions, capacity);
+            textures = java.util.Arrays.copyOf(textures, capacity);
+            modelQuads = java.util.Arrays.copyOf(modelQuads, capacity);
+        }
+
+        private void checkIndex(int emissionIndex) {
+            if (emissionIndex < 0 || emissionIndex >= count) {
+                throw new IllegalArgumentException("emission index outside range");
+            }
         }
     }
 }

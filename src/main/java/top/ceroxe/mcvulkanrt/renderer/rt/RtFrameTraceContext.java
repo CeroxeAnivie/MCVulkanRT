@@ -4,7 +4,7 @@ package top.ceroxe.mcvulkanrt.renderer.rt;
  * Render-thread trace propagation from renderer admission to native publication.
  *
  * <p>This uses primitive state rather than an allocation-heavy scope because a
- * transaction can occur every frame at 1000+ FPS. Asynchronous CPU/BLAS work
+ * transaction can occur every frame at 500+ FPS. Asynchronous CPU/BLAS work
  * retains its own generation contracts and must not inherit this trace.</p>
  */
 public final class RtFrameTraceContext {

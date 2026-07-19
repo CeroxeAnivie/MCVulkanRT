@@ -13,6 +13,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 import java.util.stream.IntStream;
 
 /** Verifies Minecraft quad UV extraction independently from the RT material catalog. */
@@ -22,13 +23,159 @@ public final class VanillaMaterialExtractorSelfTest {
 
     public static void main(String[] args) {
         reordersQuadUvsToGeneratedFaceVertexOrder();
+        preservesGeneratedFaceUvOrderInModelPublication();
         acceptsSixteenUnitModelCoordinates();
         rejectsMalformedUvReorderInputs();
         preservesThreeStateChunkRenderLayers();
         keysModelSelectionsByOrderedPartIdentity();
         boundsVariantCacheWithEntryEviction();
         resolvesConcurrentVariantMissOnce();
+        reusesStablePositionSelection();
+        preservesDifferentPositionSeeds();
+        invalidatesPositionSelectionOnReload();
+        preventsStaleWorkerPublicationAfterReload();
+        boundsPositionSelectionPublication();
+        resolvesConcurrentPositionMissOnce();
+        sustainsMillionPositionSectionPublicationWithoutThrash();
         System.out.println("VanillaMaterialExtractorSelfTest passed");
+    }
+
+    private static void reusesStablePositionSelection() {
+        PositionedModelSelectionCache<Integer> cache = new PositionedModelSelectionCache<>(8);
+        AtomicInteger selections = new AtomicInteger();
+        int first = resolvePosition(cache, 17, 35, -9, 71, selections::incrementAndGet);
+        int second = cache.find(17, 35, -9, 71);
+
+        require(first == 1 && second == 1,
+                "an unchanged block position must retain its published vanilla selection");
+        require(selections.get() == 1,
+                "stable section rebuilds must not replay BlockStateModel.collectParts");
+        require(cache.stats().ownerMisses() == 1L && cache.stats().hits() == 1L,
+                "stable rebuild diagnostics must aggregate one miss and one hit");
+    }
+
+    private static void preservesDifferentPositionSeeds() {
+        PositionedModelSelectionCache<Long> cache = new PositionedModelSelectionCache<>(8);
+        long firstSeed = 0x1020_3040_5060_7080L;
+        long secondSeed = 0x1020_3040_5060_7081L;
+        long firstVariant = resolvePosition(cache, 21, 1, 2, 3, () -> firstSeed & 1L);
+        long secondVariant = resolvePosition(cache, 21, 2, 2, 3, () -> secondSeed & 1L);
+
+        require(firstVariant != secondVariant,
+                "different vanilla position seeds must retain distinct random model variants");
+        require(cache.size() == 2,
+                "different position seeds must not be merged before vanilla selection");
+    }
+
+    private static void invalidatesPositionSelectionOnReload() {
+        PositionedModelSelectionCache<Integer> cache = new PositionedModelSelectionCache<>(8);
+        AtomicInteger generationValue = new AtomicInteger(10);
+        require(resolvePosition(cache, 2, 7, 8, 9, generationValue::get) == 10,
+                "the initial generation must publish its selected model");
+
+        generationValue.set(20);
+        cache.clear(PositionedModelSelectionCache.MissReason.RESOURCE_RELOAD);
+        int reloaded = resolvePosition(cache, 2, 7, 8, 9, generationValue::get);
+        require(reloaded == 20,
+                "resource reload must not reuse a selection from the old baked-model generation");
+        require(cache.stats().generationMissReason() == PositionedModelSelectionCache.MissReason.RESOURCE_RELOAD,
+                "the first post-reload miss must retain an explicit diagnostic reason");
+    }
+
+    private static void preventsStaleWorkerPublicationAfterReload() {
+        PositionedModelSelectionCache<Integer> cache = new PositionedModelSelectionCache<>(8);
+        long staleGeneration = cache.generation();
+        cache.clear(PositionedModelSelectionCache.MissReason.RESOURCE_RELOAD);
+
+        require(resolvePosition(cache, staleGeneration, 4, 12, 13, 14, () -> 10) == 10,
+                "an already-started old-generation worker may finish its private result");
+        require(resolvePosition(cache, 4, 12, 13, 14, () -> 20) == 20,
+                "an old worker must not publish its model into the new generation page");
+        require(cache.stats().staleGenerationBypasses() == 1L,
+                "stale worker completion must be visible only as an aggregate bypass counter");
+    }
+
+    private static void boundsPositionSelectionPublication() {
+        PositionedModelSelectionCache<Integer> cache = new PositionedModelSelectionCache<>(2);
+        resolvePosition(cache, 1, 0, 0, 0, () -> 10);
+        resolvePosition(cache, 1, 16, 0, 0, () -> 20);
+        int third = resolvePosition(cache, 1, 32, 0, 0, () -> 30);
+
+        require(cache.size() == 2, "position publication must remain within its configured capacity");
+        require(cache.sectionCount() == 2, "capacity must apply to section pages");
+        require(cache.evictionCount() == 1L, "capacity pressure must evict one section page");
+        require(third == 30, "the new section page must publish its selected variant");
+    }
+
+    private static void resolvesConcurrentPositionMissOnce() {
+        PositionedModelSelectionCache<Integer> cache = new PositionedModelSelectionCache<>(8);
+        AtomicInteger selectionCount = new AtomicInteger();
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService workers = Executors.newFixedThreadPool(8);
+        try {
+            List<Future<Integer>> futures = IntStream.range(0, 8)
+                    .mapToObj(index -> workers.submit(() -> {
+                        start.await();
+                        return resolvePosition(cache, 9, -33, 48, 129, () -> {
+                            Thread.yield();
+                            return selectionCount.incrementAndGet();
+                        });
+                    }))
+                    .toList();
+            start.countDown();
+            for (Future<Integer> future : futures) {
+                require(future.get(5, TimeUnit.SECONDS) == 1,
+                        "all workers must observe the one published position selection");
+            }
+            require(selectionCount.get() == 1,
+                    "concurrent section workers must execute vanilla selection exactly once per position");
+        } catch (Exception ex) {
+            throw new AssertionError("concurrent position publication failed", ex);
+        } finally {
+            workers.shutdownNow();
+        }
+    }
+
+    private static void sustainsMillionPositionSectionPublicationWithoutThrash() {
+        final int positionCount = 1_000_000;
+        PositionedModelSelectionCache<Object> cache = new PositionedModelSelectionCache<>(256);
+        Object[] finiteVariants = IntStream.range(0, 8).mapToObj(ignored -> new Object()).toArray();
+        AtomicInteger selections = new AtomicInteger();
+
+        for (int index = 0; index < positionCount; index++) {
+            int sectionX = index >>> 12;
+            int localIndex = index & 4_095;
+            int worldX = (sectionX << 4) | (localIndex & 15);
+            int worldZ = (localIndex >>> 4) & 15;
+            int worldY = (localIndex >>> 8) & 15;
+            int variant = index & 7;
+            Object selected = resolvePosition(cache, 31, worldX, worldY, worldZ, () -> {
+                selections.incrementAndGet();
+                return finiteVariants[variant];
+            });
+            require(selected == finiteVariants[variant],
+                    "a position must retain the exact finite selected-part publication");
+        }
+        for (int index = 0; index < positionCount; index++) {
+            int sectionX = index >>> 12;
+            int localIndex = index & 4_095;
+            int worldX = (sectionX << 4) | (localIndex & 15);
+            int worldZ = (localIndex >>> 4) & 15;
+            int worldY = (localIndex >>> 8) & 15;
+            Object selected = cache.find(31, worldX, worldY, worldZ);
+            require(selected == finiteVariants[index & 7],
+                    "stable positions must keep their finite variant identity");
+        }
+
+        PositionedModelSelectionCache.Stats stats = cache.stats();
+        require(selections.get() == positionCount,
+                "each new position must run selection exactly once");
+        require(stats.sectionCount() == 245 && stats.evictedSections() == 0L,
+                "one million dense positions must fit 245 section pages without eviction thrash");
+        require(stats.positionCount() == positionCount && stats.hits() >= positionCount,
+                "the stress cache must stay bounded by page slots and hit on the full rebuild");
+        require(stats.ownerMisses() == positionCount && stats.sharedMisses() == 0L,
+                "one million stable hits must not allocate new miss tokens or enter single-flight");
     }
 
     private static void keysModelSelectionsByOrderedPartIdentity() {
@@ -141,6 +288,45 @@ public final class VanillaMaterialExtractorSelfTest {
         require(ordered[3] == uv3, "positive Z uv3 should match generated vertex 3");
     }
 
+    private static void preservesGeneratedFaceUvOrderInModelPublication() {
+        int uv0 = RtTextureCatalog.packUv16(0.0F, 0.0F);
+        int uv1 = RtTextureCatalog.packUv16(1.0F, 0.0F);
+        int uv2 = RtTextureCatalog.packUv16(1.0F, 1.0F);
+        int uv3 = RtTextureCatalog.packUv16(0.0F, 1.0F);
+        RtTextureCatalog.FaceTexture bakedVertexOrder = new RtTextureCatalog.FaceTexture(
+                7,
+                uv2,
+                uv3,
+                uv0,
+                uv1,
+                false,
+                -1,
+                false,
+                true,
+                RtTextureCatalog.RENDER_LAYER_SOLID
+        );
+        RtTextureCatalog.ModelQuad quad = new RtTextureCatalog.ModelQuad(
+                new float[]{
+                        1.0F, 1.0F, 1.0F,
+                        0.0F, 1.0F, 1.0F,
+                        0.0F, 0.0F, 1.0F,
+                        1.0F, 0.0F, 1.0F
+                },
+                FaceDirection.POSITIVE_Z,
+                bakedVertexOrder,
+                true
+        );
+        RtTextureCatalog.FaceTexture generated = VanillaMaterialExtractor.generatedFaceTexture(
+                new RtTextureCatalog.ModelQuads(true, List.of(quad)),
+                RtTextureCatalog.FaceTexture.missing(),
+                FaceDirection.POSITIVE_Z
+        );
+
+        require(generated.uv0() == uv0 && generated.uv1() == uv1
+                        && generated.uv2() == uv2 && generated.uv3() == uv3,
+                "selected model publication must retain generated-face UV order, not baked vertex order");
+    }
+
     private static void acceptsSixteenUnitModelCoordinates() {
         int uv0 = RtTextureCatalog.packUv16(0.0F, 0.0F);
         int uv1 = RtTextureCatalog.packUv16(1.0F, 0.0F);
@@ -204,6 +390,70 @@ public final class VanillaMaterialExtractorSelfTest {
             return ex;
         }
         throw new AssertionError("expected failure");
+    }
+
+    private static <V> V resolvePosition(
+            PositionedModelSelectionCache<V> cache,
+            int blockStateId,
+            int worldX,
+            int worldY,
+            int worldZ,
+            Supplier<? extends V> resolver
+    ) {
+        return resolvePosition(
+                cache,
+                cache.generation(),
+                blockStateId,
+                worldX,
+                worldY,
+                worldZ,
+                resolver
+        );
+    }
+
+    private static <V> V resolvePosition(
+            PositionedModelSelectionCache<V> cache,
+            long expectedGeneration,
+            int blockStateId,
+            int worldX,
+            int worldY,
+            int worldZ,
+            Supplier<? extends V> resolver
+    ) {
+        while (true) {
+            V cached = cache.find(expectedGeneration, blockStateId, worldX, worldY, worldZ);
+            if (cached != null) {
+                return cached;
+            }
+            if (!cache.isCurrent(expectedGeneration)) {
+                return resolver.get();
+            }
+            boolean owner = cache.beginMiss(
+                    expectedGeneration,
+                    blockStateId,
+                    worldX,
+                    worldY,
+                    worldZ
+            );
+            if (!owner) {
+                continue;
+            }
+            try {
+                V resolved = resolver.get();
+                cache.publishMiss(
+                        expectedGeneration,
+                        blockStateId,
+                        worldX,
+                        worldY,
+                        worldZ,
+                        resolved
+                );
+                return resolved;
+            } catch (RuntimeException | Error failure) {
+                cache.failMiss(expectedGeneration, blockStateId, worldX, worldY, worldZ);
+                throw failure;
+            }
+        }
     }
 
     private static void require(boolean condition, String message) {

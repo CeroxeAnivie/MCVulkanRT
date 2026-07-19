@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
+import top.ceroxe.mcvulkanrt.renderer.rt.material.RtSceneMaterialTable;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
 import net.minecraft.world.phys.shapes.Shapes;
 
@@ -38,6 +39,7 @@ public final class SceneDatabaseSelfTest {
         evictsNonVisibleResidentSourcesWithinBudget();
         protectsPendingSourcesUntilAtomicDrain();
         reportsBlockedEvictionOwnershipExactly();
+        reusesOwnershipPublicationUntilOwnedFactsChange();
         requiresEveryRequestedSectionForSourceReuse();
         classifiesMissingResidentSectionSourcesExactly();
         requeuesResidentSourcesAfterCpuMeshStagingEviction();
@@ -49,6 +51,8 @@ public final class SceneDatabaseSelfTest {
         protectsSectionSnapshotAccessorImmutability();
         compressesUniformSectionSnapshotStorage();
         palettePacksNonUniformSnapshotStorage();
+        reusesVoxelPageBuildersWithoutAliasingPublications();
+        sharesImmutableVoxelPagesAcrossBuildersAndThreads();
         encodesSectionSnapshotsAsPaletteRle();
         protectsEncodedSnapshotAccessorImmutability();
         preservesCapturedBlockTintLayersThroughEncoding();
@@ -89,6 +93,8 @@ public final class SceneDatabaseSelfTest {
         evictsOldGeometryStagingWhenBudgetIsExceeded();
         productionGeometryStagingDoesNotRetainCommittedFaces();
         buildsTriangleMeshFromSectionGeometry();
+        buildsTriangleMeshDirectlyFromPrimitiveStaging();
+        workerMeshPublishesOneCompactMaterialIdentity();
         keepsBakedModelLightingDirectionsWhenCubeFacesAreCulled();
         reusesCompleteSectionModelFactsDuringMeshBuild();
         emitsBakedModelQuadsWithPerDirectionLightingAndVanillaCull();
@@ -648,6 +654,34 @@ public final class SceneDatabaseSelfTest {
                 "blocked eviction telemetry must preserve the final no-evictable evidence");
     }
 
+    private static void reusesOwnershipPublicationUntilOwnedFactsChange() {
+        SceneDatabase database = new SceneDatabase(4);
+        SceneDatabase.OwnershipSnapshot empty = database.ownershipSnapshot();
+        require(database.ownershipSnapshot() == empty,
+                "stable ownership reads must reuse one immutable publication identity");
+
+        SectionKey resident = new SectionKey(4, 5, 6);
+        database.replaceRenderDirtySectionSnapshot(filledSection(resident, 73));
+        SceneDatabase.OwnershipSnapshot populated = database.ownershipSnapshot();
+        require(populated != empty && populated.revision() > empty.revision(),
+                "source publication must advance ownership revision");
+        require(populated.residentSectionKeys().equals(Set.of(resident)),
+                "advanced ownership publication must contain the exact resident source identity");
+        require(database.ownershipSnapshot() == populated,
+                "unchanged source and pin facts must not rebuild ownership sets or payload totals");
+
+        database.updateResidentSectionPins(Set.of(resident));
+        SceneDatabase.OwnershipSnapshot pinned = database.ownershipSnapshot();
+        require(pinned != populated && pinned.revision() > populated.revision(),
+                "pin ownership change must advance the same publication revision");
+        require(database.ownershipSnapshot() == pinned,
+                "stable pin diagnostics must retain the immutable ownership identity");
+
+        database.updateResidentSectionPins(Set.of(resident));
+        require(database.ownershipSnapshot() == pinned,
+                "an equal pin publication must not invalidate ownership identity");
+    }
+
     private static void requiresEveryRequestedSectionForSourceReuse() {
         SceneDatabase database = new SceneDatabase();
         SectionKey lower = new SectionKey(7, 4, -3);
@@ -860,6 +894,150 @@ public final class SceneDatabaseSelfTest {
                 "section snapshot must use O(1) packed random access");
         require(snapshot.estimatedRetainedBytes() < 8L * 1024L,
                 "one varied low-cardinality field must not retain a dense 4096-int payload");
+    }
+
+    private static void reusesVoxelPageBuildersWithoutAliasingPublications() {
+        int count = SectionVoxelSnapshot.BLOCKS_PER_SECTION;
+        VoxelPaletteStorage.IntPageBuilder integers = new VoxelPaletteStorage.IntPageBuilder(count);
+        for (int index = 0; index < count; index++) {
+            integers.set(index, (index & 7) + 1);
+        }
+        VoxelPaletteStorage.IntPage firstPackedInts = integers.build();
+        require(firstPackedInts.retainedElements() < count, "low-cardinality integer page must palette-pack");
+        require(firstPackedInts.get(0) == 1 && firstPackedInts.get(count - 1) == 8,
+                "integer palette page must preserve first and last logical values");
+
+        integers.reset();
+        integers.reset();
+        VoxelPaletteStorage.IntPage emptyInts = integers.build();
+        require(emptyInts.retainedElements() == 1 && emptyInts.get(0) == 0,
+                "twice-reset integer builder must publish an empty singleton page");
+        require(firstPackedInts.get(count - 1) == 8,
+                "integer builder reset must not mutate its previous packed publication");
+
+        integers.reset();
+        for (int index = 0; index < count; index++) {
+            integers.set(index, index + 1);
+        }
+        VoxelPaletteStorage.IntPage denseInts = integers.build();
+        require(denseInts.retainedElements() == count,
+                "high-cardinality integer page must retain dense publication storage");
+        integers.reset();
+        integers.set(0, -1);
+        integers.build();
+        require(denseInts.get(0) == 1 && denseInts.get(count - 1) == count,
+                "reusing integer scratch must not mutate an older dense publication");
+
+        VoxelPaletteStorage.BytePageBuilder bytes = new VoxelPaletteStorage.BytePageBuilder(count);
+        for (int index = 0; index < count; index++) {
+            bytes.set(index, (byte) (index % 5 + 1));
+        }
+        VoxelPaletteStorage.BytePage firstPackedBytes = bytes.build();
+        require(firstPackedBytes.retainedElements() < count, "low-cardinality byte page must palette-pack");
+        require(firstPackedBytes.get(0) == 1 && firstPackedBytes.get(count - 1) == 1,
+                "byte palette page must preserve first and last logical values");
+
+        bytes.reset();
+        bytes.reset();
+        VoxelPaletteStorage.BytePage emptyBytes = bytes.build();
+        require(emptyBytes.retainedElements() == 1 && emptyBytes.get(0) == 0,
+                "twice-reset byte builder must publish an empty singleton page");
+        require(firstPackedBytes.get(count - 1) == 1,
+                "byte builder reset must not mutate its previous packed publication");
+
+        bytes.reset();
+        for (int index = 0; index < count; index++) {
+            bytes.set(index, (byte) index);
+        }
+        VoxelPaletteStorage.BytePage denseBytes = bytes.build();
+        require(denseBytes.retainedElements() == count, "full byte palette must retain dense publication storage");
+        bytes.reset();
+        bytes.set(0, (byte) 99);
+        bytes.build();
+        require(denseBytes.get(0) == 0 && Byte.toUnsignedInt(denseBytes.get(count - 1)) == 255,
+                "reusing byte scratch must not mutate an older dense publication");
+    }
+
+    private static void sharesImmutableVoxelPagesAcrossBuildersAndThreads() {
+        int count = SectionVoxelSnapshot.BLOCKS_PER_SECTION;
+        VoxelPaletteStorage.IntPageBuilder firstBuilder = new VoxelPaletteStorage.IntPageBuilder(count);
+        VoxelPaletteStorage.IntPageBuilder secondBuilder = new VoxelPaletteStorage.IntPageBuilder(count);
+        for (int index = 0; index < count; index++) {
+            int value = index + 1;
+            firstBuilder.set(index, value);
+            secondBuilder.set(index, value);
+        }
+        VoxelPaletteStorage.IntPage first = firstBuilder.build();
+        VoxelPaletteStorage.IntPage second = secondBuilder.build();
+        require(first == second, "identical 4096-distinct publications must reuse immutable page identity");
+        require(first.retainedElements() == count && first.get(count - 1) == count,
+                "4096-distinct identity reuse must preserve the dense fallback exactly");
+
+        int geometryIndex = SectionBoundarySnapshot.geometrySampleIndex(-1, 5, 7);
+        SectionBoundarySnapshot.Builder baselineBuilder = SectionBoundarySnapshot.builder();
+        baselineBuilder.setBlockStateId(geometryIndex, 44);
+        SectionBoundarySnapshot baseline = baselineBuilder.build();
+        SectionBoundarySnapshot.Builder changedBuilder = SectionBoundarySnapshot.builder();
+        changedBuilder.setBlockStateId(geometryIndex, 44);
+        changedBuilder.setFluidAmount(geometryIndex, (byte) 7);
+        SectionBoundarySnapshot changed = changedBuilder.build();
+        require(baseline.sharedPageCount(changed) == 8,
+                "one dirty boundary lane must replace exactly one of nine immutable pages");
+
+        int threads = 6;
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        VoxelPaletteStorage.IntPage[] concurrent = new VoxelPaletteStorage.IntPage[threads];
+        AtomicInteger failures = new AtomicInteger();
+        List<Thread> workers = new ArrayList<>(threads);
+        for (int threadIndex = 0; threadIndex < threads; threadIndex++) {
+            final int resultIndex = threadIndex;
+            Thread worker = new Thread(() -> {
+                try {
+                    VoxelPaletteStorage.IntPageBuilder builder =
+                            new VoxelPaletteStorage.IntPageBuilder(count);
+                    for (int index = 0; index < count; index++) {
+                        builder.set(index, (index & 31) + 20_001);
+                    }
+                    ready.countDown();
+                    start.await();
+                    concurrent[resultIndex] = builder.build();
+                } catch (Throwable failure) {
+                    failures.incrementAndGet();
+                }
+            }, "voxel-page-publication-" + threadIndex);
+            workers.add(worker);
+            worker.start();
+        }
+        try {
+            require(ready.await(5, TimeUnit.SECONDS), "concurrent page builders did not reach publication");
+            start.countDown();
+            for (Thread worker : workers) {
+                worker.join(5_000L);
+                require(!worker.isAlive(), "concurrent page publication did not terminate");
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("concurrent page publication was interrupted", interrupted);
+        } finally {
+            start.countDown();
+        }
+        require(failures.get() == 0, "concurrent page publication failed");
+        for (int index = 1; index < concurrent.length; index++) {
+            require(concurrent[index] == concurrent[0],
+                    "concurrent identical publications must converge on one immutable identity");
+        }
+
+        VoxelPaletteStorage.IntPageBuilder exceptional = new VoxelPaletteStorage.IntPageBuilder(count);
+        try {
+            exceptional.set(count, 1);
+            throw new AssertionError("page builder accepted an out-of-range write");
+        } catch (IndexOutOfBoundsException expected) {
+            // A rejected write must leave the generation reusable.
+        }
+        exceptional.set(0, 91);
+        require(exceptional.build().get(0) == 91,
+                "rejected writes must not poison the next immutable publication");
     }
 
     private static void encodesSectionSnapshotsAsPaletteRle() {
@@ -2325,6 +2503,109 @@ public final class SceneDatabaseSelfTest {
         require(mesh.vertexPositions()[0] != 99, "mesh vertex accessor must not expose internal array");
     }
 
+    private static void buildsTriangleMeshDirectlyFromPrimitiveStaging() {
+        SectionKey key = new SectionKey(0, 0, 1);
+        int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        ids[SectionVoxelSnapshot.localBlockIndex(1, 1, 1)] = 5;
+        SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(key, ids, fluids, false, false);
+        SectionMesher mesher = new SectionMesher();
+        SectionMeshBuilder builder = new SectionMeshBuilder();
+
+        SectionTriangleMesh diagnosticMesh = builder.build(mesher.build(snapshot, 1, 1));
+        SectionTriangleMesh workerMesh = builder.build(mesher.stage(snapshot, SectionNeighborhood.empty(key)));
+
+        require(Arrays.equals(workerMesh.vertexPositions(), diagnosticMesh.vertexPositions()),
+                "primitive staging must preserve packed cube vertex positions");
+        require(Arrays.equals(workerMesh.indices(), diagnosticMesh.indices()),
+                "primitive staging must preserve triangle topology");
+        require(Arrays.equals(workerMesh.faceBlockStateIds(), diagnosticMesh.faceBlockStateIds()),
+                "primitive staging must preserve block material identities");
+        require(Arrays.equals(workerMesh.faceMapColors(), diagnosticMesh.faceMapColors()),
+                "primitive staging must preserve map-color lighting");
+        require(Arrays.equals(workerMesh.faceVertexLighting0(), diagnosticMesh.faceVertexLighting0())
+                        && Arrays.equals(workerMesh.faceVertexLighting1(), diagnosticMesh.faceVertexLighting1())
+                        && Arrays.equals(workerMesh.faceVertexLighting2(), diagnosticMesh.faceVertexLighting2())
+                        && Arrays.equals(workerMesh.faceVertexLighting3(), diagnosticMesh.faceVertexLighting3()),
+                "primitive staging must preserve all per-vertex lighting lanes");
+        require(Arrays.equals(workerMesh.faceTextureIds(), diagnosticMesh.faceTextureIds())
+                        && Arrays.equals(workerMesh.faceUv0(), diagnosticMesh.faceUv0())
+                        && Arrays.equals(workerMesh.faceUv1(), diagnosticMesh.faceUv1())
+                        && Arrays.equals(workerMesh.faceUv2(), diagnosticMesh.faceUv2())
+                        && Arrays.equals(workerMesh.faceUv3(), diagnosticMesh.faceUv3()),
+                "primitive staging must preserve texture and UV selection");
+    }
+
+    private static void workerMeshPublishesOneCompactMaterialIdentity() {
+        int opaqueLighting = VanillaQuadLighting.packVertex(32, 48, 0.75F);
+        int cutoutLighting = VanillaQuadLighting.packVertex(64, 80, 1.0F);
+        int fluidLighting = VanillaQuadLighting.packVertex(96, 112, 1.0F);
+        int visibleFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+        SectionFace opaqueFace = new SectionFace(
+                1, 1, 1, FaceDirection.POSITIVE_Z, 101, 0,
+                SectionVoxelSnapshot.packMapColorAndLight(0x224466, 3, 2), 4, visibleFlags, true,
+                opaqueLighting, opaqueLighting, opaqueLighting, opaqueLighting
+        );
+        SectionFace cutoutFace = new SectionFace(
+                2, 1, 1, FaceDirection.POSITIVE_Y, 102, 0,
+                SectionVoxelSnapshot.packMapColorAndLight(0x55AA33, 7, 1), 9, visibleFlags, true,
+                cutoutLighting, cutoutLighting, cutoutLighting, cutoutLighting
+        );
+        int fluidFlags = visibleFlags | SectionVoxelSnapshot.FLAG_LIQUID;
+        SectionFace fluidOverlayFace = new SectionFace(
+                3, 1, 1, FaceDirection.NEGATIVE_X, 103, 8,
+                SectionVoxelSnapshot.packMapColorAndLight(0x3366CC, 15, 0), 12, fluidFlags, true,
+                fluidLighting, fluidLighting, fluidLighting, fluidLighting
+        ).withFluidOverlay(true);
+        RtTextureCatalog.FaceTexture opaqueTexture = new RtTextureCatalog.FaceTexture(
+                21, 1, 2, 3, 4, false, -1, false, true
+        );
+        RtTextureCatalog.FaceTexture cutoutTexture = new RtTextureCatalog.FaceTexture(
+                22, 5, 6, 7, 8, false, -1, true, true
+        );
+        RtTextureCatalog.FaceTexture fluidTexture = new RtTextureCatalog.FaceTexture(
+                23, 9, 10, 11, 12, true, false, true
+        );
+        RtTextureCatalog.FaceTexture overlayTexture = new RtTextureCatalog.FaceTexture(
+                24, 13, 14, 15, 16, true, false, true
+        );
+        SectionTriangleMesh mesh = new SectionMeshBuilder(
+                ignored -> RtTextureCatalog.ModelQuads.generatedFaceFallback(),
+                (blockStateId, ignoredDirection) -> blockStateId == 102 ? cutoutTexture : opaqueTexture,
+                (ignoredBlockStateId, ignoredDirection, ignoredAmount, ignoredFlowing, overlay) ->
+                        overlay ? overlayTexture : fluidTexture
+        ).build(new SectionGeometrySnapshot(
+                new SectionKey(9, 3, 10),
+                List.of(opaqueFace, cutoutFace, fluidOverlayFace),
+                1,
+                1
+        ));
+
+        RtSceneMaterialTable.SectionMaterial workerPublication = mesh.packedMaterialPublication();
+        require(workerPublication != null && !workerPublication.meshBackedPublication(),
+                "production mesh workers must seal one compact publication before queue handoff");
+        require(RtSceneMaterialTable.SectionMaterial.fromMesh(mesh) == workerPublication,
+                "material admission must share the worker publication identity without repacking");
+        require(workerPublication.detachedPublication() == workerPublication,
+                "stable material slots must reuse the same already-detached worker publication");
+        require(workerPublication.matchesMesh(mesh),
+                "worker packing must preserve every face field consumed by material matching");
+        require(workerPublication.secondGeometryFaceOffset() == 2,
+                "opaque and fluid faces must precede cutout faces in BLAS primitive order");
+        int[] records = workerPublication.faceRecords();
+        require(records[0] == 101 && records[12] == 103 && records[24] == 102,
+                "compact worker records must follow opaque-then-cutout geometry order");
+        require((records[12 + 1] & 0xFF) == 8
+                        && ((records[12 + 1] >>> 16) & 0xFF) == 12
+                        && (records[12 + 3] & 0x3FFF_FFFF) == 24,
+                "fluid amount, light emission, and overlay texture must survive worker packing");
+        require((records[24 + 3] & 0x4000_0000) != 0,
+                "cutout classification must survive worker packing for any-hit geometry");
+        require(records[8] == opaqueLighting && records[20] == fluidLighting && records[32] == cutoutLighting,
+                "per-face vertex lighting must remain aligned after opaque/cutout reordering");
+    }
+
     private static void keepsBakedModelLightingDirectionsWhenCubeFacesAreCulled() {
         SectionKey key = new SectionKey(0, 0, 0);
         int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
@@ -3250,6 +3531,20 @@ public final class SceneDatabaseSelfTest {
 
         SectionMeshCache cache = new SectionMeshCache();
         cache.applyPrepared(meshes, Set.of(), false);
+
+        PackedSectionMembership eligiblePublication = PackedSectionMembership.canonicalDistinct(
+                List.of(first, second)
+        );
+        require(SectionMeshCache.immutableBackfillMembership(eligiblePublication) == eligiblePublication,
+                "backfill must retain a generation-owned packed membership identity");
+        require(SectionMeshCache.immutableBackfillMembership(Set.of(second)) != eligiblePublication,
+                "changed backfill membership must publish a different immutable identity");
+        try {
+            SectionMeshCache.immutableBackfillMembership(List.of(first, first));
+            throw new AssertionError("external backfill collections must reject duplicate coordinates");
+        } catch (IllegalArgumentException expected) {
+            // Expected: compatibility collections retain full membership validation.
+        }
 
         SectionMeshCache.BackfillBatch excludingFirst = cache.snapshotRenderableBackfill(
                 Set.of(first),

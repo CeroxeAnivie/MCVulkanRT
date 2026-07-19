@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * swap-interval tweaks through render code.</p>
  */
 public final class MinecraftFramePacingPolicy {
+    private static final int HIGH_FPS_BENCHMARK_MINIMUM = 500;
     public static final String FORCE_IMMEDIATE_PRESENT_PROPERTY =
             "mcvulkanrt.framePacing.forceImmediatePresent";
     public static final String FORCE_SWAP_INTERVAL_ZERO_PROPERTY =
@@ -183,7 +184,7 @@ public final class MinecraftFramePacingPolicy {
 
     public static boolean smokeHighFpsBenchmarkEnabled() {
         return RendererCore.renderReplacementEnabled()
-                && frameLimitOverride(SMOKE_FRAME_LIMIT_OVERRIDE_PROPERTY) >= 1_000;
+                && frameLimitOverride(SMOKE_FRAME_LIMIT_OVERRIDE_PROPERTY) >= HIGH_FPS_BENCHMARK_MINIMUM;
     }
 
     public static boolean highFpsModeEnabled() {

@@ -25,15 +25,24 @@ public final class SectionBoundarySnapshot {
     private static final int GEOMETRY_SAMPLE_COUNT = shellSampleCount(GEOMETRY_INDICES);
     private static final int LIGHT_SAMPLE_COUNT = shellSampleCount(LIGHT_INDICES);
 
-    private final int[] blockStateIds;
-    private final int[] fluidBlockStateIds;
-    private final int[] fluidTypeIds;
-    private final byte[] fluidAmounts;
-    private final byte[] geometryMaterialFlags;
-    private final int[] packedMapColors;
-    private final byte[] lightEmissions;
-    private final byte[] lightMaterialFlags;
-    private final byte[] shadeBrightnesses;
+    private final VoxelPaletteStorage.IntPage blockStateIds;
+    private final VoxelPaletteStorage.IntPage fluidBlockStateIds;
+    private final VoxelPaletteStorage.IntPage fluidTypeIds;
+    private final VoxelPaletteStorage.BytePage fluidAmounts;
+    private final VoxelPaletteStorage.BytePage geometryMaterialFlags;
+    private final VoxelPaletteStorage.IntPage packedMapColors;
+    private final VoxelPaletteStorage.BytePage lightEmissions;
+    private final VoxelPaletteStorage.BytePage lightMaterialFlags;
+    private final VoxelPaletteStorage.BytePage shadeBrightnesses;
+
+    /**
+     * Starts a one-shot packed boundary publication. The builder is the
+     * production ingress path; public array construction retains defensive-copy
+     * semantics for codecs and tests.
+     */
+    public static Builder builder() {
+        return new Builder();
+    }
 
     public SectionBoundarySnapshot(
             int[] blockStateIds,
@@ -46,23 +55,137 @@ public final class SectionBoundarySnapshot {
             byte[] lightMaterialFlags,
             byte[] shadeBrightnesses
     ) {
-        this.blockStateIds = compressedCopy(blockStateIds, GEOMETRY_SAMPLE_COUNT, "blockStateIds");
-        this.fluidBlockStateIds = compressedCopy(
-                fluidBlockStateIds, GEOMETRY_SAMPLE_COUNT, "fluidBlockStateIds"
+        this(
+                VoxelPaletteStorage.copyIntPage(blockStateIds, GEOMETRY_SAMPLE_COUNT, "blockStateIds"),
+                VoxelPaletteStorage.copyIntPage(fluidBlockStateIds, GEOMETRY_SAMPLE_COUNT, "fluidBlockStateIds"),
+                VoxelPaletteStorage.copyIntPage(fluidTypeIds, GEOMETRY_SAMPLE_COUNT, "fluidTypeIds"),
+                VoxelPaletteStorage.copyBytePage(fluidAmounts, GEOMETRY_SAMPLE_COUNT, "fluidAmounts"),
+                VoxelPaletteStorage.copyBytePage(
+                        geometryMaterialFlags, GEOMETRY_SAMPLE_COUNT, "geometryMaterialFlags"
+                ),
+                VoxelPaletteStorage.copyIntPage(packedMapColors, LIGHT_SAMPLE_COUNT, "packedMapColors"),
+                VoxelPaletteStorage.copyBytePage(lightEmissions, LIGHT_SAMPLE_COUNT, "lightEmissions"),
+                VoxelPaletteStorage.copyBytePage(lightMaterialFlags, LIGHT_SAMPLE_COUNT, "lightMaterialFlags"),
+                VoxelPaletteStorage.copyBytePage(shadeBrightnesses, LIGHT_SAMPLE_COUNT, "shadeBrightnesses")
         );
-        this.fluidTypeIds = compressedCopy(fluidTypeIds, GEOMETRY_SAMPLE_COUNT, "fluidTypeIds");
-        this.fluidAmounts = compressedCopy(fluidAmounts, GEOMETRY_SAMPLE_COUNT, "fluidAmounts");
-        this.geometryMaterialFlags = compressedCopy(
-                geometryMaterialFlags, GEOMETRY_SAMPLE_COUNT, "geometryMaterialFlags"
-        );
-        this.packedMapColors = compressedCopy(packedMapColors, LIGHT_SAMPLE_COUNT, "packedMapColors");
-        this.lightEmissions = compressedCopy(lightEmissions, LIGHT_SAMPLE_COUNT, "lightEmissions");
-        this.lightMaterialFlags = compressedCopy(
-                lightMaterialFlags, LIGHT_SAMPLE_COUNT, "lightMaterialFlags"
-        );
-        this.shadeBrightnesses = compressedCopy(
-                shadeBrightnesses, LIGHT_SAMPLE_COUNT, "shadeBrightnesses"
-        );
+    }
+
+    public static final class Builder {
+        private final VoxelPaletteStorage.IntPageBuilder blockStateIds =
+                new VoxelPaletteStorage.IntPageBuilder(GEOMETRY_SAMPLE_COUNT);
+        private final VoxelPaletteStorage.IntPageBuilder fluidBlockStateIds =
+                new VoxelPaletteStorage.IntPageBuilder(GEOMETRY_SAMPLE_COUNT);
+        private final VoxelPaletteStorage.IntPageBuilder fluidTypeIds =
+                new VoxelPaletteStorage.IntPageBuilder(GEOMETRY_SAMPLE_COUNT);
+        private final VoxelPaletteStorage.BytePageBuilder fluidAmounts =
+                new VoxelPaletteStorage.BytePageBuilder(GEOMETRY_SAMPLE_COUNT);
+        private final VoxelPaletteStorage.BytePageBuilder geometryMaterialFlags =
+                new VoxelPaletteStorage.BytePageBuilder(GEOMETRY_SAMPLE_COUNT);
+        private final VoxelPaletteStorage.IntPageBuilder packedMapColors =
+                new VoxelPaletteStorage.IntPageBuilder(LIGHT_SAMPLE_COUNT);
+        private final VoxelPaletteStorage.BytePageBuilder lightEmissions =
+                new VoxelPaletteStorage.BytePageBuilder(LIGHT_SAMPLE_COUNT);
+        private final VoxelPaletteStorage.BytePageBuilder lightMaterialFlags =
+                new VoxelPaletteStorage.BytePageBuilder(LIGHT_SAMPLE_COUNT);
+        private final VoxelPaletteStorage.BytePageBuilder shadeBrightnesses =
+                new VoxelPaletteStorage.BytePageBuilder(LIGHT_SAMPLE_COUNT);
+        private boolean built;
+
+        private Builder() {
+        }
+
+        public void setBlockStateId(int index, int value) {
+            blockStateIds.set(index, value);
+        }
+
+        public void setFluidBlockStateId(int index, int value) {
+            fluidBlockStateIds.set(index, value);
+        }
+
+        public void setFluidTypeId(int index, int value) {
+            fluidTypeIds.set(index, value);
+        }
+
+        public void setFluidAmount(int index, byte value) {
+            fluidAmounts.set(index, value);
+        }
+
+        public void setGeometryMaterialFlags(int index, byte value) {
+            geometryMaterialFlags.set(index, value);
+        }
+
+        public void setPackedMapColor(int index, int value) {
+            packedMapColors.set(index, value);
+        }
+
+        public void setLightEmission(int index, byte value) {
+            lightEmissions.set(index, value);
+        }
+
+        public void setLightMaterialFlags(int index, byte value) {
+            lightMaterialFlags.set(index, value);
+        }
+
+        public void setShadeBrightness(int index, byte value) {
+            shadeBrightnesses.set(index, value);
+        }
+
+        public SectionBoundarySnapshot build() {
+            if (built) {
+                throw new IllegalStateException("boundary builder already published");
+            }
+            built = true;
+            return new SectionBoundarySnapshot(
+                    blockStateIds.build(),
+                    fluidBlockStateIds.build(),
+                    fluidTypeIds.build(),
+                    fluidAmounts.build(),
+                    geometryMaterialFlags.build(),
+                    packedMapColors.build(),
+                    lightEmissions.build(),
+                    lightMaterialFlags.build(),
+                    shadeBrightnesses.build()
+            );
+        }
+
+        /**
+         * Rewinds worker-local boundary staging. Published pages are immutable and detached
+         * from this scratch, so repeated resets cannot mutate an earlier snapshot.
+         */
+        public void reset() {
+            blockStateIds.reset();
+            fluidBlockStateIds.reset();
+            fluidTypeIds.reset();
+            fluidAmounts.reset();
+            geometryMaterialFlags.reset();
+            packedMapColors.reset();
+            lightEmissions.reset();
+            lightMaterialFlags.reset();
+            shadeBrightnesses.reset();
+            built = false;
+        }
+    }
+
+    private SectionBoundarySnapshot(
+            VoxelPaletteStorage.IntPage blockStateIds,
+            VoxelPaletteStorage.IntPage fluidBlockStateIds,
+            VoxelPaletteStorage.IntPage fluidTypeIds,
+            VoxelPaletteStorage.BytePage fluidAmounts,
+            VoxelPaletteStorage.BytePage geometryMaterialFlags,
+            VoxelPaletteStorage.IntPage packedMapColors,
+            VoxelPaletteStorage.BytePage lightEmissions,
+            VoxelPaletteStorage.BytePage lightMaterialFlags,
+            VoxelPaletteStorage.BytePage shadeBrightnesses
+    ) {
+        this.blockStateIds = blockStateIds;
+        this.fluidBlockStateIds = fluidBlockStateIds;
+        this.fluidTypeIds = fluidTypeIds;
+        this.fluidAmounts = fluidAmounts;
+        this.geometryMaterialFlags = geometryMaterialFlags;
+        this.packedMapColors = packedMapColors;
+        this.lightEmissions = lightEmissions;
+        this.lightMaterialFlags = lightMaterialFlags;
+        this.shadeBrightnesses = shadeBrightnesses;
     }
 
     public static int geometrySampleCount() {
@@ -90,68 +213,79 @@ public final class SectionBoundarySnapshot {
     }
 
     public int blockStateIdAt(int x, int y, int z) {
-        return intValueAt(blockStateIds, GEOMETRY_SAMPLE_COUNT, geometrySampleIndex(x, y, z));
+        return blockStateIds.get(geometrySampleIndex(x, y, z));
     }
 
     public int fluidBlockStateIdAt(int x, int y, int z) {
-        return intValueAt(fluidBlockStateIds, GEOMETRY_SAMPLE_COUNT, geometrySampleIndex(x, y, z));
+        return fluidBlockStateIds.get(geometrySampleIndex(x, y, z));
     }
 
     public int fluidTypeIdAt(int x, int y, int z) {
-        return intValueAt(fluidTypeIds, GEOMETRY_SAMPLE_COUNT, geometrySampleIndex(x, y, z));
+        return fluidTypeIds.get(geometrySampleIndex(x, y, z));
     }
 
     public int fluidAmountAt(int x, int y, int z) {
-        return Byte.toUnsignedInt(byteValueAt(fluidAmounts, GEOMETRY_SAMPLE_COUNT, geometrySampleIndex(x, y, z)));
+        return Byte.toUnsignedInt(fluidAmounts.get(geometrySampleIndex(x, y, z)));
     }
 
     public int geometryMaterialFlagsAt(int x, int y, int z) {
-        return Byte.toUnsignedInt(byteValueAt(
-                geometryMaterialFlags, GEOMETRY_SAMPLE_COUNT, geometrySampleIndex(x, y, z)
-        ));
+        return Byte.toUnsignedInt(geometryMaterialFlags.get(geometrySampleIndex(x, y, z)));
     }
 
     public int packedMapColorAt(int x, int y, int z) {
-        return intValueAt(packedMapColors, LIGHT_SAMPLE_COUNT, lightSampleIndex(x, y, z));
+        return packedMapColors.get(lightSampleIndex(x, y, z));
     }
 
     public int lightEmissionAt(int x, int y, int z) {
-        return Byte.toUnsignedInt(byteValueAt(lightEmissions, LIGHT_SAMPLE_COUNT, lightSampleIndex(x, y, z)));
+        return Byte.toUnsignedInt(lightEmissions.get(lightSampleIndex(x, y, z)));
     }
 
     public int lightMaterialFlagsAt(int x, int y, int z) {
-        return Byte.toUnsignedInt(byteValueAt(
-                lightMaterialFlags, LIGHT_SAMPLE_COUNT, lightSampleIndex(x, y, z)
-        ));
+        return Byte.toUnsignedInt(lightMaterialFlags.get(lightSampleIndex(x, y, z)));
     }
 
     public int shadeBrightnessAt(int x, int y, int z) {
-        return Byte.toUnsignedInt(byteValueAt(
-                shadeBrightnesses, LIGHT_SAMPLE_COUNT, lightSampleIndex(x, y, z)
-        ));
+        return Byte.toUnsignedInt(shadeBrightnesses.get(lightSampleIndex(x, y, z)));
     }
 
     public boolean hasSameContent(SectionBoundarySnapshot other) {
         return other != null
-                && logicalEquals(blockStateIds, other.blockStateIds, GEOMETRY_SAMPLE_COUNT)
-                && logicalEquals(fluidBlockStateIds, other.fluidBlockStateIds, GEOMETRY_SAMPLE_COUNT)
-                && logicalEquals(fluidTypeIds, other.fluidTypeIds, GEOMETRY_SAMPLE_COUNT)
-                && logicalEquals(fluidAmounts, other.fluidAmounts, GEOMETRY_SAMPLE_COUNT)
-                && logicalEquals(geometryMaterialFlags, other.geometryMaterialFlags, GEOMETRY_SAMPLE_COUNT)
-                && logicalEquals(packedMapColors, other.packedMapColors, LIGHT_SAMPLE_COUNT)
-                && logicalEquals(lightEmissions, other.lightEmissions, LIGHT_SAMPLE_COUNT)
-                && logicalEquals(lightMaterialFlags, other.lightMaterialFlags, LIGHT_SAMPLE_COUNT)
-                && logicalEquals(shadeBrightnesses, other.shadeBrightnesses, LIGHT_SAMPLE_COUNT);
+                && blockStateIds.hasSameContent(other.blockStateIds)
+                && fluidBlockStateIds.hasSameContent(other.fluidBlockStateIds)
+                && fluidTypeIds.hasSameContent(other.fluidTypeIds)
+                && fluidAmounts.hasSameContent(other.fluidAmounts)
+                && geometryMaterialFlags.hasSameContent(other.geometryMaterialFlags)
+                && packedMapColors.hasSameContent(other.packedMapColors)
+                && lightEmissions.hasSameContent(other.lightEmissions)
+                && lightMaterialFlags.hasSameContent(other.lightMaterialFlags)
+                && shadeBrightnesses.hasSameContent(other.shadeBrightnesses);
     }
 
     public long estimatedRetainedBytes() {
         return Integer.BYTES * (long) (
-                blockStateIds.length + fluidBlockStateIds.length + fluidTypeIds.length + packedMapColors.length
-        ) + fluidAmounts.length
-                + geometryMaterialFlags.length
-                + lightEmissions.length
-                + lightMaterialFlags.length
-                + shadeBrightnesses.length;
+                blockStateIds.retainedElements() + fluidBlockStateIds.retainedElements()
+                        + fluidTypeIds.retainedElements() + packedMapColors.retainedElements()
+        ) + fluidAmounts.retainedElements()
+                + geometryMaterialFlags.retainedElements()
+                + lightEmissions.retainedElements()
+                + lightMaterialFlags.retainedElements()
+                + shadeBrightnesses.retainedElements();
+    }
+
+    int sharedPageCount(SectionBoundarySnapshot other) {
+        if (other == null) {
+            return 0;
+        }
+        int shared = blockStateIds == other.blockStateIds ? 1 : 0;
+        shared += fluidBlockStateIds == other.fluidBlockStateIds ? 1 : 0;
+        shared += fluidTypeIds == other.fluidTypeIds ? 1 : 0;
+        shared += fluidAmounts == other.fluidAmounts ? 1 : 0;
+        shared += geometryMaterialFlags == other.geometryMaterialFlags ? 1 : 0;
+        shared += packedMapColors == other.packedMapColors ? 1 : 0;
+        shared += lightEmissions == other.lightEmissions ? 1 : 0;
+        shared += lightMaterialFlags == other.lightMaterialFlags ? 1 : 0;
+        shared += shadeBrightnesses == other.shadeBrightnesses ? 1 : 0;
+        return shared;
     }
 
     private static int[] createShellIndices(int minimum, int maximum) {
@@ -277,27 +411,4 @@ public final class SectionBoundarySnapshot {
                 && z >= CENTER_MIN && z <= CENTER_MAX;
     }
 
-    private static int[] compressedCopy(int[] source, int expectedLength, String name) {
-        return VoxelPaletteStorage.freezeInts(source, expectedLength, name);
-    }
-
-    private static byte[] compressedCopy(byte[] source, int expectedLength, String name) {
-        return VoxelPaletteStorage.freezeBytes(source, expectedLength, name);
-    }
-
-    private static int intValueAt(int[] values, int logicalLength, int index) {
-        return VoxelPaletteStorage.intAt(values, logicalLength, index);
-    }
-
-    private static byte byteValueAt(byte[] values, int logicalLength, int index) {
-        return VoxelPaletteStorage.byteAt(values, logicalLength, index);
-    }
-
-    private static boolean logicalEquals(int[] left, int[] right, int count) {
-        return VoxelPaletteStorage.logicalIntsEqual(left, right, count);
-    }
-
-    private static boolean logicalEquals(byte[] left, byte[] right, int count) {
-        return VoxelPaletteStorage.logicalBytesEqual(left, right, count);
-    }
 }

@@ -3,15 +3,14 @@ package top.ceroxe.mcvulkanrt.renderer.rt.acceleration;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.core.SectionPos;
 import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
+import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 
-import java.util.AbstractSet;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -22,12 +21,11 @@ import java.util.Set;
 /**
  * Stateful Base/FarField admission for persistent section BLAS resources.
  *
- * <p>The resident scene is deliberately not the active ray tracing scene. Base
- * keeps the nearest full-detail sections, while FarField groups the remainder
- * into distance-scaled cells that can later own independent proxy BLASes and
- * material slots. A retention margin keeps instances near a capacity boundary
- * stable across small camera movements instead of rebuilding the TLAS every
- * time two equally distant sections exchange rank.</p>
+ * <p>The resident scene is deliberately not the active ray tracing scene. Production persistent
+ * coverage assigns Base and FarField topology from stable resource membership; camera state only
+ * prioritizes missing work outside this owner. Compatibility admission can still rank a
+ * view-owned scene by distance. This separation prevents camera motion from rewriting TLAS slots
+ * that remain backed by the same immutable BLAS generation.</p>
  */
 public final class RtSectionInstanceAdmission {
     private static final int NEAR_FAR_FIELD_SPAN = 2;
@@ -45,6 +43,7 @@ public final class RtSectionInstanceAdmission {
     private int baseCapacityHighWater;
     private int farFieldCellHighWater;
     private Set<SectionKey> retainedBaseSections = Set.of();
+    private final LongOpenHashSet baseSelectionScratch = new LongOpenHashSet();
     private Set<FarFieldCellKey> retainedFarFieldCells = Set.of();
     /*
      * The renderer publishes source and completed-BLAS membership revisions.
@@ -64,12 +63,17 @@ public final class RtSectionInstanceAdmission {
      * admission.  These immutable snapshots are therefore both the allocation
      * fix and the renderer/submission lifetime boundary.
      */
-    private Set<SectionKey> cachedResidentSections = Set.of();
-    private Set<SectionKey> cachedBaseAvailableSections = Set.of();
+    private PackedSectionMembership cachedResidentSections = PackedSectionMembership.empty();
+    private PackedSectionMembership cachedBaseAvailableSections = PackedSectionMembership.empty();
+    private MembershipSnapshot cachedMembershipSnapshot =
+            new MembershipSnapshot(cachedResidentSections, cachedBaseAvailableSections);
     private long cachedResidentSnapshotRevision = -1L;
     private long cachedBaseAvailabilitySnapshotRevision = -1L;
     private long cachedMembershipSnapshotHits;
     private long cachedMembershipSnapshotMisses;
+    private boolean cachedSubsetRelationValidated;
+    private long fullMembershipValidations;
+    private long deltaMembershipValidations;
     /*
      * A sampled JFR stack proves only that a caller entered the planner. These
      * counters make the ownership result explicit: invocation, immutable-plan
@@ -145,7 +149,7 @@ public final class RtSectionInstanceAdmission {
          * not own a membership revision.  It deliberately does not cache:
          * a mutable Collection can change without any observable token.
          */
-        return buildPlan(viewState, residentSectionKeys, baseAvailableSectionKeys);
+        return buildPlan(viewState, residentSectionKeys, baseAvailableSectionKeys, false);
     }
 
     public synchronized Admission plan(
@@ -169,7 +173,7 @@ public final class RtSectionInstanceAdmission {
                 residentMembershipRevision,
                 baseAvailabilityRevision
         );
-        int baseCapacity = effectiveBaseCapacity(viewState);
+        int baseCapacity = effectiveBaseCapacity(viewState, membership.residentSections().size());
         boolean viewSensitive = viewAffectsAdmission(
                 viewState,
                 membership.residentSections(),
@@ -191,7 +195,8 @@ public final class RtSectionInstanceAdmission {
                 viewState,
                 membership.residentSections(),
                 membership.baseAvailableSections(),
-                baseCapacity
+                baseCapacity,
+                true
         );
         cachedAdmission = admission;
         cachedResidentMembershipRevision = residentMembershipRevision;
@@ -207,11 +212,21 @@ public final class RtSectionInstanceAdmission {
             Collection<SectionKey> residentSectionKeys,
             Collection<SectionKey> baseAvailableSectionKeys
     ) {
+        return buildPlan(viewState, residentSectionKeys, baseAvailableSectionKeys, false);
+    }
+
+    private Admission buildPlan(
+            RendererViewState viewState,
+            Collection<SectionKey> residentSectionKeys,
+            Collection<SectionKey> baseAvailableSectionKeys,
+            boolean membershipRelationValidated
+    ) {
         return buildPlan(
                 Objects.requireNonNull(viewState, "viewState"),
                 Objects.requireNonNull(residentSectionKeys, "residentSectionKeys"),
                 Objects.requireNonNull(baseAvailableSectionKeys, "baseAvailableSectionKeys"),
-                effectiveBaseCapacity(viewState)
+                effectiveBaseCapacity(viewState, residentSectionKeys.size()),
+                membershipRelationValidated
         );
     }
 
@@ -219,25 +234,25 @@ public final class RtSectionInstanceAdmission {
             RendererViewState viewState,
             Collection<SectionKey> residentSectionKeys,
             Collection<SectionKey> baseAvailableSectionKeys,
-            int baseCapacity
+            int baseCapacity,
+            boolean membershipRelationValidated
     ) {
         planBuilds++;
         Set<SectionKey> residentSections = sectionSet(residentSectionKeys);
         Set<SectionKey> baseAvailableSections = sectionSet(baseAvailableSectionKeys);
-        if (!residentSections.containsAll(baseAvailableSections)) {
+        if (!membershipRelationValidated && !residentSections.containsAll(baseAvailableSections)) {
             throw new IllegalArgumentException("Base-available sections must be resident source sections");
         }
+        boolean completeBaseCoverage = residentSections.size() == baseAvailableSections.size();
         if (!viewState.authoritative()) {
-            List<SectionKey> allResident = baseAvailableSections.stream()
-                    .sorted(stableSectionOrder())
-                    .toList();
-            retainedBaseSections = Set.copyOf(allResident);
+            List<SectionKey> allResident = stableSectionList(baseAvailableSections);
+            retainedBaseSections = PackedSectionMembership.copyOf(allResident);
             retainedFarFieldCells = Set.of();
-            return new Admission(allResident, List.of(), allResident.size(), 0);
+            return Admission.trusted(allResident, List.of(), allResident.size(), 0);
         }
         if (!persistentResidentCoverage
                 && residentSections.size() <= baseCapacity
-                && baseAvailableSections.containsAll(residentSections)) {
+                && completeBaseCoverage) {
             /*
              * UE5 GPUScene keeps persistent primitives resident and treats view
              * relevance as a consumer-side selection. Rebuilding the TLAS from
@@ -246,12 +261,10 @@ public final class RtSectionInstanceAdmission {
              * Keep the complete resident set in stable section order; only real
              * section residency changes may alter this compact TLAS.
              */
-            List<SectionKey> allResident = residentSections.stream()
-                    .sorted(stableSectionOrder())
-                    .toList();
-            retainedBaseSections = Set.copyOf(allResident);
+            List<SectionKey> allResident = stableSectionList(residentSections);
+            retainedBaseSections = PackedSectionMembership.copyOf(allResident);
             retainedFarFieldCells = Set.of();
-            return new Admission(allResident, List.of(), allResident.size(), 0);
+            return Admission.trusted(allResident, List.of(), allResident.size(), 0);
         }
 
         if (persistentResidentCoverage && residentSections.size() <= baseCapacity) {
@@ -264,11 +277,9 @@ public final class RtSectionInstanceAdmission {
              * canonical order and use FarField only as temporary coverage for
              * source sections whose exact BLAS is still building.
              */
-            List<SectionKey> baseSections = baseAvailableSections.stream()
-                    .sorted(stableSectionOrder())
-                    .toList();
+            List<SectionKey> baseSections = stableSectionList(baseAvailableSections);
             Set<SectionKey> baseSet = baseAvailableSections;
-            if (baseSet.containsAll(residentSections)) {
+            if (completeBaseCoverage) {
                 /*
                  * Every resident primitive already has an exact Base slot.
                  * Its active TLAS identity is therefore independent from the
@@ -279,14 +290,11 @@ public final class RtSectionInstanceAdmission {
                  */
                 retainedBaseSections = baseSet;
                 retainedFarFieldCells = Set.of();
-                return new Admission(baseSections, List.of(), residentSections.size(), 0);
+                return Admission.trusted(baseSections, List.of(), residentSections.size(), 0);
             }
-            List<SectionKey> rankedResidentSections = rankVisibleSections(
-                    viewState,
-                    List.copyOf(residentSections)
-            );
+            List<SectionKey> rankedResidentSections = stableSectionList(residentSections);
             List<FarFieldCell> farFieldCells = selectFarFieldCellsWithRetention(
-                    buildFarFieldCells(viewState, rankedResidentSections, baseSet)
+                    buildFarFieldCells(RendererViewState.allResident(), rankedResidentSections, baseSet)
             );
             int coveredSections = baseSections.size();
             for (FarFieldCell cell : farFieldCells) {
@@ -296,7 +304,7 @@ public final class RtSectionInstanceAdmission {
             retainedFarFieldCells = farFieldCells.stream()
                     .map(FarFieldCell::key)
                     .collect(java.util.stream.Collectors.toUnmodifiableSet());
-            return new Admission(
+            return Admission.trusted(
                     baseSections,
                     farFieldCells,
                     residentSections.size(),
@@ -305,7 +313,7 @@ public final class RtSectionInstanceAdmission {
         }
 
         List<SectionKey> coverageSections = persistentResidentCoverage
-                ? rankVisibleSections(viewState, List.copyOf(residentSections))
+                ? stableSectionList(residentSections)
                 : visibleResidentSections(viewState, residentSections);
         if (coverageSections.isEmpty()) {
             retainedBaseSections = Set.of();
@@ -313,21 +321,30 @@ public final class RtSectionInstanceAdmission {
             return Admission.empty();
         }
 
-        List<SectionKey> rankedSections = rankVisibleSections(viewState, coverageSections);
+        List<SectionKey> rankedSections = persistentResidentCoverage
+                ? coverageSections
+                : rankVisibleSections(viewState, coverageSections);
         List<SectionKey> rankedBaseCandidates = persistentResidentCoverage
-                ? rankVisibleSections(viewState, List.copyOf(baseAvailableSections))
+                ? stableSectionList(baseAvailableSections)
                 : rankedSections;
-        List<SectionKey> rankedBaseAvailableSections = rankedBaseCandidates.stream()
-                .filter(baseAvailableSections::contains)
-                .toList();
+        List<SectionKey> rankedBaseAvailableSections = persistentResidentCoverage
+                ? rankedBaseCandidates
+                : rankedBaseCandidates.stream().filter(baseAvailableSections::contains).toList();
         List<SectionKey> baseSections = selectWithRetention(
                 rankedBaseAvailableSections,
                 retainedBaseSections,
                 baseCapacity,
                 retentionMargin
         );
-        Set<SectionKey> baseSet = Set.copyOf(baseSections);
-        List<FarFieldCell> rankedFarFieldCells = buildFarFieldCells(viewState, rankedSections, baseSet);
+        PackedSectionMembership previousBase = retainedBaseSections instanceof PackedSectionMembership packed
+                ? packed
+                : PackedSectionMembership.empty();
+        Set<SectionKey> baseSet = PackedSectionMembership.copyOf(baseSections, previousBase);
+        List<FarFieldCell> rankedFarFieldCells = buildFarFieldCells(
+                persistentResidentCoverage ? RendererViewState.allResident() : viewState,
+                rankedSections,
+                baseSet
+        );
         List<FarFieldCell> farFieldCells = selectFarFieldCellsWithRetention(rankedFarFieldCells);
 
         int coveredSections = baseSections.size();
@@ -338,7 +355,7 @@ public final class RtSectionInstanceAdmission {
         retainedFarFieldCells = farFieldCells.stream()
                 .map(FarFieldCell::key)
                 .collect(java.util.stream.Collectors.toUnmodifiableSet());
-        return new Admission(
+        return Admission.trusted(
                 baseSections,
                 farFieldCells,
                 coverageSections.size(),
@@ -347,10 +364,9 @@ public final class RtSectionInstanceAdmission {
     }
 
     /**
-     * Returns whether camera/frustum data can change the active instance
-     * topology for the supplied resident source set.  Callers use this to keep
-     * a persistent Base-only snapshot across view publications; source,
-     * geometry and material revisions remain independently invalidating.
+     * Returns whether camera/frustum data owns active instance topology for this planner.
+     * Persistent resident coverage always returns false; its resource publications are the only
+     * topology authority, including while exact BLASes are still warming up.
      */
     public synchronized boolean viewAffectsAdmission(
             RendererViewState viewState,
@@ -362,7 +378,7 @@ public final class RtSectionInstanceAdmission {
                 viewState,
                 residentSectionKeys,
                 residentSectionKeys,
-                effectiveBaseCapacity(viewState)
+                effectiveBaseCapacity(viewState, residentSectionKeys.size())
         );
     }
 
@@ -378,7 +394,7 @@ public final class RtSectionInstanceAdmission {
                 viewState,
                 residentSectionKeys,
                 baseAvailableSectionKeys,
-                effectiveBaseCapacity(viewState)
+                effectiveBaseCapacity(viewState, residentSectionKeys.size())
         );
     }
 
@@ -391,13 +407,17 @@ public final class RtSectionInstanceAdmission {
         if (!viewState.authoritative()) {
             return false;
         }
-        /*
-         * Even below the exact-slot capacity, incomplete BLAS availability
-         * produces camera-ranked FarField cells.  Treating that warm-up state
-         * as view-independent reused a stale proxy plan after rotation.
-         */
+        if (persistentResidentCoverage) {
+            /*
+             * Persistent GPU-scene ownership makes camera data a scheduling
+             * hint, not an instance-topology owner. Missing exact BLASes use
+             * stable spatial proxy cells until their resource revision
+             * advances; rotating the camera cannot regroup those cells.
+             */
+            return false;
+        }
         return residentSectionKeys.size() > baseCapacity
-                || !baseAvailableSectionKeys.containsAll(residentSectionKeys);
+                || baseAvailableSectionKeys.size() != residentSectionKeys.size();
     }
 
     synchronized int baseCapacityHighWater() {
@@ -420,6 +440,14 @@ public final class RtSectionInstanceAdmission {
         return cachedMembershipSnapshotMisses;
     }
 
+    synchronized long fullMembershipValidations() {
+        return fullMembershipValidations;
+    }
+
+    synchronized long deltaMembershipValidations() {
+        return deltaMembershipValidations;
+    }
+
     synchronized long planInvocations() {
         return planInvocations;
     }
@@ -437,28 +465,60 @@ public final class RtSectionInstanceAdmission {
         boolean residentStable = cachedResidentSnapshotRevision == residentMembershipRevision;
         boolean baseAvailableStable = cachedBaseAvailabilitySnapshotRevision == baseAvailabilityRevision;
         if (residentStable && baseAvailableStable) {
+            if (residentSectionKeys instanceof PackedSectionMembership packedResident
+                    && packedResident != cachedResidentSections
+                    || baseAvailableSectionKeys instanceof PackedSectionMembership packedBase
+                    && packedBase != cachedBaseAvailableSections) {
+                throw new IllegalArgumentException(
+                        "packed membership identity changed without advancing its producer revision"
+                );
+            }
             cachedMembershipSnapshotHits++;
-            return new MembershipSnapshot(cachedResidentSections, cachedBaseAvailableSections);
+            return cachedMembershipSnapshot;
         }
+
+        PackedSectionMembership previousResident = cachedResidentSections;
+        PackedSectionMembership previousBaseAvailable = cachedBaseAvailableSections;
+        boolean packedProducerBoundary = residentSectionKeys instanceof PackedSectionMembership
+                && baseAvailableSectionKeys instanceof PackedSectionMembership;
 
         /*
          * Rebuild only the ownership domain whose producer revision changed.
          * Base availability is allowed to change independently while section
          * source membership remains stable during asynchronous BLAS warm-up.
          */
-        if (!residentStable) {
-            cachedResidentSections = PackedSectionSet.copyOf(residentSectionKeys);
-            cachedResidentSnapshotRevision = residentMembershipRevision;
+        PackedSectionMembership nextResident = residentStable
+                ? cachedResidentSections
+                : PackedSectionMembership.copyOf(residentSectionKeys, cachedResidentSections);
+        PackedSectionMembership nextBaseAvailable = baseAvailableStable
+                ? cachedBaseAvailableSections
+                : PackedSectionMembership.copyOf(
+                    baseAvailableSectionKeys,
+                    cachedBaseAvailableSections
+                );
+        boolean incrementallyValidated = packedProducerBoundary
+                && cachedSubsetRelationValidated
+                && nextBaseAvailable.provesSubsetTransition(
+                        nextResident,
+                        previousBaseAvailable,
+                        previousResident
+                );
+        if (incrementallyValidated) {
+            deltaMembershipValidations++;
+        } else {
+            fullMembershipValidations++;
+            if (!nextResident.containsAll(nextBaseAvailable)) {
+                throw new IllegalArgumentException("Base-available sections must be resident source sections");
+            }
         }
-        if (!baseAvailableStable) {
-            cachedBaseAvailableSections = PackedSectionSet.copyOf(baseAvailableSectionKeys);
-            cachedBaseAvailabilitySnapshotRevision = baseAvailabilityRevision;
-        }
-        if (!cachedResidentSections.containsAll(cachedBaseAvailableSections)) {
-            throw new IllegalArgumentException("Base-available sections must be resident source sections");
-        }
+        cachedResidentSections = nextResident;
+        cachedBaseAvailableSections = nextBaseAvailable;
+        cachedResidentSnapshotRevision = residentMembershipRevision;
+        cachedBaseAvailabilitySnapshotRevision = baseAvailabilityRevision;
+        cachedSubsetRelationValidated = true;
         cachedMembershipSnapshotMisses++;
-        return new MembershipSnapshot(cachedResidentSections, cachedBaseAvailableSections);
+        cachedMembershipSnapshot = new MembershipSnapshot(cachedResidentSections, cachedBaseAvailableSections);
+        return cachedMembershipSnapshot;
     }
 
     private boolean sameAdmissionView(RendererViewState first, RendererViewState second) {
@@ -479,11 +539,17 @@ public final class RtSectionInstanceAdmission {
                 || first.visibleSectionKeys().equals(second.visibleSectionKeys()));
     }
 
-    private int effectiveBaseCapacity(RendererViewState viewState) {
+    private int effectiveBaseCapacity(RendererViewState viewState, int residentSectionCount) {
+        if (residentSectionCount < 0) {
+            throw new IllegalArgumentException("resident section count must not be negative");
+        }
         if (!growBaseCapacityToAuthoritativeView || !viewState.authoritative()) {
             return baseCapacityHighWater;
         }
-        baseCapacityHighWater = Math.max(baseCapacityHighWater, viewState.visibleSectionKeys().size());
+        int requiredCapacity = persistentResidentCoverage
+                ? residentSectionCount
+                : viewState.visibleSectionKeys().size();
+        baseCapacityHighWater = Math.max(baseCapacityHighWater, requiredCapacity);
         return baseCapacityHighWater;
     }
 
@@ -572,17 +638,20 @@ public final class RtSectionInstanceAdmission {
         return List.copyOf(ranked);
     }
 
-    private static List<SectionKey> selectWithRetention(
+    private List<SectionKey> selectWithRetention(
             List<SectionKey> rankedSections,
             Set<SectionKey> retainedSections,
             int capacity,
             int retentionMargin
     ) {
         int retentionLimit = Math.min(rankedSections.size(), capacity + retentionMargin);
-        Set<SectionKey> retentionCandidates = new HashSet<>(rankedSections.subList(0, retentionLimit));
-        LinkedHashSet<SectionKey> selected = new LinkedHashSet<>();
-        for (SectionKey key : rankedSections) {
-            if (retainedSections.contains(key) && retentionCandidates.contains(key)) {
+        baseSelectionScratch.clear();
+        baseSelectionScratch.ensureCapacity(Math.min(capacity, rankedSections.size()));
+        List<SectionKey> selected = new ArrayList<>(Math.min(capacity, rankedSections.size()));
+        for (int index = 0; index < retentionLimit; index++) {
+            SectionKey key = rankedSections.get(index);
+            if (retainedSections.contains(key)
+                    && baseSelectionScratch.add(SectionPos.asLong(key.x(), key.y(), key.z()))) {
                 selected.add(key);
                 if (selected.size() == capacity) {
                     break;
@@ -593,7 +662,9 @@ public final class RtSectionInstanceAdmission {
             if (selected.size() == capacity) {
                 break;
             }
-            selected.add(key);
+            if (baseSelectionScratch.add(SectionPos.asLong(key.x(), key.y(), key.z()))) {
+                selected.add(key);
+            }
         }
         return List.copyOf(selected);
     }
@@ -655,6 +726,15 @@ public final class RtSectionInstanceAdmission {
                 .thenComparingInt(SectionKey::z);
     }
 
+    private static List<SectionKey> stableSectionList(Collection<SectionKey> sectionKeys) {
+        if (sectionKeys instanceof PackedSectionMembership packed && packed.canonicalOrder()) {
+            return packed.orderedKeys();
+        }
+        List<SectionKey> stable = new ArrayList<>(sectionKeys);
+        stable.sort(stableSectionOrder());
+        return List.copyOf(stable);
+    }
+
     private static long sectionDistanceSquared(SectionKey key, RendererViewState viewState) {
         long deltaX = (long) key.x() - viewState.cameraSectionX();
         long deltaY = (long) key.y() - viewState.cameraSectionY();
@@ -684,89 +764,132 @@ public final class RtSectionInstanceAdmission {
         if (sectionKeys instanceof Set<?>) {
             return (Set<SectionKey>) sectionKeys;
         }
-        return PackedSectionSet.copyOf(sectionKeys);
+        return PackedSectionMembership.copyOf(sectionKeys);
     }
 
     /**
-     * Immutable, value-equivalent Set publication backed by packed Minecraft
-     * section coordinates. This changes neither admission membership nor
-     * ordering decisions: every planner branch still applies its existing
-     * canonical sort before publishing Base/FarField output. It only avoids
-     * rebuilding an object-probed SetN table on each BLAS-availability revision.
+     * Freezes one membership generation in the primitive representation shared
+     * by admission and native terrain ownership. Reusing the same object keeps
+     * a completed-BLAS transition from materializing two independent large
+     * Set.copyOf graphs for the exact same section domain.
      */
-    private static final class PackedSectionSet extends AbstractSet<SectionKey> {
-        private final List<SectionKey> keys;
-        private final LongOpenHashSet packedKeys;
+    static PackedSectionMembership immutableMembershipSnapshot(Collection<SectionKey> sectionKeys) {
+        return PackedSectionMembership.copyOf(Objects.requireNonNull(sectionKeys, "sectionKeys"));
+    }
 
-        private PackedSectionSet(Collection<SectionKey> source) {
-            Objects.requireNonNull(source, "source");
-            ArrayList<SectionKey> copiedKeys = new ArrayList<>(source.size());
-            LongOpenHashSet copiedPackedKeys = new LongOpenHashSet(source.size());
-            for (SectionKey key : source) {
-                SectionKey nonNullKey = Objects.requireNonNull(key, "section membership key");
-                if (!copiedPackedKeys.add(packedSection(nonNullKey))) {
-                    throw new IllegalArgumentException("section membership must not contain duplicates: " + nonNullKey);
-                }
-                copiedKeys.add(nonNullKey);
-            }
-            keys = List.copyOf(copiedKeys);
-            packedKeys = copiedPackedKeys;
-        }
-
-        static PackedSectionSet copyOf(Collection<SectionKey> source) {
-            return source instanceof PackedSectionSet packed ? packed : new PackedSectionSet(source);
-        }
-
-        @Override
-        public Iterator<SectionKey> iterator() {
-            return keys.iterator();
-        }
-
-        @Override
-        public int size() {
-            return keys.size();
-        }
-
-        @Override
-        public boolean contains(Object candidate) {
-            return candidate instanceof SectionKey key && packedKeys.contains(packedSection(key));
-        }
-
-        private static long packedSection(SectionKey key) {
-            return SectionPos.asLong(key.x(), key.y(), key.z());
-        }
+    static PackedSectionMembership immutableMembershipSnapshot(
+            Collection<SectionKey> sectionKeys,
+            PackedSectionMembership previous
+    ) {
+        return PackedSectionMembership.copyOf(
+                Objects.requireNonNull(sectionKeys, "sectionKeys"),
+                Objects.requireNonNull(previous, "previous")
+        );
     }
 
     private record MembershipSnapshot(
-            Set<SectionKey> residentSections,
-            Set<SectionKey> baseAvailableSections
+            PackedSectionMembership residentSections,
+            PackedSectionMembership baseAvailableSections
     ) {
     }
 
-    public record Admission(
-            List<SectionKey> baseSections,
-            List<FarFieldCell> farFieldCells,
-            int visibleResidentSections,
-            int uncoveredSections
-    ) {
-        public Admission {
-            baseSections = List.copyOf(baseSections);
-            farFieldCells = List.copyOf(farFieldCells);
-            if (visibleResidentSections < 0 || uncoveredSections < 0 || uncoveredSections > visibleResidentSections) {
-                throw new IllegalArgumentException("invalid admission coverage counts");
-            }
-            int coveredSections = validateCoveredSections(baseSections, farFieldCells);
+    public static final class Admission {
+        private final List<SectionKey> baseSections;
+        private final List<FarFieldCell> farFieldCells;
+        private final int visibleResidentSections;
+        private final int uncoveredSections;
+
+        /** Public construction validates arbitrary caller-provided topology in full. */
+        public Admission(
+                List<SectionKey> baseSections,
+                List<FarFieldCell> farFieldCells,
+                int visibleResidentSections,
+                int uncoveredSections
+        ) {
+            this(baseSections, farFieldCells, visibleResidentSections, uncoveredSections, false);
+        }
+
+        private Admission(
+                List<SectionKey> baseSections,
+                List<FarFieldCell> farFieldCells,
+                int visibleResidentSections,
+                int uncoveredSections,
+                boolean trustedTopology
+        ) {
+            this.baseSections = List.copyOf(baseSections);
+            this.farFieldCells = List.copyOf(farFieldCells);
+            this.visibleResidentSections = visibleResidentSections;
+            this.uncoveredSections = uncoveredSections;
+            validateCounts(visibleResidentSections, uncoveredSections);
+            int coveredSections = trustedTopology
+                    ? coveredSectionCount(this.baseSections, this.farFieldCells)
+                    : validateCoveredSections(this.baseSections, this.farFieldCells);
             if (coveredSections + uncoveredSections != visibleResidentSections) {
                 throw new IllegalArgumentException("admission coverage must equal visible resident section count");
             }
         }
 
+        private static Admission trusted(
+                List<SectionKey> baseSections,
+                List<FarFieldCell> farFieldCells,
+                int visibleResidentSections,
+                int uncoveredSections
+        ) {
+            return new Admission(baseSections, farFieldCells, visibleResidentSections, uncoveredSections, true);
+        }
+
         static Admission empty() {
-            return new Admission(List.of(), List.of(), 0, 0);
+            return trusted(List.of(), List.of(), 0, 0);
         }
 
         public int coveredSections() {
             return visibleResidentSections - uncoveredSections;
+        }
+
+        public List<SectionKey> baseSections() {
+            return baseSections;
+        }
+
+        public List<FarFieldCell> farFieldCells() {
+            return farFieldCells;
+        }
+
+        public int visibleResidentSections() {
+            return visibleResidentSections;
+        }
+
+        public int uncoveredSections() {
+            return uncoveredSections;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) {
+                return true;
+            }
+            if (!(other instanceof Admission admission)) {
+                return false;
+            }
+            return visibleResidentSections == admission.visibleResidentSections
+                    && uncoveredSections == admission.uncoveredSections
+                    && baseSections.equals(admission.baseSections)
+                    && farFieldCells.equals(admission.farFieldCells);
+        }
+
+        @Override
+        public int hashCode() {
+            int result = baseSections.hashCode();
+            result = 31 * result + farFieldCells.hashCode();
+            result = 31 * result + Integer.hashCode(visibleResidentSections);
+            return 31 * result + Integer.hashCode(uncoveredSections);
+        }
+
+        @Override
+        public String toString() {
+            return "Admission[baseSections=" + baseSections
+                    + ", farFieldCells=" + farFieldCells
+                    + ", visibleResidentSections=" + visibleResidentSections
+                    + ", uncoveredSections=" + uncoveredSections + ']';
         }
 
         private static int validateCoveredSections(
@@ -780,10 +903,7 @@ public final class RtSectionInstanceAdmission {
              * coordinates: the admission boundary cares about Minecraft's
              * section identity, not record-object allocation.
              */
-            int expectedSize = baseSections.size();
-            for (FarFieldCell cell : farFieldCells) {
-                expectedSize = Math.addExact(expectedSize, cell.sourceSections().size());
-            }
+            int expectedSize = coveredSectionCount(baseSections, farFieldCells);
             LongOpenHashSet covered = new LongOpenHashSet(expectedSize);
             for (SectionKey section : baseSections) {
                 if (!covered.add(packedSection(section))) {
@@ -798,6 +918,23 @@ public final class RtSectionInstanceAdmission {
                 }
             }
             return covered.size();
+        }
+
+        private static int coveredSectionCount(
+                List<SectionKey> baseSections,
+                List<FarFieldCell> farFieldCells
+        ) {
+            int count = baseSections.size();
+            for (FarFieldCell cell : farFieldCells) {
+                count = Math.addExact(count, cell.sourceSections().size());
+            }
+            return count;
+        }
+
+        private static void validateCounts(int visibleResidentSections, int uncoveredSections) {
+            if (visibleResidentSections < 0 || uncoveredSections < 0 || uncoveredSections > visibleResidentSections) {
+                throw new IllegalArgumentException("invalid admission coverage counts");
+            }
         }
 
         private static long packedSection(SectionKey key) {

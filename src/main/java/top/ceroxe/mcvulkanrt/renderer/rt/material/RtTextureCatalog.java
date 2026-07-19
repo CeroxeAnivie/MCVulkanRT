@@ -335,7 +335,25 @@ public final class RtTextureCatalog {
                 throw new IllegalArgumentException("unknown material texture id: " + textureId);
             }
             TextureEntry current = TEXTURES.get(textureId);
-            TEXTURES.set(textureId, current.withPixels(rgba8Pixels));
+            TEXTURES.set(textureId, current.withCopiedPixels(rgba8Pixels));
+            revision++;
+            snapshotGeneration++;
+            dirtyTextureIds.add(textureId);
+        }
+    }
+
+    /**
+     * Publishes an animation frame whose array is permanently owned by the immutable animation.
+     * External texture mirrors must use {@link #replaceTexturePixels(int, int[])} instead.
+     */
+    public static void replaceTexturePixelsSharedImmutable(int textureId, int[] rgba8Pixels) {
+        Objects.requireNonNull(rgba8Pixels, "rgba8Pixels");
+        synchronized (LOCK) {
+            if (textureId <= MISSING_TEXTURE_ID || textureId >= TEXTURES.size()) {
+                throw new IllegalArgumentException("unknown material texture id: " + textureId);
+            }
+            TextureEntry current = TEXTURES.get(textureId);
+            TEXTURES.set(textureId, current.withSharedImmutablePixels(rgba8Pixels));
             revision++;
             snapshotGeneration++;
             dirtyTextureIds.add(textureId);
@@ -360,7 +378,7 @@ public final class RtTextureCatalog {
                 if (nextPixels == null || Arrays.equals(nextPixels, texture.pixels)) {
                     continue;
                 }
-                TEXTURES.set(textureId, texture.withPixels(nextPixels));
+                TEXTURES.set(textureId, texture.withSharedImmutablePixels(nextPixels));
                 dirtyTextureIds.add(textureId);
                 changedTextures++;
                 changedPixels = Math.addExact(changedPixels, nextPixels.length);
@@ -640,7 +658,7 @@ public final class RtTextureCatalog {
     ) {
         private TextureEntry {
             name = Objects.requireNonNull(name, "name");
-            pixels = Arrays.copyOf(Objects.requireNonNull(pixels, "pixels"), pixels.length);
+            pixels = Objects.requireNonNull(pixels, "pixels");
             if (width <= 0 || height <= 0) {
                 throw new IllegalArgumentException("texture dimensions must be positive");
             }
@@ -654,7 +672,7 @@ public final class RtTextureCatalog {
                     name,
                     width,
                     height,
-                    pixels,
+                    Arrays.copyOf(Objects.requireNonNull(pixels, "pixels"), pixels.length),
                     animation == null ? RtTextureCatalog.hasTransparentTexels(pixels) : animation.hasTransparentTexels(),
                     animation
             );
@@ -665,7 +683,13 @@ public final class RtTextureCatalog {
             return Arrays.copyOf(pixels, pixels.length);
         }
 
-        private TextureEntry withPixels(int[] replacementPixels) {
+        private TextureEntry withCopiedPixels(int[] replacementPixels) {
+            Objects.requireNonNull(replacementPixels, "replacementPixels");
+            return withSharedImmutablePixels(Arrays.copyOf(replacementPixels, replacementPixels.length));
+        }
+
+        private TextureEntry withSharedImmutablePixels(int[] replacementPixels) {
+            Objects.requireNonNull(replacementPixels, "replacementPixels");
             boolean replacementHasTransparentTexels =
                     animation == null ? RtTextureCatalog.hasTransparentTexels(replacementPixels) : hasTransparentTexels;
             return new TextureEntry(name, width, height, replacementPixels, replacementHasTransparentTexels, animation);
@@ -1259,7 +1283,7 @@ public final class RtTextureCatalog {
                     throw new IllegalArgumentException("unknown scoped test texture id: " + textureId);
                 }
                 TextureEntry current = TEXTURES.get(textureId);
-                TEXTURES.set(textureId, current.withPixels(rgba8Pixels));
+                TEXTURES.set(textureId, current.withCopiedPixels(rgba8Pixels));
                 revision++;
                 snapshotGeneration++;
                 dirtyTextureIds.add(textureId);

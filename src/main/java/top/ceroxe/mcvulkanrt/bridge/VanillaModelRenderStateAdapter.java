@@ -20,11 +20,10 @@ import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialPass;
 
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
-import java.lang.ref.ReferenceQueue;
-import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.ArrayDeque;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -33,9 +32,8 @@ import java.util.Objects;
 public final class VanillaModelRenderStateAdapter {
     private static final float MIN_WORLD_EXTENT = 1.0E-4F;
     private static final Object ASSET_CACHE_LOCK = new Object();
-    private static final ReferenceQueue<ModelPart.Cube> STALE_CUBES = new ReferenceQueue<>();
-    private static final Map<IdentityWeakReference<ModelPart.Cube>, CubeTemplate> CUBE_TEMPLATES =
-            new HashMap<>();
+    private static final int MAX_CUBE_TEMPLATES = 8_192;
+    private static final Map<ModelPart.Cube, CubeTemplate> CUBE_TEMPLATES = new IdentityHashMap<>();
     /*
      * Model capture runs on Minecraft's render thread, but capture can nest
      * through renderer-owned submit callbacks. Reusing one PoseStack per active
@@ -259,9 +257,9 @@ public final class VanillaModelRenderStateAdapter {
                     if (template == null) {
                         continue;
                     }
-                    output.accept(
+                    output.acceptMatrix(
                             template.asset(),
-                            affine(objectToWorld),
+                            objectToWorld,
                             decalProjection == null
                                     ? template.faceMaterials(cube, material)
                                     : decalFaceMaterials(
@@ -276,10 +274,9 @@ public final class VanillaModelRenderStateAdapter {
             } else {
                 cubeOrdinal.reserve(modelPartCubes(part).size());
             }
-            for (Map.Entry<String, ModelPart> child
-                    : modelPartChildren(part).entrySet()) {
+            for (ModelPart child : modelPartChildren(part).values()) {
                 captureMinecraftPartTree(
-                        child.getValue(),
+                        child,
                         poseStack,
                         projectionPoseStack,
                         material,
@@ -409,6 +406,15 @@ public final class VanillaModelRenderStateAdapter {
                 List<DynamicMeshInstance.FaceMaterial> faceMaterials,
                 int cubeOrdinal
         );
+
+        default void acceptMatrix(
+                DynamicMeshAsset asset,
+                Matrix4fc objectToWorld,
+                List<DynamicMeshInstance.FaceMaterial> faceMaterials,
+                int cubeOrdinal
+        ) {
+            accept(asset, affine(objectToWorld), faceMaterials, cubeOrdinal);
+        }
     }
 
     private static final class CubeOrdinal {
@@ -482,6 +488,7 @@ public final class VanillaModelRenderStateAdapter {
             part.translateAndRotate(poseStack);
             Matrix4f objectToWorld = poseStack.last().pose();
             if (!part.skipDraw && invertible(objectToWorld)) {
+                DynamicMeshInstance.AffineTransform transform = affine(objectToWorld);
                 List<ModelPart.Cube> cubes = modelPartCubes(part);
                 for (int cubeIndex = 0; cubeIndex < cubes.size(); cubeIndex++) {
                     ModelPart.Cube cube = Objects.requireNonNull(cubes.get(cubeIndex), "model cube");
@@ -489,7 +496,7 @@ public final class VanillaModelRenderStateAdapter {
                     if (template != null) {
                         output.accept(
                                 template.asset(),
-                                affine(objectToWorld),
+                                transform,
                                 template.faceMaterials(cube, material),
                                 template.localBounds().transform(objectToWorld),
                                 path,
@@ -542,6 +549,7 @@ public final class VanillaModelRenderStateAdapter {
             node.applyTransform(poseStack);
             Matrix4f objectToWorld = new Matrix4f(poseStack.last().pose());
             if (!node.skipDraw() && invertible(objectToWorld)) {
+                DynamicMeshInstance.AffineTransform transform = affine(objectToWorld);
                 List<ModelPart.Cube> cubes = node.cubes();
                 for (int cubeIndex = 0; cubeIndex < cubes.size(); cubeIndex++) {
                     ModelPart.Cube cube = Objects.requireNonNull(cubes.get(cubeIndex), "model cube");
@@ -549,7 +557,6 @@ public final class VanillaModelRenderStateAdapter {
                     if (asset == null) {
                         continue;
                     }
-                    DynamicMeshInstance.AffineTransform transform = affine(objectToWorld);
                     List<DynamicMeshInstance.FaceMaterial> faceMaterials = faceMaterials(cube, material);
                     WorldBounds bounds = WorldBounds.from(asset.vertexPositions(), objectToWorld);
                     output.add(new CapturedCube(
@@ -731,16 +738,17 @@ public final class VanillaModelRenderStateAdapter {
     private static CubeTemplate template(ModelPart.Cube cube) {
         Objects.requireNonNull(cube, "cube");
         synchronized (ASSET_CACHE_LOCK) {
-            expungeStaleAssets();
-            IdentityWeakReference<ModelPart.Cube> lookup = new IdentityWeakReference<>(cube, null);
-            CubeTemplate cached = CUBE_TEMPLATES.get(lookup);
+            CubeTemplate cached = CUBE_TEMPLATES.get(cube);
             if (cached != null) {
                 return cached;
             }
             DynamicMeshAsset built = buildAsset(cube);
             if (built != null) {
+                if (CUBE_TEMPLATES.size() >= MAX_CUBE_TEMPLATES) {
+                    CUBE_TEMPLATES.clear();
+                }
                 cached = new CubeTemplate(built, LocalBounds.from(built.vertexPositions()));
-                CUBE_TEMPLATES.put(new IdentityWeakReference<>(cube, STALE_CUBES), cached);
+                CUBE_TEMPLATES.put(cube, cached);
             }
             return cached;
         }
@@ -748,7 +756,6 @@ public final class VanillaModelRenderStateAdapter {
 
     static int cachedAssetCount() {
         synchronized (ASSET_CACHE_LOCK) {
-            expungeStaleAssets();
             return CUBE_TEMPLATES.size();
         }
     }
@@ -831,7 +838,7 @@ public final class VanillaModelRenderStateAdapter {
         ((Model<Object>) model).setupAnim(state);
     }
 
-    private static DynamicMeshInstance.AffineTransform affine(Matrix4f matrix) {
+    private static DynamicMeshInstance.AffineTransform affine(Matrix4fc matrix) {
         return new DynamicMeshInstance.AffineTransform(
                 matrix.m00(), matrix.m10(), matrix.m20(), matrix.m30(),
                 matrix.m01(), matrix.m11(), matrix.m21(), matrix.m31(),
@@ -860,12 +867,6 @@ public final class VanillaModelRenderStateAdapter {
         return normal.z() < 0.0F ? FaceDirection.NEGATIVE_Z : FaceDirection.POSITIVE_Z;
     }
 
-    private static void expungeStaleAssets() {
-        IdentityWeakReference<?> stale;
-        while ((stale = (IdentityWeakReference<?>) STALE_CUBES.poll()) != null) {
-            CUBE_TEMPLATES.remove(stale);
-        }
-    }
 
     private static final class CubeTemplate {
         private final DynamicMeshAsset asset;
@@ -1119,29 +1120,4 @@ public final class VanillaModelRenderStateAdapter {
         }
     }
 
-    private static final class IdentityWeakReference<T> extends WeakReference<T> {
-        private final int identityHash;
-
-        private IdentityWeakReference(T referent, ReferenceQueue<T> queue) {
-            super(Objects.requireNonNull(referent, "referent"), queue);
-            identityHash = System.identityHashCode(referent);
-        }
-
-        @Override
-        public boolean equals(Object other) {
-            if (this == other) {
-                return true;
-            }
-            if (!(other instanceof IdentityWeakReference<?> that)) {
-                return false;
-            }
-            Object referent = get();
-            return referent != null && referent == that.get();
-        }
-
-        @Override
-        public int hashCode() {
-            return identityHash;
-        }
-    }
 }

@@ -1,9 +1,10 @@
 package top.ceroxe.mcvulkanrt.renderer.rt.acceleration;
 
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
+import net.minecraft.core.SectionPos;
 
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -18,9 +19,8 @@ import java.util.Set;
  */
 class RtPendingBlasBuildQueue {
     private final LinkedHashMap<SectionKey, SectionTriangleMesh> meshes = new LinkedHashMap<>();
-    private final int initialSectionCapacity;
+    private final int sectionCapacity;
     private final long maxBytes;
-    private int sectionCapacity;
     private long pendingTriangles;
     private long pendingBytes;
     private long enqueuedSections;
@@ -28,6 +28,9 @@ class RtPendingBlasBuildQueue {
     private long cancelledSections;
     private long evictedSections;
     private long membershipRevision;
+    private final PackedSectionMembership.Builder membershipBuilder = PackedSectionMembership.builder(0);
+    private PackedSectionMembership publishedMembership = PackedSectionMembership.empty();
+    private long publishedMembershipRevision = -1L;
 
     RtPendingBlasBuildQueue() {
         this(Integer.MAX_VALUE, Long.MAX_VALUE);
@@ -40,18 +43,8 @@ class RtPendingBlasBuildQueue {
         if (maxBytes <= 0L) {
             throw new IllegalArgumentException("maxBytes must be positive");
         }
-        initialSectionCapacity = maxSections;
         sectionCapacity = maxSections;
         this.maxBytes = maxBytes;
-    }
-
-    public void ensureSectionCapacity(int requiredSections) {
-        if (requiredSections < 0) {
-            throw new IllegalArgumentException("requiredSections must not be negative");
-        }
-        if (requiredSections > sectionCapacity) {
-            sectionCapacity = nextPowerOfTwoSaturated(requiredSections);
-        }
     }
 
     public int sectionCapacity() {
@@ -59,11 +52,21 @@ class RtPendingBlasBuildQueue {
     }
 
     public int initialSectionCapacity() {
-        return initialSectionCapacity;
+        return sectionCapacity;
     }
 
     public void enqueue(SectionTriangleMesh mesh) {
+        enqueue(mesh, Set.of(), Set.of());
+    }
+
+    public void enqueue(
+            SectionTriangleMesh mesh,
+            Set<SectionKey> urgentSectionKeys,
+            Set<SectionKey> preferredSectionKeys
+    ) {
         Objects.requireNonNull(mesh, "mesh");
+        Objects.requireNonNull(urgentSectionKeys, "urgentSectionKeys");
+        Objects.requireNonNull(preferredSectionKeys, "preferredSectionKeys");
         if (mesh.triangleCount() <= 0) {
             throw new IllegalArgumentException("pending BLAS build mesh must contain triangles");
         }
@@ -79,7 +82,7 @@ class RtPendingBlasBuildQueue {
             pendingTriangles -= previous.triangleCount();
             pendingBytes -= previous.estimatedBytes();
         }
-        evictOldestUntilWithinBudget(mesh.key());
+        evictOldestUntilWithinBudget(mesh.key(), urgentSectionKeys, preferredSectionKeys);
     }
 
     public boolean owns(SectionTriangleMesh mesh) {
@@ -191,6 +194,17 @@ class RtPendingBlasBuildQueue {
         return preferred;
     }
 
+    int preferredCount(PackedSectionMembership preferredSectionKeys) {
+        Objects.requireNonNull(preferredSectionKeys, "preferredSectionKeys");
+        int preferred = 0;
+        for (SectionKey key : meshes.keySet()) {
+            if (preferredSectionKeys.containsPacked(SectionPos.asLong(key.x(), key.y(), key.z()))) {
+                preferred++;
+            }
+        }
+        return preferred;
+    }
+
     private SectionTriangleMesh preferredMesh(Set<SectionKey> preferredSectionKeys) {
         for (SectionKey key : preferredSectionKeys) {
             SectionTriangleMesh mesh = meshes.get(key);
@@ -236,6 +250,18 @@ class RtPendingBlasBuildQueue {
         return Set.copyOf(meshes.keySet());
     }
 
+    PackedSectionMembership snapshotMembership() {
+        if (publishedMembershipRevision != membershipRevision) {
+            membershipBuilder.reset(meshes.size());
+            for (SectionKey key : meshes.keySet()) {
+                membershipBuilder.addPacked(SectionPos.asLong(key.x(), key.y(), key.z()));
+            }
+            publishedMembership = membershipBuilder.buildCanonical(publishedMembership);
+            publishedMembershipRevision = membershipRevision;
+        }
+        return publishedMembership;
+    }
+
     long membershipRevision() {
         return membershipRevision;
     }
@@ -264,18 +290,27 @@ class RtPendingBlasBuildQueue {
         return evictedSections;
     }
 
-    private void evictOldestUntilWithinBudget(SectionKey newestKey) {
+    private void evictOldestUntilWithinBudget(
+            SectionKey newestKey,
+            Set<SectionKey> urgentSectionKeys,
+            Set<SectionKey> preferredSectionKeys
+    ) {
         while ((meshes.size() > sectionCapacity || pendingBytes > maxBytes) && meshes.size() > 1) {
-            Iterator<Map.Entry<SectionKey, SectionTriangleMesh>> iterator = meshes.entrySet().iterator();
-            if (!iterator.hasNext()) {
+            Map.Entry<SectionKey, SectionTriangleMesh> eldest = oldestEvictableEntry(
+                    newestKey,
+                    urgentSectionKeys,
+                    preferredSectionKeys,
+                    true
+            );
+            if (eldest == null) {
+                /* A large bootstrap can exceed the queue even when every entry is foreground. */
+                eldest = oldestEvictableEntry(newestKey, urgentSectionKeys, preferredSectionKeys, false);
+            }
+            if (eldest == null) {
                 return;
             }
-            Map.Entry<SectionKey, SectionTriangleMesh> eldest = iterator.next();
-            if (eldest.getKey().equals(newestKey) && iterator.hasNext()) {
-                eldest = iterator.next();
-            }
             SectionTriangleMesh evicted = eldest.getValue();
-            iterator.remove();
+            meshes.remove(eldest.getKey());
             membershipRevision = Math.incrementExact(membershipRevision);
             pendingTriangles -= evicted.triangleCount();
             pendingBytes -= evicted.estimatedBytes();
@@ -283,13 +318,23 @@ class RtPendingBlasBuildQueue {
         }
     }
 
-    private static int nextPowerOfTwoSaturated(int value) {
-        if (value <= 1) {
-            return 1;
+    private Map.Entry<SectionKey, SectionTriangleMesh> oldestEvictableEntry(
+            SectionKey newestKey,
+            Set<SectionKey> urgentSectionKeys,
+            Set<SectionKey> preferredSectionKeys,
+            boolean backgroundOnly
+    ) {
+        for (Map.Entry<SectionKey, SectionTriangleMesh> entry : meshes.entrySet()) {
+            SectionKey key = entry.getKey();
+            if (key.equals(newestKey)) {
+                continue;
+            }
+            boolean foreground = urgentSectionKeys.contains(key) || preferredSectionKeys.contains(key);
+            if (!backgroundOnly || !foreground) {
+                return entry;
+            }
         }
-        if (value > 1 << 30) {
-            return Integer.MAX_VALUE;
-        }
-        return 1 << (32 - Integer.numberOfLeadingZeros(value - 1));
+        return null;
     }
+
 }

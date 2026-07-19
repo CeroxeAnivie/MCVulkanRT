@@ -33,6 +33,10 @@ final class ModelPrimitiveSelectionCache<P> {
         return segmentFor(blockStateId).resolve(blockStateId, model, selectedParts);
     }
 
+    int modelToken(int blockStateId, Object model) {
+        return segmentFor(blockStateId).modelToken(model);
+    }
+
     void clear() {
         for (Segment<P> segment : segments) {
             segment.clear();
@@ -108,12 +112,15 @@ final class ModelPrimitiveSelectionCache<P> {
             }
         }
 
+        private synchronized int modelToken(Object model) {
+            return identityToken(modelTokens, Objects.requireNonNull(model, "model"));
+        }
+
         private synchronized void clear() {
             selections.clear();
             modelTokens.clear();
             partTokens.clear();
             probe.clear();
-            nextToken = 1;
             evictionCount = 0L;
         }
 

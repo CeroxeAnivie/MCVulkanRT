@@ -5,13 +5,15 @@ import net.minecraft.client.color.block.BlockColors;
 import net.minecraft.client.color.block.BlockTintSource;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.client.renderer.block.FluidModel;
-import net.minecraft.client.renderer.chunk.RenderSectionRegion;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.IceBlock;
 import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -20,6 +22,7 @@ import net.minecraft.world.level.chunk.DataLayer;
 import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.material.FluidState;
+import net.minecraft.world.level.material.FlowingFluid;
 import net.minecraft.world.level.material.MapColor;
 import net.minecraft.world.phys.Vec3;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
@@ -45,11 +48,51 @@ import java.util.concurrent.atomic.AtomicInteger;
  * 所有权边界和可验证数据流，后续再优化成 palette/RLE 或直接 meshlet extraction。</p>
  */
 public final class ChunkSectionExtractor {
+    private static final Direction[] HORIZONTAL_DIRECTIONS = {
+            Direction.NORTH,
+            Direction.EAST,
+            Direction.SOUTH,
+            Direction.WEST
+    };
+    private static final ClassValue<Boolean> VANILLA_FLOW_IMPLEMENTATION = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> fluidType) {
+            if (!FlowingFluid.class.isAssignableFrom(fluidType)) {
+                return false;
+            }
+            try {
+                if (fluidType.getMethod("getFlow", BlockGetter.class, BlockPos.class, FluidState.class)
+                        .getDeclaringClass() != FlowingFluid.class) {
+                    return false;
+                }
+                for (Class<?> type = fluidType; type != null && type != FlowingFluid.class; type = type.getSuperclass()) {
+                    try {
+                        type.getDeclaredMethod("isSolidFace", BlockGetter.class, BlockPos.class, Direction.class);
+                        return false;
+                    } catch (NoSuchMethodException ignored) {
+                        // The inherited CFR algorithm remains the dispatch target.
+                    }
+                }
+                return true;
+            } catch (NoSuchMethodException | SecurityException ignored) {
+                return false;
+            }
+        }
+    };
     private static final boolean FIRST_FRONT_CAUSALITY_ENABLED =
             Boolean.getBoolean("mcvulkanrt.takeoverFlightRecorder.enabled");
     private static final int DETAILED_SAMPLES_PER_EXTRACTION_MODE = 12;
     private static final AtomicInteger FULL_SECTION_DETAILED_SAMPLES = new AtomicInteger();
     private static final AtomicInteger COMPILED_REGION_DETAILED_SAMPLES = new AtomicInteger();
+    /*
+     * Dense extraction owns these arrays only until SectionVoxelSnapshot freezes them into its
+     * independent palette-backed payload. Reusing producer scratch is therefore safe across
+     * async meshing: no snapshot ever retains an array from this arena.
+     */
+    private static final ThreadLocal<DenseExtractionScratch> DENSE_EXTRACTION_SCRATCH =
+            ThreadLocal.withInitial(DenseExtractionScratch::new);
+    private static final ThreadLocal<BoundaryScratchPool> BOUNDARY_CAPTURE_SCRATCH =
+            ThreadLocal.withInitial(BoundaryScratchPool::new);
     public ChunkSnapshot extract(LevelChunk chunk) {
         Objects.requireNonNull(chunk, "chunk");
 
@@ -75,7 +118,7 @@ public final class ChunkSectionExtractor {
      * objects, so the worker never races a mutable LevelChunkSection while
      * producing the renderer-owned payload.
      */
-    public SectionVoxelSnapshot extractCompiledSection(RenderSectionRegion region, SectionPos sectionPos) {
+    public SectionVoxelSnapshot extractCompiledSection(BlockAndTintGetter region, SectionPos sectionPos) {
         Objects.requireNonNull(region, "region");
         Objects.requireNonNull(sectionPos, "sectionPos");
         SectionKey key = new SectionKey(sectionPos.x(), sectionPos.y(), sectionPos.z());
@@ -98,91 +141,80 @@ public final class ChunkSectionExtractor {
      * Captures only the source coordinates the RT mesher can read outside the
      * center section. The one-voxel shell owns topology/fluid facts; the
      * two-voxel shell owns AO/light facts. This is intentionally derived from
-     * the same immutable RenderSectionRegion as the center payload, so no later
-     * neighbor publication can change the input generation behind a CPU build.
+     * the same immutable BlockAndTintGetter source as the center payload, so no
+     * later neighbor publication can change the input generation behind a CPU
+     * build.
      */
     private static SectionBoundarySnapshot extractCompiledBoundary(
-            RenderSectionRegion region,
+            BlockAndTintGetter region,
             SectionKey key
     ) {
         int geometrySamples = SectionBoundarySnapshot.geometrySampleCount();
         int lightSamples = SectionBoundarySnapshot.lightSampleCount();
-        int[] blockStateIds = new int[geometrySamples];
-        int[] fluidBlockStateIds = new int[geometrySamples];
-        int[] fluidTypeIds = new int[geometrySamples];
-        byte[] fluidAmounts = new byte[geometrySamples];
-        byte[] geometryMaterialFlags = new byte[geometrySamples];
-        int[] packedMapColors = new int[lightSamples];
-        byte[] lightEmissions = new byte[lightSamples];
-        byte[] lightMaterialFlags = new byte[lightSamples];
-        byte[] shadeBrightnesses = new byte[lightSamples];
-        Map<BlockState, BlockMaterialFacts> materialFacts = new IdentityHashMap<>();
-        Map<Fluid, Integer> fluidTypeFamilyIds = new IdentityHashMap<>();
-        BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
+        BoundaryScratchPool scratchPool = BOUNDARY_CAPTURE_SCRATCH.get();
+        BoundaryCaptureScratch scratch = scratchPool.acquire();
+        try {
+            SectionBoundarySnapshot.Builder boundary = scratch.boundary;
+            Map<BlockState, BlockMaterialFacts> materialFacts = scratch.materialFacts;
+            Map<Fluid, Integer> fluidTypeFamilyIds = scratch.fluidTypeFamilyIds;
+            BlockPos.MutableBlockPos blockPos = scratch.blockPos;
 
-        for (int y = -2; y <= SectionVoxelSnapshot.SECTION_SIZE + 1; y++) {
-            for (int z = -2; z <= SectionVoxelSnapshot.SECTION_SIZE + 1; z++) {
-                for (int x = -2; x <= SectionVoxelSnapshot.SECTION_SIZE + 1; x++) {
-                    if (!SectionBoundarySnapshot.containsLightCoordinate(x, y, z)) {
-                        continue;
-                    }
-                    blockPos.set((key.x() << 4) + x, (key.y() << 4) + y, (key.z() << 4) + z);
-                    BlockState state = region.getBlockState(blockPos);
-                    if (state == null) {
-                        throw new IllegalStateException("compiled region returned null boundary BlockState at "
-                                + key + " local=(" + x + ", " + y + ", " + z + ")");
-                    }
-                    BlockMaterialFacts facts = materialFacts.computeIfAbsent(
-                            state,
-                            ignored -> boundaryMaterialFacts(state)
-                    );
-                    byte materialFlags = packMaterialFlags(state, region, blockPos, facts);
-                    int lightIndex = SectionBoundarySnapshot.lightSampleIndex(x, y, z);
-                    lightMaterialFlags[lightIndex] = materialFlags;
+            for (int y = -2; y <= SectionVoxelSnapshot.SECTION_SIZE + 1; y++) {
+                for (int z = -2; z <= SectionVoxelSnapshot.SECTION_SIZE + 1; z++) {
+                    for (int x = -2; x <= SectionVoxelSnapshot.SECTION_SIZE + 1; x++) {
+                        if (!SectionBoundarySnapshot.containsLightCoordinate(x, y, z)) {
+                            continue;
+                        }
+                        blockPos.set((key.x() << 4) + x, (key.y() << 4) + y, (key.z() << 4) + z);
+                        BlockState state = region.getBlockState(blockPos);
+                        if (state == null) {
+                            throw new IllegalStateException("compiled region returned null boundary BlockState at "
+                                    + key + " local=(" + x + ", " + y + ", " + z + ")");
+                        }
+                        BlockMaterialFacts facts = materialFacts.computeIfAbsent(
+                                state,
+                                ignored -> boundaryMaterialFacts(state)
+                        );
+                        byte materialFlags = packMaterialFlags(state, region, blockPos, facts);
+                        int lightIndex = SectionBoundarySnapshot.lightSampleIndex(x, y, z);
+                        boundary.setLightMaterialFlags(lightIndex, materialFlags);
 
-                    if (!SectionBoundarySnapshot.containsGeometryCoordinate(x, y, z)) {
-                        /*
-                         * VanillaQuadLighting probes the second normal layer
-                         * only to decide AO translucency. Supplying neutral
-                         * light/shade here is exact for that consumer and avoids
-                         * three world/light queries for 2,168 unused samples.
-                         */
-                        shadeBrightnesses[lightIndex] = (byte) 255;
-                        continue;
+                        if (!SectionBoundarySnapshot.containsGeometryCoordinate(x, y, z)) {
+                            /*
+                             * VanillaQuadLighting probes the second normal layer
+                             * only to decide AO translucency. Supplying neutral
+                             * light/shade here is exact for that consumer and avoids
+                             * three world/light queries for 2,168 unused samples.
+                             */
+                            boundary.setShadeBrightness(lightIndex, (byte) 255);
+                            continue;
+                        }
+                        boundary.setPackedMapColor(lightIndex, SectionVoxelSnapshot.packMapColorAndLight(
+                                SectionVoxelSnapshot.NO_MAP_COLOR,
+                                extractLight(region, LightLayer.SKY, blockPos),
+                                extractLight(region, LightLayer.BLOCK, blockPos)
+                        ));
+                        boundary.setLightEmission(lightIndex, facts.lightEmission());
+                        boundary.setShadeBrightness(lightIndex, packShadeBrightness(state, region, blockPos));
+                        int geometryIndex = SectionBoundarySnapshot.geometrySampleIndex(x, y, z);
+                        boundary.setBlockStateId(geometryIndex, facts.blockStateId());
+                        boundary.setGeometryMaterialFlags(geometryIndex, materialFlags);
+                        FluidState fluid = state.getFluidState();
+                        if (fluid == null || fluid.isEmpty()) {
+                            continue;
+                        }
+                        boundary.setFluidBlockStateId(geometryIndex, Block.getId(fluid.createLegacyBlock()));
+                        boundary.setFluidTypeId(geometryIndex, fluidTypeFamilyIds.computeIfAbsent(
+                                fluid.getType(), ChunkSectionExtractor::fluidTypeFamilyId
+                        ));
+                        boundary.setFluidAmount(geometryIndex, (byte) clampUnsignedByte(fluid.getAmount()));
                     }
-                    packedMapColors[lightIndex] = SectionVoxelSnapshot.packMapColorAndLight(
-                            SectionVoxelSnapshot.NO_MAP_COLOR,
-                            extractLight(region, LightLayer.SKY, blockPos),
-                            extractLight(region, LightLayer.BLOCK, blockPos)
-                    );
-                    lightEmissions[lightIndex] = facts.lightEmission();
-                    shadeBrightnesses[lightIndex] = packShadeBrightness(state, region, blockPos);
-                    int geometryIndex = SectionBoundarySnapshot.geometrySampleIndex(x, y, z);
-                    blockStateIds[geometryIndex] = facts.blockStateId();
-                    geometryMaterialFlags[geometryIndex] = materialFlags;
-                    FluidState fluid = state.getFluidState();
-                    if (fluid == null || fluid.isEmpty()) {
-                        continue;
-                    }
-                    fluidBlockStateIds[geometryIndex] = Block.getId(fluid.createLegacyBlock());
-                    fluidTypeIds[geometryIndex] = fluidTypeFamilyIds.computeIfAbsent(
-                            fluid.getType(), ChunkSectionExtractor::fluidTypeFamilyId
-                    );
-                    fluidAmounts[geometryIndex] = (byte) clampUnsignedByte(fluid.getAmount());
                 }
             }
+            return boundary.build();
+        } finally {
+            scratchPool.release(scratch);
         }
-        return new SectionBoundarySnapshot(
-                blockStateIds,
-                fluidBlockStateIds,
-                fluidTypeIds,
-                fluidAmounts,
-                geometryMaterialFlags,
-                packedMapColors,
-                lightEmissions,
-                lightMaterialFlags,
-                shadeBrightnesses
-        );
     }
 
     private static BlockMaterialFacts boundaryMaterialFacts(BlockState state) {
@@ -384,31 +416,41 @@ public final class ChunkSectionExtractor {
             long fluidNanos = 0L;
             long vanillaSurfaceFactsNanos = 0L;
             long setupStageStartNanos = detailedSample ? System.nanoTime() : 0L;
-            int[] blockStateIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-            int[] fluidBlockStateIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-            int[] fluidTypeIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-            byte[] fluidAmounts = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-            byte[] fluidFlowX = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-            byte[] fluidFlowZ = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-            int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+            DenseExtractionScratch scratch = DENSE_EXTRACTION_SCRATCH.get();
+            scratch.reset();
+            int[] blockStateIds = scratch.blockStateIds;
+            int[] fluidBlockStateIds = scratch.fluidBlockStateIds;
+            int[] fluidTypeIds = scratch.fluidTypeIds;
+            byte[] fluidAmounts = scratch.fluidAmounts;
+            byte[] fluidFlowX = scratch.fluidFlowX;
+            byte[] fluidFlowZ = scratch.fluidFlowZ;
+            int[] mapColors = scratch.mapColors;
             TintLayerCapture blockTintLayer0Colors = new TintLayerCapture();
             TintLayerCapture blockTintLayer1Colors = new TintLayerCapture();
             TintLayerCapture blockTintLayer2Colors = new TintLayerCapture();
             TintLayerCapture blockTintLayer3Colors = new TintLayerCapture();
-            int[] fluidMapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-            byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-            byte[] materialFlags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-            byte[] shadeBrightnesses = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-            BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
-            Map<BlockState, BlockMaterialFacts> materialFacts = new IdentityHashMap<>();
-            Map<Fluid, Integer> fluidTypeFamilyIds = new IdentityHashMap<>();
+            int[] fluidMapColors = scratch.fluidMapColors;
+            byte[] lightEmissions = scratch.lightEmissions;
+            byte[] materialFlags = scratch.materialFlags;
+            byte[] shadeBrightnesses = scratch.shadeBrightnesses;
+            BlockPos.MutableBlockPos blockPos = scratch.blockPos;
+            Map<BlockState, BlockMaterialFacts> materialFacts = scratch.materialFacts;
+            Map<Fluid, Integer> fluidTypeFamilyIds = scratch.fluidTypeFamilyIds;
             ExtractionCallFacts callFacts = detailedSample ? new ExtractionCallFacts() : null;
             long allocationNanos = detailedSample ? System.nanoTime() - setupStageStartNanos : 0L;
             setupStageStartNanos = detailedSample ? System.nanoTime() : 0L;
-            BlockState[] capturedBlockStates = captureBlockStates(blockStates, key);
+            BlockState[] capturedBlockStates = captureBlockStates(
+                    blockStates,
+                    key,
+                    scratch.capturedBlockStates
+            );
             long stateCaptureNanos = detailedSample ? System.nanoTime() - setupStageStartNanos : 0L;
             setupStageStartNanos = detailedSample ? System.nanoTime() : 0L;
-            boolean[] lightingDependencies = buildLightingDependencyMask(capturedBlockStates);
+            boolean[] lightingDependencies = buildLightingDependencyMask(
+                    capturedBlockStates,
+                    scratch.lightingDependencies,
+                    scratch.lightingSources
+            );
             SectionLightSnapshot sectionLight = SectionLightSnapshot.capture(level, key);
             long dependencyAndLightCaptureNanos = detailedSample
                     ? System.nanoTime() - setupStageStartNanos
@@ -505,9 +547,15 @@ public final class ChunkSectionExtractor {
                                 if (callFacts != null) {
                                     callFacts.observeFluidLightPair();
                                 }
-                                Vec3 flow = fluid.getFlow(level, blockPos);
-                                fluidFlowX[index] = quantizeFluidFlow(flow == null ? 0.0D : flow.x);
-                                fluidFlowZ[index] = quantizeFluidFlow(flow == null ? 0.0D : flow.z);
+                                int packedFlow = packedFluidFlow(
+                                        fluid,
+                                        level,
+                                        blockPos,
+                                        scratch.fluidNeighborPos,
+                                        scratch.fluidVerticalNeighborPos
+                                );
+                                fluidFlowX[index] = (byte) packedFlow;
+                                fluidFlowZ[index] = (byte) (packedFlow >>> Byte.SIZE);
                         }
                         if (detailedSample) {
                             fluidNanos += System.nanoTime() - stageStartNanos;
@@ -589,6 +637,80 @@ public final class ChunkSectionExtractor {
         }
     }
 
+    /**
+     * Thread-confined dense producer storage. Snapshot construction freezes every logical field
+     * before this arena can be reused, which keeps the asynchronous section-build contract
+     * immutable without creating a second young-generation-sized copy for each capture.
+     */
+    private static final class DenseExtractionScratch {
+        private final int[] blockStateIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        private final int[] fluidBlockStateIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        private final int[] fluidTypeIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        private final byte[] fluidAmounts = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        private final byte[] fluidFlowX = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        private final byte[] fluidFlowZ = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        private final int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        private final int[] fluidMapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        private final byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        private final byte[] materialFlags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        private final byte[] shadeBrightnesses = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        private final BlockState[] capturedBlockStates = new BlockState[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        private final boolean[] lightingDependencies = new boolean[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        private final boolean[] lightingSources = new boolean[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        private final BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
+        private final BlockPos.MutableBlockPos fluidNeighborPos = new BlockPos.MutableBlockPos();
+        private final BlockPos.MutableBlockPos fluidVerticalNeighborPos = new BlockPos.MutableBlockPos();
+        private final IdentityHashMap<BlockState, BlockMaterialFacts> materialFacts = new IdentityHashMap<>();
+        private final IdentityHashMap<Fluid, Integer> fluidTypeFamilyIds = new IdentityHashMap<>();
+
+        private void reset() {
+            /* Fluid fields are sparse; every other array is overwritten for each voxel. */
+            java.util.Arrays.fill(fluidBlockStateIds, 0);
+            java.util.Arrays.fill(fluidTypeIds, 0);
+            java.util.Arrays.fill(fluidAmounts, (byte) 0);
+            java.util.Arrays.fill(fluidFlowX, (byte) 0);
+            java.util.Arrays.fill(fluidFlowZ, (byte) 0);
+            java.util.Arrays.fill(fluidMapColors, 0);
+            materialFacts.clear();
+            fluidTypeFamilyIds.clear();
+        }
+    }
+
+    /** One reusable worker boundary arena plus isolated fallback arenas for reentrant capture. */
+    private static final class BoundaryScratchPool {
+        private final BoundaryCaptureScratch primary = new BoundaryCaptureScratch();
+        private boolean primaryInUse;
+
+        private BoundaryCaptureScratch acquire() {
+            if (primaryInUse) {
+                return new BoundaryCaptureScratch();
+            }
+            primaryInUse = true;
+            primary.reset();
+            return primary;
+        }
+
+        private void release(BoundaryCaptureScratch scratch) {
+            scratch.reset();
+            if (scratch == primary) {
+                primaryInUse = false;
+            }
+        }
+    }
+
+    private static final class BoundaryCaptureScratch {
+        private final SectionBoundarySnapshot.Builder boundary = SectionBoundarySnapshot.builder();
+        private final IdentityHashMap<BlockState, BlockMaterialFacts> materialFacts = new IdentityHashMap<>();
+        private final IdentityHashMap<Fluid, Integer> fluidTypeFamilyIds = new IdentityHashMap<>();
+        private final BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
+
+        private void reset() {
+            boundary.reset();
+            materialFacts.clear();
+            fluidTypeFamilyIds.clear();
+        }
+    }
+
     @FunctionalInterface
     private interface LocalBlockStateSource {
         BlockState get(int x, int y, int z);
@@ -603,13 +725,27 @@ public final class ChunkSectionExtractor {
      * this snapshot even when this section has no renderable voxel nearby.
      */
     static boolean[] buildLightingDependencyMask(BlockState[] blockStates) {
+        return buildLightingDependencyMask(
+                blockStates,
+                new boolean[SectionVoxelSnapshot.BLOCKS_PER_SECTION],
+                new boolean[SectionVoxelSnapshot.BLOCKS_PER_SECTION]
+        );
+    }
+
+    private static boolean[] buildLightingDependencyMask(
+            BlockState[] blockStates,
+            boolean[] dependencies,
+            boolean[] sources
+    ) {
         Objects.requireNonNull(blockStates, "blockStates");
         if (blockStates.length != SectionVoxelSnapshot.BLOCKS_PER_SECTION) {
             throw new IllegalArgumentException("lighting dependency source must contain exactly "
                     + SectionVoxelSnapshot.BLOCKS_PER_SECTION + " block states");
         }
-        boolean[] dependencies = new boolean[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        boolean[] sources = new boolean[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        if (dependencies.length != SectionVoxelSnapshot.BLOCKS_PER_SECTION
+                || sources.length != SectionVoxelSnapshot.BLOCKS_PER_SECTION) {
+            throw new IllegalArgumentException("lighting dependency scratch must contain one entry per voxel");
+        }
 
         for (int y = 0; y < SectionVoxelSnapshot.SECTION_SIZE; y++) {
             for (int z = 0; z < SectionVoxelSnapshot.SECTION_SIZE; z++) {
@@ -651,8 +787,14 @@ public final class ChunkSectionExtractor {
         return dependencies;
     }
 
-    private static BlockState[] captureBlockStates(LocalBlockStateSource blockStates, SectionKey key) {
-        BlockState[] captured = new BlockState[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+    private static BlockState[] captureBlockStates(
+            LocalBlockStateSource blockStates,
+            SectionKey key,
+            BlockState[] captured
+    ) {
+        if (captured.length != SectionVoxelSnapshot.BLOCKS_PER_SECTION) {
+            throw new IllegalArgumentException("block-state capture scratch must contain one entry per voxel");
+        }
         for (int y = 0; y < SectionVoxelSnapshot.SECTION_SIZE; y++) {
             for (int z = 0; z < SectionVoxelSnapshot.SECTION_SIZE; z++) {
                 for (int x = 0; x < SectionVoxelSnapshot.SECTION_SIZE; x++) {
@@ -960,17 +1102,131 @@ public final class ChunkSectionExtractor {
             throw new IllegalArgumentException("singleton fluid flow targets must match section size");
         }
         BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
+        BlockPos.MutableBlockPos neighborPos = new BlockPos.MutableBlockPos();
+        BlockPos.MutableBlockPos verticalNeighborPos = new BlockPos.MutableBlockPos();
         for (int y = 0; y < SectionVoxelSnapshot.SECTION_SIZE; y++) {
             for (int z = 0; z < SectionVoxelSnapshot.SECTION_SIZE; z++) {
                 for (int x = 0; x < SectionVoxelSnapshot.SECTION_SIZE; x++) {
                     blockPos.set((key.x() << 4) + x, (key.y() << 4) + y, (key.z() << 4) + z);
-                    Vec3 flow = fluid.getFlow(level, blockPos);
+                    int packedFlow = packedFluidFlow(fluid, level, blockPos, neighborPos, verticalNeighborPos);
                     int index = SectionVoxelSnapshot.localBlockIndex(x, y, z);
-                    targetX[index] = quantizeFluidFlow(flow == null ? 0.0D : flow.x);
-                    targetZ[index] = quantizeFluidFlow(flow == null ? 0.0D : flow.z);
+                    targetX[index] = (byte) packedFlow;
+                    targetZ[index] = (byte) (packedFlow >>> Byte.SIZE);
                 }
             }
         }
+    }
+
+    /**
+     * Allocation-free translation of Minecraft 26.2's {@link FlowingFluid#getFlow} contract.
+     *
+     * <p>The snapshot owns only quantized X/Z components, so constructing the intermediate
+     * {@link Vec3}, direction iterator, and neighbor positions for every fluid voxel has no
+     * semantic value. This path is used only while the runtime dispatch target is exactly the
+     * inherited vanilla implementation. A custom fluid that overrides either flow or solid-face
+     * behavior stays on its virtual method and therefore keeps its mod-defined semantics.</p>
+     */
+    static int packedFluidFlow(
+            FluidState fluidState,
+            BlockAndTintGetter level,
+            BlockPos position,
+            BlockPos.MutableBlockPos neighborPos,
+            BlockPos.MutableBlockPos verticalNeighborPos
+    ) {
+        Fluid fluidType = fluidState.getType();
+        if (!(fluidType instanceof FlowingFluid)
+                || !VANILLA_FLOW_IMPLEMENTATION.get(fluidType.getClass())) {
+            Vec3 flow = fluidState.getFlow(level, position);
+            return packFluidFlowComponents(flow == null ? 0.0D : flow.x, flow == null ? 0.0D : flow.z);
+        }
+
+        double flowX = 0.0D;
+        double flowZ = 0.0D;
+        float ownHeight = fluidState.getOwnHeight();
+        for (Direction direction : HORIZONTAL_DIRECTIONS) {
+            neighborPos.setWithOffset(position, direction);
+            FluidState neighborFluid = level.getFluidState(neighborPos);
+            if (!affectsVanillaFlow(fluidType, neighborFluid)) {
+                continue;
+            }
+
+            float neighborHeight = neighborFluid.getOwnHeight();
+            float heightDelta = 0.0F;
+            if (neighborHeight == 0.0F) {
+                if (!level.getBlockState(neighborPos).blocksMotion()) {
+                    verticalNeighborPos.setWithOffset(neighborPos, Direction.DOWN);
+                    FluidState belowNeighborFluid = level.getFluidState(verticalNeighborPos);
+                    if (affectsVanillaFlow(fluidType, belowNeighborFluid)) {
+                        neighborHeight = belowNeighborFluid.getOwnHeight();
+                        if (neighborHeight > 0.0F) {
+                            heightDelta = ownHeight - (neighborHeight - 0.8888889F);
+                        }
+                    }
+                }
+            } else if (neighborHeight > 0.0F) {
+                heightDelta = ownHeight - neighborHeight;
+            }
+            if (heightDelta != 0.0F) {
+                flowX += (double) ((float) direction.getStepX() * heightDelta);
+                flowZ += (double) ((float) direction.getStepZ() * heightDelta);
+            }
+        }
+
+        if (fluidState.getValue(FlowingFluid.FALLING)) {
+            for (Direction direction : HORIZONTAL_DIRECTIONS) {
+                neighborPos.setWithOffset(position, direction);
+                verticalNeighborPos.setWithOffset(neighborPos, Direction.UP);
+                if (isVanillaFlowSolidFace(fluidType, level, neighborPos, direction)
+                        || isVanillaFlowSolidFace(fluidType, level, verticalNeighborPos, direction)) {
+                    double horizontalLength = Math.sqrt(flowX * flowX + flowZ * flowZ);
+                    if (horizontalLength < 1.0E-5F) {
+                        flowX = 0.0D;
+                        flowZ = 0.0D;
+                    } else {
+                        flowX /= horizontalLength;
+                        flowZ /= horizontalLength;
+                    }
+                    double fallingLength = Math.sqrt(flowX * flowX + 36.0D + flowZ * flowZ);
+                    flowX /= fallingLength;
+                    flowZ /= fallingLength;
+                    return packFluidFlowComponents(flowX, flowZ);
+                }
+            }
+        }
+
+        double horizontalLength = Math.sqrt(flowX * flowX + flowZ * flowZ);
+        if (horizontalLength < 1.0E-5F) {
+            return 0;
+        }
+        return packFluidFlowComponents(flowX / horizontalLength, flowZ / horizontalLength);
+    }
+
+    private static boolean affectsVanillaFlow(Fluid fluidType, FluidState neighborFluid) {
+        return neighborFluid.isEmpty() || neighborFluid.getType().isSame(fluidType);
+    }
+
+    private static boolean isVanillaFlowSolidFace(
+            Fluid fluidType,
+            BlockAndTintGetter level,
+            BlockPos position,
+            Direction direction
+    ) {
+        BlockState state = level.getBlockState(position);
+        if (level.getFluidState(position).getType().isSame(fluidType)) {
+            return false;
+        }
+        if (direction == Direction.UP) {
+            return true;
+        }
+        if (state.getBlock() instanceof IceBlock) {
+            return false;
+        }
+        return state.isFaceSturdy(level, position, direction);
+    }
+
+    private static int packFluidFlowComponents(double flowX, double flowZ) {
+        return Byte.toUnsignedInt(quantizeFluidFlow(flowX))
+                | (Byte.toUnsignedInt(quantizeFluidFlow(flowZ)) << Byte.SIZE);
     }
 
     /** Shared snapshot/oracle quantization for a normalized Vanilla fluid-flow component. */

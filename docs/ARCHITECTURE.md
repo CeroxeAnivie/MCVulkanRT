@@ -88,7 +88,7 @@ preparation to steady-state mode instead of accidentally re-enabling bootstrap a
 - Renderer update loop 是帧末 batch 消费点；它只做失效处理、后台任务提交和已完成结果合并，不能在渲染帧内同步执行大批量 section meshing。
 - Chunk section extraction 只通过 26.2 public API 扫描 `LevelChunkSection`，输出 renderer-owned `SectionVoxelSnapshot`。
 - Chunk unload 只通过 26.2 public `ClientChunkCache.drop(ChunkPos)` 产生 renderer-owned removal batch，后端 cache 不从 Minecraft chunk 对象反向推断生命周期。
-- Async section build pipeline 只消费不可变 `SectionVoxelSnapshot`，在低优先级 worker 中生成 material encoding、geometry proxy 和 triangle mesh；renderer thread 用 generation 校验结果是否仍然有效。
+- Async section build pipeline 只消费不可变 `SectionVoxelSnapshot`。低优先级 worker 将 voxel/material facts 写入 worker-private `SectionFaceStaging`，`SectionMeshBuilder` 仅按 primitive face index 生成 triangle mesh；`SectionGeometrySnapshot`/`SectionFace` 只保留给诊断和测试 API，不能作为 production worker payload。renderer thread 继续用 generation 校验结果是否仍然有效。
 - Material cache 将 section voxel snapshot 编码成 palette + RLE，减少后端处理的 raw 4096 数组压力。
 - Geometry cache 从 encoded material 构建保守 face proxy；当前会使用同 section 内部邻居和已经可用的相邻 section snapshot 做邻接剔除，只有邻居 section 缺失时才保守视为可见。禁止回到“section 边界统一可见”的旧策略，因为它会在大量 section 边界制造假外表面并直接拖垮 RT face/BLAS/TLAS 压力。
 - Mesh cache 将 face proxy 转成 section-local triangle/index CPU staging buffer。当前每个 face 独立持有四个顶点和两个三角形，牺牲顶点复用换取早期 BLAS 输入的可审计性。
@@ -146,7 +146,7 @@ Mixin hook
   -> SceneUpdateBatch snapshot / removal / drain
   -> RendererUpdateLoop frame-end consumption
   -> AsyncSectionBuildPipeline worker
-  -> SectionEncodedSnapshot palette/RLE + SectionGeometrySnapshot face proxy + SectionTriangleMesh CPU staging
+  -> SectionEncodedSnapshot palette/RLE + worker-private SectionFaceStaging + SectionTriangleMesh CPU staging
   -> RendererUpdateLoop completed generation validation
   -> Material / geometry / mesh cache prepared apply
   -> RendererFrameUpdate

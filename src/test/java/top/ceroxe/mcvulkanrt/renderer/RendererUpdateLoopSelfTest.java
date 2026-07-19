@@ -25,7 +25,9 @@ public final class RendererUpdateLoopSelfTest {
     }
 
     public static void main(String[] args) {
+        suppressesVisibilityRecaptureForResolvedEmptySections();
         carriesLatestFrameStateOnEmptyAndChangedUpdates();
+        rejectsRetainedGeometryCacheInMeshCommitLoop();
         drainsDynamicOnlySceneWithoutTerrainResults();
         rejectsMismatchedExplicitCommitPlans();
         drainsCollectedDynamicFactsWithoutTerrainResults();
@@ -47,6 +49,7 @@ public final class RendererUpdateLoopSelfTest {
         coalescesSuccessorNeighborLaneWithoutStarvingBackgroundDirectWork();
         coalescesStreamingNeighborAcrossAdjacentBridgeWave();
         backfillAccountsForPendingAndSubmittedTerrainWork();
+        reusesGenerationKeyedPendingTerrainMetadata();
         streamsGeometryBeforePendingChunkNeighborsSettle();
         preservesBatchSourceAcrossPendingWorkSplitsAndRequeues();
         keepsPumpingPendingWorkOnEmptySceneFrames();
@@ -62,6 +65,29 @@ public final class RendererUpdateLoopSelfTest {
         emitsCommitPlanForFullResync();
         keepsCommittedFrontOutOfLoadingBootstrap();
         System.out.println("RendererUpdateLoopSelfTest passed");
+    }
+
+    private static void suppressesVisibilityRecaptureForResolvedEmptySections() {
+        SectionKey resolvedAir = new SectionKey(4, 3, 8);
+        SectionKey resolvedMesh = new SectionKey(4, 4, 8);
+        SectionKey missingEverything = new SectionKey(4, 5, 8);
+        Set<SectionKey> missingSources = Set.of(resolvedAir, resolvedMesh, missingEverything);
+
+        Set<SectionKey> missingBoth = RendererCore.missingAfterResolvedOutput(
+                missingSources,
+                Set.of(resolvedAir, resolvedMesh)
+        );
+        require(missingBoth.equals(Set.of(missingEverything)),
+                "source eviction must not re-admit resolved air or retained mesh output");
+        require(RendererCore.missingAfterResolvedOutput(missingSources, Set.of()).equals(missingSources),
+                "source and output eviction together must preserve explicit recovery admission");
+
+        SceneDatabase database = new SceneDatabase();
+        require(database.missingResidentSectionSourcesWithoutResolvedOutput(
+                        missingSources,
+                        Set.of(resolvedAir, resolvedMesh)
+                ).equals(Set.of(missingEverything)),
+                "single-lock source/output query must suppress resolved empty sections without an intermediate set");
     }
 
     private static void carriesLatestFrameStateOnEmptyAndChangedUpdates() {
@@ -88,6 +114,19 @@ public final class RendererUpdateLoopSelfTest {
             require(changed.commitPlan().sectionTriangles() == changed.meshResult().trianglesInBatch(),
                     "RT commit plan triangle count must match mesh cache result");
         }
+    }
+
+    private static void rejectsRetainedGeometryCacheInMeshCommitLoop() {
+        RuntimeException failure = expectFailure(() -> new RendererUpdateLoop(
+                new SceneDatabase(),
+                new SectionMaterialCache(),
+                new SectionGeometryCache(),
+                new SectionMeshCache()
+        ));
+        require(failure instanceof IllegalArgumentException,
+                "mesh commit loop must reject a retained object-geometry cache");
+        require(failure.getMessage().contains("packed meshes"),
+                "rejection should state the single committed geometry authority");
     }
 
     private static void drainsDynamicOnlySceneWithoutTerrainResults() {
@@ -152,6 +191,61 @@ public final class RendererUpdateLoopSelfTest {
                     "material-only update must not rebuild mesh or BLAS input");
             require(materialOnly.batch().hasMaterialOnlySourceForSection(key),
                     "material-only update should carry explicit diagnostics source");
+        }
+    }
+
+    private static void reusesGenerationKeyedPendingTerrainMetadata() {
+        SceneDatabase database = new SceneDatabase();
+        SectionKey key = new SectionKey(23, 0, 24);
+        try (RendererUpdateLoop loop = updateLoop(database, 1, 1)) {
+            RendererUpdateLoop.PendingTerrainMetadata empty = loop.snapshotPendingTerrainMetadata();
+            require(loop.snapshotPendingTerrainMetadata() == empty,
+                    "stable pending terrain reads must retain one immutable publication");
+
+            database.replaceBlockMutationSectionSnapshot(filledSection(key, 71));
+            RendererUpdateLoop.PendingTerrainMetadata scenePending = loop.snapshotPendingTerrainMetadata();
+            int expectedFlags = SceneUpdateBatch.sourceFlagsForDirectContent(
+                    SceneUpdateBatch.sourceFlagsForBlockMutation()
+            );
+            require(scenePending != empty && scenePending.sectionKeys().equals(Set.of(key)),
+                    "scene mutation must invalidate pending terrain membership");
+            require(scenePending.revisions().get(key) == 1L,
+                    "first pending scene generation must target content revision one");
+            require((scenePending.sourceFlags().get(key) & expectedFlags) == expectedFlags,
+                    "scene publication must retain direct block-mutation provenance");
+            require(loop.snapshotPendingTerrainSectionKeys() == scenePending.sectionKeys()
+                            && loop.snapshotPendingTerrainSectionRevisions() == scenePending.revisions()
+                            && loop.snapshotPendingTerrainSectionSourceFlags() == scenePending.sourceFlags(),
+                    "legacy pending terrain views must reuse the same combined publication lanes");
+            require(expectFailure(() -> scenePending.sectionKeys().remove(key)) instanceof UnsupportedOperationException,
+                    "shared pending membership view must reject external mutation");
+            require(expectFailure(() -> scenePending.revisions().put(key, 99L)) instanceof UnsupportedOperationException,
+                    "shared pending revision lane must reject external mutation");
+            require(expectFailure(() -> scenePending.sourceFlags().put(key, 0)) instanceof UnsupportedOperationException,
+                    "shared pending source lane must reject external mutation");
+
+            loop.drainFrameUpdates();
+            RendererUpdateLoop.PendingTerrainMetadata buildPending = loop.snapshotPendingTerrainMetadata();
+            require(buildPending != scenePending && buildPending.sectionKeys().equals(Set.of(key)),
+                    "queue drain and build-ticket publication must invalidate metadata once");
+            require(buildPending.revisions().get(key) == 1L,
+                    "build-ticket transition must preserve its target content revision");
+            require((buildPending.sourceFlags().get(key) & expectedFlags) == expectedFlags,
+                    "build-ticket transition must preserve accumulated source flags");
+            require(loop.snapshotPendingTerrainMetadata() == buildPending,
+                    "visual decisions must reuse metadata while scene, queue, and ticket generations are stable");
+
+            drainUntil(loop, update -> update.hasChanges() && update.meshResult().builtInBatch() == 1,
+                    "pending terrain metadata test section should complete its first build");
+            require(loop.snapshotPendingTerrainMetadata().sectionKeys().isEmpty(),
+                    "completed build ticket must retire pending terrain metadata");
+
+            database.replaceBlockMutationSectionSnapshot(filledSection(key, 72));
+            RendererUpdateLoop.PendingTerrainMetadata successor = loop.snapshotPendingTerrainMetadata();
+            require(successor.revisions().get(key) == 2L,
+                    "successor scene mutation must derive revision from the committed content generation");
+            require((successor.sourceFlags().get(key) & expectedFlags) == expectedFlags,
+                    "successor publication must not lose source flags after cache reuse");
         }
     }
 
@@ -954,7 +1048,7 @@ public final class RendererUpdateLoopSelfTest {
         try (RendererUpdateLoop loop = new RendererUpdateLoop(
                 database,
                 new SectionMaterialCache(budget),
-                new SectionGeometryCache(new top.ceroxe.mcvulkanrt.renderer.scene.SectionMesher(), budget),
+                SectionGeometryCache.transientProductionStaging(),
                 new SectionMeshCache(new top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshBuilder(), budget),
                 4,
                 1,
@@ -998,7 +1092,7 @@ public final class RendererUpdateLoopSelfTest {
         try (RendererUpdateLoop loop = new RendererUpdateLoop(
                 database,
                 new SectionMaterialCache(budget),
-                new SectionGeometryCache(new top.ceroxe.mcvulkanrt.renderer.scene.SectionMesher(), budget),
+                SectionGeometryCache.transientProductionStaging(),
                 new SectionMeshCache(new top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshBuilder(), budget),
                 8,
                 8,
@@ -1042,7 +1136,7 @@ public final class RendererUpdateLoopSelfTest {
         try (RendererUpdateLoop loop = new RendererUpdateLoop(
                 database,
                 new SectionMaterialCache(budget),
-                new SectionGeometryCache(new top.ceroxe.mcvulkanrt.renderer.scene.SectionMesher(), budget),
+                SectionGeometryCache.transientProductionStaging(),
                 new SectionMeshCache(new top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshBuilder(), budget),
                 16,
                 2,
@@ -1102,7 +1196,7 @@ public final class RendererUpdateLoopSelfTest {
             try (RendererUpdateLoop loop = new RendererUpdateLoop(
                     database,
                     new SectionMaterialCache(budget),
-                    new SectionGeometryCache(new top.ceroxe.mcvulkanrt.renderer.scene.SectionMesher(), budget),
+                    SectionGeometryCache.transientProductionStaging(),
                     new SectionMeshCache(new top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshBuilder(), budget),
                     16,
                     8,
@@ -1163,7 +1257,7 @@ public final class RendererUpdateLoopSelfTest {
     private static void replacesStalePendingSectionWork() {
         SceneDatabase database = new SceneDatabase();
         SectionMaterialCache materialCache = new SectionMaterialCache();
-        SectionGeometryCache geometryCache = new SectionGeometryCache();
+        SectionGeometryCache geometryCache = SectionGeometryCache.transientProductionStaging();
         SectionMeshCache meshCache = new SectionMeshCache();
         try (RendererUpdateLoop loop = new RendererUpdateLoop(
                 database,
@@ -1210,7 +1304,7 @@ public final class RendererUpdateLoopSelfTest {
         try (RendererUpdateLoop loop = new RendererUpdateLoop(
                 database,
                 new SectionMaterialCache(),
-                new SectionGeometryCache(),
+                SectionGeometryCache.transientProductionStaging(),
                 meshCache,
                 1,
                 1,
@@ -1292,7 +1386,7 @@ public final class RendererUpdateLoopSelfTest {
         return new RendererUpdateLoop(
                 database,
                 new SectionMaterialCache(),
-                new SectionGeometryCache(),
+                SectionGeometryCache.transientProductionStaging(),
                 new SectionMeshCache(),
                 maxSectionsPerFrame,
                 maxCompletedSectionsPerFrame,

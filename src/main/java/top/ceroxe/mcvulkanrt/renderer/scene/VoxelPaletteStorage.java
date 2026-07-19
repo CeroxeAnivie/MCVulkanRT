@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.renderer.scene;
 
 import java.util.Arrays;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
  * Immutable palette-packed storage for renderer-owned voxel attributes.
@@ -25,8 +26,246 @@ final class VoxelPaletteStorage {
     private static final int HASH_MASK = HASH_CAPACITY - 1;
     private static final ThreadLocal<IntPaletteScratch> INT_SCRATCH =
             ThreadLocal.withInitial(IntPaletteScratch::new);
+    private static final ImmutablePageArena PAGE_ARENA = new ImmutablePageArena(1 << 11);
 
     private VoxelPaletteStorage() {
+    }
+
+    /**
+     * Strongly owned immutable integer publication. The backing array never crosses this
+     * ownership boundary, which makes arena sharing safe even when a producer resets or fails.
+     */
+    static final class IntPage {
+        private final int logicalLength;
+        private final int contentHash;
+        private final int[] storage;
+
+        private IntPage(int logicalLength, int contentHash, int[] storage) {
+            this.logicalLength = logicalLength;
+            this.contentHash = contentHash;
+            this.storage = storage;
+        }
+
+        int get(int index) {
+            return intAt(storage, logicalLength, index);
+        }
+
+        int retainedElements() {
+            return storage.length;
+        }
+
+        boolean hasSameContent(IntPage other) {
+            return this == other || other != null
+                    && logicalLength == other.logicalLength
+                    && contentHash == other.contentHash
+                    && logicalIntsEqual(storage, other.storage, logicalLength);
+        }
+    }
+
+    /** Immutable byte counterpart to {@link IntPage}. */
+    static final class BytePage {
+        private final int logicalLength;
+        private final int contentHash;
+        private final byte[] storage;
+
+        private BytePage(int logicalLength, int contentHash, byte[] storage) {
+            this.logicalLength = logicalLength;
+            this.contentHash = contentHash;
+            this.storage = storage;
+        }
+
+        byte get(int index) {
+            return byteAt(storage, logicalLength, index);
+        }
+
+        int retainedElements() {
+            return storage.length;
+        }
+
+        boolean hasSameContent(BytePage other) {
+            return this == other || other != null
+                    && logicalLength == other.logicalLength
+                    && contentHash == other.contentHash
+                    && logicalBytesEqual(storage, other.storage, logicalLength);
+        }
+    }
+
+    static IntPage copyIntPage(int[] source, int logicalLength, String name) {
+        int[] storage = freezeInts(source, logicalLength, name);
+        return PAGE_ARENA.publishInt(new IntPage(logicalLength, hashInts(source, logicalLength), storage));
+    }
+
+    static BytePage copyBytePage(byte[] source, int logicalLength, String name) {
+        byte[] storage = freezeBytes(source, logicalLength, name);
+        return PAGE_ARENA.publishByte(new BytePage(logicalLength, hashBytes(source, logicalLength), storage));
+    }
+
+    /**
+     * Builds one immutable integer page without first allocating a dense
+     * {@code int[logicalLength]}. Boundary capture is dominated by default
+     * values (air/no-fluid/no-light); allocating every dense lane before
+     * discovering that it palette-packs to one value made source ingestion a
+     * GC workload. This builder keeps palette indices in 16 bits and emits the
+     * final packed representation directly.
+     */
+    static final class IntPageBuilder {
+        private final int logicalLength;
+        private int[] palette = new int[8];
+        private short[] paletteIndices;
+        private int paletteSize = 1;
+        private boolean hasNonZeroValue;
+        private boolean built;
+
+        IntPageBuilder(int logicalLength) {
+            validateLogicalLength(logicalLength);
+            this.logicalLength = logicalLength;
+        }
+
+        void set(int index, int value) {
+            requireMutableIndex(index, built, logicalLength);
+            if (!hasNonZeroValue && value == 0) {
+                return;
+            }
+            if (paletteIndices == null) {
+                paletteIndices = new short[logicalLength];
+            }
+            hasNonZeroValue |= value != 0;
+            int paletteIndex = paletteIndex(value);
+            paletteIndices[index] = (short) paletteIndex;
+        }
+
+        IntPage build() {
+            if (built) {
+                throw new IllegalStateException("integer page builder already published");
+            }
+            built = true;
+            int contentHash = hashInts(this);
+            IntPage reusable = PAGE_ARENA.findInt(this, contentHash);
+            if (reusable != null) {
+                return reusable;
+            }
+            if (!hasNonZeroValue) {
+                return PAGE_ARENA.publishInt(new IntPage(logicalLength, contentHash, new int[]{0}));
+            }
+            int bits = bitsForPalette(paletteSize);
+            int packedWords = Math.toIntExact(((long) logicalLength * bits + 31L) >>> 5);
+            int packedLength = INT_HEADER_WORDS + paletteSize + packedWords;
+            if (packedLength >= logicalLength) {
+                int[] dense = new int[logicalLength];
+                for (int index = 0; index < logicalLength; index++) {
+                    dense[index] = valueAt(index);
+                }
+                return PAGE_ARENA.publishInt(new IntPage(logicalLength, contentHash, dense));
+            }
+            int[] packed = new int[packedLength];
+            packed[0] = INT_MAGIC;
+            packed[1] = logicalLength;
+            packed[2] = paletteSize;
+            packed[3] = bits;
+            System.arraycopy(palette, 0, packed, INT_HEADER_WORDS, paletteSize);
+            int payloadOffset = INT_HEADER_WORDS + paletteSize;
+            for (int index = 0; index < logicalLength; index++) {
+                writePackedInt(
+                        packed,
+                        payloadOffset,
+                        index * bits,
+                        bits,
+                        Short.toUnsignedInt(paletteIndices[index])
+                );
+            }
+            return PAGE_ARENA.publishInt(new IntPage(logicalLength, contentHash, packed));
+        }
+
+        /**
+         * Rewinds producer-owned staging without retaining any mutable publication storage.
+         * Immutable pages remain arena-owned and may be reused by a later equal generation.
+         */
+        void reset() {
+            if (paletteIndices != null) {
+                Arrays.fill(paletteIndices, (short) 0);
+            }
+            palette[0] = 0;
+            paletteSize = 1;
+            hasNonZeroValue = false;
+            built = false;
+        }
+
+        private int paletteIndex(int value) {
+            for (int index = 0; index < paletteSize; index++) {
+                if (palette[index] == value) {
+                    return index;
+                }
+            }
+            if (paletteSize == Short.MAX_VALUE + 1) {
+                throw new IllegalStateException("integer page palette exceeds unsigned-short index range");
+            }
+            if (paletteSize == palette.length) {
+                /*
+                 * Index zero represents unwritten/default voxels while capture is in progress.
+                 * A fully written page containing logicalLength distinct non-zero values can
+                 * therefore need one extra transient palette entry before it publishes dense.
+                 */
+                palette = Arrays.copyOf(palette, Math.min(logicalLength + 1, palette.length << 1));
+            }
+            palette[paletteSize] = value;
+            return paletteSize++;
+        }
+
+        private int valueAt(int index) {
+            return paletteIndices == null ? 0 : palette[Short.toUnsignedInt(paletteIndices[index])];
+        }
+    }
+
+    /**
+     * Byte lanes remain dense once they become non-uniform, but the backing
+     * array is allocated lazily. Uniform zero lanes therefore publish as a
+     * singleton without ever allocating the full boundary page.
+     */
+    static final class BytePageBuilder {
+        private final int logicalLength;
+        private byte[] values;
+        private boolean built;
+
+        BytePageBuilder(int logicalLength) {
+            validateLogicalLength(logicalLength);
+            this.logicalLength = logicalLength;
+        }
+
+        void set(int index, byte value) {
+            requireMutableIndex(index, built, logicalLength);
+            if (values == null && value == 0) {
+                return;
+            }
+            if (values == null) {
+                values = new byte[logicalLength];
+            }
+            values[index] = value;
+        }
+
+        BytePage build() {
+            if (built) {
+                throw new IllegalStateException("byte page builder already published");
+            }
+            built = true;
+            int contentHash = hashBytes(this);
+            BytePage reusable = PAGE_ARENA.findByte(this, contentHash);
+            if (reusable != null) {
+                return reusable;
+            }
+            byte[] storage = values == null ? new byte[]{0} : compressBytes(values, logicalLength);
+            return PAGE_ARENA.publishByte(new BytePage(logicalLength, contentHash, storage));
+        }
+
+        void reset() {
+            if (values != null) {
+                Arrays.fill(values, (byte) 0);
+            }
+            built = false;
+        }
+
+        private int valueAt(int index) {
+            return values == null ? 0 : Byte.toUnsignedInt(values[index]);
+        }
     }
 
     static int[] freezeInts(int[] source, int logicalLength, String name) {
@@ -169,6 +408,38 @@ final class VoxelPaletteStorage {
             }
         }
         return true;
+    }
+
+    private static int hashInts(int[] storage, int logicalLength) {
+        int hash = 0x811c9dc5;
+        for (int index = 0; index < logicalLength; index++) {
+            hash = (hash ^ intAt(storage, logicalLength, index)) * 0x01000193;
+        }
+        return hash;
+    }
+
+    private static int hashInts(IntPageBuilder builder) {
+        int hash = 0x811c9dc5;
+        for (int index = 0; index < builder.logicalLength; index++) {
+            hash = (hash ^ builder.valueAt(index)) * 0x01000193;
+        }
+        return hash;
+    }
+
+    private static int hashBytes(byte[] storage, int logicalLength) {
+        int hash = 0x811c9dc5;
+        for (int index = 0; index < logicalLength; index++) {
+            hash = (hash ^ Byte.toUnsignedInt(byteAt(storage, logicalLength, index))) * 0x01000193;
+        }
+        return hash;
+    }
+
+    private static int hashBytes(BytePageBuilder builder) {
+        int hash = 0x811c9dc5;
+        for (int index = 0; index < builder.logicalLength; index++) {
+            hash = (hash ^ builder.valueAt(index)) * 0x01000193;
+        }
+        return hash;
     }
 
     private static int[] compressInts(int[] source, int logicalLength) {
@@ -344,6 +615,13 @@ final class VoxelPaletteStorage {
         }
     }
 
+    private static void requireMutableIndex(int index, boolean built, int logicalLength) {
+        if (built) {
+            throw new IllegalStateException("voxel page builder is already published");
+        }
+        checkIndex(index, logicalLength);
+    }
+
     private static int mix(int value) {
         value ^= value >>> 16;
         value *= 0x7feb352d;
@@ -382,6 +660,85 @@ final class VoxelPaletteStorage {
                 throw new IllegalStateException("voxel palette lost a value during packing");
             }
             return indices[slot];
+        }
+    }
+
+    /**
+     * Bounded scatter-style publication cache. Slots retain immutable pages rather than
+     * mutable builders, so cache hits share identity across capture threads while collisions
+     * merely evict old reuse opportunities. Full logical comparison makes hashes an indexing
+     * aid, never a correctness assumption.
+     */
+    private static final class ImmutablePageArena {
+        private final AtomicReferenceArray<IntPage> ints;
+        private final AtomicReferenceArray<BytePage> bytes;
+        private final int mask;
+
+        private ImmutablePageArena(int capacity) {
+            if (Integer.bitCount(capacity) != 1) {
+                throw new IllegalArgumentException("page arena capacity must be a power of two");
+            }
+            ints = new AtomicReferenceArray<>(capacity);
+            bytes = new AtomicReferenceArray<>(capacity);
+            mask = capacity - 1;
+        }
+
+        private IntPage findInt(IntPageBuilder builder, int contentHash) {
+            IntPage candidate = ints.get(slot(builder.logicalLength, contentHash));
+            if (candidate == null || candidate.logicalLength != builder.logicalLength
+                    || candidate.contentHash != contentHash) {
+                return null;
+            }
+            for (int index = 0; index < builder.logicalLength; index++) {
+                if (candidate.get(index) != builder.valueAt(index)) {
+                    return null;
+                }
+            }
+            return candidate;
+        }
+
+        private BytePage findByte(BytePageBuilder builder, int contentHash) {
+            BytePage candidate = bytes.get(slot(builder.logicalLength, contentHash));
+            if (candidate == null || candidate.logicalLength != builder.logicalLength
+                    || candidate.contentHash != contentHash) {
+                return null;
+            }
+            for (int index = 0; index < builder.logicalLength; index++) {
+                if (Byte.toUnsignedInt(candidate.get(index)) != builder.valueAt(index)) {
+                    return null;
+                }
+            }
+            return candidate;
+        }
+
+        private IntPage publishInt(IntPage page) {
+            int slot = slot(page.logicalLength, page.contentHash);
+            for (;;) {
+                IntPage current = ints.get(slot);
+                if (current != null && current.hasSameContent(page)) {
+                    return current;
+                }
+                if (ints.compareAndSet(slot, current, page)) {
+                    return page;
+                }
+            }
+        }
+
+        private BytePage publishByte(BytePage page) {
+            int slot = slot(page.logicalLength, page.contentHash);
+            for (;;) {
+                BytePage current = bytes.get(slot);
+                if (current != null && current.hasSameContent(page)) {
+                    return current;
+                }
+                if (bytes.compareAndSet(slot, current, page)) {
+                    return page;
+                }
+            }
+        }
+
+        private int slot(int logicalLength, int contentHash) {
+            return mix(contentHash ^ logicalLength * 0x9e3779b9) & mask;
         }
     }
 }

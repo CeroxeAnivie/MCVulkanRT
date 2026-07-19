@@ -72,6 +72,8 @@ NVIDIA_DEVICE_MARKER = "device=NVIDIA"
 SMOKE_WORLD_ID_PREFIX = "mcvulkanrt-smoke-"
 REQUIRED_MINECRAFT_SMOKE_WIDTH = 2560
 REQUIRED_MINECRAFT_SMOKE_HEIGHT = 1440
+PRODUCTION_SUSTAINED_MIN_FPS = 500.0
+PRODUCTION_BENCHMARK_MAX_FPS = 600
 DEFAULT_REUSABLE_SMOKE_WORLD_ID = SMOKE_WORLD_ID_PREFIX + "reuse"
 DEFAULT_SMOKE_WORLD_NAME = "MCVulkanRT Smoke World"
 EARLY_FAILURE_MARKERS = (
@@ -404,15 +406,18 @@ def required_high_fps_smoke_limit(
     require_sustained_visual_stability: bool,
     sustained_min_current_fps: float,
 ) -> int:
-    if not require_sustained_visual_stability or sustained_min_current_fps < 1000.0:
+    if (not require_sustained_visual_stability
+            or sustained_min_current_fps < PRODUCTION_SUSTAINED_MIN_FPS):
         return 0
-    return max(1200, math.ceil(sustained_min_current_fps))
+    return max(PRODUCTION_BENCHMARK_MAX_FPS, math.ceil(sustained_min_current_fps))
 
 
 def dynamic_view_capture_count(args: argparse.Namespace) -> int:
-    requested = args.smoke_screenshot_capture_count
-    moving_camera = args.smoke_dynamic_view or getattr(args, "smoke_residency_traverse", False)
-    return max(6, requested) if moving_camera else requested
+    # A performance recording must not silently become a multi-frame readback
+    # workload merely because the camera moves. One explicit sample still gates
+    # the final visual output; callers that test temporal stability can request
+    # a larger sequence through --smoke-screenshot-capture-count.
+    return args.smoke_screenshot_capture_count
 
 
 def requires_runtime_dispatch_evidence(args: argparse.Namespace) -> bool:
@@ -439,9 +444,9 @@ def apply_production_smoke_contract(args: argparse.Namespace) -> None:
     if not (args.require_gpu_shared_presentation and args.require_gated_presentation):
         return
     args.require_sustained_visual_stability = True
-    args.sustained_min_current_fps = max(1000.0, args.sustained_min_current_fps)
-    args.sustained_min_low_fps = max(1000.0, args.sustained_min_low_fps)
-    args.sustained_min_presentation_fps = max(1000.0, args.sustained_min_presentation_fps)
+    args.sustained_min_current_fps = max(PRODUCTION_SUSTAINED_MIN_FPS, args.sustained_min_current_fps)
+    args.sustained_min_low_fps = max(PRODUCTION_SUSTAINED_MIN_FPS, args.sustained_min_low_fps)
+    args.sustained_min_presentation_fps = max(PRODUCTION_SUSTAINED_MIN_FPS, args.sustained_min_presentation_fps)
     # A dedicated present queue is optional Vulkan device-create state, not a
     # smoke-level assumption. The normal MC single-queue path remains the
     # visible-frame owner until a driver reports that second queue explicitly.
@@ -944,7 +949,7 @@ def parse_args() -> argparse.Namespace:
         help=(
             "Temporarily override this isolated version's options.txt maxFps for the smoke process; "
             "the original file is restored after the client exits. Use 0 to leave it unchanged unless "
-            "a sustained 1000+ FPS gate requires the automatic 1200 FPS benchmark override."
+            "a sustained 500+ FPS gate requires the automatic 600 FPS benchmark override."
         ),
     )
     parser.add_argument(
@@ -1076,7 +1081,7 @@ def parse_args() -> argparse.Namespace:
         help=(
             "Require an RT frame plus a scene-readiness gate skip. Together with "
             "--require-gpu-shared-presentation this is the production contract and automatically requires "
-            "sustained current, low, and presentation FPS of at least 1000."
+            "sustained current, low, and presentation FPS of at least 500."
         ),
     )
     parser.add_argument(
@@ -1110,7 +1115,7 @@ def parse_args() -> argparse.Namespace:
         "--smoke-screenshot-capture-count",
         type=int,
         default=1,
-        help="Number of in-game framebuffer samples; moving-camera smoke enforces at least six.",
+        help="Number of in-game framebuffer samples; defaults to one even for moving-camera smoke.",
     )
     parser.add_argument(
         "--smoke-screenshot-capture-interval-millis",

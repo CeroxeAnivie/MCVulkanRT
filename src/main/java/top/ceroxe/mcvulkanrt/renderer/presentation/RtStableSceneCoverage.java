@@ -1,19 +1,13 @@
 package top.ceroxe.mcvulkanrt.renderer.presentation;
 
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
-import net.minecraft.core.SectionPos;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
 
-import java.util.AbstractSet;
-import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
-import java.util.TreeSet;
 
 /**
  * Owns persistent RT section slots independently from Minecraft's raster frustum.
@@ -27,12 +21,7 @@ import java.util.TreeSet;
  * retires them.</p>
  */
 public final class RtStableSceneCoverage {
-    private static final Comparator<SectionKey> SECTION_ORDER = Comparator
-            .comparingInt(SectionKey::x)
-            .thenComparingInt(SectionKey::y)
-            .thenComparingInt(SectionKey::z);
-
-    private final TreeSet<SectionKey> ownedSections = new TreeSet<>(SECTION_ORDER);
+    private PackedSectionMembership ownedSections = PackedSectionMembership.empty();
     private long residentWindowRevision = Long.MIN_VALUE;
 
     public Decision observe(
@@ -51,7 +40,11 @@ public final class RtStableSceneCoverage {
         }
         if (!replacementCommitted || !frameState.valid()) {
             reset();
-            return Decision.publish(canonical(bootstrapGeometrySections), true, "bootstrapOrInvalidFrame");
+            return Decision.publish(
+                    canonicalExternalMembership(bootstrapGeometrySections),
+                    true,
+                    "bootstrapOrInvalidFrame"
+            );
         }
 
         /*
@@ -69,17 +62,17 @@ public final class RtStableSceneCoverage {
                 && observedResidentWindowRevision == residentWindowRevision + 1L;
         residentWindowRevision = observedResidentWindowRevision;
 
+        PackedSectionMembership authoritativeMembership = terrainResidency.geometryMembership();
         if (!sequentialDelta) {
-            boolean changed = !sameMembership(ownedSections, terrainResidency.geometrySections());
-            ownedSections.clear();
-            ownedSections.addAll(terrainResidency.geometrySections());
+            boolean changed = !ownedSections.equals(authoritativeMembership);
+            ownedSections = authoritativeMembership;
             return changed
-                    ? Decision.publish(snapshotOwnedSections(), false, "terrainResidencyReconciled")
+                    ? Decision.publish(ownedSections, false, "terrainResidencyReconciled")
                     : Decision.hold("terrainResidencyReconciledWithoutCoverageDelta");
         }
 
-        boolean retired = ownedSections.removeAll(terrainResidency.retiredSections());
-        boolean admitted = ownedSections.addAll(terrainResidency.enteredSections());
+        boolean retired = !terrainResidency.retiredSections().isEmpty();
+        boolean admitted = !terrainResidency.enteredSections().isEmpty();
         /*
          * TerrainResidencySnapshot already coalesces the bridge's net entered
          * and retired membership. Replaying those deltas preserves persistent
@@ -87,13 +80,16 @@ public final class RtStableSceneCoverage {
          * geometry set on every publication. The full snapshot remains the
          * recovery authority above when a consumer skips a revision.
          */
-        if (!retired && !admitted) {
+        if (ownedSections.equals(authoritativeMembership)) {
             return Decision.hold("terrainResidencyChangedWithoutCoverageDelta");
         }
+        ownedSections = authoritativeMembership;
         return Decision.publish(
-                snapshotOwnedSections(),
+                ownedSections,
                 false,
-                retired && !terrainResidency.retiredChunks().isEmpty()
+                !retired && !admitted
+                        ? "terrainResidencyReconciledUndeclaredDelta"
+                        : retired && !terrainResidency.retiredChunks().isEmpty()
                         ? "residentWindowRetiredSlots"
                         : retired
                                 ? "liveGeometryRetiredSlots"
@@ -104,58 +100,59 @@ public final class RtStableSceneCoverage {
     }
 
     public void reset() {
-        ownedSections.clear();
+        ownedSections = PackedSectionMembership.empty();
         residentWindowRevision = Long.MIN_VALUE;
     }
 
-    private static boolean sameMembership(Set<SectionKey> left, Set<SectionKey> right) {
-        return left.size() == right.size() && left.containsAll(right);
-    }
-
-    private List<SectionKey> snapshotOwnedSections() {
-        return List.copyOf(ownedSections);
-    }
-
-    private static List<SectionKey> canonical(Iterable<SectionKey> keys) {
-        List<SectionKey> result = new ArrayList<>();
-        for (SectionKey key : keys) {
-            result.add(Objects.requireNonNull(key, "section key"));
+    private static PackedSectionMembership canonicalExternalMembership(Collection<SectionKey> keys) {
+        if (keys instanceof PackedSectionMembership packed && packed.canonicalOrder()) {
+            return packed;
         }
-        result.sort(SECTION_ORDER);
-        return List.copyOf(result);
+        /* copyOf rejects nulls and duplicate coordinates before canonical sorting. */
+        return PackedSectionMembership.canonicalDistinct(PackedSectionMembership.copyOf(keys));
     }
 
     public static final class Decision {
         private final boolean publish;
-        private final List<SectionKey> coverage;
-        private final Set<SectionKey> membership;
+        private final PackedSectionMembership membership;
         private final boolean resetGeneration;
         private final String reason;
 
-        private Decision(boolean publish, List<SectionKey> coverage, boolean resetGeneration, String reason) {
+        /**
+         * The enclosing authority freezes coverage before publication. Retaining that immutable
+         * list is intentional: copying it again made every real residency delta allocate two
+         * full section-key arrays before the renderer could even consume the new generation.
+         */
+        private Decision(
+                boolean publish,
+                PackedSectionMembership frozenCoverage,
+                boolean resetGeneration,
+                String reason
+        ) {
             this.publish = publish;
-            this.coverage = List.copyOf(Objects.requireNonNull(coverage, "coverage"));
-            this.membership = this.coverage.isEmpty() ? Set.of() : new OrderedSectionMembership(this.coverage);
+            this.membership = Objects.requireNonNull(frozenCoverage, "frozenCoverage");
             this.resetGeneration = resetGeneration;
             this.reason = Objects.requireNonNull(reason, "reason");
-            if (!publish && !this.coverage.isEmpty()) {
+            if (!publish && !this.membership.isEmpty()) {
                 throw new IllegalArgumentException("held decision must not allocate coverage membership");
             }
             if (publish) {
-                for (int index = 1; index < this.coverage.size(); index++) {
-                    if (SECTION_ORDER.compare(this.coverage.get(index - 1), this.coverage.get(index)) >= 0) {
-                        throw new IllegalArgumentException("coverage must be strictly ordered without duplicates");
-                    }
+                if (!this.membership.canonicalOrder()) {
+                    throw new IllegalArgumentException("coverage must use canonical section order");
                 }
             }
         }
 
-        static Decision publish(List<SectionKey> coverage, boolean resetGeneration, String reason) {
+        static Decision publish(
+                PackedSectionMembership coverage,
+                boolean resetGeneration,
+                String reason
+        ) {
             return new Decision(true, coverage, resetGeneration, reason);
         }
 
         static Decision hold(String reason) {
-            return new Decision(false, List.of(), false, reason);
+            return new Decision(false, PackedSectionMembership.empty(), false, reason);
         }
 
         public boolean publish() {
@@ -163,10 +160,10 @@ public final class RtStableSceneCoverage {
         }
 
         public List<SectionKey> coverage() {
-            return coverage;
+            return membership.orderedKeys();
         }
 
-        public Set<SectionKey> membership() {
+        public PackedSectionMembership membership() {
             return membership;
         }
 
@@ -179,43 +176,4 @@ public final class RtStableSceneCoverage {
         }
     }
 
-    /**
-     * Immutable set view over canonical coverage with an unboxed containment index.
-     *
-     * <p>The epoch performs many membership probes. A binary-search-only view
-     * moved cost from allocation to CPU, while {@code Set.copyOf} allocated an
-     * object table and repeatedly invoked record equality. Minecraft's packed
-     * section coordinate is the exact identity domain, so this index retains
-     * expected O(1) probes without allocating another graph of SectionKey nodes.</p>
-     */
-    private static final class OrderedSectionMembership extends AbstractSet<SectionKey> {
-        private final List<SectionKey> orderedKeys;
-        private final LongOpenHashSet packedKeys;
-
-        private OrderedSectionMembership(List<SectionKey> orderedKeys) {
-            this.orderedKeys = orderedKeys;
-            this.packedKeys = new LongOpenHashSet(orderedKeys.size());
-            for (SectionKey key : orderedKeys) {
-                packedKeys.add(SectionPos.asLong(key.x(), key.y(), key.z()));
-            }
-        }
-
-        @Override
-        public java.util.Iterator<SectionKey> iterator() {
-            return orderedKeys.iterator();
-        }
-
-        @Override
-        public int size() {
-            return orderedKeys.size();
-        }
-
-        @Override
-        public boolean contains(Object candidate) {
-            if (!(candidate instanceof SectionKey key)) {
-                return false;
-            }
-            return packedKeys.contains(SectionPos.asLong(key.x(), key.y(), key.z()));
-        }
-    }
 }

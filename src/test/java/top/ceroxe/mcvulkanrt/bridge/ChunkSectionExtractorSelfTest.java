@@ -1,12 +1,24 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
 import net.minecraft.SharedConstants;
+import net.minecraft.client.renderer.block.BlockAndTintGetter;
+import net.minecraft.core.BlockPos;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.CardinalLighting;
+import net.minecraft.world.level.ColorResolver;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.lighting.LevelLightEngine;
+import net.minecraft.world.level.material.FlowingFluid;
+import net.minecraft.world.level.material.FluidState;
+import net.minecraft.world.phys.Vec3;
+import org.jspecify.annotations.Nullable;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
 
 /** Mechanical checks for the conservative vanilla-AO light dependency domain. */
 public final class ChunkSectionExtractorSelfTest {
@@ -23,6 +35,7 @@ public final class ChunkSectionExtractorSelfTest {
         uniformTintCaptureStaysScalar();
         variedTintCaptureExpandsWithoutLosingValues();
         tintCaptureRejectsIncompleteOrOutOfOrderWrites();
+        allocationFreeFluidFlowMatchesVanilla();
         System.out.println("ChunkSectionExtractorSelfTest passed");
     }
 
@@ -92,6 +105,88 @@ public final class ChunkSectionExtractorSelfTest {
 
         ChunkSectionExtractor.TintLayerCapture outOfOrder = new ChunkSectionExtractor.TintLayerCapture();
         expectFailure(() -> outOfOrder.set(1, 0xFF_FFFF));
+    }
+
+    private static void allocationFreeFluidFlowMatchesVanilla() {
+        BlockPos center = BlockPos.ZERO;
+        FluidState water = Blocks.WATER.defaultBlockState().getFluidState();
+
+        Map<Long, BlockState> horizontalStates = new HashMap<>();
+        horizontalStates.put(BlockPos.asLong(1, -1, 0), Blocks.WATER.defaultBlockState());
+        requirePackedFlowMatchesVanilla(water, fluidGetter(horizontalStates), center, "horizontal flow");
+
+        Map<Long, BlockState> fallingStates = new HashMap<>();
+        fallingStates.put(BlockPos.asLong(0, -1, -1), Blocks.WATER.defaultBlockState());
+        fallingStates.put(BlockPos.asLong(1, 0, 0), Blocks.STONE.defaultBlockState());
+        FluidState fallingWater = water.setValue(FlowingFluid.FALLING, true);
+        requirePackedFlowMatchesVanilla(fallingWater, fluidGetter(fallingStates), center, "falling solid-face flow");
+    }
+
+    private static void requirePackedFlowMatchesVanilla(
+            FluidState fluid,
+            BlockAndTintGetter getter,
+            BlockPos position,
+            String scenario
+    ) {
+        Vec3 vanilla = fluid.getFlow(getter, position);
+        int packed = ChunkSectionExtractor.packedFluidFlow(
+                fluid,
+                getter,
+                position,
+                new BlockPos.MutableBlockPos(),
+                new BlockPos.MutableBlockPos()
+        );
+        require((byte) packed == ChunkSectionExtractor.quantizeFluidFlow(vanilla.x),
+                scenario + " X component must match vanilla quantization");
+        require((byte) (packed >>> Byte.SIZE) == ChunkSectionExtractor.quantizeFluidFlow(vanilla.z),
+                scenario + " Z component must match vanilla quantization");
+    }
+
+    private static BlockAndTintGetter fluidGetter(Map<Long, BlockState> states) {
+        return new BlockAndTintGetter() {
+            @Override
+            public CardinalLighting cardinalLighting() {
+                return CardinalLighting.DEFAULT;
+            }
+
+            @Override
+            public LevelLightEngine getLightEngine() {
+                return LevelLightEngine.EMPTY;
+            }
+
+            @Override
+            public int getBlockTint(BlockPos position, ColorResolver resolver) {
+                return -1;
+            }
+
+            @Override
+            public @Nullable BlockEntity getBlockEntity(BlockPos position) {
+                return null;
+            }
+
+            @Override
+            public BlockState getBlockState(BlockPos position) {
+                return states.getOrDefault(
+                        BlockPos.asLong(position.getX(), position.getY(), position.getZ()),
+                        Blocks.AIR.defaultBlockState()
+                );
+            }
+
+            @Override
+            public FluidState getFluidState(BlockPos position) {
+                return getBlockState(position).getFluidState();
+            }
+
+            @Override
+            public int getHeight() {
+                return 384;
+            }
+
+            @Override
+            public int getMinY() {
+                return -64;
+            }
+        };
     }
 
     private static BlockState[] filled(BlockState state) {

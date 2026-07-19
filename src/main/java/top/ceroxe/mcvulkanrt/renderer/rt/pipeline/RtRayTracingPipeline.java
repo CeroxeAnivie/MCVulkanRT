@@ -54,6 +54,7 @@ import top.ceroxe.mcvulkanrt.renderer.RendererCore;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameEnvironment;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
+import top.ceroxe.mcvulkanrt.renderer.SectionRevisionSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.presentation.RtPresentationBridge;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtFirstFrontCausalityRecorder;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtSceneCausalityRecorder;
@@ -63,6 +64,7 @@ import top.ceroxe.mcvulkanrt.renderer.oracle.RtGBufferArtifactWriter;
 import top.ceroxe.mcvulkanrt.renderer.VanillaLightmapLut;
 import top.ceroxe.mcvulkanrt.renderer.VanillaLightmapState;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtAccelerationStructure;
 import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtDynamicBlasCache;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtCommandContext;
@@ -312,8 +314,9 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     private long completedGBufferCaptures;
     private long latestCompletedFrameStateSequence = -1L;
     private long latestCompletedDynamicSceneRevision = -1L;
-    private Set<SectionKey> latestCompletedFrameSectionKeys = Set.of();
-    private java.util.Map<SectionKey, Long> latestCompletedFrameSectionContentRevisions = java.util.Map.of();
+    private PackedSectionMembership latestCompletedFrameSectionKeys = PackedSectionMembership.empty();
+    private SectionRevisionSnapshot latestCompletedFrameSectionContentRevisions =
+            SectionRevisionSnapshot.empty();
     private RendererViewState latestCompletedFrameViewState = RendererViewState.allResident();
     /*
      * Presentation queries occur more than once per Minecraft frame. Freeze
@@ -322,6 +325,15 @@ public final class RtRayTracingPipeline implements AutoCloseable {
      * revision map on each query and drove G1 humongous allocation pauses.
      */
     private RtCore.SharedFrameState latestCompletedSharedFrameState = RtCore.SharedFrameState.unavailable();
+    /*
+     * The latest GPU completion and the visible front are deliberately separate
+     * publications.  Minecraft may keep presenting while the RT dispatch ring is
+     * temporarily unable to publish a newer frame (camera turns, block edits, or
+     * WSI backpressure).  UE-style presentation ownership therefore needs an
+     * immutable "last actually presented" identity instead of asking the hot
+     * path to rediscover it from the mutable latest-completed slot.
+     */
+    private RtCore.SharedFrameState presentedSharedFrameState = RtCore.SharedFrameState.unavailable();
     private long latestCompletedFrameDispatch;
     private FrameSlot latestCompletedFrameSlot;
     private FrameSlot presentedFrameSlot;
@@ -361,6 +373,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     private long particleTileWindowCandidateSum;
     private int particleTileWindowMaxCandidates;
     private final long[] particleTileWindowFallbacks = new long[ParticleTileFallback.values().length];
+    private final ParticleTileScratch particleTileScratch = new ParticleTileScratch();
     private final DynamicSceneRangeDiffLedger dynamicSceneRangeDiffLedger = new DynamicSceneRangeDiffLedger();
     private long dispatchCpuWindowStartNanos;
     private long dispatchCpuWindowSamples;
@@ -975,8 +988,8 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             RendererFrameState frameState,
             DynamicRenderScene dynamicScene,
             long boundTlasDynamicSceneRevision,
-            Set<SectionKey> boundSectionKeys,
-            java.util.Map<SectionKey, Long> boundSectionContentRevisions,
+            PackedSectionMembership boundSectionKeys,
+            SectionRevisionSnapshot boundSectionContentRevisions,
             RendererViewState boundViewState,
             boolean presentationEligible
     ) {
@@ -987,9 +1000,11 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             throw new IllegalArgumentException("boundTlasDynamicSceneRevision must not be negative");
         }
         Objects.requireNonNull(boundSectionKeys, "boundSectionKeys");
-        if (!Objects.requireNonNull(boundSectionContentRevisions, "boundSectionContentRevisions")
-                .keySet().equals(boundSectionKeys)) {
-            throw new IllegalArgumentException("bound section revisions must exactly cover bound section keys");
+        if (Objects.requireNonNull(boundSectionContentRevisions, "boundSectionContentRevisions")
+                .membership() != boundSectionKeys) {
+            throw new IllegalArgumentException(
+                    "bound section revisions must retain the exact bound section membership publication"
+            );
         }
         Objects.requireNonNull(boundViewState, "boundViewState");
         if (closed) {
@@ -1517,7 +1532,9 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 latestCompletedFrameStateSequence,
                 sharedImage != null
         )) {
-            return RtCore.SharedFrameState.unavailable();
+            return presentedSharedFrameState.available()
+                    ? presentedSharedFrameState
+                    : RtCore.SharedFrameState.unavailable();
         }
         return latestCompletedSharedFrameState;
     }
@@ -1542,9 +1559,21 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     public synchronized DirectCopySource presentedOutputForMinecraftPresentation() {
         FrameSlot slot = presentedFrameSlot;
         if (closed || slot == null || slot.completedFrameStateSequence() < 0L) {
-            return null;
+            return completedOutputForRetainedMinecraftPresentation();
         }
         return directCopySource(slot, slot.completedFrameStateSequence());
+    }
+
+    private DirectCopySource completedOutputForRetainedMinecraftPresentation() {
+        FrameSlot slot = latestCompletedFrameSlot;
+        RtGpuImage image = slot == null ? null : slot.outputImage();
+        if (closed
+                || slot == null
+                || latestCompletedFrameStateSequence < 0L
+                || pendingWritesImage(image)) {
+            return null;
+        }
+        return directCopySource(slot, latestCompletedFrameStateSequence);
     }
 
     private static DirectCopySource directCopySource(FrameSlot slot, long frameStateSequence) {
@@ -1667,6 +1696,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             if (deferredMinecraftPresentationSlot == acknowledged) {
                 deferredMinecraftPresentationSlot = null;
             }
+            publishPresentedSharedFrameState(acknowledged, frameStateSequence);
             sharedFramePresentationAcknowledgements++;
             return true;
         }
@@ -1678,6 +1708,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         }
         acknowledged.markPresented(frameStateSequence);
         presentedFrameSlot = acknowledged;
+        publishPresentedSharedFrameState(acknowledged, frameStateSequence);
         if (previousPresented != null) {
             previousPresented.releasePresentation(previousPresented == latestCompletedFrameSlot);
         }
@@ -1751,8 +1782,8 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             lastFrameReadback = null;
             latestCompletedFrameSlot = null;
             latestCompletedFrameStateSequence = -1L;
-            latestCompletedFrameSectionKeys = Set.of();
-            latestCompletedFrameSectionContentRevisions = java.util.Map.of();
+            latestCompletedFrameSectionKeys = PackedSectionMembership.empty();
+            latestCompletedFrameSectionContentRevisions = SectionRevisionSnapshot.empty();
             latestCompletedFrameViewState = RendererViewState.allResident();
             latestCompletedSharedFrameState = RtCore.SharedFrameState.unavailable();
             latestCompletedFrameDispatch = 0L;
@@ -2072,6 +2103,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 + ", presentedFrameSequence=" + (presentedFrameSlot == null
                 ? -1L
                 : presentedFrameSlot.completedFrameStateSequence())
+                + ", presentedSharedFrameStateSequence=" + presentedSharedFrameState.frameStateSequence()
                 + ", sharedFramePresentationAcknowledgements=" + sharedFramePresentationAcknowledgements
                 + ", sharedFramePresentationAcknowledgementRejects="
                 + sharedFramePresentationAcknowledgementRejects
@@ -2108,6 +2140,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             return;
         }
         closed = true;
+        presentedSharedFrameState = RtCore.SharedFrameState.unavailable();
         pollPendingFrameSubmissions(true);
         RuntimeException failure = null;
         failure = closeCollecting(failure, this::closeLatestSharedFrameSignalSemaphore);
@@ -2257,6 +2290,23 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         }
     }
 
+    private void publishPresentedSharedFrameState(FrameSlot acknowledged, long frameStateSequence) {
+        if (acknowledged == latestCompletedFrameSlot
+                && latestCompletedSharedFrameState.available()
+                && latestCompletedSharedFrameState.frameStateSequence() == frameStateSequence) {
+            presentedSharedFrameState = latestCompletedSharedFrameState;
+        } else if (presentedSharedFrameState.frameStateSequence() != frameStateSequence) {
+            /*
+             * A retained retired slot may still be replayable after an output
+             * resource rotation, but without its immutable coverage identity it
+             * must not masquerade as a fresh scene.  The direct-copy hold path
+             * can still keep pixels visible; the visual gate will wait for the
+             * next fully described GPU completion before promoting new content.
+             */
+            presentedSharedFrameState = RtCore.SharedFrameState.unavailable();
+        }
+    }
+
     private static void persistGBufferIfConfigured(
             PendingFrameSubmission pending,
             RtGBufferSnapshot snapshot,
@@ -2343,8 +2393,8 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 && sharedImageExportable;
     }
 
-    static Set<SectionKey> snapshotFrameSectionKeys(Set<SectionKey> sectionKeys) {
-        return Set.copyOf(Objects.requireNonNull(sectionKeys, "sectionKeys"));
+    static PackedSectionMembership snapshotFrameSectionKeys(Set<SectionKey> sectionKeys) {
+        return PackedSectionMembership.copyOf(Objects.requireNonNull(sectionKeys, "sectionKeys"));
     }
 
     static int sharedFrameSyncHandleType(long syncHandle, int exportedSemaphoreHandleType) {
@@ -3658,13 +3708,14 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 this,
                 frameSlot.dynamicSceneStaging
         );
-        List<UploadRange> dirtyRanges = dynamicSceneDirtyUploadRanges(
+        List<UploadRange> dirtyRanges = dynamicSceneDirtyUploadRangesWithinCandidates(
                 frameSlot.committedDynamicSceneBytes(),
                 packedScene.bytes(),
-                frameSlot.dynamicSceneInitialized()
+                frameSlot.dynamicSceneInitialized(),
+                packedScene.ranges()
         );
         frameSlot.dynamicSceneUploadRecorded(!dirtyRanges.isEmpty());
-        dynamicSceneRangeDiffLedger.record(frameSlot, packedScene);
+        dynamicSceneRangeDiffLedger.record(dirtyRanges);
         long packNanos = System.nanoTime() - packStartNanos;
         long commandStartNanos = System.nanoTime();
         recordByteArrayRangesUpload(
@@ -4091,7 +4142,11 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             putVec4(buffer, decal.offsetX(), decal.offsetY(), decal.offsetZ(), decal.progress());
         }
         buffer.position(PARTICLE_TILE_INFO_RECORD * 16);
-        ParticleTileIndex particleTiles = buildParticleTileIndex(dynamicScene, frameState, particleCount);
+        ParticleTileUploadIndex particleTiles = telemetryOwner == null
+                ? ParticleTileUploadIndex.fromPublic(
+                buildParticleTileIndex(dynamicScene, frameState, particleCount)
+        )
+                : telemetryOwner.particleTileScratch.build(dynamicScene, frameState, particleCount);
         if (telemetryOwner != null) {
             telemetryOwner.recordParticleTileIndex(particleCount, particleTiles);
         }
@@ -4106,14 +4161,15 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             putUvec4(buffer, particleTiles.offsets()[tile], particleTiles.counts()[tile], 0, 0);
         }
         int[] references = particleTiles.references();
+        int referenceCount = particleTiles.referenceCount();
         for (int record = 0; record < MAX_PARTICLE_TILE_REFERENCES / 4; record++) {
             int base = record * 4;
             putUvec4(
                     buffer,
-                    base < references.length ? references[base] : 0,
-                    base + 1 < references.length ? references[base + 1] : 0,
-                    base + 2 < references.length ? references[base + 2] : 0,
-                    base + 3 < references.length ? references[base + 3] : 0
+                    base < referenceCount ? references[base] : 0,
+                    base + 1 < referenceCount ? references[base + 1] : 0,
+                    base + 2 < referenceCount ? references[base + 2] : 0,
+                    base + 3 < referenceCount ? references[base + 3] : 0
             );
         }
     }
@@ -4226,36 +4282,56 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         if (committed.length != DYNAMIC_SCENE_BUFFER_BYTES || current.length != DYNAMIC_SCENE_BUFFER_BYTES) {
             throw new IllegalArgumentException("dynamic scene byte mirrors must match the shader ABI");
         }
+        return dynamicSceneDirtyUploadRangesWithinCandidates(
+                committed,
+                current,
+                initialized,
+                List.of(new UploadRange(0, DYNAMIC_SCENE_BUFFER_BYTES))
+        );
+    }
+
+    public static List<UploadRange> dynamicSceneDirtyUploadRangesWithinCandidates(
+            byte[] committed,
+            byte[] current,
+            boolean initialized,
+            List<UploadRange> candidateRanges
+    ) {
+        Objects.requireNonNull(candidateRanges, "candidateRanges");
         if (!initialized) {
             return List.of(new UploadRange(0, DYNAMIC_SCENE_BUFFER_BYTES));
         }
         ArrayList<UploadRange> ranges = new ArrayList<>();
-        int firstChangedRecord = -1;
-        for (int record = 0; record < DYNAMIC_SCENE_VEC4_RECORDS; record++) {
-            int offset = record * 16;
-            boolean changed = false;
-            for (int byteIndex = 0; byteIndex < 16; byteIndex++) {
-                if (committed[offset + byteIndex] != current[offset + byteIndex]) {
-                    changed = true;
-                    break;
+        int previousCandidateEnd = 0;
+        for (UploadRange candidate : candidateRanges) {
+            if ((candidate.offsetBytes() & 15) != 0 || (candidate.byteCount() & 15) != 0
+                    || candidate.endOffsetBytes() > DYNAMIC_SCENE_BUFFER_BYTES
+                    || candidate.offsetBytes() < previousCandidateEnd) {
+                throw new IllegalArgumentException("dynamic scene candidate ranges must be bounded vec4 records");
+            }
+            previousCandidateEnd = candidate.endOffsetBytes();
+            int firstChangedOffset = -1;
+            for (int offset = candidate.offsetBytes(); offset < candidate.endOffsetBytes(); offset += 16) {
+                boolean changed = false;
+                for (int byteIndex = 0; byteIndex < 16; byteIndex++) {
+                    if (committed[offset + byteIndex] != current[offset + byteIndex]) {
+                        changed = true;
+                        break;
+                    }
+                }
+                if (changed) {
+                    if (firstChangedOffset < 0) {
+                        firstChangedOffset = offset;
+                    }
+                } else if (firstChangedOffset >= 0) {
+                    ranges.add(new UploadRange(firstChangedOffset, offset - firstChangedOffset));
+                    firstChangedOffset = -1;
                 }
             }
-            if (changed) {
-                if (firstChangedRecord < 0) {
-                    firstChangedRecord = record;
-                }
-            } else if (firstChangedRecord >= 0) {
-                ranges.add(new UploadRange(firstChangedRecord * 16, (record - firstChangedRecord) * 16));
-                firstChangedRecord = -1;
+            if (firstChangedOffset >= 0) {
+                ranges.add(new UploadRange(firstChangedOffset, candidate.endOffsetBytes() - firstChangedOffset));
             }
         }
-        if (firstChangedRecord >= 0) {
-            ranges.add(new UploadRange(
-                    firstChangedRecord * 16,
-                    (DYNAMIC_SCENE_VEC4_RECORDS - firstChangedRecord) * 16
-            ));
-        }
-        return ranges.isEmpty() ? List.of() : List.copyOf(ranges);
+        return ranges.isEmpty() ? List.of() : mergeUploadRanges(ranges);
     }
 
     public record UploadRange(int offsetBytes, int byteCount) {
@@ -4277,12 +4353,12 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     }
 
     /**
-     * Smoke-only byte-level evidence for the persistent dynamic SSBO. The
+     * Smoke-only dirty-record evidence for the persistent dynamic SSBO. The
      * existing `revision` is intentionally not used as an upload decision: a
      * moving entity changes it every frame even when lightmap/material/particle
      * regions are byte-identical. This ledger first records the actual region
-     * churn so the subsequent dirty-range split is based on ABI facts rather
-     * than record-layout assumptions.
+     * churn from the upload planner's already-computed ranges. Diagnostics must
+     * never rescan or copy the complete frame buffer after the upload decision.
      */
     private static final class DynamicSceneRangeDiffLedger {
         private static final DynamicSceneRange[] RANGES = {
@@ -4306,33 +4382,29 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         private long samples;
         private long windowStartNanos;
 
-        void record(FrameSlot frameSlot, PackedDynamicScene packedScene) {
+        void record(List<UploadRange> dirtyRanges) {
             if (!RtTakeoverTimeline.edgeLoggingEnabled()) {
                 return;
             }
-            byte[] current = packedScene.bytes();
-            byte[] previous = frameSlot.dynamicSceneCausalityMirror();
-            boolean initialized = frameSlot.dynamicSceneCausalityMirrorInitialized();
             for (int index = 0; index < RANGES.length; index++) {
                 DynamicSceneRange range = RANGES[index];
-                int changed = initialized ? changedBytes(previous, current, range) : range.byteCount();
+                int changed = changedBytes(dirtyRanges, range);
                 if (changed > 0) {
                     changedFrames[index]++;
                     changedBytes[index] += changed;
                 }
             }
-            System.arraycopy(current, 0, previous, 0, current.length);
-            frameSlot.dynamicSceneCausalityMirrorInitialized(true);
             recordWindow();
         }
 
-        private static int changedBytes(byte[] previous, byte[] current, DynamicSceneRange range) {
+        private static int changedBytes(List<UploadRange> dirtyRanges, DynamicSceneRange range) {
             int changed = 0;
-            int end = range.offsetBytes() + range.byteCount();
-            for (int offset = range.offsetBytes(); offset < end; offset++) {
-                if (previous[offset] != current[offset]) {
-                    changed++;
-                }
+            int rangeStart = range.offsetBytes();
+            int rangeEnd = rangeStart + range.byteCount();
+            for (UploadRange dirty : dirtyRanges) {
+                int overlapStart = Math.max(rangeStart, dirty.offsetBytes());
+                int overlapEnd = Math.min(rangeEnd, dirty.endOffsetBytes());
+                changed += Math.max(0, overlapEnd - overlapStart);
             }
             return changed;
         }
@@ -4470,7 +4542,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         return (int) Math.floor((ndc * 0.5 + 0.5) * tileCount);
     }
 
-    private void recordParticleTileIndex(int particleCount, ParticleTileIndex index) {
+    private void recordParticleTileIndex(int particleCount, ParticleTileMetrics index) {
         if (!RtTakeoverTimeline.edgeLoggingEnabled()) {
             return;
         }
@@ -4538,7 +4610,24 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         REFERENCE_CAPACITY
     }
 
-    public record ParticleTileIndex(int[] offsets, int[] counts, int[] references, ParticleTileFallback fallback) {
+    private interface ParticleTileMetrics {
+        int[] counts();
+
+        int referenceCount();
+
+        ParticleTileFallback fallback();
+
+        default boolean fallbackToFullScan() {
+            return fallback() != ParticleTileFallback.NONE;
+        }
+    }
+
+    public record ParticleTileIndex(
+            int[] offsets,
+            int[] counts,
+            int[] references,
+            ParticleTileFallback fallback
+    ) implements ParticleTileMetrics {
         private static final ParticleTileIndex EMPTY = new ParticleTileIndex(
                 new int[PARTICLE_TILE_COUNT], new int[PARTICLE_TILE_COUNT], new int[0], ParticleTileFallback.NONE
         );
@@ -4569,6 +4658,168 @@ public final class RtRayTracingPipeline implements AutoCloseable {
 
         public int referenceCount() {
             return references.length;
+        }
+    }
+
+    /**
+     * Pipeline-owned particle binning workspace.
+     *
+     * <p>The public builder intentionally returns defensive arrays for tests and
+     * external callers. The dispatch path is single-owner and consumes the index
+     * synchronously, so retaining bounded scratch removes one bounds matrix and
+     * four tile/reference arrays per animated frame without weakening lifetime
+     * safety.</p>
+     */
+    private static final class ParticleTileScratch {
+        private int[] particleBounds = new int[0];
+        private final int[] counts = new int[PARTICLE_TILE_COUNT];
+        private final int[] offsets = new int[PARTICLE_TILE_COUNT];
+        private final int[] cursors = new int[PARTICLE_TILE_COUNT];
+        private final int[] references = new int[MAX_PARTICLE_TILE_REFERENCES];
+
+        private ParticleTileUploadIndex build(
+                DynamicRenderScene scene,
+                RendererFrameState frameState,
+                int particleCount
+        ) {
+            java.util.Arrays.fill(counts, 0);
+            java.util.Arrays.fill(offsets, 0);
+            if (particleCount <= 0) {
+                return publication(0, ParticleTileFallback.NONE);
+            }
+            if (!frameState.valid()) {
+                return publication(0, ParticleTileFallback.INVALID_FRAME);
+            }
+            ensureParticleCapacity(particleCount);
+            CameraRayMath.RayScale scale = CameraRayMath.rayScale(
+                    frameState,
+                    frameState.targetWidth(),
+                    frameState.targetHeight()
+            );
+            int referenceCount = 0;
+            for (int particleIndex = 0; particleIndex < particleCount; particleIndex++) {
+                DynamicRenderScene.BillboardParticle particle = scene.particles().get(particleIndex);
+                double rx = particle.x() - frameState.cameraX();
+                double ry = particle.y() - frameState.cameraY();
+                double rz = particle.z() - frameState.cameraZ();
+                double depth = rx * frameState.cameraForwardX()
+                        + ry * frameState.cameraForwardY()
+                        + rz * frameState.cameraForwardZ();
+                double radius = particle.size() * 0.5 * Math.sqrt(2.0);
+                if (depth <= radius + 0.001) {
+                    return fallback(ParticleTileFallback.NEAR_PLANE_INTERSECTION);
+                }
+                double centerX = (rx * frameState.cameraRightX()
+                        + ry * frameState.cameraRightY()
+                        + rz * frameState.cameraRightZ()) / (depth * scale.horizontalTan());
+                double centerY = (rx * frameState.cameraUpX()
+                        + ry * frameState.cameraUpY()
+                        + rz * frameState.cameraUpZ()) / (depth * scale.verticalTan());
+                double radiusX = radius / ((depth - radius) * scale.horizontalTan());
+                double radiusY = radius / ((depth - radius) * scale.verticalTan());
+                int minX = tileCoordinate(centerX - radiusX, PARTICLE_TILE_COLUMNS);
+                int maxX = tileCoordinate(centerX + radiusX, PARTICLE_TILE_COLUMNS);
+                int minY = tileCoordinate(-centerY - radiusY, PARTICLE_TILE_ROWS);
+                int maxY = tileCoordinate(-centerY + radiusY, PARTICLE_TILE_ROWS);
+                int bounds = particleIndex * 4;
+                if (maxX < 0 || minX >= PARTICLE_TILE_COLUMNS
+                        || maxY < 0 || minY >= PARTICLE_TILE_ROWS) {
+                    particleBounds[bounds] = 0;
+                    particleBounds[bounds + 1] = -1;
+                    particleBounds[bounds + 2] = 0;
+                    particleBounds[bounds + 3] = -1;
+                    continue;
+                }
+                minX = Math.max(0, minX);
+                maxX = Math.min(PARTICLE_TILE_COLUMNS - 1, maxX);
+                minY = Math.max(0, minY);
+                maxY = Math.min(PARTICLE_TILE_ROWS - 1, maxY);
+                particleBounds[bounds] = minX;
+                particleBounds[bounds + 1] = maxX;
+                particleBounds[bounds + 2] = minY;
+                particleBounds[bounds + 3] = maxY;
+                referenceCount = Math.addExact(
+                        referenceCount,
+                        (maxX - minX + 1) * (maxY - minY + 1)
+                );
+                if (referenceCount > MAX_PARTICLE_TILE_REFERENCES) {
+                    return fallback(ParticleTileFallback.REFERENCE_CAPACITY);
+                }
+                for (int y = minY; y <= maxY; y++) {
+                    for (int x = minX; x <= maxX; x++) {
+                        counts[y * PARTICLE_TILE_COLUMNS + x]++;
+                    }
+                }
+            }
+            int cursor = 0;
+            for (int tile = 0; tile < PARTICLE_TILE_COUNT; tile++) {
+                offsets[tile] = cursor;
+                cursor += counts[tile];
+                cursors[tile] = offsets[tile];
+            }
+            if (cursor != referenceCount) {
+                throw new IllegalStateException("particle tile reference count changed during publication");
+            }
+            for (int particleIndex = 0; particleIndex < particleCount; particleIndex++) {
+                int bounds = particleIndex * 4;
+                for (int y = particleBounds[bounds + 2]; y <= particleBounds[bounds + 3]; y++) {
+                    for (int x = particleBounds[bounds]; x <= particleBounds[bounds + 1]; x++) {
+                        int tile = y * PARTICLE_TILE_COLUMNS + x;
+                        references[cursors[tile]++] = particleIndex;
+                    }
+                }
+            }
+            return publication(referenceCount, ParticleTileFallback.NONE);
+        }
+
+        private ParticleTileUploadIndex fallback(ParticleTileFallback fallback) {
+            java.util.Arrays.fill(counts, 0);
+            java.util.Arrays.fill(offsets, 0);
+            return publication(0, fallback);
+        }
+
+        private ParticleTileUploadIndex publication(int referenceCount, ParticleTileFallback fallback) {
+            return new ParticleTileUploadIndex(offsets, counts, references, referenceCount, fallback);
+        }
+
+        private void ensureParticleCapacity(int particleCount) {
+            int required = Math.multiplyExact(particleCount, 4);
+            if (required <= particleBounds.length) {
+                return;
+            }
+            int capacity = Math.max(16, particleBounds.length);
+            while (capacity < required) {
+                capacity = Math.multiplyExact(capacity, 2);
+            }
+            particleBounds = new int[capacity];
+        }
+    }
+
+    private record ParticleTileUploadIndex(
+            int[] offsets,
+            int[] counts,
+            int[] references,
+            int referenceCount,
+            ParticleTileFallback fallback
+    ) implements ParticleTileMetrics {
+        private ParticleTileUploadIndex {
+            Objects.requireNonNull(offsets, "offsets");
+            Objects.requireNonNull(counts, "counts");
+            Objects.requireNonNull(references, "references");
+            Objects.requireNonNull(fallback, "fallback");
+            if (referenceCount < 0 || referenceCount > references.length) {
+                throw new IllegalArgumentException("particle reference count exceeds scratch capacity");
+            }
+        }
+
+        private static ParticleTileUploadIndex fromPublic(ParticleTileIndex index) {
+            return new ParticleTileUploadIndex(
+                    index.offsets(),
+                    index.counts(),
+                    index.references(),
+                    index.referenceCount(),
+                    index.fallback()
+            );
         }
     }
 
@@ -5694,8 +5945,6 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         private final byte[] committedDynamicSceneBytes = new byte[DYNAMIC_SCENE_BUFFER_BYTES];
         private boolean dynamicSceneInitialized;
         private boolean dynamicSceneUploadRecorded;
-        private final byte[] dynamicSceneCausalityMirror = new byte[DYNAMIC_SCENE_BUFFER_BYTES];
-        private boolean dynamicSceneCausalityMirrorInitialized;
         private int imageLayout;
         private int traceImageLayout;
         private long dynamicSceneRevision = Long.MIN_VALUE;
@@ -5822,18 +6071,6 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         private void commitDynamicSceneUpload() {
             System.arraycopy(dynamicSceneStaging, 0, committedDynamicSceneBytes, 0, DYNAMIC_SCENE_BUFFER_BYTES);
             dynamicSceneInitialized = true;
-        }
-
-        private byte[] dynamicSceneCausalityMirror() {
-            return dynamicSceneCausalityMirror;
-        }
-
-        private boolean dynamicSceneCausalityMirrorInitialized() {
-            return dynamicSceneCausalityMirrorInitialized;
-        }
-
-        private void dynamicSceneCausalityMirrorInitialized(boolean initialized) {
-            dynamicSceneCausalityMirrorInitialized = initialized;
         }
 
         private RtGpuBuffer frameUniformBuffer() {
@@ -6125,8 +6362,8 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         private final RtCommandContext.AsyncSubmission submission;
         private final FrameSlot frameSlot;
         private final long frameStateSequence;
-        private final Set<SectionKey> sectionKeys;
-        private final java.util.Map<SectionKey, Long> sectionContentRevisions;
+        private final PackedSectionMembership sectionKeys;
+        private final SectionRevisionSnapshot sectionContentRevisions;
         private final RendererViewState viewState;
         private final long dispatchOrdinal;
         private final RtGpuImage outputImage;
@@ -6145,8 +6382,8 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 RtCommandContext.AsyncSubmission submission,
                 FrameSlot frameSlot,
                 long frameStateSequence,
-                Set<SectionKey> sectionKeys,
-                java.util.Map<SectionKey, Long> sectionContentRevisions,
+                PackedSectionMembership sectionKeys,
+                SectionRevisionSnapshot sectionContentRevisions,
                 RendererViewState viewState,
                 long dispatchOrdinal,
                 RtGpuImage outputImage,
@@ -6166,10 +6403,15 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 throw new IllegalArgumentException("pending frame sequence must not be negative");
             }
             this.frameStateSequence = frameStateSequence;
-            this.sectionKeys = snapshotFrameSectionKeys(sectionKeys);
-            this.sectionContentRevisions = java.util.Map.copyOf(sectionContentRevisions);
-            if (!this.sectionContentRevisions.keySet().equals(this.sectionKeys)) {
-                throw new IllegalArgumentException("pending frame section revisions must exactly cover section keys");
+            this.sectionKeys = Objects.requireNonNull(sectionKeys, "sectionKeys");
+            this.sectionContentRevisions = Objects.requireNonNull(
+                    sectionContentRevisions,
+                    "sectionContentRevisions"
+            );
+            if (this.sectionContentRevisions.membership() != this.sectionKeys) {
+                throw new IllegalArgumentException(
+                        "pending frame revisions must retain the exact section membership publication"
+                );
             }
             this.viewState = Objects.requireNonNull(viewState, "viewState");
             if (dispatchOrdinal <= 0L) {

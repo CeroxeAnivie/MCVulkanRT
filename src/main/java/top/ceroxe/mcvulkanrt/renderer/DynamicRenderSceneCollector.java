@@ -1,6 +1,12 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
+import org.joml.Matrix4fc;
+
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.EnumMap;
@@ -23,22 +29,56 @@ import java.util.Objects;
  * incompatible lifetime rules.</p>
  */
 public final class DynamicRenderSceneCollector {
+    private static final int MAX_RETAINED_CAPTURE_MODEL_INSTANCES = 32_768;
+    private static final Object CAPTURE_MODEL_SLOTS_LOCK = new Object();
+    private static final Long2ObjectLinkedOpenHashMap<CaptureModelSlot> CAPTURE_MODEL_SLOTS =
+            new Long2ObjectLinkedOpenHashMap<>();
+    private static long captureModelFrameEpoch;
+
     private final Limits limits;
     private final LinkedHashMap<Long, DynamicRenderScene.DynamicPrimitive> primitives = new LinkedHashMap<>();
     /* Model instances use persistent RT slot identities, not the bounded analytic primitive lane. */
-    private final LinkedHashMap<Long, DynamicRenderScene.DynamicModelInstance> modelInstances = new LinkedHashMap<>();
-    private final LinkedHashMap<Long, DynamicRenderScene.BillboardParticle> particles = new LinkedHashMap<>();
-    private final LinkedHashMap<Long, DynamicRenderScene.Beam> beams = new LinkedHashMap<>();
-    private final LinkedHashMap<Long, DynamicRenderScene.BlockDecal> blockDecals = new LinkedHashMap<>();
+    private final Long2ObjectLinkedOpenHashMap<ModelInstanceSlot> modelInstances =
+            new Long2ObjectLinkedOpenHashMap<>();
+    private final ArrayList<ModelInstanceSlot> modelPhysicalSlots = new ArrayList<>();
+    private final IntArrayList reusableModelPhysicalSlots = new IntArrayList();
+    private final BitSet dirtyModelPhysicalSlots = new BitSet();
+    private int[] modelDirtyMasks = new int[16];
+    private long modelMembershipRevision;
+    private long modelTopologyRevision;
+    private long modelTransformRevision;
+    private long modelMaterialRevision;
+    private long modelLightRevision;
+    private List<DynamicRenderScene.DynamicModelInstance> lastModelMembershipPublication = List.of();
+    private DynamicRenderScene.DynamicModelSlotSnapshot lastModelSlotSnapshot =
+            DynamicRenderScene.DynamicModelSlotSnapshot.empty();
+    private final Long2ObjectLinkedOpenHashMap<DynamicRenderScene.BillboardParticle> particles =
+            new Long2ObjectLinkedOpenHashMap<>();
+    private final Long2ObjectLinkedOpenHashMap<DynamicRenderScene.Beam> beams =
+            new Long2ObjectLinkedOpenHashMap<>();
+    private final Long2ObjectLinkedOpenHashMap<DynamicRenderScene.BlockDecal> blockDecals =
+            new Long2ObjectLinkedOpenHashMap<>();
     private final ArrayList<DynamicRenderScene.WeatherColumn> weatherColumns = new ArrayList<>();
     private final EnumMap<DynamicRenderScene.CelestialKind, DynamicRenderScene.CelestialBody> celestialBodies =
             new EnumMap<>(DynamicRenderScene.CelestialKind.class);
-    private final LinkedHashMap<Long, DynamicRenderScene.SceneLight> lights = new LinkedHashMap<>();
+    private final Long2ObjectLinkedOpenHashMap<DynamicRenderScene.SceneLight> lights =
+            new Long2ObjectLinkedOpenHashMap<>();
     private DynamicRenderScene.EnvironmentState environmentState = DynamicRenderScene.EnvironmentState.unknown();
     private long nextRevision = 1L;
     private boolean dirty;
     private boolean clearRequested;
     private boolean frameCollectionActive;
+    private boolean persistentModelOwnership;
+    private long frameCollectionEpoch;
+    private ModelLaneSummary modelLaneSummary = ModelLaneSummary.empty();
+    private int frameModelAdds;
+    private int frameModelReuses;
+    private int frameModelTransformChanges;
+    private int frameModelMaterialChanges;
+    private int frameModelLightChanges;
+    private int frameModelTopologyChanges;
+    private int frameModelRetires;
+    private int frameModelDrops;
     private boolean lastDrainedHadRenderContent;
     private DynamicRenderScene lastDrainedScene = DynamicRenderScene.empty();
     private Summary lastDrainSummary = Summary.empty();
@@ -51,6 +91,117 @@ public final class DynamicRenderSceneCollector {
         this.limits = Objects.requireNonNull(limits, "limits");
     }
 
+    /**
+     * Advances the producer-facing GPUScene slot epoch. Capture sessions do not own model
+     * lifetime; they ask this renderer boundary for the current immutable publication value.
+     */
+    public static void beginCapturedModelFrame(long nextFrameEpoch) {
+        if (nextFrameEpoch < 0L) {
+            throw new IllegalArgumentException("model frame epoch must not be negative");
+        }
+        synchronized (CAPTURE_MODEL_SLOTS_LOCK) {
+            if (nextFrameEpoch <= captureModelFrameEpoch) {
+                CAPTURE_MODEL_SLOTS.clear();
+            }
+            captureModelFrameEpoch = nextFrameEpoch;
+            long oldestRetainedEpoch = Math.max(0L, nextFrameEpoch - 1L);
+            var iterator = CAPTURE_MODEL_SLOTS.long2ObjectEntrySet().fastIterator();
+            while (iterator.hasNext()) {
+                if (iterator.next().getValue().seenEpoch() < oldestRetainedEpoch) {
+                    iterator.remove();
+                }
+            }
+        }
+    }
+
+    public static int retainedCapturedModelInstanceCount() {
+        synchronized (CAPTURE_MODEL_SLOTS_LOCK) {
+            return CAPTURE_MODEL_SLOTS.size();
+        }
+    }
+
+    public static DynamicRenderScene.DynamicModelInstance retainCapturedModelInstance(
+            long id,
+            DynamicRenderScene.PrimitiveKind kind,
+            DynamicMeshAsset asset,
+            DynamicMeshInstance.AffineTransform transform,
+            List<DynamicMeshInstance.FaceMaterial> faceMaterials,
+            int packedLight,
+            String debugName,
+            long frameEpoch
+    ) {
+        return retainCapturedModelInstance(
+                id, kind, asset, transform, faceMaterials, packedLight, debugName, null, frameEpoch
+        );
+    }
+
+    public static DynamicRenderScene.DynamicModelInstance retainCapturedModelInstance(
+            long id,
+            DynamicRenderScene.PrimitiveKind kind,
+            DynamicMeshAsset asset,
+            DynamicMeshInstance.AffineTransform transform,
+            List<DynamicMeshInstance.FaceMaterial> faceMaterials,
+            int packedLight,
+            String debugName,
+            DynamicRenderLane renderLane,
+            long frameEpoch
+    ) {
+        requireCapturedModelEpoch(frameEpoch);
+        synchronized (CAPTURE_MODEL_SLOTS_LOCK) {
+            CaptureModelSlot slot = CAPTURE_MODEL_SLOTS.get(id);
+            if (slot != null) {
+                return slot.observe(kind, asset, transform, faceMaterials, packedLight, debugName, renderLane, frameEpoch);
+            }
+            DynamicRenderScene.DynamicModelInstance created = new DynamicRenderScene.DynamicModelInstance(
+                    id, kind, asset, transform, faceMaterials, packedLight, debugName, renderLane
+            );
+            if (CAPTURE_MODEL_SLOTS.size() < MAX_RETAINED_CAPTURE_MODEL_INSTANCES) {
+                CAPTURE_MODEL_SLOTS.put(id, new CaptureModelSlot(created, frameEpoch));
+            }
+            return created;
+        }
+    }
+
+    public static DynamicRenderScene.DynamicModelInstance retainCapturedModelInstance(
+            long id,
+            DynamicRenderScene.PrimitiveKind kind,
+            DynamicMeshAsset asset,
+            Matrix4fc objectToWorld,
+            List<DynamicMeshInstance.FaceMaterial> faceMaterials,
+            int packedLight,
+            String debugName,
+            long frameEpoch
+    ) {
+        requireCapturedModelEpoch(frameEpoch);
+        Objects.requireNonNull(objectToWorld, "objectToWorld");
+        synchronized (CAPTURE_MODEL_SLOTS_LOCK) {
+            CaptureModelSlot slot = CAPTURE_MODEL_SLOTS.get(id);
+            if (slot != null) {
+                DynamicMeshInstance.AffineTransform observedTransform =
+                        transformMatches(slot.instance().transform(), objectToWorld)
+                                ? slot.instance().transform()
+                                : affineTransform(objectToWorld);
+                return slot.observe(
+                        kind,
+                        asset,
+                        observedTransform,
+                        faceMaterials,
+                        packedLight,
+                        debugName,
+                        null,
+                        frameEpoch
+                );
+            }
+            DynamicRenderScene.DynamicModelInstance created = new DynamicRenderScene.DynamicModelInstance(
+                    id, kind, asset, affineTransform(objectToWorld), faceMaterials, packedLight, debugName
+            );
+            if (CAPTURE_MODEL_SLOTS.size() < MAX_RETAINED_CAPTURE_MODEL_INSTANCES) {
+                CAPTURE_MODEL_SLOTS.put(id, new CaptureModelSlot(created, frameEpoch));
+            }
+            return created;
+        }
+    }
+
     public synchronized void submitPrimitive(DynamicRenderScene.DynamicPrimitive primitive) {
         DynamicRenderScene.DynamicPrimitive fact = Objects.requireNonNull(primitive, "primitive");
         beginContentUpdate();
@@ -59,8 +210,55 @@ public final class DynamicRenderSceneCollector {
 
     public synchronized void submitModelInstance(DynamicRenderScene.DynamicModelInstance instance) {
         DynamicRenderScene.DynamicModelInstance fact = Objects.requireNonNull(instance, "instance");
-        beginContentUpdate();
-        modelInstances.put(fact.id(), fact);
+        ModelInstanceSlot slot = modelInstances.get(fact.id());
+        if (slot == null) {
+            if (modelInstances.size() >= limits.maxTlasPrimitives()) {
+                ModelInstanceSlot retired = persistentModelOwnership ? removeFirstUnseenModelSlot() : null;
+                if (retired != null) {
+                    retireModelSlot(retired);
+                    frameModelRetires++;
+                    beginContentUpdate();
+                } else {
+                    frameModelDrops++;
+                    return;
+                }
+            }
+            int physicalSlot = allocateModelPhysicalSlot();
+            slot = new ModelInstanceSlot(fact, observedModelEpoch(), physicalSlot);
+            modelInstances.put(fact.id(), slot);
+            modelPhysicalSlots.set(physicalSlot, slot);
+            markModelSlotDirty(
+                    physicalSlot,
+                    DynamicRenderScene.DynamicModelFrameDelta.ADDED
+                            | DynamicRenderScene.DynamicModelFrameDelta.TOPOLOGY
+                            | DynamicRenderScene.DynamicModelFrameDelta.TRANSFORM
+                            | DynamicRenderScene.DynamicModelFrameDelta.MATERIAL
+                            | DynamicRenderScene.DynamicModelFrameDelta.LIGHT
+            );
+            frameModelAdds++;
+            beginContentUpdate();
+            return;
+        }
+        ModelLaneChanges changes = slot.observe(fact, observedModelEpoch());
+        frameModelReuses++;
+        frameModelTransformChanges += changes.transformChanged() ? 1 : 0;
+        frameModelMaterialChanges += changes.materialChanged() ? 1 : 0;
+        frameModelLightChanges += changes.lightChanged() ? 1 : 0;
+        frameModelTopologyChanges += changes.topologyChanged() ? 1 : 0;
+        int dirtyMask = (changes.topologyChanged()
+                ? DynamicRenderScene.DynamicModelFrameDelta.TOPOLOGY : 0)
+                | (changes.transformChanged()
+                ? DynamicRenderScene.DynamicModelFrameDelta.TRANSFORM : 0)
+                | (changes.materialChanged()
+                ? DynamicRenderScene.DynamicModelFrameDelta.MATERIAL : 0)
+                | (changes.lightChanged()
+                ? DynamicRenderScene.DynamicModelFrameDelta.LIGHT : 0);
+        if (dirtyMask != 0) {
+            markModelSlotDirty(slot.physicalSlot(), dirtyMask);
+        }
+        if (changes.anyChanged()) {
+            beginContentUpdate();
+        }
     }
 
     public synchronized void submitParticle(DynamicRenderScene.BillboardParticle particle) {
@@ -126,8 +324,10 @@ public final class DynamicRenderSceneCollector {
         if (frameCollectionActive) {
             return;
         }
+        frameCollectionEpoch = nextEpoch(frameCollectionEpoch);
+        persistentModelOwnership = true;
+        resetFrameModelCounters();
         primitives.clear();
-        modelInstances.clear();
         particles.clear();
         beams.clear();
         blockDecals.clear();
@@ -145,8 +345,18 @@ public final class DynamicRenderSceneCollector {
             return;
         }
         frameCollectionActive = false;
+        retireUnseenModelInstances();
+        modelLaneSummary = currentModelLaneSummary();
+        if (!dirty && lastDrainedSceneHasTransientContent()) {
+            /*
+             * Persistent model slots must not mask retirement in frame-local
+             * lanes. A frame with the same model owners but no particle/beam/
+             * weather/etc. observations is an authoritative removal, not an
+             * unchanged scene.
+             */
+            beginContentUpdate();
+        }
         if (totalPendingElements() > 0) {
-            dirty = true;
             return;
         }
         if (lastDrainedHadRenderContent) {
@@ -157,6 +367,9 @@ public final class DynamicRenderSceneCollector {
 
     public synchronized void requestClear() {
         primitives.clear();
+        for (ModelInstanceSlot slot : modelInstances.values()) {
+            retireModelSlot(slot);
+        }
         modelInstances.clear();
         particles.clear();
         beams.clear();
@@ -165,11 +378,15 @@ public final class DynamicRenderSceneCollector {
         celestialBodies.clear();
         lights.clear();
         environmentState = DynamicRenderScene.EnvironmentState.unknown();
+        modelLaneSummary = currentModelLaneSummary();
         clearRequested = true;
         dirty = true;
     }
 
     public synchronized boolean requiresImmediateDrain() {
+        if (frameCollectionActive) {
+            return false;
+        }
         if (!dirty) {
             return false;
         }
@@ -188,6 +405,10 @@ public final class DynamicRenderSceneCollector {
     }
 
     public synchronized DynamicRenderScene drain(RendererFrameState frameState) {
+        if (frameCollectionActive) {
+            lastDrainSummary = Summary.empty();
+            return DynamicRenderScene.empty();
+        }
         if (!dirty) {
             lastDrainSummary = Summary.empty();
             return DynamicRenderScene.empty();
@@ -195,6 +416,7 @@ public final class DynamicRenderSceneCollector {
 
         if (clearRequested || totalPendingElements() == 0) {
             long revision = nextRevision();
+            DynamicRenderScene.DynamicModelFrameDelta modelDelta = buildModelFrameDelta();
             DynamicRenderScene clearScene = new DynamicRenderScene(
                     revision,
                     List.of(),
@@ -203,7 +425,11 @@ public final class DynamicRenderSceneCollector {
                     List.of(),
                     List.of(),
                     List.of(),
-                    DynamicRenderScene.EnvironmentState.unknown()
+                    DynamicRenderScene.EnvironmentState.unknown(),
+                    VanillaLightmapState.unknown(),
+                    lastModelMembershipPublication,
+                    List.of(),
+                    modelDelta
             );
             clearRequested = false;
             dirty = false;
@@ -230,6 +456,7 @@ public final class DynamicRenderSceneCollector {
                     0,
                     true
             );
+            clearPublishedModelDelta();
             return clearScene;
         }
 
@@ -285,9 +512,8 @@ public final class DynamicRenderSceneCollector {
          * first so old hook sites retain their established behavior, then admit
          * canonical persistent slots without exceeding the native limit.
          */
-        int remainingModelSlots = Math.max(0, limits.maxTlasPrimitives() - selectedTlasPrimitives.size());
-        List<DynamicRenderScene.DynamicModelInstance> selectedModelInstances =
-                firstValues(modelInstances.values(), remainingModelSlots);
+        DynamicRenderScene.DynamicModelFrameDelta modelDelta = buildModelFrameDelta();
+        List<DynamicRenderScene.DynamicModelInstance> selectedModelInstances = lastModelMembershipPublication;
         List<DynamicRenderScene.BillboardParticle> selectedParticles = selectNearest(
                 particles.values(),
                 limits.maxParticles(),
@@ -340,7 +566,8 @@ public final class DynamicRenderSceneCollector {
                 selectedEnvironmentState,
                 VanillaLightmapState.unknown(),
                 selectedModelInstances,
-                selectedBlockDecals
+                selectedBlockDecals,
+                modelDelta
         );
         Summary summary = new Summary(
                 scene.hasSameRenderPayload(lastDrainedScene) ? 0L : scene.revision(),
@@ -381,7 +608,8 @@ public final class DynamicRenderSceneCollector {
                     selectedEnvironmentState,
                     VanillaLightmapState.unknown(),
                     selectedModelInstances,
-                    selectedBlockDecals
+                    selectedBlockDecals,
+                    modelDelta
             );
             summary = new Summary(
                     committedRevision,
@@ -420,8 +648,12 @@ public final class DynamicRenderSceneCollector {
         return lastDrainSummary;
     }
 
+    public synchronized ModelLaneSummary modelLaneSummary() {
+        return modelLaneSummary;
+    }
+
     public synchronized void reset() {
-        clearPending();
+        clearAllPending();
         nextRevision = 1L;
         lastDrainedHadRenderContent = false;
         lastDrainedScene = DynamicRenderScene.empty();
@@ -429,7 +661,7 @@ public final class DynamicRenderSceneCollector {
     }
 
     synchronized void discardPending() {
-        clearPending();
+        clearAllPending();
         lastDrainSummary = Summary.empty();
     }
 
@@ -442,7 +674,9 @@ public final class DynamicRenderSceneCollector {
 
     private void clearPending() {
         primitives.clear();
-        modelInstances.clear();
+        if (!persistentModelOwnership) {
+            modelInstances.clear();
+        }
         particles.clear();
         beams.clear();
         blockDecals.clear();
@@ -453,6 +687,27 @@ public final class DynamicRenderSceneCollector {
         clearRequested = false;
         dirty = false;
         frameCollectionActive = false;
+        clearPublishedModelDelta();
+    }
+
+    private void clearAllPending() {
+        persistentModelOwnership = false;
+        frameCollectionEpoch = 0L;
+        modelInstances.clear();
+        modelPhysicalSlots.clear();
+        reusableModelPhysicalSlots.clear();
+        dirtyModelPhysicalSlots.clear();
+        Arrays.fill(modelDirtyMasks, 0);
+        modelMembershipRevision = 0L;
+        modelTopologyRevision = 0L;
+        modelTransformRevision = 0L;
+        modelMaterialRevision = 0L;
+        modelLightRevision = 0L;
+        lastModelMembershipPublication = List.of();
+        lastModelSlotSnapshot = DynamicRenderScene.DynamicModelSlotSnapshot.empty();
+        modelLaneSummary = ModelLaneSummary.empty();
+        resetFrameModelCounters();
+        clearPending();
     }
 
     synchronized void rememberRetainedRenderContent(boolean retainedRenderContent) {
@@ -469,6 +724,268 @@ public final class DynamicRenderSceneCollector {
                 + lights.size()
                 + weatherColumns.size()
                 + (environmentState.hasRenderContent() ? 1 : 0);
+    }
+
+    private long observedModelEpoch() {
+        return persistentModelOwnership ? frameCollectionEpoch : 0L;
+    }
+
+    private boolean lastDrainedSceneHasTransientContent() {
+        return !lastDrainedScene.primitives().isEmpty()
+                || !lastDrainedScene.particles().isEmpty()
+                || !lastDrainedScene.beams().isEmpty()
+                || !lastDrainedScene.blockDecals().isEmpty()
+                || !lastDrainedScene.weatherColumns().isEmpty()
+                || !lastDrainedScene.celestialBodies().isEmpty()
+                || !lastDrainedScene.lights().isEmpty()
+                || lastDrainedScene.environmentState().hasRenderContent();
+    }
+
+    private void retireUnseenModelInstances() {
+        if (!persistentModelOwnership || modelInstances.isEmpty()) {
+            return;
+        }
+        var iterator = modelInstances.long2ObjectEntrySet().fastIterator();
+        while (iterator.hasNext()) {
+            ModelInstanceSlot removed = iterator.next().getValue();
+            if (removed.seenEpoch() == frameCollectionEpoch) {
+                continue;
+            }
+            iterator.remove();
+            retireModelSlot(removed);
+            frameModelRetires++;
+            beginContentUpdate();
+        }
+    }
+
+    private ModelInstanceSlot removeFirstUnseenModelSlot() {
+        var iterator = modelInstances.long2ObjectEntrySet().fastIterator();
+        while (iterator.hasNext()) {
+            ModelInstanceSlot candidate = iterator.next().getValue();
+            if (candidate.seenEpoch() == frameCollectionEpoch) {
+                continue;
+            }
+            iterator.remove();
+            return candidate;
+        }
+        return null;
+    }
+
+    private List<DynamicRenderScene.DynamicModelInstance> selectedModelInstances(int limit) {
+        if (limit <= 0 || modelInstances.isEmpty()) {
+            return List.of();
+        }
+        ArrayList<DynamicRenderScene.DynamicModelInstance> selected =
+                new ArrayList<>(Math.min(limit, modelInstances.size()));
+        for (ModelInstanceSlot slot : modelInstances.values()) {
+            if (selected.size() >= limit) {
+                break;
+            }
+            selected.add(slot.instance());
+        }
+        return List.copyOf(selected);
+    }
+
+    private DynamicRenderScene.DynamicModelFrameDelta buildModelFrameDelta() {
+        int updateCount = dirtyModelPhysicalSlots.cardinality();
+        if (modelPhysicalSlots.isEmpty() && updateCount == 0 && modelInstances.isEmpty()) {
+            lastModelMembershipPublication = List.of();
+            lastModelSlotSnapshot = DynamicRenderScene.DynamicModelSlotSnapshot.empty();
+            return DynamicRenderScene.DynamicModelFrameDelta.none();
+        }
+
+        boolean membershipDirty = false;
+        boolean topologyDirty = false;
+        boolean transformDirty = false;
+        boolean materialDirty = false;
+        boolean lightDirty = false;
+        boolean refreshColdPublication = lastModelMembershipPublication.isEmpty() && !modelInstances.isEmpty();
+        for (int slot = dirtyModelPhysicalSlots.nextSetBit(0);
+             slot >= 0;
+             slot = dirtyModelPhysicalSlots.nextSetBit(slot + 1)) {
+            int mask = modelDirtyMasks[slot];
+            membershipDirty |= (mask & (DynamicRenderScene.DynamicModelFrameDelta.ADDED
+                    | DynamicRenderScene.DynamicModelFrameDelta.REMOVED)) != 0;
+            topologyDirty |= (mask & DynamicRenderScene.DynamicModelFrameDelta.TOPOLOGY) != 0;
+            transformDirty |= (mask & DynamicRenderScene.DynamicModelFrameDelta.TRANSFORM) != 0;
+            materialDirty |= (mask & DynamicRenderScene.DynamicModelFrameDelta.MATERIAL) != 0;
+            lightDirty |= (mask & DynamicRenderScene.DynamicModelFrameDelta.LIGHT) != 0;
+            refreshColdPublication |= (mask & ~DynamicRenderScene.DynamicModelFrameDelta.TRANSFORM) != 0;
+        }
+        if (membershipDirty) {
+            modelMembershipRevision = nextEpoch(modelMembershipRevision);
+        }
+        if (membershipDirty || topologyDirty) {
+            modelTopologyRevision = nextEpoch(modelTopologyRevision);
+        }
+        if (transformDirty) {
+            modelTransformRevision = nextEpoch(modelTransformRevision);
+        }
+        if (membershipDirty || materialDirty) {
+            modelMaterialRevision = nextEpoch(modelMaterialRevision);
+        }
+        if (lightDirty) {
+            modelLightRevision = nextEpoch(modelLightRevision);
+        }
+        if (membershipDirty
+                || lastModelSlotSnapshot.membershipRevision() != modelMembershipRevision
+                || lastModelSlotSnapshot.physicalSlotCount() != modelPhysicalSlots.size()
+                || lastModelSlotSnapshot.activeSlotCount() != modelInstances.size()) {
+            lastModelSlotSnapshot = buildModelSlotSnapshot();
+        }
+
+        int[] slots = new int[updateCount];
+        byte[] masks = new byte[updateCount];
+        DynamicRenderScene.DynamicModelInstance[] publications =
+                new DynamicRenderScene.DynamicModelInstance[updateCount];
+        float[] packedTransforms = new float[updateCount * 12];
+        int update = 0;
+        for (int slot = dirtyModelPhysicalSlots.nextSetBit(0);
+             slot >= 0;
+             slot = dirtyModelPhysicalSlots.nextSetBit(slot + 1)) {
+            int mask = modelDirtyMasks[slot];
+            ModelInstanceSlot modelSlot = modelPhysicalSlots.get(slot);
+            DynamicRenderScene.DynamicModelInstance instance = modelSlot == null ? null : modelSlot.instance();
+            slots[update] = slot;
+            masks[update] = (byte) mask;
+            if (instance != null) {
+                publications[update] = instance;
+            }
+            if (instance != null && (mask & DynamicRenderScene.DynamicModelFrameDelta.TRANSFORM) != 0) {
+                for (int component = 0; component < 12; component++) {
+                    packedTransforms[update * 12 + component] = instance.transform().value(component);
+                }
+            }
+            update++;
+        }
+
+        if (refreshColdPublication) {
+            ArrayList<DynamicRenderScene.DynamicModelInstance> active =
+                    new ArrayList<>(modelInstances.size());
+            for (ModelInstanceSlot slot : modelInstances.values()) {
+                active.add(slot.instance());
+            }
+            lastModelMembershipPublication = List.copyOf(active);
+        }
+        return new DynamicRenderScene.DynamicModelFrameDelta(
+                modelMembershipRevision,
+                modelTopologyRevision,
+                modelTransformRevision,
+                modelMaterialRevision,
+                modelLightRevision,
+                modelPhysicalSlots.size(),
+                modelInstances.size(),
+                lastModelSlotSnapshot,
+                slots,
+                masks,
+                publications,
+                packedTransforms
+        );
+    }
+
+    private DynamicRenderScene.DynamicModelSlotSnapshot buildModelSlotSnapshot() {
+        int[] activeSlots = new int[modelInstances.size()];
+        DynamicRenderScene.DynamicModelInstance[] instances =
+                new DynamicRenderScene.DynamicModelInstance[modelInstances.size()];
+        int active = 0;
+        for (int slot = 0; slot < modelPhysicalSlots.size(); slot++) {
+            ModelInstanceSlot modelSlot = modelPhysicalSlots.get(slot);
+            if (modelSlot == null) {
+                continue;
+            }
+            activeSlots[active] = slot;
+            instances[active] = modelSlot.instance();
+            active++;
+        }
+        if (active != modelInstances.size()) {
+            throw new IllegalStateException("collector model membership table is internally inconsistent");
+        }
+        return new DynamicRenderScene.DynamicModelSlotSnapshot(
+                modelMembershipRevision,
+                modelPhysicalSlots.size(),
+                activeSlots,
+                instances
+        );
+    }
+
+    private void clearPublishedModelDelta() {
+        for (int slot = dirtyModelPhysicalSlots.nextSetBit(0);
+             slot >= 0;
+             slot = dirtyModelPhysicalSlots.nextSetBit(slot + 1)) {
+            modelDirtyMasks[slot] = 0;
+        }
+        dirtyModelPhysicalSlots.clear();
+    }
+
+    private int allocateModelPhysicalSlot() {
+        int slot;
+        if (!reusableModelPhysicalSlots.isEmpty()) {
+            slot = reusableModelPhysicalSlots.removeInt(reusableModelPhysicalSlots.size() - 1);
+            if (slot < 0 || slot >= modelPhysicalSlots.size() || modelPhysicalSlots.get(slot) != null) {
+                throw new IllegalStateException("collector model free-slot table is corrupt: " + slot);
+            }
+        } else {
+            slot = modelPhysicalSlots.size();
+            modelPhysicalSlots.add(null);
+        }
+        if (slot >= modelDirtyMasks.length) {
+            modelDirtyMasks = Arrays.copyOf(modelDirtyMasks, Math.max(slot + 1, modelDirtyMasks.length * 2));
+        }
+        return slot;
+    }
+
+    private void retireModelSlot(ModelInstanceSlot slot) {
+        if (slot == null) {
+            return;
+        }
+        int physicalSlot = slot.physicalSlot();
+        if (modelPhysicalSlots.get(physicalSlot) != slot) {
+            throw new IllegalStateException("collector model physical slot ownership is corrupt: " + physicalSlot);
+        }
+        modelPhysicalSlots.set(physicalSlot, null);
+        reusableModelPhysicalSlots.add(physicalSlot);
+        markModelSlotDirty(
+                physicalSlot,
+                DynamicRenderScene.DynamicModelFrameDelta.REMOVED
+                        | DynamicRenderScene.DynamicModelFrameDelta.TOPOLOGY
+        );
+    }
+
+    private void markModelSlotDirty(int physicalSlot, int dirtyMask) {
+        if (physicalSlot < 0 || physicalSlot >= modelPhysicalSlots.size() || dirtyMask == 0) {
+            throw new IllegalArgumentException("invalid collector model dirty slot");
+        }
+        modelDirtyMasks[physicalSlot] |= dirtyMask;
+        dirtyModelPhysicalSlots.set(physicalSlot);
+    }
+
+    private void resetFrameModelCounters() {
+        frameModelAdds = 0;
+        frameModelReuses = 0;
+        frameModelTransformChanges = 0;
+        frameModelMaterialChanges = 0;
+        frameModelLightChanges = 0;
+        frameModelTopologyChanges = 0;
+        frameModelRetires = 0;
+        frameModelDrops = 0;
+    }
+
+    private ModelLaneSummary currentModelLaneSummary() {
+        return new ModelLaneSummary(
+                modelInstances.size(),
+                frameModelAdds,
+                frameModelReuses,
+                frameModelTransformChanges,
+                frameModelMaterialChanges,
+                frameModelLightChanges,
+                frameModelTopologyChanges,
+                frameModelRetires,
+                frameModelDrops
+        );
+    }
+
+    private static long nextEpoch(long epoch) {
+        return epoch == Long.MAX_VALUE ? 1L : epoch + 1L;
     }
 
     private long nextRevision() {
@@ -577,6 +1094,175 @@ public final class DynamicRenderSceneCollector {
     }
 
     private record PriorityPoint(double x, double y, double z) {
+    }
+
+    private static DynamicMeshInstance.AffineTransform affineTransform(Matrix4fc matrix) {
+        return new DynamicMeshInstance.AffineTransform(
+                matrix.m00(), matrix.m10(), matrix.m20(), matrix.m30(),
+                matrix.m01(), matrix.m11(), matrix.m21(), matrix.m31(),
+                matrix.m02(), matrix.m12(), matrix.m22(), matrix.m32()
+        );
+    }
+
+    private static void requireCapturedModelEpoch(long frameEpoch) {
+        if (frameEpoch < 0L) {
+            throw new IllegalArgumentException("captured model frame epoch must not be negative");
+        }
+    }
+
+    private static boolean transformMatches(
+            DynamicMeshInstance.AffineTransform transform,
+            Matrix4fc matrix
+    ) {
+        return Float.floatToIntBits(transform.m00()) == Float.floatToIntBits(matrix.m00())
+                && Float.floatToIntBits(transform.m01()) == Float.floatToIntBits(matrix.m10())
+                && Float.floatToIntBits(transform.m02()) == Float.floatToIntBits(matrix.m20())
+                && Float.floatToIntBits(transform.m03()) == Float.floatToIntBits(matrix.m30())
+                && Float.floatToIntBits(transform.m10()) == Float.floatToIntBits(matrix.m01())
+                && Float.floatToIntBits(transform.m11()) == Float.floatToIntBits(matrix.m11())
+                && Float.floatToIntBits(transform.m12()) == Float.floatToIntBits(matrix.m21())
+                && Float.floatToIntBits(transform.m13()) == Float.floatToIntBits(matrix.m31())
+                && Float.floatToIntBits(transform.m20()) == Float.floatToIntBits(matrix.m02())
+                && Float.floatToIntBits(transform.m21()) == Float.floatToIntBits(matrix.m12())
+                && Float.floatToIntBits(transform.m22()) == Float.floatToIntBits(matrix.m22())
+                && Float.floatToIntBits(transform.m23()) == Float.floatToIntBits(matrix.m32());
+    }
+
+    /** Renderer-owned producer slot; capture sessions never retain a parallel object graph. */
+    private static final class CaptureModelSlot {
+        private DynamicRenderScene.DynamicModelInstance instance;
+        private long seenEpoch;
+
+        private CaptureModelSlot(DynamicRenderScene.DynamicModelInstance instance, long seenEpoch) {
+            this.instance = Objects.requireNonNull(instance, "instance");
+            this.seenEpoch = seenEpoch;
+        }
+
+        private DynamicRenderScene.DynamicModelInstance instance() {
+            return instance;
+        }
+
+        private long seenEpoch() {
+            return seenEpoch;
+        }
+
+        private void seen(long epoch) {
+            seenEpoch = epoch;
+        }
+
+        private DynamicRenderScene.DynamicModelInstance observe(
+                DynamicRenderScene.PrimitiveKind kind,
+                DynamicMeshAsset asset,
+                DynamicMeshInstance.AffineTransform transform,
+                List<DynamicMeshInstance.FaceMaterial> faceMaterials,
+                int packedLight,
+                String debugName,
+                DynamicRenderLane renderLane,
+                long epoch
+        ) {
+            instance = instance.withObservation(
+                    kind, asset, transform, faceMaterials, packedLight, debugName, renderLane
+            );
+            seen(epoch);
+            return instance;
+        }
+    }
+
+    /**
+     * Collector-owned persistent model slot. The slot identity and seen epoch
+     * are lifecycle state; its immutable payload changes only when one RT lane
+     * actually differs. This mirrors GPUScene primitive slots without exposing
+     * mutable capture objects to asynchronous frame publication.
+     */
+    private static final class ModelInstanceSlot {
+        private DynamicRenderScene.DynamicModelInstance instance;
+        private long seenEpoch;
+        private final int physicalSlot;
+
+        private ModelInstanceSlot(
+                DynamicRenderScene.DynamicModelInstance instance,
+                long seenEpoch,
+                int physicalSlot
+        ) {
+            this.instance = Objects.requireNonNull(instance, "instance");
+            this.seenEpoch = seenEpoch;
+            if (physicalSlot < 0) {
+                throw new IllegalArgumentException("model physical slot must not be negative");
+            }
+            this.physicalSlot = physicalSlot;
+        }
+
+        private DynamicRenderScene.DynamicModelInstance instance() {
+            return instance;
+        }
+
+        private long seenEpoch() {
+            return seenEpoch;
+        }
+
+        private int physicalSlot() {
+            return physicalSlot;
+        }
+
+        private ModelLaneChanges observe(DynamicRenderScene.DynamicModelInstance next, long epoch) {
+            DynamicRenderScene.DynamicModelInstance previous = instance;
+            boolean topologyChanged = previous.kind() != next.kind()
+                    || (previous.asset() != next.asset() && !previous.asset().equals(next.asset()))
+                    || (previous.debugName() != next.debugName()
+                    && !previous.debugName().equals(next.debugName()));
+            boolean transformChanged = previous.transform() != next.transform()
+                    && !previous.transform().equals(next.transform());
+            boolean materialChanged = previous.renderLane() != next.renderLane()
+                    || (previous.faceMaterials() != next.faceMaterials()
+                    && !previous.faceMaterials().equals(next.faceMaterials()));
+            boolean lightChanged = previous.packedLight() != next.packedLight();
+            seenEpoch = epoch;
+            ModelLaneChanges changes = new ModelLaneChanges(
+                    topologyChanged,
+                    transformChanged,
+                    materialChanged,
+                    lightChanged
+            );
+            if (changes.anyChanged()) {
+                instance = next;
+            }
+            return changes;
+        }
+    }
+
+    private record ModelLaneChanges(
+            boolean topologyChanged,
+            boolean transformChanged,
+            boolean materialChanged,
+            boolean lightChanged
+    ) {
+        private boolean anyChanged() {
+            return topologyChanged || transformChanged || materialChanged || lightChanged;
+        }
+    }
+
+    public record ModelLaneSummary(
+            int activeSlots,
+            int addedSlots,
+            int reusedSlots,
+            int transformDirtySlots,
+            int materialDirtySlots,
+            int lightDirtySlots,
+            int topologyDirtySlots,
+            int retiredSlots,
+            int droppedSlots
+    ) {
+        public ModelLaneSummary {
+            if (activeSlots < 0 || addedSlots < 0 || reusedSlots < 0 || transformDirtySlots < 0
+                    || materialDirtySlots < 0 || lightDirtySlots < 0 || topologyDirtySlots < 0
+                    || retiredSlots < 0 || droppedSlots < 0) {
+                throw new IllegalArgumentException("model lane counters must not be negative");
+            }
+        }
+
+        public static ModelLaneSummary empty() {
+            return new ModelLaneSummary(0, 0, 0, 0, 0, 0, 0, 0, 0);
+        }
     }
 
     public record Limits(

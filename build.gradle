@@ -459,6 +459,15 @@ tasks.register('rtTakeoverFlightRecorderSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverFlightRecorderSelfTest'
 }
 
+tasks.register('sectionLifecycleFlightRecorderSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies allocation-free reusable JFR section lifecycle publication.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.SectionLifecycleFlightRecorderSelfTest'
+    jvmArgs '-Dmcvulkanrt.takeoverFlightRecorder.enabled=true'
+}
+
 tasks.register('rtMaterialFlightRecorderSelfTest', JavaExec) {
     group = 'verification'
     description = 'Verifies complete structured JFR coverage for the renderer-owned material path.'
@@ -930,8 +939,17 @@ tasks.register('chunkSectionExtractorSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.bridge.ChunkSectionExtractorSelfTest'
 }
 
+tasks.register('sectionSourcePageCacheSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies persistent compact source-page identity, revision and retirement ownership.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.bridge.SectionSourcePageCacheSelfTest'
+}
+
 tasks.named('check') {
     dependsOn tasks.named('chunkSectionExtractorSelfTest')
+    dependsOn tasks.named('sectionSourcePageCacheSelfTest')
     dependsOn tasks.named('compiledSectionSnapshotInboxSelfTest')
     dependsOn tasks.named('rtStableSceneCoverageSelfTest')
     dependsOn tasks.named('renderObservationHooksSelfTest')
@@ -971,6 +989,7 @@ tasks.named('check') {
     dependsOn tasks.named('rendererUpdateLoopSelfTest')
     dependsOn tasks.named('rendererSceneAuthoritySelfTest')
     dependsOn tasks.named('rtTakeoverFlightRecorderSelfTest')
+    dependsOn tasks.named('sectionLifecycleFlightRecorderSelfTest')
     dependsOn tasks.named('rtFirstFrontCausalityRecorderSelfTest')
     dependsOn tasks.named('rtSceneCausalityRecorderSelfTest')
     dependsOn tasks.named('renderSystemFenceTaskDiagnosticsSelfTest')

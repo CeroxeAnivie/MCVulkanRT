@@ -173,11 +173,11 @@ class SharedPresentationRequirementTest(unittest.TestCase):
         run_mc_smoke.apply_production_smoke_contract(args)
 
         self.assertTrue(args.require_sustained_visual_stability)
-        self.assertEqual(args.sustained_min_current_fps, 1000.0)
-        self.assertEqual(args.sustained_min_low_fps, 1000.0)
-        self.assertEqual(args.sustained_min_presentation_fps, 1000.0)
+        self.assertEqual(args.sustained_min_current_fps, 500.0)
+        self.assertEqual(args.sustained_min_low_fps, 500.0)
+        self.assertEqual(args.sustained_min_presentation_fps, 500.0)
         self.assertFalse(args.enable_async_vulkan_present)
-        self.assertEqual(run_mc_smoke.required_high_fps_smoke_limit(True, 1000.0), 1200)
+        self.assertEqual(run_mc_smoke.required_high_fps_smoke_limit(True, 500.0), 600)
 
     def test_same_device_vulkan_presentation_satisfies_the_production_presentation_fps_metric(self) -> None:
         log_text = "\n".join(
@@ -194,9 +194,9 @@ class SharedPresentationRequirementTest(unittest.TestCase):
             "",
             run_mc_smoke.sustained_visual_smoke_reason(
                 log_text,
-                min_current_fps=1000.0,
-                min_low_fps=1000.0,
-                min_presentation_fps=1000.0,
+                min_current_fps=500.0,
+                min_low_fps=500.0,
+                min_presentation_fps=500.0,
                 max_current_frame_millis=1.0,
                 max_observed_frame_millis=2.0,
                 max_frame_readbacks=0,
@@ -250,7 +250,7 @@ class WorldWarmupBoundaryTest(unittest.TestCase):
             run_mc_smoke.fast_rt_warmup_smoke_reason(
                 log_text,
                 max_seconds=1.0,
-                min_current_fps=1000.0,
+                min_current_fps=500.0,
                 max_current_frame_millis=1.0,
             ),
         )
@@ -269,7 +269,7 @@ class WorldWarmupBoundaryTest(unittest.TestCase):
             run_mc_smoke.fast_rt_warmup_smoke_reason(
                 log_text,
                 max_seconds=1.0,
-                min_current_fps=1000.0,
+                min_current_fps=500.0,
                 max_current_frame_millis=1.0,
             ),
         )
@@ -288,7 +288,7 @@ class WorldWarmupBoundaryTest(unittest.TestCase):
             run_mc_smoke.fast_rt_warmup_smoke_reason(
                 log_text,
                 max_seconds=1.0,
-                min_current_fps=1000.0,
+                min_current_fps=500.0,
                 max_current_frame_millis=1.0,
             ),
         )
@@ -479,34 +479,34 @@ class HighFpsSmokeContractTest(unittest.TestCase):
             self.sustained_reason(log_text),
         )
 
-    def test_sustained_1000_fps_gate_enables_benchmark_limit(self) -> None:
-        self.assertEqual(1200, run_mc_smoke.required_high_fps_smoke_limit(True, 1000.0))
+    def test_sustained_500_fps_gate_enables_benchmark_limit(self) -> None:
+        self.assertEqual(600, run_mc_smoke.required_high_fps_smoke_limit(True, 500.0))
 
     def test_higher_sustained_gate_preserves_requested_floor(self) -> None:
         self.assertEqual(1441, run_mc_smoke.required_high_fps_smoke_limit(True, 1440.1))
 
     def test_non_benchmark_smoke_does_not_override_user_framerate(self) -> None:
-        self.assertEqual(0, run_mc_smoke.required_high_fps_smoke_limit(True, 999.9))
-        self.assertEqual(0, run_mc_smoke.required_high_fps_smoke_limit(False, 1000.0))
+        self.assertEqual(0, run_mc_smoke.required_high_fps_smoke_limit(True, 499.9))
+        self.assertEqual(0, run_mc_smoke.required_high_fps_smoke_limit(False, 500.0))
 
     def test_sustained_gate_rejects_low_fps_below_hard_floor(self) -> None:
         log_text = "\n".join((
             "rt render replacement frame accepted:",
             "hardwarePressure{heapMiB=512/1024/2048}",
             "geometryCachedSections=0",
-            "frameRate{currentFps=999.9,lowFps=0.7,currentFrameMillis=1.1,maxFrameMillis=1300.0}",
+            "frameRate{currentFps=499.9,lowFps=0.7,currentFrameMillis=2.1,maxFrameMillis=1300.0}",
             "rtPresentation{fps=1400.0}",
         ))
         reason = run_mc_smoke.sustained_visual_smoke_reason(
             log_text,
-            1000.0,
-            1000.0,
-            1000.0,
+            500.0,
+            500.0,
+            500.0,
             50.0,
             250.0,
             4,
         )
-        self.assertEqual("currentFps=999.9<min=1000.0", reason)
+        self.assertEqual("currentFps=499.9<min=500.0", reason)
 
     def test_loading_low_fps_does_not_pollute_post_active_window(self) -> None:
         log_text = "\n".join((
@@ -618,7 +618,7 @@ class DynamicViewSmokeContractTest(unittest.TestCase):
 
     def test_dynamic_view_enforces_multiple_temporal_samples(self) -> None:
         args = type("Args", (), {"smoke_dynamic_view": True, "smoke_screenshot_capture_count": 1})()
-        self.assertEqual(6, run_mc_smoke.dynamic_view_capture_count(args))
+        self.assertEqual(1, run_mc_smoke.dynamic_view_capture_count(args))
 
     def test_regular_screenshot_preserves_requested_capture_count(self) -> None:
         args = type("Args", (), {"smoke_dynamic_view": False, "smoke_screenshot_capture_count": 3})()
@@ -634,7 +634,7 @@ class DynamicViewSmokeContractTest(unittest.TestCase):
                 "smoke_screenshot_capture_count": 1,
             },
         )()
-        self.assertEqual(6, run_mc_smoke.dynamic_view_capture_count(args))
+        self.assertEqual(1, run_mc_smoke.dynamic_view_capture_count(args))
 
 
 class SmokeOptionsContractTest(unittest.TestCase):

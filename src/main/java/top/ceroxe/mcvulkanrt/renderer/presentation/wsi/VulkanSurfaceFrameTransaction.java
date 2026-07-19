@@ -3,6 +3,9 @@ package top.ceroxe.mcvulkanrt.renderer.presentation.wsi;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftFramePacingPolicy;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverTimeline;
+import top.ceroxe.mcvulkanrt.renderer.presentation.VisualPresentedFrameRate;
+
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Tracks ownership of Minecraft's Vulkan swapchain image for one outer frame.
@@ -18,6 +21,10 @@ import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverTimeline;
 public final class VulkanSurfaceFrameTransaction {
     private static final ThreadLocal<FrameState> CURRENT = ThreadLocal.withInitial(FrameState::new);
     private static final long WINDOW_NANOS = 1_000_000_000L;
+    private static volatile VisualPresentedFrameRate wsiConfirmedFrameRate = new VisualPresentedFrameRate();
+    private static final AtomicLong wsiQueuedVisualSequences = new AtomicLong();
+    private static final AtomicLong wsiConfirmedVisualSequences = new AtomicLong();
+    private static final AtomicLong highestQueuedOrConfirmedVisualSequence = new AtomicLong(-1L);
 
     private static long originNanos;
     private static long windowStartNanos;
@@ -43,6 +50,82 @@ public final class VulkanSurfaceFrameTransaction {
             abandonedDeferredFrames++;
         }
         state.deferred = false;
+        state.lateAcquireSucceeded = false;
+        state.imageUnavailable = false;
+        state.stagedVisualSequence = -1L;
+    }
+
+    /**
+     * Stages one fresh RT image for the current outer frame. A successful copy
+     * into Minecraft's main target is not yet a WSI presentation; only the
+     * synchronous present return or the asynchronous present worker may
+     * consume this mailbox and advance the confirmed rate.
+     */
+    public static boolean stageFreshVisualSequence(long frameStateSequence) {
+        if (frameStateSequence < 0L) {
+            throw new IllegalArgumentException("staged visual sequence must not be negative");
+        }
+        if (frameStateSequence <= highestQueuedOrConfirmedVisualSequence.get()) {
+            return false;
+        }
+        FrameState state = CURRENT.get();
+        state.stagedVisualSequence = Math.max(state.stagedVisualSequence, frameStateSequence);
+        return state.stagedVisualSequence == frameStateSequence;
+    }
+
+    /** Returns the staged sequence without transferring ownership. */
+    static long stagedVisualSequence() {
+        return CURRENT.get().stagedVisualSequence;
+    }
+
+    /** Transfers the exact staged sequence into a successfully queued async token. */
+    static void markStagedVisualSequenceQueued(long frameStateSequence) {
+        if (frameStateSequence < 0L) {
+            return;
+        }
+        FrameState state = CURRENT.get();
+        if (state.stagedVisualSequence != frameStateSequence) {
+            throw new IllegalStateException(
+                    "async present did not transfer the current staged visual sequence"
+            );
+        }
+        state.stagedVisualSequence = -1L;
+        highestQueuedOrConfirmedVisualSequence.accumulateAndGet(frameStateSequence, Math::max);
+        wsiQueuedVisualSequences.incrementAndGet();
+    }
+
+    /** Confirms the staged sequence only after Minecraft's synchronous WSI present returns. */
+    public static boolean confirmSynchronousWsiPresentation() {
+        FrameState state = CURRENT.get();
+        long frameStateSequence = state.stagedVisualSequence;
+        state.stagedVisualSequence = -1L;
+        return confirmWsiPresentedSequence(frameStateSequence);
+    }
+
+    /** Confirms a sequence owned by an async present token after a successful VkResult. */
+    static boolean confirmQueuedWsiPresentation(long frameStateSequence) {
+        return confirmWsiPresentedSequence(frameStateSequence);
+    }
+
+    private static boolean confirmWsiPresentedSequence(long frameStateSequence) {
+        if (frameStateSequence < 0L) {
+            return false;
+        }
+        boolean advanced = wsiConfirmedFrameRate.recordFreshSharedPresentation(frameStateSequence);
+        if (advanced) {
+            highestQueuedOrConfirmedVisualSequence.accumulateAndGet(frameStateSequence, Math::max);
+            wsiConfirmedVisualSequences.incrementAndGet();
+        }
+        return advanced;
+    }
+
+    /** Global WSI-confirmed progress shared by every presentation backend. */
+    public static WsiVisualProgressSnapshot wsiVisualProgressSnapshot() {
+        return new WsiVisualProgressSnapshot(
+                wsiConfirmedFrameRate.snapshot(),
+                wsiQueuedVisualSequences.get(),
+                wsiConfirmedVisualSequences.get()
+        );
     }
 
     /** Returns true only when the original frame-start acquire must be deferred. */
@@ -218,6 +301,10 @@ public final class VulkanSurfaceFrameTransaction {
 
     static void resetForTest() {
         CURRENT.remove();
+        wsiConfirmedFrameRate = new VisualPresentedFrameRate();
+        wsiQueuedVisualSequences.set(0L);
+        wsiConfirmedVisualSequences.set(0L);
+        highestQueuedOrConfirmedVisualSequence.set(-1L);
         windowStartNanos = 0L;
         originNanos = 0L;
         deferredInitialAcquires = 0L;
@@ -229,9 +316,22 @@ public final class VulkanSurfaceFrameTransaction {
         abandonedDeferredFrames = 0L;
     }
 
+    public record WsiVisualProgressSnapshot(
+            VisualPresentedFrameRate.Snapshot frameRate,
+            long queuedVisualSequences,
+            long confirmedVisualSequences
+    ) {
+        public WsiVisualProgressSnapshot {
+            if (frameRate == null || queuedVisualSequences < 0L || confirmedVisualSequences < 0L) {
+                throw new IllegalArgumentException("WSI visual progress values must be valid");
+            }
+        }
+    }
+
     private static final class FrameState {
         private boolean deferred;
         private boolean imageUnavailable;
         private boolean lateAcquireSucceeded;
+        private long stagedVisualSequence = -1L;
     }
 }

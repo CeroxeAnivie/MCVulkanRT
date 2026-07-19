@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 
@@ -13,6 +14,7 @@ public final class CompiledSectionSnapshotInboxSelfTest {
     }
 
     public static void main(String[] args) {
+        reconcilesOnlyChangedPackedTargetPublications();
         SectionKey admissionKey = new SectionKey(1, 2, 3);
         AsyncRtSectionSnapshotPipeline.SourceAdmission acceptedAdmission =
                 new AsyncRtSectionSnapshotPipeline.SourceAdmission(
@@ -88,6 +90,39 @@ public final class CompiledSectionSnapshotInboxSelfTest {
         require(bounded.drain(Set.of(middle, newest)).accepted().size() == 2,
                 "capacity overflow must retain the newest payloads");
         System.out.println("CompiledSectionSnapshotInboxSelfTest passed");
+    }
+
+    private static void reconcilesOnlyChangedPackedTargetPublications() {
+        AsyncRtSectionSnapshotPipeline pipeline = new AsyncRtSectionSnapshotPipeline(
+                new ChunkSectionExtractor()
+        );
+        SectionKey first = new SectionKey(-3, 2, 7);
+        SectionKey second = new SectionKey(4, 5, -6);
+        PackedSectionMembership initial = PackedSectionMembership.canonicalDistinct(
+                java.util.List.of(first, second)
+        );
+        require(pipeline.reconcileTarget(initial),
+                "the first target publication must reconcile queued and terminal state");
+        require(!pipeline.reconcileTarget(initial),
+                "flush and request paths must share the same target identity without rescanning state");
+
+        PackedSectionMembership equalSuccessor = PackedSectionMembership.canonicalDistinct(
+                java.util.List.of(first, second)
+        );
+        require(equalSuccessor != initial && pipeline.reconcileTarget(equalSuccessor),
+                "a distinct target generation must reconcile even when coverage values are equal");
+
+        PackedSectionMembership changed = PackedSectionMembership.canonicalDistinct(
+                java.util.List.of(second)
+        );
+        require(pipeline.reconcileTarget(changed),
+                "a target membership change must cancel state outside the new publication");
+        require(!pipeline.reconcileTarget(changed),
+                "a stable changed generation must become the new O(1) reconciliation identity");
+
+        pipeline.reset();
+        require(pipeline.reconcileTarget(changed),
+                "reset must invalidate the remembered target generation for a new world");
     }
 
     private static SectionVoxelSnapshot snapshot(SectionKey key, int blockStateId) {

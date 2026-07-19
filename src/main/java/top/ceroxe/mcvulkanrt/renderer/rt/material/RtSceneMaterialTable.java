@@ -781,7 +781,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         }
         RtGpuBuffer stagingBuffer = createStagingUploadBuffer(uploadPlan.byteCount());
         try {
-            stagingBuffer.writeIntBuffers(uploadPlan.chunks());
+            stagingBuffer.writeIntWriters(uploadPlan.chunks());
             return stagingBuffer;
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             closeSuppressing(ex, stagingBuffer);
@@ -1026,7 +1026,11 @@ public final class RtSceneMaterialTable implements AutoCloseable {
     }
 
     public static SectionMaterial tombstoneSectionMaterial() {
-        return new SectionMaterial(new int[]{
+        return TombstoneMaterialHolder.SINGLE_FACE;
+    }
+
+    private static final class TombstoneMaterialHolder {
+        private static final SectionMaterial SINGLE_FACE = new SectionMaterial(new int[]{
                 BOOTSTRAP_SENTINEL_BLOCK_STATE_ID,
                 packFaceMetadata(
                         BOOTSTRAP_SENTINEL_FLUID_AMOUNT,
@@ -1055,12 +1059,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         if (faceCount == 1) {
             return singleFace;
         }
-        int[] singleRecord = singleFace.faceRecords();
-        int[] faceRecords = new int[Math.multiplyExact(faceCount, singleRecord.length)];
-        for (int face = 0; face < faceCount; face++) {
-            System.arraycopy(singleRecord, 0, faceRecords, face * singleRecord.length, singleRecord.length);
-        }
-        return new SectionMaterial(faceRecords);
+        return new SectionMaterial(singleFace.faceRecords, 0, faceCount);
     }
 
     public static int bootstrapHitRgba8() {
@@ -1428,13 +1427,13 @@ public final class RtSceneMaterialTable implements AutoCloseable {
     private static final class DirtyUploadPlan {
         private static final DirtyUploadPlan EMPTY = new DirtyUploadPlan(List.of(), List.of(), 0L, 0L);
 
-        private final List<IntBuffer> chunks;
+        private final List<RtGpuBuffer.IntBufferWriter> chunks;
         private final List<BufferCopyRange> copyRanges;
         private final long byteCount;
         private final long recordCount;
 
         private DirtyUploadPlan(
-                List<IntBuffer> chunks,
+                List<RtGpuBuffer.IntBufferWriter> chunks,
                 List<BufferCopyRange> copyRanges,
                 long byteCount,
                 long recordCount
@@ -1460,8 +1459,8 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             if (!records.hasRemaining()) {
                 return empty();
             }
-            IntBuffer ownedView = records.asReadOnlyBuffer();
-            long byteCount = checkedMultiply(ownedView.remaining(), Integer.BYTES);
+            IntBufferWriterView ownedView = new IntBufferWriterView(records);
+            long byteCount = checkedMultiply(ownedView.intCount(), Integer.BYTES);
             return new DirtyUploadPlan(
                     List.of(ownedView),
                     List.of(new BufferCopyRange(0L, targetOffsetBytes, byteCount)),
@@ -1478,7 +1477,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             return chunks.isEmpty();
         }
 
-        private List<IntBuffer> chunks() {
+        private List<RtGpuBuffer.IntBufferWriter> chunks() {
             return chunks;
         }
 
@@ -1495,7 +1494,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         }
 
         private static final class Builder {
-            private final List<IntBuffer> chunks = new ArrayList<>();
+            private final List<RtGpuBuffer.IntBufferWriter> chunks = new ArrayList<>();
             private final List<BufferCopyRange> copyRanges = new ArrayList<>();
             private long byteCount;
             private long recordCount;
@@ -1513,9 +1512,23 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                 if (recordsAdded < 0L) {
                     throw new IllegalArgumentException("recordsAdded must not be negative");
                 }
-                IntBuffer ownedView = records.asReadOnlyBuffer();
-                long chunkBytes = checkedMultiply(ownedView.remaining(), Integer.BYTES);
-                chunks.add(ownedView);
+                add(new IntBufferWriterView(records), targetOffsetBytes, recordsAdded);
+            }
+
+            private void add(
+                    RtGpuBuffer.IntBufferWriter records,
+                    long targetOffsetBytes,
+                    long recordsAdded
+            ) {
+                Objects.requireNonNull(records, "records");
+                if (records.intCount() <= 0) {
+                    return;
+                }
+                if (recordsAdded < 0L) {
+                    throw new IllegalArgumentException("recordsAdded must not be negative");
+                }
+                long chunkBytes = checkedMultiply(records.intCount(), Integer.BYTES);
+                chunks.add(records);
                 copyRanges.add(new BufferCopyRange(byteCount, targetOffsetBytes, chunkBytes));
                 byteCount = checkedAdd(byteCount, chunkBytes);
                 recordCount = checkedAdd(recordCount, recordsAdded);
@@ -1526,6 +1539,22 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                     return EMPTY;
                 }
                 return new DirtyUploadPlan(chunks, copyRanges, byteCount, recordCount);
+            }
+        }
+
+        private record IntBufferWriterView(IntBuffer records) implements RtGpuBuffer.IntBufferWriter {
+            private IntBufferWriterView {
+                records = records.asReadOnlyBuffer();
+            }
+
+            @Override
+            public int intCount() {
+                return records.remaining();
+            }
+
+            @Override
+            public void writeTo(IntBuffer target) {
+                target.put(records.duplicate());
             }
         }
     }
@@ -1963,8 +1992,11 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         return result;
     }
 
-    public static final class SectionMaterial {
+    public static final class SectionMaterial implements RtGpuBuffer.IntBufferWriter {
         private final int[] faceRecords;
+        private final SectionTriangleMesh sourceMesh;
+        private final int[] sourceFaceOrder;
+        private final boolean repeatedFaceRecord;
         private final int secondGeometryFaceOffset;
         private final int faceCount;
         private final int fallbackColorFaceCount;
@@ -1995,6 +2027,9 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                 throw new IllegalArgumentException("secondGeometryFaceOffset outside section face range");
             }
             this.faceRecords = records;
+            this.sourceMesh = null;
+            this.sourceFaceOrder = null;
+            this.repeatedFaceRecord = false;
             this.secondGeometryFaceOffset = secondGeometryFaceOffset;
             this.faceCount = faceCount;
             this.fallbackColorFaceCount = countFallbackColorFaces(records);
@@ -2003,19 +2038,163 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             this.hashCode = 31 * Arrays.hashCode(records) + secondGeometryFaceOffset;
         }
 
+        /** Retains one immutable tombstone record while exposing the original logical face count. */
+        private SectionMaterial(int[] repeatedRecord, int secondGeometryFaceOffset, int repeatedFaceCount) {
+            validateRecords(repeatedRecord, "repeatedRecord", INTS_PER_FACE_RECORD);
+            if (repeatedRecord.length != INTS_PER_FACE_RECORD || repeatedFaceCount <= 0) {
+                throw new IllegalArgumentException("repeated material requires one face record and a positive count");
+            }
+            if (secondGeometryFaceOffset < 0 || secondGeometryFaceOffset > repeatedFaceCount) {
+                throw new IllegalArgumentException("secondGeometryFaceOffset outside repeated face range");
+            }
+            this.faceRecords = repeatedRecord;
+            this.sourceMesh = null;
+            this.sourceFaceOrder = null;
+            this.repeatedFaceRecord = true;
+            this.secondGeometryFaceOffset = secondGeometryFaceOffset;
+            this.faceCount = repeatedFaceCount;
+            this.fallbackColorFaceCount = Math.multiplyExact(
+                    countFallbackColorFaces(repeatedRecord), repeatedFaceCount
+            );
+            this.fluidFaceCount = Math.multiplyExact(countFluidFaces(repeatedRecord), repeatedFaceCount);
+            this.emissiveFaceCount = Math.multiplyExact(countEmissiveFaces(repeatedRecord), repeatedFaceCount);
+            int repeatedHash = 1;
+            for (int face = 0; face < repeatedFaceCount; face++) {
+                for (int value : repeatedRecord) {
+                    repeatedHash = 31 * repeatedHash + value;
+                }
+            }
+            this.hashCode = 31 * repeatedHash + secondGeometryFaceOffset;
+        }
+
+        private SectionMaterial(SectionTriangleMesh mesh) {
+            this.sourceMesh = Objects.requireNonNull(mesh, "mesh");
+            this.faceRecords = null;
+            this.repeatedFaceRecord = false;
+            this.faceCount = mesh.faceCount();
+            if (faceCount <= 0) {
+                throw new IllegalArgumentException("section material must contain at least one face record");
+            }
+            int alphaCutoutFaces = mesh.alphaCutoutFaceCount();
+            int opaqueFaces = faceCount - alphaCutoutFaces;
+            this.secondGeometryFaceOffset = alphaCutoutFaces > 0 && opaqueFaces > 0 ? opaqueFaces : 0;
+            this.sourceFaceOrder = packedSourceFaceOrder(mesh, opaqueFaces, alphaCutoutFaces);
+            int fallbackFaces = 0;
+            int fluidFaces = 0;
+            int emissiveFaces = 0;
+            for (int sourceFace = 0; sourceFace < faceCount; sourceFace++) {
+                packedMeshFaceMetadata(mesh, sourceFace);
+                if (mesh.faceTextureId(sourceFace) == 0) {
+                    fallbackFaces++;
+                }
+                if (mesh.faceFluidAmount(sourceFace) > 0) {
+                    fluidFaces++;
+                }
+                if (mesh.faceLightEmission(sourceFace) > 0) {
+                    emissiveFaces++;
+                }
+            }
+            this.fallbackColorFaceCount = fallbackFaces;
+            this.fluidFaceCount = fluidFaces;
+            this.emissiveFaceCount = emissiveFaces;
+            this.hashCode = meshRecordHashUnpublished(mesh, secondGeometryFaceOffset);
+        }
+
         public static SectionMaterial fromMesh(SectionTriangleMesh mesh) {
             Objects.requireNonNull(mesh, "mesh");
+            SectionMaterial published = mesh.packedMaterialPublication();
+            if (published != null) {
+                return published;
+            }
+            synchronized (mesh.materialPublicationSlot()) {
+                published = mesh.packedMaterialPublication();
+                if (published != null) {
+                    return published;
+                }
+                return mesh.publishPackedMaterial(new SectionMaterial(mesh));
+            }
+        }
+
+        /**
+         * Seals a production mesh generation with the exact compact payload consumed by stable
+         * material slots.  This runs on the mesh worker while all face lanes are cache-local, so
+         * admission, BLAS and snapshots share one immutable identity without first retaining a
+         * mesh-backed publication or repacking twelve integers per face later on the render path.
+         */
+        public static SectionMaterial publishCompactFromWorkerMesh(SectionTriangleMesh mesh) {
+            Objects.requireNonNull(mesh, "mesh");
+            SectionMaterial published = mesh.packedMaterialPublication();
+            if (published != null) {
+                return requireCompactWorkerPublication(published);
+            }
+            synchronized (mesh.materialPublicationSlot()) {
+                published = mesh.packedMaterialPublication();
+                if (published != null) {
+                    return requireCompactWorkerPublication(published);
+                }
+                int faceCount = mesh.faceCount();
+                if (faceCount <= 0) {
+                    throw new IllegalArgumentException("section material must contain at least one face record");
+                }
+                int alphaCutoutFaces = mesh.alphaCutoutFaceCount();
+                int opaqueFaces = faceCount - alphaCutoutFaces;
+                int secondGeometryFaceOffset = alphaCutoutFaces > 0 && opaqueFaces > 0 ? opaqueFaces : 0;
+                int[] faceRecords = new int[checkedIntMultiply(faceCount, INTS_PER_FACE_RECORD)];
+                int opaqueCursor = 0;
+                int alphaCursor = opaqueFaces;
+                for (int sourceFace = 0; sourceFace < faceCount; sourceFace++) {
+                    int targetFace = mesh.faceAlphaCutout(sourceFace) ? alphaCursor++ : opaqueCursor++;
+                    copyMeshFaceRecord(mesh, sourceFace, faceRecords, targetFace);
+                }
+                return mesh.publishPackedMaterial(
+                        new SectionMaterial(faceRecords, secondGeometryFaceOffset, true)
+                );
+            }
+        }
+
+        private static SectionMaterial requireCompactWorkerPublication(SectionMaterial publication) {
+            if (publication.meshBackedPublication()) {
+                throw new IllegalStateException(
+                        "worker material publication must be sealed before the mesh escapes"
+                );
+            }
+            return publication;
+        }
+
+        /**
+         * Returns the exact {@link #faceRecordHash()} a mesh would produce without first
+         * materializing its twelve-int-per-face record array.  Admission uses it as a cheap
+         * cache key and still calls {@link #matchesMesh(SectionTriangleMesh)} before reuse, so
+         * a hash collision can only miss an optimization, never alias two materials.
+         */
+        public static int meshRecordHash(SectionTriangleMesh mesh) {
+            Objects.requireNonNull(mesh, "mesh");
+            SectionMaterial published = mesh.packedMaterialPublication();
+            if (published != null) {
+                return published.faceRecordHash();
+            }
             int alphaCutoutFaces = mesh.alphaCutoutFaceCount();
             int opaqueFaces = mesh.faceCount() - alphaCutoutFaces;
             int secondGeometryFaceOffset = alphaCutoutFaces > 0 && opaqueFaces > 0 ? opaqueFaces : 0;
-            int[] faceRecords = new int[checkedIntMultiply(mesh.faceCount(), INTS_PER_FACE_RECORD)];
-            int opaqueCursor = 0;
-            int alphaCursor = opaqueFaces;
+            return meshRecordHashUnpublished(mesh, secondGeometryFaceOffset);
+        }
+
+        private static int meshRecordHashUnpublished(
+                SectionTriangleMesh mesh,
+                int secondGeometryFaceOffset
+        ) {
+            int recordsHash = 1;
             for (int sourceFace = 0; sourceFace < mesh.faceCount(); sourceFace++) {
-                int targetFace = mesh.faceAlphaCutout(sourceFace) ? alphaCursor++ : opaqueCursor++;
-                copyMeshFaceRecord(mesh, sourceFace, faceRecords, targetFace);
+                if (!mesh.faceAlphaCutout(sourceFace)) {
+                    recordsHash = appendMeshFaceRecordHash(recordsHash, mesh, sourceFace);
+                }
             }
-            return new SectionMaterial(faceRecords, secondGeometryFaceOffset, true);
+            for (int sourceFace = 0; sourceFace < mesh.faceCount(); sourceFace++) {
+                if (mesh.faceAlphaCutout(sourceFace)) {
+                    recordsHash = appendMeshFaceRecordHash(recordsHash, mesh, sourceFace);
+                }
+            }
+            return 31 * recordsHash + secondGeometryFaceOffset;
         }
 
         /**
@@ -2112,20 +2291,34 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             faceRecords[recordOffset + 11] = mesh.faceVertexLighting(sourceFace, 3);
         }
 
+        private static int appendMeshFaceRecordHash(int hash, SectionTriangleMesh mesh, int sourceFace) {
+            hash = 31 * hash + mesh.faceBlockStateId(sourceFace);
+            hash = 31 * hash + packedMeshFaceMetadata(mesh, sourceFace);
+            hash = 31 * hash + mesh.faceMapColor(sourceFace);
+            hash = 31 * hash + packedMeshFaceTextureInfo(mesh, sourceFace);
+            hash = 31 * hash + mesh.faceUv(sourceFace, 0);
+            hash = 31 * hash + mesh.faceUv(sourceFace, 1);
+            hash = 31 * hash + mesh.faceUv(sourceFace, 2);
+            hash = 31 * hash + mesh.faceUv(sourceFace, 3);
+            hash = 31 * hash + mesh.faceVertexLighting(sourceFace, 0);
+            hash = 31 * hash + mesh.faceVertexLighting(sourceFace, 1);
+            hash = 31 * hash + mesh.faceVertexLighting(sourceFace, 2);
+            return 31 * hash + mesh.faceVertexLighting(sourceFace, 3);
+        }
+
         private boolean matchesMeshFaceRecord(SectionTriangleMesh mesh, int sourceFace, int targetFace) {
-            int recordOffset = checkedIntMultiply(targetFace, INTS_PER_FACE_RECORD);
-            return faceRecords[recordOffset] == mesh.faceBlockStateId(sourceFace)
-                    && faceRecords[recordOffset + 1] == packedMeshFaceMetadata(mesh, sourceFace)
-                    && faceRecords[recordOffset + 2] == mesh.faceMapColor(sourceFace)
-                    && faceRecords[recordOffset + 3] == packedMeshFaceTextureInfo(mesh, sourceFace)
-                    && faceRecords[recordOffset + 4] == mesh.faceUv(sourceFace, 0)
-                    && faceRecords[recordOffset + 5] == mesh.faceUv(sourceFace, 1)
-                    && faceRecords[recordOffset + 6] == mesh.faceUv(sourceFace, 2)
-                    && faceRecords[recordOffset + 7] == mesh.faceUv(sourceFace, 3)
-                    && faceRecords[recordOffset + 8] == mesh.faceVertexLighting(sourceFace, 0)
-                    && faceRecords[recordOffset + 9] == mesh.faceVertexLighting(sourceFace, 1)
-                    && faceRecords[recordOffset + 10] == mesh.faceVertexLighting(sourceFace, 2)
-                    && faceRecords[recordOffset + 11] == mesh.faceVertexLighting(sourceFace, 3);
+            return recordInt(targetFace, 0) == mesh.faceBlockStateId(sourceFace)
+                    && recordInt(targetFace, 1) == packedMeshFaceMetadata(mesh, sourceFace)
+                    && recordInt(targetFace, 2) == mesh.faceMapColor(sourceFace)
+                    && recordInt(targetFace, 3) == packedMeshFaceTextureInfo(mesh, sourceFace)
+                    && recordInt(targetFace, 4) == mesh.faceUv(sourceFace, 0)
+                    && recordInt(targetFace, 5) == mesh.faceUv(sourceFace, 1)
+                    && recordInt(targetFace, 6) == mesh.faceUv(sourceFace, 2)
+                    && recordInt(targetFace, 7) == mesh.faceUv(sourceFace, 3)
+                    && recordInt(targetFace, 8) == mesh.faceVertexLighting(sourceFace, 0)
+                    && recordInt(targetFace, 9) == mesh.faceVertexLighting(sourceFace, 1)
+                    && recordInt(targetFace, 10) == mesh.faceVertexLighting(sourceFace, 2)
+                    && recordInt(targetFace, 11) == mesh.faceVertexLighting(sourceFace, 3);
         }
 
         private static int packedMeshFaceMetadata(SectionTriangleMesh mesh, int sourceFace) {
@@ -2170,15 +2363,118 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         }
 
         public int estimatedBytes() {
-            return faceRecords.length * Integer.BYTES;
+            return checkedIntMultiply(checkedIntMultiply(faceCount, INTS_PER_FACE_RECORD), Integer.BYTES);
         }
 
         public int faceRecordHash() {
             return hashCode;
         }
 
+        public boolean meshBackedPublication() {
+            return sourceMesh != null;
+        }
+
+        /**
+         * Crosses the source-mesh -> persistent-material lifetime boundary.
+         *
+         * <p>Lazy mesh-backed publications are ideal while BLAS work is queued because the queue
+         * already owns that mesh. A stable material slot must never retain the complete geometry
+         * object graph after native BLAS upload, however. Materialize exactly one compact packed
+         * record array at that boundary; snapshots and slot tables then share this immutable value.</p>
+         */
+        public SectionMaterial detachedPublication() {
+            if (faceRecords != null) {
+                return this;
+            }
+            int[] detachedRecords = new int[intCount()];
+            writeTo(IntBuffer.wrap(detachedRecords));
+            return new SectionMaterial(detachedRecords, secondGeometryFaceOffset, true);
+        }
+
         public int[] faceRecords() {
-            return Arrays.copyOf(faceRecords, faceRecords.length);
+            int[] materialized = new int[intCount()];
+            writeTo(IntBuffer.wrap(materialized));
+            return materialized;
+        }
+
+        @Override
+        public int intCount() {
+            return checkedIntMultiply(faceCount, INTS_PER_FACE_RECORD);
+        }
+
+        @Override
+        public void writeTo(IntBuffer target) {
+            writeFaceRangeTo(0, faceCount, target);
+        }
+
+        private RtGpuBuffer.IntBufferWriter faceRange(int firstFace, int rangeFaceCount) {
+            if (firstFace < 0 || rangeFaceCount <= 0 || firstFace + rangeFaceCount > faceCount) {
+                throw new IllegalArgumentException("material face range is outside publication");
+            }
+            return new MaterialFaceRange(this, firstFace, rangeFaceCount);
+        }
+
+        private void writeFaceRangeTo(int firstFace, int rangeFaceCount, IntBuffer target) {
+            Objects.requireNonNull(target, "target");
+            int requiredInts = checkedIntMultiply(rangeFaceCount, INTS_PER_FACE_RECORD);
+            if (target.remaining() < requiredInts) {
+                throw new IllegalArgumentException("target lacks space for material face range");
+            }
+            for (int face = firstFace; face < firstFace + rangeFaceCount; face++) {
+                for (int component = 0; component < INTS_PER_FACE_RECORD; component++) {
+                    target.put(recordInt(face, component));
+                }
+            }
+        }
+
+        private void copyRecordsTo(int[] target, int firstInt) {
+            Objects.requireNonNull(target, "target");
+            if (firstInt < 0 || firstInt + intCount() > target.length) {
+                throw new IllegalArgumentException("target material array is too small");
+            }
+            IntBuffer view = IntBuffer.wrap(target);
+            view.position(firstInt);
+            writeTo(view);
+        }
+
+        private boolean faceRecordEquals(int face, SectionMaterial other) {
+            if (faceRecords != null && other.faceRecords != null
+                    && !repeatedFaceRecord && !other.repeatedFaceRecord) {
+                int offset = checkedIntMultiply(face, INTS_PER_FACE_RECORD);
+                return Arrays.equals(
+                        faceRecords,
+                        offset,
+                        offset + INTS_PER_FACE_RECORD,
+                        other.faceRecords,
+                        offset,
+                        offset + INTS_PER_FACE_RECORD
+                );
+            }
+            for (int component = 0; component < INTS_PER_FACE_RECORD; component++) {
+                if (recordInt(face, component) != other.recordInt(face, component)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private int recordInt(int targetFace, int component) {
+            if (targetFace < 0 || targetFace >= faceCount || component < 0 || component >= INTS_PER_FACE_RECORD) {
+                throw new IllegalArgumentException("material record coordinate is outside publication");
+            }
+            if (faceRecords != null) {
+                return faceRecords[(repeatedFaceRecord ? 0 : targetFace * INTS_PER_FACE_RECORD) + component];
+            }
+            int sourceFace = sourceFaceOrder == null ? targetFace : sourceFaceOrder[targetFace];
+            return switch (component) {
+                case 0 -> sourceMesh.faceBlockStateId(sourceFace);
+                case 1 -> packedMeshFaceMetadata(sourceMesh, sourceFace);
+                case 2 -> sourceMesh.faceMapColor(sourceFace);
+                case 3 -> packedMeshFaceTextureInfo(sourceMesh, sourceFace);
+                case 4, 5, 6, 7 -> sourceMesh.faceUv(sourceFace, component - 4);
+                case 8, 9, 10, 11 -> sourceMesh.faceVertexLighting(sourceFace, component - 8);
+                default -> throw new AssertionError("unreachable material component");
+            };
         }
 
         @Override
@@ -2189,12 +2485,55 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             return other instanceof SectionMaterial that
                     && hashCode == that.hashCode
                     && secondGeometryFaceOffset == that.secondGeometryFaceOffset
-                    && Arrays.equals(faceRecords, that.faceRecords);
+                    && faceCount == that.faceCount
+                    && recordsEqual(that);
         }
 
         @Override
         public int hashCode() {
             return hashCode;
+        }
+
+        private boolean recordsEqual(SectionMaterial other) {
+            for (int face = 0; face < faceCount; face++) {
+                if (!faceRecordEquals(face, other)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static int[] packedSourceFaceOrder(
+                SectionTriangleMesh mesh,
+                int opaqueFaces,
+                int alphaCutoutFaces
+        ) {
+            if (opaqueFaces == 0 || alphaCutoutFaces == 0) {
+                return null;
+            }
+            int[] order = new int[mesh.faceCount()];
+            int opaqueCursor = 0;
+            int alphaCursor = opaqueFaces;
+            for (int sourceFace = 0; sourceFace < mesh.faceCount(); sourceFace++) {
+                order[mesh.faceAlphaCutout(sourceFace) ? alphaCursor++ : opaqueCursor++] = sourceFace;
+            }
+            return order;
+        }
+
+        private record MaterialFaceRange(
+                SectionMaterial material,
+                int firstFace,
+                int faceCount
+        ) implements RtGpuBuffer.IntBufferWriter {
+            @Override
+            public int intCount() {
+                return checkedIntMultiply(faceCount, INTS_PER_FACE_RECORD);
+            }
+
+            @Override
+            public void writeTo(IntBuffer target) {
+                material.writeFaceRangeTo(firstFace, faceCount, target);
+            }
         }
 
         private static int countFallbackColorFaces(int[] faceRecords) {
@@ -2250,6 +2589,8 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         private final Object snapshotIdentity = new Object();
         private final Object incrementalBaseIdentity;
         private final int[] dirtySectionSlots;
+        /* Packed triples: section slot, first dirty face within the section, face count. */
+        private final int[] dirtyFaceRuns;
 
         private Snapshot(
                 int[] sectionRecords,
@@ -2278,7 +2619,8 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                     this.textureSnapshot
             );
             this.incrementalBaseIdentity = null;
-            this.dirtySectionSlots = new int[0];
+            this.dirtySectionSlots = EMPTY_INT_ARRAY;
+            this.dirtyFaceRuns = EMPTY_INT_ARRAY;
         }
 
         private Snapshot(
@@ -2349,7 +2691,8 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                     faceRecordHash(this.sectionMaterials, this.sectionFirstFaces)
             );
             this.incrementalBaseIdentity = null;
-            this.dirtySectionSlots = new int[0];
+            this.dirtySectionSlots = EMPTY_INT_ARRAY;
+            this.dirtyFaceRuns = EMPTY_INT_ARRAY;
         }
 
         private Snapshot(
@@ -2369,7 +2712,15 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         ) {
             this.sectionRecords = null;
             this.faceRecords = null;
-            this.sectionMaterials = List.copyOf(sectionMaterials);
+            /*
+             * The unchanged incremental path already owns an immutable list.
+             * Re-copying it turns a texture-only or no-op slot publication into
+             * an O(world sections) allocation. A changed path is represented by
+             * a private mutable ArrayList and still receives a defensive freeze.
+             */
+            this.sectionMaterials = sectionMaterials == previousSnapshot.sectionMaterials
+                    ? previousSnapshot.sectionMaterials
+                    : List.copyOf(sectionMaterials);
             this.sectionFirstFaces = sectionFirstFaces;
             this.textureSnapshot = Objects.requireNonNull(textureSnapshot, "textureSnapshot");
             if (revision < 0L) {
@@ -2396,6 +2747,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             );
             this.incrementalBaseIdentity = Objects.requireNonNull(previousSnapshot, "previousSnapshot").snapshotIdentity;
             this.dirtySectionSlots = Arrays.copyOf(dirtySectionSlots, dirtySectionSlots.length);
+            this.dirtyFaceRuns = buildDirtyFaceRuns(previousSnapshot, this.dirtySectionSlots);
         }
 
         private Snapshot(
@@ -2430,7 +2782,93 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                     previousSnapshot.signature.faceRecordHash()
             );
             this.incrementalBaseIdentity = previousSnapshot.snapshotIdentity;
-            this.dirtySectionSlots = new int[0];
+            this.dirtySectionSlots = EMPTY_INT_ARRAY;
+            this.dirtyFaceRuns = EMPTY_INT_ARRAY;
+        }
+
+        /**
+         * Freezes upload provenance while the material owner still knows which successor slots
+         * changed.  Mesh-backed publications name an immutable source generation, so a different
+         * publication is uploaded as one section run instead of re-decoding twelve derived values
+         * per face on the render thread.  Array-backed external publications retain exact sparse
+         * runs because their packed records are already directly addressable.
+         */
+        private int[] buildDirtyFaceRuns(Snapshot previousSnapshot, int[] dirtySlots) {
+            if (dirtySlots.length == 0) {
+                return EMPTY_INT_ARRAY;
+            }
+            DirtyFaceRunBuilder runs = new DirtyFaceRunBuilder();
+            for (int slot : dirtySlots) {
+                if (slot < 0) {
+                    throw new IllegalArgumentException("dirty material slot must not be negative");
+                }
+                if (slot >= sectionCount) {
+                    continue;
+                }
+                SectionMaterial material = sectionMaterials.get(slot);
+                if (slot >= previousSnapshot.sectionCount) {
+                    runs.add(slot, 0, material.faceCount());
+                    continue;
+                }
+                SectionMaterial previousMaterial = previousSnapshot.sectionMaterial(slot);
+                int firstFace = sectionFirstFaces[slot];
+                int previousFirstFace = previousSnapshot.firstFace(slot);
+                if (firstFace != previousFirstFace || material.faceCount() != previousMaterial.faceCount()) {
+                    runs.add(slot, 0, material.faceCount());
+                    continue;
+                }
+                if (material == previousMaterial) {
+                    continue;
+                }
+                if (material.meshBackedPublication() || previousMaterial.meshBackedPublication()) {
+                    runs.add(slot, 0, material.faceCount());
+                    continue;
+                }
+
+                int dirtyRunStart = -1;
+                for (int face = 0; face < material.faceCount(); face++) {
+                    if (!material.faceRecordEquals(face, previousMaterial)) {
+                        if (dirtyRunStart < 0) {
+                            dirtyRunStart = face;
+                        }
+                    } else if (dirtyRunStart >= 0) {
+                        runs.add(slot, dirtyRunStart, face - dirtyRunStart);
+                        dirtyRunStart = -1;
+                    }
+                }
+                if (dirtyRunStart >= 0) {
+                    runs.add(slot, dirtyRunStart, material.faceCount() - dirtyRunStart);
+                }
+            }
+            return runs.build();
+        }
+
+        private static final class DirtyFaceRunBuilder {
+            private int[] runs;
+            private int runCount;
+
+            private void add(int sectionSlot, int firstFace, int faceCount) {
+                if (sectionSlot < 0 || firstFace < 0 || faceCount <= 0) {
+                    throw new IllegalArgumentException("dirty face run must be positive and in a valid section slot");
+                }
+                int requiredInts = checkedIntMultiply(checkedIntAdd(runCount, 1), 3);
+                if (runs == null) {
+                    runs = new int[Math.max(12, requiredInts)];
+                } else if (requiredInts > runs.length) {
+                    runs = Arrays.copyOf(runs, Math.max(requiredInts, checkedIntMultiply(runs.length, 2)));
+                }
+                int offset = checkedIntMultiply(runCount, 3);
+                runs[offset] = sectionSlot;
+                runs[offset + 1] = firstFace;
+                runs[offset + 2] = faceCount;
+                runCount++;
+            }
+
+            private int[] build() {
+                return runCount == 0
+                        ? EMPTY_INT_ARRAY
+                        : Arrays.copyOf(runs, checkedIntMultiply(runCount, 3));
+            }
         }
 
         public static Snapshot empty() {
@@ -3168,12 +3606,9 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             int[] materializedFaceRecords = new int[checkedIntMultiply(faceCount, INTS_PER_FACE_RECORD)];
             for (int section = 0; section < sectionMaterials.size(); section++) {
                 SectionMaterial material = sectionMaterials.get(section);
-                System.arraycopy(
-                        material.faceRecords,
-                        0,
+                material.copyRecordsTo(
                         materializedFaceRecords,
-                        sectionFirstFaces[section] * INTS_PER_FACE_RECORD,
-                        material.faceRecords.length
+                        sectionFirstFaces[section] * INTS_PER_FACE_RECORD
                 );
             }
             return materializedFaceRecords;
@@ -3239,42 +3674,80 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             Objects.requireNonNull(previousSnapshot, "previousSnapshot");
             DirtyUploadPlan.Builder builder = DirtyUploadPlan.builder();
             if (!forceFullUpload && incrementalBaseIdentity == previousSnapshot.snapshotIdentity) {
-                for (int section : dirtySectionSlots) {
-                    if (section >= sectionCount) {
-                        continue;
-                    }
-                    SectionMaterial material = sectionMaterial(section);
-                    if (section >= previousSnapshot.sectionCount()
-                            || sectionFirstFaces[section] != previousSnapshot.firstFace(section)
-                            || !material.equals(previousSnapshot.sectionMaterial(section))) {
-                        builder.add(
-                                material.faceRecords,
-                                checkedMultiply(
-                                        checkedMultiply(sectionFirstFaces[section], INTS_PER_FACE_RECORD),
-                                        Integer.BYTES
-                                ),
-                                material.faceCount()
-                        );
-                    }
+                for (int offset = 0; offset < dirtyFaceRuns.length; offset += 3) {
+                    int section = dirtyFaceRuns[offset];
+                    int firstDirtyFace = dirtyFaceRuns[offset + 1];
+                    int dirtyFaceCount = dirtyFaceRuns[offset + 2];
+                    addDirtyFaceRun(
+                            builder,
+                            sectionMaterial(section),
+                            sectionFirstFaces[section],
+                            firstDirtyFace,
+                            dirtyFaceCount
+                    );
                 }
                 return builder.build();
             }
             for (int section = 0; section < sectionCount; section++) {
                 SectionMaterial material = sectionMaterial(section);
-                if (forceFullUpload || section >= previousSnapshot.sectionCount()
-                        || sectionFirstFaces[section] != previousSnapshot.firstFace(section)
-                        || !material.equals(previousSnapshot.sectionMaterial(section))) {
-                    builder.add(
-                            material.faceRecords,
-                            checkedMultiply(
-                                    checkedMultiply(sectionFirstFaces[section], INTS_PER_FACE_RECORD),
-                                    Integer.BYTES
-                            ),
-                            material.faceCount()
-                    );
-                }
+                addFaceUpload(builder, material, previousSnapshot, section, forceFullUpload);
             }
             return builder.build();
+        }
+
+        private void addFaceUpload(
+                DirtyUploadPlan.Builder builder,
+                SectionMaterial material,
+                Snapshot previousSnapshot,
+                int section,
+                boolean forceFullUpload
+        ) {
+            int firstFace = sectionFirstFaces[section];
+            long sectionByteOffset = checkedMultiply(
+                    checkedMultiply(firstFace, INTS_PER_FACE_RECORD),
+                    Integer.BYTES
+            );
+            if (forceFullUpload || section >= previousSnapshot.sectionCount()
+                    || firstFace != previousSnapshot.firstFace(section)) {
+                builder.add(material, sectionByteOffset, material.faceCount());
+                return;
+            }
+            SectionMaterial previousMaterial = previousSnapshot.sectionMaterial(section);
+            if (material.faceCount() != previousMaterial.faceCount()) {
+                builder.add(material, sectionByteOffset, material.faceCount());
+                return;
+            }
+            if (material != previousMaterial) {
+                /*
+                 * The requested base may lag behind this snapshot's immediate predecessor while
+                 * an asynchronous bind is in flight. Publication identity is sufficient here:
+                 * equivalent mesh generations reuse the same SectionMaterial, while a distinct
+                 * immutable generation is conservatively scattered as one section. Never recover
+                 * provenance by decoding the complete mesh payload on the render thread.
+                 */
+                builder.add(material, sectionByteOffset, material.faceCount());
+            }
+        }
+
+        private static void addDirtyFaceRun(
+                DirtyUploadPlan.Builder builder,
+                SectionMaterial material,
+                int sectionFirstFace,
+                int firstDirtyFace,
+                int dirtyFaceCount
+        ) {
+            long targetOffsetBytes = checkedMultiply(
+                    checkedMultiply(
+                            checkedIntAdd(sectionFirstFace, firstDirtyFace),
+                            INTS_PER_FACE_RECORD
+                    ),
+                    Integer.BYTES
+            );
+            builder.add(
+                    material.faceRange(firstDirtyFace, dirtyFaceCount),
+                    targetOffsetBytes,
+                    dirtyFaceCount
+            );
         }
 
         private int[] sectionRecord(int section) {

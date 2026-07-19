@@ -7,6 +7,7 @@ import net.minecraft.client.resources.metadata.animation.AnimationMetadataSectio
 import net.minecraft.client.resources.metadata.animation.FrameSize;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
+import net.minecraft.client.renderer.block.BlockStateModelSet;
 import net.minecraft.client.renderer.block.FluidModel;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.texture.SpriteContents;
@@ -71,11 +72,17 @@ public final class VanillaMaterialExtractor {
             new LinkedHashMap<>(256, 0.75F, true);
     private static final Map<ModelPrimitiveSelectionCache.SelectionKey, ModelQuads> MODEL_QUAD_CACHE =
             new LinkedHashMap<>(256, 0.75F, true);
+    private static final Map<ModelPrimitiveSelectionCache.SelectionKey, SelectedModelPublication>
+            MODEL_PUBLICATION_CACHE = new LinkedHashMap<>(256, 0.75F, true);
     private static final ModelPrimitiveSelectionCache<BlockStateModelPart> MODEL_SELECTIONS =
             new ModelPrimitiveSelectionCache<>(65_536);
+    private static final PositionedModelSelectionCache<SelectedModelPublication> POSITIONED_MODEL_SELECTIONS =
+            new PositionedModelSelectionCache<>(65_536);
     private static final KeyedSingleFlight<String> TEXTURE_LOADS = new KeyedSingleFlight<>();
     private static final KeyedSingleFlight<ModelFaceKey> FACE_TEXTURE_RESOLUTIONS = new KeyedSingleFlight<>();
     private static final KeyedSingleFlight<ModelPrimitiveSelectionCache.SelectionKey> MODEL_QUAD_RESOLUTIONS =
+            new KeyedSingleFlight<>();
+    private static final KeyedSingleFlight<ModelPrimitiveSelectionCache.SelectionKey> MODEL_PUBLICATION_RESOLUTIONS =
             new KeyedSingleFlight<>();
     private static final ThreadLocal<ModelSelectionScratch> MODEL_SELECTION_SCRATCH =
             ThreadLocal.withInitial(ModelSelectionScratch::new);
@@ -84,11 +91,13 @@ public final class VanillaMaterialExtractor {
     private static final int MAX_FACE_TEXTURE_CACHE_ENTRIES = 65_536;
     private static final int MAX_MODEL_QUAD_CACHE_ENTRIES = 65_536;
     private static final int QUAD_VERTEX_COUNT = 4;
+    private static final FaceDirection[] MODEL_FACE_DIRECTIONS = FaceDirection.values();
     private static final int POSITION_COMPONENTS = 3;
     private static final int QUAD_POSITION_FLOATS = QUAD_VERTEX_COUNT * POSITION_COMPONENTS;
     private static final float SIMPLE_CUBE_POSITION_EPSILON = 1.0e-4F;
     private static final float[] UNIT_SCALE_CANDIDATES = {1.0F, 1.0F / 16.0F};
     private static volatile MaterialModelSource materialModelSource = MaterialModelSource.client();
+    private static volatile Object activeModelGeneration;
     private static final float[][] GENERATED_FACE_VERTICES = {
             {
                     0.0F, 0.0F, 0.0F,
@@ -195,14 +204,25 @@ public final class VanillaMaterialExtractor {
 
         FluidModel fluidModel(FluidState state);
 
+        default BlockModelLookup blockModelLookup(BlockState state) {
+            return new BlockModelLookup(this, blockModel(state));
+        }
+
         static MaterialModelSource client() {
             return new MaterialModelSource() {
                 @Override
                 public BlockStateModel blockModel(BlockState state) {
+                    return blockModelLookup(state).model();
+                }
+
+                @Override
+                public BlockModelLookup blockModelLookup(BlockState state) {
                     Minecraft minecraft = Minecraft.getInstance();
-                    return minecraft == null || minecraft.getModelManager() == null
-                            ? null
-                            : minecraft.getModelManager().getBlockStateModelSet().get(state);
+                    if (minecraft == null || minecraft.getModelManager() == null) {
+                        return new BlockModelLookup(this, null);
+                    }
+                    BlockStateModelSet models = minecraft.getModelManager().getBlockStateModelSet();
+                    return new BlockModelLookup(models, models.get(state));
                 }
 
                 @Override
@@ -214,6 +234,20 @@ public final class VanillaMaterialExtractor {
                             : minecraft.getModelManager().getFluidStateModelSet().get(state);
                 }
             };
+        }
+    }
+
+    /**
+     * One lookup from an immutable baked-model generation.
+     *
+     * <p>{@code generationIdentity} is an ownership token, not a diagnostic label. A source must
+     * replace it whenever the model mapped to any block state can change. The Minecraft client
+     * implementation uses {@link BlockStateModelSet}, whose mapping is immutable until resource
+     * reload publishes a replacement set.</p>
+     */
+    public record BlockModelLookup(Object generationIdentity, BlockStateModel model) {
+        public BlockModelLookup {
+            Objects.requireNonNull(generationIdentity, "generationIdentity");
         }
     }
 
@@ -246,7 +280,48 @@ public final class VanillaMaterialExtractor {
     private static void clearModelCachesLocked() {
         FACE_TEXTURE_CACHE.clear();
         MODEL_QUAD_CACHE.clear();
+        MODEL_PUBLICATION_CACHE.clear();
         MODEL_SELECTIONS.clear();
+        POSITIONED_MODEL_SELECTIONS.clear(PositionedModelSelectionCache.MissReason.MODEL_SOURCE_CHANGE);
+        activeModelGeneration = null;
+    }
+
+    private static long ensureModelGeneration(Object generationIdentity) {
+        Objects.requireNonNull(generationIdentity, "generationIdentity");
+        if (activeModelGeneration == generationIdentity) {
+            return POSITIONED_MODEL_SELECTIONS.generation();
+        }
+        int clearedPositions;
+        String clearReason;
+        long positionedGeneration;
+        synchronized (LOCK) {
+            if (activeModelGeneration == generationIdentity) {
+                return POSITIONED_MODEL_SELECTIONS.generation();
+            }
+            PositionedModelSelectionCache.MissReason missReason = activeModelGeneration == null
+                    ? PositionedModelSelectionCache.MissReason.MODEL_SOURCE_CHANGE
+                    : PositionedModelSelectionCache.MissReason.RESOURCE_RELOAD;
+            clearReason = missReason == PositionedModelSelectionCache.MissReason.RESOURCE_RELOAD
+                    ? "resourceReload"
+                    : "modelSourceChange";
+            clearedPositions = POSITIONED_MODEL_SELECTIONS.size();
+            FACE_TEXTURE_CACHE.clear();
+            MODEL_QUAD_CACHE.clear();
+            MODEL_PUBLICATION_CACHE.clear();
+            MODEL_SELECTIONS.clear();
+            POSITIONED_MODEL_SELECTIONS.clear(missReason);
+            activeModelGeneration = generationIdentity;
+            positionedGeneration = POSITIONED_MODEL_SELECTIONS.generation();
+        }
+        if (clearedPositions > 0) {
+            RtMaterialDiagnostics.textureResolutionCacheCleared(
+                    "modelSelectionPosition",
+                    clearReason,
+                    clearedPositions,
+                    65_536
+            );
+        }
+        return positionedGeneration;
     }
 
     private static final class MaterialFacts implements RtTextureCatalog.MaterialFactResolver {
@@ -300,7 +375,7 @@ public final class VanillaMaterialExtractor {
     }
 
     static FaceTexture resolveFaceTexture(int blockStateId, FaceDirection direction) {
-        return resolveFaceTexture(blockStateId, direction, blockStateId);
+        return resolveFaceTexture(blockStateId, direction, blockStateId, 0, 0, 0, false);
     }
 
     static FaceTexture resolveFaceTexture(
@@ -312,10 +387,18 @@ public final class VanillaMaterialExtractor {
     ) {
         BlockState state = Block.stateById(blockStateId);
         long modelSeed = modelSeed(blockStateId, state, worldX, worldY, worldZ);
-        return resolveFaceTexture(blockStateId, direction, modelSeed);
+        return resolveFaceTexture(blockStateId, direction, modelSeed, worldX, worldY, worldZ, true);
     }
 
-    private static FaceTexture resolveFaceTexture(int blockStateId, FaceDirection direction, long modelSeed) {
+    private static FaceTexture resolveFaceTexture(
+            int blockStateId,
+            FaceDirection direction,
+            long modelSeed,
+            int worldX,
+            int worldY,
+            int worldZ,
+            boolean positioned
+    ) {
         Objects.requireNonNull(direction, "direction");
         if (blockStateId < 0) {
             return observedBlockFaceTexture(
@@ -337,7 +420,10 @@ public final class VanillaMaterialExtractor {
 
         ModelSelectionScratch scratch = MODEL_SELECTION_SCRATCH.get();
         try {
-            BlockStateModel model = materialModelSource.blockModel(state);
+            MaterialModelSource source = materialModelSource;
+            BlockModelLookup modelLookup = source.blockModelLookup(state);
+            long positionedGeneration = ensureModelGeneration(modelLookup.generationIdentity());
+            BlockStateModel model = modelLookup.model();
             if (model == null) {
                 return observedBlockFaceTexture(
                         blockStateId,
@@ -346,19 +432,26 @@ public final class VanillaMaterialExtractor {
                         FaceTexture.missing()
                 );
             }
-            ModelPrimitiveSelectionCache.SelectionKey selectionKey = selectModelParts(
-                    blockStateId,
-                    modelSeed,
-                    model,
-                    scratch
-            );
-            return resolveFaceTexture(
-                    blockStateId,
-                    direction,
-                    model,
-                    scratch.parts,
-                    selectionKey
-            );
+            SelectedModelPublication publication = positioned
+                    ? selectModelPublication(
+                            blockStateId,
+                            modelSeed,
+                            worldX,
+                            worldY,
+                            worldZ,
+                            positionedGeneration,
+                            modelLookup.generationIdentity(),
+                            model,
+                            scratch
+                    )
+                    : resolveModelPublication(
+                            blockStateId,
+                            modelSeed,
+                            modelLookup.generationIdentity(),
+                            model,
+                            scratch
+                    );
+            return publication.faceTexture(direction);
         } catch (RuntimeException | LinkageError ex) {
             MCVulkanRT.LOGGER.warn(
                     "failed to select vanilla face model for blockStateId={}, face={}",
@@ -512,13 +605,13 @@ public final class VanillaMaterialExtractor {
     }
 
     static ModelQuads resolveModelQuads(int blockStateId) {
-        return resolveModelQuads(blockStateId, blockStateId);
+        return resolveModelQuads(blockStateId, blockStateId, 0, 0, 0, false);
     }
 
     static ModelQuads resolveModelQuads(int blockStateId, int worldX, int worldY, int worldZ) {
         BlockState state = Block.stateById(blockStateId);
         long modelSeed = modelSeed(blockStateId, state, worldX, worldY, worldZ);
-        return resolveModelQuads(blockStateId, modelSeed);
+        return resolveModelQuads(blockStateId, modelSeed, worldX, worldY, worldZ, true);
     }
 
     private static long modelSeed(int blockStateId, BlockState state, int worldX, int worldY, int worldZ) {
@@ -528,7 +621,14 @@ public final class VanillaMaterialExtractor {
         return state.getSeed(MODEL_SEED_POS.get().set(worldX, worldY, worldZ));
     }
 
-    private static ModelQuads resolveModelQuads(int blockStateId, long modelSeed) {
+    private static ModelQuads resolveModelQuads(
+            int blockStateId,
+            long modelSeed,
+            int worldX,
+            int worldY,
+            int worldZ,
+            boolean positioned
+    ) {
         if (blockStateId < 0) {
             return observedModelQuads(
                     blockStateId,
@@ -553,7 +653,10 @@ public final class VanillaMaterialExtractor {
 
         ModelSelectionScratch scratch = MODEL_SELECTION_SCRATCH.get();
         try {
-            BlockStateModel model = materialModelSource.blockModel(state);
+            MaterialModelSource source = materialModelSource;
+            BlockModelLookup modelLookup = source.blockModelLookup(state);
+            long positionedGeneration = ensureModelGeneration(modelLookup.generationIdentity());
+            BlockStateModel model = modelLookup.model();
             if (model == null) {
                 return observedModelQuads(
                         blockStateId,
@@ -564,13 +667,26 @@ public final class VanillaMaterialExtractor {
                         ModelQuads.generatedFaceFallback()
                 );
             }
-            ModelPrimitiveSelectionCache.SelectionKey selectionKey = selectModelParts(
-                    blockStateId,
-                    modelSeed,
-                    model,
-                    scratch
-            );
-            return resolveModelQuads(blockStateId, scratch.parts, selectionKey);
+            SelectedModelPublication publication = positioned
+                    ? selectModelPublication(
+                            blockStateId,
+                            modelSeed,
+                            worldX,
+                            worldY,
+                            worldZ,
+                            positionedGeneration,
+                            modelLookup.generationIdentity(),
+                            model,
+                            scratch
+                    )
+                    : resolveModelPublication(
+                            blockStateId,
+                            modelSeed,
+                            modelLookup.generationIdentity(),
+                            model,
+                            scratch
+                    );
+            return publication.modelQuads();
         } catch (RuntimeException | LinkageError ex) {
             MCVulkanRT.LOGGER.warn("failed to select vanilla model parts for blockStateId={}", blockStateId, ex);
             return observedModelQuads(
@@ -619,23 +735,202 @@ public final class VanillaMaterialExtractor {
      * Resolves the finite vanilla model selection before consulting the heavy
      * renderer-owned quad cache.
      *
-     * <p>World-position seeds are intentionally high-cardinality, but vanilla
-     * uses them only to choose an ordered combination of stable baked parts.
-     * The cache therefore owns only renderer primitive tokens for that ordered
-     * identity sequence, never the raw seed or Minecraft model objects. The
-     * selected parts remain in thread-local scratch only until a cache miss has
-     * been decoded.</p>
+     * <p>The section/local-block slot is the persistent scene identity. Its value is a canonical
+     * finite permutation selected by the ordered identity of vanilla baked parts. Raw position
+     * seeds never become cache keys, so a large world does not turn deterministic random input
+     * into an unbounded material asset namespace.</p>
      */
-    private static ModelPrimitiveSelectionCache.SelectionKey selectModelParts(
+    private static SelectedModelPublication selectModelPublication(
             int blockStateId,
             long modelSeed,
+            int worldX,
+            int worldY,
+            int worldZ,
+            long positionedGeneration,
+            Object generationIdentity,
+            BlockStateModel model,
+            ModelSelectionScratch scratch
+    ) {
+        while (true) {
+            SelectedModelPublication cached = POSITIONED_MODEL_SELECTIONS.find(
+                    positionedGeneration,
+                    blockStateId,
+                    worldX,
+                    worldY,
+                    worldZ
+            );
+            if (cached != null) {
+                return cached;
+            }
+            if (!POSITIONED_MODEL_SELECTIONS.isCurrent(positionedGeneration)) {
+                // The worker captured its model before reload. Finish privately, but never let
+                // that old client generation acquire a slot in the new page publication.
+                return resolveModelPublication(
+                        blockStateId,
+                        modelSeed,
+                        generationIdentity,
+                        model,
+                        scratch
+                );
+            }
+            boolean owner = POSITIONED_MODEL_SELECTIONS.beginMiss(
+                    positionedGeneration,
+                    blockStateId,
+                    worldX,
+                    worldY,
+                    worldZ
+            );
+            if (!owner) {
+                continue;
+            }
+            try {
+                SelectedModelPublication resolved = resolveModelPublication(
+                        blockStateId,
+                        modelSeed,
+                        generationIdentity,
+                        model,
+                        scratch
+                );
+                POSITIONED_MODEL_SELECTIONS.publishMiss(
+                        positionedGeneration,
+                        blockStateId,
+                        worldX,
+                        worldY,
+                        worldZ,
+                        resolved
+                );
+                return resolved;
+            } catch (RuntimeException | Error failure) {
+                POSITIONED_MODEL_SELECTIONS.failMiss(
+                        positionedGeneration,
+                        blockStateId,
+                        worldX,
+                        worldY,
+                        worldZ
+                );
+                throw failure;
+            }
+        }
+    }
+
+    private static SelectedModelPublication resolveModelPublication(
+            int blockStateId,
+            long modelSeed,
+            Object generationIdentity,
             BlockStateModel model,
             ModelSelectionScratch scratch
     ) {
         scratch.parts.clear();
         scratch.random.setSeed(modelSeed);
         model.collectParts(scratch.random, scratch.parts);
-        return MODEL_SELECTIONS.resolve(blockStateId, model, scratch.parts);
+        ModelPrimitiveSelectionCache.SelectionKey selectionKey =
+                MODEL_SELECTIONS.resolve(blockStateId, model, scratch.parts);
+        SelectedModelPublication cached;
+        synchronized (LOCK) {
+            cached = MODEL_PUBLICATION_CACHE.get(selectionKey);
+        }
+        if (cached != null) {
+            return cached;
+        }
+        return MODEL_PUBLICATION_RESOLUTIONS.run(
+                selectionKey,
+                () -> resolveAndCacheModelPublication(
+                        blockStateId,
+                        generationIdentity,
+                        model,
+                        scratch.parts,
+                        selectionKey
+                )
+        );
+    }
+
+    private static SelectedModelPublication resolveAndCacheModelPublication(
+            int blockStateId,
+            Object generationIdentity,
+            BlockStateModel model,
+            List<BlockStateModelPart> selectedParts,
+            ModelPrimitiveSelectionCache.SelectionKey selectionKey
+    ) {
+        synchronized (LOCK) {
+            SelectedModelPublication existing = MODEL_PUBLICATION_CACHE.get(selectionKey);
+            if (existing != null) {
+                return existing;
+            }
+        }
+        ModelQuads modelQuads = resolveModelQuads(blockStateId, selectedParts, selectionKey);
+        FaceTexture particleTexture = faceTextureFromSprite(model.particleMaterial().sprite(), false);
+        SelectedModelPublication resolved = new SelectedModelPublication(
+                selectionKey,
+                modelQuads,
+                resolvePublicationFaceTextures(modelQuads, particleTexture)
+        );
+        synchronized (LOCK) {
+            SelectedModelPublication existing = MODEL_PUBLICATION_CACHE.get(selectionKey);
+            if (existing != null) {
+                return existing;
+            }
+            // A reload may finish while a worker is decoding the old client generation. The
+            // worker may finish its already-started build, but old client objects must never be
+            // retained by the new renderer publication table.
+            if (activeModelGeneration == generationIdentity) {
+                evictEldestIfFull(MODEL_PUBLICATION_CACHE, MAX_MODEL_QUAD_CACHE_ENTRIES);
+                MODEL_PUBLICATION_CACHE.put(selectionKey, resolved);
+            }
+        }
+        return resolved;
+    }
+
+    private static FaceTexture[] resolvePublicationFaceTextures(
+            ModelQuads modelQuads,
+            FaceTexture particleTexture
+    ) {
+        FaceTexture[] textures = new FaceTexture[MODEL_FACE_DIRECTIONS.length];
+        for (FaceDirection direction : MODEL_FACE_DIRECTIONS) {
+            textures[direction.ordinal()] = generatedFaceTexture(modelQuads, particleTexture, direction);
+        }
+        return textures;
+    }
+
+    static FaceTexture generatedFaceTexture(
+            ModelQuads modelQuads,
+            FaceTexture particleTexture,
+            FaceDirection direction
+    ) {
+        Objects.requireNonNull(modelQuads, "modelQuads");
+        Objects.requireNonNull(particleTexture, "particleTexture");
+        Objects.requireNonNull(direction, "direction");
+        for (ModelQuad quad : modelQuads.quads()) {
+            if (quad.directionalCull() && quad.direction() == direction) {
+                return generatedFaceTexture(quad, direction);
+            }
+        }
+        for (ModelQuad quad : modelQuads.quads()) {
+            if (!quad.directionalCull() && quad.direction() == direction) {
+                return generatedFaceTexture(quad, direction);
+            }
+        }
+        return particleTexture;
+    }
+
+    private static FaceTexture generatedFaceTexture(ModelQuad quad, FaceDirection direction) {
+        FaceTexture vertexOrder = quad.texture();
+        int[] orderedUvs = reorderFaceUvsForGeneratedVertices(
+                direction,
+                quad.positions(),
+                new int[]{vertexOrder.uv0(), vertexOrder.uv1(), vertexOrder.uv2(), vertexOrder.uv3()}
+        );
+        return new FaceTexture(
+                vertexOrder.textureId(),
+                orderedUvs[0],
+                orderedUvs[1],
+                orderedUvs[2],
+                orderedUvs[3],
+                vertexOrder.tinted(),
+                vertexOrder.tintIndex(),
+                vertexOrder.alphaCutout(),
+                vertexOrder.shade(),
+                vertexOrder.renderLayer()
+        );
     }
 
     private static FaceTexture resolveAndCacheFaceTexture(
@@ -748,13 +1043,12 @@ public final class VanillaMaterialExtractor {
                 }
                 animatedTextures++;
                 int[] nextPixels = animation.advanceFramePixels();
-                if (nextPixels == null || Arrays.equals(nextPixels, texture.pixels)) {
+                if (nextPixels == null) {
                     continue;
                 }
-                TEXTURES.set(textureId, texture.withPixels(nextPixels));
                 // The bridge retains animation source data; the material store
                 // owns the GPU-visible copy and must observe the same stable id.
-                RtTextureCatalog.replaceTexturePixels(textureId, nextPixels);
+                RtTextureCatalog.replaceTexturePixelsSharedImmutable(textureId, nextPixels);
                 changedTextures++;
                 changedPixels = Math.addExact(changedPixels, nextPixels.length);
             }
@@ -1891,6 +2185,31 @@ public final class VanillaMaterialExtractor {
         private ModelFaceKey {
             selectionKey = Objects.requireNonNull(selectionKey, "selectionKey");
             direction = Objects.requireNonNull(direction, "direction");
+        }
+    }
+
+    private record SelectedModelPublication(
+            ModelPrimitiveSelectionCache.SelectionKey selectionKey,
+            ModelQuads modelQuads,
+            FaceTexture[] generatedFaceTextures
+    ) {
+        private SelectedModelPublication {
+            Objects.requireNonNull(selectionKey, "selectionKey");
+            Objects.requireNonNull(modelQuads, "modelQuads");
+            generatedFaceTextures = Arrays.copyOf(
+                    Objects.requireNonNull(generatedFaceTextures, "generatedFaceTextures"),
+                    generatedFaceTextures.length
+            );
+            if (generatedFaceTextures.length != MODEL_FACE_DIRECTIONS.length) {
+                throw new IllegalArgumentException("generated face texture count must match face directions");
+            }
+            for (FaceTexture texture : generatedFaceTextures) {
+                Objects.requireNonNull(texture, "generatedFaceTexture");
+            }
+        }
+
+        private FaceTexture faceTexture(FaceDirection direction) {
+            return generatedFaceTextures[Objects.requireNonNull(direction, "direction").ordinal()];
         }
     }
 

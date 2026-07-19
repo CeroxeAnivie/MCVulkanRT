@@ -48,6 +48,15 @@ public final class SectionGeometryCache {
         return new SectionGeometryCache(new SectionMesher(), SceneCacheBudget.DEFAULT, false);
     }
 
+    /**
+     * Renderer frame commits consume packed meshes, not object geometry. A retained cache is
+     * deliberately reserved for direct geometry inspection and must not be wired into that
+     * production commit path, where it would create a second resident representation.
+     */
+    public boolean retainsSnapshots() {
+        return retainSnapshots;
+    }
+
     public ApplyResult apply(
             Map<SectionKey, SectionEncodedSnapshot> encodedSections,
             Set<SectionKey> removedSectionKeys,
@@ -121,6 +130,62 @@ public final class SectionGeometryCache {
                     totalFacesBuilt,
                     fullResyncClears,
                     geometryBatch
+            );
+        }
+    }
+
+    /**
+     * Records production worker output after its geometry staging has been consumed.
+     *
+     * <p>The production path publishes packed meshes. Keeping only scalar face counts preserves
+     * diagnostics without retaining a second object-heavy section representation beside them.</p>
+     */
+    public ApplyResult applyProducedFaceCounts(
+            Map<SectionKey, Integer> faceCounts,
+            Set<SectionKey> removedSectionKeys,
+            boolean fullResyncRequested
+    ) {
+        Objects.requireNonNull(faceCounts, "faceCounts");
+        Objects.requireNonNull(removedSectionKeys, "removedSectionKeys");
+        if (retainSnapshots) {
+            throw new IllegalStateException("retained geometry cache requires geometry snapshots");
+        }
+        int facesInBatch = 0;
+        for (Map.Entry<SectionKey, Integer> entry : faceCounts.entrySet()) {
+            Objects.requireNonNull(entry.getKey(), "face-count section key");
+            Integer faceCount = Objects.requireNonNull(entry.getValue(), "face count");
+            if (faceCount < 0) {
+                throw new IllegalArgumentException("face count must not be negative");
+            }
+            facesInBatch = Math.addExact(facesInBatch, faceCount);
+        }
+        synchronized (lock) {
+            if (fullResyncRequested) {
+                sections.clear();
+                cachedEstimatedBytes = 0L;
+                fullResyncClears++;
+            }
+            if (fullResyncRequested || !faceCounts.isEmpty() || !removedSectionKeys.isEmpty()) {
+                appliedBatches++;
+            }
+            builtSections += faceCounts.size();
+            totalFacesBuilt += facesInBatch;
+            return new ApplyResult(
+                    appliedBatches,
+                    faceCounts.size(),
+                    0,
+                    facesInBatch,
+                    0,
+                    removedSections,
+                    0,
+                    evictedSections,
+                    0L,
+                    peakCachedEstimatedBytes,
+                    budget.geometryBytes(),
+                    false,
+                    totalFacesBuilt,
+                    fullResyncClears,
+                    Map.of()
             );
         }
     }

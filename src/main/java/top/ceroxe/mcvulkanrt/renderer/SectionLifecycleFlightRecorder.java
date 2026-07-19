@@ -64,6 +64,15 @@ public final class SectionLifecycleFlightRecorder {
     private static final AtomicLong DROPPED = new AtomicLong();
     private static final AtomicLong SESSION = new AtomicLong(1L);
     private static final long OVERFLOW_SAMPLE_MASK = 63L;
+    /*
+     * JFR snapshots every field synchronously during commit, and Event objects
+     * are explicitly reusable. One instance per producer thread preserves the
+     * exact event stream without turning diagnostics into a per-transition
+     * allocation source. Every mutable field is overwritten below before the
+     * event can be committed again.
+     */
+    private static final ThreadLocal<SectionLifecycleEvent> THREAD_EVENT =
+            ThreadLocal.withInitial(SectionLifecycleEvent::new);
 
     private SectionLifecycleFlightRecorder() {
     }
@@ -128,7 +137,7 @@ public final class SectionLifecycleFlightRecorder {
             DROPPED.incrementAndGet();
             return;
         }
-        SectionLifecycleEvent event = new SectionLifecycleEvent();
+        SectionLifecycleEvent event = THREAD_EVENT.get();
         if (!event.isEnabled()) {
             return;
         }

@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.bridge;
 
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 
 import java.util.LinkedHashSet;
@@ -136,6 +137,9 @@ final class ChunkColumnAdmission {
 
     static Set<ChunkKey> visibleColumns(Set<SectionKey> visibleSectionKeys) {
         Objects.requireNonNull(visibleSectionKeys, "visibleSectionKeys");
+        if (visibleSectionKeys instanceof PackedSectionMembership packedMembership) {
+            return packedMembership.chunkColumns();
+        }
         LinkedHashSet<ChunkKey> columns = new LinkedHashSet<>();
         for (SectionKey sectionKey : visibleSectionKeys) {
             columns.add(sectionKey.chunkKey());

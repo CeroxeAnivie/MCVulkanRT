@@ -7,6 +7,7 @@ import jdk.jfr.Name;
 import jdk.jfr.StackTrace;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
+import top.ceroxe.mcvulkanrt.renderer.SectionRevisionSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtSceneCausalityRecorder;
 import top.ceroxe.mcvulkanrt.renderer.rt.RtFrameTraceContext;
 import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtAccelerationStructure;
@@ -16,6 +17,7 @@ import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtWorldTlasCache;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtSceneMaterialTable;
 import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 
 import java.util.Map;
 import java.util.Objects;
@@ -38,8 +40,8 @@ final class RtScenePublication {
     private final long worldTlasRevision;
     private final RtAccelerationStructure dynamicTlas;
     private final long dynamicTlasRevision;
-    private final Set<SectionKey> worldSectionKeys;
-    private final Map<SectionKey, Long> worldSectionContentRevisions;
+    private final PackedSectionMembership worldSectionKeys;
+    private final SectionRevisionSnapshot worldSectionContentRevisions;
     private final RendererViewState worldViewState;
     private final RtSceneMaterialTable.Snapshot materialSnapshot;
     private final long sectionMaterialRevision;
@@ -55,8 +57,8 @@ final class RtScenePublication {
             long worldTlasRevision,
             RtAccelerationStructure dynamicTlas,
             long dynamicTlasRevision,
-            Set<SectionKey> worldSectionKeys,
-            Map<SectionKey, Long> worldSectionContentRevisions,
+            PackedSectionMembership worldSectionKeys,
+            SectionRevisionSnapshot worldSectionContentRevisions,
             RendererViewState worldViewState,
             RtSceneMaterialTable.Snapshot materialSnapshot,
             long sectionMaterialRevision,
@@ -92,8 +94,8 @@ final class RtScenePublication {
             long worldTlasRevision,
             RtAccelerationStructure dynamicTlas,
             long dynamicTlasRevision,
-            Set<SectionKey> worldSectionKeys,
-            Map<SectionKey, Long> worldSectionContentRevisions,
+            PackedSectionMembership worldSectionKeys,
+            SectionRevisionSnapshot worldSectionContentRevisions,
             RendererViewState worldViewState,
             RtSceneMaterialTable.Snapshot materialSnapshot,
             long sectionMaterialRevision,
@@ -112,11 +114,11 @@ final class RtScenePublication {
         this.worldTlasRevision = worldTlasRevision;
         this.dynamicTlas = Objects.requireNonNull(dynamicTlas, "dynamicTlas");
         this.dynamicTlasRevision = dynamicTlasRevision;
-        this.worldSectionKeys = Set.copyOf(Objects.requireNonNull(worldSectionKeys, "worldSectionKeys"));
-        this.worldSectionContentRevisions = Map.copyOf(Objects.requireNonNull(
+        this.worldSectionKeys = Objects.requireNonNull(worldSectionKeys, "worldSectionKeys");
+        this.worldSectionContentRevisions = Objects.requireNonNull(
                 worldSectionContentRevisions,
                 "worldSectionContentRevisions"
-        ));
+        );
         this.worldViewState = Objects.requireNonNull(worldViewState, "worldViewState");
         this.materialSnapshot = Objects.requireNonNull(materialSnapshot, "materialSnapshot");
         this.sectionMaterialRevision = sectionMaterialRevision;
@@ -136,8 +138,8 @@ final class RtScenePublication {
                 -1L,
                 Objects.requireNonNull(bootstrapTlas, "bootstrapTlas"),
                 -1L,
-                Set.of(),
-                Map.of(),
+                PackedSectionMembership.empty(),
+                SectionRevisionSnapshot.empty(),
                 RendererViewState.allResident(),
                 RtSceneMaterialTable.Snapshot.empty(),
                 -1L,
@@ -228,6 +230,52 @@ final class RtScenePublication {
         );
     }
 
+    /**
+     * Advances only the logical world-view generation after the BLAS owner has
+     * proved that this publication's existing TLAS already covers it.
+     *
+     * <p>No descriptor or native resource changes here. The publication keeps
+     * the exact TLAS, material, membership and revision identities while making
+     * the completed transaction visible to frame dispatch and presentation.</p>
+     */
+    RtScenePublication promoteWorldView(RendererViewState nextWorldViewState) {
+        RendererViewState promotedViewState = Objects.requireNonNull(
+                nextWorldViewState,
+                "nextWorldViewState"
+        );
+        if (!worldViewPromotionAllowed(worldViewState, promotedViewState)) {
+            throw new IllegalArgumentException("world view promotion must advance an authoritative generation");
+        }
+        return new RtScenePublication(
+                nextGeneration(),
+                descriptorGeneration,
+                worldTlas,
+                worldTlasRevision,
+                dynamicTlas,
+                dynamicTlasRevision,
+                worldSectionKeys,
+                worldSectionContentRevisions,
+                promotedViewState,
+                materialSnapshot,
+                sectionMaterialRevision,
+                dynamicMaterialRevision,
+                dynamicScene,
+                terrainMaterialCount,
+                Reason.WORLD_VIEW_METADATA_ONLY,
+                false
+        );
+    }
+
+    static boolean worldViewPromotionAllowed(
+            RendererViewState currentViewState,
+            RendererViewState candidateViewState
+    ) {
+        Objects.requireNonNull(currentViewState, "currentViewState");
+        Objects.requireNonNull(candidateViewState, "candidateViewState");
+        return candidateViewState.authoritative()
+                && candidateViewState.revision() > currentViewState.revision();
+    }
+
     RtAccelerationStructure worldTlas() {
         return worldTlas;
     }
@@ -240,11 +288,11 @@ final class RtScenePublication {
         return dynamicTlas;
     }
 
-    Set<SectionKey> worldSectionKeys() {
+    PackedSectionMembership worldSectionKeys() {
         return worldSectionKeys;
     }
 
-    Map<SectionKey, Long> worldSectionContentRevisions() {
+    SectionRevisionSnapshot worldSectionContentRevisions() {
         return worldSectionContentRevisions;
     }
 
@@ -312,8 +360,10 @@ final class RtScenePublication {
          * sampled in JFR as ACTIVE main-thread SetN/MapN probing with no new
          * correctness signal.
          */
-        if (validateWorldCoverage && !worldSectionContentRevisions.keySet().equals(worldSectionKeys)) {
-            throw new IllegalArgumentException("published section revisions must exactly cover section keys");
+        if (validateWorldCoverage && worldSectionContentRevisions.membership() != worldSectionKeys) {
+            throw new IllegalArgumentException(
+                    "published section revisions must retain the exact section membership publication"
+            );
         }
         if (worldTlas == null) {
             if (worldTlasRevision != -1L || !worldSectionKeys.isEmpty()
@@ -376,7 +426,8 @@ final class RtScenePublication {
         WORLD_TRANSFORM_REFIT(4, "dynamicTransformRefit"),
         MATERIAL_ONLY(5, "materialOnlyBound"),
         MATERIAL_METADATA_ONLY(6, "materialGenerationAdvancedWithoutUpload"),
-        MATERIAL_UPLOAD_DEDUPLICATED(7, "materialUploadDeduplicated");
+        MATERIAL_UPLOAD_DEDUPLICATED(7, "materialUploadDeduplicated"),
+        WORLD_VIEW_METADATA_ONLY(8, "worldViewGenerationAdvancedWithoutTlasRebuild");
 
         private final int code;
         private final String token;

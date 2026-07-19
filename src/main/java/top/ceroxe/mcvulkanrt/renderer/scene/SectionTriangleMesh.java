@@ -1,10 +1,14 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
+import top.ceroxe.mcvulkanrt.renderer.rt.material.RtSceneMaterialTable;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
 import java.util.Arrays;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
+import java.nio.FloatBuffer;
+import java.nio.IntBuffer;
 
 /**
  * section-local triangle/index buffer 的 CPU staging 表示。
@@ -44,7 +48,8 @@ public record SectionTriangleMesh(
         short[] faceFluidHeight0,
         short[] faceFluidHeight1,
         short[] faceFluidHeight2,
-        short[] faceFluidHeight3
+        short[] faceFluidHeight3,
+        MaterialPublicationSlot materialPublicationSlot
 ) {
     private static final int COMPONENTS_PER_VERTEX = 3;
     private static final int VERTICES_PER_FACE = 4;
@@ -57,8 +62,21 @@ public record SectionTriangleMesh(
     public static final short UNKNOWN_FLUID_SEMANTIC = Short.MIN_VALUE;
     public static final byte UNKNOWN_FLUID_OVERLAY = -1;
 
+    /*
+     * A production mesh builder allocates every component array for one mesh and
+     * immediately publishes that mesh. Transferring those fresh arrays avoids a
+     * second full-size copy while keeping every public construction and accessor
+     * defensive. The scope is thread-confined and removed in finally, so a failed
+     * construction cannot affect a later public constructor on the same worker.
+     */
+    private static final ThreadLocal<OwnedArrayTransfer> OWNED_ARRAY_TRANSFER = new ThreadLocal<>();
+
     public SectionTriangleMesh {
         key = Objects.requireNonNull(key, "key");
+        materialPublicationSlot = Objects.requireNonNull(materialPublicationSlot, "materialPublicationSlot");
+        if (!materialPublicationSlot.claimOwner()) {
+            throw new IllegalArgumentException("materialPublicationSlot already belongs to another mesh generation");
+        }
         vertexPositions = copyShortArray(vertexPositions, "vertexPositions");
         indices = copyIntArray(indices, "indices");
         faceBlockStateIds = copyIntArray(faceBlockStateIds, "faceBlockStateIds");
@@ -116,6 +134,171 @@ public record SectionTriangleMesh(
         }
         validateIndices(indices, vertexCount);
         validateTextureIds(faceTextureIds);
+    }
+
+    /**
+     * Public construction creates one publication owner for this exact immutable mesh generation.
+     * Retry queues may retain and resubmit the mesh, but they must consume this slot instead of
+     * deriving the same twelve-int face records again.
+     */
+    public SectionTriangleMesh(
+            SectionKey key,
+            short[] vertexPositions,
+            int[] indices,
+            int[] faceBlockStateIds,
+            byte[] faceFluidAmounts,
+            byte[] faceDirections,
+            int[] faceMapColors,
+            int[] faceVertexLighting0,
+            int[] faceVertexLighting1,
+            int[] faceVertexLighting2,
+            int[] faceVertexLighting3,
+            byte[] faceLightEmissions,
+            byte[] faceMaterialFlags,
+            int[] faceTextureIds,
+            int[] faceUv0,
+            int[] faceUv1,
+            int[] faceUv2,
+            int[] faceUv3,
+            byte[] faceTintFlags,
+            byte[] faceAlphaCutoutFlags,
+            byte[] faceRenderLayers,
+            short[] faceSourceBlockIndices,
+            int[] faceTintIndices,
+            int[] faceFluidTypeIds,
+            short[] faceFluidFlowX,
+            short[] faceFluidFlowZ,
+            byte[] faceFluidOverlayFlags,
+            short[] faceFluidHeight0,
+            short[] faceFluidHeight1,
+            short[] faceFluidHeight2,
+            short[] faceFluidHeight3
+    ) {
+        this(
+                key, vertexPositions, indices, faceBlockStateIds, faceFluidAmounts, faceDirections,
+                faceMapColors, faceVertexLighting0, faceVertexLighting1, faceVertexLighting2,
+                faceVertexLighting3, faceLightEmissions, faceMaterialFlags, faceTextureIds,
+                faceUv0, faceUv1, faceUv2, faceUv3, faceTintFlags, faceAlphaCutoutFlags,
+                faceRenderLayers, faceSourceBlockIndices, faceTintIndices, faceFluidTypeIds,
+                faceFluidFlowX, faceFluidFlowZ, faceFluidOverlayFlags, faceFluidHeight0,
+                faceFluidHeight1, faceFluidHeight2, faceFluidHeight3, new MaterialPublicationSlot()
+        );
+    }
+
+    public RtSceneMaterialTable.SectionMaterial packedMaterialPublication() {
+        return materialPublicationSlot.publication();
+    }
+
+    /**
+     * Publishes material records already proven to describe this mesh. The slot is first-writer
+     * wins so concurrent retry/admission paths cannot replace one immutable generation with a
+     * different payload. Callers must prove the candidate with fromMesh or matchesMesh first.
+     */
+    public RtSceneMaterialTable.SectionMaterial publishPackedMaterial(
+            RtSceneMaterialTable.SectionMaterial candidate
+    ) {
+        return materialPublicationSlot.publish(Objects.requireNonNull(candidate, "candidate"));
+    }
+
+    /**
+     * Completes the worker-owned mesh generation by publishing its compact material payload
+     * before the mesh escapes to admission queues.  The publication factory owns record packing
+     * so geometry producers cannot drift from shader layout or opaque/cutout primitive ordering.
+     */
+    void publishWorkerMaterial() {
+        if (faceCount() > 0) {
+            RtSceneMaterialTable.SectionMaterial.publishCompactFromWorkerMesh(this);
+        }
+    }
+
+    /** One-shot publication cell; its identity is part of the immutable mesh generation. */
+    public static final class MaterialPublicationSlot {
+        private volatile RtSceneMaterialTable.SectionMaterial publication;
+        private boolean owned;
+
+        private MaterialPublicationSlot() {
+        }
+
+        private RtSceneMaterialTable.SectionMaterial publication() {
+            return publication;
+        }
+
+        private synchronized boolean claimOwner() {
+            if (owned) {
+                return false;
+            }
+            owned = true;
+            return true;
+        }
+
+        private synchronized RtSceneMaterialTable.SectionMaterial publish(
+                RtSceneMaterialTable.SectionMaterial candidate
+        ) {
+            if (publication == null) {
+                publication = candidate;
+            }
+            return publication;
+        }
+    }
+
+    static SectionTriangleMesh fromOwnedArrays(
+            SectionKey key,
+            short[] vertexPositions,
+            int[] indices,
+            int[] faceBlockStateIds,
+            byte[] faceFluidAmounts,
+            byte[] faceDirections,
+            int[] faceMapColors,
+            int[] faceVertexLighting0,
+            int[] faceVertexLighting1,
+            int[] faceVertexLighting2,
+            int[] faceVertexLighting3,
+            byte[] faceLightEmissions,
+            byte[] faceMaterialFlags,
+            int[] faceTextureIds,
+            int[] faceUv0,
+            int[] faceUv1,
+            int[] faceUv2,
+            int[] faceUv3,
+            byte[] faceTintFlags,
+            byte[] faceAlphaCutoutFlags,
+            byte[] faceRenderLayers,
+            short[] faceSourceBlockIndices,
+            int[] faceTintIndices,
+            int[] faceFluidTypeIds,
+            short[] faceFluidFlowX,
+            short[] faceFluidFlowZ,
+            byte[] faceFluidOverlayFlags,
+            short[] faceFluidHeight0,
+            short[] faceFluidHeight1,
+            short[] faceFluidHeight2,
+            short[] faceFluidHeight3
+    ) {
+        if (OWNED_ARRAY_TRANSFER.get() != null) {
+            throw new IllegalStateException("nested owned SectionTriangleMesh construction is not supported");
+        }
+        OWNED_ARRAY_TRANSFER.set(new OwnedArrayTransfer(
+                vertexPositions, indices, faceBlockStateIds, faceFluidAmounts, faceDirections,
+                faceMapColors, faceVertexLighting0, faceVertexLighting1, faceVertexLighting2,
+                faceVertexLighting3, faceLightEmissions, faceMaterialFlags, faceTextureIds,
+                faceUv0, faceUv1, faceUv2, faceUv3, faceTintFlags, faceAlphaCutoutFlags,
+                faceRenderLayers, faceSourceBlockIndices, faceTintIndices, faceFluidTypeIds,
+                faceFluidFlowX, faceFluidFlowZ, faceFluidOverlayFlags, faceFluidHeight0,
+                faceFluidHeight1, faceFluidHeight2, faceFluidHeight3
+        ));
+        try {
+            return new SectionTriangleMesh(
+                    key, vertexPositions, indices, faceBlockStateIds, faceFluidAmounts, faceDirections,
+                    faceMapColors, faceVertexLighting0, faceVertexLighting1, faceVertexLighting2,
+                    faceVertexLighting3, faceLightEmissions, faceMaterialFlags, faceTextureIds,
+                    faceUv0, faceUv1, faceUv2, faceUv3, faceTintFlags, faceAlphaCutoutFlags,
+                    faceRenderLayers, faceSourceBlockIndices, faceTintIndices, faceFluidTypeIds,
+                    faceFluidFlowX, faceFluidFlowZ, faceFluidOverlayFlags, faceFluidHeight0,
+                    faceFluidHeight1, faceFluidHeight2, faceFluidHeight3
+            );
+        } finally {
+            OWNED_ARRAY_TRANSFER.remove();
+        }
     }
 
     /**
@@ -598,6 +781,66 @@ public record SectionTriangleMesh(
         emitTriangleGeometryPartition(consumer, true, alphaFaces);
     }
 
+    /**
+     * Writes a bounded run of BLAS faces directly into native upload buffers.
+     * The returned source-face cursor lets the caller continue with another
+     * Vulkan update chunk without allocating a mesh-sized float/index copy.
+     * Target indices are rebased to the complete selected partition, not the
+     * transient upload chunk.
+     */
+    public int writeBlasGeometryFaces(
+            boolean filterByAlphaCutout,
+            boolean alphaCutout,
+            int sourceFaceStart,
+            int maxSelectedFaces,
+            int targetFaceBase,
+            FloatBuffer vertexTarget,
+            IntBuffer indexTarget
+    ) {
+        Objects.requireNonNull(vertexTarget, "vertexTarget");
+        Objects.requireNonNull(indexTarget, "indexTarget");
+        if (sourceFaceStart < 0 || sourceFaceStart > faceCount()) {
+            throw new IndexOutOfBoundsException("sourceFaceStart outside mesh: " + sourceFaceStart);
+        }
+        if (maxSelectedFaces <= 0 || targetFaceBase < 0) {
+            throw new IllegalArgumentException("BLAS face limits and target base must be valid");
+        }
+        if ((long) vertexTarget.remaining()
+                < (long) maxSelectedFaces * VERTICES_PER_FACE * COMPONENTS_PER_VERTEX
+                || (long) indexTarget.remaining() < (long) maxSelectedFaces * INDICES_PER_FACE) {
+            throw new IllegalArgumentException("BLAS upload buffers are smaller than the requested face run");
+        }
+
+        int sourceFace = sourceFaceStart;
+        int writtenFaces = 0;
+        while (sourceFace < faceCount() && writtenFaces < maxSelectedFaces) {
+            int selectedSourceFace = sourceFace++;
+            if (filterByAlphaCutout
+                    && (faceAlphaCutoutFlags[selectedSourceFace] != 0) != alphaCutout) {
+                continue;
+            }
+            int sourceVertexOffset = selectedSourceFace * VERTICES_PER_FACE * COMPONENTS_PER_VERTEX;
+            for (int component = 0; component < VERTICES_PER_FACE * COMPONENTS_PER_VERTEX; component++) {
+                vertexTarget.put(vertexPositions[sourceVertexOffset + component] / (float) POSITION_SCALE);
+            }
+            int sourceVertexBase = selectedSourceFace * VERTICES_PER_FACE;
+            int targetVertexBase = Math.multiplyExact(
+                    Math.addExact(targetFaceBase, writtenFaces),
+                    VERTICES_PER_FACE
+            );
+            int sourceIndexOffset = selectedSourceFace * INDICES_PER_FACE;
+            for (int index = 0; index < INDICES_PER_FACE; index++) {
+                int localVertex = indices[sourceIndexOffset + index] - sourceVertexBase;
+                if (localVertex < 0 || localVertex >= VERTICES_PER_FACE) {
+                    throw new IllegalStateException("section face indices must reference their own four vertices");
+                }
+                indexTarget.put(targetVertexBase + localVertex);
+            }
+            writtenFaces++;
+        }
+        return sourceFace;
+    }
+
     private void emitTriangleGeometryPartition(
             TriangleGeometryConsumer consumer,
             boolean alphaCutout,
@@ -1027,7 +1270,7 @@ public record SectionTriangleMesh(
 
     private static short[] copyShortArray(short[] source, String name) {
         Objects.requireNonNull(source, name);
-        return Arrays.copyOf(source, source.length);
+        return transferOrCopy(source);
     }
 
     private static short[] copyShortArray(short[] source, String name, int expectedLength) {
@@ -1035,12 +1278,12 @@ public record SectionTriangleMesh(
         if (source.length != expectedLength) {
             throw new IllegalArgumentException(name + " length must be " + expectedLength + ", got " + source.length);
         }
-        return Arrays.copyOf(source, source.length);
+        return transferOrCopy(source);
     }
 
     private static int[] copyIntArray(int[] source, String name) {
         Objects.requireNonNull(source, name);
-        return Arrays.copyOf(source, source.length);
+        return transferOrCopy(source);
     }
 
     private static int[] copyIntArray(int[] source, String name, int expectedLength) {
@@ -1048,7 +1291,7 @@ public record SectionTriangleMesh(
         if (source.length != expectedLength) {
             throw new IllegalArgumentException(name + " length must be " + expectedLength + ", got " + source.length);
         }
-        return Arrays.copyOf(source, source.length);
+        return transferOrCopy(source);
     }
 
     private static byte[] copyByteArray(byte[] source, String name, int expectedLength) {
@@ -1056,7 +1299,38 @@ public record SectionTriangleMesh(
         if (source.length != expectedLength) {
             throw new IllegalArgumentException(name + " length must be " + expectedLength + ", got " + source.length);
         }
-        return Arrays.copyOf(source, source.length);
+        return transferOrCopy(source);
+    }
+
+    private static short[] transferOrCopy(short[] source) {
+        OwnedArrayTransfer transfer = OWNED_ARRAY_TRANSFER.get();
+        return transfer != null && transfer.take(source) ? source : Arrays.copyOf(source, source.length);
+    }
+
+    private static int[] transferOrCopy(int[] source) {
+        OwnedArrayTransfer transfer = OWNED_ARRAY_TRANSFER.get();
+        return transfer != null && transfer.take(source) ? source : Arrays.copyOf(source, source.length);
+    }
+
+    private static byte[] transferOrCopy(byte[] source) {
+        OwnedArrayTransfer transfer = OWNED_ARRAY_TRANSFER.get();
+        return transfer != null && transfer.take(source) ? source : Arrays.copyOf(source, source.length);
+    }
+
+    private static final class OwnedArrayTransfer {
+        private final IdentityHashMap<Object, Boolean> pending = new IdentityHashMap<>();
+
+        private OwnedArrayTransfer(Object... arrays) {
+            for (Object array : arrays) {
+                if (pending.put(array, Boolean.TRUE) != null) {
+                    throw new IllegalArgumentException("owned mesh arrays must not share backing storage");
+                }
+            }
+        }
+
+        private boolean take(Object array) {
+            return pending.remove(array) != null;
+        }
     }
 
     private static void validateIndices(int[] indices, int vertexCount) {

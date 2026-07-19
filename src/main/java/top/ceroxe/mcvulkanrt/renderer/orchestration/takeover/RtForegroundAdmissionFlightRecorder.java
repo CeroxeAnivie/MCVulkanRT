@@ -51,6 +51,11 @@ public final class RtForegroundAdmissionFlightRecorder {
         RECORDER.recordSection(key, stage, details);
     }
 
+    /** Lets hot producers avoid formatting text after this fixed diagnostic window is full. */
+    public static boolean acceptsSection(SectionKey key) {
+        return RECORDER.acceptsSection(key);
+    }
+
     public static void recordChunk(ChunkKey key, String stage, String details) {
         RECORDER.recordChunk(key, stage, details);
     }
@@ -104,10 +109,18 @@ public final class RtForegroundAdmissionFlightRecorder {
         }
 
         synchronized void recordSection(SectionKey key, String stage, String details) {
-            if (!enabled || dumped || key == null || !trackedSections.contains(key)) {
+            if (!acceptsSection(key)) {
                 return;
             }
             append(key, stage, details);
+        }
+
+        synchronized boolean acceptsSection(SectionKey key) {
+            return enabled
+                    && !dumped
+                    && key != null
+                    && nextSequence <= ring.length
+                    && trackedSections.contains(key);
         }
 
         synchronized void recordChunk(ChunkKey key, String stage, String details) {

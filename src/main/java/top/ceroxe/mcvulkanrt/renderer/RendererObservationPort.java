@@ -4,6 +4,7 @@ import com.mojang.blaze3d.pipeline.RenderTarget;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverBridgeTelemetry;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
+import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
@@ -30,6 +31,12 @@ public interface RendererObservationPort {
     void onObservedRtBootstrapPump();
     void onObservedLevelFrameState(RendererFrameState frameState);
     void onObservedVisibleSections(List<SectionKey> visibleSectionKeys, List<SectionKey> drawableSectionKeys);
+    default void onObservedVisibleSections(
+            PackedSectionMembership visibleSections,
+            PackedSectionMembership drawableSections
+    ) {
+        onObservedVisibleSections(visibleSections.orderedKeys(), drawableSections.orderedKeys());
+    }
     void onObservedLevelRendererEnd(RenderTarget mainRenderTarget, boolean vanillaWorldFrameGraphExecuted);
     void onObservedVanillaLightmapState(VanillaLightmapState lightmapState);
     void onObservedDynamicScene(DynamicRenderScene dynamicScene);
@@ -68,6 +75,8 @@ public interface RendererObservationPort {
     boolean presentDeferredMinecraftVulkanFrame(RenderTarget mainRenderTarget);
     boolean retainRtOwnershipAfterBridgeFailure(RenderTarget mainRenderTarget, String failureStage);
     boolean renderReplacementOwnsWorldTail();
+    boolean capturesDynamicWorldFacts();
+    boolean hasCommittedTerrainChunk(int chunkX, int chunkZ);
     boolean hasCommittedRenderReplacementFrame();
     Set<SectionKey> rtSourcePreparationSectionKeys();
     Set<SectionKey> bootstrapForegroundSectionKeys();
@@ -75,6 +84,7 @@ public interface RendererObservationPort {
     boolean hasResidentChunkSource(ChunkKey chunkKey);
     boolean hasResidentSectionSources(Set<SectionKey> keys);
     Set<SectionKey> missingResidentSectionSources(Set<SectionKey> keys);
+    Set<SectionKey> missingReusableForegroundSections(Set<SectionKey> keys);
     ForegroundReuseCoverage foregroundReuseCoverage(Set<SectionKey> keys);
 
     enum ForegroundReuseCoverage {

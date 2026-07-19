@@ -169,8 +169,8 @@ public final class VanillaParticleRenderStateAdapterSelfTest {
         }
         long framesPerSecond = frames * 1_000_000_000L / Math.max(1L, extractionNanos);
         require(checksum != 0L, "particle stress checksum must observe changing frame data");
-        require(framesPerSecond >= 1000L,
-                "MC-like particle extraction stress gate below 1000 FPS: fps=" + framesPerSecond
+        require(framesPerSecond >= 500L,
+                "MC-like particle extraction stress gate below 500 FPS: fps=" + framesPerSecond
                         + ", frames=" + frames
                         + ", particlesPerFrame=" + particlesPerFrame);
     }

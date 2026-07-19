@@ -39,6 +39,13 @@ import java.util.function.Consumer;
 public final class VanillaSubmitCaptureContext {
     private static final int MAX_OWNER_SCOPED_CUSTOM_ASSETS = 16_384;
     private static final int MAX_OWNER_MODEL_SLOT_TABLES = 16_384;
+    /*
+     * A normal scene submits many owner batches of similar size on the same
+     * render thread. Retain that thread's primitive-id scratch table rather
+     * than allocating and rehashing it once per owner close; cap retention so
+     * one pathological model cannot become a permanent thread-local heap cost.
+     */
+    private static final int MAX_RETAINED_BATCH_VALIDATION_IDS = 65_536;
     private static final Object LOCK = new Object();
     private static final IdentityHashMap<Object, VanillaCaptureSession.Owner> OWNERS = new IdentityHashMap<>();
     /*
@@ -54,6 +61,8 @@ public final class VanillaSubmitCaptureContext {
     private static final VanillaFrameCameraSnapshots FRAME_CAMERAS = new VanillaFrameCameraSnapshots();
     private static final ThreadLocal<ArrayDeque<VanillaCaptureSession>> ACTIVE_SESSIONS =
             ThreadLocal.withInitial(ArrayDeque::new);
+    private static final ThreadLocal<BatchPrimitiveIdValidator> BATCH_PRIMITIVE_ID_VALIDATORS =
+            ThreadLocal.withInitial(BatchPrimitiveIdValidator::new);
     private static Consumer<DynamicRenderScene.DynamicPrimitive> primitiveSink =
             RenderObservationHooks::dynamicPrimitive;
     private static Consumer<DynamicRenderScene.DynamicModelInstance> modelInstanceSink =
@@ -69,13 +78,16 @@ public final class VanillaSubmitCaptureContext {
 
     public static void frameStart() {
         long completedFrameEpoch;
+        long nextFrameEpoch;
         synchronized (LOCK) {
             completedFrameEpoch = frameEpoch;
             frameEpoch = Math.addExact(frameEpoch, 1L);
+            nextFrameEpoch = frameEpoch;
             OWNERS.clear();
             COMMITTED_PRIMITIVE_IDS.clear();
             FRAME_CAMERAS.clear();
         }
+        VanillaCaptureSession.beginRetainedModelFrame(nextFrameEpoch);
         VanillaCaptureDiagnostics.frameStart(completedFrameEpoch);
         ACTIVE_SESSIONS.get().clear();
     }
@@ -238,7 +250,7 @@ public final class VanillaSubmitCaptureContext {
 
     public static void captureBlockDecals(List<BlockBreakingRenderState> breakingStates) {
         Objects.requireNonNull(breakingStates, "breakingStates");
-        if (!RenderObservationHooks.renderReplacementOwnsWorldTail()) {
+        if (!RenderObservationHooks.capturesDynamicWorldFacts()) {
             return;
         }
         for (BlockBreakingRenderState breaking : breakingStates) {
@@ -645,7 +657,8 @@ public final class VanillaSubmitCaptureContext {
         );
         stageStart = profile ? System.nanoTime() : 0L;
         synchronized (LOCK) {
-            LongOpenHashSet batchIds = new LongOpenHashSet(committed.size());
+            BatchPrimitiveIdValidator batchIds = BATCH_PRIMITIVE_ID_VALIDATORS.get();
+            batchIds.begin();
             for (DynamicRenderScene.DynamicPrimitive primitive : committed) {
                 if (!batchIds.add(primitive.id()) || COMMITTED_PRIMITIVE_IDS.contains(primitive.id())) {
                     throw new IllegalStateException("duplicate dynamic primitive id in vanilla submit frame: "
@@ -658,7 +671,8 @@ public final class VanillaSubmitCaptureContext {
                             + instance.id());
                 }
             }
-            COMMITTED_PRIMITIVE_IDS.addAll(batchIds);
+            COMMITTED_PRIMITIVE_IDS.addAll(batchIds.ids());
+            batchIds.finish();
         }
         VanillaCaptureDiagnostics.recordStage(
                 profile,
@@ -701,6 +715,30 @@ public final class VanillaSubmitCaptureContext {
     static boolean smokeWindowElapsed(long windowStartNanos, long nowNanos) {
         return VanillaCaptureDiagnostics.windowElapsed(windowStartNanos, nowNanos);
     }
+
+    /** Thread-confined transient validation state; it is accessed only while LOCK is held. */
+    private static final class BatchPrimitiveIdValidator {
+        private LongOpenHashSet ids = new LongOpenHashSet();
+
+        private void begin() {
+            ids.clear();
+        }
+
+        private boolean add(long id) {
+            return ids.add(id);
+        }
+
+        private LongOpenHashSet ids() {
+            return ids;
+        }
+
+        private void finish() {
+            if (ids.size() > MAX_RETAINED_BATCH_VALIDATION_IDS) {
+                ids = new LongOpenHashSet();
+            }
+        }
+    }
+
     static final class TestSinkScope implements AutoCloseable {
         private boolean closed;
 

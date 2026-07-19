@@ -332,7 +332,8 @@ public record RendererFrameCommitPlan(
                 flags.put(key, sectionFlags);
             }
         }
-        return Collections.unmodifiableMap(flags);
+        // The record constructor is the sole immutable owner and freezes this once.
+        return flags;
     }
 
     private static Map<SectionKey, Integer> stableSectionSourceFlags(

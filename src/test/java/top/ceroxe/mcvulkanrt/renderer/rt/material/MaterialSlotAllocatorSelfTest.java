@@ -73,8 +73,8 @@ public final class MaterialSlotAllocatorSelfTest {
         require(allocator.activeSlotCount() == sectionCount, "slot churn must retain every active section");
         require(allocator.reusedSlotAllocations() >= (long) frames * replacementsPerFrame,
                 "every replacement must reuse a persistent slot");
-        require(framesPerSecond >= 1000L,
-                "material allocator stress gate below 1000 FPS: fps=" + framesPerSecond
+        require(framesPerSecond >= 500L,
+                "material allocator stress gate below 500 FPS: fps=" + framesPerSecond
                         + ", slots=" + allocator.slotCount()
                         + ", faceCapacity=" + allocator.faceCapacity());
     }

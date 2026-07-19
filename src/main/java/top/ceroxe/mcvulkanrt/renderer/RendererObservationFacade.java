@@ -4,6 +4,7 @@ import com.mojang.blaze3d.pipeline.RenderTarget;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverBridgeTelemetry;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
+import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
@@ -32,6 +33,7 @@ public final class RendererObservationFacade implements RendererObservationPort 
     @Override public void onObservedRtBootstrapPump() { core.onObservedRtBootstrapPump(); }
     @Override public void onObservedLevelFrameState(RendererFrameState state) { core.onObservedLevelFrameState(state); }
     @Override public void onObservedVisibleSections(List<SectionKey> visible, List<SectionKey> drawable) { core.onObservedVisibleSections(visible, drawable); }
+    @Override public void onObservedVisibleSections(PackedSectionMembership visible, PackedSectionMembership drawable) { core.onObservedVisibleSections(visible, drawable); }
     @Override public void onObservedLevelRendererEnd(RenderTarget target, boolean vanillaExecuted) { core.onObservedLevelRendererEnd(target, vanillaExecuted); }
     @Override public void onObservedVanillaLightmapState(VanillaLightmapState state) { core.onObservedVanillaLightmapState(state); }
     @Override public void onObservedDynamicScene(DynamicRenderScene scene) { core.onObservedDynamicScene(scene); }
@@ -66,6 +68,8 @@ public final class RendererObservationFacade implements RendererObservationPort 
     @Override public boolean presentDeferredMinecraftVulkanFrame(RenderTarget target) { return core.presentDeferredMinecraftVulkanFrame(target); }
     @Override public boolean retainRtOwnershipAfterBridgeFailure(RenderTarget target, String stage) { return core.retainRtOwnershipAfterBridgeFailure(target, stage); }
     @Override public boolean renderReplacementOwnsWorldTail() { return core.renderReplacementOwnsWorldTail(); }
+    @Override public boolean capturesDynamicWorldFacts() { return core.capturesDynamicWorldFacts(); }
+    @Override public boolean hasCommittedTerrainChunk(int x, int z) { return core.hasCommittedTerrainChunk(x, z); }
     @Override public boolean hasCommittedRenderReplacementFrame() { return core.hasCommittedRenderReplacementFrame(); }
     @Override public Set<SectionKey> rtSourcePreparationSectionKeys() { return core.rtSourcePreparationSectionKeys(); }
     @Override public Set<SectionKey> bootstrapForegroundSectionKeys() { return core.bootstrapForegroundSectionKeys(); }
@@ -73,6 +77,7 @@ public final class RendererObservationFacade implements RendererObservationPort 
     @Override public boolean hasResidentChunkSource(ChunkKey key) { return core.sceneIngress().hasResidentChunkSource(key); }
     @Override public boolean hasResidentSectionSources(Set<SectionKey> keys) { return core.sceneIngress().hasResidentSectionSources(keys); }
     @Override public Set<SectionKey> missingResidentSectionSources(Set<SectionKey> keys) { return core.sceneIngress().missingResidentSectionSources(keys); }
+    @Override public Set<SectionKey> missingReusableForegroundSections(Set<SectionKey> keys) { return core.missingReusableForegroundSections(keys); }
     @Override public ForegroundReuseCoverage foregroundReuseCoverage(Set<SectionKey> keys) {
         return switch (core.foregroundReuseCoverage(keys)) {
             case NONE -> ForegroundReuseCoverage.NONE;

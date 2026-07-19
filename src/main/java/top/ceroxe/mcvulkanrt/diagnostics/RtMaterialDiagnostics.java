@@ -921,9 +921,10 @@ public final class RtMaterialDiagnostics {
         int signatureDisposition = rememberModelMaterialFingerprint(fingerprint);
         boolean uniqueSignature = signatureDisposition == SIGNATURE_NEW;
         long sequence = uniqueSignature ? vanillaModelMaterialUniquePasses.incrementAndGet() : 0L;
-        RtMaterialFlightRecorder.ResolutionEvent event = RtMaterialFlightRecorder.beginResolution(
-                "vanillaModelMaterialResolved", passSequence, false
-        );
+        boolean detailedEvent = uniqueSignature || (passSequence & CACHE_HIT_JFR_SAMPLE_MASK) == 0L;
+        RtMaterialFlightRecorder.ResolutionEvent event = detailedEvent
+                ? RtMaterialFlightRecorder.beginResolution("vanillaModelMaterialResolved", passSequence, false)
+                : null;
         if (event != null) {
             event.renderTypeName = renderTypeName;
             event.textureSourceKind = textureSourceKind;

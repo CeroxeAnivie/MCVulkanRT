@@ -12,6 +12,8 @@ import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialPass;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAsset;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
+import top.ceroxe.mcvulkanrt.renderer.DynamicRenderSceneCollector;
+import top.ceroxe.mcvulkanrt.renderer.DynamicRenderLane;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -45,6 +47,7 @@ final class VanillaCaptureSession {
     private final List<DynamicRenderScene.DynamicModelInstance> pendingModelInstances = new ArrayList<>();
     private List<DynamicRenderScene.BillboardParticle> pendingParticles;
     private List<DynamicRenderScene.Beam> pendingBeams;
+    private final ModelSubmissionSink modelSubmissionSink = new ModelSubmissionSink(this);
     VanillaCaptureSession(
             Owner owner,
             VanillaFrameCameraSnapshots.Snapshot cameraSnapshot,
@@ -188,6 +191,7 @@ final class VanillaCaptureSession {
             throw new IllegalArgumentException("vanilla model ordinal outside encoded range");
         }
         int primitiveStart = legacyTestSink ? pendingPrimitiveCount() : pendingModelInstances.size();
+        modelSubmissionSink.configure(material, modelOrdinal, lightCoords);
         VanillaModelRenderStateAdapter.captureInto(
                 model,
                 state,
@@ -197,7 +201,7 @@ final class VanillaCaptureSession {
                 submitTransformSpace(),
                 material,
                 decalProjection,
-                new ModelSubmissionSink(this, material, modelOrdinal, lightCoords)
+                modelSubmissionSink
         );
         return (legacyTestSink ? pendingPrimitiveCount() : pendingModelInstances.size()) - primitiveStart;
     }
@@ -218,15 +222,16 @@ final class VanillaCaptureSession {
         Objects.requireNonNull(capture, "capture");
         int ordinal = submission.ordinalForPart(0);
         long primitiveId = owner.featurePrimitiveId(submission.kind.id, ordinal);
-        List<DynamicMeshInstance.FaceMaterial> faceMaterials = applyCaptureMode(capture.faceMaterials());
-        pendingModelInstances.add(new DynamicRenderScene.DynamicModelInstance(
+        List<DynamicMeshInstance.FaceMaterial> faceMaterials = capture.faceMaterials();
+        pendingModelInstances.add(retainedModelInstance(
                 primitiveId,
                 owner.primitiveKind(),
                 capture.asset(),
                 worldTransform(capture.transform()),
                 faceMaterials,
                 lightCoords,
-                owner.debugName() + "-item"
+                owner.debugName() + "-item",
+                captureRenderLane()
         ));
     }
 
@@ -363,15 +368,16 @@ final class VanillaCaptureSession {
         }
         int ordinal = submission.ordinalForNextPart();
         DynamicMeshAsset asset = geometryAssetResolver.resolve(owner, ordinal, mesh.geometry());
-        List<DynamicMeshInstance.FaceMaterial> faceMaterials = applyCaptureMode(mesh.faceMaterials());
-        pendingModelInstances.add(new DynamicRenderScene.DynamicModelInstance(
+        List<DynamicMeshInstance.FaceMaterial> faceMaterials = mesh.faceMaterials();
+        pendingModelInstances.add(retainedModelInstance(
                 owner.featurePrimitiveId(submission.kind.id, ordinal),
                 owner.primitiveKind(),
                 asset,
                 worldTransform(mesh.transform()),
                 faceMaterials,
                 packedLight,
-                owner.debugName() + "-" + debugSuffix
+                owner.debugName() + "-" + debugSuffix,
+                captureRenderLane()
         ));
     }
 
@@ -478,6 +484,10 @@ final class VanillaCaptureSession {
             ));
         }
         return List.copyOf(overlayMaterials);
+    }
+
+    private DynamicRenderLane captureRenderLane() {
+        return isFirstPerson() ? DynamicRenderLane.ALWAYS_ON_TOP : null;
     }
 
     private DynamicMeshInstance.AffineTransform worldTransform(
@@ -699,17 +709,15 @@ final class VanillaCaptureSession {
 
     private static final class ModelSubmissionSink implements VanillaModelRenderStateAdapter.CubeSink {
         private final VanillaCaptureSession session;
-        private final VanillaMaterialPass material;
-        private final int modelOrdinal;
-        private final int lightCoords;
+        private VanillaMaterialPass material;
+        private int modelOrdinal;
+        private int lightCoords;
 
-        private ModelSubmissionSink(
-                VanillaCaptureSession session,
-                VanillaMaterialPass material,
-                int modelOrdinal,
-                int lightCoords
-        ) {
+        private ModelSubmissionSink(VanillaCaptureSession session) {
             this.session = Objects.requireNonNull(session, "session");
+        }
+
+        private void configure(VanillaMaterialPass material, int modelOrdinal, int lightCoords) {
             this.material = Objects.requireNonNull(material, "material");
             this.modelOrdinal = modelOrdinal;
             this.lightCoords = lightCoords;
@@ -743,7 +751,7 @@ final class VanillaCaptureSession {
                 ));
                 return;
             }
-            session.pendingModelInstances.add(new DynamicRenderScene.DynamicModelInstance(
+            session.pendingModelInstances.add(session.retainedModelInstance(
                     primitiveId,
                     session.owner.primitiveKind(),
                     asset,
@@ -753,6 +761,88 @@ final class VanillaCaptureSession {
                     session.owner.debugName()
             ));
         }
+
+        @Override
+        public void acceptMatrix(
+                DynamicMeshAsset asset,
+                Matrix4fc objectToWorld,
+                List<DynamicMeshInstance.FaceMaterial> faceMaterials,
+                int cubeOrdinal
+        ) {
+            if (cubeOrdinal < 0 || cubeOrdinal >= MAX_CUBES_PER_MODEL) {
+                throw new IllegalStateException("vanilla model cubes exceeded per-model identity capacity");
+            }
+            long primitiveId = session.owner.modelPrimitiveId(modelOrdinal, cubeOrdinal);
+            if (session.legacyTestSink) {
+                accept(asset, new DynamicMeshInstance.AffineTransform(
+                        objectToWorld.m00(), objectToWorld.m10(), objectToWorld.m20(), objectToWorld.m30(),
+                        objectToWorld.m01(), objectToWorld.m11(), objectToWorld.m21(), objectToWorld.m31(),
+                        objectToWorld.m02(), objectToWorld.m12(), objectToWorld.m22(), objectToWorld.m32()
+                ), faceMaterials, cubeOrdinal);
+                return;
+            }
+            session.pendingModelInstances.add(session.retainedModelInstance(
+                    primitiveId,
+                    session.owner.primitiveKind(),
+                    asset,
+                    objectToWorld,
+                    faceMaterials,
+                    lightCoords,
+                    session.owner.debugName()
+            ));
+        }
+    }
+
+    private DynamicRenderScene.DynamicModelInstance retainedModelInstance(
+            long id,
+            DynamicRenderScene.PrimitiveKind kind,
+            DynamicMeshAsset asset,
+            DynamicMeshInstance.AffineTransform transform,
+            List<DynamicMeshInstance.FaceMaterial> faceMaterials,
+            int packedLight,
+            String debugName
+    ) {
+        return retainedModelInstance(
+                id, kind, asset, transform, faceMaterials, packedLight, debugName, null
+        );
+    }
+
+    private DynamicRenderScene.DynamicModelInstance retainedModelInstance(
+            long id,
+            DynamicRenderScene.PrimitiveKind kind,
+            DynamicMeshAsset asset,
+            DynamicMeshInstance.AffineTransform transform,
+            List<DynamicMeshInstance.FaceMaterial> faceMaterials,
+            int packedLight,
+            String debugName,
+            DynamicRenderLane renderLane
+    ) {
+        return DynamicRenderSceneCollector.retainCapturedModelInstance(
+                id, kind, asset, transform, faceMaterials, packedLight, debugName, renderLane, frameEpoch
+        );
+    }
+
+    private DynamicRenderScene.DynamicModelInstance retainedModelInstance(
+            long id,
+            DynamicRenderScene.PrimitiveKind kind,
+            DynamicMeshAsset asset,
+            Matrix4fc objectToWorld,
+            List<DynamicMeshInstance.FaceMaterial> faceMaterials,
+            int packedLight,
+            String debugName
+    ) {
+        return DynamicRenderSceneCollector.retainCapturedModelInstance(
+                id, kind, asset, objectToWorld, faceMaterials, packedLight, debugName, frameEpoch
+        );
+    }
+
+    /** Advances the renderer-owned capture-slot epoch without retaining session-local model state. */
+    static void beginRetainedModelFrame(long nextFrameEpoch) {
+        DynamicRenderSceneCollector.beginCapturedModelFrame(nextFrameEpoch);
+    }
+
+    static int retainedModelInstanceCount() {
+        return DynamicRenderSceneCollector.retainedCapturedModelInstanceCount();
     }
 
     private record SeenSubmission(

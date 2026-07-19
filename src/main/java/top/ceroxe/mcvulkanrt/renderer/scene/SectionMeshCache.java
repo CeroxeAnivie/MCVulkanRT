@@ -1,10 +1,12 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 
 public final class SectionMeshCache {
     private final Object lock = new Object();
@@ -21,6 +23,10 @@ public final class SectionMeshCache {
     /* Lazily frozen once per consumed topology revision, coalescing producer batches. */
     private RenderableSectionsSnapshot publishedRenderableSections =
             new RenderableSectionsSnapshot(0L, Set.of(), Set.of());
+    private final Set<SectionKey> pendingRenderableEntries = new LinkedHashSet<>();
+    private final Set<SectionKey> pendingRenderableRetirements = new LinkedHashSet<>();
+    private final Set<SectionKey> pendingResolvedEntries = new LinkedHashSet<>();
+    private final Set<SectionKey> pendingResolvedRetirements = new LinkedHashSet<>();
     private long appliedBatches;
     private long builtSections;
     private long removedSections;
@@ -85,6 +91,15 @@ public final class SectionMeshCache {
                 knownTopologyRevision++;
                 knownRenderableSections.clear();
                 knownResolvedSections.clear();
+                pendingRenderableEntries.clear();
+                pendingRenderableRetirements.clear();
+                pendingResolvedEntries.clear();
+                pendingResolvedRetirements.clear();
+                publishedRenderableSections = new RenderableSectionsSnapshot(
+                        knownTopologyRevision,
+                        PackedSectionMembership.empty(),
+                        PackedSectionMembership.empty()
+                );
                 cachedEstimatedBytes = 0L;
                 cachedRenderableSectionCount = 0;
                 fullResyncClears++;
@@ -209,8 +224,34 @@ public final class SectionMeshCache {
             throw new IllegalArgumentException("maxEstimatedBytes must be positive");
         }
 
-        Set<SectionKey> excluded = Set.copyOf(excludedSectionKeys);
-        Set<SectionKey> eligible = Set.copyOf(eligibleSectionKeys);
+        PackedSectionMembership excluded = immutableBackfillMembership(excludedSectionKeys);
+        PackedSectionMembership eligible = immutableBackfillMembership(eligibleSectionKeys);
+        return snapshotRenderableBackfill(excluded::contains, eligible, maxSections, maxEstimatedBytes);
+    }
+
+    /**
+     * Selects retained CPU meshes using a read-only ownership predicate.
+     *
+     * <p>The RT backend has several disjoint immutable lifecycle sets. Its backfill path needs
+     * only membership in their union, not a newly allocated union set. Keeping that distinction
+     * here prevents a full section-key copy on every coverage repair frame.</p>
+     */
+    public BackfillBatch snapshotRenderableBackfill(
+            Predicate<SectionKey> excludedSection,
+            Set<SectionKey> eligibleSectionKeys,
+            int maxSections,
+            long maxEstimatedBytes
+    ) {
+        Objects.requireNonNull(excludedSection, "excludedSection");
+        Objects.requireNonNull(eligibleSectionKeys, "eligibleSectionKeys");
+        if (maxSections <= 0) {
+            throw new IllegalArgumentException("maxSections must be positive");
+        }
+        if (maxEstimatedBytes <= 0L) {
+            throw new IllegalArgumentException("maxEstimatedBytes must be positive");
+        }
+
+        PackedSectionMembership eligible = immutableBackfillMembership(eligibleSectionKeys);
         synchronized (lock) {
             Map<SectionKey, SectionTriangleMesh> selected = new LinkedHashMap<>();
             int trianglesInBatch = 0;
@@ -222,7 +263,7 @@ public final class SectionMeshCache {
              * the scan from the compact renderable-key set.
              */
             for (SectionKey key : knownRenderableSections) {
-                if (excluded.contains(key)) {
+                if (excludedSection.test(key)) {
                     continue;
                 }
                 if (!eligible.isEmpty() && !eligible.contains(key)) {
@@ -258,6 +299,10 @@ public final class SectionMeshCache {
         }
     }
 
+    static PackedSectionMembership immutableBackfillMembership(Collection<SectionKey> sectionKeys) {
+        return PackedSectionMembership.copyOf(Objects.requireNonNull(sectionKeys, "sectionKeys"));
+    }
+
     private void replaceSection(SectionKey key, SectionTriangleMesh mesh) {
         SectionTriangleMesh previous = sections.put(key, mesh);
         if (previous != null) {
@@ -270,6 +315,9 @@ public final class SectionMeshCache {
             cachedRenderableSectionCount += isRenderable ? 1 : -1;
         }
         boolean topologyChanged = knownResolvedSections.add(key);
+        if (topologyChanged) {
+            recordEntry(key, pendingResolvedEntries, pendingResolvedRetirements);
+        }
         if (isRenderable) {
             knownRenderableSections.add(key);
         } else {
@@ -277,6 +325,11 @@ public final class SectionMeshCache {
         }
         if (wasRenderable != isRenderable) {
             topologyChanged = true;
+            if (isRenderable) {
+                recordEntry(key, pendingRenderableEntries, pendingRenderableRetirements);
+            } else {
+                recordRetirement(key, pendingRenderableEntries, pendingRenderableRetirements);
+            }
         }
         if (topologyChanged) {
             knownTopologyRevision++;
@@ -297,8 +350,14 @@ public final class SectionMeshCache {
                 }
                 removedInBatch++;
             }
-            topologyChanged |= knownRenderableSections.remove(key);
-            topologyChanged |= knownResolvedSections.remove(key);
+            if (knownRenderableSections.remove(key)) {
+                topologyChanged = true;
+                recordRetirement(key, pendingRenderableEntries, pendingRenderableRetirements);
+            }
+            if (knownResolvedSections.remove(key)) {
+                topologyChanged = true;
+                recordRetirement(key, pendingResolvedEntries, pendingResolvedRetirements);
+            }
         }
         if (topologyChanged) {
             knownTopologyRevision++;
@@ -307,11 +366,46 @@ public final class SectionMeshCache {
     }
 
     private void publishRenderableSections() {
+        PackedSectionMembership previousRenderable = (PackedSectionMembership) publishedRenderableSections.sectionKeys();
+        PackedSectionMembership previousResolved =
+                (PackedSectionMembership) publishedRenderableSections.resolvedSectionKeys();
+        PackedSectionMembership nextRenderable = previousRenderable.withDelta(
+                pendingRenderableEntries,
+                pendingRenderableRetirements
+        );
+        PackedSectionMembership nextResolved = previousResolved.withDelta(
+                pendingResolvedEntries,
+                pendingResolvedRetirements
+        );
         publishedRenderableSections = new RenderableSectionsSnapshot(
                 knownTopologyRevision,
-                Set.copyOf(knownRenderableSections),
-                Set.copyOf(knownResolvedSections)
+                nextRenderable,
+                nextResolved
         );
+        pendingRenderableEntries.clear();
+        pendingRenderableRetirements.clear();
+        pendingResolvedEntries.clear();
+        pendingResolvedRetirements.clear();
+    }
+
+    private static void recordEntry(
+            SectionKey key,
+            Set<SectionKey> entries,
+            Set<SectionKey> retirements
+    ) {
+        if (!retirements.remove(key)) {
+            entries.add(key);
+        }
+    }
+
+    private static void recordRetirement(
+            SectionKey key,
+            Set<SectionKey> entries,
+            Set<SectionKey> retirements
+    ) {
+        if (!entries.remove(key)) {
+            retirements.add(key);
+        }
     }
 
     private int evictUntilWithinBudget(Set<SectionKey> protectedKeys) {
@@ -400,8 +494,11 @@ public final class SectionMeshCache {
             if (revision < 0L) {
                 throw new IllegalArgumentException("renderable section revision must not be negative");
             }
-            sectionKeys = Set.copyOf(Objects.requireNonNull(sectionKeys, "sectionKeys"));
-            resolvedSectionKeys = Set.copyOf(Objects.requireNonNull(resolvedSectionKeys, "resolvedSectionKeys"));
+            sectionKeys = PackedSectionMembership.copyOf(Objects.requireNonNull(sectionKeys, "sectionKeys"));
+            resolvedSectionKeys = PackedSectionMembership.copyOf(Objects.requireNonNull(
+                    resolvedSectionKeys,
+                    "resolvedSectionKeys"
+            ));
             if (!resolvedSectionKeys.containsAll(sectionKeys)) {
                 throw new IllegalArgumentException("renderable sections must be resolved");
             }

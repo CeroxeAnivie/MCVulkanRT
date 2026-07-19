@@ -1,7 +1,5 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
-import net.minecraft.core.SectionPos;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.bridge.MinecraftBridge;
 import top.ceroxe.mcvulkanrt.diagnostics.MinecraftGpuInteropProbe;
@@ -10,6 +8,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionGeometryCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMaterialCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshCache;
@@ -49,6 +48,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -79,7 +79,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
     private static final long INITIAL_PRESENTATION_LOGS = 4L;
     private static final long PRESENTATION_LOG_INTERVAL = 128L;
     /*
-     * A smoke configured for 1000+ FPS can execute thousands of frame-end
+     * A smoke configured for 500+ FPS can execute thousands of frame-end
      * callbacks per second.  FrameEndTiming is already retained continuously
      * in memory, so a per-128-frame text dump would measure the logger rather
      * than the renderer.  Keep the normal interactive cadence unchanged and
@@ -204,9 +204,39 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
         if (sceneDatabase.hasResidentSectionSources(requestedSectionKeys)) {
             return ForegroundReuseCoverage.RESIDENT_SOURCE;
         }
-        return sectionMeshCache.snapshotKnownRenderableSections().sectionKeys().containsAll(requestedSectionKeys)
+        return sectionMeshCache.snapshotKnownRenderableSections().resolvedSectionKeys().containsAll(requestedSectionKeys)
                 ? ForegroundReuseCoverage.RETAINED_RENDERER_OUTPUT
                 : ForegroundReuseCoverage.NONE;
+    }
+
+    /**
+     * Returns only sections missing both immutable CPU source and a completed
+     * renderer topology fact. Resolved empty/air sections count as completed:
+     * they intentionally have no renderable mesh but must not be re-extracted.
+     */
+    public Set<SectionKey> missingReusableForegroundSections(Set<SectionKey> requestedSectionKeys) {
+        Objects.requireNonNull(requestedSectionKeys, "requestedSectionKeys");
+        Set<SectionKey> resolved = sectionMeshCache.snapshotKnownRenderableSections().resolvedSectionKeys();
+        return sceneDatabase.missingResidentSectionSourcesWithoutResolvedOutput(requestedSectionKeys, resolved);
+    }
+
+    static Set<SectionKey> missingAfterResolvedOutput(
+            Set<SectionKey> missingSources,
+            Set<SectionKey> resolvedOutput
+    ) {
+        Objects.requireNonNull(missingSources, "missingSources");
+        Objects.requireNonNull(resolvedOutput, "resolvedOutput");
+        HashSet<SectionKey> missingBoth = null;
+        for (SectionKey key : missingSources) {
+            if (resolvedOutput.contains(key)) {
+                continue;
+            }
+            if (missingBoth == null) {
+                missingBoth = new HashSet<>();
+            }
+            missingBoth.add(key);
+        }
+        return missingBoth == null ? Set.of() : Set.copyOf(missingBoth);
     }
 
     public enum ForegroundReuseCoverage {
@@ -403,6 +433,10 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
     /** Immutable authoritative section transaction currently required for the first RT front. */
     public Set<SectionKey> bootstrapForegroundSectionKeys() {
         return foregroundSectionEpoch.frozenSectionKeys();
+    }
+
+    RendererViewState latestRendererViewForTest() {
+        return latestRendererView.get();
     }
 
     /**
@@ -695,6 +729,9 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
                     "presentationFailed"
             );
         }
+        if (!lateAcquirePresentation && sharedFrameSequence >= 0L) {
+            presentationBridge.stageFreshVisualPresentation(sharedFrameSequence);
+        }
         renderReplacementFrames.incrementAndGet();
         currentWorldRenderReplacementFrames.incrementAndGet();
         takeoverTelemetry.observeCompleteRtFrame();
@@ -724,7 +761,11 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
         if (frameStateSequence < 0L) {
             return false;
         }
-        return rtCore.presentToMinecraftVulkanTarget(mainRenderTarget, frameStateSequence);
+        boolean presented = rtCore.presentToMinecraftVulkanTarget(mainRenderTarget, frameStateSequence);
+        if (presented) {
+            presentationBridge.stageFreshVisualPresentation(frameStateSequence);
+        }
+        return presented;
     }
 
     private boolean tryRefreshRenderReplacementWithFreshSharedFrame(
@@ -771,6 +812,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
             maybeLogPresentation();
             return false;
         }
+        presentationBridge.stageFreshVisualPresentation(sharedFrameState.frameStateSequence());
         renderReplacementFrames.incrementAndGet();
         currentWorldRenderReplacementFrames.incrementAndGet();
         takeoverTelemetry.observeCompleteRtFrame();
@@ -800,22 +842,20 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
     private void advanceTerrainSuccessorAfterPresentation() {
         RendererViewState authorityView = latestRendererView.get();
         boolean residencyPublicationPending = sceneAuthority.hasUnpublishedTerrainResidency();
-        if (foregroundSectionEpoch.hasInFlightSuccessorGeneration()
-                || (!residencyPublicationPending
-                && foregroundSectionEpoch.successorAuthoritySettled(authorityView))) {
+        if (!residencyPublicationPending
+                && foregroundSectionEpoch.successorAuthoritySettled(authorityView)) {
             return;
         }
         /*
          * Residency deltas enter SceneDatabase immediately, but the complete
-         * 32-chunk authority is consumed only at this immutable transaction
-         * boundary. While a successor is in flight, rebuilding and sorting the
-         * same ~32K-key desired set cannot affect that frozen transaction.
+         * 32-chunk authority is consumed only at this transaction boundary.
+         * RtForegroundSectionEpoch keeps an in-flight successor immutable while
+         * it remains a subset of the latest authority, and supersedes it only
+         * when a newer authority proves that the old generation can no longer
+         * become the current camera-local publication.
          */
         if (residencyPublicationPending) {
             onObservedVisibleSections(latestRasterSectionObservation.get());
-            if (foregroundSectionEpoch.hasInFlightSuccessorGeneration()) {
-                return;
-            }
             authorityView = latestRendererView.get();
         }
         sceneDatabase.updateRetainedGenerationSectionPins(
@@ -937,6 +977,21 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
         );
     }
 
+    /**
+     * Dynamic scene observation is a producer lifetime, not a presentation-tail decision.
+     * Minecraft extracts entity facts before this frame can decide whether RT may cancel the
+     * vanilla world tail, so coupling capture to that later decision drops the entire world-model
+     * generation whenever terrain publication is temporarily advancing.
+     */
+    public boolean capturesDynamicWorldFacts() {
+        return renderReplacementEnabled();
+    }
+
+    /** Returns the immutable chunk-column coverage of the currently presented RT foreground. */
+    public boolean hasCommittedTerrainChunk(int chunkX, int chunkZ) {
+        return foregroundSectionEpoch.committedFrontContainsChunk(chunkX, chunkZ);
+    }
+
     public static boolean renderReplacementHasCommittedFrame(
             long acceptedReplacementFrames,
             boolean presentationBridgeHasPresentedFrame
@@ -1045,7 +1100,20 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
         }
 
         @Override public void logRtCoreUpdate() {
-            MCVulkanRT.LOGGER.info("rtcore frame update accepted: {}", rtCore.summary().asLogFragment());
+            /*
+             * The backend summary contains every cache, command pool, frame
+             * slot and descriptor. Formatting it on a periodic hot path built
+             * multi-megabyte transient strings and obscured the two facts an
+             * accepted-frame log must answer: can the scene produce a frame,
+             * and is frame dispatch advancing? Full state remains available in
+             * the bounded pipeline diagnostic/JFR evidence path.
+             */
+            MCVulkanRT.LOGGER.info(
+                    "rtcore frame update accepted: state={}, {}, {}",
+                    rtCore.state(),
+                    rtCore.sceneReadiness().asLogFragment(),
+                    rtCore.runtimeActivity().asLogFragment()
+            );
         }
 
         @Override public long nextObservedFrameEnd() { return observedFrameEnds.incrementAndGet(); }
@@ -1224,7 +1292,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
         foregroundSectionEpoch.observeExplicitWorldRemovals(
                 commitPlan.removedSections(),
                 commitPlan.unloadedChunks(),
-                sceneDatabase.ownershipSnapshot().removalProvenance()
+                sceneDatabase.removalProvenance()
         );
     }
 
@@ -1279,8 +1347,19 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
     ) {
         onObservedVisibleSections(RasterSectionObservation.capture(
                 rasterObservationRevisions.incrementAndGet(),
-                visibleSectionKeys,
-                drawableSectionKeys
+                PackedSectionMembership.canonicalDistinct(visibleSectionKeys),
+                PackedSectionMembership.canonicalDistinct(drawableSectionKeys)
+        ));
+    }
+
+    public void onObservedVisibleSections(
+            PackedSectionMembership visibleSections,
+            PackedSectionMembership drawableSections
+    ) {
+        onObservedVisibleSections(RasterSectionObservation.capture(
+                rasterObservationRevisions.incrementAndGet(),
+                visibleSections,
+                drawableSections
         ));
     }
 
@@ -1310,7 +1389,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
                  * lifecycle, which is the stable producer boundary for an RT
                  * persistent scene.
                 */
-                visibleSectionKeys,
+                observation.visibleMembership(),
                 stageStartNanos
         );
         visiblePublishTiming.recordCoverageObservation(
@@ -1331,7 +1410,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
         RendererViewState candidate = RendererViewState.minecraft(
                 previous.revision(),
                 updateLoop.latestFrameState(),
-                stableCoverageKeys
+                coverageDecision.membership()
         );
         if (RtTakeoverTimeline.edgeLoggingEnabled()) {
             visiblePublishTiming.recordViewDelta(previous, candidate);
@@ -1345,7 +1424,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
             RendererViewState next = RendererViewState.minecraft(
                     rendererViewRevisions.incrementAndGet(),
                     updateLoop.latestFrameState(),
-                    candidate.visibleSectionKeys()
+                    candidate.visibleSectionMembership()
             );
             latestRendererView.set(next);
         }
@@ -1436,19 +1515,32 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
      */
     static record RasterSectionObservation(
             long revision,
-            List<SectionKey> visibleSectionKeys,
-            List<SectionKey> drawableSectionKeys
+            PackedSectionMembership visibleMembership,
+            PackedSectionMembership drawableMembership
     ) {
         RasterSectionObservation {
             if (revision < 0L) {
                 throw new IllegalArgumentException("raster observation revision must be non-negative");
             }
-            visibleSectionKeys = List.copyOf(Objects.requireNonNull(visibleSectionKeys, "visibleSectionKeys"));
-            drawableSectionKeys = List.copyOf(Objects.requireNonNull(drawableSectionKeys, "drawableSectionKeys"));
+            Objects.requireNonNull(visibleMembership, "visibleMembership");
+            Objects.requireNonNull(drawableMembership, "drawableMembership");
+            if (!visibleMembership.containsAll(drawableMembership)) {
+                throw new IllegalArgumentException("drawable membership must be covered by visible membership");
+            }
         }
 
         static RasterSectionObservation empty() {
-            return new RasterSectionObservation(0L, List.of(), List.of());
+            return new RasterSectionObservation(
+                    0L, PackedSectionMembership.empty(), PackedSectionMembership.empty()
+            );
+        }
+
+        static RasterSectionObservation capture(
+                long revision,
+                PackedSectionMembership visibleMembership,
+                PackedSectionMembership drawableMembership
+        ) {
+            return new RasterSectionObservation(revision, visibleMembership, drawableMembership);
         }
 
         static RasterSectionObservation capture(
@@ -1456,7 +1548,19 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
                 List<SectionKey> visibleSectionKeys,
                 List<SectionKey> drawableSectionKeys
         ) {
-            return new RasterSectionObservation(revision, visibleSectionKeys, drawableSectionKeys);
+            return new RasterSectionObservation(
+                    revision,
+                    PackedSectionMembership.canonicalDistinct(visibleSectionKeys),
+                    PackedSectionMembership.canonicalDistinct(drawableSectionKeys)
+            );
+        }
+
+        List<SectionKey> visibleSectionKeys() {
+            return visibleMembership.orderedKeys();
+        }
+
+        List<SectionKey> drawableSectionKeys() {
+            return drawableMembership.orderedKeys();
         }
     }
 
@@ -1487,14 +1591,13 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
             return;
         }
         RendererViewState minecraftView = latestRendererView.get();
-        List<SectionKey> visible = minecraftView.visibleSectionKeys();
+        PackedSectionMembership visible = minecraftView.visibleSectionMembership();
         Set<SectionKey> committed = foregroundSectionEpoch.committedFrontSectionKeys();
         Set<SectionKey> priority = foregroundSectionEpoch.bootstrapPrioritySectionKeys(false);
         Set<SectionKey> renderable = sectionMeshCache.snapshotKnownRenderableSections().sectionKeys();
         Set<SectionKey> pendingCpu = updateLoop.snapshotPendingTerrainSectionKeys();
         RtCore.NativeTerrainOwnership nativeOwnership = rtCore.nativeTerrainOwnership();
         RtCore.SharedFrameState shared = rtCore.latestSharedFrameState();
-        LongOpenHashSet visiblePackedSections = packedSectionSet(visible);
         MCVulkanRT.LOGGER.warn(
                 "rt successor generation evidence: recorderEnabled={}, replacementFrames={}, committedFrame={}, viewRevision={}, visible={}, committed={}@{}, buildTarget={}@{}, resolvedEmpty={}, residentSections={}/{}, renderable={}/{}, pendingCpu={}/{}, native{authority={}/{}, source={}/{}, queued={}/{}, recording={}/{}, gpu={}/{}, active={}/{}, bound={}/{}}, shared{available={}, frame={}, viewRevision={}, sections={}/{}}",
                 RtSceneCausalityRecorder.enabled(),
@@ -1509,35 +1612,29 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
                 foregroundSectionEpoch.resolvedEmptySuccessorSectionCount(),
                 sceneDatabase.residentSectionCount(),
                 sceneDatabase.residentSectionCapacityLimit(),
-                overlapCount(visiblePackedSections, renderable), renderable.size(),
-                overlapCount(visiblePackedSections, pendingCpu), pendingCpu.size(),
-                overlapCount(visiblePackedSections, nativeOwnership.authoritativeForegroundSectionKeys()),
+                overlapCount(visible, renderable), renderable.size(),
+                overlapCount(visible, pendingCpu), pendingCpu.size(),
+                overlapCount(visible, nativeOwnership.authoritativeForegroundSectionKeys()),
                 nativeOwnership.authoritativeForegroundSectionKeys().size(),
-                overlapCount(visiblePackedSections, nativeOwnership.sourceSectionKeys()), nativeOwnership.sourceSectionKeys().size(),
-                overlapCount(visiblePackedSections, nativeOwnership.queuedSectionKeys()), nativeOwnership.queuedSectionKeys().size(),
-                overlapCount(visiblePackedSections, nativeOwnership.recordingSectionKeys()), nativeOwnership.recordingSectionKeys().size(),
-                overlapCount(visiblePackedSections, nativeOwnership.gpuInFlightSectionKeys()), nativeOwnership.gpuInFlightSectionKeys().size(),
-                overlapCount(visiblePackedSections, nativeOwnership.activeSectionKeys()), nativeOwnership.activeSectionKeys().size(),
-                overlapCount(visiblePackedSections, nativeOwnership.boundSectionKeys()), nativeOwnership.boundSectionKeys().size(),
+                overlapCount(visible, nativeOwnership.sourceSectionKeys()), nativeOwnership.sourceSectionKeys().size(),
+                overlapCount(visible, nativeOwnership.queuedSectionKeys()), nativeOwnership.queuedSectionKeys().size(),
+                overlapCount(visible, nativeOwnership.recordingSectionKeys()), nativeOwnership.recordingSectionKeys().size(),
+                overlapCount(visible, nativeOwnership.gpuInFlightSectionKeys()), nativeOwnership.gpuInFlightSectionKeys().size(),
+                overlapCount(visible, nativeOwnership.activeSectionKeys()), nativeOwnership.activeSectionKeys().size(),
+                overlapCount(visible, nativeOwnership.boundSectionKeys()), nativeOwnership.boundSectionKeys().size(),
                 shared.available(),
                 shared.frameStateSequence(),
                 shared.viewState().revision(),
-                overlapCount(visiblePackedSections, shared.sectionKeys()), shared.sectionKeys().size()
+                overlapCount(visible, shared.sectionKeys()), shared.sectionKeys().size()
         );
     }
 
-    private static LongOpenHashSet packedSectionSet(Iterable<SectionKey> sectionKeys) {
-        LongOpenHashSet packed = new LongOpenHashSet();
-        for (SectionKey key : sectionKeys) {
-            packed.add(SectionPos.asLong(key.x(), key.y(), key.z()));
-        }
-        return packed;
-    }
-
-    private static int overlapCount(LongOpenHashSet requiredPackedSections, Set<SectionKey> available) {
+    static int overlapCount(PackedSectionMembership requiredSections, Set<SectionKey> available) {
+        Objects.requireNonNull(requiredSections, "requiredSections");
+        Objects.requireNonNull(available, "available");
         int matches = 0;
         for (SectionKey key : available) {
-            if (requiredPackedSections.contains(SectionPos.asLong(key.x(), key.y(), key.z()))) {
+            if (requiredSections.contains(key)) {
                 matches++;
             }
         }
@@ -1710,13 +1807,22 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
 
         Set<SectionKey> requestedSections = activeRtBuildSectionKeys();
         RtCore.NativeTerrainOwnership nativeOwnership = rtCore.nativeTerrainOwnership();
-        Set<SectionKey> nativeOwnedSections = nativeOwnedTerrainSections(nativeOwnership);
         sectionMeshCache.releaseTransferredToRt(nativeOwnership.activeSectionKeys());
+        /*
+         * The native view and the foreground scheduler now share the same immutable authority
+         * publication. Matching identity proves that normal admission already owns this complete
+         * target; running the repair scanner would only rediscover that every requested section is
+         * accounted for. This is the steady-state path, so it must remain allocation- and scan-free.
+         */
+        if (nativeOwnership.authoritativeForegroundSectionKeys() == requestedSections) {
+            rtMeshBackfillSubmitted.clear();
+            return null;
+        }
         rtMeshBackfillSubmitted.retainAll(requestedSections);
-        rtMeshBackfillSubmitted.removeAll(nativeOwnedSections);
+        rtMeshBackfillSubmitted.removeIf(nativeOwnership::ownsSection);
         Set<SectionKey> missingNativeOwnership = missingNativeTerrainSections(
                 requestedSections,
-                nativeOwnedSections,
+                nativeOwnership::ownsSection,
                 updateLoop.snapshotPendingTerrainSectionKeys(),
                 rtMeshBackfillSubmitted
         );
@@ -1725,7 +1831,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
         }
 
         SectionMeshCache.BackfillBatch backfill = sectionMeshCache.snapshotRenderableBackfill(
-                nativeOwnedSections,
+                nativeOwnership::ownsSection,
                 requestedSections,
                 RT_MESH_BACKFILL_MAX_SECTIONS_PER_FRAME,
                 RT_MESH_BACKFILL_MAX_BYTES_PER_FRAME
@@ -1767,18 +1873,6 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
         );
     }
 
-    static Set<SectionKey> nativeOwnedTerrainSections(RtCore.NativeTerrainOwnership ownership) {
-        Objects.requireNonNull(ownership, "native terrain ownership");
-        Set<SectionKey> owned = new LinkedHashSet<>();
-        owned.addAll(ownership.sourceSectionKeys());
-        owned.addAll(ownership.queuedSectionKeys());
-        owned.addAll(ownership.recordingSectionKeys());
-        owned.addAll(ownership.gpuInFlightSectionKeys());
-        owned.addAll(ownership.activeSectionKeys());
-        owned.addAll(ownership.boundSectionKeys());
-        return Set.copyOf(owned);
-    }
-
     static Set<SectionKey> missingNativeTerrainSections(
             Set<SectionKey> requestedSections,
             Set<SectionKey> nativeOwnedSections
@@ -1796,13 +1890,27 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
             Set<SectionKey> pendingRendererSections,
             Set<SectionKey> submittedSections
     ) {
+        return missingNativeTerrainSections(
+                requestedSections,
+                nativeOwnedSections::contains,
+                pendingRendererSections,
+                submittedSections
+        );
+    }
+
+    static Set<SectionKey> missingNativeTerrainSections(
+            Set<SectionKey> requestedSections,
+            Predicate<SectionKey> nativeOwnsSection,
+            Set<SectionKey> pendingRendererSections,
+            Set<SectionKey> submittedSections
+    ) {
         Objects.requireNonNull(requestedSections, "requested sections");
-        Objects.requireNonNull(nativeOwnedSections, "native owned sections");
+        Objects.requireNonNull(nativeOwnsSection, "native owns section");
         Objects.requireNonNull(pendingRendererSections, "pending renderer sections");
         Objects.requireNonNull(submittedSections, "submitted sections");
         Set<SectionKey> missing = new LinkedHashSet<>();
         for (SectionKey requestedSection : requestedSections) {
-            if (!nativeOwnedSections.contains(requestedSection)
+            if (!nativeOwnsSection.test(requestedSection)
                     && !pendingRendererSections.contains(requestedSection)
                     && !submittedSections.contains(requestedSection)) {
                 missing.add(requestedSection);
@@ -2006,9 +2114,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
             if (nextFrameEnd % RTCORE_UPDATE_LOG_INTERVAL != 0L) {
                 return false;
             }
-            String backendSummary = rtCore.summary().backendSummary();
-            return backendSummary.contains("pendingSections=")
-                    && !backendSummary.contains("pendingSections=0");
+            return rtCore.sceneReadiness().hasPendingRtBuilds();
         }
 
         RendererFrameCommitPlan commitPlan = update.commitPlan();
@@ -2428,12 +2534,14 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
                 readinessSnapshot.readiness(),
                 readinessSnapshot.backlog()
         );
+        RendererUpdateLoop.PendingTerrainMetadata pendingTerrain =
+                updateLoop.snapshotPendingTerrainMetadata();
         RtScenePresentationGate.Decision candidateDecision = foregroundSectionEpoch.evaluatePresentationFrame(
                 updateLoop.latestFrameState(),
                 sectionMeshCache,
-                updateLoop.snapshotPendingTerrainSectionKeys(),
-                updateLoop.snapshotPendingTerrainSectionRevisions(),
-                updateLoop.snapshotPendingTerrainSectionSourceFlags(),
+                pendingTerrain.sectionKeys(),
+                pendingTerrain.revisions(),
+                pendingTerrain.sourceFlags(),
                 sharedFrameState,
                 readinessSnapshot.readiness()
         );
