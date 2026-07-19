@@ -81,7 +81,12 @@ public final class VulkanPresentScheduler {
             synchronized (LOCK) {
                 scheduler = SCHEDULERS.computeIfAbsent(surface, Scheduler::create);
             }
-            return scheduler.enqueue();
+            long stagedVisualSequence = VulkanSurfaceFrameTransaction.stagedVisualSequence();
+            boolean enqueued = scheduler.enqueue(stagedVisualSequence);
+            if (enqueued) {
+                VulkanSurfaceFrameTransaction.markStagedVisualSequenceQueued(stagedVisualSequence);
+            }
+            return enqueued;
         } catch (RuntimeException | LinkageError exception) {
             MCVulkanRT.LOGGER.warn("rt Vulkan async present unavailable; preserving Minecraft synchronous present", exception);
             return false;
@@ -234,7 +239,7 @@ public final class VulkanPresentScheduler {
             return new Scheduler(surface, dedicatedQueue, semaphores.length);
         }
 
-        boolean enqueue() {
+        boolean enqueue(long stagedVisualSequence) {
             if (!accepting.get() || closed.get()) {
                 return false;
             }
@@ -254,7 +259,13 @@ public final class VulkanPresentScheduler {
                 );
                 return false;
             }
-            PresentToken token = new PresentToken(sequence, swapchain, imageIndex, semaphores[imageIndex]);
+            PresentToken token = new PresentToken(
+                    sequence,
+                    swapchain,
+                    imageIndex,
+                    semaphores[imageIndex],
+                    stagedVisualSequence
+            );
             if (!pending.offer(token)) {
                 imageLedger.reacquireImage(imageIndex);
                 rejectedFull.incrementAndGet();
@@ -357,6 +368,7 @@ public final class VulkanPresentScheduler {
                     } else if (result != VK10.VK_SUCCESS) {
                         throw new IllegalStateException("vkQueuePresentKHR failed with VkResult=" + result);
                     }
+                    confirmVisualPresentationForResult(result, token.visualSequence());
                 } catch (RuntimeException | LinkageError exception) {
                     failures.incrementAndGet();
                     publishSurfaceFailure("async present failure: " + exception.getMessage());
@@ -419,9 +431,23 @@ public final class VulkanPresentScheduler {
         }
     }
 
-    private record PresentToken(long sequence, long swapchain, int imageIndex, long waitSemaphore) {
+    static boolean confirmVisualPresentationForResult(int result, long visualSequence) {
+        if (result != VK10.VK_SUCCESS && result != KHRSwapchain.VK_SUBOPTIMAL_KHR) {
+            return false;
+        }
+        return VulkanSurfaceFrameTransaction.confirmQueuedWsiPresentation(visualSequence);
+    }
+
+    private record PresentToken(
+            long sequence,
+            long swapchain,
+            int imageIndex,
+            long waitSemaphore,
+            long visualSequence
+    ) {
         private PresentToken {
-            if (sequence <= 0L || swapchain == 0L || imageIndex < 0 || waitSemaphore == 0L) {
+            if (sequence <= 0L || swapchain == 0L || imageIndex < 0 || waitSemaphore == 0L
+                    || visualSequence < -1L) {
                 throw new IllegalArgumentException("invalid Vulkan present token");
             }
         }

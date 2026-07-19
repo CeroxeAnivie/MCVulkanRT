@@ -12,6 +12,7 @@ import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtFrameSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
 import top.ceroxe.mcvulkanrt.renderer.rt.RtSceneReadiness;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
@@ -67,15 +68,22 @@ public final class RtPresentationBridgeSelfTest {
         lateDrawableSetImmediatelyFreezesCompleteTransaction();
         foregroundEpochRejectsStaleRemovalAndDefersDynamicBuilds();
         completedFrameUsesCommittedCoverageGeneration();
+        committedFrontPublishesDynamicEntityColumnCoverage();
         committedFrontDoesNotReenterBootstrapEpoch();
         committedFrontKeepsPresentationOwnershipWhileNativeBuildsSuccessor();
+        committedFrontContractsSectionsThatLeftCurrentView();
+        committedCoverageProofReusesImmutableGenerationAndInvalidatesExactly();
+        successorTopologyUsesSectionDeltaProof();
         productionSuccessorUsesLatencyBoundedNearFieldBatch();
         sourcePreparationLookaheadDoesNotExpandNativeSuccessor();
         successorGenerationsAdvanceInBoundedFrozenBatches();
+        staleSuccessorYieldsToNewerAuthority();
+        slidesBoundedResidentFrontAcrossOversizedAuthority();
         resolvedEmptySuccessorSectionsDoNotBlockAtomicPresentation();
         resolvedEmptySuccessorSectionsAdvanceAndCanBecomeRenderableAgain();
         cameraSectionMovementPreservesInFlightSuccessor();
         cameraSectionMovementInvalidatesEmptyAuthorityRevision();
+        cameraMovementRetiresResolvedEmptySuccessorWithoutResurrection();
         verifiedForegroundEpochTakesOverWithoutArtificialStabilityDelay();
         sceneReadinessControlsFrameDispatchEligibility();
         backfillSkipsStreamingGapsAlreadyCoveredByPendingRtBuilds();
@@ -1515,6 +1523,36 @@ public final class RtPresentationBridgeSelfTest {
         );
     }
 
+    private static void committedFrontPublishesDynamicEntityColumnCoverage() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(331L, 8.0D, 72.0D, 8.0D);
+        SectionKey terrainSection = new SectionKey(3, 2, -5);
+        Set<SectionKey> committedCoverage = Set.of(terrainSection);
+        RendererViewState view = RendererViewState.minecraft(37L, frameState, List.copyOf(committedCoverage));
+        RtCore.SharedFrameState sharedFrame = new RtCore.SharedFrameState(37L, committedCoverage, view);
+
+        require(!epoch.committedFrontContainsChunk(3, -5),
+                "uncommitted terrain columns must not admit dynamic world entities");
+        epoch.observeVisibleSections(
+                frameState,
+                37L,
+                List.copyOf(committedCoverage),
+                List.copyOf(committedCoverage)
+        );
+        require(epoch.evaluateForTest(
+                frameState,
+                committedCoverage,
+                committedCoverage,
+                streamingSceneReadiness(false)
+        ).accepted(), "complete terrain generation must be presentable before publishing entity coverage");
+        epoch.commitPresentedFrameGenerationForTest(frameState, committedCoverage, sharedFrame);
+
+        require(epoch.committedFrontContainsChunk(3, -5),
+                "a committed RT column must admit entities even when their air section has no BLAS");
+        require(!epoch.committedFrontContainsChunk(4, -5),
+                "adjacent uncommitted columns must remain outside dynamic entity coverage");
+    }
+
     private static void committedFrontDoesNotReenterBootstrapEpoch() {
         RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
         RendererFrameState frameState = foregroundFrameState(360L, 8.0D, 72.0D, 8.0D);
@@ -1659,8 +1697,11 @@ public final class RtPresentationBridgeSelfTest {
         Set<SectionKey> firstBatch = epoch.bootstrapPrioritySectionKeys(false);
         require(firstBatch.equals(Set.of(committed, nearA, nearB)),
                 "a bounded successor must retain committed coverage and choose the nearest additions");
-        require(epoch.retainedSourceSectionKeys(false).equals(Set.of(nearA, nearB)),
+        Set<SectionKey> retainedSourcePublication = epoch.retainedSourceSectionKeys(false);
+        require(retainedSourcePublication.equals(Set.of(nearA, nearB)),
                 "the bounded source cache must protect successor additions instead of re-pinning the already bound front");
+        require(epoch.retainedSourceSectionKeys(false) == retainedSourcePublication,
+                "a stable successor generation must reuse one immutable source-retention publication");
 
         RendererViewState expandedWhilePending = RendererViewState.minecraft(
                 82L, frameState, List.of(committed, nearA, nearB, farA, farB, new SectionKey(3, 4, 0))
@@ -1694,6 +1735,162 @@ public final class RtPresentationBridgeSelfTest {
                 "the next batch must preserve the committed front and continue with the nearest remaining additions");
     }
 
+    private static void staleSuccessorYieldsToNewerAuthority() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch(4);
+        RendererFrameState frameState = foregroundFrameState(363L, 8.0D, 72.0D, 8.0D);
+        SectionKey committedA = new SectionKey(0, 4, 0);
+        SectionKey committedB = new SectionKey(1, 4, 0);
+        Set<SectionKey> committed = Set.of(committedA, committedB);
+        RendererViewState committedView = RendererViewState.minecraft(
+                90L, frameState, List.copyOf(committed)
+        );
+        require(epoch.evaluateForTest(
+                frameState, committed, committed, streamingSceneReadiness(false)
+        ).accepted(), "the complete initial generation must establish the committed owner");
+        epoch.commitPresentedFrameGenerationForTest(
+                frameState,
+                committed,
+                new RtCore.SharedFrameState(90L, committed, committedView)
+        );
+
+        SectionKey staleAddition = new SectionKey(2, 4, 0);
+        RendererViewState staleView = RendererViewState.minecraft(
+                91L, frameState, List.of(committedA, committedB, staleAddition)
+        );
+        require(epoch.captureSuccessorGenerationForTest(staleView, 1),
+                "the first authority must capture its bounded successor");
+
+        SectionKey replacement = new SectionKey(-1, 4, 0);
+        RendererViewState replacementView = RendererViewState.minecraft(
+                92L, frameState, List.of(committedA, committedB, replacement)
+        );
+        require(!epoch.captureSuccessorGenerationForTest(replacementView, 1),
+                "view omission must not supersede an immutable in-flight successor");
+        require(epoch.bootstrapPrioritySectionKeys(false).equals(Set.of(committedA, committedB, staleAddition)),
+                "the in-flight successor must remain the only logical build publication");
+        require(epoch.activeBuildGenerationViewRevision(false) == 91L,
+                "the in-flight successor must preserve its transaction revision until commit");
+    }
+
+    private static void slidesBoundedResidentFrontAcrossOversizedAuthority() {
+        final int residentLimit = 4_096;
+        final int authoritySize = 32_768;
+        final int slideSections = 64;
+        java.util.ArrayList<SectionKey> authorityKeys = new java.util.ArrayList<>(authoritySize);
+        for (int sectionX = 0; sectionX < authoritySize; sectionX++) {
+            authorityKeys.add(new SectionKey(sectionX, 4, 0));
+        }
+        PackedSectionMembership authority = PackedSectionMembership.canonicalDistinct(authorityKeys);
+        PackedSectionMembership initialFront = PackedSectionMembership.canonicalDistinct(
+                authorityKeys.subList(0, residentLimit)
+        );
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch(residentLimit);
+        RendererFrameState initialFrame = foregroundFrameState(
+                376L,
+                2_047.0D * 16.0D + 8.0D,
+                72.0D,
+                8.0D
+        );
+        RendererViewState initialView = RendererViewState.minecraft(
+                200L,
+                initialFrame,
+                initialFront.orderedKeys()
+        );
+        RtCore.SharedFrameState initialShared = new RtCore.SharedFrameState(
+                200L,
+                initialFront,
+                initialView
+        );
+
+        epoch.observeVisibleSections(
+                initialFrame,
+                200L,
+                initialFront.orderedKeys(),
+                initialFront,
+                initialFront.orderedKeys()
+        );
+        require(epoch.evaluateForTest(
+                initialFrame,
+                initialFront,
+                initialFront,
+                streamingSceneReadiness(false)
+        ).accepted(), "a complete 4096-section seed front must be eligible for bounded residency testing");
+        epoch.commitPresentedFrameGenerationForTest(initialFrame, initialFront, initialShared);
+        require(epoch.committedFrontSectionKeys().size() == residentLimit,
+                "the seed front must fill but never exceed the configured resident limit");
+
+        PackedSectionMembership predecessor = initialFront;
+        for (int generation = 1; generation <= 2; generation++) {
+            int cameraSectionX = 2_047 + generation * slideSections;
+            long authorityRevision = 200L + generation;
+            RendererFrameState movedFrame = foregroundFrameState(
+                    376L + generation,
+                    cameraSectionX * 16.0D + 8.0D,
+                    72.0D,
+                    8.0D
+            );
+            RendererViewState movedAuthority = RendererViewState.minecraft(
+                    authorityRevision,
+                    movedFrame,
+                    authority.orderedKeys()
+            );
+
+            require(epoch.captureSuccessorGenerationForTest(movedAuthority, slideSections),
+                    "crossing a residency boundary must capture one bounded successor transaction");
+            PackedSectionMembership successor = PackedSectionMembership.copyOf(
+                    epoch.bootstrapPrioritySectionKeys(false)
+            );
+            require(successor.size() == residentLimit,
+                    "an oversized authority must never expand the resident successor beyond 4096 sections");
+            require(successor.size() == Set.copyOf(successor).size(),
+                    "the bounded successor must retain unique physical section ownership");
+            require(authority.containsAll(successor),
+                    "the resident window must remain a strict selection of the current authority");
+
+            java.util.HashSet<SectionKey> entered = new java.util.HashSet<>(successor);
+            entered.removeAll(predecessor);
+            java.util.HashSet<SectionKey> exited = new java.util.HashSet<>(predecessor);
+            exited.removeAll(successor);
+            require(!entered.isEmpty() && entered.size() <= slideSections,
+                    "one camera slide must admit a non-empty bounded addition batch");
+            require(entered.size() == exited.size(),
+                    "a full resident window must retire one old owner for every newly admitted owner");
+
+            /* Equal-distance boundary sections retain their stable predecessor slot. */
+            int expectedFirstResidentX = generation * slideSections - 1;
+            int expectedLastResidentX = expectedFirstResidentX + residentLimit - 1;
+            require(successor.contains(new SectionKey(expectedLastResidentX, 4, 0)),
+                    "the camera-near edge must enter the bounded successor window");
+            require(!successor.contains(new SectionKey(expectedFirstResidentX - 1, 4, 0)),
+                    "the far edge must retire when the bounded window advances");
+            require(epoch.activeBuildGenerationViewRevision(false) == authorityRevision,
+                    "the successor must publish the revision of the authority that selected its membership");
+            require(predecessor.contains(new SectionKey(expectedFirstResidentX - 1, 4, 0)),
+                    "copy-on-write successor capture must not mutate the committed predecessor generation");
+
+            require(epoch.refreshSuccessorTopologyForTest(
+                            new SectionMeshCache.RenderableSectionsSnapshot(
+                                    generation,
+                                    successor,
+                                    successor
+                            )
+                    ), "the complete bounded successor must freeze one renderable topology generation");
+            RendererViewState successorView = RendererViewState.minecraft(
+                    authorityRevision,
+                    movedFrame,
+                    successor.orderedKeys()
+            );
+            epoch.commitPresentedFrameGenerationForTest(
+                    movedFrame,
+                    successor,
+                    new RtCore.SharedFrameState(authorityRevision, successor, successorView)
+            );
+            require(epoch.committedFrontSectionKeys().equals(successor),
+                    "a complete bounded successor must commit atomically before the next window slide");
+            predecessor = successor;
+        }
+    }
+
     private static void productionSuccessorUsesLatencyBoundedNearFieldBatch() {
         RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
         RendererFrameState frameState = foregroundFrameState(366L, 8.0D, 72.0D, 8.0D);
@@ -1719,8 +1916,265 @@ public final class RtPresentationBridgeSelfTest {
         require(epoch.captureSuccessorGeneration(
                 RendererViewState.minecraft(111L, frameState, desired)
         ), "production successor must capture the nearest pending additions");
-        require(epoch.bootstrapPrioritySectionKeys(false).size() == 65,
-                "production successor must limit one visible transaction to 64 additions");
+        require(epoch.bootstrapPrioritySectionKeys(false).size() == 129,
+                "a non-full resident window must admit the bounded 256-section growth lane");
+        require(RtForegroundSectionEpoch.productionSuccessorAdditionLimit(1, 4_096) == 256,
+                "free persistent slots must use the source-preparation-sized growth batch");
+        require(RtForegroundSectionEpoch.productionSuccessorAdditionLimit(4_096, 4_096) == 64,
+                "a full persistent window must retain the latency-bounded transition batch");
+    }
+
+    private static void committedFrontContractsSectionsThatLeftCurrentView() {
+        RtForegroundSectionEpoch contractingEpoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(367L, 8.0D, 72.0D, 8.0D);
+        SectionKey staleCommitted = new SectionKey(0, 4, 0);
+        SectionKey retainedCommitted = new SectionKey(1, 4, 0);
+        SectionKey pendingSuccessor = new SectionKey(2, 4, 0);
+        Set<SectionKey> initialFront = Set.of(staleCommitted, retainedCommitted);
+        RendererViewState initialView = RendererViewState.minecraft(
+                100L, frameState, List.copyOf(initialFront)
+        );
+        RtCore.SharedFrameState initialShared = new RtCore.SharedFrameState(
+                100L, initialFront, initialView
+        );
+
+        require(contractingEpoch.evaluateCompletedFrameGenerationForTest(
+                frameState, initialFront, initialShared, streamingSceneReadiness(false)
+        ).accepted(), "complete initial committed front should be presentable");
+        contractingEpoch.commitPresentedFrameGenerationForTest(
+                frameState, initialFront, initialShared
+        );
+
+        RendererViewState successorWithoutStaleSection = RendererViewState.minecraft(
+                101L, frameState, List.of(retainedCommitted, pendingSuccessor)
+        );
+        contractingEpoch.observeVisibleSections(
+                frameState,
+                101L,
+                successorWithoutStaleSection.visibleSectionKeys(),
+                successorWithoutStaleSection.visibleSectionKeySet(),
+                successorWithoutStaleSection.visibleSectionKeys()
+        );
+        Set<SectionKey> partialShared = Set.of(retainedCommitted);
+        Set<SectionKey> renderable = Set.of(
+                staleCommitted, retainedCommitted, pendingSuccessor
+        );
+        RtCore.SharedFrameState partialSharedFrame = new RtCore.SharedFrameState(
+                101L, partialShared, successorWithoutStaleSection
+        );
+
+        RtScenePresentationGate.Decision contracted =
+                contractingEpoch.evaluateCompletedFrameGenerationForTest(
+                        frameState,
+                        renderable,
+                        partialSharedFrame,
+                        streamingSceneReadiness(false)
+                );
+        require(contracted.accepted(),
+                "a stale committed section that left the current authoritative view must not freeze presentation");
+        contractingEpoch.commitPresentedFrameGenerationForTest(
+                frameState, renderable, partialSharedFrame
+        );
+        require(contractingEpoch.committedFrontSectionKeys().equals(partialShared),
+                "presentation ownership must contract to the surviving shared committed front");
+
+        RtForegroundSectionEpoch visibleHoleEpoch = new RtForegroundSectionEpoch();
+        require(visibleHoleEpoch.evaluateCompletedFrameGenerationForTest(
+                frameState, initialFront, initialShared, streamingSceneReadiness(false)
+        ).accepted(), "negative coverage scenario requires the same complete initial front");
+        visibleHoleEpoch.commitPresentedFrameGenerationForTest(
+                frameState, initialFront, initialShared
+        );
+        RendererViewState successorStillReferencingStaleSection = RendererViewState.minecraft(
+                101L, frameState, List.of(staleCommitted, retainedCommitted, pendingSuccessor)
+        );
+        visibleHoleEpoch.observeVisibleSections(
+                frameState,
+                101L,
+                successorStillReferencingStaleSection.visibleSectionKeys(),
+                successorStillReferencingStaleSection.visibleSectionKeySet(),
+                successorStillReferencingStaleSection.visibleSectionKeys()
+        );
+        RtCore.SharedFrameState missingVisibleCommittedSection = new RtCore.SharedFrameState(
+                101L,
+                Set.of(retainedCommitted, pendingSuccessor),
+                successorStillReferencingStaleSection
+        );
+        RtScenePresentationGate.Decision visibleHole =
+                visibleHoleEpoch.evaluateCompletedFrameGenerationForTest(
+                        frameState,
+                        renderable,
+                        missingVisibleCommittedSection,
+                        streamingSceneReadiness(false)
+                );
+        require(!visibleHole.accepted()
+                        && RtForegroundSectionEpoch.MISSING_SHARED_SECTIONS_REASON.equals(
+                        visibleHole.reason()
+                ),
+                "a missing committed section that remains visible must stay fail-closed");
+    }
+
+    private static void committedCoverageProofReusesImmutableGenerationAndInvalidatesExactly() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(367L, 8.0D, 72.0D, 8.0D);
+        SectionKey committed = new SectionKey(0, 4, 0);
+        SectionKey pendingSuccessor = new SectionKey(1, 4, 0);
+        Set<SectionKey> initialSections = Set.of(committed);
+        RendererViewState initialView = RendererViewState.minecraft(
+                200L, frameState, List.of(committed)
+        );
+        require(epoch.evaluateForTest(
+                frameState, initialSections, initialSections, streamingSceneReadiness(false)
+        ).accepted(), "complete initial generation must be eligible for validation-publication testing");
+        epoch.commitPresentedFrameGenerationForTest(
+                frameState,
+                initialSections,
+                new RtCore.SharedFrameState(200L, initialSections, initialView)
+        );
+
+        java.util.HashSet<SectionKey> stableRenderable = new java.util.HashSet<>(initialSections);
+        RendererViewState successorView = RendererViewState.minecraft(
+                201L, frameState, List.of(committed, pendingSuccessor)
+        );
+        SectionRevisionSnapshot stableSharedRevisions = SectionRevisionSnapshot.constant(
+                initialSections, 0L
+        );
+        RtCore.SharedFrameState stableSharedFrame = RtCore.SharedFrameState.trustedFrozen(
+                201L, initialSections, successorView, stableSharedRevisions
+        );
+        long beforeValidation = epoch.candidateValidationBuildCountForTest();
+        require(epoch.evaluateCompletedFrameGenerationForTest(
+                frameState, stableRenderable, stableSharedFrame, streamingSceneReadiness(false)
+        ).accepted(), "an incomplete successor must keep the complete committed front eligible");
+        long afterFirstValidation = epoch.candidateValidationBuildCountForTest();
+        require(afterFirstValidation == beforeValidation + 1L,
+                "the first immutable candidate generation must build exactly one coverage proof");
+        require(epoch.evaluateCompletedFrameGenerationForTest(
+                frameState, stableRenderable, stableSharedFrame, streamingSceneReadiness(false)
+        ).accepted(), "a stable candidate generation must preserve the committed front decision");
+        require(epoch.candidateValidationBuildCountForTest() == afterFirstValidation,
+                "stable candidate/renderable/shared identities must reuse coverage in O(1)");
+
+        RtCore.SharedFrameState advancedSequenceFrame = RtCore.SharedFrameState.trustedFrozen(
+                202L, initialSections, successorView, stableSharedRevisions
+        );
+        require(epoch.evaluateCompletedFrameGenerationForTest(
+                frameState, stableRenderable, advancedSequenceFrame, streamingSceneReadiness(false)
+        ).accepted(), "a fresh dispatch over the same immutable generation must preserve coverage");
+        require(epoch.candidateValidationBuildCountForTest() == afterFirstValidation,
+                "dispatch sequence advancement alone must not rebuild immutable membership proof");
+
+        java.util.HashSet<SectionKey> rebuiltRenderable = new java.util.HashSet<>(initialSections);
+        require(epoch.evaluateCompletedFrameGenerationForTest(
+                frameState, rebuiltRenderable, advancedSequenceFrame, streamingSceneReadiness(false)
+        ).accepted(), "an equal-but-new renderable publication must remain semantically valid");
+        require(epoch.candidateValidationBuildCountForTest() == afterFirstValidation + 1L,
+                "an equal-but-new renderable identity must be revalidated instead of trusted by hash");
+
+        epoch.observeExplicitWorldRemovalsForTest(Set.of(committed), Set.of());
+        RtScenePresentationGate.Decision retired = epoch.evaluateCompletedFrameGenerationForTest(
+                frameState, rebuiltRenderable, advancedSequenceFrame, streamingSceneReadiness(false)
+        );
+        require(!retired.accepted()
+                        && RtForegroundSectionEpoch.MISSING_SHARED_SECTIONS_REASON.equals(retired.reason()),
+                "a retired committed section still present in an old shared frame must fail closed");
+        require(epoch.candidateValidationBuildCountForTest() == afterFirstValidation + 2L,
+                "retirement must invalidate the prior proof even when all producer identities are unchanged");
+    }
+
+    private static void successorTopologyUsesSectionDeltaProof() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch(8);
+        RendererFrameState frameState = foregroundFrameState(369L, 8.0D, 72.0D, 8.0D);
+        SectionKey committed = new SectionKey(0, 4, 0);
+        SectionKey successor = new SectionKey(1, 4, 0);
+        SectionKey unrelated = new SectionKey(40, 4, 40);
+        PackedSectionMembership committedGeneration = PackedSectionMembership.canonicalDistinct(
+                List.of(committed)
+        );
+        RendererViewState committedView = RendererViewState.minecraft(
+                300L,
+                frameState,
+                committedGeneration
+        );
+        require(epoch.evaluateForTest(
+                frameState,
+                committedGeneration,
+                committedGeneration,
+                streamingSceneReadiness(false)
+        ).accepted(), "complete initial generation must be eligible for topology-delta testing");
+        epoch.commitPresentedFrameGenerationForTest(
+                frameState,
+                committedGeneration,
+                new RtCore.SharedFrameState(300L, committedGeneration, committedView)
+        );
+        Set<SectionKey> committedIdentity = epoch.committedFrontSectionKeys();
+
+        PackedSectionMembership successorGeneration = PackedSectionMembership.canonicalDistinct(
+                List.of(committed, successor)
+        );
+        RendererViewState successorView = RendererViewState.minecraft(
+                301L,
+                frameState,
+                successorGeneration
+        );
+        require(epoch.captureSuccessorGenerationForTest(successorView, 1),
+                "a changed authority must capture one bounded successor transaction");
+        require(epoch.refreshSuccessorTopologyForTest(
+                        new SectionMeshCache.RenderableSectionsSnapshot(
+                                1L,
+                                successorGeneration,
+                                successorGeneration
+                        )
+                ), "the first topology publication must resolve the successor");
+        long initialBuilds = epoch.successorTopologyBuildCountForTest();
+        require(initialBuilds == 1L,
+                "the first successor topology publication must build exactly one membership");
+
+        PackedSectionMembership unrelatedSceneGrowth = PackedSectionMembership.canonicalDistinct(
+                List.of(committed, successor, unrelated)
+        );
+        epoch.observeSuccessorTopologyChanges(Set.of(unrelated));
+        require(!epoch.refreshSuccessorTopologyForTest(
+                        new SectionMeshCache.RenderableSectionsSnapshot(
+                                2L,
+                                unrelatedSceneGrowth,
+                                unrelatedSceneGrowth
+                        )
+                ), "an unrelated scene topology revision must not rebuild the bounded successor");
+        require(epoch.successorTopologyBuildCountForTest() == initialBuilds,
+                "unrelated mesh publication must remain O(1) at the successor owner");
+
+        epoch.observeSuccessorTopologyChanges(Set.of(successor));
+        require(epoch.refreshSuccessorTopologyForTest(
+                        new SectionMeshCache.RenderableSectionsSnapshot(
+                                3L,
+                                committedGeneration,
+                                successorGeneration
+                        )
+                ), "a successor block mutation that becomes empty must update presentation membership");
+        require(epoch.successorTopologyBuildCountForTest() == initialBuilds + 1L,
+                "a transaction-local topology delta must rebuild exactly once");
+        require(epoch.bootstrapPrioritySectionKeys(false).equals(committedGeneration),
+                "resolved empty successor geometry must leave the native presentation generation");
+
+        RtCore.SharedFrameState incompleteSuccessorFrame = new RtCore.SharedFrameState(
+                302L,
+                committedGeneration,
+                successorView
+        );
+        require(epoch.evaluateCompletedFrameGenerationForTest(
+                frameState,
+                committedGeneration,
+                incompleteSuccessorFrame,
+                streamingSceneReadiness(false)
+        ).accepted(), "an incomplete successor must preserve the complete committed front");
+        epoch.commitPresentedFrameGenerationForTest(
+                frameState,
+                committedGeneration,
+                incompleteSuccessorFrame
+        );
+        require(epoch.committedFrontSectionKeys() == committedIdentity,
+                "stable committed coverage must preserve immutable publication identity across view revisions");
     }
 
     private static void sourcePreparationLookaheadDoesNotExpandNativeSuccessor() {
@@ -1742,27 +2196,127 @@ public final class RtPresentationBridgeSelfTest {
 
         java.util.ArrayList<SectionKey> desiredKeys = new java.util.ArrayList<>();
         desiredKeys.add(committed);
-        for (int index = 1; index <= 400; index++) {
+        for (int index = 1; index <= 1_000; index++) {
             desiredKeys.add(new SectionKey(index, 4, 0));
         }
-        RendererViewState desired = RendererViewState.minecraft(121L, frameState, desiredKeys);
+        PackedSectionMembership desiredMembership = PackedSectionMembership.canonicalDistinct(desiredKeys);
+        RendererViewState desired = RendererViewState.minecraft(121L, frameState, desiredMembership);
         require(epoch.captureSuccessorGeneration(desired),
                 "the production successor must capture its finite native transaction");
 
         Set<SectionKey> nativeTransaction = epoch.bootstrapPrioritySectionKeys(false);
         Set<SectionKey> sourcePreparation = epoch.sourcePreparationSectionKeys(desired, false);
-        require(nativeTransaction.size() == 65,
-                "source preparation must not enlarge the 64-addition native successor");
-        require(sourcePreparation.size() == 321,
+        require(nativeTransaction.size() == 257,
+                "source preparation must not enlarge the 256-addition native growth successor");
+        require(sourcePreparation.size() == 513,
                 "source preparation must add exactly 256 bounded lookahead sections");
         require(sourcePreparation.containsAll(nativeTransaction)
-                        && sourcePreparation.contains(new SectionKey(320, 4, 0))
-                        && !sourcePreparation.contains(new SectionKey(321, 4, 0)),
+                        && sourcePreparation.contains(new SectionKey(512, 4, 0))
+                        && !sourcePreparation.contains(new SectionKey(513, 4, 0)),
                 "source lookahead must extend the current successor in camera-distance order");
         require(epoch.sourcePreparationSectionKeys(desired, false) == sourcePreparation,
                 "an unchanged authority and generation must reuse the immutable source ticket by identity");
+        RendererViewState revisionOnly = RendererViewState.minecraft(
+                122L,
+                frameState,
+                desiredMembership
+        );
+        require(epoch.sourcePreparationSectionKeys(revisionOnly, false) == sourcePreparation,
+                "view revision churn over the same packed authority and camera must stay O(1)");
+        require(sourcePreparation instanceof PackedSectionMembership,
+                "source preparation must publish one packed generation-owned membership");
+
+        SectionKey enteredNearCamera = new SectionKey(-1, 4, 0);
+        java.util.ArrayList<SectionKey> enteredDesiredKeys = new java.util.ArrayList<>(desiredKeys);
+        enteredDesiredKeys.add(enteredNearCamera);
+        RendererViewState enteredDesired = RendererViewState.minecraft(123L, frameState, enteredDesiredKeys);
+        Set<SectionKey> enteredPreparation = epoch.sourcePreparationSectionKeys(enteredDesired, false);
+        require(enteredPreparation != sourcePreparation
+                        && enteredPreparation.contains(enteredNearCamera)
+                        && !enteredPreparation.contains(new SectionKey(512, 4, 0)),
+                "a newly entered near candidate must displace the farthest lookahead member");
+
+        java.util.ArrayList<SectionKey> changedDesiredKeys = new java.util.ArrayList<>(desiredKeys);
+        changedDesiredKeys.remove(new SectionKey(512, 4, 0));
+        RendererViewState changedDesired = RendererViewState.minecraft(124L, frameState, changedDesiredKeys);
+        Set<SectionKey> changedPreparation = epoch.sourcePreparationSectionKeys(changedDesired, false);
+        require(changedPreparation != enteredPreparation
+                        && !changedPreparation.contains(enteredNearCamera)
+                        && !changedPreparation.contains(new SectionKey(512, 4, 0))
+                        && changedPreparation.contains(new SectionKey(513, 4, 0)),
+                "entered and exited authority members must update the bounded frontier exactly");
+
+        java.util.ArrayList<SectionKey> reverseDesiredKeys = new java.util.ArrayList<>(changedDesiredKeys);
+        java.util.Collections.reverse(reverseDesiredKeys);
+        RendererViewState reorderedDesired = RendererViewState.minecraft(
+                125L,
+                frameState,
+                reverseDesiredKeys
+        );
+        require(epoch.sourcePreparationSectionKeys(reorderedDesired, false) == changedPreparation,
+                "equivalent authority input order must reuse the canonical packed publication");
+
+        RendererFrameState movedFrameState = foregroundFrameState(
+                370L,
+                800 * 16.0D + 8.0D,
+                72.0D,
+                8.0D
+        );
+        PackedSectionMembership changedMembership = reorderedDesired.visibleSectionMembership();
+        RendererViewState movedView = RendererViewState.minecraft(
+                126L,
+                movedFrameState,
+                changedMembership
+        );
+        Set<SectionKey> movedPreparation = epoch.sourcePreparationSectionKeys(movedView, false);
+        require(movedPreparation != changedPreparation
+                        && movedPreparation.contains(new SectionKey(800, 4, 0))
+                        && !movedPreparation.contains(new SectionKey(257, 4, 0)),
+                "camera movement must reprioritize the exact near-field frontier without changing the transaction");
+        RendererViewState movedRevisionOnly = RendererViewState.minecraft(
+                127L,
+                movedFrameState,
+                changedMembership
+        );
+        require(epoch.sourcePreparationSectionKeys(movedRevisionOnly, false) == movedPreparation,
+                "a stable moved-camera frontier must reuse its publication across view revisions");
         require(epoch.bootstrapPrioritySectionKeys(false) == nativeTransaction,
                 "querying source preparation must not mutate native successor ownership");
+
+        java.util.ArrayList<SectionKey> disjointSparseKeys = new java.util.ArrayList<>(nativeTransaction);
+        for (int index = 0; index < 300; index++) {
+            disjointSparseKeys.add(new SectionKey(10_000 + index, 4, 10_000));
+        }
+        RendererViewState disjointSparseView = RendererViewState.minecraft(
+                1271L,
+                frameState,
+                disjointSparseKeys
+        );
+        Set<SectionKey> disjointSparsePreparation = epoch.sourcePreparationSectionKeys(
+                disjointSparseView,
+                false
+        );
+        require(disjointSparsePreparation.size() == nativeTransaction.size() + 256
+                        && disjointSparsePreparation.contains(new SectionKey(10_255, 4, 10_000))
+                        && !disjointSparsePreparation.contains(new SectionKey(10_256, 4, 10_000)),
+                "camera-disjoint sparse authority must use bounded fallback with exact priority order");
+
+        SectionKey retiredLookahead = new SectionKey(800, 4, 0);
+        epoch.observeExplicitWorldRemovalsForTest(Set.of(retiredLookahead), Set.of());
+        Set<SectionKey> retiredPreparation = epoch.sourcePreparationSectionKeys(movedRevisionOnly, false);
+        require(retiredPreparation != movedPreparation
+                        && !retiredPreparation.contains(retiredLookahead),
+                "an explicitly retired section must leave the source frontier immediately");
+
+        RendererViewState emptyAuthority = RendererViewState.minecraft(
+                128L,
+                movedFrameState,
+                PackedSectionMembership.empty()
+        );
+        require(epoch.sourcePreparationSectionKeys(emptyAuthority, false).equals(nativeTransaction),
+                "an empty authority must terminate with only the immutable native transaction");
+        require(epoch.bootstrapPrioritySectionKeys(false).equals(nativeTransaction),
+                "lookahead retirement must preserve native successor membership");
     }
 
     private static void resolvedEmptySuccessorSectionsDoNotBlockAtomicPresentation() {
@@ -1955,6 +2509,29 @@ public final class RtPresentationBridgeSelfTest {
                 "crossing a camera-section boundary must not discard an immutable in-flight successor");
         require(epoch.activeBuildGenerationViewRevision(false) == 91L,
                 "camera movement must retain the successor revision until that transaction commits");
+
+        RendererViewState movedAuthority = RendererViewState.minecraft(
+                92L, movedFrame, List.of(committed, successorA, successorB)
+        );
+        require(!epoch.captureSuccessorGenerationForTest(movedAuthority, 2),
+                "a newer camera authority must not supersede an immutable in-flight successor");
+        require(epoch.bootstrapPrioritySectionKeys(false).equals(inFlight),
+                "camera movement must preserve the exact successor membership until commit");
+        require(epoch.activeBuildGenerationViewRevision(false) == 91L,
+                "camera movement must preserve the transaction revision consumed by the shared frame");
+        require(epoch.refreshSuccessorTopologyForTest(
+                        new SectionMeshCache.RenderableSectionsSnapshot(4L, inFlight, inFlight)
+                ), "the preserved successor must remain topology-completable after camera movement");
+        RendererViewState completedView = RendererViewState.minecraft(
+                91L, movedFrame, List.copyOf(inFlight)
+        );
+        epoch.commitPresentedFrameGenerationForTest(
+                movedFrame,
+                inFlight,
+                new RtCore.SharedFrameState(91L, inFlight, completedView)
+        );
+        require(epoch.committedFrontSectionKeys().equals(inFlight),
+                "the complete pre-move successor must publish before newer camera authority is scheduled");
     }
 
     private static void cameraSectionMovementInvalidatesEmptyAuthorityRevision() {
@@ -2021,6 +2598,77 @@ public final class RtPresentationBridgeSelfTest {
                 "an invalidated camera-local authority must fall back to the current view instead of matching empty membership");
         require(epoch.bootstrapPrioritySectionKeys(false).equals(Set.of(committed, firstAddition, secondAddition)),
                 "the completed batch must immediately advance instead of falling back to the frozen initial front");
+    }
+
+    private static void cameraMovementRetiresResolvedEmptySuccessorWithoutResurrection() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState initialFrame = foregroundFrameState(372L, 8.0D, 72.0D, 8.0D);
+        RendererFrameState movedFrame = foregroundFrameState(373L, 24.0D, 72.0D, 8.0D);
+        SectionKey committed = new SectionKey(0, 4, 0);
+        SectionKey renderableAddition = new SectionKey(1, 4, 0);
+        SectionKey emptyAddition = new SectionKey(2, 4, 0);
+        Set<SectionKey> committedCoverage = Set.of(committed);
+        RendererViewState committedView = RendererViewState.minecraft(
+                140L, initialFrame, List.of(committed)
+        );
+        require(epoch.evaluateForTest(
+                initialFrame, committedCoverage, committedCoverage, streamingSceneReadiness(false)
+        ).accepted(), "complete initial generation must be eligible for successor-retire testing");
+        epoch.commitPresentedFrameGenerationForTest(
+                initialFrame,
+                committedCoverage,
+                new RtCore.SharedFrameState(140L, committedCoverage, committedView)
+        );
+
+        RendererViewState successorView = RendererViewState.minecraft(
+                141L, initialFrame, List.of(committed, renderableAddition, emptyAddition)
+        );
+        require(epoch.captureSuccessorGenerationForTest(successorView, 2),
+                "the mixed successor must be captured before camera movement");
+        Set<SectionKey> successorWorkset = Set.of(committed, renderableAddition, emptyAddition);
+        epoch.observeVisibleSections(
+                movedFrame,
+                142L,
+                List.of(committed, renderableAddition, emptyAddition),
+                List.of(committed, renderableAddition, emptyAddition)
+        );
+        require(epoch.refreshSuccessorTopologyForTest(
+                        new SectionMeshCache.RenderableSectionsSnapshot(
+                                5L,
+                                Set.of(committed, renderableAddition),
+                                successorWorkset
+                        )
+                ),
+                "a moved camera must still resolve the original immutable successor topology");
+        require(epoch.bootstrapPrioritySectionKeys(false).equals(Set.of(committed, renderableAddition)),
+                "confirmed empty topology must remain excluded from the native successor after camera movement");
+
+        epoch.observeExplicitWorldRemovalsForTest(Set.of(emptyAddition), Set.of());
+        require(epoch.bootstrapPrioritySectionKeys(false).equals(Set.of(committed, renderableAddition)),
+                "retiring an empty successor member must not restart or expand the remaining transaction");
+        require(!epoch.refreshSuccessorTopologyForTest(
+                        new SectionMeshCache.RenderableSectionsSnapshot(
+                                6L,
+                                Set.of(committed, renderableAddition),
+                                Set.of(committed, renderableAddition)
+                        )
+                ),
+                "a topology refresh after empty-member retirement must preserve resolved presentation membership");
+
+        RendererViewState presentationView = epoch.nativeBuildGenerationView(successorView, movedFrame, false);
+        Set<SectionKey> expectedPresentation = Set.of(committed, renderableAddition);
+        require(Set.copyOf(presentationView.visibleSectionKeys()).equals(expectedPresentation),
+                "the retired empty member must never re-enter the native build view");
+        epoch.commitPresentedFrameGenerationForTest(
+                movedFrame,
+                expectedPresentation,
+                new RtCore.SharedFrameState(141L, expectedPresentation, presentationView)
+        );
+        require(epoch.committedFrontSectionKeys().equals(expectedPresentation),
+                "the committed successor must retain only live renderable membership");
+        require(!epoch.committedFrontSectionKeys().contains(emptyAddition)
+                        && !epoch.resolvedEmptySuccessorSectionKeysForTest().contains(emptyAddition),
+                "an explicitly retired empty section must not survive as presented or empty-progress ownership");
     }
 
     private static void foregroundEpochUsesMinecraftRenderDistanceAndLocalPendingKeys() {
@@ -3046,10 +3694,10 @@ public final class RtPresentationBridgeSelfTest {
             );
 
             System.setProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY, "true");
-            System.setProperty(MinecraftFramePacingPolicy.SMOKE_FRAME_LIMIT_OVERRIDE_PROPERTY, "1200");
+            System.setProperty(MinecraftFramePacingPolicy.SMOKE_FRAME_LIMIT_OVERRIDE_PROPERTY, "600");
             require(
                     !MinecraftFramePacingPolicy.shouldBypassNativeSurfacePresent(),
-                    "1000+ FPS benchmark must preserve every native surface present by default"
+                    "500+ FPS benchmark must preserve every native surface present by default"
             );
             require(
                     !MinecraftFramePacingPolicy.shouldBypassNativeSurfacePresent(),

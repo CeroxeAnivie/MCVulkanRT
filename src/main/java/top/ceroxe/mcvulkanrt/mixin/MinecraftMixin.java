@@ -384,6 +384,7 @@ public abstract class MinecraftMixin {
                 return;
             }
             surface.present();
+            VulkanSurfaceFrameTransaction.confirmSynchronousWsiPresentation();
         } finally {
             MinecraftRenderFrameTiming.endStage(MinecraftRenderFrameTiming.Stage.SURFACE_PRESENT);
         }

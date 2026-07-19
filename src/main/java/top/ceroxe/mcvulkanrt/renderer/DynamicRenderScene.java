@@ -1,5 +1,8 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
@@ -24,7 +27,8 @@ public record DynamicRenderScene(
         EnvironmentState environmentState,
         VanillaLightmapState lightmapState,
         List<DynamicModelInstance> modelInstances,
-        List<BlockDecal> blockDecals
+        List<BlockDecal> blockDecals,
+        DynamicModelFrameDelta modelFrameDelta
 ) {
     public static final int MAX_GPU_CELESTIAL_BODIES = 8;
     public static final int MAX_GPU_PRIMITIVES = 64;
@@ -63,7 +67,8 @@ public record DynamicRenderScene(
         lightmapState = lightmapState == null ? VanillaLightmapState.unknown() : lightmapState;
         modelInstances = List.copyOf(modelInstances == null ? List.of() : modelInstances);
         blockDecals = List.copyOf(blockDecals == null ? List.of() : blockDecals);
-        if (revision == 0L && totalElements(
+        modelFrameDelta = modelFrameDelta == null ? DynamicModelFrameDelta.none() : modelFrameDelta;
+        if (revision == 0L && (totalElements(
                 primitives,
                 particles,
                 beams,
@@ -73,9 +78,28 @@ public record DynamicRenderScene(
                 environmentState,
                 modelInstances,
                 blockDecals
-        ) > 0) {
+        ) > 0 || modelFrameDelta.activeSlotCount() > 0 || modelFrameDelta.hasUpdates())) {
             throw new IllegalArgumentException("non-empty dynamic scene requires a positive revision");
         }
+    }
+
+    public DynamicRenderScene(
+            long revision,
+            List<DynamicPrimitive> primitives,
+            List<BillboardParticle> particles,
+            List<Beam> beams,
+            List<CelestialBody> celestialBodies,
+            List<SceneLight> lights,
+            List<WeatherColumn> weatherColumns,
+            EnvironmentState environmentState,
+            VanillaLightmapState lightmapState,
+            List<DynamicModelInstance> modelInstances,
+            List<BlockDecal> blockDecals
+    ) {
+        this(
+                revision, primitives, particles, beams, celestialBodies, lights, weatherColumns,
+                environmentState, lightmapState, modelInstances, blockDecals, DynamicModelFrameDelta.none()
+        );
     }
 
     public DynamicRenderScene(
@@ -222,7 +246,7 @@ public record DynamicRenderScene(
                 return true;
             }
         }
-        return !modelInstances.isEmpty();
+        return !modelInstances.isEmpty() || modelFrameDelta.activeSlotCount() > 0;
     }
 
     public boolean hasSceneUpdate() {
@@ -242,11 +266,12 @@ public record DynamicRenderScene(
                 && environmentRenderPayloadEquals(environmentState, other.environmentState)
                 && lightmapRenderPayloadEquals(lightmapState, other.lightmapState)
                 && modelInstances.equals(other.modelInstances)
+                && modelFrameDelta.equals(other.modelFrameDelta)
                 && blockDecals.equals(other.blockDecals);
     }
 
     public int totalElements() {
-        return totalElements(
+        int listElements = totalElements(
                 primitives,
                 particles,
                 beams,
@@ -257,13 +282,15 @@ public record DynamicRenderScene(
                 modelInstances,
                 blockDecals
         );
+        return listElements + Math.max(0, modelFrameDelta.activeSlotCount() - modelInstances.size());
     }
 
     public String asLogFragment() {
         return "dynamicScene{revision=" + revision
                 + ", primitives=" + primitives.size()
                 + ", tlasGeometryPrimitives=" + tlasGeometryPrimitiveCount()
-                + ", modelInstances=" + modelInstances.size()
+                + ", modelInstances=" + Math.max(modelInstances.size(), modelFrameDelta.activeSlotCount())
+                + ", modelDeltaUpdates=" + modelFrameDelta.updateCount()
                 + ", particles=" + particles.size()
                 + ", beams=" + beams.size()
                 + ", celestialBodies=" + celestialBodies.size()
@@ -303,7 +330,8 @@ public record DynamicRenderScene(
                 environmentState,
                 effectiveLightmapState,
                 modelInstances,
-                blockDecals
+                blockDecals,
+                modelFrameDelta
         );
     }
 
@@ -322,7 +350,8 @@ public record DynamicRenderScene(
                 environmentState,
                 lightmapState,
                 modelInstances,
-                blockDecals
+                blockDecals,
+                modelFrameDelta
         );
     }
 
@@ -604,6 +633,259 @@ public record DynamicRenderScene(
     }
 
     /**
+     * Immutable scatter publication for collector-owned model slots.
+     *
+     * <p>Transforms are packed as twelve floats per update so GPU consumers can scatter the lane
+     * without scanning the complete model list. Producer-owned deltas also retain the already
+     * immutable slot publication: CPU lifecycle consumers install that identity directly instead
+     * of rebuilding a second model object from the same transform fact.</p>
+     */
+    public static final class DynamicModelFrameDelta {
+        public static final int ADDED = 1;
+        public static final int REMOVED = 1 << 1;
+        public static final int TOPOLOGY = 1 << 2;
+        public static final int TRANSFORM = 1 << 3;
+        public static final int MATERIAL = 1 << 4;
+        public static final int LIGHT = 1 << 5;
+        private static final int VALID_MASK = ADDED | REMOVED | TOPOLOGY | TRANSFORM | MATERIAL | LIGHT;
+        private static final int TRANSFORM_COMPONENTS = 12;
+        private static final DynamicModelFrameDelta NONE = new DynamicModelFrameDelta(
+                0L, 0L, 0L, 0L, 0L, 0, 0,
+                DynamicModelSlotSnapshot.empty(),
+                new int[0], new byte[0], new DynamicModelInstance[0], new float[0]
+        );
+
+        private final long membershipRevision;
+        private final long topologyRevision;
+        private final long transformRevision;
+        private final long materialRevision;
+        private final long lightRevision;
+        private final int physicalSlotCount;
+        private final int activeSlotCount;
+        private final DynamicModelSlotSnapshot membershipSnapshot;
+        private final int[] slots;
+        private final byte[] dirtyMasks;
+        private final DynamicModelInstance[] publications;
+        private final float[] packedTransforms;
+
+        public DynamicModelFrameDelta(
+                long membershipRevision,
+                long topologyRevision,
+                long transformRevision,
+                long materialRevision,
+                long lightRevision,
+                int physicalSlotCount,
+                int activeSlotCount,
+                DynamicModelSlotSnapshot membershipSnapshot,
+                int[] slots,
+                byte[] dirtyMasks,
+                DynamicModelInstance[] publications,
+                float[] packedTransforms
+        ) {
+            if (membershipRevision < 0L || topologyRevision < 0L || transformRevision < 0L
+                    || materialRevision < 0L || lightRevision < 0L) {
+                throw new IllegalArgumentException("dynamic model lane revisions must not be negative");
+            }
+            if (physicalSlotCount < 0 || activeSlotCount < 0 || activeSlotCount > physicalSlotCount) {
+                throw new IllegalArgumentException("dynamic model slot counts are invalid");
+            }
+            this.membershipSnapshot = Objects.requireNonNull(membershipSnapshot, "membershipSnapshot");
+            if (this.membershipSnapshot.membershipRevision() != membershipRevision
+                    || this.membershipSnapshot.physicalSlotCount() != physicalSlotCount
+                    || this.membershipSnapshot.activeSlotCount() != activeSlotCount) {
+                throw new IllegalArgumentException("dynamic model membership snapshot does not match lane identity");
+            }
+            this.slots = Arrays.copyOf(Objects.requireNonNull(slots, "slots"), slots.length);
+            this.dirtyMasks = Arrays.copyOf(
+                    Objects.requireNonNull(dirtyMasks, "dirtyMasks"), dirtyMasks.length
+            );
+            this.publications = Arrays.copyOf(
+                    Objects.requireNonNull(publications, "publications"), publications.length
+            );
+            this.packedTransforms = Arrays.copyOf(
+                    Objects.requireNonNull(packedTransforms, "packedTransforms"), packedTransforms.length
+            );
+            if (this.slots.length != this.dirtyMasks.length
+                    || this.slots.length != this.publications.length
+                    || this.packedTransforms.length != this.slots.length * TRANSFORM_COMPONENTS) {
+                throw new IllegalArgumentException("dynamic model delta lanes must have matching update counts");
+            }
+            int previousSlot = -1;
+            for (int update = 0; update < this.slots.length; update++) {
+                int slot = this.slots[update];
+                int mask = Byte.toUnsignedInt(this.dirtyMasks[update]);
+                if (slot <= previousSlot || slot >= physicalSlotCount || mask == 0 || (mask & ~VALID_MASK) != 0) {
+                    throw new IllegalArgumentException("dynamic model dirty slots must be sorted, unique, and valid");
+                }
+                boolean removedOnly = (mask & REMOVED) != 0 && (mask & ADDED) == 0;
+                boolean publicationRequired = !removedOnly
+                        && (mask & (ADDED | TOPOLOGY | MATERIAL | LIGHT)) != 0;
+                if (publicationRequired && this.publications[update] == null) {
+                    throw new IllegalArgumentException("non-transform model lane update requires a publication");
+                }
+                if ((mask & TRANSFORM) != 0) {
+                    for (int component = 0; component < TRANSFORM_COMPONENTS; component++) {
+                        if (!Float.isFinite(this.packedTransforms[update * TRANSFORM_COMPONENTS + component])) {
+                            throw new IllegalArgumentException("packed model transform must be finite");
+                        }
+                        if (this.publications[update] != null
+                                && Float.floatToIntBits(this.publications[update].transform().value(component))
+                                != Float.floatToIntBits(
+                                        this.packedTransforms[update * TRANSFORM_COMPONENTS + component]
+                                )) {
+                            throw new IllegalArgumentException(
+                                    "model publication transform does not match packed scatter lane"
+                            );
+                        }
+                    }
+                }
+                previousSlot = slot;
+            }
+            this.membershipRevision = membershipRevision;
+            this.topologyRevision = topologyRevision;
+            this.transformRevision = transformRevision;
+            this.materialRevision = materialRevision;
+            this.lightRevision = lightRevision;
+            this.physicalSlotCount = physicalSlotCount;
+            this.activeSlotCount = activeSlotCount;
+        }
+
+        public static DynamicModelFrameDelta none() {
+            return NONE;
+        }
+
+        public long membershipRevision() { return membershipRevision; }
+        public long topologyRevision() { return topologyRevision; }
+        public long transformRevision() { return transformRevision; }
+        public long materialRevision() { return materialRevision; }
+        public long lightRevision() { return lightRevision; }
+        public int physicalSlotCount() { return physicalSlotCount; }
+        public int activeSlotCount() { return activeSlotCount; }
+        public DynamicModelSlotSnapshot membershipSnapshot() { return membershipSnapshot; }
+        public int updateCount() { return slots.length; }
+        public boolean hasUpdates() { return slots.length > 0; }
+        public boolean isAuthoritative() {
+            return membershipRevision > 0L || physicalSlotCount > 0 || activeSlotCount > 0 || hasUpdates();
+        }
+        public int slotAt(int update) { return slots[update]; }
+        public int dirtyMaskAt(int update) { return Byte.toUnsignedInt(dirtyMasks[update]); }
+        public DynamicModelInstance publicationAt(int update) { return publications[update]; }
+        public float transformAt(int update, int component) {
+            if (component < 0 || component >= TRANSFORM_COMPONENTS) {
+                throw new IndexOutOfBoundsException(component);
+            }
+            return packedTransforms[update * TRANSFORM_COMPONENTS + component];
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof DynamicModelFrameDelta that
+                    && membershipRevision == that.membershipRevision
+                    && topologyRevision == that.topologyRevision
+                    && transformRevision == that.transformRevision
+                    && materialRevision == that.materialRevision
+                    && lightRevision == that.lightRevision
+                    && physicalSlotCount == that.physicalSlotCount
+                    && activeSlotCount == that.activeSlotCount
+                    && membershipSnapshot.equals(that.membershipSnapshot)
+                    && Arrays.equals(slots, that.slots)
+                    && Arrays.equals(dirtyMasks, that.dirtyMasks)
+                    && Arrays.equals(publications, that.publications)
+                    && Arrays.equals(packedTransforms, that.packedTransforms);
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hash(
+                    membershipRevision, topologyRevision, transformRevision, materialRevision,
+                    lightRevision, physicalSlotCount, activeSlotCount, membershipSnapshot
+            );
+            hash = 31 * hash + Arrays.hashCode(slots);
+            hash = 31 * hash + Arrays.hashCode(dirtyMasks);
+            hash = 31 * hash + Arrays.hashCode(publications);
+            return 31 * hash + Arrays.hashCode(packedTransforms);
+        }
+    }
+
+    /**
+     * Immutable owner-generation map from collector slots to model identities.
+     *
+     * <p>The frame delta is intentionally lossy after publication: a stable owner may emit only a
+     * transform lane. Native consumers can begin observing that stream after an earlier compatibility
+     * frame, so slot ownership cannot be reconstructed from the current dirty set. This snapshot is
+     * rebuilt only when membership changes and is retained by identity across transform/material frames,
+     * matching GPUScene's persistent primitive-index publication.</p>
+     */
+    public static final class DynamicModelSlotSnapshot {
+        private static final DynamicModelSlotSnapshot EMPTY = new DynamicModelSlotSnapshot(
+                0L, 0, new int[0], new DynamicModelInstance[0]
+        );
+
+        private final long membershipRevision;
+        private final int physicalSlotCount;
+        private final int[] activeSlots;
+        private final DynamicModelInstance[] instances;
+
+        public DynamicModelSlotSnapshot(
+                long membershipRevision,
+                int physicalSlotCount,
+                int[] activeSlots,
+                DynamicModelInstance[] instances
+        ) {
+            if (membershipRevision < 0L || physicalSlotCount < 0) {
+                throw new IllegalArgumentException("dynamic model membership identity must not be negative");
+            }
+            this.activeSlots = Arrays.copyOf(Objects.requireNonNull(activeSlots, "activeSlots"), activeSlots.length);
+            this.instances = Arrays.copyOf(Objects.requireNonNull(instances, "instances"), instances.length);
+            if (this.activeSlots.length != this.instances.length) {
+                throw new IllegalArgumentException("dynamic model membership lanes must have matching lengths");
+            }
+            LongOpenHashSet identities = new LongOpenHashSet(this.instances.length);
+            int previousSlot = -1;
+            for (int index = 0; index < this.activeSlots.length; index++) {
+                int slot = this.activeSlots[index];
+                DynamicModelInstance instance = Objects.requireNonNull(
+                        this.instances[index], "dynamic model membership instance"
+                );
+                if (slot <= previousSlot || slot >= physicalSlotCount || !identities.add(instance.id())) {
+                    throw new IllegalArgumentException(
+                            "dynamic model membership slots and identities must be sorted and unique"
+                    );
+                }
+                previousSlot = slot;
+            }
+            this.membershipRevision = membershipRevision;
+            this.physicalSlotCount = physicalSlotCount;
+        }
+
+        public static DynamicModelSlotSnapshot empty() {
+            return EMPTY;
+        }
+
+        public long membershipRevision() { return membershipRevision; }
+        public int physicalSlotCount() { return physicalSlotCount; }
+        public int activeSlotCount() { return activeSlots.length; }
+        public int slotAt(int index) { return activeSlots[index]; }
+        public DynamicModelInstance instanceAt(int index) { return instances[index]; }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof DynamicModelSlotSnapshot that
+                    && membershipRevision == that.membershipRevision
+                    && physicalSlotCount == that.physicalSlotCount
+                    && Arrays.equals(activeSlots, that.activeSlots)
+                    && Arrays.equals(instances, that.instances);
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = Objects.hash(membershipRevision, physicalSlotCount);
+            hash = 31 * hash + Arrays.hashCode(activeSlots);
+            return 31 * hash + Arrays.hashCode(instances);
+        }
+    }
+
+    /**
      * Persistent-slot payload for captured vanilla model cubes.
      *
      * <p>This is intentionally separate from {@link DynamicPrimitive}: model
@@ -622,6 +904,11 @@ public record DynamicRenderScene(
         private final DynamicRenderLane renderLane;
         private final int packedLight;
         private final String debugName;
+        private final long topologyRevision;
+        private final long transformRevision;
+        private final long materialRevision;
+        private final long lightRevision;
+        private final int faceMaterialsHash;
         private final int hashCode;
 
         public DynamicModelInstance(
@@ -633,23 +920,75 @@ public record DynamicRenderScene(
                 int packedLight,
                 String debugName
         ) {
+            this(id, kind, asset, transform, faceMaterials, packedLight, debugName, null);
+        }
+
+        public DynamicModelInstance(
+                long id,
+                PrimitiveKind kind,
+                DynamicMeshAsset asset,
+                DynamicMeshInstance.AffineTransform transform,
+                List<DynamicMeshInstance.FaceMaterial> faceMaterials,
+                int packedLight,
+                String debugName,
+                DynamicRenderLane renderLane
+        ) {
+            this(
+                    id,
+                    kind,
+                    asset,
+                    transform,
+                    List.copyOf(Objects.requireNonNull(faceMaterials, "faceMaterials")),
+                    packedLight,
+                    sanitizeDebugName(debugName),
+                    1L,
+                    1L,
+                    1L,
+                    1L,
+                    renderLane,
+                    publishedFaceMaterialsHash(faceMaterials)
+            );
+        }
+
+        private DynamicModelInstance(
+                long id,
+                PrimitiveKind kind,
+                DynamicMeshAsset asset,
+                DynamicMeshInstance.AffineTransform transform,
+                List<DynamicMeshInstance.FaceMaterial> faceMaterials,
+                int packedLight,
+                String debugName,
+                long topologyRevision,
+                long transformRevision,
+                long materialRevision,
+                long lightRevision,
+                DynamicRenderLane retainedRenderLane,
+                int retainedFaceMaterialsHash
+        ) {
             requireNonNegative(id, "id");
             this.id = id;
             this.kind = kind == null ? PrimitiveKind.ENTITY : kind;
             this.asset = Objects.requireNonNull(asset, "asset");
             this.transform = Objects.requireNonNull(transform, "transform");
-            this.faceMaterials = List.copyOf(Objects.requireNonNull(faceMaterials, "faceMaterials"));
+            this.faceMaterials = Objects.requireNonNull(faceMaterials, "faceMaterials");
             if (this.faceMaterials.size() != this.asset.faceCount()) {
                 throw new IllegalArgumentException("model face materials must exactly match the mesh asset face count");
             }
-            this.renderLane = DynamicRenderLane.fromFaceMaterials(this.faceMaterials);
+            this.renderLane = retainedRenderLane == null
+                    ? DynamicRenderLane.fromFaceMaterials(this.faceMaterials)
+                    : retainedRenderLane;
             this.packedLight = packedLight;
-            this.debugName = sanitizeDebugName(debugName);
+            this.debugName = Objects.requireNonNull(debugName, "debugName");
+            this.topologyRevision = requirePositiveRevision(topologyRevision, "topologyRevision");
+            this.transformRevision = requirePositiveRevision(transformRevision, "transformRevision");
+            this.materialRevision = requirePositiveRevision(materialRevision, "materialRevision");
+            this.lightRevision = requirePositiveRevision(lightRevision, "lightRevision");
+            this.faceMaterialsHash = retainedFaceMaterialsHash;
             int hash = Long.hashCode(this.id);
             hash = 31 * hash + this.kind.hashCode();
             hash = 31 * hash + this.asset.hashCode();
             hash = 31 * hash + this.transform.hashCode();
-            hash = 31 * hash + this.faceMaterials.hashCode();
+            hash = 31 * hash + this.faceMaterialsHash;
             hash = 31 * hash + this.renderLane.hashCode();
             hash = 31 * hash + Integer.hashCode(this.packedLight);
             this.hashCode = 31 * hash + this.debugName.hashCode();
@@ -687,8 +1026,121 @@ public record DynamicRenderScene(
             return debugName;
         }
 
+        public long topologyRevision() {
+            return topologyRevision;
+        }
+
+        public long transformRevision() {
+            return transformRevision;
+        }
+
+        public long materialRevision() {
+            return materialRevision;
+        }
+
+        public long lightRevision() {
+            return lightRevision;
+        }
+
         public DynamicMeshInstance meshInstance() {
             return new DynamicMeshInstance(asset, transform, faceMaterials);
+        }
+
+        /**
+         * Produces the next immutable publication while preserving independent GPUScene lanes.
+         * Stable observations return this exact object. A transform-only animation therefore
+         * reuses topology/material/light state and never recopies the face-material list.
+         */
+        public DynamicModelInstance withObservation(
+                PrimitiveKind nextKind,
+                DynamicMeshAsset nextAsset,
+                DynamicMeshInstance.AffineTransform nextTransform,
+                List<DynamicMeshInstance.FaceMaterial> nextFaceMaterials,
+                int nextPackedLight,
+                String nextDebugName
+        ) {
+            return withObservation(
+                    nextKind, nextAsset, nextTransform, nextFaceMaterials,
+                    nextPackedLight, nextDebugName, null
+            );
+        }
+
+        public DynamicModelInstance withObservation(
+                PrimitiveKind nextKind,
+                DynamicMeshAsset nextAsset,
+                DynamicMeshInstance.AffineTransform nextTransform,
+                List<DynamicMeshInstance.FaceMaterial> nextFaceMaterials,
+                int nextPackedLight,
+                String nextDebugName,
+                DynamicRenderLane nextRenderLane
+        ) {
+            PrimitiveKind normalizedKind = nextKind == null ? PrimitiveKind.ENTITY : nextKind;
+            DynamicMeshAsset normalizedAsset = Objects.requireNonNull(nextAsset, "asset");
+            DynamicMeshInstance.AffineTransform normalizedTransform =
+                    Objects.requireNonNull(nextTransform, "transform");
+            List<DynamicMeshInstance.FaceMaterial> observedMaterials =
+                    Objects.requireNonNull(nextFaceMaterials, "faceMaterials");
+            String normalizedDebugName = sanitizeDebugName(nextDebugName);
+
+            boolean topologyChanged = kind != normalizedKind
+                    || (asset != normalizedAsset && !asset.equals(normalizedAsset))
+                    || (debugName != normalizedDebugName && !debugName.equals(normalizedDebugName));
+            boolean transformChanged = transform != normalizedTransform
+                    && !transform.equals(normalizedTransform);
+            boolean materialChanged = faceMaterials != observedMaterials
+                    && !faceMaterials.equals(observedMaterials);
+            DynamicRenderLane observedRenderLane = nextRenderLane == null
+                    ? DynamicRenderLane.fromFaceMaterials(observedMaterials)
+                    : nextRenderLane;
+            boolean renderLaneChanged = renderLane != observedRenderLane;
+            boolean lightChanged = packedLight != nextPackedLight;
+            if (!topologyChanged && !transformChanged && !materialChanged && !renderLaneChanged && !lightChanged) {
+                return this;
+            }
+
+            List<DynamicMeshInstance.FaceMaterial> publishedMaterials = materialChanged
+                    ? List.copyOf(observedMaterials)
+                    : faceMaterials;
+            return new DynamicModelInstance(
+                    id,
+                    normalizedKind,
+                    normalizedAsset,
+                    transformChanged ? normalizedTransform : transform,
+                    publishedMaterials,
+                    nextPackedLight,
+                    normalizedDebugName,
+                    topologyChanged ? nextLaneRevision(topologyRevision) : topologyRevision,
+                    transformChanged || renderLaneChanged
+                            ? nextLaneRevision(transformRevision)
+                            : transformRevision,
+                    materialChanged ? nextLaneRevision(materialRevision) : materialRevision,
+                    lightChanged ? nextLaneRevision(lightRevision) : lightRevision,
+                    observedRenderLane,
+                    materialChanged ? publishedMaterials.hashCode() : faceMaterialsHash
+            );
+        }
+
+        /**
+         * Producer-side reuse predicate. Capture can preserve this immutable value across frames
+         * only when every visible RT field is identical; changing an animation transform, material,
+         * light, render lane, or debug identity always produces a new publication value.
+         */
+        public boolean matches(
+                long id,
+                PrimitiveKind kind,
+                DynamicMeshAsset asset,
+                DynamicMeshInstance.AffineTransform transform,
+                List<DynamicMeshInstance.FaceMaterial> faceMaterials,
+                int packedLight,
+                String debugName
+        ) {
+            return this.id == id
+                    && this.kind == (kind == null ? PrimitiveKind.ENTITY : kind)
+                    && this.asset.equals(Objects.requireNonNull(asset, "asset"))
+                    && this.transform.equals(Objects.requireNonNull(transform, "transform"))
+                    && this.faceMaterials.equals(Objects.requireNonNull(faceMaterials, "faceMaterials"))
+                    && this.packedLight == packedLight
+                    && this.debugName.equals(sanitizeDebugName(debugName));
         }
 
         @Override
@@ -707,6 +1159,23 @@ public record DynamicRenderScene(
         @Override
         public int hashCode() {
             return hashCode;
+        }
+
+        private static long requirePositiveRevision(long revision, String name) {
+            if (revision <= 0L) {
+                throw new IllegalArgumentException(name + " must be positive");
+            }
+            return revision;
+        }
+
+        private static long nextLaneRevision(long revision) {
+            return revision == Long.MAX_VALUE ? 1L : revision + 1L;
+        }
+
+        private static int publishedFaceMaterialsHash(
+                List<DynamicMeshInstance.FaceMaterial> faceMaterials
+        ) {
+            return Objects.requireNonNull(faceMaterials, "faceMaterials").hashCode();
         }
     }
 

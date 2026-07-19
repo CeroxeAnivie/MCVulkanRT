@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
+import top.ceroxe.mcvulkanrt.renderer.SectionRevisionSnapshot;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -136,7 +137,7 @@ public final class SectionOracleRuntimeRecorder {
         }
         putBounded(PUBLICATIONS, publicationGeneration, new Publication(
                 worldTlasRevision,
-                Map.copyOf(Objects.requireNonNull(sectionContentRevisions, "sectionContentRevisions"))
+                SectionRevisionSnapshot.copyOf(sectionContentRevisions)
         ));
     }
 

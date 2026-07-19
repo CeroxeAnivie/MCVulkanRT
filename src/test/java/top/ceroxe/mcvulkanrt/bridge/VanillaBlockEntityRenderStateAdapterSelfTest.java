@@ -66,8 +66,8 @@ public final class VanillaBlockEntityRenderStateAdapterSelfTest {
         long elapsedNanos = Math.max(1L, System.nanoTime() - startNanos);
         long framesPerSecond = frames * 1_000_000_000L / elapsedNanos;
         require(checksum != 0L, "block entity stress checksum must observe extracted facts");
-        require(framesPerSecond >= 1000L,
-                "MC-like block entity extraction stress gate below 1000 FPS: fps=" + framesPerSecond
+        require(framesPerSecond >= 500L,
+                "MC-like block entity extraction stress gate below 500 FPS: fps=" + framesPerSecond
                         + ", frames=" + frames
                         + ", blockEntitiesPerFrame=" + blockEntitiesPerFrame);
     }

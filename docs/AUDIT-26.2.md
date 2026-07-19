@@ -161,6 +161,7 @@ tools\run_mc_smoke.cmd
 - `SectionMeshBuilder` 将 face proxy 转成 section-local triangle/index buffer，每个 face 输出 4 个顶点与 2 个三角形。
 - `SectionTriangleMesh` 保存 vertex positions、indices、per-face block state id、fluid amount 和 direction，并对数组 accessor 做防御性 copy。
 - `SectionMeshCache` 在帧末消费 geometry batch，维护 BLAS-ready CPU staging mesh，并统计批次三角形数与估算字节数。
+- Production worker extraction uses `SectionFaceStaging`: a contiguous primitive face payload consumed directly by `SectionMeshBuilder`. `SectionGeometrySnapshot` and `SectionFace` remain immutable diagnostic/test APIs and are not retained or handed off by the asynchronous CPU mesh worker.
 - `ClientChunkCache.drop(ChunkPos)` 会产生 chunk unload / section removal batch；material / geometry / mesh cache 会消费同一组 removed section key 并同步删除 staging 数据。
 - `SceneCacheBudget` 提供 material / geometry / mesh 的 payload budget，cache summary 会输出 cached bytes、peak bytes、budget bytes 和 over-budget 标记。
 - 当前 face extraction 不做跨 section 邻接剔除，避免在没有可视化验证前错误漏面。

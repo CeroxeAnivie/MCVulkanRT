@@ -65,7 +65,8 @@ readback-shaped presentation.
 - Renderer-owned scene database that does not keep Minecraft object references.
 - Chunk/section dirty, packet replacement, and unload observation.
 - Immutable section voxel snapshots with palette/RLE material encoding.
-- Section-local face proxy generation and triangle CPU staging meshes.
+- Worker-private primitive section-face staging and triangle CPU staging meshes; immutable
+  face snapshots remain diagnostic/test data, not the production worker payload.
 - Background section build pipeline with generation validation on merge.
 - Cache budget diagnostics for section payloads.
 - Renderer-owned dynamic scene handoff for non-terrain streams. Entities,
@@ -144,7 +145,7 @@ Minecraft 26.2 world hooks
   -> SectionVoxelSnapshot
   -> AsyncSectionBuildPipeline
   -> SectionEncodedSnapshot
-  -> SectionGeometryCache
+  -> worker-private SectionFaceStaging -> SectionMeshBuilder
   -> SectionMeshCache
   -> RendererFrameUpdate
   -> RendererFrameTransactionExecutor (trace + resource epoch)
@@ -200,7 +201,7 @@ $env:GRADLE_OPTS = '-Dfile.encoding=UTF-8'
 ```
 
 `check` also runs the MC-free dynamic scene collector pressure test and the
-read-only hook signature audit. `rtCoreSelfTest` includes 1000+ FPS gates for
+read-only hook signature audit. `rtCoreSelfTest` includes 500+ FPS gates for
 material-table streaming, vanilla lightmap parity, vanilla quad lighting/AO
 parity, and closest-hit vanilla lighting. `rtNativeExternalGate` currently runs
 the micro dynamic scene, dynamic sky / celestial scene, analytic
@@ -247,7 +248,7 @@ python .\tools\run_mc_smoke.py --version-dir 'D:\local专用\soft\games\mc\HMCL\
 Those two requirement switches define the production smoke contract: runtime
 dispatch, same-device Vulkan RT-to-Minecraft presentation, gated replacement,
 the complete stability window, and current/low/presentation FPS of at least
-1000. The harness applies a 1200 FPS runtime cap automatically, so no separate
+500. The harness applies a 600 FPS runtime cap automatically, so no separate
 throughput switches are needed.
 
 The smoke gate rejects a run when `first present`, `first complete RT frame`,

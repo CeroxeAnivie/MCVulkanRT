@@ -130,11 +130,11 @@ public final class RtPipelineFrameLifecycleSelfTest {
             String previousSmokeLimit = System.getProperty(MinecraftFramePacingPolicy.SMOKE_FRAME_LIMIT_OVERRIDE_PROPERTY);
             try {
                 System.setProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY, "true");
-                System.setProperty(MinecraftFramePacingPolicy.SMOKE_FRAME_LIMIT_OVERRIDE_PROPERTY, "1200");
+                System.setProperty(MinecraftFramePacingPolicy.SMOKE_FRAME_LIMIT_OVERRIDE_PROPERTY, "600");
                 require(
                         RtRayTracingPipeline.frameDispatchIntervalByProperties(false, true, false, true)
                                 == RtRayTracingPipeline.DEFAULT_GPU_SHARED_PRESENTATION_FRAME_DISPATCH_INTERVAL,
-                        "1000+ FPS GPU-shared smoke must retain per-frame RT submission cadence"
+                        "500+ FPS GPU-shared smoke must retain per-frame RT submission cadence"
                 );
             } finally {
                 restoreProperty(RendererCore.RENDER_REPLACEMENT_ENABLED_PROPERTY, previousReplacement);
@@ -514,6 +514,11 @@ public final class RtPipelineFrameLifecycleSelfTest {
     private static void snapshotsDispatchSectionKeysBeforeAsyncCompletion() {
         SectionKey dispatchedSection = new SectionKey(0, 4, 0);
         SectionKey laterStreamingSection = new SectionKey(40, 4, 40);
+        PackedSectionMembership packedSections = PackedSectionMembership.canonicalDistinct(
+                List.of(dispatchedSection)
+        );
+        require(RtRayTracingPipeline.snapshotFrameSectionKeys(packedSections) == packedSections,
+                "pending frame must retain the bound world-scene packed identity");
         Set<SectionKey> boundSections = new LinkedHashSet<>(Set.of(dispatchedSection));
         Set<SectionKey> dispatchSnapshot = RtRayTracingPipeline.snapshotFrameSectionKeys(boundSections);
 

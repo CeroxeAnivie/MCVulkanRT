@@ -56,7 +56,7 @@ public final class RtStableEntitySubmission {
             DeltaTracker deltaTracker,
             LevelRenderState levelRenderState
     ) {
-        if (!RenderObservationHooks.renderReplacementOwnsWorldTail()) {
+        if (!RenderObservationHooks.capturesDynamicWorldFacts()) {
             return;
         }
         long started = System.nanoTime();
@@ -127,7 +127,11 @@ public final class RtStableEntitySubmission {
         }
         BlockPos blockPos = entity.blockPosition();
         return level.isOutsideBuildHeight(blockPos.getY())
-                || levelRenderer.isSectionCompiledAndVisible(blockPos);
+                || RenderObservationHooks.dynamicEntityTerrainReady(
+                        blockPos.getX() >> 4,
+                        blockPos.getZ() >> 4,
+                        levelRenderer.isSectionCompiledAndVisible(blockPos)
+                );
     }
 
     private static boolean visibleToVanillaRaster(

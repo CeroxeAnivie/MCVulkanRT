@@ -7,11 +7,14 @@ import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtGBufferSnapshot;
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
 import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
+import top.ceroxe.mcvulkanrt.renderer.SectionRevisionSnapshot;
+import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import com.mojang.blaze3d.pipeline.RenderTarget;
+import net.minecraft.core.SectionPos;
 
-import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 public interface RtCore extends AutoCloseable {
@@ -151,11 +154,16 @@ public interface RtCore extends AutoCloseable {
      */
     final class SharedFrameState {
         private static final SharedFrameState UNAVAILABLE =
-                new SharedFrameState(-1L, Set.of(), RendererViewState.allResident(), Map.of());
+                new SharedFrameState(
+                        -1L,
+                        PackedSectionMembership.empty(),
+                        RendererViewState.allResident(),
+                        SectionRevisionSnapshot.empty()
+                );
         private final long frameStateSequence;
-        private final Set<SectionKey> sectionKeys;
+        private final PackedSectionMembership sectionKeys;
         private final RendererViewState viewState;
-        private final Map<SectionKey, Long> sectionContentRevisions;
+        private final SectionRevisionSnapshot sectionContentRevisions;
 
         public SharedFrameState(long frameStateSequence, Set<SectionKey> sectionKeys) {
             this(frameStateSequence, sectionKeys, RendererViewState.allResident(), zeroRevisions(sectionKeys));
@@ -176,11 +184,17 @@ public interface RtCore extends AutoCloseable {
          */
         public static SharedFrameState trustedFrozen(
                 long frameStateSequence,
-                Set<SectionKey> sectionKeys,
+                PackedSectionMembership sectionKeys,
                 RendererViewState viewState,
-                Map<SectionKey, Long> sectionContentRevisions
+                SectionRevisionSnapshot sectionContentRevisions
         ) {
-            validate(frameStateSequence, sectionKeys, viewState, sectionContentRevisions);
+            Objects.requireNonNull(sectionContentRevisions, "sectionContentRevisions");
+            if (sectionContentRevisions.membership() != sectionKeys) {
+                throw new IllegalArgumentException(
+                        "shared-frame revisions must retain the exact section membership publication"
+                );
+            }
+            validateHeader(frameStateSequence, sectionKeys, viewState);
             return new SharedFrameState(
                     frameStateSequence,
                     sectionKeys,
@@ -190,17 +204,40 @@ public interface RtCore extends AutoCloseable {
             );
         }
 
-        private SharedFrameState(
+        /**
+         * Compatibility boundary for callers that still expose set semantics.
+         * Runtime publication uses the packed overload above; external callers are fully
+         * validated once and then converge on the revision snapshot's membership identity.
+         */
+        public static SharedFrameState trustedFrozen(
                 long frameStateSequence,
                 Set<SectionKey> sectionKeys,
                 RendererViewState viewState,
-                Map<SectionKey, Long> sectionContentRevisions,
+                SectionRevisionSnapshot sectionContentRevisions
+        ) {
+            validate(frameStateSequence, sectionKeys, viewState, sectionContentRevisions);
+            return trustedFrozen(
+                    frameStateSequence,
+                    sectionContentRevisions.membership(),
+                    viewState,
+                    sectionContentRevisions
+            );
+        }
+
+        private SharedFrameState(
+                long frameStateSequence,
+                PackedSectionMembership sectionKeys,
+                RendererViewState viewState,
+                SectionRevisionSnapshot sectionContentRevisions,
                 boolean trustedFrozen
         ) {
             this.frameStateSequence = frameStateSequence;
             this.sectionKeys = sectionKeys;
             this.viewState = viewState;
-            this.sectionContentRevisions = sectionContentRevisions;
+            this.sectionContentRevisions = Objects.requireNonNull(
+                    sectionContentRevisions,
+                    "sectionContentRevisions"
+            );
         }
 
         public SharedFrameState(
@@ -210,17 +247,18 @@ public interface RtCore extends AutoCloseable {
                 Map<SectionKey, Long> sectionContentRevisions
         ) {
             validate(frameStateSequence, sectionKeys, viewState, sectionContentRevisions);
+            SectionRevisionSnapshot frozenRevisions = SectionRevisionSnapshot.copyOf(sectionContentRevisions);
             this.frameStateSequence = frameStateSequence;
-            this.sectionKeys = Set.copyOf(sectionKeys);
+            this.sectionKeys = frozenRevisions.membership();
             this.viewState = viewState;
-            this.sectionContentRevisions = Map.copyOf(sectionContentRevisions);
+            this.sectionContentRevisions = frozenRevisions;
         }
 
         public long frameStateSequence() {
             return frameStateSequence;
         }
 
-        public Set<SectionKey> sectionKeys() {
+        public PackedSectionMembership sectionKeys() {
             return sectionKeys;
         }
 
@@ -228,7 +266,7 @@ public interface RtCore extends AutoCloseable {
             return viewState;
         }
 
-        public Map<SectionKey, Long> sectionContentRevisions() {
+        public SectionRevisionSnapshot sectionContentRevisions() {
             return sectionContentRevisions;
         }
 
@@ -238,12 +276,20 @@ public interface RtCore extends AutoCloseable {
                 RendererViewState viewState,
                 Map<SectionKey, Long> sectionContentRevisions
         ) {
+            validateHeader(frameStateSequence, sectionKeys, viewState);
+            stableRevisions(sectionContentRevisions, sectionKeys);
+        }
+
+        private static void validateHeader(
+                long frameStateSequence,
+                Set<SectionKey> sectionKeys,
+                RendererViewState viewState
+        ) {
             if (frameStateSequence < -1L) {
                 throw new IllegalArgumentException("frameStateSequence must be -1 or greater");
             }
             viewState = java.util.Objects.requireNonNull(viewState, "viewState");
             sectionKeys = java.util.Objects.requireNonNull(sectionKeys, "sectionKeys");
-            stableRevisions(sectionContentRevisions, sectionKeys);
             if (frameStateSequence < 0L && !sectionKeys.isEmpty()) {
                 throw new IllegalArgumentException("unavailable shared frame must not retain section coverage");
             }
@@ -287,12 +333,8 @@ public interface RtCore extends AutoCloseable {
                     + ", sectionContentRevisions=" + sectionContentRevisions + ']';
         }
 
-        private static Map<SectionKey, Long> zeroRevisions(Set<SectionKey> keys) {
-            Map<SectionKey, Long> result = new LinkedHashMap<>();
-            for (SectionKey key : keys) {
-                result.put(key, 0L);
-            }
-            return result;
+        private static SectionRevisionSnapshot zeroRevisions(Set<SectionKey> keys) {
+            return SectionRevisionSnapshot.constant(keys, 0L);
         }
 
         private static Map<SectionKey, Long> stableRevisions(Map<SectionKey, Long> revisions, Set<SectionKey> keys) {
@@ -306,11 +348,9 @@ public interface RtCore extends AutoCloseable {
                 }
             }
             /*
-             * PendingFrameSubmission has already frozen this exact map before
-             * GPU completion. Map.copyOf preserves that immutable instance,
-             * while still defensively copying mutable callers of the public
-             * constructor. Rebuilding a LinkedHashMap here once per completed
-             * RT frame was a direct source of G1 allocation stalls.
+             * PendingFrameSubmission has already frozen this exact publication before GPU
+             * completion. The public constructor still validates mutable external maps before
+             * converting them to the packed revision representation.
              */
             return revisions;
         }
@@ -705,31 +745,129 @@ public interface RtCore extends AutoCloseable {
         }
     }
 
-    record NativeTerrainOwnership(
-            Set<SectionKey> sourceSectionKeys,
-            Set<SectionKey> queuedSectionKeys,
-            Set<SectionKey> recordingSectionKeys,
-            Set<SectionKey> gpuInFlightSectionKeys,
-            Set<SectionKey> activeSectionKeys,
-            Set<SectionKey> boundSectionKeys,
-            Set<SectionKey> authoritativeForegroundSectionKeys
-    ) {
-        private static final NativeTerrainOwnership UNAVAILABLE = new NativeTerrainOwnership(
+    final class NativeTerrainOwnership {
+        private static final NativeTerrainOwnership UNAVAILABLE = fromFrozenSets(
                 Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of()
         );
 
-        public NativeTerrainOwnership {
-            sourceSectionKeys = Set.copyOf(sourceSectionKeys);
-            queuedSectionKeys = Set.copyOf(queuedSectionKeys);
-            recordingSectionKeys = Set.copyOf(recordingSectionKeys);
-            gpuInFlightSectionKeys = Set.copyOf(gpuInFlightSectionKeys);
-            activeSectionKeys = Set.copyOf(activeSectionKeys);
-            boundSectionKeys = Set.copyOf(boundSectionKeys);
-            authoritativeForegroundSectionKeys = Set.copyOf(authoritativeForegroundSectionKeys);
+        private final Set<SectionKey> sourceSectionKeys;
+        private final Set<SectionKey> queuedSectionKeys;
+        private final Set<SectionKey> recordingSectionKeys;
+        private final Set<SectionKey> gpuInFlightSectionKeys;
+        private final Set<SectionKey> activeSectionKeys;
+        private final Set<SectionKey> boundSectionKeys;
+        private final Set<SectionKey> authoritativeForegroundSectionKeys;
+        private final PackedSectionMembership sourcePackedSectionKeys;
+        private final PackedSectionMembership queuedPackedSectionKeys;
+        private final PackedSectionMembership recordingPackedSectionKeys;
+        private final PackedSectionMembership gpuInFlightPackedSectionKeys;
+        private final PackedSectionMembership activePackedSectionKeys;
+        private final PackedSectionMembership boundPackedSectionKeys;
+        private final PackedSectionMembership authoritativeForegroundPackedSectionKeys;
+
+        public NativeTerrainOwnership(
+                Set<SectionKey> sourceSectionKeys,
+                Set<SectionKey> queuedSectionKeys,
+                Set<SectionKey> recordingSectionKeys,
+                Set<SectionKey> gpuInFlightSectionKeys,
+                Set<SectionKey> activeSectionKeys,
+                Set<SectionKey> boundSectionKeys,
+                Set<SectionKey> authoritativeForegroundSectionKeys
+        ) {
+            this(
+                    Set.copyOf(sourceSectionKeys), Set.copyOf(queuedSectionKeys), Set.copyOf(recordingSectionKeys),
+                    Set.copyOf(gpuInFlightSectionKeys), Set.copyOf(activeSectionKeys), Set.copyOf(boundSectionKeys),
+                    Set.copyOf(authoritativeForegroundSectionKeys), true
+            );
         }
+
+        /** Creates a snapshot from sets already frozen by their owning lifecycle stage. */
+        public static NativeTerrainOwnership fromFrozenSets(
+                Set<SectionKey> sourceSectionKeys,
+                Set<SectionKey> queuedSectionKeys,
+                Set<SectionKey> recordingSectionKeys,
+                Set<SectionKey> gpuInFlightSectionKeys,
+                Set<SectionKey> activeSectionKeys,
+                Set<SectionKey> boundSectionKeys,
+                Set<SectionKey> authoritativeForegroundSectionKeys
+        ) {
+            return new NativeTerrainOwnership(
+                    sourceSectionKeys, queuedSectionKeys, recordingSectionKeys, gpuInFlightSectionKeys,
+                    activeSectionKeys, boundSectionKeys, authoritativeForegroundSectionKeys, true
+            );
+        }
+
+        private NativeTerrainOwnership(
+                Set<SectionKey> sourceSectionKeys, Set<SectionKey> queuedSectionKeys,
+                Set<SectionKey> recordingSectionKeys, Set<SectionKey> gpuInFlightSectionKeys,
+                Set<SectionKey> activeSectionKeys, Set<SectionKey> boundSectionKeys,
+                Set<SectionKey> authoritativeForegroundSectionKeys, boolean frozen
+        ) {
+            this.sourceSectionKeys = Objects.requireNonNull(sourceSectionKeys, "sourceSectionKeys");
+            this.queuedSectionKeys = Objects.requireNonNull(queuedSectionKeys, "queuedSectionKeys");
+            this.recordingSectionKeys = Objects.requireNonNull(recordingSectionKeys, "recordingSectionKeys");
+            this.gpuInFlightSectionKeys = Objects.requireNonNull(gpuInFlightSectionKeys, "gpuInFlightSectionKeys");
+            this.activeSectionKeys = Objects.requireNonNull(activeSectionKeys, "activeSectionKeys");
+            this.boundSectionKeys = Objects.requireNonNull(boundSectionKeys, "boundSectionKeys");
+            this.authoritativeForegroundSectionKeys = Objects.requireNonNull(authoritativeForegroundSectionKeys, "authoritativeForegroundSectionKeys");
+            this.sourcePackedSectionKeys = packedView(sourceSectionKeys);
+            this.queuedPackedSectionKeys = packedView(queuedSectionKeys);
+            this.recordingPackedSectionKeys = packedView(recordingSectionKeys);
+            this.gpuInFlightPackedSectionKeys = packedView(gpuInFlightSectionKeys);
+            this.activePackedSectionKeys = packedView(activeSectionKeys);
+            this.boundPackedSectionKeys = packedView(boundSectionKeys);
+            this.authoritativeForegroundPackedSectionKeys = packedView(authoritativeForegroundSectionKeys);
+        }
+
+        public Set<SectionKey> sourceSectionKeys() { return sourceSectionKeys; }
+        public Set<SectionKey> queuedSectionKeys() { return queuedSectionKeys; }
+        public Set<SectionKey> recordingSectionKeys() { return recordingSectionKeys; }
+        public Set<SectionKey> gpuInFlightSectionKeys() { return gpuInFlightSectionKeys; }
+        public Set<SectionKey> activeSectionKeys() { return activeSectionKeys; }
+        public Set<SectionKey> boundSectionKeys() { return boundSectionKeys; }
+        public Set<SectionKey> authoritativeForegroundSectionKeys() { return authoritativeForegroundSectionKeys; }
 
         public static NativeTerrainOwnership unavailable() {
             return UNAVAILABLE;
+        }
+
+        /**
+         * Tests lifecycle ownership without synthesizing a seventh, overlapping terrain set.
+         *
+         * <p>The component sets are already immutable snapshots from their respective BLAS stages.
+         * Backfill only needs membership, so materializing their union per frame wastes memory and
+         * creates a second owner for the same lifecycle fact.</p>
+         */
+        public boolean ownsSection(SectionKey key) {
+            Objects.requireNonNull(key, "section key");
+            long packedSection = SectionPos.asLong(key.x(), key.y(), key.z());
+            return containsOwned(sourcePackedSectionKeys, sourceSectionKeys, key, packedSection)
+                    || containsOwned(queuedPackedSectionKeys, queuedSectionKeys, key, packedSection)
+                    || containsOwned(recordingPackedSectionKeys, recordingSectionKeys, key, packedSection)
+                    || containsOwned(gpuInFlightPackedSectionKeys, gpuInFlightSectionKeys, key, packedSection)
+                    || containsOwned(activePackedSectionKeys, activeSectionKeys, key, packedSection)
+                    || containsOwned(boundPackedSectionKeys, boundSectionKeys, key, packedSection)
+                    || containsOwned(
+                            authoritativeForegroundPackedSectionKeys,
+                            authoritativeForegroundSectionKeys,
+                            key,
+                            packedSection
+                    );
+        }
+
+        private static PackedSectionMembership packedView(Set<SectionKey> sectionKeys) {
+            return sectionKeys instanceof PackedSectionMembership packed ? packed : null;
+        }
+
+        private static boolean containsOwned(
+                PackedSectionMembership packedSectionKeys,
+                Set<SectionKey> sectionKeys,
+                SectionKey key,
+                long packedSection
+        ) {
+            return packedSectionKeys != null
+                    ? packedSectionKeys.containsPacked(packedSection)
+                    : sectionKeys.contains(key);
         }
     }
 

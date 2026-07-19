@@ -505,7 +505,7 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
                             task.snapshot(),
                             task.generation(),
                             payload.materialFacts(),
-                            payload.geometry(),
+                            payload.faceCount(),
                             payload.mesh()
                     ));
                     completedSections.incrementAndGet();
@@ -667,12 +667,6 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
     ) {
         if (snapshot.hasOnlyAir() && !snapshot.hasFluid()) {
             fastEmptySections.incrementAndGet();
-            SectionGeometrySnapshot geometry = new SectionGeometrySnapshot(
-                    snapshot.key(),
-                    List.of(),
-                    0,
-                    0
-            );
             SectionTriangleMesh mesh = new SectionTriangleMesh(
                     snapshot.key(),
                     new short[0],
@@ -688,23 +682,18 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
             SectionRenderTraceRecorder.compareRt(snapshot, contentRevision, mesh);
             return new CompletedSectionPayload(
                     SectionMaterialCache.MaterialFacts.fromSnapshot(snapshot),
-                    geometry,
+                    0,
                     mesh
             );
         }
 
-        SectionGeometrySnapshot geometry = mesher.build(
-                snapshot,
-                0,
-                0,
-                neighborhood
-        );
-        SectionTriangleMesh mesh = meshBuilder.build(geometry);
+        SectionFaceStaging faces = mesher.stage(snapshot, neighborhood);
+        SectionTriangleMesh mesh = meshBuilder.build(faces);
         RtSectionGeometryParityRecorder.recordMesh(snapshot, mesh);
         SectionRenderTraceRecorder.compareRt(snapshot, contentRevision, mesh);
         return new CompletedSectionPayload(
                 SectionMaterialCache.MaterialFacts.fromSnapshot(snapshot),
-                geometry,
+                faces.faceCount(),
                 mesh
         );
     }
@@ -872,15 +861,14 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
 
     private record CompletedSectionPayload(
             SectionMaterialCache.MaterialFacts materialFacts,
-            SectionGeometrySnapshot geometry,
+            int faceCount,
             SectionTriangleMesh mesh
     ) {
         private CompletedSectionPayload {
             materialFacts = Objects.requireNonNull(materialFacts, "materialFacts");
-            geometry = Objects.requireNonNull(geometry, "geometry");
             mesh = Objects.requireNonNull(mesh, "mesh");
-            if (!geometry.key().equals(mesh.key())) {
-                throw new IllegalArgumentException("completed section payload keys must match");
+            if (faceCount < 0) {
+                throw new IllegalArgumentException("completed section face count must not be negative");
             }
         }
     }
@@ -889,19 +877,20 @@ public final class AsyncSectionBuildPipeline implements AutoCloseable {
             SectionVoxelSnapshot snapshot,
             long generation,
             SectionMaterialCache.MaterialFacts materialFacts,
-            SectionGeometrySnapshot geometry,
+            int faceCount,
             SectionTriangleMesh mesh
     ) {
         public CompletedSectionBuild {
             snapshot = Objects.requireNonNull(snapshot, "snapshot");
             materialFacts = Objects.requireNonNull(materialFacts, "materialFacts");
-            geometry = Objects.requireNonNull(geometry, "geometry");
             mesh = Objects.requireNonNull(mesh, "mesh");
             if (generation <= 0L) {
                 throw new IllegalArgumentException("generation must be positive");
             }
-            if (!snapshot.key().equals(geometry.key())
-                    || !snapshot.key().equals(mesh.key())) {
+            if (faceCount < 0) {
+                throw new IllegalArgumentException("completed section face count must not be negative");
+            }
+            if (!snapshot.key().equals(mesh.key())) {
                 throw new IllegalArgumentException("completed section build keys must match");
             }
         }

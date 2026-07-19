@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer.presentation.wsi;
 
+import org.lwjgl.vulkan.KHRSwapchain;
+import org.lwjgl.vulkan.VK10;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftFramePacingPolicy;
 
 /** Verifies the ownership state machine used for UE-style delayed Vulkan acquire. */
@@ -21,6 +23,10 @@ public final class VulkanSurfaceFrameTransactionSelfTest {
             unavailableImageRejectsPartialSurfaceOwnership();
             nextFrameCannotInheritDeferredOwnership();
             successfulLateAcquireRetainsTheSurfaceTransaction();
+            synchronousWsiConfirmationConsumesTheStagedSequenceOnce();
+            failedPresentDoesNotConfirmOrLeakTheStagedSequence();
+            enqueueFailureRetainsTheSequenceForSynchronousFallback();
+            asyncPresentConfirmsOnlySuccessfulVulkanResults();
             System.out.println("VulkanSurfaceFrameTransactionSelfTest passed");
         } finally {
             restoreProperty(DELAY_PROPERTY, previousDelay);
@@ -116,6 +122,84 @@ public final class VulkanSurfaceFrameTransactionSelfTest {
                 "a committed RT Vulkan frame must retain one complete MC-owned WSI transaction");
         require(VulkanSurfaceFrameTransaction.requiresLateAcquire(),
                 "the final copy boundary must acquire the image that MC will present in this same frame");
+    }
+
+    private static void synchronousWsiConfirmationConsumesTheStagedSequenceOnce() {
+        VulkanSurfaceFrameTransaction.resetForTest();
+        VulkanSurfaceFrameTransaction.beginFrame();
+        VulkanSurfaceFrameTransaction.stageFreshVisualSequence(7L);
+
+        require(VulkanSurfaceFrameTransaction.wsiVisualProgressSnapshot()
+                        .frameRate().uniquePresentations() == 0L,
+                "main-target copy must not count before WSI present succeeds");
+        require(VulkanSurfaceFrameTransaction.confirmSynchronousWsiPresentation(),
+                "successful synchronous WSI present must confirm its fresh sequence");
+        require(!VulkanSurfaceFrameTransaction.confirmSynchronousWsiPresentation(),
+                "duplicate synchronous confirmation must not count the same outer frame twice");
+        VulkanSurfaceFrameTransaction.beginFrame();
+        require(!VulkanSurfaceFrameTransaction.stageFreshVisualSequence(7L),
+                "a cached redraw of an already confirmed sequence must not enter WSI staging");
+        require(!VulkanSurfaceFrameTransaction.confirmSynchronousWsiPresentation(),
+                "a cached redraw must leave the synchronous WSI mailbox empty");
+        require(VulkanSurfaceFrameTransaction.wsiVisualProgressSnapshot()
+                        .frameRate().uniquePresentations() == 1L,
+                "one WSI-confirmed sequence must produce exactly one visual-progress sample");
+    }
+
+    private static void failedPresentDoesNotConfirmOrLeakTheStagedSequence() {
+        VulkanSurfaceFrameTransaction.resetForTest();
+        VulkanSurfaceFrameTransaction.beginFrame();
+        VulkanSurfaceFrameTransaction.stageFreshVisualSequence(8L);
+
+        // A throwing synchronous present never calls the confirmation boundary.
+        VulkanSurfaceFrameTransaction.beginFrame();
+        require(!VulkanSurfaceFrameTransaction.confirmSynchronousWsiPresentation(),
+                "a failed prior present must not leak its staged sequence into the next frame");
+        require(VulkanSurfaceFrameTransaction.wsiVisualProgressSnapshot()
+                        .frameRate().uniquePresentations() == 0L,
+                "a failed WSI present must not advance confirmed visual progress");
+    }
+
+    private static void enqueueFailureRetainsTheSequenceForSynchronousFallback() {
+        VulkanSurfaceFrameTransaction.resetForTest();
+        VulkanSurfaceFrameTransaction.beginFrame();
+        VulkanSurfaceFrameTransaction.stageFreshVisualSequence(9L);
+
+        // An enqueue rejection deliberately does not call markStagedVisualSequenceQueued.
+        require(VulkanSurfaceFrameTransaction.confirmSynchronousWsiPresentation(),
+                "async enqueue failure must leave the sequence for Minecraft's synchronous fallback");
+        require(VulkanSurfaceFrameTransaction.wsiVisualProgressSnapshot().queuedVisualSequences() == 0L,
+                "a rejected async enqueue must not claim queued ownership");
+    }
+
+    private static void asyncPresentConfirmsOnlySuccessfulVulkanResults() {
+        VulkanSurfaceFrameTransaction.resetForTest();
+        VulkanSurfaceFrameTransaction.beginFrame();
+        VulkanSurfaceFrameTransaction.stageFreshVisualSequence(10L);
+        VulkanSurfaceFrameTransaction.markStagedVisualSequenceQueued(10L);
+        require(VulkanPresentScheduler.confirmVisualPresentationForResult(VK10.VK_SUCCESS, 10L),
+                "VK_SUCCESS must confirm the queued visual sequence");
+        require(!VulkanPresentScheduler.confirmVisualPresentationForResult(VK10.VK_SUCCESS, 10L),
+                "duplicate async success must be de-duplicated by frame sequence");
+
+        VulkanSurfaceFrameTransaction.beginFrame();
+        VulkanSurfaceFrameTransaction.stageFreshVisualSequence(11L);
+        VulkanSurfaceFrameTransaction.markStagedVisualSequenceQueued(11L);
+        require(VulkanPresentScheduler.confirmVisualPresentationForResult(
+                        KHRSwapchain.VK_SUBOPTIMAL_KHR, 11L
+                ), "VK_SUBOPTIMAL_KHR still presents and must confirm visual progress");
+
+        VulkanSurfaceFrameTransaction.beginFrame();
+        VulkanSurfaceFrameTransaction.stageFreshVisualSequence(12L);
+        VulkanSurfaceFrameTransaction.markStagedVisualSequenceQueued(12L);
+        require(!VulkanPresentScheduler.confirmVisualPresentationForResult(
+                        KHRSwapchain.VK_ERROR_OUT_OF_DATE_KHR, 12L
+                ), "failed async present must not confirm visual progress");
+        require(VulkanSurfaceFrameTransaction.wsiVisualProgressSnapshot()
+                        .frameRate().uniquePresentations() == 2L,
+                "only successful and suboptimal async presents may advance progress");
+        require(VulkanSurfaceFrameTransaction.wsiVisualProgressSnapshot().queuedVisualSequences() == 3L,
+                "every accepted async token must retain queued ownership even if WSI later fails");
     }
 
     private static void require(boolean condition, String message) {

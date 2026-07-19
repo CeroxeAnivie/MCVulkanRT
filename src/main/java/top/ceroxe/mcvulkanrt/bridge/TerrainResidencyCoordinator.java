@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.bridge;
 
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
 
 import java.util.LinkedHashMap;
@@ -30,6 +31,7 @@ final class TerrainResidencyCoordinator {
     private final LinkedHashSet<ChunkKey> pendingRetiredChunks = new LinkedHashSet<>();
     private final LinkedHashSet<SectionKey> pendingEnteredSections = new LinkedHashSet<>();
     private final LinkedHashSet<SectionKey> pendingRetiredSections = new LinkedHashSet<>();
+    private PackedSectionMembership geometryMembership = PackedSectionMembership.empty();
 
     private TerrainResidencySnapshot snapshot = TerrainResidencySnapshot.empty();
     private long lastPolledRevision;
@@ -162,11 +164,12 @@ final class TerrainResidencyCoordinator {
     synchronized Publication refresh(ChunkKey nextCameraChunk, int nextRadius) {
         validateWindow(nextCameraChunk, nextRadius);
         boolean rebuild = !initialized || !nextCameraChunk.equals(cameraChunk) || nextRadius != radius;
+        if (rebuild) {
+            publishWindowDelta(residentChunksWithin(nextCameraChunk, nextRadius));
+        } else if (!pendingMembership.isEmpty()) {
+            publishPendingMembership(nextCameraChunk, nextRadius);
+        }
         if (rebuild || !pendingMembership.isEmpty()) {
-            LinkedHashSet<ChunkKey> nextResident = rebuild
-                    ? residentChunksWithin(nextCameraChunk, nextRadius)
-                    : applyPendingMembership(nextCameraChunk, nextRadius);
-            publishWindowDelta(nextResident);
             pendingMembership.clear();
             cameraChunk = nextCameraChunk;
             radius = nextRadius;
@@ -192,6 +195,7 @@ final class TerrainResidencyCoordinator {
         pendingEnteredSections.clear();
         pendingRetiredSections.clear();
         snapshot = TerrainResidencySnapshot.empty();
+        geometryMembership = PackedSectionMembership.empty();
         lastPolledRevision = 0L;
         cameraChunk = null;
         radius = -1;
@@ -210,24 +214,47 @@ final class TerrainResidencyCoordinator {
         return next;
     }
 
-    private LinkedHashSet<ChunkKey> applyPendingMembership(ChunkKey nextCameraChunk, int nextRadius) {
-        LinkedHashSet<ChunkKey> next = new LinkedHashSet<>(residentChunks);
+    private void publishPendingMembership(ChunkKey nextCameraChunk, int nextRadius) {
+        LinkedHashSet<ChunkKey> enteredChunks = new LinkedHashSet<>();
+        LinkedHashSet<ChunkKey> retiredChunks = new LinkedHashSet<>();
         for (Map.Entry<ChunkKey, Boolean> change : pendingMembership.entrySet()) {
             boolean shouldBeResident = change.getValue() && withinDistance(change.getKey(), nextCameraChunk, nextRadius);
             if (shouldBeResident) {
-                next.add(change.getKey());
-            } else {
-                next.remove(change.getKey());
+                if (residentChunks.add(change.getKey())) {
+                    enteredChunks.add(change.getKey());
+                }
+            } else if (residentChunks.remove(change.getKey())) {
+                retiredChunks.add(change.getKey());
             }
         }
-        return next;
+        publishMembershipDelta(enteredChunks, retiredChunks);
     }
 
     private void publishWindowDelta(Set<ChunkKey> nextResident) {
-        LinkedHashSet<ChunkKey> enteredChunks = new LinkedHashSet<>(nextResident);
-        enteredChunks.removeAll(residentChunks);
-        LinkedHashSet<ChunkKey> retiredChunks = new LinkedHashSet<>(residentChunks);
-        retiredChunks.removeAll(nextResident);
+        LinkedHashSet<ChunkKey> enteredChunks = new LinkedHashSet<>();
+        for (ChunkKey key : nextResident) {
+            if (!residentChunks.contains(key)) {
+                enteredChunks.add(key);
+            }
+        }
+        LinkedHashSet<ChunkKey> retiredChunks = new LinkedHashSet<>();
+        for (ChunkKey key : residentChunks) {
+            if (!nextResident.contains(key)) {
+                retiredChunks.add(key);
+            }
+        }
+        if (enteredChunks.isEmpty() && retiredChunks.isEmpty()) {
+            return;
+        }
+
+        for (ChunkKey key : retiredChunks) {
+            residentChunks.remove(key);
+        }
+        residentChunks.addAll(enteredChunks);
+        publishMembershipDelta(enteredChunks, retiredChunks);
+    }
+
+    private void publishMembershipDelta(Set<ChunkKey> enteredChunks, Set<ChunkKey> retiredChunks) {
         if (enteredChunks.isEmpty() && retiredChunks.isEmpty()) {
             return;
         }
@@ -240,8 +267,6 @@ final class TerrainResidencyCoordinator {
         for (ChunkKey key : retiredChunks) {
             retiredSections.addAll(sectionsByChunk.getOrDefault(key, Set.of()));
         }
-        residentChunks.clear();
-        residentChunks.addAll(nextResident);
         residentGeometry.removeAll(retiredSections);
         residentGeometry.addAll(enteredSections);
         accumulateDelta(enteredChunks, retiredChunks, pendingEnteredChunks, pendingRetiredChunks);
@@ -255,11 +280,16 @@ final class TerrainResidencyCoordinator {
                 && pendingRetiredSections.isEmpty()) {
             return;
         }
+        geometryMembership = geometryMembership.withDelta(
+                pendingEnteredSections,
+                pendingRetiredSections
+        );
         snapshot = TerrainResidencySnapshot.fromChunkGeometry(
                 snapshot,
                 snapshot.revision() + 1L,
                 residentChunks,
                 sectionsByChunk,
+                geometryMembership,
                 pendingEnteredChunks,
                 pendingRetiredChunks,
                 pendingEnteredSections,

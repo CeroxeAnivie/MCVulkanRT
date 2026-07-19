@@ -2,9 +2,11 @@ package top.ceroxe.mcvulkanrt.renderer.rt.device;
 
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameCommitPlan;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
-import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
+import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Decides whether an immutable, already-published world generation remains safe to render.
@@ -21,7 +23,6 @@ final class RtCommittedFrontPolicy {
     static Decision classify(
             boolean committedFrontValid,
             boolean hasCommittedWorld,
-            boolean interactiveUrgency,
             boolean successorConvergencePending
     ) {
         if (!committedFrontValid) {
@@ -30,36 +31,56 @@ final class RtCommittedFrontPolicy {
         if (!hasCommittedWorld) {
             return Decision.NO_COMMITTED_WORLD;
         }
-        if (interactiveUrgency) {
-            return Decision.INTERACTIVE_URGENCY;
-        }
         return successorConvergencePending ? Decision.ELIGIBLE : Decision.CONVERGED;
     }
 
-    static boolean invalidatesCommittedFront(RendererFrameUpdate update) {
+    static boolean invalidatesCommittedFront(
+            RendererFrameUpdate update,
+            Set<SectionKey> committedFrontSections
+    ) {
         Objects.requireNonNull(update, "update");
+        Objects.requireNonNull(committedFrontSections, "committedFrontSections");
         RendererFrameCommitPlan commitPlan = update.commitPlan();
-        if (!commitPlan.hasTerrainWork()) {
+        if (!commitPlan.hasTerrainWork() || committedFrontSections.isEmpty()) {
             return false;
         }
-        SceneUpdateBatch batch = update.batch();
         return invalidatesCommittedFront(
                 commitPlan.fullResyncRequested(),
-                !commitPlan.removedSections().isEmpty(),
-                !commitPlan.unloadedChunks().isEmpty(),
-                batch.hasBatchSectionRemovalSource(),
-                batch.hasBatchBlockMutationSource()
+                commitPlan.removedSections(),
+                commitPlan.unloadedChunks(),
+                committedFrontSections
         );
     }
 
     static boolean invalidatesCommittedFront(
             boolean fullResync,
-            boolean removesSections,
-            boolean unloadsChunks,
-            boolean removalSource,
-            boolean blockMutationSource
+            Set<SectionKey> removedSections,
+            Set<ChunkKey> unloadedChunks,
+            Set<SectionKey> committedFrontSections
     ) {
-        return fullResync || removesSections || unloadsChunks || removalSource || blockMutationSource;
+        Objects.requireNonNull(removedSections, "removedSections");
+        Objects.requireNonNull(unloadedChunks, "unloadedChunks");
+        Objects.requireNonNull(committedFrontSections, "committedFrontSections");
+        if (committedFrontSections.isEmpty()) {
+            return false;
+        }
+        if (fullResync) {
+            return true;
+        }
+        for (SectionKey removed : removedSections) {
+            if (committedFrontSections.contains(removed)) {
+                return true;
+            }
+        }
+        if (unloadedChunks.isEmpty()) {
+            return false;
+        }
+        for (SectionKey committed : committedFrontSections) {
+            if (unloadedChunks.contains(committed.chunkKey())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static boolean generationIsCurrent(long invalidatedSectionRevision, long boundSectionRevision) {
@@ -74,8 +95,6 @@ final class RtCommittedFrontPolicy {
         CONVERGED,
         TERRAIN_INVALIDATED,
         NO_COMMITTED_WORLD,
-        INTERACTIVE_URGENCY,
-        CADENCE_DEFERRED,
         DISPATCH_REJECTED
     }
 }

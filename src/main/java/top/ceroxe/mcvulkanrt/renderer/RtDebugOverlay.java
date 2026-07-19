@@ -18,7 +18,6 @@ public final class RtDebugOverlay {
 
     private static final int BACKGROUND = 0xA0000000;
     private static final int TEXT = 0xFFB6F6FF;
-    private static final int TEXT_SHADOW = 0xFF001018;
     private static final int X = 4;
     private static final int Y = 4;
     private static final int PAD_X = 3;
@@ -75,23 +74,22 @@ public final class RtDebugOverlay {
                     : (presentation.hasPresentedFrame()
                     ? "RT PRESENT"
                     : (runtimeActivity.hasFrameDispatch() ? "RT TRACE" : "RT WARMUP")));
-            String line = "MCVulkanRT " + displayAverageFps + " FPS"
+            String line = "MCVulkanRT " + presentation.visualFps200ms() + " FPS"
+                    + " | 1s " + presentation.visualFps1s()
+                    + " | low250 " + presentation.visualLow250msFps()
+                    + " | stall " + presentation.visualCurrentStallMillis() + " ms"
+                    + " (max " + presentation.visualMaxStallMillis() + ")"
                     + " | " + mode
-                    + " | repl " + replacementFrames
-                    + "/" + presentation.blits()
-                    + " | fallback " + fallbackFrames
-                    + " | closed " + failClosedFrames
-                    + " | hold " + heldFrames
-                    + " | skip " + diagnostics.renderReplacementSceneSkips()
-                    + " | ui " + clientUi
                     + " | " + frameRate.currentFrameMillis() + " ms";
             if (Boolean.getBoolean(VERBOSE_PROPERTY)) {
                 return new String[]{
                         line,
-                        "200ms avg " + displayAverageFps
-                        + " | 250ms low " + diagnostics.completedWindowLowFps()
+                        "loop 200ms avg " + displayAverageFps
+                        + " | loop 250ms low " + diagnostics.completedWindowLowFps()
                         + " | current " + frameRate.currentFps()
                         + " | avg " + frameRate.averageFps()
+                        + " | visual unique " + presentation.uniqueVisualPresentations()
+                        + " | redraw FPS " + presentation.fps()
                         + " | " + diagnostics.hardwarePressure().overlayFragment()
                         + " | upload " + presentation.lastUploadMillis() + " ms"
                         + " | blit " + presentation.lastBlitMillis() + " ms"
@@ -117,8 +115,8 @@ public final class RtDebugOverlay {
             graphics.fill(X, Y, X + width, Y + height, BACKGROUND);
             for (int index = 0; index < lines.length; index++) {
                 int lineY = Y + PAD_Y + index * lineStep;
-                graphics.text(minecraft.font, lines[index], X + PAD_X + 1, lineY + 1, TEXT_SHADOW, false);
-                graphics.text(minecraft.font, lines[index], X + PAD_X, lineY, TEXT, false);
+                /* One native shadow state prepares glyphs once; two text states doubled HUD allocation. */
+                graphics.text(minecraft.font, lines[index], X + PAD_X, lineY, TEXT, true);
             }
     }
 

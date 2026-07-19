@@ -473,7 +473,6 @@ public final class RtAccelerationStructure implements AutoCloseable {
             RtFarFieldProxyMeshBuilder.ProxyMesh farFieldProxyMesh
     ) {
         Objects.requireNonNull(device, "device");
-        Objects.requireNonNull(vertexPositions, "vertexPositions");
         Objects.requireNonNull(label, "label");
         if (allocator == 0L) {
             throw new IllegalArgumentException("allocator must not be null");
@@ -481,11 +480,16 @@ public final class RtAccelerationStructure implements AutoCloseable {
         if (scratchAlignmentBytes <= 0) {
             throw new IllegalArgumentException("scratchAlignmentBytes must be positive");
         }
-        if (vertexPositions.length == 0 || vertexPositions.length % POSITION_COMPONENTS != 0) {
-            throw new IllegalArgumentException(label + " vertex positions must contain XYZ float triples");
+        if (mesh == null) {
+            Objects.requireNonNull(vertexPositions, "vertexPositions");
+            if (vertexPositions.length == 0 || vertexPositions.length % POSITION_COMPONENTS != 0) {
+                throw new IllegalArgumentException(label + " vertex positions must contain XYZ float triples");
+            }
+            int rawVertexCount = vertexPositions.length / POSITION_COMPONENTS;
+            validateAndCountTriangles(indices, rawVertexCount, label);
+        } else if (mesh.triangleCount() <= 0) {
+            throw new IllegalArgumentException(label + " must contain at least one triangle");
         }
-        int rawVertexCount = vertexPositions.length / POSITION_COMPONENTS;
-        validateAndCountTriangles(indices, rawVertexCount, label);
 
         List<PreparedTriangleGeometry> geometries = new ArrayList<>();
         RtGpuBuffer scratchBuffer = null;
@@ -593,18 +597,91 @@ public final class RtAccelerationStructure implements AutoCloseable {
 
         List<PreparedTriangleGeometry> geometries = new ArrayList<>(2);
         try {
-            mesh.forEachTriangleGeometryByAlphaCutout((positions, geometryIndices, opaque) ->
-                    geometries.add(prepareTriangleGeometry(
-                            device,
-                            allocator,
-                            positions,
-                            geometryIndices,
-                            opaque
-                    ))
-            );
+            int alphaFaces = mesh.alphaCutoutFaceCount();
+            if (alphaFaces == 0 || alphaFaces == mesh.faceCount()) {
+                geometries.add(prepareSectionTriangleGeometry(
+                        device,
+                        allocator,
+                        mesh,
+                        false,
+                        alphaFaces != 0,
+                        mesh.faceCount(),
+                        alphaFaces == 0
+                ));
+            } else {
+                geometries.add(prepareSectionTriangleGeometry(
+                        device,
+                        allocator,
+                        mesh,
+                        true,
+                        false,
+                        mesh.faceCount() - alphaFaces,
+                        true
+                ));
+                geometries.add(prepareSectionTriangleGeometry(
+                        device,
+                        allocator,
+                        mesh,
+                        true,
+                        true,
+                        alphaFaces,
+                        false
+                ));
+            }
             return List.copyOf(geometries);
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             closeTriangleGeometriesSuppressing(ex, geometries);
+            throw ex;
+        }
+    }
+
+    private static PreparedTriangleGeometry prepareSectionTriangleGeometry(
+            VkDevice device,
+            long allocator,
+            SectionTriangleMesh mesh,
+            boolean filterByAlphaCutout,
+            boolean alphaCutout,
+            int faceCount,
+            boolean opaqueGeometry
+    ) {
+        if (faceCount <= 0) {
+            throw new IllegalArgumentException("section BLAS partition must contain faces");
+        }
+        int vertexCount = Math.multiplyExact(faceCount, 4);
+        int indexCount = Math.multiplyExact(faceCount, 6);
+        RtGpuBuffer vertexBuffer = null;
+        RtGpuBuffer indexBuffer = null;
+        try {
+            vertexBuffer = RtGpuBuffer.createDeviceAddressBuffer(
+                    device,
+                    allocator,
+                    checkedMultiply(checkedMultiply(vertexCount, POSITION_COMPONENTS), Float.BYTES),
+                    VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT
+                            | KHRAccelerationStructure.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR
+            );
+            indexBuffer = RtGpuBuffer.createDeviceAddressBuffer(
+                    device,
+                    allocator,
+                    checkedMultiply(indexCount, Integer.BYTES),
+                    VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT
+                            | KHRAccelerationStructure.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR
+            );
+            PreparedTriangleGeometry geometry = new PreparedTriangleGeometry(
+                    vertexBuffer,
+                    indexBuffer,
+                    mesh,
+                    filterByAlphaCutout,
+                    alphaCutout,
+                    vertexCount,
+                    Math.multiplyExact(faceCount, 2),
+                    opaqueGeometry
+            );
+            vertexBuffer = null;
+            indexBuffer = null;
+            return geometry;
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            closeSuppressing(ex, indexBuffer);
+            closeSuppressing(ex, vertexBuffer);
             throw ex;
         }
     }
@@ -680,8 +757,8 @@ public final class RtAccelerationStructure implements AutoCloseable {
                 device,
                 allocator,
                 scratchAlignmentBytes,
-                mesh.vertexPositionsAsFloats(),
-                mesh.indices(),
+                null,
+                null,
                 "section BLAS " + mesh.key(),
                 mesh,
                 null
@@ -793,6 +870,9 @@ public final class RtAccelerationStructure implements AutoCloseable {
         private final RtGpuBuffer indexBuffer;
         private final float[] vertexPositions;
         private final int[] indices;
+        private final SectionTriangleMesh sectionMesh;
+        private final boolean filterByAlphaCutout;
+        private final boolean alphaCutout;
         private final int vertexCount;
         private final int primitiveCount;
         private final boolean opaque;
@@ -811,11 +891,39 @@ public final class RtAccelerationStructure implements AutoCloseable {
             this.indexBuffer = indexBuffer;
             this.vertexPositions = Objects.requireNonNull(vertexPositions, "vertexPositions");
             this.indices = indices;
+            this.sectionMesh = null;
+            this.filterByAlphaCutout = false;
+            this.alphaCutout = false;
             if (vertexCount <= 0) {
                 throw new IllegalArgumentException("vertexCount must be positive");
             }
             if (primitiveCount <= 0) {
                 throw new IllegalArgumentException("primitiveCount must be positive");
+            }
+            this.vertexCount = vertexCount;
+            this.primitiveCount = primitiveCount;
+            this.opaque = opaque;
+        }
+
+        private PreparedTriangleGeometry(
+                RtGpuBuffer vertexBuffer,
+                RtGpuBuffer indexBuffer,
+                SectionTriangleMesh sectionMesh,
+                boolean filterByAlphaCutout,
+                boolean alphaCutout,
+                int vertexCount,
+                int primitiveCount,
+                boolean opaque
+        ) {
+            this.vertexBuffer = Objects.requireNonNull(vertexBuffer, "vertexBuffer");
+            this.indexBuffer = Objects.requireNonNull(indexBuffer, "indexBuffer");
+            this.vertexPositions = null;
+            this.indices = null;
+            this.sectionMesh = Objects.requireNonNull(sectionMesh, "sectionMesh");
+            this.filterByAlphaCutout = filterByAlphaCutout;
+            this.alphaCutout = alphaCutout;
+            if (vertexCount <= 0 || primitiveCount <= 0) {
+                throw new IllegalArgumentException("section geometry counts must be positive");
             }
             this.vertexCount = vertexCount;
             this.primitiveCount = primitiveCount;
@@ -845,6 +953,18 @@ public final class RtAccelerationStructure implements AutoCloseable {
         private void recordUpload(VkCommandBuffer commandBuffer) {
             if (closed) {
                 throw new IllegalStateException("prepared BLAS geometry is already closed");
+            }
+            if (sectionMesh != null) {
+                recordSectionMeshGeometryUpload(
+                        commandBuffer,
+                        vertexBuffer.buffer(),
+                        indexBuffer.buffer(),
+                        sectionMesh,
+                        filterByAlphaCutout,
+                        alphaCutout,
+                        vertexCount / 4
+                );
+                return;
             }
             recordFloatBufferUpload(commandBuffer, vertexBuffer.buffer(), vertexPositions);
             if (indexBuffer != null) {
@@ -1602,6 +1722,87 @@ public final class RtAccelerationStructure implements AutoCloseable {
             }
         } finally {
             MemoryUtil.memFree(uploadChunk);
+        }
+    }
+
+    /**
+     * Converts fixed-point section vertices and rebases per-face indices while
+     * recording bounded Vulkan update commands. No heap array scales with the
+     * mesh or alpha partition; the only staging allocation is a fixed native
+     * chunk that is released on every exceptional path.
+     */
+    private static void recordSectionMeshGeometryUpload(
+            VkCommandBuffer commandBuffer,
+            long vertexBuffer,
+            long indexBuffer,
+            SectionTriangleMesh mesh,
+            boolean filterByAlphaCutout,
+            boolean alphaCutout,
+            int expectedFaceCount
+    ) {
+        final int positionValuesPerFace = 4 * POSITION_COMPONENTS;
+        final int indexValuesPerFace = 6;
+        int maxFaces = Math.min(
+                MAX_UPDATE_BUFFER_BYTES / (positionValuesPerFace * Float.BYTES),
+                MAX_UPDATE_BUFFER_BYTES / (indexValuesPerFace * Integer.BYTES)
+        );
+        if (maxFaces <= 0) {
+            throw new IllegalStateException("Vulkan update limit cannot hold one section face");
+        }
+        FloatBuffer vertexChunk = MemoryUtil.memAllocFloat(maxFaces * positionValuesPerFace);
+        IntBuffer indexChunk = null;
+        try {
+            indexChunk = MemoryUtil.memAllocInt(maxFaces * indexValuesPerFace);
+            int sourceFace = 0;
+            int uploadedFaces = 0;
+            while (sourceFace < mesh.faceCount()) {
+                vertexChunk.clear();
+                indexChunk.clear();
+                int nextSourceFace = mesh.writeBlasGeometryFaces(
+                        filterByAlphaCutout,
+                        alphaCutout,
+                        sourceFace,
+                        maxFaces,
+                        uploadedFaces,
+                        vertexChunk,
+                        indexChunk
+                );
+                int selectedFaces = vertexChunk.position() / positionValuesPerFace;
+                if (vertexChunk.position() != selectedFaces * positionValuesPerFace
+                        || indexChunk.position() != selectedFaces * indexValuesPerFace) {
+                    throw new IllegalStateException("section BLAS writer produced misaligned face payload");
+                }
+                if (nextSourceFace <= sourceFace) {
+                    throw new IllegalStateException("section BLAS writer did not advance its source cursor");
+                }
+                sourceFace = nextSourceFace;
+                if (selectedFaces == 0) {
+                    continue;
+                }
+                vertexChunk.flip();
+                indexChunk.flip();
+                VK10.vkCmdUpdateBuffer(
+                        commandBuffer,
+                        vertexBuffer,
+                        (long) uploadedFaces * positionValuesPerFace * Float.BYTES,
+                        vertexChunk
+                );
+                VK10.vkCmdUpdateBuffer(
+                        commandBuffer,
+                        indexBuffer,
+                        (long) uploadedFaces * indexValuesPerFace * Integer.BYTES,
+                        indexChunk
+                );
+                uploadedFaces += selectedFaces;
+            }
+            if (uploadedFaces != expectedFaceCount) {
+                throw new IllegalStateException("section BLAS partition face count changed during upload");
+            }
+        } finally {
+            if (indexChunk != null) {
+                MemoryUtil.memFree(indexChunk);
+            }
+            MemoryUtil.memFree(vertexChunk);
         }
     }
 

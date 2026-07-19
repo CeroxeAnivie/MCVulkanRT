@@ -1,13 +1,9 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 
 import java.util.Collection;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.AbstractSet;
-import java.util.Iterator;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -19,34 +15,96 @@ import java.util.Set;
  * lifetimes. Section BLASes and material slots remain persistent, while this
  * value identifies which stable instances are eligible for the current TLAS.</p>
  */
-public record RendererViewState(
-        long revision,
-        boolean authoritative,
-        boolean cameraValid,
-        int cameraSectionX,
-        int cameraSectionY,
-        int cameraSectionZ,
-        List<SectionKey> visibleSectionKeys
-) {
-    private static final Comparator<SectionKey> SECTION_ORDER = Comparator
-            .comparingInt(SectionKey::x)
-            .thenComparingInt(SectionKey::y)
-            .thenComparingInt(SectionKey::z);
+public final class RendererViewState {
     private static final RendererViewState ALL_RESIDENT =
             new RendererViewState(0L, false, false, 0, 0, 0, List.of());
 
-    public RendererViewState {
+    private final long revision;
+    private final boolean authoritative;
+    private final boolean cameraValid;
+    private final int cameraSectionX;
+    private final int cameraSectionY;
+    private final int cameraSectionZ;
+    private final PackedSectionMembership visibleSectionMembership;
+    private final List<SectionKey> visibleSectionKeys;
+
+    public RendererViewState(
+            long revision,
+            boolean authoritative,
+            boolean cameraValid,
+            int cameraSectionX,
+            int cameraSectionY,
+            int cameraSectionZ,
+            List<SectionKey> visibleSectionKeys
+    ) {
+        this(
+                revision,
+                authoritative,
+                cameraValid,
+                cameraSectionX,
+                cameraSectionY,
+                cameraSectionZ,
+                PackedSectionMembership.canonicalDistinct(
+                        Objects.requireNonNull(visibleSectionKeys, "visibleSectionKeys")
+                )
+        );
+    }
+
+    private RendererViewState(
+            long revision,
+            boolean authoritative,
+            boolean cameraValid,
+            int cameraSectionX,
+            int cameraSectionY,
+            int cameraSectionZ,
+            PackedSectionMembership visibleSectionMembership
+    ) {
         if (revision < 0L) {
             throw new IllegalArgumentException("view revision must not be negative");
         }
-        Objects.requireNonNull(visibleSectionKeys, "visibleSectionKeys");
-        visibleSectionKeys = canonicalSectionKeys(visibleSectionKeys);
-        if (!authoritative && !visibleSectionKeys.isEmpty()) {
+        Objects.requireNonNull(visibleSectionMembership, "visibleSectionMembership");
+        if (!visibleSectionMembership.canonicalOrder()) {
+            throw new IllegalArgumentException("visible section membership must use canonical order");
+        }
+        if (!authoritative && !visibleSectionMembership.isEmpty()) {
             throw new IllegalArgumentException("non-authoritative view must not carry visible section keys");
         }
         if (!authoritative && cameraValid) {
             throw new IllegalArgumentException("non-authoritative view must not carry a camera section");
         }
+        this.revision = revision;
+        this.authoritative = authoritative;
+        this.cameraValid = cameraValid;
+        this.cameraSectionX = cameraSectionX;
+        this.cameraSectionY = cameraSectionY;
+        this.cameraSectionZ = cameraSectionZ;
+        this.visibleSectionMembership = visibleSectionMembership;
+        this.visibleSectionKeys = visibleSectionMembership.orderedKeys();
+    }
+
+    public long revision() { return revision; }
+    public boolean authoritative() { return authoritative; }
+    public boolean cameraValid() { return cameraValid; }
+    public int cameraSectionX() { return cameraSectionX; }
+    public int cameraSectionY() { return cameraSectionY; }
+    public int cameraSectionZ() { return cameraSectionZ; }
+    public List<SectionKey> visibleSectionKeys() { return visibleSectionKeys; }
+    public PackedSectionMembership visibleSectionMembership() { return visibleSectionMembership; }
+
+    public RendererViewState withVisibleSectionMembership(PackedSectionMembership membership) {
+        Objects.requireNonNull(membership, "membership");
+        if (membership == visibleSectionMembership) {
+            return this;
+        }
+        return new RendererViewState(
+                revision,
+                authoritative,
+                cameraValid,
+                cameraSectionX,
+                cameraSectionY,
+                cameraSectionZ,
+                membership
+        );
     }
 
     public static List<SectionKey> canonicalVisibleSections(List<SectionKey> sectionKeys) {
@@ -64,25 +122,14 @@ public record RendererViewState(
      */
     public static List<SectionKey> canonicalSectionKeys(List<SectionKey> sectionKeys) {
         Objects.requireNonNull(sectionKeys, "sectionKeys");
-        boolean canonical = true;
-        for (int index = 0; index < sectionKeys.size(); index++) {
-            SectionKey current = Objects.requireNonNull(sectionKeys.get(index), "section key");
-            if (index > 0 && SECTION_ORDER.compare(sectionKeys.get(index - 1), current) >= 0) {
-                canonical = false;
-                break;
-            }
-        }
-        if (canonical) {
-            return List.copyOf(sectionKeys);
-        }
-        return new LinkedHashSet<>(sectionKeys).stream().sorted(SECTION_ORDER).toList();
+        return PackedSectionMembership.canonicalDistinct(sectionKeys).orderedKeys();
     }
 
     public static boolean isCanonicalSectionKeyList(List<SectionKey> sectionKeys) {
         Objects.requireNonNull(sectionKeys, "sectionKeys");
         for (int index = 0; index < sectionKeys.size(); index++) {
             SectionKey current = Objects.requireNonNull(sectionKeys.get(index), "section key");
-            if (index > 0 && SECTION_ORDER.compare(sectionKeys.get(index - 1), current) >= 0) {
+            if (index > 0 && compareSectionKeys(sectionKeys.get(index - 1), current) >= 0) {
                 return false;
             }
         }
@@ -92,7 +139,31 @@ public record RendererViewState(
     public static boolean containsCanonicalSection(List<SectionKey> canonicalSectionKeys, SectionKey key) {
         Objects.requireNonNull(canonicalSectionKeys, "canonicalSectionKeys");
         Objects.requireNonNull(key, "section key");
-        return Collections.binarySearch(canonicalSectionKeys, key, SECTION_ORDER) >= 0;
+        return canonicalSectionIndex(canonicalSectionKeys, key) >= 0;
+    }
+
+    /** Returns the stable index of a key in a canonical section publication. */
+    public static int canonicalSectionIndex(List<SectionKey> canonicalSectionKeys, SectionKey key) {
+        Objects.requireNonNull(canonicalSectionKeys, "canonicalSectionKeys");
+        Objects.requireNonNull(key, "section key");
+        int packedIndex = PackedSectionMembership.canonicalIndex(canonicalSectionKeys, key);
+        if (packedIndex != Integer.MIN_VALUE) {
+            return packedIndex;
+        }
+        int low = 0;
+        int high = canonicalSectionKeys.size() - 1;
+        while (low <= high) {
+            int middle = (low + high) >>> 1;
+            int comparison = compareSectionKeys(canonicalSectionKeys.get(middle), key);
+            if (comparison < 0) {
+                low = middle + 1;
+            } else if (comparison > 0) {
+                high = middle - 1;
+            } else {
+                return middle;
+            }
+        }
+        return -(low + 1);
     }
 
     public static RendererViewState allResident() {
@@ -101,6 +172,13 @@ public record RendererViewState(
 
     public static RendererViewState minecraft(long revision, List<SectionKey> visibleSectionKeys) {
         return new RendererViewState(revision, true, false, 0, 0, 0, visibleSectionKeys);
+    }
+
+    public static RendererViewState minecraft(
+            long revision,
+            PackedSectionMembership visibleSectionMembership
+    ) {
+        return new RendererViewState(revision, true, false, 0, 0, 0, visibleSectionMembership);
     }
 
     public static RendererViewState minecraft(
@@ -123,6 +201,26 @@ public record RendererViewState(
         );
     }
 
+    public static RendererViewState minecraft(
+            long revision,
+            RendererFrameState frameState,
+            PackedSectionMembership visibleSectionMembership
+    ) {
+        Objects.requireNonNull(frameState, "frameState");
+        if (!frameState.valid()) {
+            return minecraft(revision, visibleSectionMembership);
+        }
+        return new RendererViewState(
+                revision,
+                true,
+                true,
+                blockToSection(frameState.cameraX()),
+                blockToSection(frameState.cameraY()),
+                blockToSection(frameState.cameraZ()),
+                visibleSectionMembership
+        );
+    }
+
     /**
      * Tests membership against the canonical visible-section publication
      * without materializing a second 32-distance hash set.
@@ -135,16 +233,7 @@ public record RendererViewState(
      */
     public boolean containsAllVisibleSections(Collection<SectionKey> sectionKeys) {
         Objects.requireNonNull(sectionKeys, "sectionKeys");
-        if (sectionKeys.size() > visibleSectionKeys.size()) {
-            return false;
-        }
-        for (SectionKey key : sectionKeys) {
-            Objects.requireNonNull(key, "section key");
-            if (!containsCanonicalSection(visibleSectionKeys, key)) {
-                return false;
-            }
-        }
-        return true;
+        return visibleSectionMembership.containsAll(sectionKeys);
     }
 
     /**
@@ -156,9 +245,21 @@ public record RendererViewState(
      * preserves the canonical spatial order used by successor admission.</p>
      */
     public Set<SectionKey> visibleSectionKeySet() {
-        return visibleSectionKeys.isEmpty()
-                ? Set.of()
-                : new CanonicalVisibleSectionSet(visibleSectionKeys);
+        return visibleSectionMembership;
+    }
+
+    /**
+     * Exposes an already-canonical publication as immutable set semantics without a hash-table copy.
+     *
+     * <p>This is intentionally separate from {@link #canonicalSectionKeys(List)}: callers that merely
+     * need membership must not pay to rebuild a {@code Set.copyOf} graph for an immutable generation.</p>
+     */
+    public static Set<SectionKey> canonicalSectionKeySet(List<SectionKey> canonicalSectionKeys) {
+        Objects.requireNonNull(canonicalSectionKeys, "canonicalSectionKeys");
+        if (!isCanonicalSectionKeyList(canonicalSectionKeys)) {
+            throw new IllegalArgumentException("section-key set requires canonical keys");
+        }
+        return PackedSectionMembership.canonicalDistinct(canonicalSectionKeys);
     }
 
     public String asLogFragment() {
@@ -169,31 +270,58 @@ public record RendererViewState(
                 + "}";
     }
 
+    @Override
+    public boolean equals(Object other) {
+        if (this == other) {
+            return true;
+        }
+        if (!(other instanceof RendererViewState state)) {
+            return false;
+        }
+        return revision == state.revision
+                && authoritative == state.authoritative
+                && cameraValid == state.cameraValid
+                && cameraSectionX == state.cameraSectionX
+                && cameraSectionY == state.cameraSectionY
+                && cameraSectionZ == state.cameraSectionZ
+                && visibleSectionKeys.equals(state.visibleSectionKeys);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(
+                revision,
+                authoritative,
+                cameraValid,
+                cameraSectionX,
+                cameraSectionY,
+                cameraSectionZ,
+                visibleSectionKeys
+        );
+    }
+
+    @Override
+    public String toString() {
+        return "RendererViewState[revision=" + revision
+                + ", authoritative=" + authoritative
+                + ", cameraValid=" + cameraValid
+                + ", cameraSectionX=" + cameraSectionX
+                + ", cameraSectionY=" + cameraSectionY
+                + ", cameraSectionZ=" + cameraSectionZ
+                + ", visibleSectionKeys=" + visibleSectionKeys + ']';
+    }
+
     private static int blockToSection(double coordinate) {
         return (int) Math.floor(coordinate / 16.0D);
     }
 
-    private static final class CanonicalVisibleSectionSet extends AbstractSet<SectionKey> {
-        private final List<SectionKey> orderedKeys;
-
-        private CanonicalVisibleSectionSet(List<SectionKey> orderedKeys) {
-            this.orderedKeys = orderedKeys;
+    private static int compareSectionKeys(SectionKey left, SectionKey right) {
+        int comparison = Integer.compare(left.x(), right.x());
+        if (comparison != 0) {
+            return comparison;
         }
-
-        @Override
-        public Iterator<SectionKey> iterator() {
-            return orderedKeys.iterator();
-        }
-
-        @Override
-        public int size() {
-            return orderedKeys.size();
-        }
-
-        @Override
-        public boolean contains(Object candidate) {
-            return candidate instanceof SectionKey key
-                    && containsCanonicalSection(orderedKeys, key);
-        }
+        comparison = Integer.compare(left.y(), right.y());
+        return comparison != 0 ? comparison : Integer.compare(left.z(), right.z());
     }
+
 }

@@ -176,6 +176,59 @@ public final class RtGpuBuffer implements AutoCloseable {
         logSlowMemoryStage("writeIntBuffers", requestedBytes, System.nanoTime() - writeStartNanos);
     }
 
+    /** Writes derived records directly into mapped staging memory without an intermediate array. */
+    public synchronized void writeIntWriters(List<? extends IntBufferWriter> writers) {
+        Objects.requireNonNull(writers, "writers");
+        if (!hostVisible) {
+            throw new IllegalStateException("buffer was not created as host-visible");
+        }
+        if (closed) {
+            throw new IllegalStateException("buffer is already closed");
+        }
+        long totalInts = 0L;
+        for (IntBufferWriter writer : writers) {
+            IntBufferWriter checked = Objects.requireNonNull(writer, "writer");
+            if (checked.intCount() <= 0) {
+                throw new IllegalArgumentException("writer intCount must be positive");
+            }
+            totalInts = Math.addExact(totalInts, checked.intCount());
+        }
+        long requestedBytes = checkedMultiply(totalInts, Integer.BYTES);
+        if (requestedBytes <= 0L || requestedBytes > sizeBytes || requestedBytes > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException(
+                    "write exceeds buffer size: requested=" + requestedBytes + ", size=" + sizeBytes
+            );
+        }
+
+        long writeStartNanos = System.nanoTime();
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            PointerBuffer mapped = stack.mallocPointer(1);
+            checkVk(Vma.vmaMapMemory(allocator, allocation, mapped), "vmaMapMemory.writeIntWriters");
+            try {
+                IntBuffer target = MemoryUtil.memByteBuffer(mapped.get(0), (int) requestedBytes)
+                        .order(ByteOrder.nativeOrder())
+                        .asIntBuffer();
+                for (IntBufferWriter writer : writers) {
+                    int start = target.position();
+                    writer.writeTo(target);
+                    if (target.position() - start != writer.intCount()) {
+                        throw new IllegalStateException("int writer emitted a different number of values than declared");
+                    }
+                }
+                Vma.vmaFlushAllocation(allocator, allocation, 0L, requestedBytes);
+            } finally {
+                Vma.vmaUnmapMemory(allocator, allocation);
+            }
+        }
+        logSlowMemoryStage("writeIntWriters", requestedBytes, System.nanoTime() - writeStartNanos);
+    }
+
+    public interface IntBufferWriter {
+        int intCount();
+
+        void writeTo(IntBuffer target);
+    }
+
     public synchronized void writeIntsAt(long byteOffset, int[] values) {
         Objects.requireNonNull(values, "values");
         writeIntChunksAt(byteOffset, List.of(values));

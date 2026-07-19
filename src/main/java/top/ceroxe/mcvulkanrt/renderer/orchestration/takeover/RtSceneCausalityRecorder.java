@@ -274,7 +274,7 @@ public final class RtSceneCausalityRecorder {
             return;
         }
         /*
-         * A 1000+ FPS smoke emits four successful frame edges per frame. Those
+         * A 500+ FPS smoke emits four successful frame edges per frame. Those
          * edges are already counted exactly by RtCore and presentation telemetry;
          * retaining every identical success would overwrite the section chain
          * before a moving-camera capture completes. Keep every rejection and

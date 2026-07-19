@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.renderer.presentation;
 
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
 
@@ -21,23 +22,52 @@ public final class RtStableSceneCoverageSelfTest {
         SectionKey south = new SectionKey(0, 5, 1);
         SectionKey entering = new SectionKey(2, 5, 0);
 
+        PackedSectionMembership bootstrapMembership = PackedSectionMembership.canonicalDistinct(
+                List.of(north, east)
+        );
+        RtStableSceneCoverage.Decision bootstrap = coverage.observe(
+                false,
+                camera,
+                bootstrapMembership,
+                TerrainResidencySnapshot.empty(),
+                true,
+                0L
+        );
+        require(bootstrap.membership() == bootstrapMembership,
+                "bootstrap coverage must preserve the bridge's packed publication identity");
+        require(expectFailure(() -> coverage.observe(
+                false,
+                camera,
+                List.of(north, north),
+                TerrainResidencySnapshot.empty(),
+                true,
+                0L
+        )) instanceof IllegalArgumentException,
+                "external bootstrap lists must still reject duplicate section coordinates");
+
         Set<ChunkKey> localWindow = Set.of(north.chunkKey(), east.chunkKey(), south.chunkKey());
+        PackedSectionMembership initialGeometry = PackedSectionMembership.canonicalDistinct(List.of(north));
         TerrainResidencySnapshot initialResidency = residency(
-                0L, localWindow, Set.of(north), localWindow, Set.of(), Set.of(north), Set.of()
+                0L, localWindow, initialGeometry, localWindow, Set.of(), Set.of(north), Set.of()
         );
         RtStableSceneCoverage.Decision initial = coverage.observe(
                 true, camera, List.of(), initialResidency, true, 1L
         );
         require(initial.publish() && !initial.resetGeneration(), "first resident discovery must establish persistent ownership");
+        require(initial.membership() == initialGeometry,
+                "stable coverage must forward the terrain residency packed identity");
         require(initial.coverage().equals(List.of(north)), "initial coverage must retain raster source");
         require(initial.membership().contains(north), "ordered coverage membership must support indexed containment");
         require(expectFailure(() -> initial.membership().remove(north)) instanceof UnsupportedOperationException,
                 "published coverage membership must remain immutable");
 
+        PackedSectionMembership turnGeometry = PackedSectionMembership.canonicalDistinct(List.of(north, east));
         RtStableSceneCoverage.Decision turn = coverage.observe(true, camera, List.of(), residency(
-                1L, localWindow, Set.of(north, east), Set.of(), Set.of(), Set.of(east), Set.of()
+                1L, localWindow, turnGeometry, Set.of(), Set.of(), Set.of(east), Set.of()
         ), true, 2L);
         require(turn.publish(), "resident geometry authority may discover another section");
+        require(turn.membership() == turnGeometry,
+                "changed residency generation must forward its new packed identity without refreezing");
         require(turn.coverage().equals(List.of(north, east)), "resident geometry authority must retain both slots");
 
         RtStableSceneCoverage.Decision southTurn = coverage.observe(true, camera, List.of(), residency(

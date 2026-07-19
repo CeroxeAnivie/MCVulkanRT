@@ -9,9 +9,7 @@ import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
 
-import java.util.ArrayList;
 import java.util.EnumMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.IntPredicate;
@@ -109,10 +107,8 @@ public final class SectionMesher {
     ) {
         Objects.requireNonNull(section, "section");
         Objects.requireNonNull(neighborhood, "neighborhood");
-        return buildFromAccessors(
+        return stageFromAccessors(
                 section.key(),
-                section.paletteSize(),
-                section.runCount(),
                 section::blockStateIdAt,
                 section::fluidBlockStateIdAt,
                 section::fluidTypeIdAt,
@@ -126,7 +122,7 @@ public final class SectionMesher {
                 section::materialFlagsAt,
                 section::shadeBrightnessAt,
                 neighborhood
-        );
+        ).toSnapshot(section.paletteSize(), section.runCount());
     }
 
     public SectionGeometrySnapshot build(
@@ -160,10 +156,37 @@ public final class SectionMesher {
     ) {
         Objects.requireNonNull(section, "section");
         Objects.requireNonNull(neighborhood, "neighborhood");
-        return buildFromAccessors(
+        return stageFromAccessors(
                 section.key(),
-                sourcePaletteSize,
-                sourceRunCount,
+                section::blockStateIdAt,
+                section::fluidBlockStateIdAt,
+                section::fluidTypeIdAt,
+                section::fluidAmountAt,
+                section::fluidFlowXAt,
+                section::fluidFlowZAt,
+                section::mapColorAt,
+                section::blockTintLayerColorAt,
+                section::fluidMapColorAt,
+                section::lightEmissionAt,
+                section::materialFlagsAt,
+                section::shadeBrightnessAt,
+                neighborhood
+        ).toSnapshot(sourcePaletteSize, sourceRunCount);
+    }
+
+    /**
+     * Produces the worker-private face representation consumed immediately by {@link SectionMeshBuilder}.
+     * Snapshot materialization deliberately stays outside this path so production does not allocate one
+     * immutable object per extracted face.
+     */
+    SectionFaceStaging stage(
+            SectionVoxelSnapshot section,
+            SectionNeighborhood neighborhood
+    ) {
+        Objects.requireNonNull(section, "section");
+        Objects.requireNonNull(neighborhood, "neighborhood");
+        return stageFromAccessors(
+                section.key(),
                 section::blockStateIdAt,
                 section::fluidBlockStateIdAt,
                 section::fluidTypeIdAt,
@@ -180,10 +203,8 @@ public final class SectionMesher {
         );
     }
 
-    private SectionGeometrySnapshot buildFromAccessors(
+    private SectionFaceStaging stageFromAccessors(
             SectionKey key,
-            int sourcePaletteSize,
-            int sourceRunCount,
             VoxelIntAccessor blockStates,
             VoxelIntAccessor fluidBlockStates,
             VoxelIntAccessor fluidTypes,
@@ -294,7 +315,8 @@ public final class SectionMesher {
                 ? SectionMesherFlightRecorder.currentThreadCpuNanos()
                 : 0L;
 
-        List<SectionFace> faces = new ArrayList<>(Math.min(renderableFaceSources * FACE_DIRECTIONS.length, 4096));
+        SectionFaceStaging faces = scratch.faceStaging;
+        faces.reset(key, Math.min(renderableFaceSources * FACE_DIRECTIONS.length, 4096));
         int modelFactCount = 0;
         for (int y = 0; y < SECTION_SIZE; y++) {
             for (int z = 0; z < SECTION_SIZE; z++) {
@@ -304,7 +326,7 @@ public final class SectionMesher {
                     int fluidAmount = fluidValues[index];
                     int flags = materialFlagValues[index];
                     if (blockRenderable[index]) {
-                        int blockFaceStart = faces.size();
+                        int blockFaceStart = faces.faceCount();
                         RtTextureCatalog.ModelQuads resolvedModel = modelResolver == null
                                 ? null
                                 : Objects.requireNonNull(
@@ -352,7 +374,7 @@ public final class SectionMesher {
                                         vertexLighting
                                 );
                                 repairVertexLightingFloorInPlace(vertexLighting, faceMapColor);
-                                faces.add(new SectionFace(
+                                faces.append(
                                         x,
                                         y,
                                         z,
@@ -370,11 +392,19 @@ public final class SectionMesher {
                                         vertexLighting[0],
                                         vertexLighting[1],
                                         vertexLighting[2],
-                                        vertexLighting[3]
-                                ));
+                                        vertexLighting[3],
+                                        SectionFace.FLUID_HEIGHT_SCALE,
+                                        SectionFace.FLUID_HEIGHT_SCALE,
+                                        SectionFace.FLUID_HEIGHT_SCALE,
+                                        SectionFace.FLUID_HEIGHT_SCALE,
+                                        0,
+                                        0,
+                                        false,
+                                        SectionFace.UNKNOWN_FLUID_TYPE_ID
+                                );
                             }
                         }
-                        if (resolvedModel != null && faces.size() > blockFaceStart) {
+                        if (resolvedModel != null && faces.faceCount() > blockFaceStart) {
                             scratch.modelBlockIndices[modelFactCount] = index;
                             scratch.models[modelFactCount] = resolvedModel;
                             modelFactCount++;
@@ -435,7 +465,7 @@ public final class SectionMesher {
                                         z
                                 );
                                 int packedVertexLighting = VanillaQuadLighting.packFlatVertex(faceMapColor, direction);
-                                faces.add(new SectionFace(
+                                faces.append(
                                         x,
                                         y,
                                         z,
@@ -449,21 +479,17 @@ public final class SectionMesher {
                                         SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
                                         lightEmissionValues[index],
                                         fluidFlags,
+                                        true,
                                         packedVertexLighting,
                                         packedVertexLighting,
                                         packedVertexLighting,
-                                        packedVertexLighting
-                                ).withFluidHeights(
+                                        packedVertexLighting,
                                         fluidHeights[0],
                                         fluidHeights[1],
                                         fluidHeights[2],
-                                        fluidHeights[3]
-                                ).withFluidFlow(
+                                        fluidHeights[3],
                                         fluidFlowXValues[index],
-                                        fluidFlowZValues[index]
-                                ).withFluidTypeId(
-                                        fluidTypeValues[index]
-                                ).withFluidOverlay(
+                                        fluidFlowZValues[index],
                                         shouldUseFluidSideOverlay(
                                                 blockStateValues,
                                                 neighborhood,
@@ -471,8 +497,9 @@ public final class SectionMesher {
                                                 x,
                                                 y,
                                                 z
-                                        )
-                                ));
+                                        ),
+                                        fluidTypeValues[index]
+                                );
                             }
                         }
                     }
@@ -487,17 +514,11 @@ public final class SectionMesher {
                         scratch.models,
                         modelFactCount
                 );
-        SectionGeometrySnapshot geometry = new SectionGeometrySnapshot(
-                key,
-                faces,
-                sourcePaletteSize,
-                sourceRunCount,
-                modelFacts
-        );
+        faces.setModelFacts(modelFacts);
         if (phaseRecording) {
             SectionMesherFlightRecorder.record(
                     key,
-                    faces.size(),
+                    faces.faceCount(),
                     blockFaceSources,
                     fluidFaceSources,
                     classificationNanos,
@@ -507,7 +528,7 @@ public final class SectionMesher {
                     System.nanoTime() - totalStartNanos
             );
         }
-        return geometry;
+        return faces;
     }
 
     /** Thread-confined mutable staging; no reference escapes a build call. */
@@ -532,6 +553,7 @@ public final class SectionMesher {
         private final int[] modelBlockIndices = new int[BLOCKS_PER_SECTION];
         private final RtTextureCatalog.ModelQuads[] models =
                 new RtTextureCatalog.ModelQuads[BLOCKS_PER_SECTION];
+        private final SectionFaceStaging faceStaging = new SectionFaceStaging();
         private final SectionLightSampler lightSampler = new SectionLightSampler();
         private final int[] vertexLighting = new int[VanillaQuadLighting.VERTICES_PER_QUAD];
         private final int[] fluidCornerHeights = new int[4];

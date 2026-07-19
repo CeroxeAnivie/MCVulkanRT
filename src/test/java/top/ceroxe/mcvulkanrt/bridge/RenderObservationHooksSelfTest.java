@@ -6,6 +6,7 @@ import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftRenderDistancePolicy;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
 import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
@@ -27,6 +28,8 @@ public final class RenderObservationHooksSelfTest {
 
     public static void main(String[] args) {
         admitsPlayerMutationWithoutBootstrapSourceTicket();
+        retainsMutationGenerationUntilMatchingSourceAdmission();
+        mutationGenerationBypassesTransientViewMembership();
         retainsResidentOffCameraMutationTickets();
         admitsNewSectionInsideAlreadyVisibleChunkColumn();
         admitsFrozenForegroundColumnsAsOneFiniteTransaction();
@@ -35,6 +38,7 @@ public final class RenderObservationHooksSelfTest {
         discardsDroppedChunkReplacement();
         prioritizesCameraAdjacentChunksDuringDrain();
         periodicallyDrainsOldestChunkToAvoidStarvation();
+        selectsBoundedNearestDirtySectionsWithoutSortingTheBacklog();
         snapshotsPendingTerrainKeysForForegroundGate();
         mergesForegroundAndResidentPendingTerrainKeys();
         adaptsChunkDrainBudgetToRendererBacklog();
@@ -65,6 +69,7 @@ public final class RenderObservationHooksSelfTest {
         preservesChunkGeometryIdentityForNoOpUpdates();
         coalescesResidentGeometryPublicationAtSnapshotBoundary();
         preservesLargeChunkIndexedResidencySnapshotsAcrossSingleChunkDelta();
+        reusesGeometryAuthorityAcrossEmptyChunkMembershipDelta();
         appliesChunkMembershipDeltaWithoutMutatingPreviousAuthority();
         cancelsOppositeGeometryDeltasBeforePublication();
         prioritizesPlayerNeighborhoodDuringLoadingPrewarm();
@@ -75,6 +80,13 @@ public final class RenderObservationHooksSelfTest {
         prioritizesImmutableSourcesAroundCurrentCamera();
         boundsImmutableSourcePrioritySelection();
         groupsForegroundTargetsByChunkOnce();
+        sharesPackedVisibilityMembershipWithExtractionAndColumns();
+        primitiveVisibilityBuilderPublishesOneCanonicalColumnIndex();
+        exactVisibilityDeltaPublishesOnlyAffectedColumns();
+        persistentVisibilityDeltasSurviveCameraChurnAndCompaction();
+        persistentVisibilityHandlesEmptyAndColumnBoundaryDeltas();
+        persistentVisibilityPreservesPrimitiveIntColumnBoundaries();
+        persistentVisibilitySupportsConcurrentOldGenerationReads();
         reusesUnchangedExtractionTargetColumns();
         keepsEffectiveExtractionTicketStableUntilCoverageChanges();
         admitsOnlyEnteredOrSourceMissingRtGenerationColumns();
@@ -95,6 +107,72 @@ public final class RenderObservationHooksSelfTest {
                 "streaming source must retain ordinary bootstrap admission");
         require(!RenderObservationHooks.immutableSourceTicketPermitsAdmission(false, false),
                 "unrequested streaming sources must remain rejected");
+        require(RenderObservationHooks.shouldReuseCurrentImmutableSource(false, true),
+                "a repeated streaming update must retain its current immutable source generation");
+        require(!RenderObservationHooks.shouldReuseCurrentImmutableSource(true, true),
+                "a block mutation must supersede the previous immutable source generation");
+    }
+
+    private static void retainsMutationGenerationUntilMatchingSourceAdmission() {
+        RenderObservationHooks.PendingSectionRefreshes<String> pending =
+                new RenderObservationHooks.PendingSectionRefreshes<>();
+        SectionKey key = new SectionKey(3, 4, 5);
+        int renderDirty = SceneUpdateBatch.sourceFlagsForRenderDirty();
+        int mutation = SceneUpdateBatch.sourceFlagsForBlockMutation();
+
+        pending.enqueue(key, "lighting", key.y(), renderDirty);
+        require(pending.mutationGenerationFor(key) == 0L,
+                "render dirtiness must not fabricate a content-mutation generation");
+        pending.enqueue(key, "first-edit", key.y(), mutation);
+        long firstGeneration = pending.mutationGenerationFor(key);
+        require(firstGeneration > 0L,
+                "the producer must assign a positive generation to every block mutation");
+        require(pending.snapshotMutationGenerations().equals(Map.of(key, firstGeneration)),
+                "the scheduler must publish the exact pending mutation generation");
+
+        List<RenderObservationHooks.PendingSectionRefresh<String>> observed =
+                pending.peek(1, RendererFrameState.unavailable());
+        require(observed.size() == 1
+                        && observed.get(0).mutationGeneration() == firstGeneration
+                        && pending.pendingSections() == 1,
+                "view-priority observation must not consume producer ownership");
+
+        pending.enqueue(key, "second-edit", key.y(), mutation);
+        long secondGeneration = pending.mutationGenerationFor(key);
+        require(secondGeneration > firstGeneration,
+                "a newer edit must supersede an in-flight immutable source generation");
+        require(!pending.removeMutationCoveredBy(key, firstGeneration),
+                "an older source admission must not consume a newer mutation ticket");
+        pending.restoreMutationGeneration(
+                key,
+                "failed-first-edit",
+                key.y(),
+                mutation,
+                firstGeneration
+        );
+        require(pending.mutationGenerationFor(key) == secondGeneration,
+                "an older worker failure must not overwrite the newer generation");
+        require(pending.removeMutationCoveredBy(key, secondGeneration)
+                        && pending.mutationGenerationFor(key) == 0L,
+                "only an equal-or-newer source admission may transfer mutation ownership");
+        pending.restoreMutationGeneration(
+                key,
+                "failed-second-edit",
+                key.y(),
+                mutation,
+                secondGeneration
+        );
+        require(pending.mutationGenerationFor(key) == secondGeneration,
+                "worker failure must return the exact admitted generation to the producer lane");
+    }
+
+    private static void mutationGenerationBypassesTransientViewMembership() {
+        require(RenderObservationHooks.immutableSourceRequiredForCurrentTarget(true, false),
+                "a producer mutation must remain capturable outside the current view generation");
+        require(RenderObservationHooks.immutableSourceRequiredForCurrentTarget(false, true),
+                "ordinary target-owned source production must remain admitted");
+        require(!RenderObservationHooks.immutableSourceRequiredForCurrentTarget(false, false),
+                "unticketed off-target streaming work must remain rejected");
     }
 
     private static void retainsResidentOffCameraMutationTickets() {
@@ -106,8 +184,8 @@ public final class RenderObservationHooksSelfTest {
                 "visible render dirtiness must retain the ordinary refresh path");
         require(!RenderObservationHooks.shouldRetainSectionRefreshTicket(renderDirty, false, true),
                 "off-camera light/render dirtiness must remain outside the interactive mutation lane");
-        require(!RenderObservationHooks.shouldRetainSectionRefreshTicket(mutation, false, false),
-                "mutations outside resident terrain may wait for a fresh chunk-stream snapshot");
+        require(RenderObservationHooks.shouldRetainSectionRefreshTicket(mutation, false, false),
+                "loaded-world mutation ownership must not depend on lagging RT residency publication");
     }
 
     private static void boundsAndClearsVisibleSectionKeyIdentity() {
@@ -260,14 +338,20 @@ public final class RenderObservationHooksSelfTest {
         TerrainResidencyCoordinator.Publication seeded = coordinator.refresh(first.chunkKey(), 2);
         long seedRevision = seeded.snapshot().revision();
         Set<SectionKey> immutableSeedGeometry = seeded.snapshot().geometrySections();
+        PackedSectionMembership seedMembership = seeded.snapshot().geometryMembership();
+        require(coordinator.snapshot().geometryMembership() == seedMembership,
+                "stable residency reads must retain the coordinator-owned packed identity");
 
         require(coordinator.removeChunkGeometry(first.chunkKey()),
                 "the first resident chunk removal must mutate live geometry");
         require(coordinator.removeChunkGeometry(second.chunkKey()),
                 "the second resident chunk removal must mutate live geometry");
-        require(coordinator.snapshot().revision() == seedRevision + 1L,
+        TerrainResidencySnapshot retired = coordinator.snapshot();
+        require(retired.revision() == seedRevision + 1L,
                 "multiple packet mutations before one read must freeze exactly one immutable publication");
-        require(coordinator.snapshot().retiredSections().equals(Set.of(first, second)),
+        require(retired.geometryMembership() != seedMembership && retired.geometryMembership().isEmpty(),
+                "a real geometry delta must publish a changed packed identity");
+        require(retired.retiredSections().equals(Set.of(first, second)),
                 "the coalesced publication must preserve every net retired section");
         require(immutableSeedGeometry.equals(Set.of(first, second)),
                 "a later delta must not mutate an earlier chunk-shared geometry snapshot");
@@ -367,6 +451,43 @@ public final class RenderObservationHooksSelfTest {
         require(updated.residentChunks().contains(entered)
                         && !updated.residentChunks().contains(retired),
                 "primitive membership lookup must preserve extreme signed chunk coordinates");
+    }
+
+    private static void reusesGeometryAuthorityAcrossEmptyChunkMembershipDelta() {
+        ChunkKey populatedChunk = new ChunkKey(3, -4);
+        ChunkKey emptyChunk = new ChunkKey(4, -4);
+        SectionKey populatedSection = new SectionKey(3, 5, -4);
+        Map<ChunkKey, Set<SectionKey>> sectionsByChunk = new LinkedHashMap<>();
+        sectionsByChunk.put(populatedChunk, Set.of(populatedSection));
+        sectionsByChunk.put(emptyChunk, Set.of());
+        TerrainResidencySnapshot initial = TerrainResidencySnapshot.fromChunkGeometry(
+                TerrainResidencySnapshot.empty(),
+                1L,
+                Set.of(populatedChunk),
+                sectionsByChunk,
+                Set.of(populatedChunk),
+                Set.of(),
+                Set.of(populatedSection),
+                Set.of()
+        );
+
+        TerrainResidencySnapshot withEmptyChunk = TerrainResidencySnapshot.fromChunkGeometry(
+                initial,
+                2L,
+                Set.of(populatedChunk, emptyChunk),
+                sectionsByChunk,
+                initial.geometryMembership(),
+                Set.of(emptyChunk),
+                Set.of(),
+                Set.of(),
+                Set.of()
+        );
+        require(withEmptyChunk.geometrySections() == initial.geometrySections(),
+                "chunk-only publication must reuse unchanged immutable geometry authority");
+        require(withEmptyChunk.geometryMembership() == initial.geometryMembership(),
+                "chunk-only publication must retain the packed geometry identity and revision proof");
+        require(withEmptyChunk.residentChunks().equals(Set.of(populatedChunk, emptyChunk)),
+                "geometry identity reuse must not hide the entered empty chunk");
     }
 
     private static void cancelsOppositeGeometryDeltasBeforePublication() {
@@ -486,6 +607,282 @@ public final class RenderObservationHooksSelfTest {
         );
         require(target.keys().size() == 3 && target.sectionsByChunk().equals(grouped),
                 "one immutable extraction generation must publish keys and chunk lookup together");
+    }
+
+    private static void sharesPackedVisibilityMembershipWithExtractionAndColumns() {
+        SectionKey lower = new SectionKey(-3, 2, 7);
+        SectionKey upper = new SectionKey(-3, 3, 7);
+        SectionKey entered = new SectionKey(5, -1, -9);
+        PackedSectionMembership visible = PackedSectionMembership.canonicalDistinct(
+                List.of(entered, upper, lower, upper)
+        );
+        require(visible.orderedKeys().equals(List.of(lower, upper, entered)),
+                "packed visibility must preserve the canonical renderer publication order");
+        require(visible.size() == 3 && visible.contains(lower) && visible.contains(entered),
+                "packed visibility must deduplicate and provide primitive section containment");
+
+        RenderObservationHooks.ExtractionTarget target =
+                RenderObservationHooks.ExtractionTarget.fromMembership(
+                        visible, RenderObservationHooks.ExtractionTarget.empty()
+                );
+        require(target.keys() == visible,
+                "extraction must consume the exact visible membership publication by identity");
+        require(target.sectionsByChunk() == visible.sectionsByChunk(),
+                "extraction and admission must share one primitive chunk-column index");
+        require(ChunkColumnAdmission.visibleColumns(visible) == visible.chunkColumns(),
+                "chunk admission must reuse packed visibility columns without rebuilding ChunkKey sets");
+        require(target.sectionsByChunk().get(lower.chunkKey()).equals(Set.of(lower, upper)),
+                "shared column lookup must preserve every vertical section and negative coordinates");
+
+        PackedSectionMembership retained = visible.intersect(Set.of(lower, upper));
+        require(retained.orderedKeys().equals(List.of(lower, upper)) && !retained.contains(entered),
+                "ray-geometry filtering must publish only resident coverage without changing order");
+        require(visible.intersect(Set.copyOf(visible)) == visible,
+                "an unchanged ray-geometry intersection must preserve publication identity");
+    }
+
+    private static void primitiveVisibilityBuilderPublishesOneCanonicalColumnIndex() {
+        SectionKey retainedLower = new SectionKey(-4, 2, 6);
+        SectionKey retainedUpper = new SectionKey(-4, 3, 6);
+        SectionKey retired = new SectionKey(2, 4, -8);
+        PackedSectionMembership previous = PackedSectionMembership.canonicalDistinct(
+                List.of(retainedUpper, retired, retainedLower)
+        );
+        Set<SectionKey> retainedColumn = previous.sectionsByChunk().get(retainedLower.chunkKey());
+
+        PackedSectionMembership.Builder unchangedBuilder = PackedSectionMembership.builder(4);
+        unchangedBuilder.addPacked(SectionPos.asLong(retired.x(), retired.y(), retired.z()));
+        unchangedBuilder.addPacked(SectionPos.asLong(retainedUpper.x(), retainedUpper.y(), retainedUpper.z()));
+        unchangedBuilder.addPacked(SectionPos.asLong(retainedLower.x(), retainedLower.y(), retainedLower.z()));
+        unchangedBuilder.addPacked(SectionPos.asLong(retainedLower.x(), retainedLower.y(), retainedLower.z()));
+        require(unchangedBuilder.buildCanonical(previous) == previous,
+                "an unchanged primitive profile must reuse the complete membership and column generation");
+
+        SectionKey entered = new SectionKey(9, -2, 3);
+        PackedSectionMembership.Builder changedBuilder = PackedSectionMembership.builder(3);
+        changedBuilder.addPacked(SectionPos.asLong(entered.x(), entered.y(), entered.z()));
+        changedBuilder.addPacked(SectionPos.asLong(retainedUpper.x(), retainedUpper.y(), retainedUpper.z()));
+        changedBuilder.addPacked(SectionPos.asLong(retainedLower.x(), retainedLower.y(), retainedLower.z()));
+        PackedSectionMembership changed = changedBuilder.buildCanonical(previous);
+        require(changed.orderedKeys().equals(List.of(retainedLower, retainedUpper, entered)),
+                "primitive builder must canonicalize packed nodes without an intermediate SectionKey collection");
+        require(changed.orderedKeys().get(0) == retainedLower
+                        && changed.orderedKeys().get(1) == retainedUpper,
+                "retained packed coordinates must reuse their preceding SectionKey identities");
+        require(changed.sectionsByChunk().get(retainedLower.chunkKey()) == retainedColumn,
+                "a changed generation must reuse an unchanged chunk column without a second sameColumn scan");
+        require(changed.sectionsByChunk().get(entered.chunkKey()).equals(Set.of(entered)),
+                "the same publication build must expose entered column membership immediately");
+        require(expectFailure(() -> changedBuilder.addPacked(0L)) instanceof IllegalStateException,
+                "a published primitive builder must reject accidental mutation");
+        changedBuilder.reset(3);
+        changedBuilder.addPacked(SectionPos.asLong(retainedLower.x(), retainedLower.y(), retainedLower.z()));
+        changedBuilder.addPacked(SectionPos.asLong(retainedUpper.x(), retainedUpper.y(), retainedUpper.z()));
+        changedBuilder.addPacked(SectionPos.asLong(entered.x(), entered.y(), entered.z()));
+        require(changedBuilder.buildCanonical(changed) == changed,
+                "resettable visibility scratch must reuse an unchanged publication without allocating a generation");
+        require(retainedColumn.equals(Set.of(retainedLower, retainedUpper)),
+                "rebinding shared column indices must preserve the older publication's immutable value semantics");
+    }
+
+    private static void exactVisibilityDeltaPublishesOnlyAffectedColumns() {
+        SectionKey retainedLower = new SectionKey(-4, 2, 6);
+        SectionKey retainedUpper = new SectionKey(-4, 3, 6);
+        SectionKey retired = new SectionKey(2, 4, -8);
+        SectionKey entered = new SectionKey(9, -2, 3);
+        PackedSectionMembership previous = PackedSectionMembership.canonicalDistinct(
+                List.of(retainedUpper, retired, retainedLower)
+        );
+        Set<SectionKey> retainedColumn = previous.sectionsInChunk(-4, 6);
+
+        PackedSectionMembership changed = previous.withDelta(Set.of(entered), Set.of(retired));
+        require(changed.orderedKeys().equals(List.of(retainedLower, retainedUpper, entered)),
+                "exact membership delta must retain canonical order and apply both lifecycle edges");
+        require(changed.sectionsInChunk(-4, 6) == retainedColumn,
+                "exact membership delta must structurally share unaffected chunk columns");
+        require(previous.contains(retired) && !previous.contains(entered),
+                "exact membership delta must not mutate the preceding publication");
+        require(changed.withDelta(Set.of(), Set.of()) == changed,
+                "an empty lifecycle delta must preserve publication identity");
+        require(expectFailure(() -> changed.withDelta(Set.of(entered), Set.of()))
+                        instanceof IllegalArgumentException,
+                "duplicate entry must fail at the publication owner boundary");
+        require(expectFailure(() -> changed.withDelta(Set.of(), Set.of(retired)))
+                        instanceof IllegalArgumentException,
+                "retiring an absent section must fail at the publication owner boundary");
+    }
+
+    private static void persistentVisibilityDeltasSurviveCameraChurnAndCompaction() {
+        LinkedHashSet<SectionKey> active = new LinkedHashSet<>();
+        for (int x = 0; x < 32; x++) {
+            active.add(new SectionKey(x, 4, 0));
+        }
+        PackedSectionMembership.Builder scratch = PackedSectionMembership.builder(active.size());
+        for (SectionKey key : active) {
+            scratch.addPacked(SectionPos.asLong(key.x(), key.y(), key.z()));
+        }
+        PackedSectionMembership current = scratch.buildCanonical(null);
+
+        for (int revision = 0; revision < 40; revision++) {
+            SectionKey exited = active.iterator().next();
+            SectionKey entered = new SectionKey(100 + revision, 4, revision & 1);
+            PackedSectionMembership previous = current;
+            active.remove(exited);
+            active.add(entered);
+
+            scratch.reset(active.size());
+            java.util.ArrayList<SectionKey> reversed = new java.util.ArrayList<>(active);
+            java.util.Collections.reverse(reversed);
+            for (SectionKey key : reversed) {
+                scratch.addPacked(SectionPos.asLong(key.x(), key.y(), key.z()));
+            }
+            current = scratch.buildCanonical(previous);
+
+            require(current.size() == active.size() && current.containsAll(active),
+                    "persistent visibility delta must retain exact membership across camera churn");
+            require(!current.contains(exited) && current.contains(entered),
+                    "each revision must apply its entered/exited dirty delta atomically");
+            require(previous.contains(exited) && !previous.contains(entered),
+                    "a newer persistent delta must not mutate the preceding immutable membership");
+            require(top.ceroxe.mcvulkanrt.renderer.RendererViewState.isCanonicalSectionKeyList(
+                            current.orderedKeys()
+                    ),
+                    "persistent delta merge must retain deterministic canonical external order");
+            require(current.sectionsByChunk().get(entered.chunkKey()).contains(entered),
+                    "changed-column ownership must resolve through the bounded persistent index");
+        }
+    }
+
+    private static void persistentVisibilityHandlesEmptyAndColumnBoundaryDeltas() {
+        PackedSectionMembership.Builder scratch = PackedSectionMembership.builder(4);
+        SectionKey lower = new SectionKey(-2, 3, 5);
+        SectionKey upper = new SectionKey(-2, 4, 5);
+        SectionKey remote = new SectionKey(8, 1, -7);
+
+        scratch.addPacked(SectionPos.asLong(lower.x(), lower.y(), lower.z()));
+        PackedSectionMembership lowerOnly = scratch.buildCanonical(PackedSectionMembership.empty());
+        require(lowerOnly.orderedKeys().equals(List.of(lower))
+                        && lowerOnly.sectionsByChunk().get(lower.chunkKey()).equals(Set.of(lower)),
+                "empty-to-nonempty publication must create its first membership and column atomically");
+
+        scratch.reset(2);
+        scratch.addPacked(SectionPos.asLong(upper.x(), upper.y(), upper.z()));
+        scratch.addPacked(SectionPos.asLong(lower.x(), lower.y(), lower.z()));
+        PackedSectionMembership sameColumnGrowth = scratch.buildCanonical(lowerOnly);
+        require(sameColumnGrowth.orderedKeys().equals(List.of(lower, upper))
+                        && sameColumnGrowth.sectionsByChunk().get(lower.chunkKey()).equals(Set.of(lower, upper)),
+                "same-column growth must replace only that column with canonical vertical membership");
+
+        scratch.reset(2);
+        scratch.addPacked(SectionPos.asLong(upper.x(), upper.y(), upper.z()));
+        scratch.addPacked(SectionPos.asLong(remote.x(), remote.y(), remote.z()));
+        PackedSectionMembership multiColumn = scratch.buildCanonical(sameColumnGrowth);
+        require(!multiColumn.contains(lower) && multiColumn.containsAll(Set.of(upper, remote)),
+                "multi-column delta must retire and enter sections in one revision");
+        require(multiColumn.sectionsByChunk().get(lower.chunkKey()).equals(Set.of(upper))
+                        && multiColumn.sectionsByChunk().get(remote.chunkKey()).equals(Set.of(remote)),
+                "multi-column delta must update changed column ownership without rebuilding unrelated columns");
+
+        scratch.reset(0);
+        PackedSectionMembership empty = scratch.buildCanonical(multiColumn);
+        require(empty == PackedSectionMembership.empty() && empty.chunkColumns().isEmpty(),
+                "nonempty-to-empty publication must retire all section and column ownership safely");
+        require(multiColumn.containsAll(Set.of(upper, remote)),
+                "empty successor publication must not mutate the preceding nonempty generation");
+    }
+
+    private static void persistentVisibilityPreservesPrimitiveIntColumnBoundaries() {
+        SectionKey minimum = new SectionKey(Integer.MIN_VALUE, 3, Integer.MAX_VALUE);
+        SectionKey maximum = new SectionKey(Integer.MAX_VALUE, 4, Integer.MIN_VALUE);
+        PackedSectionMembership boundaryColumns = PackedSectionMembership.canonicalDistinct(
+                List.of(maximum, minimum)
+        );
+
+        require(boundaryColumns.containsChunk(Integer.MIN_VALUE, Integer.MAX_VALUE)
+                        && boundaryColumns.sectionsInChunk(Integer.MIN_VALUE, Integer.MAX_VALUE)
+                                .equals(Set.of(minimum)),
+                "primitive column lookup must preserve the minimum/maximum signed coordinate pair");
+        require(boundaryColumns.containsChunk(Integer.MAX_VALUE, Integer.MIN_VALUE)
+                        && boundaryColumns.sectionsInChunk(Integer.MAX_VALUE, Integer.MIN_VALUE)
+                                .equals(Set.of(maximum)),
+                "primitive column lookup must preserve the maximum/minimum signed coordinate pair");
+
+        PackedSectionMembership retained = boundaryColumns.intersect(Set.of(minimum));
+        require(retained.containsChunk(Integer.MIN_VALUE, Integer.MAX_VALUE)
+                        && !retained.containsChunk(Integer.MAX_VALUE, Integer.MIN_VALUE)
+                        && retained.sectionsInChunk(Integer.MAX_VALUE, Integer.MIN_VALUE).isEmpty(),
+                "retiring an extreme column must update only its COW page and preserve the opposite boundary");
+        require(boundaryColumns.containsChunk(Integer.MAX_VALUE, Integer.MIN_VALUE),
+                "an extreme-column retirement must not mutate the preceding immutable generation");
+    }
+
+    private static void persistentVisibilitySupportsConcurrentOldGenerationReads() {
+        LinkedHashSet<SectionKey> active = new LinkedHashSet<>();
+        for (int x = -16; x < 16; x++) {
+            active.add(new SectionKey(x, 4, 0));
+        }
+        PackedSectionMembership.Builder scratch = PackedSectionMembership.builder(active.size());
+        for (SectionKey key : active) {
+            scratch.addPacked(SectionPos.asLong(key.x(), key.y(), key.z()));
+        }
+        java.util.concurrent.atomic.AtomicReference<PackedSectionMembership> current =
+                new java.util.concurrent.atomic.AtomicReference<>(scratch.buildCanonical(null));
+        java.util.concurrent.atomic.AtomicReference<Throwable> failure =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicBoolean running = new java.util.concurrent.atomic.AtomicBoolean(true);
+        Thread[] readers = new Thread[3];
+        for (int readerIndex = 0; readerIndex < readers.length; readerIndex++) {
+            readers[readerIndex] = new Thread(() -> {
+                try {
+                    while (running.get()) {
+                        PackedSectionMembership snapshot = current.get();
+                        SectionKey previous = null;
+                        for (SectionKey key : snapshot) {
+                            if (!snapshot.contains(key)) {
+                                throw new AssertionError("published key missing from immutable page index");
+                            }
+                            if (previous != null && (previous.x() > key.x()
+                                    || previous.x() == key.x() && previous.y() > key.y()
+                                    || previous.x() == key.x() && previous.y() == key.y()
+                                    && previous.z() >= key.z())) {
+                                throw new AssertionError("concurrent canonical iteration lost ordering");
+                            }
+                            if (!snapshot.sectionsInChunk(key.x(), key.z()).contains(key)) {
+                                throw new AssertionError("concurrent column lookup lost section ownership");
+                            }
+                            previous = key;
+                        }
+                    }
+                } catch (Throwable throwable) {
+                    failure.compareAndSet(null, throwable);
+                    running.set(false);
+                }
+            }, "packed-membership-reader-" + readerIndex);
+            readers[readerIndex].start();
+        }
+        for (int revision = 0; revision < 64 && failure.get() == null; revision++) {
+            SectionKey retired = active.iterator().next();
+            active.remove(retired);
+            active.add(new SectionKey(100 + revision, 4, revision & 3));
+            scratch.reset(active.size());
+            for (SectionKey key : active) {
+                scratch.addPacked(SectionPos.asLong(key.x(), key.y(), key.z()));
+            }
+            current.set(scratch.buildCanonical(current.get()));
+        }
+        running.set(false);
+        for (Thread reader : readers) {
+            try {
+                reader.join(5_000L);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("interrupted while joining membership reader", interrupted);
+            }
+            require(!reader.isAlive(), "concurrent membership reader must terminate after publication stress");
+        }
+        if (failure.get() != null) {
+            throw new AssertionError("concurrent persistent membership read failed", failure.get());
+        }
     }
 
     private static void reusesUnchangedExtractionTargetColumns() {
@@ -1032,6 +1429,30 @@ public final class RenderObservationHooksSelfTest {
         require(sectionSnapshot.equals(Set.of(sectionKey)), "published section snapshot must remain immutable");
     }
 
+    private static void selectsBoundedNearestDirtySectionsWithoutSortingTheBacklog() {
+        RenderObservationHooks.PendingSectionRefreshes<String> pending =
+                new RenderObservationHooks.PendingSectionRefreshes<>();
+        for (int index = 0; index < 2_048; index++) {
+            SectionKey key = new SectionKey(128 + index, 4 + index % 5, 128);
+            pending.enqueue(key, "far-" + index, key.y(), SceneUpdateBatch.sourceFlagsForRenderDirty());
+        }
+        SectionKey tiedLater = new SectionKey(1, 4, 0);
+        SectionKey tiedEarlier = new SectionKey(-1, 4, 0);
+        pending.enqueue(tiedLater, "tied-later", tiedLater.y(), SceneUpdateBatch.sourceFlagsForBlockMutation());
+        pending.enqueue(tiedEarlier, "tied-earlier", tiedEarlier.y(), SceneUpdateBatch.sourceFlagsForBlockMutation());
+
+        List<RenderObservationHooks.PendingSectionRefresh<String>> selected = pending.drain(
+                2,
+                frameStateAt(7L, 8.0D, 72.0D, 8.0D)
+        );
+        require(selected.size() == 2,
+                "bounded dirty-section drain must publish exactly the requested frontier");
+        require(selected.get(0).key().equals(tiedLater) && selected.get(1).key().equals(tiedEarlier),
+                "streaming selection must preserve distance then enqueue-sequence priority without full sorting");
+        require(pending.pendingSections() == 2_048,
+                "bounded selection must remove only the published frontier from the owner backlog");
+    }
+
     private static void coalescesDirtySectionRefreshSources() {
         RenderObservationHooks.PendingSectionRefreshes<String> pending =
                 new RenderObservationHooks.PendingSectionRefreshes<>();
@@ -1301,6 +1722,15 @@ public final class RenderObservationHooksSelfTest {
         if (Math.abs(actual - expected) > 1.0e-5F) {
             throw new AssertionError(message + ": expected=" + expected + ", actual=" + actual);
         }
+    }
+
+    private static RuntimeException expectFailure(Runnable action) {
+        try {
+            action.run();
+        } catch (RuntimeException failure) {
+            return failure;
+        }
+        throw new AssertionError("expected operation to fail");
     }
 
     private static void requireSectionKeys(List<SectionKey> actual, Set<SectionKey> expected, String message) {

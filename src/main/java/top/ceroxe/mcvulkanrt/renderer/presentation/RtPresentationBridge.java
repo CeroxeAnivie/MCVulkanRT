@@ -22,6 +22,7 @@ import org.lwjgl.system.MemoryUtil;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.diagnostics.MinecraftGpuInteropProbe;
 import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
+import top.ceroxe.mcvulkanrt.renderer.presentation.wsi.VulkanSurfaceFrameTransaction;
 import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtFrameSnapshot;
 
 import java.nio.ByteBuffer;
@@ -130,6 +131,16 @@ public final class RtPresentationBridge implements AutoCloseable {
                 + sharedRejectedMissingSemaphores;
     }
 
+    /**
+     * Publishes fresh visual progress from either presentation backend.
+     * Same-device Vulkan copies bypass this bridge's GL blit path, so the
+     * renderer calls this only after their copy and source acknowledgement
+     * succeed. Sequence de-duplication keeps both paths under one authority.
+     */
+    public boolean stageFreshVisualPresentation(long frameStateSequence) {
+        return VulkanSurfaceFrameTransaction.stageFreshVisualSequence(frameStateSequence);
+    }
+
     public boolean present(RenderTarget mainTarget, RtFrameSnapshot snapshot) {
         return present(mainTarget, snapshot, null);
     }
@@ -212,7 +223,8 @@ public final class RtPresentationBridge implements AutoCloseable {
                 return false;
             }
             ensureTarget(snapshot.width(), snapshot.height());
-            if (lastUploadedSequence != snapshot.frameStateSequence()) {
+            boolean freshUpload = lastUploadedSequence != snapshot.frameStateSequence();
+            if (freshUpload) {
                 uploadSnapshot(snapshot);
             } else {
                 skippedStaleSnapshot++;
@@ -224,6 +236,9 @@ public final class RtPresentationBridge implements AutoCloseable {
             lastPresentedUploadSequence = snapshot.frameStateSequence();
             recordCommittedFrontBuffer();
             recordPresentedFrame();
+            if (freshUpload) {
+                stageFreshVisualPresentation(snapshot.frameStateSequence());
+            }
             return true;
         } catch (RuntimeException | LinkageError ex) {
             failures++;
@@ -340,6 +355,9 @@ public final class RtPresentationBridge implements AutoCloseable {
     }
 
     public PresentationSummary summary() {
+        VulkanSurfaceFrameTransaction.WsiVisualProgressSnapshot wsiVisualProgress =
+                VulkanSurfaceFrameTransaction.wsiVisualProgressSnapshot();
+        VisualPresentedFrameRate.Snapshot visualRate = wsiVisualProgress.frameRate();
         return new PresentationSummary(
                 enabled(),
                 verticalFlipEnabled(),
@@ -393,6 +411,16 @@ public final class RtPresentationBridge implements AutoCloseable {
                 maxBlitMillis,
                 averageMillis(totalBlitMillis, blits),
                 fpsString(presentationFpsTenths()),
+                fpsString(visualRate.fps200msTenths()),
+                fpsString(visualRate.fps1sTenths()),
+                fpsString(visualRate.low250msTenths()),
+                visualRate.currentStallNanos() / 1_000_000L,
+                visualRate.maxStallNanos() / 1_000_000L,
+                wsiVisualProgress.queuedVisualSequences(),
+                wsiVisualProgress.confirmedVisualSequences(),
+                visualRate.uniquePresentations(),
+                visualRate.ignoredNonProgressPresentations(),
+                visualRate.lastUniqueSequence(),
                 lastFailure,
                 lastSharedFailure,
                 lastSharedLag,
@@ -1303,6 +1331,16 @@ public final class RtPresentationBridge implements AutoCloseable {
             long maxBlitMillis,
             long averageBlitMillis,
             String fps,
+            String visualFps200ms,
+            String visualFps1s,
+            String visualLow250msFps,
+            long visualCurrentStallMillis,
+            long visualMaxStallMillis,
+            long wsiQueuedVisualSequences,
+            long wsiConfirmedVisualSequences,
+            long uniqueVisualPresentations,
+            long ignoredNonProgressPresentations,
+            long lastUniqueVisualSequence,
             String lastFailure,
             String lastSharedFailure,
             String lastSharedLag,
@@ -1319,6 +1357,15 @@ public final class RtPresentationBridge implements AutoCloseable {
     ) {
         public PresentationSummary {
             lastFailure = lastFailure == null ? "" : lastFailure;
+            visualFps200ms = Objects.requireNonNull(visualFps200ms, "visualFps200ms");
+            visualFps1s = Objects.requireNonNull(visualFps1s, "visualFps1s");
+            visualLow250msFps = Objects.requireNonNull(visualLow250msFps, "visualLow250msFps");
+            if (visualCurrentStallMillis < 0L || visualMaxStallMillis < 0L
+                    || wsiQueuedVisualSequences < 0L || wsiConfirmedVisualSequences < 0L
+                    || uniqueVisualPresentations < 0L || ignoredNonProgressPresentations < 0L
+                    || lastUniqueVisualSequence < -1L) {
+                throw new IllegalArgumentException("visual presentation summary values must not be negative");
+            }
             lastSharedFailure = lastSharedFailure == null ? "" : lastSharedFailure;
             lastSharedLag = lastSharedLag == null ? "" : lastSharedLag;
             lastSharedSemaphoreWaitFailure =
@@ -1384,6 +1431,16 @@ public final class RtPresentationBridge implements AutoCloseable {
                     + ", target=" + targetWidth + "x" + targetHeight
                     + ", uploadBufferBytes=" + uploadBufferBytes
                     + ", fps=" + fps
+                    + ", wsiConfirmedFps200ms=" + visualFps200ms
+                    + ", wsiConfirmedFps1s=" + visualFps1s
+                    + ", wsiConfirmedLow250msFps=" + visualLow250msFps
+                    + ", wsiConfirmedCurrentStallMillis=" + visualCurrentStallMillis
+                    + ", wsiConfirmedMaxStallMillis=" + visualMaxStallMillis
+                    + ", wsiQueuedVisualSequences=" + wsiQueuedVisualSequences
+                    + ", wsiConfirmedVisualSequences=" + wsiConfirmedVisualSequences
+                    + ", uniqueWsiConfirmedPresentations=" + uniqueVisualPresentations
+                    + ", ignoredNonProgressWsiConfirmations=" + ignoredNonProgressPresentations
+                    + ", lastUniqueWsiConfirmedSequence=" + lastUniqueVisualSequence
                     + ", lastUploadMillis=" + lastUploadMillis
                     + ", maxUploadMillis=" + maxUploadMillis
                     + ", avgUploadMillis=" + averageUploadMillis

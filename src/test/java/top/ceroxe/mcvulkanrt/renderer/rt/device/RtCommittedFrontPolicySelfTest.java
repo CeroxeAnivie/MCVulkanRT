@@ -1,7 +1,11 @@
 package top.ceroxe.mcvulkanrt.renderer.rt.device;
 
 import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionBlasCache;
+import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+
+import java.util.Set;
 
 /** Focused dependency-free checks for immutable-front rendering continuity. */
 public final class RtCommittedFrontPolicySelfTest {
@@ -13,19 +17,20 @@ public final class RtCommittedFrontPolicySelfTest {
         rejectsInvalidatedCommittedFront();
         retainsInvalidationUntilSuccessorPublication();
         invalidatesOnlySemanticTerrainChanges();
-        boundsVisualWorkDuringResourceConvergence();
+        continuousSuccessorChurnCannotFreezeCommittedFront();
+        invalidatesOnlyExplicitCommittedMembershipRemovals();
         removesInteractiveEmptySectionsWithoutFrontDeadlock();
         System.out.println("RtCommittedFrontPolicySelfTest passed");
     }
 
     private static void preservesCommittedFrontDuringConvergence() {
         require(
-                RtCommittedFrontPolicy.classify(true, true, false, true)
+                RtCommittedFrontPolicy.classify(true, true, true)
                         == RtCommittedFrontPolicy.Decision.ELIGIBLE,
                 "a valid immutable front must remain renderable while its successor converges"
         );
         require(
-                RtCommittedFrontPolicy.classify(true, true, false, false)
+                RtCommittedFrontPolicy.classify(true, true, false)
                         == RtCommittedFrontPolicy.Decision.CONVERGED,
                 "normal frame production must own the converged path"
         );
@@ -33,22 +38,17 @@ public final class RtCommittedFrontPolicySelfTest {
 
     private static void rejectsInvalidatedCommittedFront() {
         require(
-                RtCommittedFrontPolicy.classify(false, true, false, true)
+                RtCommittedFrontPolicy.classify(false, true, true)
                         == RtCommittedFrontPolicy.Decision.TERRAIN_INVALIDATED,
                 "removal, unload, full resync, and block mutation must not render stale terrain"
         );
         require(
-                RtCommittedFrontPolicy.classify(false, true, false, false)
+                RtCommittedFrontPolicy.classify(false, true, false)
                         == RtCommittedFrontPolicy.Decision.TERRAIN_INVALIDATED,
                 "an unpublished invalidation must outrank a transient converged readiness observation"
         );
         require(
-                RtCommittedFrontPolicy.classify(true, true, true, true)
-                        == RtCommittedFrontPolicy.Decision.INTERACTIVE_URGENCY,
-                "an accepted interactive mutation must wait for its committed replacement front"
-        );
-        require(
-                RtCommittedFrontPolicy.classify(true, false, false, true)
+                RtCommittedFrontPolicy.classify(true, false, true)
                         == RtCommittedFrontPolicy.Decision.NO_COMMITTED_WORLD,
                 "continuity requires a previously committed world front"
         );
@@ -64,37 +64,67 @@ public final class RtCommittedFrontPolicySelfTest {
     }
 
     private static void invalidatesOnlySemanticTerrainChanges() {
-        require(!RtCommittedFrontPolicy.invalidatesCommittedFront(false, false, false, false, false),
-                "material-only and additive streaming updates must not invalidate the front");
-        require(RtCommittedFrontPolicy.invalidatesCommittedFront(true, false, false, false, false),
+        SectionKey committed = new SectionKey(0, 4, 0);
+        Set<SectionKey> committedFront = Set.of(committed);
+        require(!RtCommittedFrontPolicy.invalidatesCommittedFront(
+                        false, Set.of(), Set.of(), committedFront
+                ), "material-only and additive streaming updates must not invalidate the front");
+        require(RtCommittedFrontPolicy.invalidatesCommittedFront(
+                        true, Set.of(), Set.of(), committedFront
+                ),
                 "full resync must invalidate the previous front");
-        require(RtCommittedFrontPolicy.invalidatesCommittedFront(false, true, false, false, false),
+        require(RtCommittedFrontPolicy.invalidatesCommittedFront(
+                        false, Set.of(committed), Set.of(), committedFront
+                ),
                 "section removal must invalidate the previous front");
-        require(RtCommittedFrontPolicy.invalidatesCommittedFront(false, false, true, false, false),
+        require(RtCommittedFrontPolicy.invalidatesCommittedFront(
+                        false, Set.of(), Set.of(committed.chunkKey()), committedFront
+                ),
                 "chunk unload must invalidate the previous front");
-        require(RtCommittedFrontPolicy.invalidatesCommittedFront(false, false, false, false, true),
-                "block mutation must invalidate the previous front until its successor publishes");
+        require(!RtCommittedFrontPolicy.invalidatesCommittedFront(
+                        false, Set.of(), Set.of(), committedFront
+                ), "block mutation without explicit membership removal must retain the immutable front");
     }
 
-    private static void boundsVisualWorkDuringResourceConvergence() {
-        require(RtResourceConvergenceCadence.shouldDispatchCommittedFront(8L, 7L, 100L, 1_000L),
-                "a newly published terrain generation must bypass the visual cadence");
-        require(!RtResourceConvergenceCadence.shouldDispatchCommittedFront(8L, 8L, 999L, 1_000L),
-                "an unchanged committed front must leave queue ownership to resource convergence");
-        require(RtResourceConvergenceCadence.shouldDispatchCommittedFront(8L, 8L, 1_000L, 1_000L),
-                "the visual deadline must bound camera and dynamic-state staleness");
+    /** Reproduces the historical liveness failure with a permanently dirty successor. */
+    private static void continuousSuccessorChurnCannotFreezeCommittedFront() {
+        long publishedWorldRevision = 17L;
+        int dispatches = 0;
 
-        long wrappedDeadline = RtResourceConvergenceCadence.nextVisualDeadline(Long.MAX_VALUE - 4L, 10L);
-        require(!RtResourceConvergenceCadence.deadlineReached(Long.MAX_VALUE - 1L, wrappedDeadline),
-                "a wrapped future deadline must not be mistaken for an expired deadline");
-        require(RtResourceConvergenceCadence.deadlineReached(wrappedDeadline, wrappedDeadline),
-                "a wrapped deadline must expire exactly at its target nanoTime");
-        require(expectFailure(() -> RtResourceConvergenceCadence.nextVisualDeadline(0L, 0L))
-                        instanceof IllegalArgumentException,
-                "zero convergence cadence must be rejected");
-        require(expectFailure(() -> RtResourceConvergenceCadence.shouldDispatchCommittedFront(-1L, -1L, 0L, 0L))
-                        instanceof IllegalArgumentException,
-                "dispatch cadence must reject an unpublished terrain revision");
+        for (int frame = 0; frame < 10_000; frame++) {
+            require(
+                    RtCommittedFrontPolicy.classify(true, true, true)
+                            == RtCommittedFrontPolicy.Decision.ELIGIBLE,
+                    "continuous successor work must not revoke a valid immutable front"
+            );
+            dispatches++;
+        }
+        require(publishedWorldRevision == 17L && dispatches == 10_000,
+                "continuous successor churn must dispatch every eligible camera frame without a timer gate");
+        require(
+                RtCommittedFrontPolicy.classify(false, true, true)
+                        == RtCommittedFrontPolicy.Decision.TERRAIN_INVALIDATED,
+                "the liveness guarantee must not resurrect a front invalidated by a block or membership change"
+        );
+    }
+
+    private static void invalidatesOnlyExplicitCommittedMembershipRemovals() {
+        SectionKey committed = new SectionKey(2, 4, 3);
+        SectionKey successorOnly = new SectionKey(8, 4, 9);
+        Set<SectionKey> committedFront = Set.of(committed);
+
+        require(!RtCommittedFrontPolicy.invalidatesCommittedFront(
+                        false, Set.of(successorOnly), Set.of(), committedFront
+                ), "removing a successor-only section must not revoke the published front");
+        require(!RtCommittedFrontPolicy.invalidatesCommittedFront(
+                        false, Set.of(), Set.of(new ChunkKey(8, 9)), committedFront
+                ), "unloading a successor-only chunk must not revoke the published front");
+        require(RtCommittedFrontPolicy.invalidatesCommittedFront(
+                        false, Set.of(committed), Set.of(), committedFront
+                ), "explicit removal of a committed member must block stale dispatch");
+        require(RtCommittedFrontPolicy.invalidatesCommittedFront(
+                        false, Set.of(), Set.of(committed.chunkKey()), committedFront
+                ), "unloading a chunk that owns a committed member must block stale dispatch");
     }
 
     private static void removesInteractiveEmptySectionsWithoutFrontDeadlock() {

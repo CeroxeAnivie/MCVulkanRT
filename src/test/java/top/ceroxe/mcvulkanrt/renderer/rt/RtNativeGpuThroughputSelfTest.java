@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.renderer.rt;
 
+import jdk.jfr.Recording;
 import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtFrameSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.rt.runtime.GuardedRtCore;
 import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
@@ -25,6 +26,7 @@ import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -78,11 +80,44 @@ public final class RtNativeGpuThroughputSelfTest {
     private static final String FIRE_TEXTURE_B = "mcvulkanrt:selftest/throughput_fire_b";
     private static final Path SNAPSHOT_PATH =
             Path.of(System.getProperty("java.io.tmpdir"), "mcvulkanrt-native-gpu-throughput-diagnostic.png");
+    private static final String JFR_PATH_PROPERTY = "mcvulkanrt.rt.gpuThroughput.jfrPath";
 
     private RtNativeGpuThroughputSelfTest() {
     }
 
     public static void main(String[] args) throws Exception {
+        Path recordingPath = optionalJfrPath();
+        if (recordingPath == null) {
+            run();
+            return;
+        }
+        Path parent = recordingPath.getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
+        }
+        try (Recording recording = new Recording()) {
+            /*
+             * The hardware gate measures GPU completions, but a delayed Java
+             * completion poll produces the same low-FPS symptom.  Keep this
+             * opt-in so the release gate never pays profiling overhead, while
+             * failed runs retain allocation, GC, and monitor evidence.
+             */
+            recording.enable("jdk.ObjectAllocationSample").withStackTrace();
+            recording.enable("jdk.GarbageCollection").withStackTrace();
+            recording.enable("jdk.JavaMonitorEnter").withStackTrace();
+            recording.enable("jdk.ThreadPark").withStackTrace();
+            recording.start();
+            try {
+                run();
+            } finally {
+                recording.stop();
+                recording.dump(recordingPath);
+                System.out.println("RtNativeGpuThroughputSelfTest JFR=" + recordingPath);
+            }
+        }
+    }
+
+    private static void run() throws Exception {
         try (RtTextureCatalog.TestTextureScope textures = RtTextureCatalog.installTestTexturesForSelfTest(testTextures())) {
             VulkanRtCapabilityProbe.Result capability = VulkanRtCapabilityProbe.capture();
             require(
@@ -142,6 +177,11 @@ public final class RtNativeGpuThroughputSelfTest {
                     + ", activity=" + result.activity().asLogFragment()
                     + ", readiness=" + result.readiness().asLogFragment());
         }
+    }
+
+    private static Path optionalJfrPath() {
+        String configured = System.getProperty(JFR_PATH_PROPERTY);
+        return configured == null || configured.isBlank() ? null : Path.of(configured).toAbsolutePath();
     }
 
     private static RtFrameSnapshot runDiagnosticReadback(
@@ -311,7 +351,13 @@ public final class RtNativeGpuThroughputSelfTest {
     private static final class McPressureScene {
         private final RtTextureCatalog.TestTextureScope textures;
         private final SectionMaterialCache materialCache = new SectionMaterialCache();
-        private final SectionGeometryCache geometryCache = new SectionGeometryCache();
+        /*
+         * The hardware workload already owns packed meshes.  Mirroring the
+         * production update loop here is essential: re-meshing encoded voxel
+         * snapshots solely to populate an inspection cache manufactures a
+         * transient SectionFace object graph that never reaches the RT backend.
+         */
+        private final SectionGeometryCache geometryCache = SectionGeometryCache.transientProductionStaging();
         private final SectionMeshCache meshCache = new SectionMeshCache();
 
         private McPressureScene(RtTextureCatalog.TestTextureScope textures) {
@@ -404,8 +450,8 @@ public final class RtNativeGpuThroughputSelfTest {
                 RendererFrameState frameState
         ) {
             SectionMaterialCache.ApplyResult material = materialCache.apply(batch);
-            SectionGeometryCache.ApplyResult geometry = geometryCache.apply(
-                    material.encodedSections(),
+            SectionGeometryCache.ApplyResult geometry = geometryCache.applyProducedFaceCounts(
+                    producedFaceCounts(meshes),
                     batch.removedSections(),
                     batch.fullResyncRequested()
             );
@@ -469,8 +515,9 @@ public final class RtNativeGpuThroughputSelfTest {
         }
         SceneUpdateBatch batch = database.drainPendingUpdates();
         SectionMaterialCache.ApplyResult material = new SectionMaterialCache().apply(batch);
-        SectionGeometryCache.ApplyResult geometry = new SectionGeometryCache().apply(
-                material.encodedSections(),
+        SectionGeometryCache.ApplyResult geometry = SectionGeometryCache.transientProductionStaging()
+                .applyProducedFaceCounts(
+                producedFaceCounts(meshes),
                 batch.removedSections(),
                 batch.fullResyncRequested()
         );
@@ -517,6 +564,16 @@ public final class RtNativeGpuThroughputSelfTest {
             }
         }
         return Map.copyOf(meshes);
+    }
+
+    private static Map<SectionKey, Integer> producedFaceCounts(
+            Map<SectionKey, SectionTriangleMesh> meshes
+    ) {
+        Map<SectionKey, Integer> faceCounts = new LinkedHashMap<>(meshes.size());
+        for (Map.Entry<SectionKey, SectionTriangleMesh> entry : meshes.entrySet()) {
+            faceCounts.put(entry.getKey(), entry.getValue().faceCount());
+        }
+        return Map.copyOf(faceCounts);
     }
 
     private static SectionKey sectionKeyByLinearIndex(int index) {

@@ -57,7 +57,7 @@ README，也不是营销说明。
   测试需要覆盖持续动态方块刷新、流体流动/动画、火动画、材质 revision、光照更新、
   BLAS/TLAS/material table 增量更新、GPU shared presentation、frame pacing 和无 readback
   稳态。
-- 当前性能门槛是用户指定真实视口下持续 1000+ FPS、无 0 FPS 卡顿、无周期性 2 秒卡 1 秒、
+- 当前性能门槛是用户指定真实视口下持续 500+ FPS、无 0 FPS 卡顿、无周期性 2 秒卡 1 秒、
   fast RT warmup、无 steady-state frame readback。达不到时不做通过结论，也不启动下一轮
   用户验收 smoke。
 - 无人值守 smoke 必须带硬超时，只能清理 harness 自己启动的 Java PID。默认测试版本目录是

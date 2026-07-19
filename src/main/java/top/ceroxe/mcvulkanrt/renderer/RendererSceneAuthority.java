@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.renderer;
 
 import top.ceroxe.mcvulkanrt.renderer.presentation.RtStableSceneCoverage;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
+import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
 
@@ -32,7 +33,7 @@ final class RendererSceneAuthority {
     synchronized RtStableSceneCoverage.Decision observe(
             boolean replacementCommitted,
             RendererFrameState frameState,
-            List<SectionKey> liveGeometrySections,
+            PackedSectionMembership liveGeometrySections,
             long nowNanos
     ) {
         Objects.requireNonNull(frameState, "frameState");
@@ -61,6 +62,20 @@ final class RendererSceneAuthority {
             publishedTerrainResidencyRevision = terrainResidency.revision();
         }
         return decision;
+    }
+
+    synchronized RtStableSceneCoverage.Decision observe(
+            boolean replacementCommitted,
+            RendererFrameState frameState,
+            List<SectionKey> liveGeometrySections,
+            long nowNanos
+    ) {
+        return observe(
+                replacementCommitted,
+                frameState,
+                PackedSectionMembership.canonicalDistinct(liveGeometrySections),
+                nowNanos
+        );
     }
 
     synchronized boolean applyTerrainResidency(TerrainResidencySnapshot next) {

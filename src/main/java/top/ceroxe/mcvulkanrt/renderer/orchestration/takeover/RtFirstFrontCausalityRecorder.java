@@ -8,6 +8,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * Fixed-memory, cross-layer first-front causality recorder used only by smoke.
@@ -74,6 +75,16 @@ public final class RtFirstFrontCausalityRecorder {
         recordText(stage, key, 0L, details, Subject.SECTION_KEY);
     }
 
+    /** Lets hot producers skip text construction after the bounded evidence window closes. */
+    public static boolean acceptsTextEvent() {
+        if (!ENABLED) {
+            return false;
+        }
+        synchronized (ENTRIES) {
+            return !dumped && nextSequence < CAPACITY;
+        }
+    }
+
     public static void recordWorld(String stage, long worldRevision, String details) {
         if (stageCode(stage) == RtSceneCausalityRecorder.WORLD_TLAS_BOUND) {
             RtSceneCausalityRecorder.recordWorld(worldRevision, 0L, -1L, 0);
@@ -109,10 +120,25 @@ public final class RtFirstFrontCausalityRecorder {
             Collection<SectionKey> visibleSections,
             Set<SectionKey> drawableSections
     ) {
-        Objects.requireNonNull(visibleSections, "visibleSections");
         Objects.requireNonNull(drawableSections, "drawableSections");
-        if (rasterSectionCount < 0) {
-            throw new IllegalArgumentException("rasterSectionCount must not be negative");
+        recordVisibleAuthority(
+                rasterSectionCount,
+                visibleSections,
+                drawableSections.size(),
+                drawableSections::contains
+        );
+    }
+
+    public static void recordVisibleAuthority(
+            int rasterSectionCount,
+            Collection<SectionKey> visibleSections,
+            int drawableSectionCount,
+            Predicate<SectionKey> drawableMembership
+    ) {
+        Objects.requireNonNull(visibleSections, "visibleSections");
+        Objects.requireNonNull(drawableMembership, "drawableMembership");
+        if (rasterSectionCount < 0 || drawableSectionCount < 0) {
+            throw new IllegalArgumentException("visible authority counts must not be negative");
         }
         if (!ENABLED) {
             return;
@@ -127,7 +153,7 @@ public final class RtFirstFrontCausalityRecorder {
                     "lifecycle",
                     "rasterSections=" + rasterSectionCount
                             + ", rtRayCoverageSections=" + visibleSections.size()
-                            + ", rasterDrawableSections=" + drawableSections.size()
+                            + ", rasterDrawableSections=" + drawableSectionCount
             );
             int remaining = CAPACITY - (int) nextSequence;
             if (remaining > 0) {
@@ -140,7 +166,7 @@ public final class RtFirstFrontCausalityRecorder {
                             "mcVisibleAuthority",
                             "sectionKey:" + sectionKey,
                             "visibleSections=" + visibleSections.size()
-                                    + ", drawable=" + drawableSections.contains(sectionKey)
+                                    + ", drawable=" + drawableMembership.test(sectionKey)
                     );
                 }
             }

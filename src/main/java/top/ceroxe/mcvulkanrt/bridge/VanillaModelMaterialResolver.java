@@ -22,10 +22,17 @@ import top.ceroxe.mcvulkanrt.renderer.rt.material.RtBlendMode;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.LinkedHashMap;
 
 /** Resolves a vanilla model submit pass into renderer-owned RT material state. */
 public final class VanillaModelMaterialResolver {
     private static final String PRIMARY_SAMPLER = "Sampler0";
+    private static final int CACHE_LIMIT = 512;
+    private static final Object CACHE_LOCK = new Object();
+    private static final LinkedHashMap<TextureKey, VanillaMaterialExtractor.RegisteredTexture> TEXTURE_CACHE =
+            new LinkedHashMap<>(CACHE_LIMIT, 0.75F, true);
+    private static final LinkedHashMap<MaterialKey, VanillaMaterialPass> MATERIAL_CACHE =
+            new LinkedHashMap<>(CACHE_LIMIT, 0.75F, true);
     private static final BlendFunction MULTIPLY = new BlendFunction(
             BlendFactor.DST_COLOR,
             BlendFactor.SRC_COLOR,
@@ -49,13 +56,12 @@ public final class VanillaModelMaterialResolver {
 
         VanillaMaterialExtractor.RegisteredTexture texture;
         String textureSourceKind;
-        String textureSource;
+        String textureSource = "";
+        TextureKey textureKey;
         if (sprite != null) {
-            texture = VanillaMaterialExtractor.registerDynamicTexture(sprite);
+            textureKey = TextureKey.sprite(sprite);
+            texture = cachedTexture(textureKey, () -> VanillaMaterialExtractor.registerDynamicTexture(sprite));
             textureSourceKind = "sprite";
-            textureSource = sprite.contents() == null || sprite.contents().name() == null
-                    ? "unidentifiedSprite"
-                    : sprite.contents().name().toString();
         } else {
             Object textureBinding = stateAccessor.mcvulkanrt$textures().get(PRIMARY_SAMPLER);
             if (textureBinding == null) {
@@ -67,19 +73,38 @@ public final class VanillaModelMaterialResolver {
                     textureLocation,
                     "renderType Sampler0 location"
             );
-            texture = VanillaMaterialExtractor.registerDynamicTexture(
-                    checkedTextureLocation
+            textureKey = TextureKey.identifier(checkedTextureLocation);
+            texture = cachedTexture(
+                    textureKey,
+                    () -> VanillaMaterialExtractor.registerDynamicTexture(checkedTextureLocation)
             );
             textureSourceKind = "renderTypeSampler0";
-            textureSource = checkedTextureLocation.toString();
         }
 
-        VanillaMaterialPass materialPass = materialPass(
+        MaterialKey materialKey = new MaterialKey(
                 renderType,
                 texture.textureId(),
                 texture.hasTransparentTexels(),
                 tintedColor
         );
+        VanillaMaterialPass materialPass = cachedMaterial(materialKey);
+        if (materialPass == null) {
+            materialPass = materialPass(
+                renderType,
+                texture.textureId(),
+                texture.hasTransparentTexels(),
+                tintedColor
+            );
+            /*
+             * Do not freeze animated UV transforms (notably glint-style render
+             * types).  Stable entity/body materials are the hot path and can be
+             * cached by immutable render-state identity; animated passes remain
+             * fully resolved every frame to preserve vanilla motion.
+             */
+            if (!materialPass.uvTransform().wrap()) {
+                cacheMaterial(materialKey, materialPass);
+            }
+        }
         RtMaterialDiagnostics.vanillaModelMaterialResolved(
                 renderTypeName,
                 textureSourceKind,
@@ -99,6 +124,44 @@ public final class VanillaModelMaterialResolver {
                 materialPass.uvTransform().wrap()
         );
         return Optional.of(materialPass);
+    }
+
+    private static VanillaMaterialExtractor.RegisteredTexture cachedTexture(
+            TextureKey key,
+            TextureSupplier supplier
+    ) {
+        synchronized (CACHE_LOCK) {
+            VanillaMaterialExtractor.RegisteredTexture cached = TEXTURE_CACHE.get(key);
+            if (cached != null) {
+                return cached;
+            }
+        }
+        VanillaMaterialExtractor.RegisteredTexture resolved = supplier.get();
+        synchronized (CACHE_LOCK) {
+            TEXTURE_CACHE.put(key, resolved);
+            trimCache(TEXTURE_CACHE);
+        }
+        return resolved;
+    }
+
+    private static VanillaMaterialPass cachedMaterial(MaterialKey key) {
+        synchronized (CACHE_LOCK) {
+            return MATERIAL_CACHE.get(key);
+        }
+    }
+
+    private static void cacheMaterial(MaterialKey key, VanillaMaterialPass material) {
+        synchronized (CACHE_LOCK) {
+            MATERIAL_CACHE.put(key, material);
+            trimCache(MATERIAL_CACHE);
+        }
+    }
+
+    private static void trimCache(LinkedHashMap<?, ?> cache) {
+        while (cache.size() > CACHE_LIMIT) {
+            Object eldest = cache.keySet().iterator().next();
+            cache.remove(eldest);
+        }
     }
 
     static VanillaMaterialPass materialPass(
@@ -218,5 +281,34 @@ public final class VanillaModelMaterialResolver {
         int green = (argb >>> 8) & 0xFF;
         int blue = argb & 0xFF;
         return red | (green << 8) | (blue << 16) | (alpha << 24);
+    }
+
+    @FunctionalInterface
+    private interface TextureSupplier {
+        VanillaMaterialExtractor.RegisteredTexture get();
+    }
+
+    private record TextureKey(TextureAtlasSprite sprite, Identifier identifier) {
+        static TextureKey sprite(TextureAtlasSprite sprite) {
+            return new TextureKey(Objects.requireNonNull(sprite, "sprite"), null);
+        }
+
+        static TextureKey identifier(Identifier identifier) {
+            return new TextureKey(null, Objects.requireNonNull(identifier, "identifier"));
+        }
+    }
+
+    private record MaterialKey(
+            RenderType renderType,
+            int textureId,
+            boolean transparent,
+            int tintedColor
+    ) {
+        private MaterialKey {
+            Objects.requireNonNull(renderType, "renderType");
+            if (textureId < 0) {
+                throw new IllegalArgumentException("material cache texture id must not be negative");
+            }
+        }
     }
 }

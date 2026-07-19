@@ -3,7 +3,6 @@ package top.ceroxe.mcvulkanrt.renderer.scene;
 import java.util.AbstractSet;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -23,11 +22,46 @@ public record TerrainResidencySnapshot(
         long revision,
         Set<ChunkKey> residentChunks,
         Set<SectionKey> geometrySections,
+        PackedSectionMembership geometryMembership,
         Set<ChunkKey> enteredChunks,
         Set<ChunkKey> retiredChunks,
         Set<SectionKey> enteredSections,
         Set<SectionKey> retiredSections
 ) {
+    public boolean containsResidentChunk(int chunkX, int chunkZ) {
+        long coordinate = packedChunkCoordinate(chunkX, chunkZ);
+        if (residentChunks instanceof ChunkMembershipSet membership) {
+            return membership.containsCoordinate(coordinate);
+        }
+        for (ChunkKey chunk : residentChunks) {
+            if (chunk.x() == chunkX && chunk.z() == chunkZ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public TerrainResidencySnapshot(
+            long revision,
+            Set<ChunkKey> residentChunks,
+            Set<SectionKey> geometrySections,
+            Set<ChunkKey> enteredChunks,
+            Set<ChunkKey> retiredChunks,
+            Set<SectionKey> enteredSections,
+            Set<SectionKey> retiredSections
+    ) {
+        this(
+                revision,
+                residentChunks,
+                geometrySections,
+                PackedSectionMembership.canonicalDistinct(geometrySections),
+                enteredChunks,
+                retiredChunks,
+                enteredSections,
+                retiredSections
+        );
+    }
+
     public TerrainResidencySnapshot {
         if (revision < 0L) {
             throw new IllegalArgumentException("terrain residency revision must not be negative");
@@ -36,8 +70,18 @@ public record TerrainResidencySnapshot(
                 ? residentChunks
                 : immutableNonNullSet(residentChunks, "residentChunks");
         geometrySections = geometrySections instanceof ChunkGeometrySet
+                || geometrySections instanceof PackedSectionMembership
                 ? geometrySections
                 : immutableNonNullSet(geometrySections, "geometrySections");
+        geometryMembership = Objects.requireNonNull(geometryMembership, "geometryMembership");
+        if (!geometryMembership.canonicalOrder()
+                || geometryMembership.size() != geometrySections.size()
+                || (!(geometrySections instanceof ChunkGeometrySet)
+                        && !geometryMembership.equals(geometrySections))) {
+            throw new IllegalArgumentException(
+                    "packed geometry membership must canonically represent the complete geometry authority"
+            );
+        }
         enteredChunks = immutableNonNullSet(enteredChunks, "enteredChunks");
         retiredChunks = immutableNonNullSet(retiredChunks, "retiredChunks");
         enteredSections = immutableNonNullSet(enteredSections, "enteredSections");
@@ -48,13 +92,13 @@ public record TerrainResidencySnapshot(
         if (!residentChunks.containsAll(enteredChunks)) {
             throw new IllegalArgumentException("entered chunks must belong to the published resident set");
         }
-        if (!geometrySections.containsAll(enteredSections)) {
+        if (!geometryMembership.containsAll(enteredSections)) {
             throw new IllegalArgumentException("entered sections must belong to the published geometry set");
         }
         if (!disjoint(residentChunks, retiredChunks)) {
             throw new IllegalArgumentException("retired chunks must not remain resident");
         }
-        if (!disjoint(geometrySections, retiredSections)) {
+        if (!disjoint(geometryMembership, retiredSections)) {
             throw new IllegalArgumentException("retired sections must not remain live geometry");
         }
         if (!(geometrySections instanceof ChunkGeometrySet)) {
@@ -77,12 +121,14 @@ public record TerrainResidencySnapshot(
             long revision,
             Set<ChunkKey> residentChunks,
             Map<ChunkKey, Set<SectionKey>> sectionsByChunk,
+            PackedSectionMembership geometryMembership,
             Set<ChunkKey> enteredChunks,
             Set<ChunkKey> retiredChunks,
             Set<SectionKey> enteredSections,
             Set<SectionKey> retiredSections
     ) {
         Objects.requireNonNull(previous, "previous");
+        Objects.requireNonNull(geometryMembership, "geometryMembership");
         Set<ChunkKey> immutableResidentChunks;
         if (enteredChunks.isEmpty() && retiredChunks.isEmpty()) {
             if (residentChunks.size() != previous.residentChunks().size()) {
@@ -102,17 +148,62 @@ public record TerrainResidencySnapshot(
                     retiredChunks
             );
         }
+        boolean geometryUnchanged = enteredSections.isEmpty() && retiredSections.isEmpty();
+        Set<SectionKey> geometrySections;
+        PackedSectionMembership publishedGeometryMembership;
+        if (geometryUnchanged) {
+            if (!geometryMembership.equals(previous.geometryMembership())) {
+                throw new IllegalArgumentException("unchanged geometry delta changed packed membership");
+            }
+            geometrySections = previous.geometrySections();
+            publishedGeometryMembership = previous.geometryMembership();
+        } else {
+            geometrySections = ChunkGeometrySet.copyOf(
+                    previous.geometrySections(),
+                    immutableResidentChunks,
+                    sectionsByChunk,
+                    enteredChunks,
+                    retiredChunks,
+                    enteredSections,
+                    retiredSections
+            );
+            publishedGeometryMembership = geometryMembership;
+        }
         return new TerrainResidencySnapshot(
                 revision,
                 immutableResidentChunks,
-                ChunkGeometrySet.copyOf(
-                        previous.geometrySections(),
-                        immutableResidentChunks,
-                        sectionsByChunk,
-                        enteredChunks,
-                        retiredChunks,
-                        enteredSections,
-                        retiredSections
+                geometrySections,
+                publishedGeometryMembership,
+                enteredChunks,
+                retiredChunks,
+                enteredSections,
+                retiredSections
+        );
+    }
+
+    /** Compatibility construction validates and freezes arbitrary external geometry authority. */
+    public static TerrainResidencySnapshot fromChunkGeometry(
+            TerrainResidencySnapshot previous,
+            long revision,
+            Set<ChunkKey> residentChunks,
+            Map<ChunkKey, Set<SectionKey>> sectionsByChunk,
+            Set<ChunkKey> enteredChunks,
+            Set<ChunkKey> retiredChunks,
+            Set<SectionKey> enteredSections,
+            Set<SectionKey> retiredSections
+    ) {
+        Set<SectionKey> authoritativeGeometry = new java.util.LinkedHashSet<>();
+        for (ChunkKey residentChunk : residentChunks) {
+            authoritativeGeometry.addAll(sectionsByChunk.getOrDefault(residentChunk, Set.of()));
+        }
+        return fromChunkGeometry(
+                previous,
+                revision,
+                residentChunks,
+                sectionsByChunk,
+                PackedSectionMembership.canonicalDistinct(
+                        authoritativeGeometry,
+                        previous.geometryMembership()
                 ),
                 enteredChunks,
                 retiredChunks,
@@ -126,6 +217,7 @@ public record TerrainResidencySnapshot(
                 0L,
                 ChunkMembershipSet.empty(),
                 Set.of(),
+                PackedSectionMembership.empty(),
                 Set.of(),
                 Set.of(),
                 Set.of(),
@@ -175,8 +267,12 @@ public record TerrainResidencySnapshot(
     }
 
     private static long packedChunkCoordinate(ChunkKey chunk) {
-        return ((long) chunk.x() << 32)
-                | ((chunk.z() ^ Integer.MIN_VALUE) & 0xFFFF_FFFFL);
+        return packedChunkCoordinate(chunk.x(), chunk.z());
+    }
+
+    private static long packedChunkCoordinate(int chunkX, int chunkZ) {
+        return ((long) chunkX << 32)
+                | ((chunkZ ^ Integer.MIN_VALUE) & 0xFFFF_FFFFL);
     }
 
     private static ChunkKey unpackedChunkCoordinate(long coordinate) {
@@ -350,25 +446,31 @@ public record TerrainResidencySnapshot(
             return candidate instanceof ChunkKey chunk
                     && Arrays.binarySearch(coordinates, packedChunkCoordinate(chunk)) >= 0;
         }
+
+        private boolean containsCoordinate(long coordinate) {
+            return Arrays.binarySearch(coordinates, coordinate) >= 0;
+        }
     }
 
-    /** Immutable set facade backed by immutable per-chunk geometry sets. */
+    /**
+     * Immutable set facade backed by structurally shared chunk buckets.
+     *
+     * <p>Chunk-window movement and block edits normally touch only a handful of columns. A flat
+     * {@code Set[]} made every publication copy one reference for every resident chunk anyway.
+     * Fixed hash buckets make the immutable publication cost proportional to changed columns: the
+     * small bucket table and only affected buckets are copied, while all other per-chunk identities
+     * remain shared with the predecessor generation.</p>
+     */
     private static final class ChunkGeometrySet extends AbstractSet<SectionKey> {
-        private static final Comparator<ChunkKey> CHUNK_ORDER = Comparator
-                .comparingInt(ChunkKey::x)
-                .thenComparingInt(ChunkKey::z);
+        private static final int BUCKET_COUNT = 256;
+        private static final int BUCKET_MASK = BUCKET_COUNT - 1;
+        private static final GeometryBucket EMPTY_BUCKET = new GeometryBucket(new long[0], newSectionArray(0));
 
-        private final long[] chunkCoordinates;
-        private final Set<SectionKey>[] sectionsByChunk;
+        private final GeometryBucket[] buckets;
         private final int size;
 
-        private ChunkGeometrySet(
-                long[] chunkCoordinates,
-                Set<SectionKey>[] sectionsByChunk,
-                int size
-        ) {
-            this.chunkCoordinates = chunkCoordinates;
-            this.sectionsByChunk = sectionsByChunk;
+        private ChunkGeometrySet(GeometryBucket[] buckets, int size) {
+            this.buckets = buckets;
             this.size = size;
         }
 
@@ -403,20 +505,15 @@ public record TerrainResidencySnapshot(
                 ChunkMembershipSet membership,
                 Map<ChunkKey, Set<SectionKey>> source
         ) {
-            Set<SectionKey>[] sections = newSectionArray(membership.coordinates.length);
+            GeometryBucket[] buckets = emptyBuckets();
             long sectionCount = 0L;
-            for (int index = 0; index < membership.coordinates.length; index++) {
-                sections[index] = snapshotChunkSections(
-                        unpackedChunkCoordinate(membership.coordinates[index]),
-                        source
-                );
-                sectionCount += sections[index].size();
+            for (long coordinate : membership.coordinates) {
+                Set<SectionKey> sections = snapshotChunkSections(unpackedChunkCoordinate(coordinate), source);
+                int bucketIndex = bucketIndex(coordinate);
+                buckets[bucketIndex] = buckets[bucketIndex].with(coordinate, sections);
+                sectionCount += sections.size();
             }
-            return new ChunkGeometrySet(
-                    membership.coordinates,
-                    sections,
-                    checkedSectionCount(sectionCount)
-            );
+            return new ChunkGeometrySet(buckets, checkedSectionCount(sectionCount));
         }
 
         private static ChunkGeometrySet updateFromMembership(
@@ -426,43 +523,56 @@ public record TerrainResidencySnapshot(
                 Set<ChunkKey> changedChunks
         ) {
             long[] changedCoordinates = ChunkMembershipSet.sortedCoordinates(changedChunks, "changedChunks");
-            Set<SectionKey>[] updatedSections = newSectionArray(membership.coordinates.length);
-            long sectionCount = 0L;
-            for (int index = 0; index < membership.coordinates.length; index++) {
-                long coordinate = membership.coordinates[index];
-                int previousIndex = Arrays.binarySearch(previous.chunkCoordinates, coordinate);
-                boolean changed = Arrays.binarySearch(changedCoordinates, coordinate) >= 0;
-                Set<SectionKey> sections;
-                if (previousIndex >= 0 && !changed) {
-                    sections = previous.sectionsByChunk[previousIndex];
-                } else {
-                    sections = snapshotChunkSections(unpackedChunkCoordinate(coordinate), source);
-                }
-                updatedSections[index] = sections;
-                sectionCount += sections.size();
+            if (changedCoordinates.length == 0) {
+                return previous;
             }
-            return new ChunkGeometrySet(
-                    membership.coordinates,
-                    updatedSections,
-                    checkedSectionCount(sectionCount)
-            );
+            GeometryBucket[] updatedBuckets = previous.buckets.clone();
+            long sectionCount = previous.size;
+            for (long coordinate : changedCoordinates) {
+                int bucketIndex = bucketIndex(coordinate);
+                GeometryBucket bucket = updatedBuckets[bucketIndex];
+                Set<SectionKey> oldSections = bucket.sections(coordinate);
+                Set<SectionKey> newSections = membership.containsCoordinate(coordinate)
+                        ? snapshotChunkSections(unpackedChunkCoordinate(coordinate), source)
+                        : null;
+                if (oldSections == null && newSections == null) {
+                    throw new IllegalArgumentException("changed chunk is absent from both terrain generations");
+                }
+                sectionCount -= oldSections == null ? 0 : oldSections.size();
+                sectionCount += newSections == null ? 0 : newSections.size();
+                updatedBuckets[bucketIndex] = bucket.with(coordinate, newSections);
+            }
+            return new ChunkGeometrySet(updatedBuckets, checkedSectionCount(sectionCount));
         }
 
         private static ChunkGeometrySet rebuild(
                 Set<ChunkKey> residentChunks,
                 Map<ChunkKey, Set<SectionKey>> source
         ) {
-            ChunkKey[] chunks = residentChunks.toArray(ChunkKey[]::new);
-            Arrays.sort(chunks, CHUNK_ORDER);
-            long[] coordinates = new long[chunks.length];
-            Set<SectionKey>[] sections = newSectionArray(chunks.length);
+            GeometryBucket[] buckets = emptyBuckets();
             long sectionCount = 0L;
-            for (int index = 0; index < chunks.length; index++) {
-                coordinates[index] = packedChunkCoordinate(chunks[index]);
-                sections[index] = snapshotChunkSections(chunks[index], source);
-                sectionCount += sections[index].size();
+            for (ChunkKey chunk : residentChunks) {
+                long coordinate = packedChunkCoordinate(chunk);
+                Set<SectionKey> sections = snapshotChunkSections(chunk, source);
+                int bucketIndex = bucketIndex(coordinate);
+                buckets[bucketIndex] = buckets[bucketIndex].with(coordinate, sections);
+                sectionCount += sections.size();
             }
-            return new ChunkGeometrySet(coordinates, sections, checkedSectionCount(sectionCount));
+            return new ChunkGeometrySet(buckets, checkedSectionCount(sectionCount));
+        }
+
+        private static GeometryBucket[] emptyBuckets() {
+            GeometryBucket[] buckets = new GeometryBucket[BUCKET_COUNT];
+            Arrays.fill(buckets, EMPTY_BUCKET);
+            return buckets;
+        }
+
+        private static int bucketIndex(long coordinate) {
+            long mixed = coordinate;
+            mixed ^= mixed >>> 33;
+            mixed *= 0xff51afd7ed558ccdL;
+            mixed ^= mixed >>> 33;
+            return (int) mixed & BUCKET_MASK;
         }
 
         @SuppressWarnings("unchecked")
@@ -498,13 +608,20 @@ public record TerrainResidencySnapshot(
         @Override
         public Iterator<SectionKey> iterator() {
             return new Iterator<>() {
+                private int bucketIndex;
                 private int chunkIndex;
                 private Iterator<SectionKey> sections = Collections.emptyIterator();
 
                 @Override
                 public boolean hasNext() {
-                    while (!sections.hasNext() && chunkIndex < sectionsByChunk.length) {
-                        sections = sectionsByChunk[chunkIndex++].iterator();
+                    while (!sections.hasNext() && bucketIndex < buckets.length) {
+                        GeometryBucket bucket = buckets[bucketIndex];
+                        if (chunkIndex < bucket.sections.length) {
+                            sections = bucket.sections[chunkIndex++].iterator();
+                        } else {
+                            bucketIndex++;
+                            chunkIndex = 0;
+                        }
                     }
                     return sections.hasNext();
                 }
@@ -529,8 +646,57 @@ public record TerrainResidencySnapshot(
             if (!(candidate instanceof SectionKey section)) {
                 return false;
             }
-            int index = Arrays.binarySearch(chunkCoordinates, packedChunkCoordinate(section.chunkKey()));
-            return index >= 0 && sectionsByChunk[index].contains(section);
+            long coordinate = packedChunkCoordinate(section.chunkKey());
+            Set<SectionKey> sections = buckets[bucketIndex(coordinate)].sections(coordinate);
+            return sections != null && sections.contains(section);
+        }
+
+        private static final class GeometryBucket {
+            private final long[] coordinates;
+            private final Set<SectionKey>[] sections;
+
+            private GeometryBucket(long[] coordinates, Set<SectionKey>[] sections) {
+                this.coordinates = coordinates;
+                this.sections = sections;
+            }
+
+            private Set<SectionKey> sections(long coordinate) {
+                int index = Arrays.binarySearch(coordinates, coordinate);
+                return index < 0 ? null : sections[index];
+            }
+
+            private GeometryBucket with(long coordinate, Set<SectionKey> replacement) {
+                int index = Arrays.binarySearch(coordinates, coordinate);
+                if (index >= 0) {
+                    if (replacement == null) {
+                        long[] nextCoordinates = new long[coordinates.length - 1];
+                        Set<SectionKey>[] nextSections = newSectionArray(sections.length - 1);
+                        System.arraycopy(coordinates, 0, nextCoordinates, 0, index);
+                        System.arraycopy(coordinates, index + 1, nextCoordinates, index, coordinates.length - index - 1);
+                        System.arraycopy(sections, 0, nextSections, 0, index);
+                        System.arraycopy(sections, index + 1, nextSections, index, sections.length - index - 1);
+                        return nextCoordinates.length == 0
+                                ? EMPTY_BUCKET
+                                : new GeometryBucket(nextCoordinates, nextSections);
+                    }
+                    Set<SectionKey>[] nextSections = sections.clone();
+                    nextSections[index] = replacement;
+                    return new GeometryBucket(coordinates, nextSections);
+                }
+                if (replacement == null) {
+                    return this;
+                }
+                int insertion = -index - 1;
+                long[] nextCoordinates = new long[coordinates.length + 1];
+                Set<SectionKey>[] nextSections = newSectionArray(sections.length + 1);
+                System.arraycopy(coordinates, 0, nextCoordinates, 0, insertion);
+                System.arraycopy(coordinates, insertion, nextCoordinates, insertion + 1, coordinates.length - insertion);
+                System.arraycopy(sections, 0, nextSections, 0, insertion);
+                System.arraycopy(sections, insertion, nextSections, insertion + 1, sections.length - insertion);
+                nextCoordinates[insertion] = coordinate;
+                nextSections[insertion] = replacement;
+                return new GeometryBucket(nextCoordinates, nextSections);
+            }
         }
     }
 }
