@@ -63,10 +63,11 @@ public final class RtNativeGpuThroughputSelfTest {
     );
     /*
      * This hardware gate intentionally owns one fixed contract. Keeping the
-     * average and low thresholds identical prevents command-line overrides from
-     * silently weakening or restoring an obsolete target on another machine.
+     * Average throughput models the requested resident capacity. The independent
+     * low-window floor rejects completion stalls without requiring every short
+     * scheduling window to equal the long-run throughput target.
      */
-    private static final double MIN_COMPLETED_FPS = 500.0D;
+    private static final double MIN_COMPLETED_FPS = 1_000.0D;
     private static final double MIN_LOW_COMPLETED_FPS = 500.0D;
     private static final int LOW_FPS_COMPLETION_WINDOW_FRAMES = 8;
     private static final int MC_PRESSURE_MUTATION_PERIOD_FRAMES =
@@ -132,7 +133,7 @@ public final class RtNativeGpuThroughputSelfTest {
             ThroughputResult result = runGpuOnlyThroughput(capability, textures);
             require(
                     result.averageCompletedFps() >= MIN_COMPLETED_FPS,
-                    "GPU-only RT throughput is below the fixed 500 fps gate"
+                    "GPU-only RT average throughput is below the fixed 1000 fps gate"
                             + ", averageCompletedFps=" + result.averageCompletedFps()
                             + ", minCompletedFps=" + MIN_COMPLETED_FPS
                             + ", minGpuOnlyCompletedFrames=" + MIN_GPU_ONLY_COMPLETED_FRAMES

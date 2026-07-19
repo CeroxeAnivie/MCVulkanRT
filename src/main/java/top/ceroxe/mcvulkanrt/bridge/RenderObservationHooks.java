@@ -1825,9 +1825,20 @@ public final class RenderObservationHooks {
                 MAX_VISIBLE_SOURCE_DIRTY_REQUESTS_PER_FRAME,
                 ASYNC_FALLBACK_SNAPSHOT_PIPELINE.availableAdmissionSlots()
         );
-        if (admissionSlots <= 0 || backlog.isCpuBackpressured()) {
+        if (admissionSlots <= 0) {
             IMMUTABLE_SOURCE_ADMISSION_TARGET.set(Set.of());
             return;
+        }
+        /*
+         * CPU backpressure is a throughput signal, not an ownership revocation.
+         * Returning an empty target here made reconcileTarget cancel every
+         * non-mutation source, so a sustained section-build backlog could stop
+         * source production indefinitely. Keep the admission bounded to one
+         * section under pressure; this preserves forward progress for the
+         * camera-local source lane without reopening a full extraction burst.
+         */
+        if (backlog.isCpuBackpressured()) {
+            admissionSlots = 1;
         }
         Comparator<SectionKey> priority = immutableSourcePriority(frameState);
         List<SectionKey> mutationCandidates = selectHighestPrioritySections(
@@ -2268,6 +2279,9 @@ public final class RenderObservationHooks {
     }
 
     public static void dynamicScene(DynamicRenderScene dynamicScene) {
+        if (dynamicScene == null) {
+            return;
+        }
         invokeScene("dynamicScene", renderer -> DynamicObservationBridge.scene(renderer, dynamicScene));
     }
 
@@ -2280,38 +2294,65 @@ public final class RenderObservationHooks {
     }
 
     public static void dynamicPrimitive(DynamicRenderScene.DynamicPrimitive primitive) {
+        if (primitive == null) {
+            return;
+        }
         invokeScene("dynamicPrimitive", renderer -> DynamicObservationBridge.primitive(renderer, primitive));
     }
 
     public static void dynamicModelInstance(DynamicRenderScene.DynamicModelInstance instance) {
+        if (instance == null) {
+            return;
+        }
         invokeScene("dynamicModelInstance", renderer -> DynamicObservationBridge.model(renderer, instance));
     }
 
     public static void dynamicParticle(DynamicRenderScene.BillboardParticle particle) {
+        if (particle == null) {
+            return;
+        }
         invokeScene("dynamicParticle", renderer -> DynamicObservationBridge.particle(renderer, particle));
     }
 
     public static void dynamicBeam(DynamicRenderScene.Beam beam) {
+        if (beam == null) {
+            return;
+        }
         invokeScene("dynamicBeam", renderer -> DynamicObservationBridge.beam(renderer, beam));
     }
 
     public static void dynamicBlockDecal(DynamicRenderScene.BlockDecal decal) {
+        if (decal == null) {
+            return;
+        }
         invokeScene("dynamicBlockDecal", renderer -> DynamicObservationBridge.blockDecal(renderer, decal));
     }
 
     public static void dynamicWeatherColumn(DynamicRenderScene.WeatherColumn column) {
+        if (column == null) {
+            return;
+        }
         invokeScene("dynamicWeatherColumn", renderer -> DynamicObservationBridge.weather(renderer, column));
     }
 
     public static void dynamicCelestialBody(DynamicRenderScene.CelestialBody body) {
+        if (body == null) {
+            return;
+        }
         invokeScene("dynamicCelestialBody", renderer -> DynamicObservationBridge.celestial(renderer, body));
     }
 
     public static void dynamicLight(DynamicRenderScene.SceneLight light) {
+        if (light == null) {
+            return;
+        }
         invokeScene("dynamicLight", renderer -> DynamicObservationBridge.light(renderer, light));
     }
 
     public static void dynamicEnvironmentState(DynamicRenderScene.EnvironmentState state) {
+        if (state == null) {
+            return;
+        }
         invokeScene("dynamicEnvironmentState", renderer -> DynamicObservationBridge.environment(renderer, state));
     }
 

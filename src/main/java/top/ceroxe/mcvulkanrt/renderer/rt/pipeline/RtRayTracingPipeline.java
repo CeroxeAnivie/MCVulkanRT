@@ -192,10 +192,10 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     private static final int MAX_DYNAMIC_WEATHER_COLUMNS = DynamicRenderScene.MAX_GPU_WEATHER_COLUMNS;
     private static final int MAX_DYNAMIC_BLOCK_DECALS = DynamicRenderScene.MAX_GPU_BLOCK_DECALS;
     private static final int BLOCK_DECAL_TABLE_SLOTS = 128;
-    private static final int PARTICLE_TILE_COLUMNS = 32;
-    private static final int PARTICLE_TILE_ROWS = 18;
-    private static final int PARTICLE_TILE_COUNT = PARTICLE_TILE_COLUMNS * PARTICLE_TILE_ROWS;
-    private static final int MAX_PARTICLE_TILE_REFERENCES = 16_384;
+    private static final int PARTICLE_TILE_COLUMNS = RtParticleTilePlanner.COLUMNS;
+    private static final int PARTICLE_TILE_ROWS = RtParticleTilePlanner.ROWS;
+    private static final int PARTICLE_TILE_COUNT = RtParticleTilePlanner.TILE_COUNT;
+    private static final int MAX_PARTICLE_TILE_REFERENCES = RtParticleTilePlanner.MAX_REFERENCES;
     private static final int DYNAMIC_ENVIRONMENT_FLAG_FOG_KNOWN = 1;
     private static final int DYNAMIC_ENVIRONMENT_FLAG_CLOUD_KNOWN = 1 << 1;
     private static final int DYNAMIC_ENVIRONMENT_FLAG_SKY_VISIBLE = 1 << 2;
@@ -366,16 +366,9 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     private long latestDynamicSceneRevision;
     private long latestDispatchedDynamicSceneRevision = -1L;
     private int latestDynamicSceneElements;
-    private long particleTileWindowStartNanos;
-    private long particleTileWindowSamples;
-    private long particleTileWindowParticles;
-    private long particleTileWindowReferences;
-    private long particleTileWindowOccupiedTiles;
-    private long particleTileWindowCandidateSum;
-    private int particleTileWindowMaxCandidates;
-    private final long[] particleTileWindowFallbacks = new long[ParticleTileFallback.values().length];
-    private final ParticleTileScratch particleTileScratch = new ParticleTileScratch();
-    private final DynamicSceneRangeDiffLedger dynamicSceneRangeDiffLedger = new DynamicSceneRangeDiffLedger();
+    private final RtParticleTilePlanner.Scratch particleTileScratch = new RtParticleTilePlanner.Scratch();
+    private final RtParticleTileTelemetry particleTileTelemetry;
+    private final RtDynamicSceneUploadTelemetry dynamicSceneUploadTelemetry;
     private long dispatchCpuWindowStartNanos;
     private long dispatchCpuWindowSamples;
     private final long[] dispatchCpuWindowNanos = new long[DispatchCpuStage.values().length];
@@ -466,6 +459,39 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         this.frameDispatchRequiresPresentationEligibility = frameDispatchRequiresPresentationEligibility;
         this.committedFrontContinuityRequired = committedFrontContinuityRequired;
         this.diagnostics = Objects.requireNonNull(diagnostics, "diagnostics");
+        this.particleTileTelemetry = new RtParticleTileTelemetry(diagnostics.builds());
+        this.dynamicSceneUploadTelemetry = new RtDynamicSceneUploadTelemetry(
+                diagnostics.builds(),
+                List.of(
+                        new RtDynamicSceneUploadTelemetry.Range("header", DYNAMIC_HEADER_RECORD, 12),
+                        new RtDynamicSceneUploadTelemetry.Range(
+                                "lightmapLut", 12, DYNAMIC_SCENE_LIGHTMAP_RGBA_RECORDS
+                        ),
+                        new RtDynamicSceneUploadTelemetry.Range(
+                                "celestial", CELESTIAL_DIRECTION_RECORD, MAX_DYNAMIC_CELESTIAL_BODIES * 2
+                        ),
+                        new RtDynamicSceneUploadTelemetry.Range(
+                                "analytic", PRIMITIVE_POSITION_RECORD, MAX_DYNAMIC_PRIMITIVES * 2
+                        ),
+                        new RtDynamicSceneUploadTelemetry.Range(
+                                "particles", PARTICLE_POSITION_RECORD, MAX_DYNAMIC_PARTICLES * 5
+                        ),
+                        new RtDynamicSceneUploadTelemetry.Range(
+                                "beams", BEAM_START_RECORD, MAX_DYNAMIC_BEAMS * 3
+                        ),
+                        new RtDynamicSceneUploadTelemetry.Range(
+                                "localLights", LOCAL_LIGHT_POSITION_RECORD, MAX_DYNAMIC_LIGHTS * 2
+                        ),
+                        new RtDynamicSceneUploadTelemetry.Range(
+                                "environment", ENVIRONMENT_RECORD, DYNAMIC_SCENE_ENVIRONMENT_VEC4_RECORDS
+                        ),
+                        new RtDynamicSceneUploadTelemetry.Range(
+                                "particleTiles",
+                                PARTICLE_TILE_INFO_RECORD,
+                                1 + PARTICLE_TILE_COUNT + MAX_PARTICLE_TILE_REFERENCES / 4
+                        )
+                )
+        );
         if (activeDescriptorGeneration <= 0L) {
             throw new IllegalArgumentException("activeDescriptorGeneration must be positive");
         }
@@ -1048,32 +1074,48 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 && !presentationEligible
                 && !shouldDispatchPresentationGateProbe(observedFrameStates, PRESENTATION_GATE_PROBE_INTERVAL)) {
             skippedPresentationGateFrames++;
-            recordDispatchDecision(frameState.sequence(), false, "pipeline", "presentationEligibilityGate");
+            recordDispatchRejection(
+                    causality, frameState.sequence(), dynamicScene.revision(),
+                    boundTlasDynamicSceneRevision, "presentationEligibilityGate"
+            );
             return lastFrameReadback;
         }
         if (!frameState.valid()) {
             skippedUnavailableFrameStates++;
-            recordDispatchDecision(-1L, false, "pipeline", "invalidFrameState");
+            recordDispatchRejection(
+                    causality, -1L, dynamicScene.revision(),
+                    boundTlasDynamicSceneRevision, "invalidFrameState"
+            );
             return lastFrameReadback;
         }
         if (shouldSkipFrameDispatchByInterval(frameState.sequence(), presentationEligible)) {
             skippedIntervalFrames++;
-            recordDispatchDecision(frameState.sequence(), false, "pipeline", "dispatchInterval");
+            recordDispatchRejection(
+                    causality, frameState.sequence(), dynamicScene.revision(),
+                    boundTlasDynamicSceneRevision, "dispatchInterval"
+            );
             return lastFrameReadback;
         }
         if (pendingFrameSubmissions.size() >= maxPendingFrameSubmissions) {
             skippedPendingAsyncFrames++;
             skippedPendingBacklogFrames++;
-            recordDispatchDecision(frameState.sequence(), false, "pipeline", "maxPendingSubmissions");
+            recordDispatchRejection(
+                    causality, frameState.sequence(), dynamicScene.revision(),
+                    boundTlasDynamicSceneRevision, "maxPendingSubmissions"
+            );
             return lastFrameReadback;
         }
         if (pendingFrameSubmissions.size() >= frameSlots.length) {
             skippedPendingAsyncFrames++;
-            recordDispatchDecision(frameState.sequence(), false, "pipeline", "frameSlotRingBusy");
+            recordDispatchRejection(
+                    causality, frameState.sequence(), dynamicScene.revision(),
+                    boundTlasDynamicSceneRevision, "frameSlotRingBusy"
+            );
             return lastFrameReadback;
         }
         DynamicRenderScene dispatchDynamicScene = resolveDynamicSceneForDispatch(dynamicScene);
-        boolean profileDispatch = diagnostics.edges().enabled();
+        boolean recordDispatchFlight = RtFrameDispatchFlightRecorder.enabled();
+        boolean profileDispatch = diagnostics.edges().enabled() || recordDispatchFlight;
         long[] dispatchStageNanos = profileDispatch ? new long[DispatchCpuStage.values().length] : null;
         long dispatchStageStart = profileDispatch ? System.nanoTime() : 0L;
 
@@ -1082,7 +1124,10 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         if (dispatchFrameSlot == null) {
             skippedNoFrameSlots++;
             skippedPendingAsyncFrames++;
-            recordDispatchDecision(frameState.sequence(), false, "pipeline", "noWritableFrameSlot");
+            recordDispatchRejection(
+                    causality, frameState.sequence(), dispatchDynamicScene.revision(),
+                    boundTlasDynamicSceneRevision, "noWritableFrameSlot"
+            );
             return lastFrameReadback;
         }
         int dispatchDescriptorIndex;
@@ -1287,6 +1332,15 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             dispatchFrameSlot.abortWrite();
             RtGBufferCaptureRequests.restore(gBufferCaptureReason);
             closeSuppressing(ex, signalSemaphore);
+            RtFrameDispatchFlightRecorder.recordFailed(
+                    causality,
+                    frameState.sequence(),
+                    dispatchDynamicScene.revision(),
+                    activeDescriptorGeneration,
+                    boundTlasDynamicSceneRevision,
+                    Math.max(0L, System.nanoTime() - dispatchStart),
+                    "submissionFailure"
+            );
             throw ex;
         }
         if (uploadDynamicScene) {
@@ -1348,7 +1402,8 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         if (!captureReadback && frameReadbackEnabled) {
             skippedReadbackIntervalFrames++;
         }
-        recordFrameDispatchTelemetry(System.nanoTime() - dispatchStart);
+        long dispatchElapsedNanos = Math.max(0L, System.nanoTime() - dispatchStart);
+        recordFrameDispatchTelemetry(dispatchElapsedNanos);
         if (profileDispatch) {
             long accounted = 0L;
             for (DispatchCpuStage stage : DispatchCpuStage.values()) {
@@ -1361,6 +1416,18 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                             - (accounted - dispatchStageNanos[DispatchCpuStage.RESOURCE_PREP.ordinal()]));
             recordDispatchCpuWindow(dispatchStageNanos);
         }
+        if (recordDispatchFlight) {
+            RtFrameDispatchFlightRecorder.recordSubmitted(
+                    causality,
+                    frameState.sequence(),
+                    dispatchOrdinal,
+                    dispatchDynamicScene.revision(),
+                    activeDescriptorGeneration,
+                    boundTlasDynamicSceneRevision,
+                    dispatchElapsedNanos,
+                    frameDispatchCpuTimings(dispatchStageNanos)
+            );
+        }
         return lastFrameReadback;
     }
 
@@ -1368,6 +1435,32 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         if (stages != null) {
             stages[stage.ordinal()] += System.nanoTime() - startNanos;
         }
+    }
+
+    private static RtFrameDispatchFlightRecorder.CpuTimings frameDispatchCpuTimings(long[] stages) {
+        if (stages == null) {
+            throw new IllegalArgumentException("dispatch CPU stages must be available while JFR is enabled");
+        }
+        return new RtFrameDispatchFlightRecorder.CpuTimings(
+                stages[DispatchCpuStage.RESOURCE_PREP.ordinal()],
+                stages[DispatchCpuStage.FRAME_UNIFORM.ordinal()],
+                stages[DispatchCpuStage.DYNAMIC_SCENE_PACK.ordinal()],
+                stages[DispatchCpuStage.DYNAMIC_SCENE_COMMANDS.ordinal()],
+                stages[DispatchCpuStage.PRE_TRACE_BARRIERS.ordinal()],
+                stages[DispatchCpuStage.TRACE_COMMAND.ordinal()],
+                stages[DispatchCpuStage.TRACE_TO_TRANSFER.ordinal()],
+                stages[DispatchCpuStage.OUTPUT_TO_TRANSFER.ordinal()],
+                stages[DispatchCpuStage.IMAGE_BLIT.ordinal()],
+                stages[DispatchCpuStage.OUTPUT_TO_GENERAL.ordinal()],
+                stages[DispatchCpuStage.TRACE_TO_GENERAL.ordinal()],
+                stages[DispatchCpuStage.READBACK_COMMAND.ordinal()],
+                stages[DispatchCpuStage.COMMAND_POOL_ACQUIRE.ordinal()],
+                stages[DispatchCpuStage.COMMAND_RECORD.ordinal()],
+                stages[DispatchCpuStage.QUEUE_LOCK_WAIT.ordinal()],
+                stages[DispatchCpuStage.VK_QUEUE_SUBMIT.ordinal()],
+                stages[DispatchCpuStage.COMMAND_WRAPPER_AND_SUBMIT.ordinal()],
+                stages[DispatchCpuStage.BOOKKEEPING.ordinal()]
+        );
     }
 
     private void recordDispatchCpuWindow(long[] stages) {
@@ -1531,6 +1624,24 @@ public final class RtRayTracingPipeline implements AutoCloseable {
 
     public synchronized void recordExternalDispatchDecision(long frameStateSequence, String stage, String reason) {
         recordDispatchDecision(frameStateSequence, false, stage, reason);
+    }
+
+    private void recordDispatchRejection(
+            RendererFrameCausality causality,
+            long frameStateSequence,
+            long dynamicSceneRevision,
+            long boundTlasDynamicSceneRevision,
+            String reason
+    ) {
+        recordDispatchDecision(frameStateSequence, false, "pipeline", reason);
+        RtFrameDispatchFlightRecorder.recordRejected(
+                causality,
+                frameStateSequence >= 0L ? frameStateSequence : causality.frameSequence(),
+                dynamicSceneRevision,
+                activeDescriptorGeneration,
+                boundTlasDynamicSceneRevision,
+                reason
+        );
     }
 
     private void recordDispatchDecision(long frameStateSequence, boolean dispatched, String stage, String reason) {
@@ -2317,11 +2428,23 @@ public final class RtRayTracingPipeline implements AutoCloseable {
 
     private void completePendingFrameSubmission(PendingFrameSubmission pending) {
         asyncFrameCompletions++;
+        long completionNanos = System.nanoTime();
+        long gpuElapsedNanos = Math.max(0L, completionNanos - pending.submittedNanos());
+        RtFrameDispatchFlightRecorder.recordCompleted(
+                pending.causality,
+                pending.frameStateSequence(),
+                pending.dispatchOrdinal(),
+                pending.dynamicSceneRevision(),
+                pending.descriptorGeneration(),
+                pending.boundTlasDynamicSceneRevision(),
+                pending.polls(),
+                gpuElapsedNanos
+        );
         diagnostics.edges().edge(
                 "frameCompleted",
                 "dispatchOrdinal=" + pending.dispatchOrdinal()
                         + ", frameSequence=" + pending.frameStateSequence()
-                        + ", gpuLatencyMs=" + pendingFrameAgeMillis(pending, System.nanoTime())
+                        + ", gpuLatencyMs=" + pendingFrameAgeMillis(pending, completionNanos)
                         + ", polls=" + pending.polls()
         );
         lastPendingFramePolls = pending.polls();
@@ -3850,7 +3973,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 packedScene.ranges()
         );
         frameSlot.dynamicSceneUploadRecorded(!dirtyRanges.isEmpty());
-        dynamicSceneRangeDiffLedger.record(dirtyRanges);
+        dynamicSceneUploadTelemetry.record(dirtyRanges);
         long packNanos = System.nanoTime() - packStartNanos;
         long commandStartNanos = System.nanoTime();
         recordByteArrayRangesUpload(
@@ -4277,13 +4400,13 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             putVec4(buffer, decal.offsetX(), decal.offsetY(), decal.offsetZ(), decal.progress());
         }
         buffer.position(PARTICLE_TILE_INFO_RECORD * 16);
-        ParticleTileUploadIndex particleTiles = telemetryOwner == null
-                ? ParticleTileUploadIndex.fromPublic(
+        RtParticleTilePlanner.UploadIndex particleTiles = telemetryOwner == null
+                ? RtParticleTilePlanner.UploadIndex.fromPublic(
                 buildParticleTileIndex(dynamicScene, frameState, particleCount)
         )
                 : telemetryOwner.particleTileScratch.build(dynamicScene, frameState, particleCount);
         if (telemetryOwner != null) {
-            telemetryOwner.recordParticleTileIndex(particleCount, particleTiles);
+            telemetryOwner.particleTileTelemetry.record(particleCount, particleTiles);
         }
         putUvec4(
                 buffer,
@@ -4487,255 +4610,12 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     private record DynamicSceneUploadTiming(long packNanos, long commandNanos) {
     }
 
-    /**
-     * Smoke-only dirty-record evidence for the persistent dynamic SSBO. The
-     * existing `revision` is intentionally not used as an upload decision: a
-     * moving entity changes it every frame even when lightmap/material/particle
-     * regions are byte-identical. This ledger first records the actual region
-     * churn from the upload planner's already-computed ranges. Diagnostics must
-     * never rescan or copy the complete frame buffer after the upload decision.
-     */
-    private final class DynamicSceneRangeDiffLedger {
-        private static final DynamicSceneRange[] RANGES = {
-                new DynamicSceneRange("header", DYNAMIC_HEADER_RECORD, 12),
-                new DynamicSceneRange("lightmapLut", 12, DYNAMIC_SCENE_LIGHTMAP_RGBA_RECORDS),
-                new DynamicSceneRange("celestial", CELESTIAL_DIRECTION_RECORD, MAX_DYNAMIC_CELESTIAL_BODIES * 2),
-                new DynamicSceneRange("analytic", PRIMITIVE_POSITION_RECORD, MAX_DYNAMIC_PRIMITIVES * 2),
-                new DynamicSceneRange("particles", PARTICLE_POSITION_RECORD, MAX_DYNAMIC_PARTICLES * 5),
-                new DynamicSceneRange("beams", BEAM_START_RECORD, MAX_DYNAMIC_BEAMS * 3),
-                new DynamicSceneRange("localLights", LOCAL_LIGHT_POSITION_RECORD, MAX_DYNAMIC_LIGHTS * 2),
-                new DynamicSceneRange("environment", ENVIRONMENT_RECORD, DYNAMIC_SCENE_ENVIRONMENT_VEC4_RECORDS),
-                new DynamicSceneRange(
-                        "particleTiles",
-                        PARTICLE_TILE_INFO_RECORD,
-                        1 + PARTICLE_TILE_COUNT + MAX_PARTICLE_TILE_REFERENCES / 4
-                )
-        };
-
-        private final long[] changedFrames = new long[RANGES.length];
-        private final long[] changedBytes = new long[RANGES.length];
-        private long samples;
-        private long windowStartNanos;
-
-        void record(List<UploadRange> dirtyRanges) {
-            if (!diagnostics.builds().enabled()) {
-                return;
-            }
-            for (int index = 0; index < RANGES.length; index++) {
-                DynamicSceneRange range = RANGES[index];
-                int changed = changedBytes(dirtyRanges, range);
-                if (changed > 0) {
-                    changedFrames[index]++;
-                    changedBytes[index] += changed;
-                }
-            }
-            recordWindow();
-        }
-
-        private static int changedBytes(List<UploadRange> dirtyRanges, DynamicSceneRange range) {
-            int changed = 0;
-            int rangeStart = range.offsetBytes();
-            int rangeEnd = rangeStart + range.byteCount();
-            for (UploadRange dirty : dirtyRanges) {
-                int overlapStart = Math.max(rangeStart, dirty.offsetBytes());
-                int overlapEnd = Math.min(rangeEnd, dirty.endOffsetBytes());
-                changed += Math.max(0, overlapEnd - overlapStart);
-            }
-            return changed;
-        }
-
-        private void recordWindow() {
-            long now = System.nanoTime();
-            if (windowStartNanos == 0L) {
-                windowStartNanos = now;
-            }
-            samples++;
-            if (now - windowStartNanos < 1_000_000_000L) {
-                return;
-            }
-            StringBuilder details = new StringBuilder("samples=").append(samples).append(", ranges={");
-            for (int index = 0; index < RANGES.length; index++) {
-                if (index > 0) {
-                    details.append(',');
-                }
-                DynamicSceneRange range = RANGES[index];
-                details.append(range.name())
-                        .append(":frames=").append(changedFrames[index])
-                        .append("/bytes=").append(changedBytes[index])
-                        .append("/capacity=").append(range.byteCount());
-            }
-            details.append('}');
-            diagnostics.builds().aggregate("dynamicSceneRangeDiff", details.toString());
-            windowStartNanos = now;
-            samples = 0L;
-            java.util.Arrays.fill(changedFrames, 0L);
-            java.util.Arrays.fill(changedBytes, 0L);
-        }
-    }
-
-    private record DynamicSceneRange(String name, int firstRecord, int recordCount) {
-        private DynamicSceneRange {
-            if (name == null || name.isBlank() || firstRecord < 0 || recordCount <= 0) {
-                throw new IllegalArgumentException("dynamic scene range must be named and non-empty");
-            }
-        }
-
-        private int offsetBytes() {
-            return firstRecord * 16;
-        }
-
-        private int byteCount() {
-            return recordCount * 16;
-        }
-    }
-
     public static ParticleTileIndex buildParticleTileIndex(
             DynamicRenderScene scene,
             RendererFrameState frameState,
             int particleCount
     ) {
-        if (particleCount <= 0) {
-            return ParticleTileIndex.empty();
-        }
-        if (!frameState.valid()) {
-            return ParticleTileIndex.fullScan(ParticleTileFallback.INVALID_FRAME);
-        }
-        CameraRayMath.RayScale scale = CameraRayMath.rayScale(
-                frameState,
-                frameState.targetWidth(),
-                frameState.targetHeight()
-        );
-        int[][] particleBounds = new int[particleCount][4];
-        int[] counts = new int[PARTICLE_TILE_COUNT];
-        long references = 0L;
-        for (int particleIndex = 0; particleIndex < particleCount; particleIndex++) {
-            DynamicRenderScene.BillboardParticle particle = scene.particles().get(particleIndex);
-            double rx = particle.x() - frameState.cameraX();
-            double ry = particle.y() - frameState.cameraY();
-            double rz = particle.z() - frameState.cameraZ();
-            double depth = rx * frameState.cameraForwardX()
-                    + ry * frameState.cameraForwardY()
-                    + rz * frameState.cameraForwardZ();
-            // MC rotates a square quad around the view axis.  Its half diagonal,
-            // not its half width, is the conservative screen-space bound.
-            double radius = particle.size() * 0.5 * Math.sqrt(2.0);
-            if (depth <= radius + 0.001) {
-                return ParticleTileIndex.fullScan(ParticleTileFallback.NEAR_PLANE_INTERSECTION);
-            }
-            double centerX = (rx * frameState.cameraRightX()
-                    + ry * frameState.cameraRightY()
-                    + rz * frameState.cameraRightZ()) / (depth * scale.horizontalTan());
-            double centerY = (rx * frameState.cameraUpX()
-                    + ry * frameState.cameraUpY()
-                    + rz * frameState.cameraUpZ()) / (depth * scale.verticalTan());
-            double radiusX = radius / ((depth - radius) * scale.horizontalTan());
-            double radiusY = radius / ((depth - radius) * scale.verticalTan());
-            int minX = tileCoordinate(centerX - radiusX, PARTICLE_TILE_COLUMNS);
-            int maxX = tileCoordinate(centerX + radiusX, PARTICLE_TILE_COLUMNS);
-            int minY = tileCoordinate(-centerY - radiusY, PARTICLE_TILE_ROWS);
-            int maxY = tileCoordinate(-centerY + radiusY, PARTICLE_TILE_ROWS);
-            if (maxX < 0 || minX >= PARTICLE_TILE_COLUMNS || maxY < 0 || minY >= PARTICLE_TILE_ROWS) {
-                particleBounds[particleIndex] = new int[]{0, -1, 0, -1};
-                continue;
-            }
-            minX = Math.max(0, minX);
-            maxX = Math.min(PARTICLE_TILE_COLUMNS - 1, maxX);
-            minY = Math.max(0, minY);
-            maxY = Math.min(PARTICLE_TILE_ROWS - 1, maxY);
-            particleBounds[particleIndex] = new int[]{minX, maxX, minY, maxY};
-            references += (long) (maxX - minX + 1) * (maxY - minY + 1);
-            if (references > MAX_PARTICLE_TILE_REFERENCES) {
-                return ParticleTileIndex.fullScan(ParticleTileFallback.REFERENCE_CAPACITY);
-            }
-            for (int y = minY; y <= maxY; y++) {
-                for (int x = minX; x <= maxX; x++) {
-                    counts[y * PARTICLE_TILE_COLUMNS + x]++;
-                }
-            }
-        }
-        int[] offsets = new int[PARTICLE_TILE_COUNT];
-        int cursor = 0;
-        for (int tile = 0; tile < PARTICLE_TILE_COUNT; tile++) {
-            offsets[tile] = cursor;
-            cursor += counts[tile];
-        }
-        int[] tileCursors = offsets.clone();
-        int[] packedReferences = new int[cursor];
-        for (int particleIndex = 0; particleIndex < particleCount; particleIndex++) {
-            int[] bounds = particleBounds[particleIndex];
-            for (int y = bounds[2]; y <= bounds[3]; y++) {
-                for (int x = bounds[0]; x <= bounds[1]; x++) {
-                    int tile = y * PARTICLE_TILE_COLUMNS + x;
-                    packedReferences[tileCursors[tile]++] = particleIndex;
-                }
-            }
-        }
-        return new ParticleTileIndex(offsets, counts, packedReferences, ParticleTileFallback.NONE);
-    }
-
-    private static int tileCoordinate(double ndc, int tileCount) {
-        return (int) Math.floor((ndc * 0.5 + 0.5) * tileCount);
-    }
-
-    private void recordParticleTileIndex(int particleCount, ParticleTileMetrics index) {
-        if (!diagnostics.builds().enabled()) {
-            return;
-        }
-        long now = System.nanoTime();
-        if (particleTileWindowStartNanos == 0L) {
-            particleTileWindowStartNanos = now;
-        }
-        particleTileWindowSamples++;
-        particleTileWindowParticles += particleCount;
-        particleTileWindowReferences += index.referenceCount();
-        int occupiedTiles = 0;
-        int candidateSum = 0;
-        int maxCandidates = 0;
-        for (int count : index.counts()) {
-            if (count > 0) {
-                occupiedTiles++;
-                candidateSum += count;
-                maxCandidates = Math.max(maxCandidates, count);
-            }
-        }
-        particleTileWindowOccupiedTiles += occupiedTiles;
-        particleTileWindowCandidateSum += candidateSum;
-        particleTileWindowMaxCandidates = Math.max(particleTileWindowMaxCandidates, maxCandidates);
-        particleTileWindowFallbacks[index.fallback().ordinal()]++;
-        if (now - particleTileWindowStartNanos < 1_000_000_000L) {
-            return;
-        }
-        StringBuilder fallbackSummary = new StringBuilder();
-        for (ParticleTileFallback fallback : ParticleTileFallback.values()) {
-            long samples = particleTileWindowFallbacks[fallback.ordinal()];
-            if (fallback != ParticleTileFallback.NONE && samples > 0L) {
-                if (!fallbackSummary.isEmpty()) {
-                    fallbackSummary.append('|');
-                }
-                fallbackSummary.append(fallback.name()).append(':').append(samples);
-            }
-        }
-        diagnostics.builds().aggregate(
-                "particleTileIndex",
-                "samples=" + particleTileWindowSamples
-                        + ", particles=" + particleTileWindowParticles
-                        + ", references=" + particleTileWindowReferences
-                        + ", occupiedTiles=" + particleTileWindowOccupiedTiles
-                        + ", maxCandidatesPerTile=" + particleTileWindowMaxCandidates
-                        + ", avgCandidatesPerOccupiedTile="
-                        + (particleTileWindowOccupiedTiles == 0L
-                        ? 0.0D
-                        : particleTileWindowCandidateSum / (double) particleTileWindowOccupiedTiles)
-                        + ", fallbacks=" + (fallbackSummary.isEmpty() ? "none" : fallbackSummary)
-        );
-        particleTileWindowStartNanos = now;
-        particleTileWindowSamples = 0L;
-        particleTileWindowParticles = 0L;
-        particleTileWindowReferences = 0L;
-        particleTileWindowOccupiedTiles = 0L;
-        particleTileWindowCandidateSum = 0L;
-        particleTileWindowMaxCandidates = 0;
-        java.util.Arrays.fill(particleTileWindowFallbacks, 0L);
+        return RtParticleTilePlanner.build(scene, frameState, particleCount);
     }
 
     public enum ParticleTileFallback {
@@ -4745,24 +4625,12 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         REFERENCE_CAPACITY
     }
 
-    private interface ParticleTileMetrics {
-        int[] counts();
-
-        int referenceCount();
-
-        ParticleTileFallback fallback();
-
-        default boolean fallbackToFullScan() {
-            return fallback() != ParticleTileFallback.NONE;
-        }
-    }
-
     public record ParticleTileIndex(
             int[] offsets,
             int[] counts,
             int[] references,
             ParticleTileFallback fallback
-    ) implements ParticleTileMetrics {
+    ) implements RtParticleTilePlanner.Metrics {
         private static final ParticleTileIndex EMPTY = new ParticleTileIndex(
                 new int[PARTICLE_TILE_COUNT], new int[PARTICLE_TILE_COUNT], new int[0], ParticleTileFallback.NONE
         );
@@ -4793,168 +4661,6 @@ public final class RtRayTracingPipeline implements AutoCloseable {
 
         public int referenceCount() {
             return references.length;
-        }
-    }
-
-    /**
-     * Pipeline-owned particle binning workspace.
-     *
-     * <p>The public builder intentionally returns defensive arrays for tests and
-     * external callers. The dispatch path is single-owner and consumes the index
-     * synchronously, so retaining bounded scratch removes one bounds matrix and
-     * four tile/reference arrays per animated frame without weakening lifetime
-     * safety.</p>
-     */
-    private static final class ParticleTileScratch {
-        private int[] particleBounds = new int[0];
-        private final int[] counts = new int[PARTICLE_TILE_COUNT];
-        private final int[] offsets = new int[PARTICLE_TILE_COUNT];
-        private final int[] cursors = new int[PARTICLE_TILE_COUNT];
-        private final int[] references = new int[MAX_PARTICLE_TILE_REFERENCES];
-
-        private ParticleTileUploadIndex build(
-                DynamicRenderScene scene,
-                RendererFrameState frameState,
-                int particleCount
-        ) {
-            java.util.Arrays.fill(counts, 0);
-            java.util.Arrays.fill(offsets, 0);
-            if (particleCount <= 0) {
-                return publication(0, ParticleTileFallback.NONE);
-            }
-            if (!frameState.valid()) {
-                return publication(0, ParticleTileFallback.INVALID_FRAME);
-            }
-            ensureParticleCapacity(particleCount);
-            CameraRayMath.RayScale scale = CameraRayMath.rayScale(
-                    frameState,
-                    frameState.targetWidth(),
-                    frameState.targetHeight()
-            );
-            int referenceCount = 0;
-            for (int particleIndex = 0; particleIndex < particleCount; particleIndex++) {
-                DynamicRenderScene.BillboardParticle particle = scene.particles().get(particleIndex);
-                double rx = particle.x() - frameState.cameraX();
-                double ry = particle.y() - frameState.cameraY();
-                double rz = particle.z() - frameState.cameraZ();
-                double depth = rx * frameState.cameraForwardX()
-                        + ry * frameState.cameraForwardY()
-                        + rz * frameState.cameraForwardZ();
-                double radius = particle.size() * 0.5 * Math.sqrt(2.0);
-                if (depth <= radius + 0.001) {
-                    return fallback(ParticleTileFallback.NEAR_PLANE_INTERSECTION);
-                }
-                double centerX = (rx * frameState.cameraRightX()
-                        + ry * frameState.cameraRightY()
-                        + rz * frameState.cameraRightZ()) / (depth * scale.horizontalTan());
-                double centerY = (rx * frameState.cameraUpX()
-                        + ry * frameState.cameraUpY()
-                        + rz * frameState.cameraUpZ()) / (depth * scale.verticalTan());
-                double radiusX = radius / ((depth - radius) * scale.horizontalTan());
-                double radiusY = radius / ((depth - radius) * scale.verticalTan());
-                int minX = tileCoordinate(centerX - radiusX, PARTICLE_TILE_COLUMNS);
-                int maxX = tileCoordinate(centerX + radiusX, PARTICLE_TILE_COLUMNS);
-                int minY = tileCoordinate(-centerY - radiusY, PARTICLE_TILE_ROWS);
-                int maxY = tileCoordinate(-centerY + radiusY, PARTICLE_TILE_ROWS);
-                int bounds = particleIndex * 4;
-                if (maxX < 0 || minX >= PARTICLE_TILE_COLUMNS
-                        || maxY < 0 || minY >= PARTICLE_TILE_ROWS) {
-                    particleBounds[bounds] = 0;
-                    particleBounds[bounds + 1] = -1;
-                    particleBounds[bounds + 2] = 0;
-                    particleBounds[bounds + 3] = -1;
-                    continue;
-                }
-                minX = Math.max(0, minX);
-                maxX = Math.min(PARTICLE_TILE_COLUMNS - 1, maxX);
-                minY = Math.max(0, minY);
-                maxY = Math.min(PARTICLE_TILE_ROWS - 1, maxY);
-                particleBounds[bounds] = minX;
-                particleBounds[bounds + 1] = maxX;
-                particleBounds[bounds + 2] = minY;
-                particleBounds[bounds + 3] = maxY;
-                referenceCount = Math.addExact(
-                        referenceCount,
-                        (maxX - minX + 1) * (maxY - minY + 1)
-                );
-                if (referenceCount > MAX_PARTICLE_TILE_REFERENCES) {
-                    return fallback(ParticleTileFallback.REFERENCE_CAPACITY);
-                }
-                for (int y = minY; y <= maxY; y++) {
-                    for (int x = minX; x <= maxX; x++) {
-                        counts[y * PARTICLE_TILE_COLUMNS + x]++;
-                    }
-                }
-            }
-            int cursor = 0;
-            for (int tile = 0; tile < PARTICLE_TILE_COUNT; tile++) {
-                offsets[tile] = cursor;
-                cursor += counts[tile];
-                cursors[tile] = offsets[tile];
-            }
-            if (cursor != referenceCount) {
-                throw new IllegalStateException("particle tile reference count changed during publication");
-            }
-            for (int particleIndex = 0; particleIndex < particleCount; particleIndex++) {
-                int bounds = particleIndex * 4;
-                for (int y = particleBounds[bounds + 2]; y <= particleBounds[bounds + 3]; y++) {
-                    for (int x = particleBounds[bounds]; x <= particleBounds[bounds + 1]; x++) {
-                        int tile = y * PARTICLE_TILE_COLUMNS + x;
-                        references[cursors[tile]++] = particleIndex;
-                    }
-                }
-            }
-            return publication(referenceCount, ParticleTileFallback.NONE);
-        }
-
-        private ParticleTileUploadIndex fallback(ParticleTileFallback fallback) {
-            java.util.Arrays.fill(counts, 0);
-            java.util.Arrays.fill(offsets, 0);
-            return publication(0, fallback);
-        }
-
-        private ParticleTileUploadIndex publication(int referenceCount, ParticleTileFallback fallback) {
-            return new ParticleTileUploadIndex(offsets, counts, references, referenceCount, fallback);
-        }
-
-        private void ensureParticleCapacity(int particleCount) {
-            int required = Math.multiplyExact(particleCount, 4);
-            if (required <= particleBounds.length) {
-                return;
-            }
-            int capacity = Math.max(16, particleBounds.length);
-            while (capacity < required) {
-                capacity = Math.multiplyExact(capacity, 2);
-            }
-            particleBounds = new int[capacity];
-        }
-    }
-
-    private record ParticleTileUploadIndex(
-            int[] offsets,
-            int[] counts,
-            int[] references,
-            int referenceCount,
-            ParticleTileFallback fallback
-    ) implements ParticleTileMetrics {
-        private ParticleTileUploadIndex {
-            Objects.requireNonNull(offsets, "offsets");
-            Objects.requireNonNull(counts, "counts");
-            Objects.requireNonNull(references, "references");
-            Objects.requireNonNull(fallback, "fallback");
-            if (referenceCount < 0 || referenceCount > references.length) {
-                throw new IllegalArgumentException("particle reference count exceeds scratch capacity");
-            }
-        }
-
-        private static ParticleTileUploadIndex fromPublic(ParticleTileIndex index) {
-            return new ParticleTileUploadIndex(
-                    index.offsets(),
-                    index.counts(),
-                    index.references(),
-                    index.referenceCount(),
-                    index.fallback()
-            );
         }
     }
 
@@ -5705,7 +5411,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         return failure;
     }
 
-    private static String imageLayoutName(int layout) {
+    static String imageLayoutName(int layout) {
         return switch (layout) {
             case VK10.VK_IMAGE_LAYOUT_UNDEFINED -> "UNDEFINED";
             case VK10.VK_IMAGE_LAYOUT_GENERAL -> "GENERAL";
@@ -6057,32 +5763,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         return RtFrameSlotStateMachine.transition(state, event);
     }
 
-    private static final class FrameSlot implements AutoCloseable {
-        private final int index;
-        private final long[] descriptorSets;
-        private final long[] descriptorGenerations;
-        private final RtGpuImage outputImage;
-        private final RtGpuImage traceImage;
-        private final RtGpuBuffer readbackBuffer;
-        private final RtGpuBuffer diagnosticGBuffer;
-        private final RtGpuBuffer diagnosticGBufferReadback;
-        private final RtGpuBuffer frameUniformBuffer;
-        private final RtGpuBuffer dynamicSceneBuffer;
-        private final byte[] dynamicSceneStaging = new byte[DYNAMIC_SCENE_BUFFER_BYTES];
-        /* Updated only after command submission succeeded. */
-        private final byte[] committedDynamicSceneBytes = new byte[DYNAMIC_SCENE_BUFFER_BYTES];
-        private boolean dynamicSceneInitialized;
-        private boolean dynamicSceneUploadRecorded;
-        private int imageLayout;
-        private int traceImageLayout;
-        private long dynamicSceneRevision = Long.MIN_VALUE;
-        private long dynamicSceneFrameSequence = Long.MIN_VALUE;
-        private FrameSlotState state = FrameSlotState.WRITABLE;
-        private int inFlightDescriptorIndex = -1;
-        private long inFlightDescriptorGeneration = -1L;
-        private long completedFrameStateSequence = -1L;
-        private boolean closed;
-
+    private static final class FrameSlot extends RtPipelineFrameSlot {
         private FrameSlot(
                 int index,
                 long[] descriptorSets,
@@ -6097,387 +5778,24 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 int traceImageLayout,
                 long descriptorGeneration
         ) {
-            if (index < 0) {
-                throw new IllegalArgumentException("frame slot index must not be negative");
-            }
-            if (descriptorGeneration <= 0L) {
-                throw new IllegalArgumentException("frame slot descriptorGeneration must be positive");
-            }
-            this.index = index;
-            Objects.requireNonNull(descriptorSets, "descriptorSets");
-            if (descriptorSets.length != DESCRIPTOR_SETS_PER_FRAME_SLOT) {
-                throw new IllegalArgumentException("frame slot must own exactly two descriptor generations");
-            }
-            this.descriptorSets = descriptorSets.clone();
-            this.descriptorGenerations = new long[descriptorSets.length];
-            for (int descriptorIndex = 0; descriptorIndex < descriptorSets.length; descriptorIndex++) {
-                if (descriptorSets[descriptorIndex] == 0L) {
-                    throw new IllegalArgumentException("frame slot descriptorSet must not be null");
-                }
-                descriptorGenerations[descriptorIndex] = descriptorGeneration;
-            }
-            this.outputImage = Objects.requireNonNull(outputImage, "outputImage");
-            this.traceImage = Objects.requireNonNull(traceImage, "traceImage");
-            this.readbackBuffer = readbackBuffer;
-            if ((diagnosticGBuffer == null) != (diagnosticGBufferReadback == null)) {
-                throw new IllegalArgumentException("diagnostic G-buffer and readback must be allocated as a pair");
-            }
-            this.diagnosticGBuffer = diagnosticGBuffer;
-            this.diagnosticGBufferReadback = diagnosticGBufferReadback;
-            this.frameUniformBuffer = Objects.requireNonNull(frameUniformBuffer, "frameUniformBuffer");
-            this.dynamicSceneBuffer = Objects.requireNonNull(dynamicSceneBuffer, "dynamicSceneBuffer");
-            this.imageLayout = imageLayout;
-            this.traceImageLayout = traceImageLayout;
-        }
-
-        private int index() {
-            return index;
-        }
-
-        private int descriptorSetCount() {
-            return descriptorSets.length;
-        }
-
-        private long descriptorSet(int descriptorIndex) {
-            requireDescriptorIndex(descriptorIndex);
-            return descriptorSets[descriptorIndex];
-        }
-
-        private RtGpuImage outputImage() {
-            return outputImage;
-        }
-
-        private RtGpuImage traceImage() {
-            return traceImage;
-        }
-
-        private RtGpuBuffer readbackBuffer() {
-            if (readbackBuffer == null) {
-                throw new IllegalStateException("frame readback buffer was not allocated for this GPU-only slot");
-            }
-            return readbackBuffer;
-        }
-
-        private boolean hasDiagnosticGBuffer() {
-            return diagnosticGBuffer != null;
-        }
-
-        private RtGpuBuffer diagnosticGBuffer() {
-            if (diagnosticGBuffer == null) {
-                throw new IllegalStateException("diagnostic G-buffer was not allocated for this frame slot");
-            }
-            return diagnosticGBuffer;
-        }
-
-        private RtGpuBuffer diagnosticGBufferReadback() {
-            if (diagnosticGBufferReadback == null) {
-                throw new IllegalStateException("diagnostic G-buffer readback was not allocated for this frame slot");
-            }
-            return diagnosticGBufferReadback;
-        }
-
-        private RtGpuBuffer dynamicSceneBuffer() {
-            return dynamicSceneBuffer;
-        }
-
-        private byte[] committedDynamicSceneBytes() {
-            return committedDynamicSceneBytes;
-        }
-
-        private boolean dynamicSceneInitialized() {
-            return dynamicSceneInitialized;
-        }
-
-        private void dynamicSceneUploadRecorded(boolean recorded) {
-            dynamicSceneUploadRecorded = recorded;
-        }
-
-        private boolean dynamicSceneUploadRecorded() {
-            return dynamicSceneUploadRecorded;
-        }
-
-        private void commitDynamicSceneUpload() {
-            System.arraycopy(dynamicSceneStaging, 0, committedDynamicSceneBytes, 0, DYNAMIC_SCENE_BUFFER_BYTES);
-            dynamicSceneInitialized = true;
-        }
-
-        private RtGpuBuffer frameUniformBuffer() {
-            return frameUniformBuffer;
-        }
-
-        private boolean hasDynamicSceneRevision(long revision, long frameSequence) {
-            if (revision < 0L) {
-                throw new IllegalArgumentException("dynamic scene revision must not be negative");
-            }
-            return dynamicSceneRevision == revision && dynamicSceneFrameSequence == frameSequence;
-        }
-
-        private void dynamicSceneRevision(long revision, long frameSequence) {
-            if (revision < 0L) {
-                throw new IllegalArgumentException("dynamic scene revision must not be negative");
-            }
-            dynamicSceneRevision = revision;
-            dynamicSceneFrameSequence = frameSequence;
-        }
-
-        private long dynamicSceneRevision() {
-            return dynamicSceneRevision == Long.MIN_VALUE ? -1L : dynamicSceneRevision;
-        }
-
-        private int imageLayout() {
-            return imageLayout;
-        }
-
-        private void imageLayout(int imageLayout) {
-            this.imageLayout = imageLayout;
-        }
-
-        private int traceImageLayout() {
-            return traceImageLayout;
-        }
-
-        private void traceImageLayout(int traceImageLayout) {
-            this.traceImageLayout = traceImageLayout;
-        }
-
-        private long descriptorGeneration(int descriptorIndex) {
-            requireDescriptorIndex(descriptorIndex);
-            return descriptorGenerations[descriptorIndex];
-        }
-
-        private void descriptorGeneration(int descriptorIndex, long descriptorGeneration) {
-            requireDescriptorIndex(descriptorIndex);
-            if (descriptorGeneration <= 0L) {
-                throw new IllegalArgumentException("descriptorGeneration must be positive");
-            }
-            if (descriptorIndex == inFlightDescriptorIndex) {
-                throw new IllegalStateException("cannot mutate an in-flight descriptor generation");
-            }
-            descriptorGenerations[descriptorIndex] = descriptorGeneration;
-        }
-
-        private boolean hasStageableDescriptorSet() {
-            return stageableDescriptorIndexOrMissing() >= 0;
-        }
-
-        private int stageableDescriptorIndex() {
-            int descriptorIndex = stageableDescriptorIndexOrMissing();
-            if (descriptorIndex < 0) {
-                throw new IllegalStateException("frame slot has no stageable descriptor generation");
-            }
-            return descriptorIndex;
-        }
-
-        private int stageableDescriptorIndexOrMissing() {
-            return RtRayTracingPipeline.stageableDescriptorIndex(
-                    descriptorGenerations,
-                    inFlightDescriptorIndex
+            super(
+                    index,
+                    descriptorSets,
+                    outputImage,
+                    traceImage,
+                    readbackBuffer,
+                    diagnosticGBuffer,
+                    diagnosticGBufferReadback,
+                    frameUniformBuffer,
+                    dynamicSceneBuffer,
+                    imageLayout,
+                    traceImageLayout,
+                    descriptorGeneration,
+                    DESCRIPTOR_SETS_PER_FRAME_SLOT,
+                    DYNAMIC_SCENE_BUFFER_BYTES
             );
-        }
-
-        private int descriptorIndexForGeneration(long descriptorGeneration) {
-            if (descriptorGeneration <= 0L) {
-                throw new IllegalArgumentException("descriptorGeneration must be positive");
-            }
-            for (int descriptorIndex = 0; descriptorIndex < descriptorGenerations.length; descriptorIndex++) {
-                if (descriptorIndex != inFlightDescriptorIndex
-                        && descriptorGenerations[descriptorIndex] == descriptorGeneration) {
-                    return descriptorIndex;
-                }
-            }
-            return -1;
-        }
-
-        private void requireDescriptorIndex(int descriptorIndex) {
-            if (descriptorIndex < 0 || descriptorIndex >= descriptorSets.length) {
-                throw new IllegalArgumentException("descriptor index is outside the frame slot generation bank");
-            }
-        }
-
-        private boolean writable() {
-            return state == FrameSlotState.WRITABLE;
-        }
-
-        private void beginWrite(int descriptorIndex, long descriptorGeneration) {
-            requireDescriptorIndex(descriptorIndex);
-            if (descriptorGeneration <= 0L) {
-                throw new IllegalArgumentException("descriptorGeneration must be positive");
-            }
-            if (descriptorGenerations[descriptorIndex] != descriptorGeneration) {
-                throw new IllegalStateException("frame dispatch descriptor generation is stale");
-            }
-            state = transitionFrameSlotState(state, FrameSlotEvent.BEGIN_WRITE);
-            inFlightDescriptorIndex = descriptorIndex;
-            inFlightDescriptorGeneration = descriptorGeneration;
-            completedFrameStateSequence = -1L;
-        }
-
-        private void abortWrite() {
-            state = transitionFrameSlotState(state, FrameSlotEvent.ABORT_WRITE);
-            inFlightDescriptorIndex = -1;
-            inFlightDescriptorGeneration = -1L;
-            completedFrameStateSequence = -1L;
-        }
-
-        private void completeWrite(long frameStateSequence) {
-            if (frameStateSequence < 0L) {
-                throw new IllegalArgumentException("frameStateSequence must not be negative");
-            }
-            state = transitionFrameSlotState(state, FrameSlotEvent.COMPLETE_WRITE);
-            inFlightDescriptorIndex = -1;
-            inFlightDescriptorGeneration = -1L;
-            completedFrameStateSequence = frameStateSequence;
-        }
-
-        private void markPresented(long frameStateSequence) {
-            if (completedFrameStateSequence != frameStateSequence) {
-                throw new IllegalStateException(
-                        "presented frame sequence does not match completed slot: completed="
-                                + completedFrameStateSequence + ", presented=" + frameStateSequence
-                );
-            }
-            state = transitionFrameSlotState(state, FrameSlotEvent.PRESENT);
-        }
-
-        private void releaseCompleted() {
-            state = transitionFrameSlotState(state, FrameSlotEvent.SUPERSEDE_COMPLETED);
-            completedFrameStateSequence = -1L;
-        }
-
-        private void releasePresentation(boolean remainsLatestCompleted) {
-            state = transitionFrameSlotState(
-                    state,
-                    remainsLatestCompleted
-                            ? FrameSlotEvent.RELEASE_PRESENTED_TO_COMPLETED
-                            : FrameSlotEvent.RELEASE_PRESENTED_TO_WRITABLE
-            );
-            if (!remainsLatestCompleted) {
-                completedFrameStateSequence = -1L;
-            }
-        }
-
-        private boolean matchesCompletedFrame(long frameStateSequence, long vulkanImage) {
-            return (state == FrameSlotState.COMPLETED || state == FrameSlotState.PRESENTED)
-                    && completedFrameStateSequence == frameStateSequence
-                    && outputImage.image() == vulkanImage;
-        }
-
-        private long completedFrameStateSequence() {
-            return completedFrameStateSequence;
-        }
-
-        private String summary() {
-            return "slot" + index
-                    + "{descriptorSets=" + descriptorSetSummary()
-                    + ", outputImage=0x" + Long.toHexString(outputImage.image())
-                    + ", outputLayout=" + imageLayoutName(imageLayout)
-                    + ", traceImage=0x" + Long.toHexString(traceImage.image())
-                    + ", traceLayout=" + imageLayoutName(traceImageLayout)
-                    + ", descriptorGenerations=" + java.util.Arrays.toString(descriptorGenerations)
-                    + ", inFlightDescriptorIndex=" + inFlightDescriptorIndex
-                    + ", inFlightDescriptorGeneration=" + inFlightDescriptorGeneration
-                    + ", outputExtent=" + outputImage.width() + "x" + outputImage.height()
-                    + ", traceExtent=" + traceImage.width() + "x" + traceImage.height()
-                    + ", readbackBuffer=" + (readbackBuffer == null ? "disabled" : "0x" + Long.toHexString(readbackBuffer.buffer()))
-                    + ", diagnosticGBuffer=" + (diagnosticGBuffer == null ? "disabled" : "0x" + Long.toHexString(diagnosticGBuffer.buffer()))
-                    + ", frameUniformBuffer=0x" + Long.toHexString(frameUniformBuffer.buffer())
-                    + ", dynamicSceneBuffer=0x" + Long.toHexString(dynamicSceneBuffer.buffer())
-                    + ", dynamicSceneRevision=" + (dynamicSceneRevision == Long.MIN_VALUE ? "none" : dynamicSceneRevision)
-                    + ", state=" + state
-                    + ", completedFrameStateSequence=" + completedFrameStateSequence
-                    + ", exportable=" + outputImage.exportableWin32Memory()
-                    + "}";
-        }
-
-        private String descriptorSetSummary() {
-            StringBuilder summary = new StringBuilder("[");
-            for (int descriptorIndex = 0; descriptorIndex < descriptorSets.length; descriptorIndex++) {
-                if (descriptorIndex > 0) {
-                    summary.append(',');
-                }
-                summary.append("0x").append(Long.toHexString(descriptorSets[descriptorIndex]));
-            }
-            return summary.append(']').toString();
-        }
-
-        @Override
-        public void close() {
-            if (closed) {
-                return;
-            }
-            closed = true;
-            RuntimeException firstFailure = null;
-            try {
-                dynamicSceneBuffer.close();
-            } catch (RuntimeException ex) {
-                firstFailure = ex;
-            }
-            try {
-                frameUniformBuffer.close();
-            } catch (RuntimeException ex) {
-                if (firstFailure == null) {
-                    firstFailure = ex;
-                } else {
-                    firstFailure.addSuppressed(ex);
-                }
-            }
-            if (readbackBuffer != null) {
-                try {
-                    readbackBuffer.close();
-                } catch (RuntimeException ex) {
-                    if (firstFailure == null) {
-                        firstFailure = ex;
-                    } else {
-                        firstFailure.addSuppressed(ex);
-                    }
-                }
-            }
-            if (diagnosticGBufferReadback != null) {
-                try {
-                    diagnosticGBufferReadback.close();
-                } catch (RuntimeException ex) {
-                    if (firstFailure == null) {
-                        firstFailure = ex;
-                    } else {
-                        firstFailure.addSuppressed(ex);
-                    }
-                }
-            }
-            if (diagnosticGBuffer != null) {
-                try {
-                    diagnosticGBuffer.close();
-                } catch (RuntimeException ex) {
-                    if (firstFailure == null) {
-                        firstFailure = ex;
-                    } else {
-                        firstFailure.addSuppressed(ex);
-                    }
-                }
-            }
-            try {
-                outputImage.close();
-            } catch (RuntimeException ex) {
-                if (firstFailure == null) {
-                    firstFailure = ex;
-                } else {
-                    firstFailure.addSuppressed(ex);
-                }
-            }
-            try {
-                traceImage.close();
-            } catch (RuntimeException ex) {
-                if (firstFailure == null) {
-                    firstFailure = ex;
-                } else {
-                    firstFailure.addSuppressed(ex);
-                }
-            }
-            if (firstFailure != null) {
-                throw firstFailure;
-            }
         }
     }
-
     private abstract static class PendingFrameWork {
         abstract long frameStateSequence();
 

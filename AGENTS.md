@@ -41,8 +41,9 @@ treat it as a small visual mod.
 
 - Heavy MC-like Vulkan RT stress tests are mandatory before Minecraft smoke
   acceptance.
-- The active smoke target is sustained 1000+ FPS at the requested real viewport
-  size, with no 0 FPS stalls, no frame readbacks, fast RT warmup, real runtime
+- The active smoke target is 1000+ FPS average throughput with a 500 FPS
+  completed-frame low-window floor at the requested real viewport size, with
+  no 0 FPS stalls, no frame readbacks, fast RT warmup, real runtime
   dispatch, world TLAS dispatch, GPU-shared presentation, and gated RT visual
   replacement.
 - If a heavy test does not model the user's observed Minecraft failure, extend

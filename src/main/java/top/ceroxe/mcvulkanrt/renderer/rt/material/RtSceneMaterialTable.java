@@ -200,10 +200,10 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         RtGpuBuffer texturePixelStagingBuffer = null;
         RtCommandContext.AsyncSubmission submission = null;
         int allocatedBufferCount = 0;
-        DirtyUploadPlan sectionUploadPlan = null;
-        DirtyUploadPlan faceUploadPlan = null;
-        DirtyUploadPlan textureRecordUploadPlan = null;
-        DirtyUploadPlan texturePixelUploadPlan = null;
+        RtMaterialDirtyUploadPlan sectionUploadPlan = null;
+        RtMaterialDirtyUploadPlan faceUploadPlan = null;
+        RtMaterialDirtyUploadPlan textureRecordUploadPlan = null;
+        RtMaterialDirtyUploadPlan texturePixelUploadPlan = null;
         try {
             boolean canUpdateInPlace = allowInPlaceUpdate
                     && previousBuffers != null
@@ -267,8 +267,8 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             faceUploadPlan = snapshot.faceUploadPlan(previousSnapshot, forceFullUpload);
             if (!forceFullUpload
                     && textureSnapshot.revision() == previousSnapshot.textureSnapshot().revision()) {
-                textureRecordUploadPlan = DirtyUploadPlan.empty();
-                texturePixelUploadPlan = DirtyUploadPlan.empty();
+                textureRecordUploadPlan = RtMaterialDirtyUploadPlan.empty();
+                texturePixelUploadPlan = RtMaterialDirtyUploadPlan.empty();
             } else {
                 textureRecordUploadPlan = textureUploadPlan(
                         textureRecords,
@@ -294,10 +294,10 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             RtGpuBuffer sourceTextureRecordBuffer = textureRecordStagingBuffer;
             RtGpuBuffer sourceTexturePixelBuffer = texturePixelStagingBuffer;
             MaterialBuffers uploadTargetBuffers = targetBuffers;
-            List<BufferCopyRange> sectionCopyRanges = sectionUploadPlan.copyRanges();
-            List<BufferCopyRange> faceCopyRanges = faceUploadPlan.copyRanges();
-            List<BufferCopyRange> textureRecordCopyRanges = textureRecordUploadPlan.copyRanges();
-            List<BufferCopyRange> texturePixelCopyRanges = texturePixelUploadPlan.copyRanges();
+            List<RtMaterialDirtyUploadPlan.CopyRange> sectionCopyRanges = sectionUploadPlan.copyRanges();
+            List<RtMaterialDirtyUploadPlan.CopyRange> faceCopyRanges = faceUploadPlan.copyRanges();
+            List<RtMaterialDirtyUploadPlan.CopyRange> textureRecordCopyRanges = textureRecordUploadPlan.copyRanges();
+            List<RtMaterialDirtyUploadPlan.CopyRange> texturePixelCopyRanges = texturePixelUploadPlan.copyRanges();
             long previousSectionBytes = requiredSectionBytes(previousSnapshot.sectionCount());
             long previousFaceBytes = requiredFaceBytes(previousSnapshot.faceCount());
             long previousTextureRecordBytes = checkedMultiply(
@@ -798,7 +798,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         );
     }
 
-    private RtGpuBuffer createStagingUploadBuffer(DirtyUploadPlan uploadPlan) {
+    private RtGpuBuffer createStagingUploadBuffer(RtMaterialDirtyUploadPlan uploadPlan) {
         Objects.requireNonNull(uploadPlan, "uploadPlan");
         if (uploadPlan.isEmpty()) {
             return null;
@@ -813,7 +813,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         }
     }
 
-    private static DirtyUploadPlan textureUploadPlan(
+    private static RtMaterialDirtyUploadPlan textureUploadPlan(
             IntBuffer records,
             IntBuffer previousRecords,
             int intsPerRecord,
@@ -830,14 +830,14 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             throw new IllegalArgumentException("texture upload arrays must be aligned to logical records");
         }
         if (!forceFullUpload && current.equals(previous)) {
-            return DirtyUploadPlan.empty();
+            return RtMaterialDirtyUploadPlan.empty();
         }
         int recordCount = current.remaining() / intsPerRecord;
         if (forceFullUpload || current.remaining() != previous.remaining()) {
-            return DirtyUploadPlan.single(current, 0L, recordCount);
+            return RtMaterialDirtyUploadPlan.single(current, 0L, recordCount);
         }
 
-        DirtyUploadPlan.Builder builder = DirtyUploadPlan.builder();
+        RtMaterialDirtyUploadPlan.Builder builder = RtMaterialDirtyUploadPlan.builder();
         int record = 0;
         while (record < recordCount) {
             int recordOffset = record * intsPerRecord;
@@ -865,7 +865,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         return builder.build();
     }
 
-    private static DirtyUploadPlan texturePixelUploadPlan(
+    private static RtMaterialDirtyUploadPlan texturePixelUploadPlan(
             RtTextureCatalog.Snapshot snapshot,
             RtTextureCatalog.Snapshot previousSnapshot,
             boolean forceFullUpload
@@ -875,9 +875,9 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         List<RtTextureCatalog.Snapshot.PixelSegment> segments =
                 snapshot.pixelSegmentsForUpload(previousSnapshot, forceFullUpload);
         if (segments.isEmpty()) {
-            return DirtyUploadPlan.empty();
+            return RtMaterialDirtyUploadPlan.empty();
         }
-        DirtyUploadPlan.Builder builder = DirtyUploadPlan.builder();
+        RtMaterialDirtyUploadPlan.Builder builder = RtMaterialDirtyUploadPlan.builder();
         for (RtTextureCatalog.Snapshot.PixelSegment segment : segments) {
             IntBuffer pixels = segment.pixels();
             builder.add(
@@ -1267,7 +1267,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             VkCommandBuffer commandBuffer,
             RtGpuBuffer sourceBuffer,
             long targetBuffer,
-            List<BufferCopyRange> ranges,
+            List<RtMaterialDirtyUploadPlan.CopyRange> ranges,
             MemoryStack stack
     ) {
         Objects.requireNonNull(ranges, "ranges");
@@ -1287,7 +1287,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             try (MemoryStack copyStack = MemoryStack.stackPush()) {
                 VkBufferCopy.Buffer copyRegions = VkBufferCopy.calloc(count, copyStack);
                 for (int offset = 0; offset < count; offset++) {
-                    BufferCopyRange range = ranges.get(first + offset);
+                    RtMaterialDirtyUploadPlan.CopyRange range = ranges.get(first + offset);
                     copyRegions.get(offset)
                             .srcOffset(range.sourceOffsetBytes())
                             .dstOffset(range.targetOffsetBytes())
@@ -1434,152 +1434,6 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                     || faceBytes > other.faceBytes
                     || textureRecordBytes > other.textureRecordBytes
                     || texturePixelBytes > other.texturePixelBytes);
-        }
-    }
-
-    private record BufferCopyRange(long sourceOffsetBytes, long targetOffsetBytes, long byteCount) {
-        private BufferCopyRange {
-            if (sourceOffsetBytes < 0L || targetOffsetBytes < 0L || byteCount <= 0L) {
-                throw new IllegalArgumentException("buffer copy range offsets must be non-negative and size positive");
-            }
-            if (sourceOffsetBytes % Integer.BYTES != 0L || targetOffsetBytes % Integer.BYTES != 0L) {
-                throw new IllegalArgumentException("buffer copy range offsets must be int-aligned");
-            }
-        }
-    }
-
-    private static final class DirtyUploadPlan {
-        private static final DirtyUploadPlan EMPTY = new DirtyUploadPlan(List.of(), List.of(), 0L, 0L);
-
-        private final List<RtGpuBuffer.IntBufferWriter> chunks;
-        private final List<BufferCopyRange> copyRanges;
-        private final long byteCount;
-        private final long recordCount;
-
-        private DirtyUploadPlan(
-                List<RtGpuBuffer.IntBufferWriter> chunks,
-                List<BufferCopyRange> copyRanges,
-                long byteCount,
-                long recordCount
-        ) {
-            this.chunks = List.copyOf(chunks);
-            this.copyRanges = List.copyOf(copyRanges);
-            if (this.chunks.size() != this.copyRanges.size()) {
-                throw new IllegalArgumentException("dirty upload chunks and copy ranges must match");
-            }
-            if (byteCount < 0L || recordCount < 0L) {
-                throw new IllegalArgumentException("dirty upload counts must not be negative");
-            }
-            this.byteCount = byteCount;
-            this.recordCount = recordCount;
-        }
-
-        private static DirtyUploadPlan empty() {
-            return EMPTY;
-        }
-
-        private static DirtyUploadPlan single(IntBuffer records, long targetOffsetBytes, long recordCount) {
-            Objects.requireNonNull(records, "records");
-            if (!records.hasRemaining()) {
-                return empty();
-            }
-            IntBufferWriterView ownedView = new IntBufferWriterView(records);
-            long byteCount = checkedMultiply(ownedView.intCount(), Integer.BYTES);
-            return new DirtyUploadPlan(
-                    List.of(ownedView),
-                    List.of(new BufferCopyRange(0L, targetOffsetBytes, byteCount)),
-                    byteCount,
-                    recordCount
-            );
-        }
-
-        private static Builder builder() {
-            return new Builder();
-        }
-
-        private boolean isEmpty() {
-            return chunks.isEmpty();
-        }
-
-        private List<RtGpuBuffer.IntBufferWriter> chunks() {
-            return chunks;
-        }
-
-        private List<BufferCopyRange> copyRanges() {
-            return copyRanges;
-        }
-
-        private long byteCount() {
-            return byteCount;
-        }
-
-        private long recordCount() {
-            return recordCount;
-        }
-
-        private static final class Builder {
-            private final List<RtGpuBuffer.IntBufferWriter> chunks = new ArrayList<>();
-            private final List<BufferCopyRange> copyRanges = new ArrayList<>();
-            private long byteCount;
-            private long recordCount;
-
-            private void add(int[] records, long targetOffsetBytes, long recordsAdded) {
-                Objects.requireNonNull(records, "records");
-                add(IntBuffer.wrap(records), targetOffsetBytes, recordsAdded);
-            }
-
-            private void add(IntBuffer records, long targetOffsetBytes, long recordsAdded) {
-                Objects.requireNonNull(records, "records");
-                if (!records.hasRemaining()) {
-                    return;
-                }
-                if (recordsAdded < 0L) {
-                    throw new IllegalArgumentException("recordsAdded must not be negative");
-                }
-                add(new IntBufferWriterView(records), targetOffsetBytes, recordsAdded);
-            }
-
-            private void add(
-                    RtGpuBuffer.IntBufferWriter records,
-                    long targetOffsetBytes,
-                    long recordsAdded
-            ) {
-                Objects.requireNonNull(records, "records");
-                if (records.intCount() <= 0) {
-                    return;
-                }
-                if (recordsAdded < 0L) {
-                    throw new IllegalArgumentException("recordsAdded must not be negative");
-                }
-                long chunkBytes = checkedMultiply(records.intCount(), Integer.BYTES);
-                chunks.add(records);
-                copyRanges.add(new BufferCopyRange(byteCount, targetOffsetBytes, chunkBytes));
-                byteCount = checkedAdd(byteCount, chunkBytes);
-                recordCount = checkedAdd(recordCount, recordsAdded);
-            }
-
-            private DirtyUploadPlan build() {
-                if (chunks.isEmpty()) {
-                    return EMPTY;
-                }
-                return new DirtyUploadPlan(chunks, copyRanges, byteCount, recordCount);
-            }
-        }
-
-        private record IntBufferWriterView(IntBuffer records) implements RtGpuBuffer.IntBufferWriter {
-            private IntBufferWriterView {
-                records = records.asReadOnlyBuffer();
-            }
-
-            @Override
-            public int intCount() {
-                return records.remaining();
-            }
-
-            @Override
-            public void writeTo(IntBuffer target) {
-                target.put(records.duplicate());
-            }
         }
     }
 
@@ -3559,13 +3413,13 @@ public final class RtSceneMaterialTable implements AutoCloseable {
 
         public MaterialUploadDiff uploadDiffFrom(Snapshot previousSnapshot, boolean forceFullUpload) {
             Objects.requireNonNull(previousSnapshot, "previousSnapshot");
-            DirtyUploadPlan sectionPlan = sectionUploadPlan(previousSnapshot, forceFullUpload);
-            DirtyUploadPlan facePlan = faceUploadPlan(previousSnapshot, forceFullUpload);
-            DirtyUploadPlan textureRecordPlan;
-            DirtyUploadPlan texturePixelPlan;
+            RtMaterialDirtyUploadPlan sectionPlan = sectionUploadPlan(previousSnapshot, forceFullUpload);
+            RtMaterialDirtyUploadPlan facePlan = faceUploadPlan(previousSnapshot, forceFullUpload);
+            RtMaterialDirtyUploadPlan textureRecordPlan;
+            RtMaterialDirtyUploadPlan texturePixelPlan;
             if (!forceFullUpload && textureSnapshot.revision() == previousSnapshot.textureSnapshot().revision()) {
-                textureRecordPlan = DirtyUploadPlan.empty();
-                texturePixelPlan = DirtyUploadPlan.empty();
+                textureRecordPlan = RtMaterialDirtyUploadPlan.empty();
+                texturePixelPlan = RtMaterialDirtyUploadPlan.empty();
             } else {
                 IntBuffer textureRecords = textureSnapshot.textureRecordBuffer();
                 textureRecordPlan = textureUploadPlan(
@@ -3666,9 +3520,9 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             return materializedSectionRecords;
         }
 
-        DirtyUploadPlan sectionUploadPlan(Snapshot previousSnapshot, boolean forceFullUpload) {
+        RtMaterialDirtyUploadPlan sectionUploadPlan(Snapshot previousSnapshot, boolean forceFullUpload) {
             Objects.requireNonNull(previousSnapshot, "previousSnapshot");
-            DirtyUploadPlan.Builder builder = DirtyUploadPlan.builder();
+            RtMaterialDirtyUploadPlan.Builder builder = RtMaterialDirtyUploadPlan.builder();
             if (!forceFullUpload && incrementalBaseIdentity == previousSnapshot.snapshotIdentity) {
                 for (int section : dirtySectionSlots) {
                     if (section < sectionCount && !sectionRecordEquals(previousSnapshot, section)) {
@@ -3694,9 +3548,9 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             return builder.build();
         }
 
-        DirtyUploadPlan faceUploadPlan(Snapshot previousSnapshot, boolean forceFullUpload) {
+        RtMaterialDirtyUploadPlan faceUploadPlan(Snapshot previousSnapshot, boolean forceFullUpload) {
             Objects.requireNonNull(previousSnapshot, "previousSnapshot");
-            DirtyUploadPlan.Builder builder = DirtyUploadPlan.builder();
+            RtMaterialDirtyUploadPlan.Builder builder = RtMaterialDirtyUploadPlan.builder();
             if (!forceFullUpload && incrementalBaseIdentity == previousSnapshot.snapshotIdentity) {
                 for (int offset = 0; offset < dirtyFaceRuns.length; offset += 3) {
                     int section = dirtyFaceRuns[offset];
@@ -3720,7 +3574,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         }
 
         private void addFaceUpload(
-                DirtyUploadPlan.Builder builder,
+                RtMaterialDirtyUploadPlan.Builder builder,
                 SectionMaterial material,
                 Snapshot previousSnapshot,
                 int section,
@@ -3754,7 +3608,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         }
 
         private static void addDirtyFaceRun(
-                DirtyUploadPlan.Builder builder,
+                RtMaterialDirtyUploadPlan.Builder builder,
                 SectionMaterial material,
                 int sectionFirstFace,
                 int firstDirtyFace,

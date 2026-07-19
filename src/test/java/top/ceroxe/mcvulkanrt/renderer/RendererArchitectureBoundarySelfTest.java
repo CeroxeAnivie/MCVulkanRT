@@ -35,6 +35,14 @@ public final class RendererArchitectureBoundarySelfTest {
         assertSuccessorWriteOwnershipBoundary(root);
         assertCommittedFrontWriteOwnershipBoundary(root);
         assertForegroundWorkContractBoundary(root);
+        assertPublicationStateBoundary(root);
+        assertPendingSceneWorkBoundary(root);
+        assertSourcePreparationBoundary(root);
+        assertPipelineFrameSlotBoundary(root);
+        assertMaterialUploadPlannerBoundary(root);
+        assertDynamicDispatchPolicyBoundary(root);
+        assertSectionBlasOwnershipBoundaries(root);
+        assertDeviceContextOwnershipBoundaries(root);
         System.out.println("RendererArchitectureBoundarySelfTest passed");
     }
 
@@ -208,6 +216,185 @@ public final class RendererArchitectureBoundarySelfTest {
         );
         assertSourceContains(blas, "private RendererForegroundWork foregroundWork");
         assertSourceContains(blas, "requiredSections != authoritativeForegroundSectionKeys");
+    }
+
+    private static void assertPublicationStateBoundary(Path root) throws IOException {
+        Path renderer = root.resolve("src/main/java/top/ceroxe/mcvulkanrt/renderer/RendererCore.java");
+        Path owner = root.resolve("src/main/java/top/ceroxe/mcvulkanrt/renderer/RendererPublicationState.java");
+        assertSourceOmits(renderer, "new AtomicLong()");
+        assertSourceContains(owner, "AtomicReference<RendererViewState>");
+        assertSourceContains(owner, "nextRendererViewRevision()");
+        assertSourceContains(owner, "publishRasterSectionObservation(");
+    }
+
+    private static void assertPendingSceneWorkBoundary(Path root) throws IOException {
+        Path loop = root.resolve("src/main/java/top/ceroxe/mcvulkanrt/renderer/RendererUpdateLoop.java");
+        Path owner = root.resolve("src/main/java/top/ceroxe/mcvulkanrt/renderer/RendererPendingSceneWork.java");
+        assertSourceContains(loop, "private final RendererPendingSceneWork pendingSceneWork");
+        assertSourceContains(owner, "private final LinkedHashMap<SectionKey, PendingSnapshot> pendingSnapshots");
+        assertSourceContains(owner, "private List<SectionKey> selectPendingSnapshotKeys(");
+        assertSourceOmits(loop, "private final LinkedHashMap<SectionKey, PendingSnapshot>");
+    }
+
+    private static void assertSourcePreparationBoundary(Path root) throws IOException {
+        Path epoch = root.resolve(
+                "src/main/java/top/ceroxe/mcvulkanrt/renderer/orchestration/takeover/RtForegroundSectionEpoch.java"
+        );
+        Path frontier = root.resolve(
+                "src/main/java/top/ceroxe/mcvulkanrt/renderer/orchestration/takeover/RtSourcePreparationFrontier.java"
+        );
+        assertSourceOmits(epoch, "class SourcePreparationFrontier");
+        assertSourceContains(epoch, "private final RtSourcePreparationFrontier sourcePreparationFrontier");
+        assertSourceContains(frontier, "List<SectionKey> select(");
+        assertSourceContains(frontier, "private final ArrayList<SectionKey> ringCandidates");
+    }
+
+    private static void assertPipelineFrameSlotBoundary(Path root) throws IOException {
+        Path pipeline = root.resolve(
+                "src/main/java/top/ceroxe/mcvulkanrt/renderer/rt/pipeline/RtRayTracingPipeline.java"
+        );
+        Path owner = root.resolve(
+                "src/main/java/top/ceroxe/mcvulkanrt/renderer/rt/pipeline/RtPipelineFrameSlot.java"
+        );
+        assertSourceOmits(pipeline, "private static final class FrameSlot implements AutoCloseable");
+        assertSourceContains(pipeline, "class FrameSlot extends RtPipelineFrameSlot");
+        assertSourceContains(owner, "class RtPipelineFrameSlot implements AutoCloseable");
+        assertSourceContains(owner, "void commitDynamicSceneUpload()");
+        assertSourceContains(pipeline, "return RtParticleTilePlanner.build(scene, frameState, particleCount)");
+        assertSourceOmits(pipeline, "class ParticleTileScratch");
+        assertSourceOmits(pipeline, "record ParticleTileUploadIndex");
+        assertSourceOmits(pipeline, "interface ParticleTileMetrics");
+        Path tilePlanner = root.resolve(
+                "src/main/java/top/ceroxe/mcvulkanrt/renderer/rt/pipeline/RtParticleTilePlanner.java"
+        );
+        assertSourceContains(tilePlanner, "final class RtParticleTilePlanner");
+        assertSourceContains(tilePlanner, "static final class Scratch");
+        assertSourceContains(tilePlanner, "record UploadIndex(");
+        assertSourceOmits(pipeline, "particleTileWindowSamples");
+        Path tileTelemetry = root.resolve(
+                "src/main/java/top/ceroxe/mcvulkanrt/renderer/rt/pipeline/RtParticleTileTelemetry.java"
+        );
+        assertSourceContains(tileTelemetry, "final class RtParticleTileTelemetry");
+        assertSourceContains(tileTelemetry, "private final RtBuildTelemetrySink telemetry");
+        assertSourceOmits(pipeline, "class DynamicSceneRangeDiffLedger");
+        assertSourceOmits(pipeline, "record DynamicSceneRange(");
+        Path uploadTelemetry = root.resolve(
+                "src/main/java/top/ceroxe/mcvulkanrt/renderer/rt/pipeline/RtDynamicSceneUploadTelemetry.java"
+        );
+        assertSourceContains(uploadTelemetry, "final class RtDynamicSceneUploadTelemetry");
+        assertSourceContains(uploadTelemetry, "private final RtBuildTelemetrySink telemetry");
+        assertSourceContains(uploadTelemetry, "record Range(");
+    }
+
+    private static void assertMaterialUploadPlannerBoundary(Path root) throws IOException {
+        Path table = root.resolve(
+                "src/main/java/top/ceroxe/mcvulkanrt/renderer/rt/material/RtSceneMaterialTable.java"
+        );
+        Path planner = root.resolve(
+                "src/main/java/top/ceroxe/mcvulkanrt/renderer/rt/material/RtMaterialDirtyUploadPlan.java"
+        );
+        assertSourceOmits(table, "private static final class DirtyUploadPlan");
+        assertSourceContains(planner, "final class RtMaterialDirtyUploadPlan");
+        assertSourceContains(planner, "record CopyRange(");
+    }
+
+    private static void assertDynamicDispatchPolicyBoundary(Path root) throws IOException {
+        Path device = root.resolve(
+                "src/main/java/top/ceroxe/mcvulkanrt/renderer/rt/device/VulkanRtDeviceContext.java"
+        );
+        Path policy = root.resolve(
+                "src/main/java/top/ceroxe/mcvulkanrt/renderer/rt/device/RtDynamicSceneDispatchPolicy.java"
+        );
+        assertSourceContains(device, "return RtDynamicSceneDispatchPolicy.blockReason(");
+        assertSourceContains(policy, "static String blockReason(");
+        assertSourceContains(policy, "if (!hasBoundDynamicLane)");
+    }
+
+    private static void assertSectionBlasOwnershipBoundaries(Path root) throws IOException {
+        Path cache = root.resolve(
+                "src/main/java/top/ceroxe/mcvulkanrt/renderer/rt/acceleration/RtSectionBlasCache.java"
+        );
+        Path retirement = root.resolve(
+                "src/main/java/top/ceroxe/mcvulkanrt/renderer/rt/acceleration/RtSectionBlasRetirementQueue.java"
+        );
+        Path admission = root.resolve(
+                "src/main/java/top/ceroxe/mcvulkanrt/renderer/rt/acceleration/RtSectionBlasAdmissionPlanner.java"
+        );
+        assertSourceContains(cache, "private final RtSectionBlasRetirementQueue retirementQueue");
+        assertSourceOmits(cache, "private final List<RetiredSectionBlas>");
+        assertSourceContains(retirement, "RuntimeException closeAllCollecting(");
+        assertSourceContains(retirement, "void releaseThrough(");
+        assertSourceContains(admission, "static int effectiveSubmissionWindow(");
+        assertSourceContains(cache, "return RtSectionBlasAdmissionPlanner.backgroundCapacity(capacity)");
+        assertSourceContains(cache, "class MaterialReuseCache extends RtSectionMaterialReuseCache");
+        assertSourceContains(cache, "class NativeTerrainOwnershipCache extends RtNativeTerrainOwnershipCache");
+        assertSourceContains(cache, "class PendingBuildOwnership extends RtPendingBlasBuildOwnership");
+        assertSourceContains(cache, "private final RtSectionBlasTelemetry telemetry");
+        assertSourceOmits(cache, "private final class EnqueueTiming");
+        assertSourceOmits(cache, "private final class FrameBudgetTiming");
+        assertSourceOmits(cache, "class FirstFrontBlasFlightRecorder");
+        assertSourceContains(cache, "private final RtFirstFrontBlasFlightRecorder firstFrontFlightRecorder");
+        assertSourceContains(
+                root.resolve(
+                        "src/main/java/top/ceroxe/mcvulkanrt/renderer/rt/acceleration/"
+                                + "RtFirstFrontBlasFlightRecorder.java"
+                ),
+                "final class RtFirstFrontBlasFlightRecorder"
+        );
+        assertSourceContains(
+                root.resolve(
+                        "src/main/java/top/ceroxe/mcvulkanrt/renderer/rt/acceleration/RtSectionBlasTelemetry.java"
+                ),
+                "final class RtSectionBlasTelemetry"
+        );
+        assertSourceContains(
+                root.resolve(
+                        "src/main/java/top/ceroxe/mcvulkanrt/renderer/rt/acceleration/RtSectionMaterialReuseCache.java"
+                ),
+                "private final Long2ObjectOpenHashMap"
+        );
+        assertSourceContains(
+                root.resolve(
+                        "src/main/java/top/ceroxe/mcvulkanrt/renderer/rt/acceleration/RtNativeTerrainOwnershipCache.java"
+                ),
+                "private NativeTerrainOwnership snapshot"
+        );
+    }
+
+    private static void assertDeviceContextOwnershipBoundaries(Path root) throws IOException {
+        Path device = root.resolve(
+                "src/main/java/top/ceroxe/mcvulkanrt/renderer/rt/device/VulkanRtDeviceContext.java"
+        );
+        Path interop = root.resolve(
+                "src/main/java/top/ceroxe/mcvulkanrt/renderer/rt/device/RtExternalInteropProbeOrchestrator.java"
+        );
+        assertSourceOmits(device, "private record PendingWorldSceneBind(");
+        assertSourceOmits(device, "private record PendingMaterialOnlyBind(");
+        assertSourceOmits(device, "private record PendingDynamicTlasBind(");
+        assertSourceOmits(device, "private record DeferredWorldSceneBind(");
+        assertSourceContains(device, "private final RtSceneBindState sceneBindState");
+        assertSourceOmits(device, "private PendingWorldSceneBind pendingWorldSceneBind");
+        assertSourceOmits(device, "private PendingMaterialOnlyBind pendingMaterialOnlyBind");
+        assertSourceOmits(device, "private PendingDynamicTlasBind pendingDynamicTlasBind");
+        assertSourceOmits(device, "private DeferredWorldSceneBind deferredWorldSceneBind");
+        assertSourceContains(
+                root.resolve("src/main/java/top/ceroxe/mcvulkanrt/renderer/rt/device/RtSceneBindState.java"),
+                "PendingWorldSceneBind replacePendingWorld("
+        );
+        assertSourceContains(device, "return RtExternalInteropProbeOrchestrator.probeMemory(");
+        assertSourceContains(device, "return RtExternalInteropProbeOrchestrator.probeSemaphore(");
+        assertSourceContains(interop, "finally {");
+        assertSourceContains(interop, "exportedImage.close()");
+        assertSourceContains(interop, "exportedSemaphore.close()");
+        assertSourceOmits(device, "private static List<String> requiredDeviceExtensions(");
+        assertSourceOmits(device, "private static boolean hardwareRtReady(");
+        assertSourceOmits(device, "private record FeatureFlags(");
+        Path capabilities = root.resolve(
+                "src/main/java/top/ceroxe/mcvulkanrt/renderer/rt/device/RtVulkanDeviceCapabilities.java"
+        );
+        assertSourceContains(capabilities, "final class RtVulkanDeviceCapabilities");
+        assertSourceContains(capabilities, "static List<String> requiredDeviceExtensions(");
+        assertSourceContains(capabilities, "static boolean hardwareRtReady(");
     }
 
     private static void assertSourceContains(Path file, String required) throws IOException {

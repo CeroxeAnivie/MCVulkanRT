@@ -31,6 +31,7 @@ import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.nio.LongBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
@@ -38,9 +39,10 @@ import java.util.Objects;
 /**
  * Vulkan acceleration structure wrapper.
  *
- * <p>这个类型只负责 acceleration structure handle 与 backing storage buffer 的
- * 生命周期。build input、scratch buffer 和提交策略属于构建过程的临时资源，不会被
- * 长期持有；这样后续 section BLAS cache 可以复用同一个所有权模型。</p>
+ * <p>这个类型负责 acceleration structure handle 与 backing storage buffer 的
+ * 生命周期。普通构建的 build input/scratch 属于临时提交；高频 dynamic lane
+ * 可显式注入 {@link PersistentTlasBuildInputs}，由上层 cache 统一持有并复用
+ * device-local instance/scratch 资源。</p>
  */
 public final class RtAccelerationStructure implements AutoCloseable {
     private static final int TRIANGLE_VERTEX_COUNT = 3;
@@ -445,6 +447,94 @@ public final class RtAccelerationStructure implements AutoCloseable {
             return new WorldTlasBuildSubmission(submission, preparedBuild, System.nanoTime());
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             closeSuppressing(ex, preparedBuild);
+            throw ex;
+        }
+    }
+
+    static WorldTlasBuildSubmission submitPersistentWorldTlasAsync(
+            VkDevice device,
+            long allocator,
+            RtCommandContext commandContext,
+            int scratchAlignmentBytes,
+            Collection<TlasInstance> instances,
+            int[] dirtyInstanceSlots,
+            PersistentTlasBuildInputs persistentInputs
+    ) {
+        return submitPersistentWorldTlasAsync(
+                device,
+                allocator,
+                commandContext,
+                scratchAlignmentBytes,
+                null,
+                null,
+                instances,
+                dirtyInstanceSlots,
+                persistentInputs
+        );
+    }
+
+    static WorldTlasBuildSubmission submitPersistentWorldTlasUpdateAsync(
+            VkDevice device,
+            long allocator,
+            RtCommandContext commandContext,
+            int scratchAlignmentBytes,
+            RtAccelerationStructure sourceTlas,
+            RtAccelerationStructure reusableDestinationTlas,
+            Collection<TlasInstance> instances,
+            int[] dirtyInstanceSlots,
+            PersistentTlasBuildInputs persistentInputs
+    ) {
+        return submitPersistentWorldTlasAsync(
+                device,
+                allocator,
+                commandContext,
+                scratchAlignmentBytes,
+                Objects.requireNonNull(sourceTlas, "sourceTlas"),
+                reusableDestinationTlas,
+                instances,
+                dirtyInstanceSlots,
+                persistentInputs
+        );
+    }
+
+    private static WorldTlasBuildSubmission submitPersistentWorldTlasAsync(
+            VkDevice device,
+            long allocator,
+            RtCommandContext commandContext,
+            int scratchAlignmentBytes,
+            RtAccelerationStructure sourceTlas,
+            RtAccelerationStructure reusableDestinationTlas,
+            Collection<TlasInstance> instances,
+            int[] dirtyInstanceSlots,
+            PersistentTlasBuildInputs persistentInputs
+    ) {
+        Objects.requireNonNull(commandContext, "commandContext");
+        Objects.requireNonNull(persistentInputs, "persistentInputs");
+        boolean update = sourceTlas != null;
+        PreparedTlasBuild preparedBuild = null;
+        try {
+            preparedBuild = prepareTlas(
+                    device,
+                    allocator,
+                    scratchAlignmentBytes,
+                    instances,
+                    update ? "persistent world TLAS update" : "persistent world TLAS",
+                    sourceTlas,
+                    update,
+                    reusableDestinationTlas,
+                    commandContext.stallTelemetry(),
+                    persistentInputs,
+                    dirtyInstanceSlots
+            );
+            PreparedTlasBuild recordedBuild = preparedBuild;
+            RtCommandContext.AsyncSubmission submission = commandContext.submitOneTimeAsync(recordedBuild::record);
+            return new WorldTlasBuildSubmission(submission, recordedBuild, System.nanoTime());
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            if (preparedBuild != null) {
+                closeSuppressing(ex, preparedBuild);
+            } else {
+                closeSuppressing(ex, reusableDestinationTlas);
+            }
             throw ex;
         }
     }
@@ -1139,6 +1229,210 @@ public final class RtAccelerationStructure implements AutoCloseable {
         }
     }
 
+    /**
+     * Cache-owned TLAS build inputs for a serialized high-churn instance lane.
+     *
+     * <p>The buffer is not descriptor-visible and a TLAS does not retain it after
+     * its build fence completes. RtDynamicTlasCache serializes submissions, so the
+     * same device-local records, scratch allocation, and 64 KiB command-upload
+     * arena can be reused safely across generations. Capacity growth is
+     * failure-atomic: replacements are allocated before the previous resources
+     * are released.</p>
+     */
+    static final class PersistentTlasBuildInputs implements AutoCloseable {
+        private final VkDevice device;
+        private final long allocator;
+        private final RtStallTelemetrySink stalls;
+        private final ByteBuffer uploadArena;
+        private RtGpuBuffer instanceBuffer;
+        private RtGpuBuffer scratchBuffer;
+        private long fullUploads;
+        private long dirtyUploads;
+        private long uploadedRecords;
+        private long uploadRanges;
+        private boolean closed;
+
+        PersistentTlasBuildInputs(VkDevice device, long allocator, RtStallTelemetrySink stalls) {
+            this.device = Objects.requireNonNull(device, "device");
+            if (allocator == 0L) {
+                throw new IllegalArgumentException("allocator must not be null");
+            }
+            this.allocator = allocator;
+            this.stalls = Objects.requireNonNull(stalls, "stalls");
+            this.uploadArena = MemoryUtil.memAlloc(MAX_UPDATE_BUFFER_BYTES);
+        }
+
+        boolean ensureInstanceCapacity(long instanceBytes) {
+            if (closed) {
+                throw new IllegalStateException("persistent TLAS build inputs are closed");
+            }
+            if (instanceBytes <= 0L) {
+                throw new IllegalArgumentException("persistent TLAS instance buffer size must be positive");
+            }
+            boolean replaceInstances = instanceBuffer == null || instanceBuffer.sizeBytes() < instanceBytes;
+            if (!replaceInstances) {
+                return false;
+            }
+            RtGpuBuffer nextInstances;
+            try {
+                nextInstances = RtGpuBuffer.createDeviceAddressBuffer(
+                        device,
+                        allocator,
+                        instanceBytes,
+                        VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT
+                                | KHRAccelerationStructure
+                                .VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
+                        stalls
+                );
+            } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+                throw ex;
+            }
+            RtGpuBuffer previousInstances = instanceBuffer;
+            instanceBuffer = nextInstances;
+            if (previousInstances != null) {
+                previousInstances.close();
+            }
+            return true;
+        }
+
+        void ensureScratchCapacity(long scratchBytes) {
+            if (closed) {
+                throw new IllegalStateException("persistent TLAS build inputs are closed");
+            }
+            if (scratchBytes <= 0L) {
+                throw new IllegalArgumentException("persistent TLAS scratch buffer size must be positive");
+            }
+            if (scratchBuffer != null && scratchBuffer.sizeBytes() >= scratchBytes) {
+                return;
+            }
+            RtGpuBuffer nextScratch = RtGpuBuffer.createDeviceAddressBuffer(
+                    device,
+                    allocator,
+                    scratchBytes,
+                    VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                    stalls
+            );
+            RtGpuBuffer previousScratch = scratchBuffer;
+            scratchBuffer = nextScratch;
+            if (previousScratch != null) {
+                previousScratch.close();
+            }
+        }
+
+        RtGpuBuffer instanceBuffer() {
+            if (closed || instanceBuffer == null) {
+                throw new IllegalStateException("persistent TLAS instance buffer is unavailable");
+            }
+            return instanceBuffer;
+        }
+
+        RtGpuBuffer scratchBuffer() {
+            if (closed || scratchBuffer == null) {
+                throw new IllegalStateException("persistent TLAS scratch buffer is unavailable");
+            }
+            return scratchBuffer;
+        }
+
+        boolean recordInstanceUpload(
+                VkCommandBuffer commandBuffer,
+                List<TlasInstance> instances,
+                int[] dirtySlots,
+                boolean fullUpload
+        ) {
+            Objects.requireNonNull(commandBuffer, "commandBuffer");
+            Objects.requireNonNull(instances, "instances");
+            validateDirtyInstanceSlots(dirtySlots, instances.size());
+            if (checkedMultiply(instances.size(), VkAccelerationStructureInstanceKHR.SIZEOF)
+                    > instanceBuffer().sizeBytes()) {
+                throw new IllegalStateException("persistent TLAS instance table exceeds its GPU buffer");
+            }
+            if (fullUpload) {
+                uploadRanges += recordInstanceRange(commandBuffer, instances, 0, instances.size());
+                fullUploads++;
+                uploadedRecords += instances.size();
+                return true;
+            }
+            if (dirtySlots.length == 0) {
+                return false;
+            }
+            int rangeStart = dirtySlots[0];
+            int previous = rangeStart;
+            for (int index = 1; index <= dirtySlots.length; index++) {
+                int next = index == dirtySlots.length ? -1 : dirtySlots[index];
+                if (next == previous + 1) {
+                    previous = next;
+                    continue;
+                }
+                uploadRanges += recordInstanceRange(commandBuffer, instances, rangeStart, previous + 1);
+                if (next >= 0) {
+                    rangeStart = next;
+                    previous = next;
+                }
+            }
+            dirtyUploads++;
+            uploadedRecords += dirtySlots.length;
+            return true;
+        }
+
+        private int recordInstanceRange(
+                VkCommandBuffer commandBuffer,
+                List<TlasInstance> instances,
+                int rangeStart,
+                int rangeEnd
+        ) {
+            int maxRecords = MAX_UPDATE_BUFFER_BYTES / VkAccelerationStructureInstanceKHR.SIZEOF;
+            int ranges = 0;
+            for (int start = rangeStart; start < rangeEnd; start += maxRecords) {
+                int count = Math.min(maxRecords, rangeEnd - start);
+                int byteCount = Math.multiplyExact(count, VkAccelerationStructureInstanceKHR.SIZEOF);
+                uploadArena.clear();
+                uploadArena.limit(byteCount);
+                VkAccelerationStructureInstanceKHR.Buffer encoded =
+                        new VkAccelerationStructureInstanceKHR.Buffer(uploadArena.slice());
+                for (int offset = 0; offset < count; offset++) {
+                    writeTlasInstance(encoded.get(offset), instances.get(start + offset));
+                }
+                ByteBuffer upload = uploadArena.duplicate();
+                upload.position(0);
+                upload.limit(byteCount);
+                VK10.vkCmdUpdateBuffer(
+                        commandBuffer,
+                        instanceBuffer().buffer(),
+                        checkedMultiply(start, VkAccelerationStructureInstanceKHR.SIZEOF),
+                        upload.slice()
+                );
+                ranges++;
+            }
+            return ranges;
+        }
+
+        String summary() {
+            return "persistentInputs{instanceBytes=" + (instanceBuffer == null ? 0L : instanceBuffer.sizeBytes())
+                    + ", scratchBytes=" + (scratchBuffer == null ? 0L : scratchBuffer.sizeBytes())
+                    + ", fullUploads=" + fullUploads
+                    + ", dirtyUploads=" + dirtyUploads
+                    + ", uploadedRecords=" + uploadedRecords
+                    + ", uploadRanges=" + uploadRanges + '}';
+        }
+
+        @Override
+        public void close() {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            RuntimeException failure = null;
+            failure = closeCollecting(failure, scratchBuffer);
+            scratchBuffer = null;
+            failure = closeCollecting(failure, instanceBuffer);
+            instanceBuffer = null;
+            MemoryUtil.memFree(uploadArena);
+            if (failure != null) {
+                throw failure;
+            }
+        }
+    }
+
     private static final class PreparedTlasBuild implements AutoCloseable {
         private final RtGpuBuffer instanceBuffer;
         private final RtGpuBuffer scratchBuffer;
@@ -1148,6 +1442,9 @@ public final class RtAccelerationStructure implements AutoCloseable {
         private final RtAccelerationStructure sourceTlas;
         private final boolean update;
         private final boolean recycledDestination;
+        private final PersistentTlasBuildInputs persistentInputs;
+        private final int[] dirtyInstanceSlots;
+        private final boolean fullInstanceUpload;
         private boolean accelerationStructureReleased;
         private boolean closed;
 
@@ -1159,7 +1456,10 @@ public final class RtAccelerationStructure implements AutoCloseable {
                 List<TlasInstance> instances,
                 RtAccelerationStructure sourceTlas,
                 boolean update,
-                boolean recycledDestination
+                boolean recycledDestination,
+                PersistentTlasBuildInputs persistentInputs,
+                int[] dirtyInstanceSlots,
+                boolean fullInstanceUpload
         ) {
             this.instanceBuffer = Objects.requireNonNull(instanceBuffer, "instanceBuffer");
             this.scratchBuffer = Objects.requireNonNull(scratchBuffer, "scratchBuffer");
@@ -1172,9 +1472,16 @@ public final class RtAccelerationStructure implements AutoCloseable {
             this.sourceTlas = sourceTlas;
             this.update = update;
             this.recycledDestination = recycledDestination;
+            this.persistentInputs = persistentInputs;
+            this.dirtyInstanceSlots = Arrays.copyOf(
+                    Objects.requireNonNull(dirtyInstanceSlots, "dirtyInstanceSlots"),
+                    dirtyInstanceSlots.length
+            );
+            this.fullInstanceUpload = fullInstanceUpload;
             if (this.instances.isEmpty()) {
                 throw new IllegalArgumentException("prepared TLAS build must contain instances");
             }
+            validateDirtyInstanceSlots(this.dirtyInstanceSlots, this.instances.size());
         }
 
         private void record(VkCommandBuffer commandBuffer, MemoryStack stack) {
@@ -1207,7 +1514,20 @@ public final class RtAccelerationStructure implements AutoCloseable {
                         .firstVertex(0)
                         .transformOffset(0);
                 PointerBuffer rangeInfoPointers = buildStack.pointers(rangeInfo.get(0).address());
-                recordTlasBuild(commandBuffer, stack, instanceBuffer, instances, buildInfoBuffer, rangeInfoPointers);
+                if (persistentInputs == null) {
+                    recordTlasBuild(commandBuffer, stack, instanceBuffer, instances, buildInfoBuffer, rangeInfoPointers);
+                } else {
+                    recordPersistentTlasBuild(
+                            commandBuffer,
+                            stack,
+                            persistentInputs,
+                            instances,
+                            dirtyInstanceSlots,
+                            fullInstanceUpload,
+                            buildInfoBuffer,
+                            rangeInfoPointers
+                    );
+                }
             }
         }
 
@@ -1250,8 +1570,10 @@ public final class RtAccelerationStructure implements AutoCloseable {
             }
             closed = true;
             RuntimeException failure = null;
-            failure = closeCollecting(failure, scratchBuffer);
-            failure = closeCollecting(failure, instanceBuffer);
+            if (persistentInputs == null) {
+                failure = closeCollecting(failure, scratchBuffer);
+                failure = closeCollecting(failure, instanceBuffer);
+            }
             if (!accelerationStructureReleased) {
                 failure = closeCollecting(failure, accelerationStructure);
             }
@@ -1301,7 +1623,9 @@ public final class RtAccelerationStructure implements AutoCloseable {
                 null,
                 false,
                 null,
-                stalls
+                stalls,
+                null,
+                new int[0]
         );
     }
 
@@ -1316,6 +1640,34 @@ public final class RtAccelerationStructure implements AutoCloseable {
             RtAccelerationStructure reusableDestinationTlas,
             RtStallTelemetrySink stalls
     ) {
+        return prepareTlas(
+                device,
+                allocator,
+                scratchAlignmentBytes,
+                sourceInstances,
+                label,
+                sourceTlas,
+                update,
+                reusableDestinationTlas,
+                stalls,
+                null,
+                new int[0]
+        );
+    }
+
+    private static PreparedTlasBuild prepareTlas(
+            VkDevice device,
+            long allocator,
+            int scratchAlignmentBytes,
+            Collection<TlasInstance> sourceInstances,
+            String label,
+            RtAccelerationStructure sourceTlas,
+            boolean update,
+            RtAccelerationStructure reusableDestinationTlas,
+            RtStallTelemetrySink stalls,
+            PersistentTlasBuildInputs persistentInputs,
+            int[] dirtyInstanceSlots
+    ) {
         Objects.requireNonNull(device, "device");
         Objects.requireNonNull(sourceInstances, "sourceInstances");
         Objects.requireNonNull(label, "label");
@@ -1327,6 +1679,9 @@ public final class RtAccelerationStructure implements AutoCloseable {
         if (reusableDestinationTlas != null
                 && reusableDestinationTlas.type != KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR) {
             throw new IllegalArgumentException("reusable TLAS destination must be top-level");
+        }
+        if (reusableDestinationTlas != null && reusableDestinationTlas == sourceTlas) {
+            throw new IllegalArgumentException("reusable TLAS destination must not alias its update source");
         }
         if (allocator == 0L) {
             throw new IllegalArgumentException("allocator must not be null");
@@ -1343,16 +1698,24 @@ public final class RtAccelerationStructure implements AutoCloseable {
 
         RtGpuBuffer instanceBuffer = null;
         RtGpuBuffer scratchBuffer = null;
-        RtAccelerationStructure tlas = null;
+        /* Passing a reusable destination transfers ownership to this prepare transaction. */
+        RtAccelerationStructure tlas = reusableDestinationTlas;
+        boolean fullInstanceUpload = false;
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            instanceBuffer = RtGpuBuffer.createDeviceAddressBuffer(
-                    device,
-                    allocator,
-                    instanceBufferBytes,
-                    VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT
-                            | KHRAccelerationStructure.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR
-                    , stalls
-            );
+            if (persistentInputs == null) {
+                instanceBuffer = RtGpuBuffer.createDeviceAddressBuffer(
+                        device,
+                        allocator,
+                        instanceBufferBytes,
+                        VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT
+                                | KHRAccelerationStructure.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
+                        stalls
+                );
+            } else {
+                fullInstanceUpload = persistentInputs.ensureInstanceCapacity(instanceBufferBytes);
+                instanceBuffer = persistentInputs.instanceBuffer();
+            }
+            long requiredScratchBytes;
             VkAccelerationStructureGeometryKHR.Buffer geometry = instanceGeometry(stack, instanceBuffer);
             VkAccelerationStructureBuildGeometryInfoKHR.Buffer buildInfoBuffer = VkAccelerationStructureBuildGeometryInfoKHR.calloc(1, stack);
             VkAccelerationStructureBuildGeometryInfoKHR buildInfo = buildInfoBuffer.get(0)
@@ -1376,13 +1739,12 @@ public final class RtAccelerationStructure implements AutoCloseable {
             );
             validateBuildSizes(buildSizes);
 
-            boolean recycledDestination = reusableDestinationTlas != null
-                    && reusableDestinationTlas.storageBytes() >= buildSizes.accelerationStructureSize();
-            if (recycledDestination) {
-                tlas = reusableDestinationTlas;
-            } else {
-                if (reusableDestinationTlas != null) {
-                    reusableDestinationTlas.close();
+            boolean recycledDestination = tlas != null
+                    && tlas.storageBytes() >= buildSizes.accelerationStructureSize();
+            if (!recycledDestination) {
+                if (tlas != null) {
+                    tlas.close();
+                    tlas = null;
                 }
                 tlas = createTopLevel(
                         stack,
@@ -1394,14 +1756,20 @@ public final class RtAccelerationStructure implements AutoCloseable {
                         stalls
                 );
             }
-            long requiredScratchBytes = update ? buildSizes.updateScratchSize() : buildSizes.buildScratchSize();
-            scratchBuffer = RtGpuBuffer.createDeviceAddressBuffer(
-                    device,
-                    allocator,
-                    scratchBufferBytes(requiredScratchBytes, scratchAlignmentBytes),
-                    VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                    stalls
-            );
+            requiredScratchBytes = update ? buildSizes.updateScratchSize() : buildSizes.buildScratchSize();
+            long persistentScratchBytes = scratchBufferBytes(requiredScratchBytes, scratchAlignmentBytes);
+            if (persistentInputs != null) {
+                persistentInputs.ensureScratchCapacity(persistentScratchBytes);
+                scratchBuffer = persistentInputs.scratchBuffer();
+            } else {
+                scratchBuffer = RtGpuBuffer.createDeviceAddressBuffer(
+                        device,
+                        allocator,
+                        persistentScratchBytes,
+                        VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                        stalls
+                );
+            }
             long scratchAddress = alignedScratchAddress(scratchBuffer, scratchAlignmentBytes, requiredScratchBytes);
             PreparedTlasBuild preparedBuild = new PreparedTlasBuild(
                     instanceBuffer,
@@ -1411,16 +1779,21 @@ public final class RtAccelerationStructure implements AutoCloseable {
                     instances,
                     sourceTlas,
                     update,
-                    recycledDestination
+                    recycledDestination,
+                    persistentInputs,
+                    dirtyInstanceSlots,
+                    fullInstanceUpload
             );
             instanceBuffer = null;
             scratchBuffer = null;
             tlas = null;
             return preparedBuild;
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
-            closeSuppressing(ex, scratchBuffer);
+            if (persistentInputs == null) {
+                closeSuppressing(ex, scratchBuffer);
+                closeSuppressing(ex, instanceBuffer);
+            }
             closeSuppressing(ex, tlas);
-            closeSuppressing(ex, instanceBuffer);
             throw ex;
         }
     }
@@ -1692,38 +2065,46 @@ public final class RtAccelerationStructure implements AutoCloseable {
         } finally {
             MemoryUtil.memFree(instanceBytes);
         }
-
-        VkMemoryBarrier.Buffer uploadBarrier = VkMemoryBarrier.calloc(1, stack);
-        uploadBarrier.get(0)
-                .sType$Default()
-                .srcAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
-                .dstAccessMask(KHRAccelerationStructure.VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
-        VK10.vkCmdPipelineBarrier(
-                commandBuffer,
-                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                KHRAccelerationStructure.VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
-                0,
-                uploadBarrier,
-                null,
-                null
-        );
-
+        recordAccelerationStructureInputUploadBarrier(commandBuffer, stack);
         KHRAccelerationStructure.vkCmdBuildAccelerationStructuresKHR(commandBuffer, buildInfo, rangeInfoPointers);
+        recordAccelerationStructureBuildBarrier(commandBuffer, stack);
+    }
 
-        VkMemoryBarrier.Buffer buildBarrier = VkMemoryBarrier.calloc(1, stack);
-        buildBarrier.get(0)
-                .sType$Default()
-                .srcAccessMask(KHRAccelerationStructure.VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR)
-                .dstAccessMask(KHRAccelerationStructure.VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
-        VK10.vkCmdPipelineBarrier(
+    private static void recordPersistentTlasBuild(
+            VkCommandBuffer commandBuffer,
+            MemoryStack stack,
+            PersistentTlasBuildInputs inputs,
+            List<TlasInstance> instances,
+            int[] dirtySlots,
+            boolean fullUpload,
+            VkAccelerationStructureBuildGeometryInfoKHR.Buffer buildInfo,
+            PointerBuffer rangeInfoPointers
+    ) {
+        boolean uploaded = inputs.recordInstanceUpload(
                 commandBuffer,
-                KHRAccelerationStructure.VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
-                ACCELERATION_STRUCTURE_CONSUMER_STAGES,
-                0,
-                buildBarrier,
-                null,
-                null
+                instances,
+                dirtySlots,
+                fullUpload
         );
+        if (uploaded) {
+            recordAccelerationStructureInputUploadBarrier(commandBuffer, stack);
+        }
+        KHRAccelerationStructure.vkCmdBuildAccelerationStructuresKHR(commandBuffer, buildInfo, rangeInfoPointers);
+        recordAccelerationStructureBuildBarrier(commandBuffer, stack);
+    }
+
+    private static void validateDirtyInstanceSlots(int[] dirtySlots, int instanceCount) {
+        Objects.requireNonNull(dirtySlots, "dirtySlots");
+        if (instanceCount <= 0) {
+            throw new IllegalArgumentException("TLAS instance count must be positive");
+        }
+        int previous = -1;
+        for (int slot : dirtySlots) {
+            if (slot <= previous || slot >= instanceCount) {
+                throw new IllegalArgumentException("TLAS dirty instance slots must be sorted and in range");
+            }
+            previous = slot;
+        }
     }
 
     private static List<TlasInstance> freezeTlasInstances(Collection<TlasInstance> instances) {

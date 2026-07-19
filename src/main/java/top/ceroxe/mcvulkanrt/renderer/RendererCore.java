@@ -144,18 +144,13 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
      */
     private final AtomicReference<RtTakeoverBridgeTelemetry.Publication> latestBridgePublication =
             new AtomicReference<>(RtTakeoverBridgeTelemetry.Publication.empty());
-    private final AtomicLong rendererViewRevisions = new AtomicLong();
-    private final AtomicReference<RendererViewState> latestRendererView =
-            new AtomicReference<>(RendererViewState.allResident());
+    private final RendererPublicationState publicationState = new RendererPublicationState();
     private final RendererSceneAuthority sceneAuthority = new RendererSceneAuthority(sceneDatabase);
     /*
      * A raster visibility observation is one transaction. Publishing its two
      * sets independently lets a resident-window replay combine different MC
      * frames, which violates the drawable-is-visible ownership contract.
      */
-    private final AtomicLong rasterObservationRevisions = new AtomicLong();
-    private final AtomicReference<RasterSectionObservation> latestRasterSectionObservation =
-            new AtomicReference<>(RasterSectionObservation.empty());
     private final RtVisualStabilityTracker presentationStability = takeoverControl.postVanillaStability();
     private final RtVisualStabilityTracker renderReplacementStability = takeoverControl.replacementStability();
     private final RendererUpdateLoop updateLoop = new RendererUpdateLoop(
@@ -201,7 +196,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
             RendererFrameSubmission.Source source,
             long frameSequence
     ) {
-        RendererViewState authority = latestRendererView.get();
+        RendererViewState authority = publicationState.latestRendererView();
         RtCore.ScenePublicationState publication = rtCore.scenePublicationState();
         return new RendererChainIdentity(
                 traceId,
@@ -491,7 +486,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
     }
 
     RendererViewState latestRendererViewForTest() {
-        return latestRendererView.get();
+        return publicationState.latestRendererView();
     }
 
     /**
@@ -501,7 +496,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
      */
     public Set<SectionKey> rtSourcePreparationSectionKeys() {
         return foregroundSectionEpoch.sourcePreparationSectionKeys(
-                latestRendererView.get(),
+                publicationState.latestRendererView(),
                 !renderReplacementHasCommittedFrame()
         );
     }
@@ -535,7 +530,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
         sceneIngress.resetTerrainResidency();
         currentWorldRenderReplacementFrames.set(0L);
         nextSuccessorEvidenceLogNanos.set(0L);
-        latestRendererView.set(RendererViewState.allResident());
+        publicationState.resetRendererView();
         latestBridgePublication.set(RtTakeoverBridgeTelemetry.Publication.empty());
         takeoverControl.resetForWorld(rtCore.runtimeActivity().frameDispatches());
         rtMeshBackfillSubmitted.clear();
@@ -895,7 +890,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
      * until a complete shared frame atomically replaces that front.
      */
     private void advanceTerrainSuccessorAfterPresentation() {
-        RendererViewState authorityView = latestRendererView.get();
+        RendererViewState authorityView = publicationState.latestRendererView();
         boolean residencyPublicationPending = sceneAuthority.hasUnpublishedTerrainResidency();
         if (!residencyPublicationPending
                 && foregroundSectionEpoch.successorAuthoritySettled(authorityView)) {
@@ -910,8 +905,8 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
          * become the current camera-local publication.
          */
         if (residencyPublicationPending) {
-            onObservedVisibleSections(latestRasterSectionObservation.get());
-            authorityView = latestRendererView.get();
+            onObservedVisibleSections(publicationState.latestRasterSectionObservation());
+            authorityView = publicationState.latestRendererView();
         }
         sceneDatabase.updateRetainedGenerationSectionPins(
                 foregroundSectionEpoch.retainedSourceSectionKeys(false)
@@ -1268,7 +1263,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
 
         @Override public void publishForegroundEpoch() {
             takeoverTelemetry.observeForegroundEpoch(
-                    latestRendererView.get().revision(), foregroundSectionEpoch.frozenSectionKeys()
+                    publicationState.latestRendererView().revision(), foregroundSectionEpoch.frozenSectionKeys()
             );
         }
 
@@ -1387,7 +1382,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
             return;
         }
         takeoverTelemetry.observeForegroundEpoch(
-                latestRendererView.get().revision(),
+                publicationState.latestRendererView().revision(),
                 foregroundSectionEpoch.frozenSectionKeys()
         );
         updateLoop.updateForegroundSectionKeys(
@@ -1401,7 +1396,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
             List<SectionKey> drawableSectionKeys
     ) {
         onObservedVisibleSections(RasterSectionObservation.capture(
-                rasterObservationRevisions.incrementAndGet(),
+                publicationState.nextRasterObservationRevision(),
                 PackedSectionMembership.canonicalDistinct(visibleSectionKeys),
                 PackedSectionMembership.canonicalDistinct(drawableSectionKeys)
         ));
@@ -1412,7 +1407,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
             PackedSectionMembership drawableSections
     ) {
         onObservedVisibleSections(RasterSectionObservation.capture(
-                rasterObservationRevisions.incrementAndGet(),
+                publicationState.nextRasterObservationRevision(),
                 visibleSections,
                 drawableSections
         ));
@@ -1428,7 +1423,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
     private void onObservedVisibleSections(RasterSectionObservation observation) {
         long stageStartNanos = System.nanoTime();
         Objects.requireNonNull(observation, "observation");
-        latestRasterSectionObservation.set(observation);
+        publicationState.publishRasterSectionObservation(observation);
         List<SectionKey> visibleSectionKeys = observation.visibleSectionKeys();
         List<SectionKey> drawableSectionKeys = observation.drawableSectionKeys();
         boolean replacementCommitted = renderReplacementHasCommittedFrame();
@@ -1450,7 +1445,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
         visiblePublishTiming.recordCoverageObservation(
                 visibleSectionKeys.size(),
                 drawableSectionKeys.size(),
-                coverageDecision.publish() ? coverageDecision.coverage().size() : latestRendererView.get().visibleSectionKeys().size()
+                coverageDecision.publish() ? coverageDecision.coverage().size() : publicationState.latestRendererView().visibleSectionKeys().size()
         );
         visiblePublishTiming.recordOwnerDecision(coverageDecision);
         if (!coverageDecision.publish()) {
@@ -1461,7 +1456,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
             return;
         }
         List<SectionKey> stableCoverageKeys = coverageDecision.coverage();
-        RendererViewState previous = latestRendererView.get();
+        RendererViewState previous = publicationState.latestRendererView();
         RendererViewState candidate = RendererViewState.minecraft(
                 previous.revision(),
                 updateLoop.latestFrameState(),
@@ -1477,11 +1472,11 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
                 || previous.cameraSectionZ() != candidate.cameraSectionZ()
                 || !previous.visibleSectionKeys().equals(candidate.visibleSectionKeys())) {
             RendererViewState next = RendererViewState.minecraft(
-                    rendererViewRevisions.incrementAndGet(),
+                    publicationState.nextRendererViewRevision(),
                     updateLoop.latestFrameState(),
                     candidate.visibleSectionMembership()
             );
-            latestRendererView.set(next);
+            publicationState.publishRendererView(next);
         }
         visiblePublishTiming.viewMicros += elapsedMicros(stageStartNanos);
         stageStartNanos = System.nanoTime();
@@ -1499,9 +1494,9 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
             }
         }
         RtTakeoverTimeline.logEdgeOnce(
-                "mcVisible:" + latestRendererView.get().revision(),
+                "mcVisible:" + publicationState.latestRendererView().revision(),
                 "mcVisibleArrived",
-                "viewRevision=" + latestRendererView.get().revision()
+                "viewRevision=" + publicationState.latestRendererView().revision()
                         + ", visibleSections=" + stableCoverageKeys.size()
                         + ", drawableSections=" + drawableSectionKeys.size()
                         + ", renderableSections=" + renderableSections.size()
@@ -1512,12 +1507,12 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
         stageStartNanos = System.nanoTime();
         foregroundSectionEpoch.observeVisibleSections(
                 updateLoop.latestFrameState(),
-                latestRendererView.get().revision(),
+                publicationState.latestRendererView().revision(),
                 stableCoverageKeys,
                 coverageDecision.membership(),
                 authorityDrawableSectionKeys
         );
-        foregroundSectionEpoch.captureSuccessorGeneration(latestRendererView.get());
+        foregroundSectionEpoch.captureSuccessorGeneration(publicationState.latestRendererView());
         visiblePublishTiming.epochMicros += elapsedMicros(stageStartNanos);
         stageStartNanos = System.nanoTime();
         Set<SectionKey> retainedSourceSections = foregroundSectionEpoch.retainedSourceSectionKeys(
@@ -1528,7 +1523,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
         stageStartNanos = System.nanoTime();
         dumpCausalityOnCommittedFrontDivergence(stableCoverageKeys.size());
         takeoverTelemetry.observeForegroundEpoch(
-                latestRendererView.get().revision(),
+                publicationState.latestRendererView().revision(),
                 foregroundSectionEpoch.frozenSectionKeys()
         );
         visiblePublishTiming.loadingMicros += elapsedMicros(stageStartNanos);
@@ -1645,7 +1640,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
         if (now < due || !nextSuccessorEvidenceLogNanos.compareAndSet(due, now + 1_000_000_000L)) {
             return;
         }
-        RendererViewState minecraftView = latestRendererView.get();
+        RendererViewState minecraftView = publicationState.latestRendererView();
         PackedSectionMembership visible = minecraftView.visibleSectionMembership();
         Set<SectionKey> committed = foregroundSectionEpoch.committedFrontSectionKeys();
         Set<SectionKey> priority = foregroundSectionEpoch.bootstrapPrioritySectionKeys(false);
@@ -1749,7 +1744,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
      * so normal accepted frames do not allocate this diagnostic payload.
      */
     private String takeoverAdmissionSummary() {
-        RendererViewState minecraftView = latestRendererView.get();
+        RendererViewState minecraftView = publicationState.latestRendererView();
         RendererUpdateLoop.BacklogSnapshot backlog = rendererBacklogSnapshot();
         NativeTerrainOwnership ownership = rtCore.nativeTerrainOwnership();
         RtForegroundSectionEpoch.CommittedFrontDiagnostic committed = foregroundSectionEpoch.committedFrontDiagnostic();
@@ -1775,7 +1770,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
     }
 
     private void acceptRtAuthoritativeBuildView() {
-        RendererViewState currentView = latestRendererView.get();
+        RendererViewState currentView = publicationState.latestRendererView();
         boolean firstWorldFrontCommitted = renderReplacementHasCommittedFrame();
         refreshSuccessorTopology();
         /*
