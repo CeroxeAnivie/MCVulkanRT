@@ -1,8 +1,10 @@
 package top.ceroxe.mcvulkanrt.renderer.presentation;
 
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtSceneCausalityRecorder;
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtFirstFrontCausalityRecorder;
+import top.ceroxe.mcvulkanrt.renderer.diagnostics.RtSceneCausalityRecorder;
+import top.ceroxe.mcvulkanrt.renderer.diagnostics.RtFirstFrontCausalityRecorder;
 import top.ceroxe.mcvulkanrt.renderer.RendererCore;
+import top.ceroxe.mcvulkanrt.renderer.RendererCausalityEvidence;
+import top.ceroxe.mcvulkanrt.renderer.RtCausalitySink;
 import com.mojang.blaze3d.GpuFormat;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.pipeline.TextureTarget;
@@ -582,6 +584,17 @@ public final class RtPresentationBridge implements AutoCloseable {
                     requiredSharedFrameSequence,
                     foregroundEpochCompatible ? 1 : 0
             );
+            RtSceneCausalityRecorder.recordFrameCausality(
+                    RtSceneCausalityRecorder.SHARED_EXPORTED,
+                    sharedImage.causality(),
+                    new RendererCausalityEvidence(
+                            expectedFrameStateSequence,
+                            requiredSharedFrameSequence,
+                            foregroundEpochCompatible
+                                    ? RtCausalitySink.Reason.NONE
+                                    : RtCausalitySink.Reason.VISUAL_GATE
+                    )
+            );
             if (!sharedFramePresentable(
                     sharedImage.frameStateSequence(),
                     expectedFrameStateSequence,
@@ -721,6 +734,7 @@ public final class RtPresentationBridge implements AutoCloseable {
                 0
         );
         RtSceneCausalityRecorder.recordPresent(
+                sharedImage.causality(),
                 sharedImage.frameStateSequence(),
                 sharedImage.vulkanImage(),
                 RtSceneCausalityRecorder.REASON_NONE

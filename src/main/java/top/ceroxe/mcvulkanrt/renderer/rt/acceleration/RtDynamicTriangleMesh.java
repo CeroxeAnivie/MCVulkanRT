@@ -1,6 +1,6 @@
 package top.ceroxe.mcvulkanrt.renderer.rt.acceleration;
 
-import top.ceroxe.mcvulkanrt.diagnostics.RtMaterialDiagnostics;
+import top.ceroxe.mcvulkanrt.renderer.RtMaterialTelemetrySink;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAsset;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAssetIdAllocator;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
@@ -60,7 +60,8 @@ public final class RtDynamicTriangleMesh {
             float[] vertexPositions,
             int[] indices,
             RtSceneMaterialTable.SectionMaterial material,
-            int primitiveCount
+            int primitiveCount,
+            RtMaterialTelemetrySink materialTelemetry
     ) {
         if (assetId < 0L) {
             throw new IllegalArgumentException("dynamic mesh asset id must not be negative");
@@ -92,7 +93,7 @@ public final class RtDynamicTriangleMesh {
             throw new IllegalArgumentException("dynamic mesh primitive count must be positive");
         }
         this.primitiveCount = primitiveCount;
-        RtMaterialDiagnostics.dynamicMeshBuilt(
+        Objects.requireNonNull(materialTelemetry, "materialTelemetry").dynamicMeshBuilt(
                 assetId == 0L ? "sceneBatch" : "asset",
                 assetId,
                 revision,
@@ -107,6 +108,13 @@ public final class RtDynamicTriangleMesh {
     }
 
     public static RtDynamicTriangleMesh fromScene(DynamicRenderScene scene) {
+        return fromScene(scene, RtMaterialTelemetrySink.NOOP);
+    }
+
+    static RtDynamicTriangleMesh fromScene(
+            DynamicRenderScene scene,
+            RtMaterialTelemetrySink materialTelemetry
+    ) {
         Objects.requireNonNull(scene, "scene");
         if (scene.revision() <= 0L) {
             throw new IllegalArgumentException("dynamic scene geometry requires a positive revision");
@@ -124,7 +132,7 @@ public final class RtDynamicTriangleMesh {
         MeshBuilder builder = new MeshBuilder(
                 scene.revision(),
                 tlasPrimitiveCount,
-                RtMaterialDiagnostics.dynamicMaterialDiagnosticsEnabled()
+                materialTelemetry
         );
         for (DynamicRenderScene.DynamicPrimitive primitive : scene.primitives()) {
             if (primitive.usesTlasGeometry() && primitive.meshInstance() == null) {
@@ -135,6 +143,13 @@ public final class RtDynamicTriangleMesh {
     }
 
     static RtDynamicTriangleMesh fromAsset(DynamicMeshAsset asset) {
+        return fromAsset(asset, RtMaterialTelemetrySink.NOOP);
+    }
+
+    static RtDynamicTriangleMesh fromAsset(
+            DynamicMeshAsset asset,
+            RtMaterialTelemetrySink materialTelemetry
+    ) {
         Objects.requireNonNull(asset, "asset");
         DynamicMeshInstance instance = new DynamicMeshInstance(
                 asset,
@@ -146,8 +161,9 @@ public final class RtDynamicTriangleMesh {
                 asset.revision(),
                 asset.vertexPositions(),
                 asset.indices(),
-                materialFor(asset, instance.faceMaterials(), 0x00F000F0, asset.id()),
-                1
+                materialFor(asset, instance.faceMaterials(), 0x00F000F0, asset.id(), materialTelemetry),
+                1,
+                materialTelemetry
         );
     }
 
@@ -258,21 +274,37 @@ public final class RtDynamicTriangleMesh {
     }
 
     static RtSceneMaterialTable.SectionMaterial materialFor(DynamicRenderScene.DynamicPrimitive primitive) {
+        return materialFor(primitive, RtMaterialTelemetrySink.NOOP);
+    }
+
+    static RtSceneMaterialTable.SectionMaterial materialFor(
+            DynamicRenderScene.DynamicPrimitive primitive,
+            RtMaterialTelemetrySink materialTelemetry
+    ) {
         Objects.requireNonNull(primitive, "primitive");
         DynamicMeshInstance instance = Objects.requireNonNull(
                 primitive.meshInstance(),
                 "primitive.meshInstance"
         );
-        return materialFor(instance.asset(), instance.faceMaterials(), primitive.packedLight(), primitive.id());
+        return materialFor(instance.asset(), instance.faceMaterials(), primitive.packedLight(), primitive.id(),
+                materialTelemetry);
     }
 
     static RtSceneMaterialTable.SectionMaterial materialFor(DynamicRenderScene.DynamicModelInstance instance) {
+        return materialFor(instance, RtMaterialTelemetrySink.NOOP);
+    }
+
+    static RtSceneMaterialTable.SectionMaterial materialFor(
+            DynamicRenderScene.DynamicModelInstance instance,
+            RtMaterialTelemetrySink materialTelemetry
+    ) {
         Objects.requireNonNull(instance, "instance");
         return materialFor(
                 instance.asset(),
                 instance.faceMaterials(),
                 instance.packedLight(),
-                instance.id()
+                instance.id(),
+                materialTelemetry
         );
     }
 
@@ -325,6 +357,7 @@ public final class RtDynamicTriangleMesh {
         private final List<Float> vertices;
         private final List<Integer> indices;
         private final List<Integer> faceRecords;
+        private final RtMaterialTelemetrySink materialTelemetry;
         private final boolean diagnosticsEnabled;
         private int texturedFaces;
         private int minimumTextureId = Integer.MAX_VALUE;
@@ -332,10 +365,11 @@ public final class RtDynamicTriangleMesh {
         private int textureSignature = 1;
         private int materialSignature = 1;
 
-        private MeshBuilder(long revision, int primitiveCount, boolean diagnosticsEnabled) {
+        private MeshBuilder(long revision, int primitiveCount, RtMaterialTelemetrySink materialTelemetry) {
             this.revision = revision;
             this.primitiveCount = primitiveCount;
-            this.diagnosticsEnabled = diagnosticsEnabled;
+            this.materialTelemetry = Objects.requireNonNull(materialTelemetry, "materialTelemetry");
+            this.diagnosticsEnabled = materialTelemetry.dynamicMaterialDiagnosticsEnabled();
             this.vertices = new ArrayList<>(primitiveCount * 6 * VERTICES_PER_FACE * COMPONENTS_PER_VERTEX);
             this.indices = new ArrayList<>(primitiveCount * 6 * INDICES_PER_FACE);
             this.faceRecords = new ArrayList<>(primitiveCount * 6 * INTS_PER_FACE_RECORD);
@@ -513,7 +547,7 @@ public final class RtDynamicTriangleMesh {
             RtSceneMaterialTable.SectionMaterial packedMaterial =
                     new RtSceneMaterialTable.SectionMaterial(packedFaceRecords);
             if (diagnosticsEnabled) {
-                RtMaterialDiagnostics.dynamicMeshMaterialPacked(
+                materialTelemetry.dynamicMeshMaterialPacked(
                         "sceneBatch",
                         0L,
                         revision,
@@ -538,7 +572,8 @@ public final class RtDynamicTriangleMesh {
                     packedVertices,
                     packedIndices,
                     packedMaterial,
-                    primitiveCount
+                    primitiveCount,
+                    materialTelemetry
             );
         }
     }
@@ -574,14 +609,16 @@ public final class RtDynamicTriangleMesh {
             DynamicMeshAsset asset,
             List<DynamicMeshInstance.FaceMaterial> faceMaterials,
             int packedLight,
-            long primitiveId
+            long primitiveId,
+            RtMaterialTelemetrySink materialTelemetry
     ) {
         Objects.requireNonNull(asset, "asset");
         List<DynamicMeshInstance.FaceMaterial> materials = Objects.requireNonNull(faceMaterials, "faceMaterials");
         if (materials.size() != asset.faceCount()) {
             throw new IllegalArgumentException("dynamic mesh material count must match asset face count");
         }
-        boolean diagnosticsEnabled = RtMaterialDiagnostics.dynamicMaterialDiagnosticsEnabled();
+        Objects.requireNonNull(materialTelemetry, "materialTelemetry");
+        boolean diagnosticsEnabled = materialTelemetry.dynamicMaterialDiagnosticsEnabled();
         int[] faceRecords = new int[Math.multiplyExact(asset.faceCount(), INTS_PER_FACE_RECORD)];
         int texturedFaces = 0;
         int tintedFaces = 0;
@@ -685,7 +722,7 @@ public final class RtDynamicTriangleMesh {
         }
         RtSceneMaterialTable.SectionMaterial packedMaterial = new RtSceneMaterialTable.SectionMaterial(faceRecords);
         if (diagnosticsEnabled) {
-            RtMaterialDiagnostics.dynamicMeshMaterialPacked(
+            materialTelemetry.dynamicMeshMaterialPacked(
                     "assetInstance",
                     asset.id(),
                     asset.revision(),

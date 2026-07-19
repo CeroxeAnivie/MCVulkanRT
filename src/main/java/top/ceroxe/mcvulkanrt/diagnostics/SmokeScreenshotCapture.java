@@ -12,7 +12,7 @@ import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.renderer.RendererCore;
 import top.ceroxe.mcvulkanrt.renderer.RendererDiagnosticSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.presentation.RtPresentationBridge;
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtSceneCausalityRecorder;
+import top.ceroxe.mcvulkanrt.renderer.diagnostics.RtSceneCausalityRecorder;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;

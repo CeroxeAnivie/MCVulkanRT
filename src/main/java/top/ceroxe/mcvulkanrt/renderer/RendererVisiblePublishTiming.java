@@ -1,6 +1,6 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverTimeline;
+import top.ceroxe.mcvulkanrt.renderer.diagnostics.RtTakeoverTimeline;
 import top.ceroxe.mcvulkanrt.renderer.presentation.RtStableSceneCoverage;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 

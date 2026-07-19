@@ -1,7 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverTimeline;
+import top.ceroxe.mcvulkanrt.renderer.diagnostics.RtTakeoverTimeline;
 
 import java.util.Arrays;
 import java.util.Map;

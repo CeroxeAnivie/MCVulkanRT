@@ -4,10 +4,14 @@ import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameCommitPlan;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameSubmission;
+import top.ceroxe.mcvulkanrt.renderer.RendererForegroundWork;
 import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
+import top.ceroxe.mcvulkanrt.renderer.RendererRtDiagnostics;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.rt.RtSceneReadiness;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtResourceScope;
+import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.NativeTerrainOwnership;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.VulkanRtDeviceContext;
 import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtFrameSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtGBufferSnapshot;
@@ -62,7 +66,13 @@ public final class GuardedRtCore implements RtCore {
     }
 
     public static GuardedRtCore production() {
-        return new GuardedRtCore(VulkanRtDeviceContext::open);
+        return production(RendererRtDiagnostics.noop());
+    }
+
+    public static GuardedRtCore production(RendererRtDiagnostics diagnostics) {
+        RendererRtDiagnostics immutableDiagnostics = Objects.requireNonNull(diagnostics, "diagnostics");
+        return new GuardedRtCore((capability, scope) ->
+                VulkanRtDeviceContext.open(capability, scope, immutableDiagnostics));
     }
 
     /**
@@ -72,7 +82,11 @@ public final class GuardedRtCore implements RtCore {
      * device to borrow and therefore own their complete test device lifetime.
      */
     public static GuardedRtCore isolatedHardwareTest() {
-        return new GuardedRtCore(VulkanRtDeviceContext::openIndependentUnsafe);
+        return new GuardedRtCore((capability, scope) -> VulkanRtDeviceContext.openIndependentUnsafe(
+                capability,
+                scope,
+                RendererRtDiagnostics.noop()
+        ));
     }
 
     public GuardedRtCore(NativeBackendFactory nativeBackendFactory) {
@@ -99,7 +113,7 @@ public final class GuardedRtCore implements RtCore {
         try {
             NativeBackend openedBackend = nativeBackendFactory.open(capability, resourceScope);
             NativeViewAdmission viewAdmission = latestViewAdmission.get();
-            openedBackend.acceptViewState(viewAdmission.viewState(), viewAdmission.retainedPresentationSections());
+            openedBackend.acceptForegroundWork(viewAdmission.work());
             nativeBackend.set(Objects.requireNonNull(openedBackend, "openedBackend"));
             backendSummary.set(openedBackend.summary());
             sceneReadiness.set(openedBackend.sceneReadiness());
@@ -130,33 +144,40 @@ public final class GuardedRtCore implements RtCore {
             RendererViewState viewState,
             Set<SectionKey> retainedPresentationSections
     ) {
-        RendererViewState immutableView = Objects.requireNonNull(viewState, "viewState");
-        Set<SectionKey> immutableRetainedSections = Set.copyOf(Objects.requireNonNull(
-                retainedPresentationSections,
-                "retainedPresentationSections"
-        ));
-        latestViewAdmission.set(new NativeViewAdmission(immutableView, immutableRetainedSections));
+        acceptForegroundWork(RendererForegroundWork.untraced(viewState, retainedPresentationSections));
+    }
+
+    @Override
+    public void acceptForegroundWork(RendererForegroundWork work) {
+        RendererForegroundWork immutableWork = Objects.requireNonNull(work, "work");
+        latestViewAdmission.set(new NativeViewAdmission(immutableWork));
         if (state.get() != State.READY_FOR_SCENE_UPDATES) {
             return;
         }
         try {
-            nativeBackend.get().acceptViewState(immutableView, immutableRetainedSections);
+            nativeBackend.get().acceptForegroundWork(immutableWork);
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
-            recordFailure(FailureKind.CONTROL_PATH, "acceptViewState", ex);
+            recordFailure(FailureKind.CONTROL_PATH, "acceptForegroundWork", ex);
             throw ex;
         }
     }
 
     @Override
     public void acceptFrameUpdate(RendererFrameUpdate update) {
-        Objects.requireNonNull(update, "update");
+        acceptFrameSubmission(RendererFrameSubmission.untraced(update));
+    }
+
+    @Override
+    public void acceptFrameSubmission(RendererFrameSubmission submission) {
+        Objects.requireNonNull(submission, "submission");
+        RendererFrameUpdate update = submission.update();
         if (state.get() != State.READY_FOR_SCENE_UPDATES) {
             return;
         }
 
         try {
             NativeBackend backend = nativeBackend.get();
-            backend.acceptFrameUpdate(update);
+            backend.acceptFrameSubmission(submission);
             latestFrameSnapshot.set(backend.latestFrameSnapshot());
             runtimeActivity.set(backend.runtimeActivity());
             sceneReadiness.set(backend.sceneReadiness());
@@ -438,6 +459,33 @@ public final class GuardedRtCore implements RtCore {
     }
 
     @Override
+    public SectionGenerationState sectionGenerationState(SectionKey key) {
+        Objects.requireNonNull(key, "key");
+        if (state.get() != State.READY_FOR_SCENE_UPDATES) {
+            return SectionGenerationState.unavailable(key);
+        }
+        try {
+            return nativeBackend.get().sectionGenerationState(key);
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            recordFailure(FailureKind.OBSERVATION, "sectionGenerationState", ex);
+            return SectionGenerationState.unavailable(key);
+        }
+    }
+
+    @Override
+    public DynamicEntityGenerationState dynamicEntityGenerationState(long entityId) {
+        if (state.get() != State.READY_FOR_SCENE_UPDATES) {
+            return DynamicEntityGenerationState.unavailable(entityId);
+        }
+        try {
+            return nativeBackend.get().dynamicEntityGenerationState(entityId);
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            recordFailure(FailureKind.OBSERVATION, "dynamicEntityGenerationState", ex);
+            return DynamicEntityGenerationState.unavailable(entityId);
+        }
+    }
+
+    @Override
     public ScenePublicationState scenePublicationState() {
         if (state.get() != State.READY_FOR_SCENE_UPDATES) {
             return ScenePublicationState.unavailable();
@@ -460,6 +508,19 @@ public final class GuardedRtCore implements RtCore {
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             recordFailure(FailureKind.OBSERVATION, "nativeTerrainOwnership", ex);
             return NativeTerrainOwnership.unavailable();
+        }
+    }
+
+    @Override
+    public long nativeTerrainOwnershipGeneration() {
+        if (state.get() != State.READY_FOR_SCENE_UPDATES) {
+            return -1L;
+        }
+        try {
+            return nativeBackend.get().nativeTerrainOwnershipGeneration();
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            recordFailure(FailureKind.OBSERVATION, "nativeTerrainOwnershipGeneration", ex);
+            return -1L;
         }
     }
 
@@ -594,20 +655,16 @@ public final class GuardedRtCore implements RtCore {
         }
     }
 
-    private record NativeViewAdmission(
-            RendererViewState viewState,
-            Set<SectionKey> retainedPresentationSections
-    ) {
+    private record NativeViewAdmission(RendererForegroundWork work) {
         private NativeViewAdmission {
-            viewState = Objects.requireNonNull(viewState, "viewState");
-            retainedPresentationSections = Set.copyOf(Objects.requireNonNull(
-                    retainedPresentationSections,
-                    "retainedPresentationSections"
-            ));
+            work = Objects.requireNonNull(work, "work");
         }
 
         private static NativeViewAdmission empty() {
-            return new NativeViewAdmission(RendererViewState.allResident(), Set.of());
+            return new NativeViewAdmission(RendererForegroundWork.untraced(
+                    RendererViewState.allResident(),
+                    Set.of()
+            ));
         }
     }
 
@@ -647,7 +704,16 @@ public final class GuardedRtCore implements RtCore {
             Objects.requireNonNull(retainedPresentationSections, "retainedPresentationSections");
         }
 
+        default void acceptForegroundWork(RendererForegroundWork work) {
+            Objects.requireNonNull(work, "work");
+            acceptViewState(work.viewState(), work.retainedPresentationSectionKeys());
+        }
+
         void acceptFrameUpdate(RendererFrameUpdate update);
+
+        default void acceptFrameSubmission(RendererFrameSubmission submission) {
+            acceptFrameUpdate(Objects.requireNonNull(submission, "submission").update());
+        }
 
         default RtFrameSnapshot latestFrameSnapshot() {
             return null;
@@ -734,12 +800,24 @@ public final class GuardedRtCore implements RtCore {
             return DynamicGenerationState.unavailable();
         }
 
+        default SectionGenerationState sectionGenerationState(SectionKey key) {
+            return SectionGenerationState.unavailable(Objects.requireNonNull(key, "key"));
+        }
+
+        default DynamicEntityGenerationState dynamicEntityGenerationState(long entityId) {
+            return DynamicEntityGenerationState.unavailable(entityId);
+        }
+
         default ScenePublicationState scenePublicationState() {
             return ScenePublicationState.unavailable();
         }
 
         default NativeTerrainOwnership nativeTerrainOwnership() {
             return NativeTerrainOwnership.unavailable();
+        }
+
+        default long nativeTerrainOwnershipGeneration() {
+            return -1L;
         }
 
         default RtSceneReadiness sceneReadiness() {

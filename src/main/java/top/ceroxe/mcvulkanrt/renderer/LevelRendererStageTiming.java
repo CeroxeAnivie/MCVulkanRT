@@ -1,6 +1,6 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverTimeline;
+import top.ceroxe.mcvulkanrt.renderer.diagnostics.RtTakeoverTimeline;
 
 /** Low-overhead smoke ledger for Minecraft's LevelRenderer.render call chain. */
 public final class LevelRendererStageTiming {

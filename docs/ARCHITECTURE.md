@@ -48,12 +48,70 @@ Fabric Loader entrypoint
 ```text
 Minecraft observation fact
   -> RendererUpdateLoop drains immutable RendererFrameUpdate
-  -> RendererFrameTransactionExecutor(traceId, source, frame sequence)
-  -> RtCore accepts or rejects exactly once
+  -> RendererFrameTransactionExecutor creates RendererFrameSubmission
+  -> RendererFrameCausality(traceId, source, frame sequence)
+  -> RtCore accepts or rejects the explicit submission exactly once
+  -> section/entity admission -> CPU/GPU build -> BLAS -> TLAS
   -> RtCore.ScenePublicationState(resource epoch)
        publication generation + descriptor generation + world TLAS revision
   -> RT dispatch / completed shared frame / presentation
 ```
+
+The causality contract is value-based, not thread-based. Production code must
+never recover a trace from `ThreadLocal` state or attribute an asynchronous
+completion to the frame that happened to poll it. Section revisions and section
+causalities share one `PackedSectionMembership` identity through BLAS, world TLAS,
+and scene publication. Dynamic assets retain their own admission identity through
+queue, pending BLAS, active BLAS, dynamic TLAS, and publication generations.
+
+`renderer.diagnostics` owns the cross-layer JFR/causality recorders. The RT layer
+may publish renderer-neutral diagnostic facts, but it cannot depend on
+`renderer.orchestration.takeover`; the static architecture self-test enforces the
+direction. Debug queries expose observed/queued/pending/active/bound/publication
+generations directly, so smoke and JFR verify ownership instead of being the only
+way to infer it.
+
+The query boundary is retained-generation aware. A section or entity may already
+have left the mutable cache while an older descriptor-visible publication is still
+presented; `sectionDebugState`, `entityDebugState`, and `publicationDebugState`
+report that state explicitly instead of treating it as absent. `causalityTrace`
+uses a bounded trace-id index and never grants access to recorder or native owner
+state. Typed generation JFR traversal is guarded by the recorder enable flag, so
+normal rendering does not enumerate world sections or dynamic entities for
+diagnostics.
+
+### Terrain successor work ownership
+
+`authoritativeForegroundSectionKeys` is desired coverage, not lifecycle ownership.
+Only source, queued, recording, GPU-in-flight, active, and bound stages make
+`NativeTerrainOwnership.ownsSection` true. `RtSectionBlasCache` separately owns a
+durable `requiredForegroundWork` ledger for authoritative members whose active BLAS
+does not match the desired content revision. Every frame-budget pass re-admits a
+ledger member from its immutable source mesh when bounded-queue eviction left it
+without queue or async ownership. This prevents one lost foreground section from
+permanently blocking an atomic world successor.
+
+Renderer backfill may use authority identity as a fast-path only after all requested
+members have real lifecycle ownership. Equal authority identity alone is never
+proof of work ownership.
+
+### Client / world / WSI lifecycle generations
+
+Minecraft 26.2 does not route teardown back through `setLevel`: `disconnect(...)`
+and `clearClientLevel(...)` assign `level = null` directly. `MinecraftMixin`
+therefore maps world install, both teardown paths, and final client close onto
+the explicit `RendererClientLifecycle` boundary. World install selects a new
+`SectionSourcePageCache` world identity and clears only model-derived material
+caches. Client-level teardown additionally replaces the complete WSI lifecycle
+generation. Final client close performs the same reset and closes `RendererCore`
+before Minecraft destroys its Vulkan surface/backend.
+
+The WSI mailbox transfers a strongly typed `(lifecycleGeneration,
+frameStateSequence)` token to the asynchronous present worker. A completion from
+a retired generation is rejected instead of being counted in the new world's
+visible frame rate. Material extractor mutable state is grouped under one
+`MaterialCacheOwner`; stable copied texture slots remain catalog-owned, while
+world-dependent model selections/publications are invalidated together.
 
 `RendererFrameEndCoordinator` owns the steady-state pass order:
 `telemetry -> capability handoff -> scene drain -> admission -> retention -> bounded backfill -> diagnostics`.
@@ -76,10 +134,14 @@ preparation to steady-state mode instead of accidentally re-enabling bootstrap a
 - JFR `RendererFrameTransaction` 保留 trace、source、admission、backlog 和 resource epoch。
   smoke 分析器必须报告 trace gap、accepted/rejected 数以及 JFR data loss，缺失证据不得被
   解释为 renderer 空闲。
-- Native admission 在 render owner thread 上通过 `RtFrameTraceContext` 把 transaction trace
-  传播到 `ScenePublication` 与 `RtCausality`。它只覆盖同步的 `RtCore.acceptFrameUpdate` 调用；
-  异步 CPU/BLAS worker 必须继续使用 section generation/content revision，不能借用 frame trace
-  假装拥有同一线程的 publication 因果关系。
+
+`PackedSectionMembership` 是公开的不可变 facade，但不再同时拥有所有内部算法。其
+package-private owner 分工为 `PackedSectionCanonicalOrder`（canonical x-slice 与 SectionKey
+身份复用）、`PackedSectionIndex`（固定深度 radix membership/COW page）、
+`PackedSectionColumnIndex`（chunk-column COW directory）、`PackedSectionTransition`
+（entered/exited/predecessor 事实）和 `PackedSectionViews`（不可变集合/map adapters）。
+这些 owner 共享同一 facade publication 的 canonical identity；任何 owner 都不得复制完整
+section set 或独立推断 transition。
 
 - Minecraft hook 层只负责观察和翻译游戏状态。
 - Renderer core 负责 renderer 生命周期，不直接依赖具体 hook。
@@ -125,6 +187,10 @@ preparation to steady-state mode instead of accidentally re-enabling bootstrap a
 
 ```text
 net.minecraft.client.Minecraft.renderFrame(boolean)
+net.minecraft.client.Minecraft.setLevel(ClientLevel)
+net.minecraft.client.Minecraft.disconnect(Screen, boolean, boolean)
+net.minecraft.client.Minecraft.clearClientLevel(Screen)
+net.minecraft.client.Minecraft.close()
 net.minecraft.client.renderer.GameRenderer.renderLevel(DeltaTracker)
 net.minecraft.client.renderer.LevelRenderer.render(...)
 net.minecraft.client.multiplayer.ClientLevel.setSectionDirtyWithNeighbors(int, int, int)
@@ -134,7 +200,9 @@ net.minecraft.world.level.chunk.LevelChunk.setBlockState(...)
 net.minecraft.world.level.chunk.LevelChunk.replaceWithPacketData(...)
 ```
 
-这些签名已被运行时 `HookSignatureAudit` 固化为启动审计。第一阶段 Mixin 只做观测，不接管渲染、不取消原方法、不创建 Vulkan resource。
+这些签名已被运行时 `HookSignatureAudit` 固化为启动审计。生命周期 Mixin 只发布
+world/client reset 并在最终 close 释放 renderer owner；渲染替换仍由显式 capability、scene
+readiness 与 presentation gate 决定。
 
 当前事件流：
 

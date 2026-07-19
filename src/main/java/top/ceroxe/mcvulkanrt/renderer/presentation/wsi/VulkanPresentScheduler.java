@@ -73,7 +73,7 @@ public final class VulkanPresentScheduler {
          * into the no-image frame that the RT transaction understands.
          */
         if (!MinecraftFramePacingPolicy.asyncVulkanPresentEnabled()
-                || !MCVulkanRT.observation().hasCommittedRenderReplacementFrame()) {
+                || !MCVulkanRT.rendererQueries().hasCommittedRenderReplacementFrame()) {
             return false;
         }
         try {
@@ -81,10 +81,11 @@ public final class VulkanPresentScheduler {
             synchronized (LOCK) {
                 scheduler = SCHEDULERS.computeIfAbsent(surface, Scheduler::create);
             }
-            long stagedVisualSequence = VulkanSurfaceFrameTransaction.stagedVisualSequence();
-            boolean enqueued = scheduler.enqueue(stagedVisualSequence);
-            if (enqueued) {
-                VulkanSurfaceFrameTransaction.markStagedVisualSequenceQueued(stagedVisualSequence);
+            VulkanSurfaceFrameTransaction.QueuedVisualToken stagedVisualToken =
+                    VulkanSurfaceFrameTransaction.stagedVisualToken();
+            boolean enqueued = scheduler.enqueue(stagedVisualToken);
+            if (enqueued && stagedVisualToken != null) {
+                VulkanSurfaceFrameTransaction.markStagedVisualTokenQueued(stagedVisualToken);
             }
             return enqueued;
         } catch (RuntimeException | LinkageError exception) {
@@ -239,7 +240,7 @@ public final class VulkanPresentScheduler {
             return new Scheduler(surface, dedicatedQueue, semaphores.length);
         }
 
-        boolean enqueue(long stagedVisualSequence) {
+        boolean enqueue(VulkanSurfaceFrameTransaction.QueuedVisualToken stagedVisualToken) {
             if (!accepting.get() || closed.get()) {
                 return false;
             }
@@ -264,7 +265,7 @@ public final class VulkanPresentScheduler {
                     swapchain,
                     imageIndex,
                     semaphores[imageIndex],
-                    stagedVisualSequence
+                    stagedVisualToken
             );
             if (!pending.offer(token)) {
                 imageLedger.reacquireImage(imageIndex);
@@ -368,7 +369,7 @@ public final class VulkanPresentScheduler {
                     } else if (result != VK10.VK_SUCCESS) {
                         throw new IllegalStateException("vkQueuePresentKHR failed with VkResult=" + result);
                     }
-                    confirmVisualPresentationForResult(result, token.visualSequence());
+                    confirmVisualPresentationForResult(result, token.visualToken());
                 } catch (RuntimeException | LinkageError exception) {
                     failures.incrementAndGet();
                     publishSurfaceFailure("async present failure: " + exception.getMessage());
@@ -432,10 +433,26 @@ public final class VulkanPresentScheduler {
     }
 
     static boolean confirmVisualPresentationForResult(int result, long visualSequence) {
+        if (visualSequence < 0L) {
+            return false;
+        }
+        return confirmVisualPresentationForResult(
+                result,
+                new VulkanSurfaceFrameTransaction.QueuedVisualToken(
+                        VulkanSurfaceFrameTransaction.wsiVisualProgressSnapshot().lifecycleGeneration(),
+                        visualSequence
+                )
+        );
+    }
+
+    private static boolean confirmVisualPresentationForResult(
+            int result,
+            VulkanSurfaceFrameTransaction.QueuedVisualToken visualToken
+    ) {
         if (result != VK10.VK_SUCCESS && result != KHRSwapchain.VK_SUBOPTIMAL_KHR) {
             return false;
         }
-        return VulkanSurfaceFrameTransaction.confirmQueuedWsiPresentation(visualSequence);
+        return VulkanSurfaceFrameTransaction.confirmQueuedWsiPresentation(visualToken);
     }
 
     private record PresentToken(
@@ -443,11 +460,10 @@ public final class VulkanPresentScheduler {
             long swapchain,
             int imageIndex,
             long waitSemaphore,
-            long visualSequence
+            VulkanSurfaceFrameTransaction.QueuedVisualToken visualToken
     ) {
         private PresentToken {
-            if (sequence <= 0L || swapchain == 0L || imageIndex < 0 || waitSemaphore == 0L
-                    || visualSequence < -1L) {
+            if (sequence <= 0L || swapchain == 0L || imageIndex < 0 || waitSemaphore == 0L) {
                 throw new IllegalArgumentException("invalid Vulkan present token");
             }
         }

@@ -2,7 +2,7 @@ package top.ceroxe.mcvulkanrt.renderer.presentation.wsi;
 
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftFramePacingPolicy;
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverTimeline;
+import top.ceroxe.mcvulkanrt.renderer.diagnostics.RtTakeoverTimeline;
 import top.ceroxe.mcvulkanrt.renderer.presentation.VisualPresentedFrameRate;
 
 import java.util.concurrent.atomic.AtomicLong;
@@ -19,40 +19,23 @@ import java.util.concurrent.atomic.AtomicLong;
  * the swapchain, its semaphores, or its present call.</p>
  */
 public final class VulkanSurfaceFrameTransaction {
-    private static final ThreadLocal<FrameState> CURRENT = ThreadLocal.withInitial(FrameState::new);
     private static final long WINDOW_NANOS = 1_000_000_000L;
-    private static volatile VisualPresentedFrameRate wsiConfirmedFrameRate = new VisualPresentedFrameRate();
-    private static final AtomicLong wsiQueuedVisualSequences = new AtomicLong();
-    private static final AtomicLong wsiConfirmedVisualSequences = new AtomicLong();
-    private static final AtomicLong highestQueuedOrConfirmedVisualSequence = new AtomicLong(-1L);
-
-    private static long originNanos;
-    private static long windowStartNanos;
-    private static long deferredInitialAcquires;
-    private static long immediateInitialAcquires;
-    private static long lateAcquireAttempts;
-    private static long lateAcquireSuccesses;
-    private static long lateAcquireFailures;
-    private static long lateAcquireUnavailableImages;
-    private static long nonBlockingAcquireTotalNanos;
-    private static long nonBlockingAcquireMaxNanos;
-    private static long nonBlockingAcquireNonReadyResults;
-    private static long nonBlockingAcquireUnexpectedResults;
-    private static long alreadyAcquiredLateBoundaries;
-    private static long abandonedDeferredFrames;
+    private static final AtomicLong NEXT_LIFECYCLE_GENERATION = new AtomicLong();
+    private static volatile LifecycleState lifecycle = new LifecycleState(0L);
 
     private VulkanSurfaceFrameTransaction() {
     }
 
     public static void beginFrame() {
-        FrameState state = CURRENT.get();
+        LifecycleState owner = lifecycle;
+        FrameState state = owner.current.get();
         if (state.deferred) {
-            abandonedDeferredFrames++;
+            owner.abandonedDeferredFrames++;
         }
         state.deferred = false;
         state.lateAcquireSucceeded = false;
         state.imageUnavailable = false;
-        state.stagedVisualSequence = -1L;
+        state.stagedVisualToken = null;
     }
 
     /**
@@ -65,86 +48,93 @@ public final class VulkanSurfaceFrameTransaction {
         if (frameStateSequence < 0L) {
             throw new IllegalArgumentException("staged visual sequence must not be negative");
         }
-        if (frameStateSequence <= highestQueuedOrConfirmedVisualSequence.get()) {
+        LifecycleState owner = lifecycle;
+        if (frameStateSequence <= owner.highestQueuedOrConfirmedVisualSequence.get()) {
             return false;
         }
-        FrameState state = CURRENT.get();
-        state.stagedVisualSequence = Math.max(state.stagedVisualSequence, frameStateSequence);
-        return state.stagedVisualSequence == frameStateSequence;
+        FrameState state = owner.current.get();
+        QueuedVisualToken current = state.stagedVisualToken;
+        if (current == null || frameStateSequence > current.frameStateSequence()) {
+            state.stagedVisualToken = new QueuedVisualToken(owner.generation, frameStateSequence);
+        }
+        return state.stagedVisualToken.frameStateSequence() == frameStateSequence;
     }
 
-    /** Returns the staged sequence without transferring ownership. */
-    static long stagedVisualSequence() {
-        return CURRENT.get().stagedVisualSequence;
+    /** Returns the exact lifecycle-bound token without transferring ownership. */
+    static QueuedVisualToken stagedVisualToken() {
+        return lifecycle.current.get().stagedVisualToken;
     }
 
-    /** Transfers the exact staged sequence into a successfully queued async token. */
-    static void markStagedVisualSequenceQueued(long frameStateSequence) {
-        if (frameStateSequence < 0L) {
-            return;
+    /** Transfers a lifecycle-bound token only while its generation is still active. */
+    static void markStagedVisualTokenQueued(QueuedVisualToken token) {
+        LifecycleState owner = lifecycle;
+        if (token == null || token.lifecycleGeneration() != owner.generation) {
+            throw new IllegalStateException("async present attempted to queue a stale WSI lifecycle token");
         }
-        FrameState state = CURRENT.get();
-        if (state.stagedVisualSequence != frameStateSequence) {
-            throw new IllegalStateException(
-                    "async present did not transfer the current staged visual sequence"
-            );
+        FrameState state = owner.current.get();
+        if (!token.equals(state.stagedVisualToken)) {
+            throw new IllegalStateException("async present did not transfer the current staged visual token");
         }
-        state.stagedVisualSequence = -1L;
-        highestQueuedOrConfirmedVisualSequence.accumulateAndGet(frameStateSequence, Math::max);
-        wsiQueuedVisualSequences.incrementAndGet();
+        state.stagedVisualToken = null;
+        owner.highestQueuedOrConfirmedVisualSequence.accumulateAndGet(token.frameStateSequence(), Math::max);
+        owner.wsiQueuedVisualSequences.incrementAndGet();
     }
 
     /** Confirms the staged sequence only after Minecraft's synchronous WSI present returns. */
     public static boolean confirmSynchronousWsiPresentation() {
-        FrameState state = CURRENT.get();
-        long frameStateSequence = state.stagedVisualSequence;
-        state.stagedVisualSequence = -1L;
-        return confirmWsiPresentedSequence(frameStateSequence);
+        FrameState state = lifecycle.current.get();
+        QueuedVisualToken token = state.stagedVisualToken;
+        state.stagedVisualToken = null;
+        return confirmWsiPresentedToken(token);
     }
 
-    /** Confirms a sequence owned by an async present token after a successful VkResult. */
-    static boolean confirmQueuedWsiPresentation(long frameStateSequence) {
-        return confirmWsiPresentedSequence(frameStateSequence);
+    /** Confirms only tokens belonging to the currently active client generation. */
+    static boolean confirmQueuedWsiPresentation(QueuedVisualToken token) {
+        return confirmWsiPresentedToken(token);
     }
 
-    private static boolean confirmWsiPresentedSequence(long frameStateSequence) {
-        if (frameStateSequence < 0L) {
+    private static boolean confirmWsiPresentedToken(QueuedVisualToken token) {
+        LifecycleState owner = lifecycle;
+        if (token == null || token.lifecycleGeneration() != owner.generation) {
             return false;
         }
-        boolean advanced = wsiConfirmedFrameRate.recordFreshSharedPresentation(frameStateSequence);
+        boolean advanced = owner.wsiConfirmedFrameRate.recordFreshSharedPresentation(token.frameStateSequence());
         if (advanced) {
-            highestQueuedOrConfirmedVisualSequence.accumulateAndGet(frameStateSequence, Math::max);
-            wsiConfirmedVisualSequences.incrementAndGet();
+            owner.highestQueuedOrConfirmedVisualSequence.accumulateAndGet(token.frameStateSequence(), Math::max);
+            owner.wsiConfirmedVisualSequences.incrementAndGet();
         }
         return advanced;
     }
 
     /** Global WSI-confirmed progress shared by every presentation backend. */
     public static WsiVisualProgressSnapshot wsiVisualProgressSnapshot() {
+        LifecycleState owner = lifecycle;
         return new WsiVisualProgressSnapshot(
-                wsiConfirmedFrameRate.snapshot(),
-                wsiQueuedVisualSequences.get(),
-                wsiConfirmedVisualSequences.get()
+                owner.generation,
+                owner.wsiConfirmedFrameRate.snapshot(),
+                owner.wsiQueuedVisualSequences.get(),
+                owner.wsiConfirmedVisualSequences.get()
         );
     }
 
     /** Returns true only when the original frame-start acquire must be deferred. */
     public static boolean deferInitialAcquire(boolean vulkanSurface, boolean rtFrontCommitted) {
+        LifecycleState owner = lifecycle;
         if (!vulkanSurface || !rtFrontCommitted || !MinecraftFramePacingPolicy.delayVulkanBackbufferAcquireEnabled()) {
-            immediateInitialAcquires++;
+            owner.immediateInitialAcquires++;
             return false;
         }
-        FrameState state = CURRENT.get();
+        FrameState state = owner.current.get();
         if (state.deferred) {
             throw new IllegalStateException("Vulkan surface acquire was deferred twice in one frame");
         }
         state.deferred = true;
-        deferredInitialAcquires++;
+        owner.deferredInitialAcquires++;
         return true;
     }
 
     public static boolean requiresLateAcquire() {
-        return CURRENT.get().deferred;
+        return lifecycle.current.get().deferred;
     }
 
     /**
@@ -152,7 +142,7 @@ public final class VulkanSurfaceFrameTransaction {
      * The RT mailbox is copied immediately before Minecraft's own surface blit.
      */
     public static boolean consumeLateAcquirePresentationBoundary() {
-        FrameState state = CURRENT.get();
+        FrameState state = lifecycle.current.get();
         if (!state.lateAcquireSucceeded) {
             return false;
         }
@@ -183,18 +173,21 @@ public final class VulkanSurfaceFrameTransaction {
     }
 
     public static void recordLateAcquireAttempt() {
-        lateAcquireAttempts++;
+        lifecycle.lateAcquireAttempts++;
     }
 
     public static void recordLateAcquireSuccess() {
-        CURRENT.get().deferred = false;
-        CURRENT.get().lateAcquireSucceeded = true;
-        lateAcquireSuccesses++;
+        LifecycleState owner = lifecycle;
+        FrameState state = owner.current.get();
+        state.deferred = false;
+        state.lateAcquireSucceeded = true;
+        owner.lateAcquireSuccesses++;
     }
 
     public static void recordLateAcquireFailure() {
-        CURRENT.get().deferred = false;
-        lateAcquireFailures++;
+        LifecycleState owner = lifecycle;
+        owner.current.get().deferred = false;
+        owner.lateAcquireFailures++;
     }
 
     /**
@@ -206,18 +199,19 @@ public final class VulkanSurfaceFrameTransaction {
      * image index or consuming a binary semaphore.</p>
      */
     public static void recordNonBlockingLateAcquireResult(int result, long elapsedNanos, int notReadyResult) {
-        FrameState state = CURRENT.get();
+        LifecycleState owner = lifecycle;
+        FrameState state = owner.current.get();
         if (!state.deferred) {
             throw new IllegalStateException("non-blocking Vulkan acquire occurred outside its late transaction");
         }
         long boundedElapsed = Math.max(0L, elapsedNanos);
-        nonBlockingAcquireTotalNanos += boundedElapsed;
-        nonBlockingAcquireMaxNanos = Math.max(nonBlockingAcquireMaxNanos, boundedElapsed);
+        owner.nonBlockingAcquireTotalNanos += boundedElapsed;
+        owner.nonBlockingAcquireMaxNanos = Math.max(owner.nonBlockingAcquireMaxNanos, boundedElapsed);
         if (result == notReadyResult) {
             state.imageUnavailable = true;
-            nonBlockingAcquireNonReadyResults++;
+            owner.nonBlockingAcquireNonReadyResults++;
         } else if (result != 0 && result != 1000001003) { // VK_SUCCESS / VK_SUBOPTIMAL_KHR
-            nonBlockingAcquireUnexpectedResults++;
+            owner.nonBlockingAcquireUnexpectedResults++;
         }
     }
 
@@ -227,7 +221,8 @@ public final class VulkanSurfaceFrameTransaction {
      * present, leaving the prior valid RT image visible in the window.
      */
     public static boolean completeLateAcquireUnavailable(boolean surfaceAcquired) {
-        FrameState state = CURRENT.get();
+        LifecycleState owner = lifecycle;
+        FrameState state = owner.current.get();
         if (!state.imageUnavailable) {
             return false;
         }
@@ -239,13 +234,14 @@ public final class VulkanSurfaceFrameTransaction {
         }
         state.imageUnavailable = false;
         state.deferred = false;
-        lateAcquireUnavailableImages++;
+        owner.lateAcquireUnavailableImages++;
         return true;
     }
 
     public static void recordAlreadyAcquiredAtLateBoundary() {
-        CURRENT.get().deferred = false;
-        alreadyAcquiredLateBoundaries++;
+        LifecycleState owner = lifecycle;
+        owner.current.get().deferred = false;
+        owner.alreadyAcquiredLateBoundaries++;
     }
 
     /** Called after Minecraft's own present/tail path, never inside the RT submit path. */
@@ -253,13 +249,14 @@ public final class VulkanSurfaceFrameTransaction {
         if (!RtTakeoverTimeline.edgeLoggingEnabled()) {
             return;
         }
+        LifecycleState owner = lifecycle;
         long now = System.nanoTime();
-        if (windowStartNanos == 0L) {
-            originNanos = now;
-            windowStartNanos = now;
+        if (owner.windowStartNanos == 0L) {
+            owner.originNanos = now;
+            owner.windowStartNanos = now;
             return;
         }
-        if (now - windowStartNanos < WINDOW_NANOS) {
+        if (now - owner.windowStartNanos < WINDOW_NANOS) {
             return;
         }
         MCVulkanRT.LOGGER.info(
@@ -269,62 +266,97 @@ public final class VulkanSurfaceFrameTransaction {
                         + "lateAcquireUnavailableImages={}, nonBlockingAcquireNotReady={}, "
                         + "nonBlockingAcquireUnexpectedResults={}, nonBlockingAcquireAvgMicros={}, "
                         + "nonBlockingAcquireMaxMicros={}, abandonedDeferredFrames={}",
-                (now - originNanos) / 1_000_000L,
-                (now - windowStartNanos) / 1_000_000L,
-                deferredInitialAcquires,
-                immediateInitialAcquires,
-                lateAcquireAttempts,
-                lateAcquireSuccesses,
-                lateAcquireFailures,
-                alreadyAcquiredLateBoundaries,
-                lateAcquireUnavailableImages,
-                nonBlockingAcquireNonReadyResults,
-                nonBlockingAcquireUnexpectedResults,
-                lateAcquireAttempts == 0L ? 0L : nonBlockingAcquireTotalNanos / lateAcquireAttempts / 1_000L,
-                nonBlockingAcquireMaxNanos / 1_000L,
-                abandonedDeferredFrames
+                (now - owner.originNanos) / 1_000_000L,
+                (now - owner.windowStartNanos) / 1_000_000L,
+                owner.deferredInitialAcquires,
+                owner.immediateInitialAcquires,
+                owner.lateAcquireAttempts,
+                owner.lateAcquireSuccesses,
+                owner.lateAcquireFailures,
+                owner.alreadyAcquiredLateBoundaries,
+                owner.lateAcquireUnavailableImages,
+                owner.nonBlockingAcquireNonReadyResults,
+                owner.nonBlockingAcquireUnexpectedResults,
+                owner.lateAcquireAttempts == 0L
+                        ? 0L
+                        : owner.nonBlockingAcquireTotalNanos / owner.lateAcquireAttempts / 1_000L,
+                owner.nonBlockingAcquireMaxNanos / 1_000L,
+                owner.abandonedDeferredFrames
         );
-        windowStartNanos = now;
-        deferredInitialAcquires = 0L;
-        immediateInitialAcquires = 0L;
-        lateAcquireAttempts = 0L;
-        lateAcquireSuccesses = 0L;
-        lateAcquireFailures = 0L;
-        lateAcquireUnavailableImages = 0L;
-        nonBlockingAcquireTotalNanos = 0L;
-        nonBlockingAcquireMaxNanos = 0L;
-        nonBlockingAcquireNonReadyResults = 0L;
-        nonBlockingAcquireUnexpectedResults = 0L;
-        alreadyAcquiredLateBoundaries = 0L;
-        abandonedDeferredFrames = 0L;
+        owner.resetTelemetryWindow(now);
     }
 
     static void resetForTest() {
-        CURRENT.remove();
-        wsiConfirmedFrameRate = new VisualPresentedFrameRate();
-        wsiQueuedVisualSequences.set(0L);
-        wsiConfirmedVisualSequences.set(0L);
-        highestQueuedOrConfirmedVisualSequence.set(-1L);
-        windowStartNanos = 0L;
-        originNanos = 0L;
-        deferredInitialAcquires = 0L;
-        immediateInitialAcquires = 0L;
-        lateAcquireAttempts = 0L;
-        lateAcquireSuccesses = 0L;
-        lateAcquireFailures = 0L;
-        alreadyAcquiredLateBoundaries = 0L;
-        abandonedDeferredFrames = 0L;
+        resetClientLifecycle();
+    }
+
+    /** Resets all client-owned WSI transaction state at renderer/client teardown. */
+    public static void resetClientLifecycle() {
+        lifecycle = new LifecycleState(NEXT_LIFECYCLE_GENERATION.incrementAndGet());
     }
 
     public record WsiVisualProgressSnapshot(
+            long lifecycleGeneration,
             VisualPresentedFrameRate.Snapshot frameRate,
             long queuedVisualSequences,
             long confirmedVisualSequences
     ) {
         public WsiVisualProgressSnapshot {
-            if (frameRate == null || queuedVisualSequences < 0L || confirmedVisualSequences < 0L) {
+            if (lifecycleGeneration < 0L || frameRate == null
+                    || queuedVisualSequences < 0L || confirmedVisualSequences < 0L) {
                 throw new IllegalArgumentException("WSI visual progress values must be valid");
             }
+        }
+    }
+
+    record QueuedVisualToken(long lifecycleGeneration, long frameStateSequence) {
+        QueuedVisualToken {
+            if (lifecycleGeneration < 0L || frameStateSequence < 0L) {
+                throw new IllegalArgumentException("queued WSI token values must not be negative");
+            }
+        }
+    }
+
+    private static final class LifecycleState {
+        private final long generation;
+        private final ThreadLocal<FrameState> current = ThreadLocal.withInitial(FrameState::new);
+        private final VisualPresentedFrameRate wsiConfirmedFrameRate = new VisualPresentedFrameRate();
+        private final AtomicLong wsiQueuedVisualSequences = new AtomicLong();
+        private final AtomicLong wsiConfirmedVisualSequences = new AtomicLong();
+        private final AtomicLong highestQueuedOrConfirmedVisualSequence = new AtomicLong(-1L);
+        private long originNanos;
+        private long windowStartNanos;
+        private long deferredInitialAcquires;
+        private long immediateInitialAcquires;
+        private long lateAcquireAttempts;
+        private long lateAcquireSuccesses;
+        private long lateAcquireFailures;
+        private long lateAcquireUnavailableImages;
+        private long nonBlockingAcquireTotalNanos;
+        private long nonBlockingAcquireMaxNanos;
+        private long nonBlockingAcquireNonReadyResults;
+        private long nonBlockingAcquireUnexpectedResults;
+        private long alreadyAcquiredLateBoundaries;
+        private long abandonedDeferredFrames;
+
+        private LifecycleState(long generation) {
+            this.generation = generation;
+        }
+
+        private void resetTelemetryWindow(long nextWindowStartNanos) {
+            windowStartNanos = nextWindowStartNanos;
+            deferredInitialAcquires = 0L;
+            immediateInitialAcquires = 0L;
+            lateAcquireAttempts = 0L;
+            lateAcquireSuccesses = 0L;
+            lateAcquireFailures = 0L;
+            lateAcquireUnavailableImages = 0L;
+            nonBlockingAcquireTotalNanos = 0L;
+            nonBlockingAcquireMaxNanos = 0L;
+            nonBlockingAcquireNonReadyResults = 0L;
+            nonBlockingAcquireUnexpectedResults = 0L;
+            alreadyAcquiredLateBoundaries = 0L;
+            abandonedDeferredFrames = 0L;
         }
     }
 
@@ -332,6 +364,6 @@ public final class VulkanSurfaceFrameTransaction {
         private boolean deferred;
         private boolean imageUnavailable;
         private boolean lateAcquireSucceeded;
-        private long stagedVisualSequence = -1L;
+        private QueuedVisualToken stagedVisualToken;
     }
 }

@@ -2,7 +2,7 @@ package top.ceroxe.mcvulkanrt.renderer.rt.device;
 
 import top.ceroxe.mcvulkanrt.renderer.rt.device.interop.VulkanWin32ExternalSemaphoreProbe;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverTimeline;
+import top.ceroxe.mcvulkanrt.renderer.RtStallTelemetrySink;
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VK10;
@@ -37,6 +37,7 @@ public final class RtCommandContext implements AutoCloseable {
     private final QueueSubmitLock queueSubmitLock;
     private final Object commandPoolLock = new Object();
     private final long commandPool;
+    private final RtStallTelemetrySink stallTelemetry;
     private final Deque<PooledCommandBuffer> freeCommandBuffers = new ArrayDeque<>();
     private final Deque<PooledFence> freeFences = new ArrayDeque<>();
     private final List<PooledCommandBuffer> commandBuffers = new ArrayList<>();
@@ -81,21 +82,27 @@ public final class RtCommandContext implements AutoCloseable {
         return 1;
     }
 
+    public RtStallTelemetrySink stallTelemetry() {
+        return stallTelemetry;
+    }
+
     private RtCommandContext(
             VkDevice device,
             VkQueue queue,
             QueueSubmitLock queueSubmitLock,
-            long commandPool
+            long commandPool,
+            RtStallTelemetrySink stallTelemetry
     ) {
         this.device = Objects.requireNonNull(device, "device");
         this.queue = Objects.requireNonNull(queue, "queue");
         this.queueSubmitLock = Objects.requireNonNull(queueSubmitLock, "queueSubmitLock");
         queueSubmitLock.requireQueue(queue);
         this.commandPool = commandPool;
+        this.stallTelemetry = Objects.requireNonNull(stallTelemetry, "stallTelemetry");
     }
 
     static RtCommandContext create(VkDevice device, VkQueue queue, int queueFamilyIndex) {
-        return create(device, queue, queueSubmitLock(queue), queueFamilyIndex);
+        return create(device, queue, queueSubmitLock(queue), queueFamilyIndex, RtStallTelemetrySink.NOOP);
     }
 
     static RtCommandContext create(
@@ -103,6 +110,16 @@ public final class RtCommandContext implements AutoCloseable {
             VkQueue queue,
             QueueSubmitLock queueSubmitLock,
             int queueFamilyIndex
+    ) {
+        return create(device, queue, queueSubmitLock, queueFamilyIndex, RtStallTelemetrySink.NOOP);
+    }
+
+    static RtCommandContext create(
+            VkDevice device,
+            VkQueue queue,
+            QueueSubmitLock queueSubmitLock,
+            int queueFamilyIndex,
+            RtStallTelemetrySink stallTelemetry
     ) {
         Objects.requireNonNull(device, "device");
         Objects.requireNonNull(queue, "queue");
@@ -119,7 +136,7 @@ public final class RtCommandContext implements AutoCloseable {
 
             LongBuffer poolHandle = stack.longs(0L);
             checkVk(VK10.vkCreateCommandPool(device, createInfo, null, poolHandle), "vkCreateCommandPool");
-            return new RtCommandContext(device, queue, queueSubmitLock, poolHandle.get(0));
+            return new RtCommandContext(device, queue, queueSubmitLock, poolHandle.get(0), stallTelemetry);
         }
     }
 
@@ -524,7 +541,7 @@ public final class RtCommandContext implements AutoCloseable {
         if (waitNanos < SLOW_HOST_STAGE_NANOS && workNanos < SLOW_HOST_STAGE_NANOS) {
             return;
         }
-        RtTakeoverTimeline.logCommandHostStall(
+        stallTelemetry.commandHostStall(
                 Thread.currentThread().getName(),
                 commandPool,
                 stage,

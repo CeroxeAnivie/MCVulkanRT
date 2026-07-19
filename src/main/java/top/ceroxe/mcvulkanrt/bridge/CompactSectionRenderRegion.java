@@ -111,8 +111,13 @@ public final class CompactSectionRenderRegion implements BlockAndTintGetter {
         }
     }
 
-    /** Drops every source generation before Minecraft changes or closes a world. */
-    public static void worldChanged() {
+    /** Binds persistent source slots to the newly installed Minecraft world. */
+    public static void worldChanged(ClientLevel level) {
+        SOURCE_PAGES.selectWorld(Objects.requireNonNull(level, "level"));
+    }
+
+    /** Drops every source generation when Minecraft tears down its client level. */
+    public static void clientLevelCleared() {
         SOURCE_PAGES.clear();
     }
 

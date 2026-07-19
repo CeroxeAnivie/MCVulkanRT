@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer.orchestration.takeover;
 
+import top.ceroxe.mcvulkanrt.renderer.diagnostics.RtTakeoverTimeline;
+
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.telemetry.FrameEndTimingSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;

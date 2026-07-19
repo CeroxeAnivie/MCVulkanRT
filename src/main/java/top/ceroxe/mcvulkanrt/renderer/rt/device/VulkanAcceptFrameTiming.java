@@ -1,6 +1,6 @@
 package top.ceroxe.mcvulkanrt.renderer.rt.device;
 
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverTimeline;
+import top.ceroxe.mcvulkanrt.renderer.RtBuildTelemetrySink;
 import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
 
 import java.util.Objects;
@@ -13,6 +13,7 @@ import java.util.Objects;
  * lifecycle coupling while preserving stage-level debug evidence.</p>
  */
 final class VulkanAcceptFrameTiming {
+    private final RtBuildTelemetrySink buildTelemetry;
     final VulkanAcceptNanoTiming total = new VulkanAcceptNanoTiming("total");
     final VulkanAcceptNanoTiming ingest = new VulkanAcceptNanoTiming("ingest");
     final VulkanAcceptNanoTiming preBuild = new VulkanAcceptNanoTiming("preBuild");
@@ -122,6 +123,10 @@ final class VulkanAcceptFrameTiming {
     long smokeLastDispatchPipelineNoSubmits;
     long smokeLastDispatchSubmissions;
 
+    VulkanAcceptFrameTiming(RtBuildTelemetrySink buildTelemetry) {
+        this.buildTelemetry = Objects.requireNonNull(buildTelemetry, "buildTelemetry");
+    }
+
     String summary() {
         return "acceptFrameTiming{" + total.summary()
                 + ", " + ingest.summary()
@@ -146,7 +151,7 @@ final class VulkanAcceptFrameTiming {
     }
 
     void maybeLogSmokeWindow() {
-        if (!RtTakeoverTimeline.edgeLoggingEnabled()) {
+        if (!buildTelemetry.enabled()) {
             return;
         }
         long now = System.nanoTime();
@@ -158,7 +163,7 @@ final class VulkanAcceptFrameTiming {
         if (now - smokeWindowStartNanos < 1_000_000_000L) {
             return;
         }
-        RtTakeoverTimeline.logSmokeAggregate(
+        buildTelemetry.aggregate(
                 "nativeAcceptStages",
                 "windowMs=" + (now - smokeWindowStartNanos) / 1_000_000L
                         + ", frames=" + Math.max(0L, total.samples - smokeLastSamples)

@@ -1,4 +1,4 @@
-package top.ceroxe.mcvulkanrt.renderer.orchestration.takeover;
+package top.ceroxe.mcvulkanrt.renderer.diagnostics;
 
 import jdk.jfr.Category;
 import jdk.jfr.Event;
@@ -9,6 +9,10 @@ import jdk.jfr.StackTrace;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionOracleRuntimeRecorder;
+import top.ceroxe.mcvulkanrt.renderer.RendererCausalityTrace;
+import top.ceroxe.mcvulkanrt.renderer.RendererCausalityEvidence;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameCausality;
+import top.ceroxe.mcvulkanrt.renderer.RtCausalitySink;
 
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
@@ -16,6 +20,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicLongArray;
@@ -34,6 +39,7 @@ import java.util.concurrent.atomic.AtomicLongArray;
  */
 public final class RtSceneCausalityRecorder {
     private static final int RECENT_EVENT_CAPACITY = 64;
+    private static final int TRACE_EVENT_CAPACITY = 16;
     private static final int STABLE_FRAME_SAMPLE_MASK = 63;
     private static final long MAX_JFR_EVENTS = positiveLongProperty(
             "mcvulkanrt.takeoverFlightRecorder.causalityMaxJfrEvents",
@@ -62,6 +68,8 @@ public final class RtSceneCausalityRecorder {
     private static final AtomicLong SESSION_FIRST_JFR_COMMITTED = new AtomicLong();
     private static final AtomicLong SESSION_FIRST_JFR_DROPPED = new AtomicLong();
     private static final AtomicBoolean DUMPED = new AtomicBoolean();
+    private static final TraceSlot[] TRACE_SLOTS = ENABLED ? traceSlots(128) : new TraceSlot[0];
+    private static int nextTraceSlot;
 
     public static final int MC_VISIBLE = 1;
     public static final int BRIDGE_EXTRACT_BEGIN = 2;
@@ -121,6 +129,23 @@ public final class RtSceneCausalityRecorder {
         return SESSION_ID.get();
     }
 
+    public static RendererCausalityTrace trace(long traceId) {
+        if (traceId < -1L) {
+            throw new IllegalArgumentException("trace id must be -1 or greater");
+        }
+        if (traceId <= 0L || !ENABLED) {
+            return RendererCausalityTrace.unavailable(traceId, "causalityRecorderDisabledOrUntraced");
+        }
+        synchronized (TRACE_SLOTS) {
+            for (TraceSlot slot : TRACE_SLOTS) {
+                if (slot.traceId == traceId) {
+                    return slot.snapshot();
+                }
+            }
+        }
+        return RendererCausalityTrace.unavailable(traceId, "traceNotRetainedInBoundedIndex");
+    }
+
     public static void recordPublication(
             long frameTransactionTraceId,
             long publicationGeneration,
@@ -174,6 +199,7 @@ public final class RtSceneCausalityRecorder {
     }
 
     public static void recordDispatch(
+            RendererFrameCausality causality,
             long frameSequence,
             long publicationGeneration,
             long descriptorGeneration,
@@ -186,7 +212,7 @@ public final class RtSceneCausalityRecorder {
                 frameSequence,
                 -1L,
                 -1L,
-                -1L,
+                causality == null ? -1L : causality.traceId(),
                 publicationGeneration,
                 descriptorGeneration,
                 dispatchSequence,
@@ -199,13 +225,18 @@ public final class RtSceneCausalityRecorder {
         );
     }
 
-    public static void recordPresent(long frameSequence, long presentToken, int reasonCode) {
+    public static void recordPresent(
+            RendererFrameCausality causality,
+            long frameSequence,
+            long presentToken,
+            int reasonCode
+    ) {
         recordJoinEvent(
                 SHARED_PRESENTED,
                 frameSequence,
                 -1L,
                 -1L,
-                -1L,
+                causality == null ? -1L : causality.traceId(),
                 -1L,
                 -1L,
                 -1L,
@@ -257,6 +288,88 @@ public final class RtSceneCausalityRecorder {
         record(stage, key.x(), key.y(), key.z(), contentRevision, generation, value, flags);
     }
 
+    /** JFR-only typed section identity; no chain is reconstructed from text or timestamps. */
+    public static void recordSectionGeneration(
+            RendererFrameCausality causality,
+            SectionKey key,
+            long contentRevision,
+            long geometryRevision,
+            long materialRevision,
+            long buildSequence,
+            long blasGeneration,
+            long tlasRevision,
+            long publicationGeneration,
+            int discardReason
+    ) {
+        if (!ENABLED || key == null || causality == null || !CAUSALITY_EVENT_TYPE.isEnabled()
+                || !reserveJfrEvent(BLAS_ACTIVE)) {
+            if (ENABLED && causality != null) {
+                rememberTrace(causality.traceId(), BLAS_ACTIVE, publicationGeneration);
+            }
+            return;
+        }
+        rememberTrace(causality.traceId(), BLAS_ACTIVE, publicationGeneration);
+        RtCausalityEvent event = new RtCausalityEvent();
+        event.sessionId = SESSION_ID.get();
+        event.eventSequence = NEXT_JOIN_SEQUENCE.incrementAndGet();
+        event.traceId = causality.traceId();
+        event.frameTransactionTraceId = causality.traceId();
+        event.frameSequence = causality.frameSequence();
+        event.submissionSource = causality.source().ordinal();
+        event.stage = BLAS_ACTIVE;
+        event.sectionX = key.x();
+        event.sectionY = key.y();
+        event.sectionZ = key.z();
+        event.sectionRevision = contentRevision;
+        event.geometryRevision = geometryRevision;
+        event.materialRevision = materialRevision;
+        event.buildSequence = buildSequence;
+        event.blasGeneration = blasGeneration;
+        event.tlasRevision = tlasRevision;
+        event.publicationGeneration = publicationGeneration;
+        event.discardReason = discardReason;
+        event.commit();
+        JFR_COMMITTED.incrementAndGet();
+    }
+
+    /** JFR-only typed entity identity; the renderer supplies the stable id directly. */
+    public static void recordEntityGeneration(
+            RendererFrameCausality causality,
+            long entityId,
+            long assetRevision,
+            long dynamicSceneRevision,
+            long dynamicBlasRevision,
+            long dynamicTlasRevision,
+            long publicationGeneration,
+            int discardReason
+    ) {
+        if (!ENABLED || causality == null || entityId < 0L || !CAUSALITY_EVENT_TYPE.isEnabled()
+                || !reserveJfrEvent(GPU_DISPATCH)) {
+            if (ENABLED && causality != null) {
+                rememberTrace(causality.traceId(), GPU_DISPATCH, publicationGeneration);
+            }
+            return;
+        }
+        rememberTrace(causality.traceId(), GPU_DISPATCH, publicationGeneration);
+        RtCausalityEvent event = new RtCausalityEvent();
+        event.sessionId = SESSION_ID.get();
+        event.eventSequence = NEXT_JOIN_SEQUENCE.incrementAndGet();
+        event.traceId = causality.traceId();
+        event.frameTransactionTraceId = causality.traceId();
+        event.frameSequence = causality.frameSequence();
+        event.submissionSource = causality.source().ordinal();
+        event.stage = GPU_DISPATCH;
+        event.entityId = entityId;
+        event.assetRevision = assetRevision;
+        event.dynamicSceneRevision = dynamicSceneRevision;
+        event.dynamicBlasRevision = dynamicBlasRevision;
+        event.dynamicTlasRevision = dynamicTlasRevision;
+        event.publicationGeneration = publicationGeneration;
+        event.discardReason = discardReason;
+        event.commit();
+        JFR_COMMITTED.incrementAndGet();
+    }
+
     public static void recordWorld(long worldRevision, long sectionCount, long viewRevision, int flags) {
         if (!ENABLED) {
             return;
@@ -287,6 +400,45 @@ public final class RtSceneCausalityRecorder {
             return;
         }
         record(stage, Integer.MAX_VALUE, 0, 0, relatedRevision, frameSequence, value, flags);
+    }
+
+    public static void recordFrameCausality(
+            int stage,
+            RendererFrameCausality causality,
+            RendererCausalityEvidence evidence
+    ) {
+        Objects.requireNonNull(causality, "causality");
+        Objects.requireNonNull(evidence, "evidence");
+        recordJoinEvent(
+                stage,
+                causality.frameSequence(),
+                evidence.relatedRevision(),
+                -1L,
+                causality.traceId(),
+                evidence.eventValue(),
+                -1L,
+                -1L,
+                -1L,
+                -1L,
+                -1L,
+                -1L,
+                -1L,
+                reasonCode(evidence.reason())
+        );
+    }
+
+    private static int reasonCode(RtCausalitySink.Reason reason) {
+        return switch (reason) {
+            case NONE -> REASON_NONE;
+            case SUBMITTED -> REASON_SUBMITTED;
+            case PRESENTATION_ELIGIBILITY -> REASON_PRESENTATION_ELIGIBILITY;
+            case INVALID_FRAME_STATE -> REASON_INVALID_FRAME_STATE;
+            case DISPATCH_INTERVAL -> REASON_DISPATCH_INTERVAL;
+            case MAX_PENDING_SUBMISSIONS -> REASON_MAX_PENDING_SUBMISSIONS;
+            case FRAME_SLOT_RING_BUSY -> REASON_FRAME_SLOT_RING_BUSY;
+            case NO_WRITABLE_FRAME_SLOT -> REASON_NO_WRITABLE_FRAME_SLOT;
+            case VISUAL_GATE -> REASON_VISUAL_GATE;
+        };
     }
 
     /** Known dispatch reason token; producer-side comparison does not allocate. */
@@ -499,6 +651,7 @@ public final class RtSceneCausalityRecorder {
         if (!ENABLED) {
             return;
         }
+        rememberTrace(frameTransactionTraceId, stage, publicationGeneration);
         if (!reserveJfrEvent(stage)) {
             return;
         }
@@ -568,11 +721,22 @@ public final class RtSceneCausalityRecorder {
     static final class RtCausalityEvent extends Event {
         long sessionId;
         long eventSequence;
+        long traceId;
+        int submissionSource;
         int stage;
         int sectionX;
         int sectionY;
         int sectionZ;
         long sectionRevision;
+        long geometryRevision;
+        long materialRevision;
+        long buildSequence;
+        long blasGeneration;
+        long tlasRevision;
+        long entityId;
+        long assetRevision;
+        long dynamicBlasRevision;
+        int discardReason;
         long generationOrFrame;
         long value;
         int flags;
@@ -614,6 +778,31 @@ public final class RtSceneCausalityRecorder {
             entries[index] = new Entry();
         }
         return entries;
+    }
+
+    private static TraceSlot[] traceSlots(int capacity) {
+        TraceSlot[] slots = new TraceSlot[capacity];
+        for (int index = 0; index < capacity; index++) {
+            slots[index] = new TraceSlot();
+        }
+        return slots;
+    }
+
+    private static void rememberTrace(long traceId, int stage, long publicationGeneration) {
+        if (!ENABLED || traceId <= 0L || TRACE_SLOTS.length == 0) {
+            return;
+        }
+        synchronized (TRACE_SLOTS) {
+            for (TraceSlot slot : TRACE_SLOTS) {
+                if (slot.traceId == traceId) {
+                    slot.append(stage, publicationGeneration);
+                    return;
+                }
+            }
+            TraceSlot slot = TRACE_SLOTS[nextTraceSlot++ % TRACE_SLOTS.length];
+            slot.traceId = traceId;
+            slot.reset(traceId, stage, publicationGeneration);
+        }
     }
 
     private static VarHandle entryStateHandle() {
@@ -907,6 +1096,52 @@ public final class RtSceneCausalityRecorder {
             }
             result.append(",flags=0x").append(Integer.toHexString(capturedFlags)).append(']');
             return true;
+        }
+    }
+
+    private static final class TraceSlot {
+        private final int[] stages = new int[TRACE_EVENT_CAPACITY];
+        private final long[] publicationGenerations = new long[TRACE_EVENT_CAPACITY];
+        private long traceId;
+        private long eventCount;
+        private int lastStage = -1;
+        private long lastPublicationGeneration = -1L;
+
+        private void reset(long traceId, int stage, long publicationGeneration) {
+            this.traceId = traceId;
+            this.eventCount = 0L;
+            this.lastStage = -1;
+            this.lastPublicationGeneration = -1L;
+            append(stage, publicationGeneration);
+        }
+
+        private void append(int stage, long publicationGeneration) {
+            long ordinal = ++eventCount;
+            int slot = (int) ((ordinal - 1L) % TRACE_EVENT_CAPACITY);
+            stages[slot] = stage;
+            publicationGenerations[slot] = publicationGeneration;
+            lastStage = stage;
+            lastPublicationGeneration = Math.max(lastPublicationGeneration, publicationGeneration);
+        }
+
+        private RendererCausalityTrace snapshot() {
+            long retainedCount = Math.min(eventCount, (long) TRACE_EVENT_CAPACITY);
+            long firstOrdinal = eventCount - retainedCount + 1L;
+            List<RendererCausalityTrace.StageEvidence> retained = new ArrayList<>((int) retainedCount);
+            for (long ordinal = firstOrdinal; ordinal <= eventCount; ordinal++) {
+                int slot = (int) ((ordinal - 1L) % TRACE_EVENT_CAPACITY);
+                int stage = stages[slot];
+                retained.add(new RendererCausalityTrace.StageEvidence(
+                        ordinal,
+                        stage,
+                        stageName(stage),
+                        publicationGenerations[slot]
+                ));
+            }
+            return new RendererCausalityTrace(
+                    traceId, eventCount, lastStage, lastPublicationGeneration,
+                    retained, eventCount - retainedCount, true, "boundedTraceIndex"
+            );
         }
     }
 }

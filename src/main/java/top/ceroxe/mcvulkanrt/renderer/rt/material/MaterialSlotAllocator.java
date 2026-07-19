@@ -1,6 +1,6 @@
 package top.ceroxe.mcvulkanrt.renderer.rt.material;
 
-import top.ceroxe.mcvulkanrt.diagnostics.RtMaterialDiagnostics;
+import top.ceroxe.mcvulkanrt.renderer.RtMaterialTelemetrySink;
 
 import java.util.ArrayList;
 import java.util.BitSet;
@@ -41,6 +41,15 @@ final class MaterialSlotAllocator<K> {
     private final FaceRangeAllocator faceRanges = new FaceRangeAllocator();
     private final BitSet dirtySlots = new BitSet();
     private long reusedSlotAllocations;
+    private final RtMaterialTelemetrySink materialTelemetry;
+
+    MaterialSlotAllocator() {
+        this(RtMaterialTelemetrySink.NOOP);
+    }
+
+    MaterialSlotAllocator(RtMaterialTelemetrySink materialTelemetry) {
+        this.materialTelemetry = Objects.requireNonNull(materialTelemetry, "materialTelemetry");
+    }
 
     int update(K key, RtSceneMaterialTable.SectionMaterial material) {
         Objects.requireNonNull(key, "key");
@@ -76,7 +85,7 @@ final class MaterialSlotAllocator<K> {
             dirtySlots.set(slot);
         }
         FaceRange updatedRange = range(slot);
-        RtMaterialDiagnostics.materialSlotUpdated(
+        materialTelemetry.materialSlotUpdated(
                 slot,
                 existingSlot == null,
                 changed,
@@ -114,7 +123,7 @@ final class MaterialSlotAllocator<K> {
         freeSlots.set(slot, true);
         freeSlotStack.add(slot);
         trimTrailingFreeSlots();
-        RtMaterialDiagnostics.materialSlotReleased(
+        materialTelemetry.materialSlotReleased(
                 slot,
                 releasedRange.firstFace(),
                 releasedRange.capacity(),
@@ -142,7 +151,7 @@ final class MaterialSlotAllocator<K> {
         retiredSlotPreferredCapacities.clear();
         faceRanges.clear();
         dirtySlots.clear();
-        RtMaterialDiagnostics.materialSlotsCleared(
+        materialTelemetry.materialSlotsCleared(
                 clearedActiveSlots,
                 clearedSlotCount,
                 clearedFaceCapacity,
@@ -180,7 +189,7 @@ final class MaterialSlotAllocator<K> {
             result[output++] = slot;
         }
         dirtySlots.clear();
-        RtMaterialDiagnostics.materialDirtySlotsConsumed(
+        materialTelemetry.materialDirtySlotsConsumed(
                 result.length,
                 sectionSlots.size(),
                 sectionMaterials.size()
@@ -342,7 +351,7 @@ final class MaterialSlotAllocator<K> {
             reusedSlot = true;
         }
         sectionSlots.put(key, slot);
-        RtMaterialDiagnostics.materialSlotAllocated(
+        materialTelemetry.materialSlotAllocated(
                 slot,
                 reusedSlot,
                 restoredRetiredCapacity,
@@ -388,7 +397,7 @@ final class MaterialSlotAllocator<K> {
             trimmedSlots++;
         }
         if (trimmedSlots > 0) {
-            RtMaterialDiagnostics.materialTrailingSlotsTrimmed(
+            materialTelemetry.materialTrailingSlotsTrimmed(
                     trimmedSlots,
                     retainedPreferredCapacity,
                     sectionSlots.size(),

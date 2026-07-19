@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer.presentation;
 
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameCausality;
+
 import top.ceroxe.mcvulkanrt.renderer.*;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtVisualStabilityTracker;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.MinecraftRenderFrameTiming;
@@ -1692,6 +1694,9 @@ public final class RtPresentationBridgeSelfTest {
                 "a larger authority must not be reported settled before its first bounded capture");
         require(epoch.captureSuccessorGenerationForTest(desired, 2),
                 "the first post-commit residency authority must create a bounded successor");
+        long firstSuccessorGeneration = epoch.successorWorkLedger().successorGeneration();
+        require(firstSuccessorGeneration > 0L,
+                "the first bounded successor must publish a positive transaction generation");
         require(epoch.hasInFlightSuccessorGeneration(),
                 "captured successor membership must suppress repeated authority publication");
         Set<SectionKey> firstBatch = epoch.bootstrapPrioritySectionKeys(false);
@@ -1708,6 +1713,8 @@ public final class RtPresentationBridgeSelfTest {
         );
         require(!epoch.captureSuccessorGenerationForTest(expandedWhilePending, 2),
                 "a newer residency revision must not replace an in-flight bounded successor");
+        require(epoch.successorWorkLedger().successorGeneration() == firstSuccessorGeneration,
+                "an in-flight successor must retain one stable transaction generation");
         require(epoch.bootstrapPrioritySectionKeys(false).equals(firstBatch),
                 "the in-flight successor membership must remain immutable until presentation commits it");
 
@@ -1727,6 +1734,8 @@ public final class RtPresentationBridgeSelfTest {
 
         require(epoch.captureSuccessorGenerationForTest(expandedWhilePending, 2),
                 "after commit, the latest residency authority must be able to create the next bounded batch");
+        require(epoch.successorWorkLedger().successorGeneration() == firstSuccessorGeneration + 1L,
+                "each newly captured successor transaction must advance its generation exactly once");
         Set<SectionKey> secondBatch = epoch.bootstrapPrioritySectionKeys(false);
         require(secondBatch.containsAll(firstBatch)
                         && secondBatch.contains(new SectionKey(3, 4, 0))
@@ -4206,6 +4215,7 @@ public final class RtPresentationBridgeSelfTest {
     ) {
         return new RtCore.SharedFrameImage(
                 sequence,
+                RendererFrameCausality.untraced(sequence),
                 width,
                 height,
                 37,

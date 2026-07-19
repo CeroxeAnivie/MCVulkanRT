@@ -7,9 +7,10 @@ import jdk.jfr.Label;
 import jdk.jfr.Name;
 import jdk.jfr.StackTrace;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameCommitPlan;
+import top.ceroxe.mcvulkanrt.renderer.RendererChainIdentity;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameSubmission;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverTelemetry;
-import top.ceroxe.mcvulkanrt.renderer.rt.RtFrameTraceContext;
 import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
 
 import java.util.Objects;
@@ -34,10 +35,16 @@ public final class RendererFrameTransactionExecutor {
     private final AtomicReference<Snapshot> latestSnapshot = new AtomicReference<>(Snapshot.unavailable());
     private final RtCore rtCore;
     private final RtTakeoverTelemetry takeoverTelemetry;
+    private final RendererChainIdentity.Factory chainIdentityFactory;
 
-    public RendererFrameTransactionExecutor(RtCore rtCore, RtTakeoverTelemetry takeoverTelemetry) {
+    public RendererFrameTransactionExecutor(
+            RtCore rtCore,
+            RtTakeoverTelemetry takeoverTelemetry,
+            RendererChainIdentity.Factory chainIdentityFactory
+    ) {
         this.rtCore = Objects.requireNonNull(rtCore, "rtCore");
         this.takeoverTelemetry = Objects.requireNonNull(takeoverTelemetry, "takeoverTelemetry");
+        this.chainIdentityFactory = Objects.requireNonNull(chainIdentityFactory, "chainIdentityFactory");
     }
 
     /**
@@ -50,11 +57,18 @@ public final class RendererFrameTransactionExecutor {
         Objects.requireNonNull(update, "update");
 
         RtCore.State stateBefore = rtCore.state();
+        long traceId = nextTraceId.incrementAndGet();
+        RendererFrameSubmission.Source nativeSource = submissionSource(source);
+        RendererChainIdentity chainIdentity = Objects.requireNonNull(
+                chainIdentityFactory.capture(traceId, nativeSource, update.frameState().sequence()),
+                "captured chainIdentity"
+        );
         Transaction transaction = new Transaction(
-                nextTraceId.incrementAndGet(),
+                traceId,
                 source,
                 update,
-                stateBefore
+                stateBefore,
+                chainIdentity
         );
         boolean accepted = accepts(update);
         if (accepted) {
@@ -67,12 +81,11 @@ public final class RendererFrameTransactionExecutor {
                             + ", sectionMeshes=" + plan.sectionMeshCount()
                             + ", triangles=" + plan.sectionTriangles()
             );
-            long previousTraceId = RtFrameTraceContext.enter(transaction.traceId());
-            try {
-                rtCore.acceptFrameUpdate(update);
-            } finally {
-                RtFrameTraceContext.restore(previousTraceId);
-            }
+            RendererFrameSubmission submission = new RendererFrameSubmission(
+                    chainIdentity,
+                    update
+            );
+            rtCore.acceptFrameSubmission(submission);
         }
 
         Execution execution = new Execution(
@@ -129,6 +142,14 @@ public final class RendererFrameTransactionExecutor {
         event.publicationGeneration = execution.publication().publicationGeneration();
         event.descriptorGeneration = execution.publication().descriptorGeneration();
         event.worldTlasRevision = execution.publication().worldTlasRevision();
+        RendererChainIdentity identity = transaction.chainIdentity();
+        event.authorityRevision = identity.authorityRevision();
+        event.nativeOwnershipGeneration = identity.nativeOwnershipGeneration();
+        event.successorGeneration = identity.successorGeneration();
+        event.admissionPublicationGeneration = identity.publicationGeneration();
+        event.admissionDescriptorGeneration = identity.descriptorGeneration();
+        event.admissionWorldTlasRevision = identity.worldTlasRevision();
+        event.admissionMaterialRevision = identity.materialRevision();
         event.sectionMeshes = plan.sectionMeshCount();
         event.sectionTriangles = plan.sectionTriangles();
         event.removedSections = plan.removedSections().size();
@@ -151,8 +172,23 @@ public final class RendererFrameTransactionExecutor {
         }
     }
 
+    private static RendererFrameSubmission.Source submissionSource(Source source) {
+        return switch (source) {
+            case FRAME_END -> RendererFrameSubmission.Source.FRAME_END;
+            case TERRAIN_PREPARATION -> RendererFrameSubmission.Source.TERRAIN_PREPARATION;
+            case BOOTSTRAP_PUMP -> RendererFrameSubmission.Source.BOOTSTRAP_PUMP;
+            case MESH_BACKFILL -> RendererFrameSubmission.Source.MESH_BACKFILL;
+        };
+    }
+
     /** Immutable handoff input retained by the caller only for this execution. */
-    public record Transaction(long traceId, Source source, RendererFrameUpdate update, RtCore.State stateBefore) {
+    public record Transaction(
+            long traceId,
+            Source source,
+            RendererFrameUpdate update,
+            RtCore.State stateBefore,
+            RendererChainIdentity chainIdentity
+    ) {
         public Transaction {
             if (traceId <= 0L) {
                 throw new IllegalArgumentException("traceId must be positive");
@@ -160,6 +196,12 @@ public final class RendererFrameTransactionExecutor {
             source = Objects.requireNonNull(source, "source");
             update = Objects.requireNonNull(update, "update");
             stateBefore = Objects.requireNonNull(stateBefore, "stateBefore");
+            chainIdentity = Objects.requireNonNull(chainIdentity, "chainIdentity");
+            if (chainIdentity.traceId() != traceId
+                    || chainIdentity.source() != submissionSource(source)
+                    || chainIdentity.frameSequence() != update.frameState().sequence()) {
+                throw new IllegalArgumentException("chain identity must describe this exact transaction");
+            }
         }
     }
 
@@ -191,7 +233,8 @@ public final class RendererFrameTransactionExecutor {
             boolean accepted,
             long publicationGeneration,
             long descriptorGeneration,
-            long worldTlasRevision
+            long worldTlasRevision,
+            RendererChainIdentity chainIdentity
     ) {
         private static final Snapshot UNAVAILABLE = new Snapshot(
                 -1L,
@@ -202,8 +245,37 @@ public final class RendererFrameTransactionExecutor {
                 false,
                 -1L,
                 -1L,
-                -1L
+                -1L,
+                RendererChainIdentity.untraced(0L)
         );
+
+        /** Compatibility constructor for existing diagnostic fixtures. */
+        public Snapshot(
+                long traceId,
+                Source source,
+                long frameSequence,
+                RtCore.State stateBefore,
+                RtCore.State stateAfter,
+                boolean accepted,
+                long publicationGeneration,
+                long descriptorGeneration,
+                long worldTlasRevision
+        ) {
+            this(
+                    traceId,
+                    source,
+                    frameSequence,
+                    stateBefore,
+                    stateAfter,
+                    accepted,
+                    publicationGeneration,
+                    descriptorGeneration,
+                    worldTlasRevision,
+                    traceId > 0L
+                            ? RendererChainIdentity.unanchored(traceId, submissionSource(source), frameSequence)
+                            : RendererChainIdentity.untraced(Math.max(0L, frameSequence))
+            );
+        }
 
         public Snapshot {
             if (traceId < -1L) {
@@ -218,6 +290,12 @@ public final class RendererFrameTransactionExecutor {
             source = Objects.requireNonNull(source, "source");
             stateBefore = Objects.requireNonNull(stateBefore, "stateBefore");
             stateAfter = Objects.requireNonNull(stateAfter, "stateAfter");
+            chainIdentity = Objects.requireNonNull(chainIdentity, "chainIdentity");
+            if (traceId >= 0L && (chainIdentity.traceId() != traceId
+                    || chainIdentity.source() != submissionSource(source)
+                    || chainIdentity.frameSequence() != frameSequence)) {
+                throw new IllegalArgumentException("snapshot chain identity must match its transaction header");
+            }
         }
 
         static Snapshot from(Execution execution) {
@@ -231,7 +309,8 @@ public final class RendererFrameTransactionExecutor {
                     execution.accepted(),
                     execution.publication().publicationGeneration(),
                     execution.publication().descriptorGeneration(),
-                    execution.publication().worldTlasRevision()
+                    execution.publication().worldTlasRevision(),
+                    transaction.chainIdentity()
             );
         }
 
@@ -258,6 +337,13 @@ public final class RendererFrameTransactionExecutor {
         long publicationGeneration;
         long descriptorGeneration;
         long worldTlasRevision;
+        long authorityRevision;
+        long nativeOwnershipGeneration;
+        long successorGeneration;
+        long admissionPublicationGeneration;
+        long admissionDescriptorGeneration;
+        long admissionWorldTlasRevision;
+        long admissionMaterialRevision;
         int sectionMeshes;
         long sectionTriangles;
         int removedSections;

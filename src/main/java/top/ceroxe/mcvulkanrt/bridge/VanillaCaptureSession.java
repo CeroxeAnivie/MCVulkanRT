@@ -10,6 +10,7 @@ import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialPass;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAsset;
+import top.ceroxe.mcvulkanrt.renderer.DynamicModelIdentity;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderSceneCollector;
@@ -23,7 +24,6 @@ import java.util.Objects;
 
 /** Owns all mutable capture state for one vanilla render owner. */
 final class VanillaCaptureSession {
-    private static final long ENTITY_MODEL_NAMESPACE = 0x0400_0000_0000_0000L;
     private static final long BLOCK_ENTITY_MODEL_NAMESPACE = 0x0500_0000_0000_0000L;
     private static final long FEATURE_NAMESPACE = 0x0600_0000_0000_0000L;
     private static final long FIRST_PERSON_MODEL_NAMESPACE = 0x0700_0000_0000_0000L;
@@ -580,7 +580,7 @@ final class VanillaCaptureSession {
                 throw new IllegalArgumentException("vanilla model primitive ordinal outside encoded range");
             }
             if (kind == OwnerKind.ENTITY) {
-                return ENTITY_MODEL_NAMESPACE | (stableId << 24) | ((long) modelOrdinal << 16) | cubeOrdinal;
+                return DynamicModelIdentity.entityModelPrimitiveId(stableId, modelOrdinal, cubeOrdinal);
             }
             if (kind == OwnerKind.FIRST_PERSON) {
                 return FIRST_PERSON_MODEL_NAMESPACE | ((long) modelOrdinal << 16) | cubeOrdinal;

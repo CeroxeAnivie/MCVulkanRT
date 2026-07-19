@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.mixin;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import com.mojang.blaze3d.systems.GpuSurface;
 import com.mojang.blaze3d.systems.SurfaceException;
@@ -34,6 +35,34 @@ public abstract class MinecraftMixin {
     )
     private void mcvulkanrt$beforeSetLevel(ClientLevel level, CallbackInfo callbackInfo) {
         RenderObservationHooks.worldChanged(level);
+    }
+
+    @Inject(
+            method = "disconnect(Lnet/minecraft/client/gui/screens/Screen;ZZ)V",
+            at = @At("HEAD"),
+            remap = false
+    )
+    private void mcvulkanrt$beforeDisconnect(
+            Screen screen,
+            boolean keepResourcePacks,
+            boolean stopSound,
+            CallbackInfo callbackInfo
+    ) {
+        RenderObservationHooks.clientLevelCleared();
+    }
+
+    @Inject(
+            method = "clearClientLevel(Lnet/minecraft/client/gui/screens/Screen;)V",
+            at = @At("HEAD"),
+            remap = false
+    )
+    private void mcvulkanrt$beforeClearClientLevel(Screen screen, CallbackInfo callbackInfo) {
+        RenderObservationHooks.clientLevelCleared();
+    }
+
+    @Inject(method = "close()V", at = @At("HEAD"), remap = false)
+    private void mcvulkanrt$beforeClose(CallbackInfo callbackInfo) {
+        MCVulkanRT.shutdownClient();
     }
 
     @Inject(
@@ -126,7 +155,7 @@ public abstract class MinecraftMixin {
                 && VulkanPresentScheduler.canOwnDeferredAcquire((VulkanGpuSurface) ((GpuSurfaceAccessor) (Object) surface).mcvulkanrt$backend());
         if (VulkanSurfaceFrameTransaction.deferInitialAcquire(
                 deferredAcquireOwner,
-                MCVulkanRT.observation().hasCommittedRenderReplacementFrame()
+                MCVulkanRT.rendererQueries().hasCommittedRenderReplacementFrame()
         )) {
             return;
         }
@@ -288,7 +317,7 @@ public abstract class MinecraftMixin {
     private void mcvulkanrt$beforeSurfaceBlit(boolean tick, CallbackInfo callbackInfo) {
         if (VulkanSurfaceFrameTransaction.consumeLateAcquirePresentationBoundary()) {
             Minecraft minecraft = (Minecraft) (Object) this;
-            if (!MCVulkanRT.observation().presentDeferredMinecraftVulkanFrame(
+            if (!MCVulkanRT.presentation().presentDeferredMinecraftVulkanFrame(
                     minecraft.gameRenderer.mainRenderTarget()
             )) {
                 MCVulkanRT.LOGGER.warn("rt deferred Vulkan presentation mailbox was unavailable at surface blit");

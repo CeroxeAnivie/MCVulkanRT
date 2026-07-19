@@ -4,6 +4,7 @@ import org.lwjgl.vulkan.VkDevice;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtCommandContext;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtMaterialState;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtSceneMaterialTable;
+import top.ceroxe.mcvulkanrt.renderer.RtMaterialTelemetrySink;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
 
@@ -47,8 +48,7 @@ public final class RtFarFieldBlasCache implements AutoCloseable {
     private final int maxCachedCells;
     private final long maxCachedBytes;
     private final RtFarFieldProxyMeshBuilder proxyMeshBuilder = new RtFarFieldProxyMeshBuilder();
-    private final RtMaterialState<RtSectionInstanceAdmission.FarFieldCellKey> materialState =
-            new RtMaterialState<>();
+    private final RtMaterialState<RtSectionInstanceAdmission.FarFieldCellKey> materialState;
     private final LinkedHashMap<RtSectionInstanceAdmission.FarFieldCellKey, CachedCell> cachedCells =
             new LinkedHashMap<>(16, 0.75F, true);
     private final LinkedHashMap<RtSectionInstanceAdmission.FarFieldCellKey, QueuedCell> queuedCells =
@@ -75,6 +75,16 @@ public final class RtFarFieldBlasCache implements AutoCloseable {
             RtCommandContext commandContext,
             int scratchAlignmentBytes
     ) {
+        this(device, allocator, commandContext, scratchAlignmentBytes, RtMaterialTelemetrySink.NOOP);
+    }
+
+    RtFarFieldBlasCache(
+            VkDevice device,
+            long allocator,
+            RtCommandContext commandContext,
+            int scratchAlignmentBytes,
+            RtMaterialTelemetrySink materialTelemetry
+    ) {
         this(
                 device,
                 allocator,
@@ -83,7 +93,8 @@ public final class RtFarFieldBlasCache implements AutoCloseable {
                 positiveIntProperty(MAX_BUILDS_PER_FRAME_PROPERTY, DEFAULT_MAX_BUILDS_PER_FRAME),
                 positiveIntProperty(MAX_BUILDS_IN_FLIGHT_PROPERTY, DEFAULT_MAX_BUILDS_IN_FLIGHT),
                 positiveIntProperty(MAX_CACHED_CELLS_PROPERTY, DEFAULT_MAX_CACHED_CELLS),
-                positiveLongProperty(MAX_CACHED_BYTES_PROPERTY, DEFAULT_MAX_CACHED_BYTES)
+                positiveLongProperty(MAX_CACHED_BYTES_PROPERTY, DEFAULT_MAX_CACHED_BYTES),
+                materialTelemetry
         );
     }
 
@@ -97,12 +108,28 @@ public final class RtFarFieldBlasCache implements AutoCloseable {
             int maxCachedCells,
             long maxCachedBytes
     ) {
+        this(device, allocator, commandContext, scratchAlignmentBytes, maxBuildsPerFrame,
+                maxBuildsInFlight, maxCachedCells, maxCachedBytes, RtMaterialTelemetrySink.NOOP);
+    }
+
+    private RtFarFieldBlasCache(
+            VkDevice device,
+            long allocator,
+            RtCommandContext commandContext,
+            int scratchAlignmentBytes,
+            int maxBuildsPerFrame,
+            int maxBuildsInFlight,
+            int maxCachedCells,
+            long maxCachedBytes,
+            RtMaterialTelemetrySink materialTelemetry
+    ) {
         this.device = Objects.requireNonNull(device, "device");
         if (allocator == 0L) {
             throw new IllegalArgumentException("allocator must not be null");
         }
         this.allocator = allocator;
         this.commandContext = Objects.requireNonNull(commandContext, "commandContext");
+        this.materialState = new RtMaterialState<>(materialTelemetry);
         if (scratchAlignmentBytes <= 0) {
             throw new IllegalArgumentException("scratchAlignmentBytes must be positive");
         }

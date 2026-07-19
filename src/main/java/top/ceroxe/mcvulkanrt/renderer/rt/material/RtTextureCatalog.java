@@ -1,6 +1,6 @@
 package top.ceroxe.mcvulkanrt.renderer.rt.material;
 
-import top.ceroxe.mcvulkanrt.diagnostics.RtMaterialDiagnostics;
+import top.ceroxe.mcvulkanrt.renderer.RtMaterialTelemetrySink;
 import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
 
 import java.nio.IntBuffer;
@@ -90,12 +90,12 @@ public final class RtTextureCatalog {
     /* Texture ids changed since the last published immutable generation. */
     private static final Set<Integer> dirtyTextureIds = new LinkedHashSet<>();
     private static volatile MaterialFactResolver materialFactResolver = MaterialFactResolver.missing();
+    private static volatile RtMaterialTelemetrySink materialTelemetry = RtMaterialTelemetrySink.NOOP;
+    private static Object materialTelemetryOwner;
 
     static {
-        int missingTextureId;
-        long missingTextureRevision;
         synchronized (LOCK) {
-            missingTextureId = addTextureLocked(
+            addTextureLocked(
                     "mcvulkanrt:missing",
                     2,
                     2,
@@ -106,11 +106,31 @@ public final class RtTextureCatalog {
                             rgba8(255, 0, 255, 255)
                     }
             );
-            missingTextureRevision = revision;
         }
-        RtMaterialDiagnostics.textureRegistered(
-                missingTextureId,
-                missingTextureRevision,
+    }
+
+    private RtTextureCatalog() {
+    }
+
+    /**
+     * Installs renderer-lifecycle telemetry for the current static catalog owner.
+     * The returned scope must be closed by the same composition root.
+     */
+    public static TelemetryScope installMaterialTelemetry(RtMaterialTelemetrySink telemetry) {
+        RtMaterialTelemetrySink installed = Objects.requireNonNull(telemetry, "telemetry");
+        Object owner = new Object();
+        long installedRevision;
+        synchronized (LOCK) {
+            if (materialTelemetryOwner != null) {
+                throw new IllegalStateException("RT texture catalog material telemetry is already installed");
+            }
+            materialTelemetryOwner = owner;
+            materialTelemetry = installed;
+            installedRevision = revision;
+        }
+        installed.textureRegistered(
+                MISSING_TEXTURE_ID,
+                installedRevision,
                 1,
                 "mcvulkanrt:missing",
                 2,
@@ -119,9 +139,7 @@ public final class RtTextureCatalog {
                 false,
                 0
         );
-    }
-
-    private RtTextureCatalog() {
+        return new TelemetryScope(owner);
     }
 
     /**
@@ -266,7 +284,7 @@ public final class RtTextureCatalog {
             cachedSnapshotGeneration = snapshotGeneration;
             dirtyTextureIds.clear();
         }
-        RtMaterialDiagnostics.textureCatalogSnapshot(
+        materialTelemetry.textureCatalogSnapshot(
                 snapshot.revision(),
                 snapshot.textureCount(),
                 snapshot.texturePixelCount(),
@@ -389,7 +407,7 @@ public final class RtTextureCatalog {
             }
             update = new AnimationUpdate(animationTicks, revision, animatedTextures, changedTextures, changedPixels);
         }
-        RtMaterialDiagnostics.textureAnimationAdvanced(
+        materialTelemetry.textureAnimationAdvanced(
                 update.animationTicks(),
                 update.revision(),
                 update.animatedTextures(),
@@ -523,7 +541,7 @@ public final class RtTextureCatalog {
             int catalogTextureCount,
             TextureEntry texture
     ) {
-        RtMaterialDiagnostics.textureRegistered(
+        materialTelemetry.textureRegistered(
                 textureId,
                 catalogRevision,
                 catalogTextureCount,
@@ -1308,6 +1326,30 @@ public final class RtTextureCatalog {
                 for (int textureId = 0; textureId < TEXTURES.size(); textureId++) {
                     dirtyTextureIds.add(textureId);
                 }
+            }
+        }
+    }
+
+    public static final class TelemetryScope implements AutoCloseable {
+        private final Object owner;
+        private boolean closed;
+
+        private TelemetryScope(Object owner) {
+            this.owner = owner;
+        }
+
+        @Override
+        public void close() {
+            synchronized (LOCK) {
+                if (closed) {
+                    return;
+                }
+                if (materialTelemetryOwner != owner) {
+                    throw new IllegalStateException("RT texture catalog telemetry owner changed before close");
+                }
+                closed = true;
+                materialTelemetry = RtMaterialTelemetrySink.NOOP;
+                materialTelemetryOwner = null;
             }
         }
     }

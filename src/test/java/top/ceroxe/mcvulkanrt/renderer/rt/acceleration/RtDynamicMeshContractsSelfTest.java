@@ -5,6 +5,8 @@ import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAssetIdAllocator;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderLane;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameCausality;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameSubmission;
 import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtBlendMode;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtSceneMaterialTable;
@@ -66,6 +68,7 @@ public final class RtDynamicMeshContractsSelfTest {
         retainsGeometricPackedBuilderCapacityAcrossResets();
         keepsPackedMembershipConcurrentReadsImmutable();
         reusesNativeTerrainOwnershipUntilMembershipChanges();
+        requeuesEvictedForegroundSourceWork();
         reusesPackedSectionMaterialsWithoutHidingCacheMissCauses();
         System.out.println("RtDynamicMeshContractsSelfTest passed");
     }
@@ -94,26 +97,31 @@ public final class RtDynamicMeshContractsSelfTest {
         SectionKey active = new SectionKey(5, 2, 3);
         SectionKey bound = new SectionKey(4, 5, 6);
         SectionKey authority = new SectionKey(7, 2, 3);
-        RtCore.NativeTerrainOwnership ownership = new RtCore.NativeTerrainOwnership(
+        NativeTerrainOwnership ownership = new NativeTerrainOwnership(
                 Set.of(source), Set.of(queued), Set.of(recording), Set.of(gpuInFlight), Set.of(active),
                 Set.of(bound), Set.of(authority)
         );
         RtSectionBlasCache.NativeTerrainOwnershipCache cache =
                 new RtSectionBlasCache.NativeTerrainOwnershipCache();
+        long firstGeneration = cache.observeGeneration(1L, 2L, 3L, 4L, 5L, 6L, 7L);
         cache.publish(ownership, 1L, 2L, 3L, 4L, 5L, 6L, 7L);
 
         require(cache.isCurrent(1L, 2L, 3L, 4L, 5L, 6L, 7L),
                 "stable ownership generations must reuse one immutable snapshot");
         require(cache.snapshot() == ownership,
                 "a cache hit must preserve snapshot identity instead of copying seven large sets");
+        require(firstGeneration == 0L
+                        && cache.observeGeneration(1L, 2L, 3L, 4L, 5L, 6L, 7L) == firstGeneration
+                        && cache.observeGeneration(1L, 2L, 3L, 4L, 5L, 6L, 8L) == firstGeneration + 1L,
+                "ownership generation must advance exactly once per changed revision vector");
         require(ownership.ownsSection(source)
                         && ownership.ownsSection(queued)
                         && ownership.ownsSection(recording)
                         && ownership.ownsSection(gpuInFlight)
                         && ownership.ownsSection(active)
                         && ownership.ownsSection(bound)
-                        && ownership.ownsSection(authority),
-                "all native terrain lifecycle stages must exclude a section from CPU backfill");
+                        && !ownership.ownsSection(authority),
+                "only actual terrain lifecycle stages must exclude a section from CPU backfill");
         require(!ownership.ownsSection(new SectionKey(99, 2, 3)),
                 "unowned terrain must remain eligible for CPU backfill");
         long[] revisions = {1L, 2L, 3L, 4L, 5L, 6L, 7L};
@@ -131,6 +139,22 @@ public final class RtDynamicMeshContractsSelfTest {
         } catch (UnsupportedOperationException expected) {
             // Expected: diagnostics cannot mutate renderer-owned lifecycle state.
         }
+    }
+
+    private static void requeuesEvictedForegroundSourceWork() {
+        RtPendingBlasBuildQueue queue = new RtPendingBlasBuildQueue(2, Long.MAX_VALUE);
+        RtSectionBlasCache.PendingBuildOwnership ownership = new RtSectionBlasCache.PendingBuildOwnership();
+        SectionTriangleMesh first = sectionMaterialMesh(21, 100, 1_000);
+        SectionTriangleMesh second = sectionMaterialMesh(22, 101, 1_000);
+        SectionTriangleMesh third = sectionMaterialMesh(23, 102, 1_000);
+        Set<SectionKey> allForeground = Set.of(first.key(), second.key(), third.key());
+        queue.enqueue(first, allForeground, allForeground);
+        queue.enqueue(second, allForeground, allForeground);
+        queue.enqueue(third, allForeground, allForeground);
+        require(!queue.contains(first.key()), "bounded foreground queue should expose eviction for recovery testing");
+        require(ownership.enqueueIfUnowned(first, queue, allForeground, allForeground),
+                "durable successor work must re-admit an evicted source mesh");
+        require(queue.contains(first.key()), "re-admitted successor source must become actual queue ownership");
     }
 
     private static void forwardsPackedAdmissionMembershipIdentity() {
@@ -819,6 +843,13 @@ public final class RtDynamicMeshContractsSelfTest {
         require(queue.asset(20L).equals(revisionThree), "newest desired asset version must replace older queue data");
         require(queue.poll().equals(revisionThree), "queue must submit the newest desired version");
         require(queue.isEmpty(), "poll must remove the queued asset");
+
+        RendererFrameCausality causality = new RendererFrameCausality(
+                7L, RendererFrameSubmission.Source.FRAME_END, 11L
+        );
+        queue.offer(revisionOne, causality, null, null);
+        require(queue.causality(20L) == causality,
+                "queued asset must retain its admission causality by identity");
 
         expectFailure(() -> queue.offer(revisionTwo, null, revisionThree));
         DynamicMeshAsset divergentRevisionThree = meshAsset(20L, 3L, 0.3F);

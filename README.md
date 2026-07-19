@@ -160,10 +160,27 @@ Minecraft 26.2 world hooks
 ```
 
 The frame graph is an explicit ownership boundary rather than a generic task
-scheduler. Every native admission receives one immutable `RendererFrameUpdate`,
-one monotonic trace ID, and the resulting RT scene publication generation. This
-keeps Minecraft hooks, GPU-scene publication, and presentation diagnostics
-correlatable without giving platform code mutable renderer access.
+scheduler. Every native admission receives one immutable `RendererFrameSubmission`
+containing the `RendererFrameUpdate`, source, frame sequence, and monotonic trace
+ID. The derived `RendererFrameCausality` is retained by asynchronous section and
+dynamic asset BLAS generations, TLAS candidates, and scene publications. No
+ThreadLocal or polling-frame inference is allowed in the production chain.
+
+Terrain publications pair `SectionRevisionSnapshot` with
+`SectionCausalitySnapshot` over the same `PackedSectionMembership` identity.
+Dynamic model assets retain causality independently through queued, pending-BLAS,
+active-BLAS, dynamic-TLAS, and publication phases. `RtCore.DynamicGenerationState`
+and the immutable dynamic asset debug projection expose these ownership facts for
+static analysis and JFR correlation without reconstructing state from smoke logs.
+The diagnostics port also exposes retained-generation-aware section/entity queries,
+the atomic publication state, and a bounded trace-id lookup. Terrain authority is a
+demand set only; a durable required-work ledger re-admits foreground source meshes
+when bounded queue eviction removes their actual lifecycle ownership.
+
+Renderer-neutral diagnostics live in `renderer.diagnostics`. The Vulkan RT layer
+must not import takeover orchestration; `rendererArchitectureBoundarySelfTest`
+enforces this dependency direction and rejects the removed observation monolith
+and ThreadLocal publication-causality model.
 
 Long-term compatibility route:
 

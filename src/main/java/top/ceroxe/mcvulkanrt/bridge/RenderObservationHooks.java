@@ -54,15 +54,17 @@ import top.ceroxe.mcvulkanrt.renderer.MinecraftFramePacingPolicy;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftSkySceneAdapter;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameEnvironment;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
-import top.ceroxe.mcvulkanrt.renderer.RendererObservationPort;
-import top.ceroxe.mcvulkanrt.renderer.RendererObservationPort.ForegroundReuseCoverage;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameObservationPort;
+import top.ceroxe.mcvulkanrt.renderer.RendererQueryPort;
+import top.ceroxe.mcvulkanrt.renderer.RendererQueryPort.ForegroundReuseCoverage;
+import top.ceroxe.mcvulkanrt.renderer.RendererSceneObservationPort;
 import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtForegroundAdmissionFlightRecorder;
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtFirstFrontCausalityRecorder;
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtSceneCausalityRecorder;
+import top.ceroxe.mcvulkanrt.renderer.diagnostics.RtFirstFrontCausalityRecorder;
+import top.ceroxe.mcvulkanrt.renderer.diagnostics.RtSceneCausalityRecorder;
 import top.ceroxe.mcvulkanrt.renderer.SectionLifecycleFlightRecorder;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverBridgeTelemetry;
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverTimeline;
+import top.ceroxe.mcvulkanrt.renderer.diagnostics.RtTakeoverTimeline;
 import top.ceroxe.mcvulkanrt.renderer.VanillaLightmapState;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
@@ -361,7 +363,7 @@ public final class RenderObservationHooks {
         VanillaSubmitCaptureContext.frameStart();
         boolean loadingScreenActive = levelLoadingScreenActive();
         prewarmLoadingTerrain(loadingScreenActive);
-        invokeCore("frameStart", renderer -> {
+        invokeFrame("frameStart", renderer -> {
             renderer.onObservedLoadingScreenState(loadingScreenActive);
             renderer.onObservedFrameStart(tick);
         });
@@ -370,7 +372,7 @@ public final class RenderObservationHooks {
     /** Called after vanilla LevelLoadingScreen has actually released its screen. */
     public static void levelLoadingScreenHidden() {
         RtFirstFrontCausalityRecorder.recordLifecycle("mcLoadingHidden", visibleSectionClassification());
-        invokeCore("levelLoadingScreenHidden", RendererObservationPort::onObservedLoadingScreenHidden);
+        invokeFrame("levelLoadingScreenHidden", RendererFrameObservationPort::onObservedLoadingScreenHidden);
     }
 
     /**
@@ -387,11 +389,23 @@ public final class RenderObservationHooks {
     }
 
     public static void worldChanged(ClientLevel level) {
+        Objects.requireNonNull(level, "level");
         ClientLevel previous = ACTIVE_LEVEL.getAndSet(level);
         if (previous == level) {
             return;
         }
-        CompactSectionRenderRegion.worldChanged();
+        RendererClientLifecycle.resetWorld(level);
+        resetObservedWorld("worldChanged");
+    }
+
+    /** Mirrors Minecraft's direct level-null teardown paths, which do not call setLevel. */
+    public static void clientLevelCleared() {
+        ACTIVE_LEVEL.set(null);
+        RendererClientLifecycle.resetClient();
+        resetObservedWorld("clientLevelCleared");
+    }
+
+    private static void resetObservedWorld(String lifecycleEdge) {
         LATEST_FRAME_STATE.set(RendererFrameState.unavailable());
         VISIBLE_SECTION_TARGET.set(ExtractionTarget.empty());
         VISIBLE_RAY_GEOMETRY_BUILDER.reset(16);
@@ -437,7 +451,7 @@ public final class RenderObservationHooks {
         COMPLETED_TAKEOVER_BRIDGE_FRAME.set(TAKEOVER_BRIDGE_TELEMETRY.snapshot());
         publishBridgeFrame(RtTakeoverBridgeTelemetry.Snapshot.empty());
         VanillaSubmitCaptureContext.frameStart();
-        invokeCore("worldChanged", RendererObservationPort::onObservedWorldChanged);
+        invokeFrame(lifecycleEdge, RendererFrameObservationPort::onObservedWorldChanged);
     }
 
     public static void textureAnimationsTick() {
@@ -475,7 +489,7 @@ public final class RenderObservationHooks {
         MinecraftRenderFrameTiming.beginStage(MinecraftRenderFrameTiming.Stage.FRAME_END_RT_CORE);
         try {
             publishBridgeFrame(TAKEOVER_BRIDGE_TELEMETRY.snapshot());
-            invokeCore("frameEnd", renderer -> renderer.onObservedFrameEnd());
+            invokeFrame("frameEnd", renderer -> renderer.onObservedFrameEnd());
         } finally {
             MinecraftRenderFrameTiming.endStage(MinecraftRenderFrameTiming.Stage.FRAME_END_RT_CORE);
         }
@@ -795,7 +809,7 @@ public final class RenderObservationHooks {
             flushPendingSectionRefreshes();
         }
         int checkedRenderDistance = Math.max(1, renderDistanceSections);
-        invokeCore(
+        invokeFrame(
                 "rtTerrainFramePreparation",
                 renderer -> renderer.onObservedTerrainFramePreparation(
                         checkedRenderDistance,
@@ -821,7 +835,7 @@ public final class RenderObservationHooks {
         }
         long start = System.nanoTime();
         try {
-            invokeCore("rtBootstrapPump", RendererObservationPort::onObservedRtBootstrapPump);
+        invokeFrame("rtBootstrapPump", RendererFrameObservationPort::onObservedRtBootstrapPump);
         } finally {
             TAKEOVER_BRIDGE_TELEMETRY.recordBootstrapPump(System.nanoTime() - start);
         }
@@ -843,11 +857,11 @@ public final class RenderObservationHooks {
     }
 
     public static void gameLevelRenderStart() {
-        invoke("gameLevelRenderStart", RendererObservationPort::onObservedGameLevelRenderStart);
+        invoke("gameLevelRenderStart", RendererFrameObservationPort::onObservedGameLevelRenderStart);
     }
 
     public static void gameLevelRenderEnd() {
-        invoke("gameLevelRenderEnd", RendererObservationPort::onObservedGameLevelRenderEnd);
+        invoke("gameLevelRenderEnd", RendererFrameObservationPort::onObservedGameLevelRenderEnd);
     }
 
     public static void levelRendererStart(boolean renderBlockOutline, boolean renderBlockEntities) {
@@ -869,7 +883,7 @@ public final class RenderObservationHooks {
         long sequence = levelFrameStates.incrementAndGet();
         if (cameraRenderState == null || targetWidth <= 0 || targetHeight <= 0) {
             LATEST_FRAME_STATE.set(RendererFrameState.unavailable(sequence));
-            invokeCore("levelRendererFrameState.unavailable", renderer ->
+            invokeFrame("levelRendererFrameState.unavailable", renderer ->
                     renderer.onObservedLevelFrameState(RendererFrameState.unavailable(sequence))
             );
             return;
@@ -880,7 +894,7 @@ public final class RenderObservationHooks {
         Matrix4fc cameraProjectionMatrix = cameraRenderState.projectionMatrix;
         if (cameraPos == null || cameraBasis == null || cameraProjectionMatrix == null) {
             LATEST_FRAME_STATE.set(RendererFrameState.unavailable(sequence));
-            invokeCore("levelRendererFrameState.missingCamera", renderer ->
+            invokeFrame("levelRendererFrameState.missingCamera", renderer ->
                     renderer.onObservedLevelFrameState(RendererFrameState.unavailable(sequence))
             );
             return;
@@ -921,7 +935,7 @@ public final class RenderObservationHooks {
         logCameraProbe(frameState, cameraRenderState, levelModelViewMatrix);
         SmokeCameraRaycastProbe.afterFrameState(frameState);
         SmokeRtRayCoverageProbe.recordFrameState(frameState);
-        invokeCore("levelRendererFrameState", renderer -> renderer.onObservedLevelFrameState(frameState));
+        invokeFrame("levelRendererFrameState", renderer -> renderer.onObservedLevelFrameState(frameState));
     }
 
     public static String visibleSections(Iterable<SectionRenderDispatcher.RenderSection> visibleSections) {
@@ -1118,7 +1132,7 @@ public final class RenderObservationHooks {
         VISIBLE_SECTIONS_TIMING.chunkColumnsMicros += elapsedMicros(stageStartNanos);
         stageStartNanos = System.nanoTime();
         mutateScene(ingress -> ingress.onVisibleSectionKeys(nextVisibleKeys));
-        invokeCore(
+        invokeFrame(
                 "visibleSections",
                 renderer -> renderer.onObservedVisibleSections(nextVisibleKeys, nextVisibleKeys)
         );
@@ -2073,15 +2087,15 @@ public final class RenderObservationHooks {
             RenderTarget mainRenderTarget,
             boolean vanillaWorldFrameGraphExecuted
     ) {
-        invoke("levelRendererEnd", RendererObservationPort::onObservedLevelRendererTelemetryEnd);
-        invokeCore(
+        invoke("levelRendererEnd", RendererFrameObservationPort::onObservedLevelRendererTelemetryEnd);
+        invokeFrame(
                 "levelRendererPresentation",
                 renderer -> renderer.onObservedLevelRendererEnd(mainRenderTarget, vanillaWorldFrameGraphExecuted)
         );
     }
 
     public static void levelRendererTelemetryEnd() {
-        invoke("levelRendererTelemetryEnd", RendererObservationPort::onObservedLevelRendererTelemetryEnd);
+        invoke("levelRendererTelemetryEnd", RendererFrameObservationPort::onObservedLevelRendererTelemetryEnd);
     }
 
     public static void lightmapRenderState(LightmapRenderState state) {
@@ -2114,7 +2128,7 @@ public final class RenderObservationHooks {
                 state.nightVisionColor.y(),
                 state.nightVisionColor.z()
         );
-        invokeCore("lightmapRenderState", renderer -> renderer.onObservedVanillaLightmapState(lightmapState));
+        invokeFrame("lightmapRenderState", renderer -> renderer.onObservedVanillaLightmapState(lightmapState));
     }
 
     public static void skyRenderState(SkyRenderState state) {
@@ -2257,91 +2271,91 @@ public final class RenderObservationHooks {
         if (dynamicScene == null) {
             return;
         }
-        invokeCore("dynamicScene", renderer -> renderer.onObservedDynamicScene(dynamicScene));
+        invokeScene("dynamicScene", renderer -> renderer.onObservedDynamicScene(dynamicScene));
     }
 
     public static void dynamicFrameCollectionStart() {
-        invokeCore("dynamicFrameCollectionStart",
-                RendererObservationPort::onObservedDynamicFrameCollectionStart);
+        invokeScene("dynamicFrameCollectionStart",
+                RendererSceneObservationPort::onObservedDynamicFrameCollectionStart);
     }
 
     public static void dynamicFrameCollectionEnd() {
-        invokeCore("dynamicFrameCollectionEnd",
-                RendererObservationPort::onObservedDynamicFrameCollectionEnd);
+        invokeScene("dynamicFrameCollectionEnd",
+                RendererSceneObservationPort::onObservedDynamicFrameCollectionEnd);
     }
 
     public static void dynamicPrimitive(DynamicRenderScene.DynamicPrimitive primitive) {
         if (primitive == null) {
             return;
         }
-        invokeCore("dynamicPrimitive", renderer -> renderer.onObservedDynamicPrimitive(primitive));
+        invokeScene("dynamicPrimitive", renderer -> renderer.onObservedDynamicPrimitive(primitive));
     }
 
     public static void dynamicModelInstance(DynamicRenderScene.DynamicModelInstance instance) {
         if (instance == null) {
             return;
         }
-        invokeCore("dynamicModelInstance", renderer -> renderer.onObservedDynamicModelInstance(instance));
+        invokeScene("dynamicModelInstance", renderer -> renderer.onObservedDynamicModelInstance(instance));
     }
 
     public static void dynamicParticle(DynamicRenderScene.BillboardParticle particle) {
         if (particle == null) {
             return;
         }
-        invokeCore("dynamicParticle", renderer -> renderer.onObservedDynamicParticle(particle));
+        invokeScene("dynamicParticle", renderer -> renderer.onObservedDynamicParticle(particle));
     }
 
     public static void dynamicBeam(DynamicRenderScene.Beam beam) {
         if (beam == null) {
             return;
         }
-        invokeCore("dynamicBeam", renderer -> renderer.onObservedDynamicBeam(beam));
+        invokeScene("dynamicBeam", renderer -> renderer.onObservedDynamicBeam(beam));
     }
 
     public static void dynamicBlockDecal(DynamicRenderScene.BlockDecal decal) {
         if (decal == null) {
             return;
         }
-        invokeCore("dynamicBlockDecal", renderer -> renderer.onObservedDynamicBlockDecal(decal));
+        invokeScene("dynamicBlockDecal", renderer -> renderer.onObservedDynamicBlockDecal(decal));
     }
 
     public static void dynamicWeatherColumn(DynamicRenderScene.WeatherColumn column) {
         if (column == null) {
             return;
         }
-        invokeCore("dynamicWeatherColumn", renderer -> renderer.onObservedDynamicWeatherColumn(column));
+        invokeScene("dynamicWeatherColumn", renderer -> renderer.onObservedDynamicWeatherColumn(column));
     }
 
     public static void dynamicCelestialBody(DynamicRenderScene.CelestialBody body) {
         if (body == null) {
             return;
         }
-        invokeCore("dynamicCelestialBody", renderer -> renderer.onObservedDynamicCelestialBody(body));
+        invokeScene("dynamicCelestialBody", renderer -> renderer.onObservedDynamicCelestialBody(body));
     }
 
     public static void dynamicLight(DynamicRenderScene.SceneLight light) {
         if (light == null) {
             return;
         }
-        invokeCore("dynamicLight", renderer -> renderer.onObservedDynamicLight(light));
+        invokeScene("dynamicLight", renderer -> renderer.onObservedDynamicLight(light));
     }
 
     public static void dynamicEnvironmentState(DynamicRenderScene.EnvironmentState state) {
         if (state == null) {
             return;
         }
-        invokeCore("dynamicEnvironmentState", renderer -> renderer.onObservedDynamicEnvironmentState(state));
+        invokeScene("dynamicEnvironmentState", renderer -> renderer.onObservedDynamicEnvironmentState(state));
     }
 
     public static void clearDynamicScene() {
-        invokeCore("clearDynamicScene", RendererObservationPort::onObservedDynamicSceneClear);
+        invokeScene("clearDynamicScene", RendererSceneObservationPort::onObservedDynamicSceneClear);
     }
 
     public static boolean tryReplaceLevelRender(RenderTarget mainRenderTarget) {
         long start = System.nanoTime();
         try {
             publishBridgeFrame(TAKEOVER_BRIDGE_TELEMETRY.snapshot());
-            return MCVulkanRT.observation().tryReplaceLevelRender(mainRenderTarget);
+            return MCVulkanRT.presentation().tryReplaceLevelRender(mainRenderTarget);
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -2366,7 +2380,7 @@ public final class RenderObservationHooks {
         boolean presented;
         try {
             publishBridgeFrame(TAKEOVER_BRIDGE_TELEMETRY.snapshot());
-            presented = MCVulkanRT.observation().tryReplaceLevelRender(mainRenderTarget);
+            presented = MCVulkanRT.presentation().tryReplaceLevelRender(mainRenderTarget);
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -2376,7 +2390,7 @@ public final class RenderObservationHooks {
                         throwable
                 );
             }
-            presented = MCVulkanRT.observation().retainRtOwnershipAfterBridgeFailure(
+            presented = MCVulkanRT.presentation().retainRtOwnershipAfterBridgeFailure(
                     mainRenderTarget,
                     throwable.getClass().getSimpleName()
             );
@@ -2458,7 +2472,7 @@ public final class RenderObservationHooks {
 
     public static boolean renderReplacementOwnsWorldTail() {
         try {
-            return MCVulkanRT.observation().renderReplacementOwnsWorldTail();
+            return MCVulkanRT.rendererQueries().renderReplacementOwnsWorldTail();
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -2470,7 +2484,7 @@ public final class RenderObservationHooks {
 
     public static boolean capturesDynamicWorldFacts() {
         try {
-            return MCVulkanRT.observation().capturesDynamicWorldFacts();
+            return MCVulkanRT.rendererQueries().capturesDynamicWorldFacts();
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -2485,7 +2499,7 @@ public final class RenderObservationHooks {
             return true;
         }
         try {
-            return MCVulkanRT.observation().hasCommittedTerrainChunk(chunkX, chunkZ);
+            return MCVulkanRT.rendererQueries().hasCommittedTerrainChunk(chunkX, chunkZ);
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -3443,7 +3457,7 @@ public final class RenderObservationHooks {
 
     private static Set<SectionKey> rtSourcePreparationSectionKeys() {
         try {
-            return MCVulkanRT.observation().rtSourcePreparationSectionKeys();
+            return MCVulkanRT.rendererQueries().rtSourcePreparationSectionKeys();
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -3950,7 +3964,7 @@ public final class RenderObservationHooks {
                 cacheWindow.cameraOffsetZ(cameraChunk)
         ));
         if (publication.changed()) {
-            invokeCore(
+            invokeScene(
                     "terrainResidency",
                     observation -> observation.onTerrainResidency(terrainResidency)
             );
@@ -4048,7 +4062,7 @@ public final class RenderObservationHooks {
                         ownership.bootstrapPinClears(),
                         ownership.lightRefreshesCoveredByPendingChunkSnapshots()
                 );
-        invokeCore(
+        invokeFrame(
                 "bridgeFramePublication",
                 observation -> observation.onObservedBridgeFrame(
                         new RtTakeoverBridgeTelemetry.Publication(telemetry, rendererOwnership)
@@ -4242,7 +4256,7 @@ public final class RenderObservationHooks {
 
     private static boolean hasResidentChunkSource(ChunkKey chunkKey) {
         try {
-            return MCVulkanRT.observation().hasResidentChunkSource(chunkKey);
+            return MCVulkanRT.rendererQueries().hasResidentChunkSource(chunkKey);
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -4264,7 +4278,7 @@ public final class RenderObservationHooks {
         }
         try {
             return Objects.requireNonNull(
-                    MCVulkanRT.observation().missingResidentSectionSources(keys),
+                    MCVulkanRT.rendererQueries().missingResidentSectionSources(keys),
                     "missing resident section sources"
             );
         } catch (RuntimeException | LinkageError throwable) {
@@ -4288,7 +4302,7 @@ public final class RenderObservationHooks {
         }
         try {
             return Objects.requireNonNull(
-                    MCVulkanRT.observation().missingReusableForegroundSections(keys),
+                    MCVulkanRT.rendererQueries().missingReusableForegroundSections(keys),
                     "missing reusable foreground sections"
             );
         } catch (RuntimeException | LinkageError throwable) {
@@ -4311,7 +4325,7 @@ public final class RenderObservationHooks {
             return false;
         }
         try {
-            return MCVulkanRT.observation().hasResidentSectionSources(keys);
+            return MCVulkanRT.rendererQueries().hasResidentSectionSources(keys);
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -4331,7 +4345,7 @@ public final class RenderObservationHooks {
             return ForegroundReuseCoverage.NONE;
         }
         try {
-            return MCVulkanRT.observation().foregroundReuseCoverage(keys);
+            return MCVulkanRT.rendererQueries().foregroundReuseCoverage(keys);
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -4409,7 +4423,7 @@ public final class RenderObservationHooks {
 
     private static boolean renderReplacementBootstrapPending() {
         try {
-            return !MCVulkanRT.observation().hasCommittedRenderReplacementFrame();
+            return !MCVulkanRT.rendererQueries().hasCommittedRenderReplacementFrame();
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -4425,7 +4439,7 @@ public final class RenderObservationHooks {
 
     private static Set<SectionKey> bootstrapForegroundSectionKeys() {
         try {
-            return MCVulkanRT.observation().bootstrapForegroundSectionKeys();
+            return MCVulkanRT.rendererQueries().bootstrapForegroundSectionKeys();
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -4557,7 +4571,7 @@ public final class RenderObservationHooks {
 
     private static RendererUpdateLoop.BacklogSnapshot rendererBacklogSnapshot() {
         try {
-            return MCVulkanRT.observation().rendererBacklogSnapshot();
+            return MCVulkanRT.rendererQueries().rendererBacklogSnapshot();
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -4682,7 +4696,7 @@ public final class RenderObservationHooks {
 
     private static void invoke(String hookName, TelemetryCall call) {
         try {
-            call.accept(MCVulkanRT.observation());
+            call.accept(MCVulkanRT.frameObservations());
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -4693,12 +4707,12 @@ public final class RenderObservationHooks {
 
     /** Required scene transitions fail visibly; they are not best-effort telemetry. */
     private static void mutateScene(SceneIngressCall call) {
-        call.accept(MCVulkanRT.observation());
+        call.accept(MCVulkanRT.sceneObservations());
     }
 
-    private static void invokeCore(String hookName, CoreCall call) {
+    private static void invokeFrame(String hookName, FrameCall call) {
         try {
-            call.accept(MCVulkanRT.observation());
+            call.accept(MCVulkanRT.frameObservations());
         } catch (RuntimeException | LinkageError throwable) {
             long count = hookErrors.incrementAndGet();
             if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
@@ -4709,17 +4723,33 @@ public final class RenderObservationHooks {
 
     @FunctionalInterface
     private interface TelemetryCall {
-        void accept(RendererObservationPort observation);
+        void accept(RendererFrameObservationPort observation);
     }
 
     @FunctionalInterface
     private interface SceneIngressCall {
-        void accept(RendererObservationPort observation);
+        void accept(RendererSceneObservationPort observation);
     }
 
     @FunctionalInterface
-    private interface CoreCall {
-        void accept(RendererObservationPort observation);
+    private interface FrameCall {
+        void accept(RendererFrameObservationPort observation);
+    }
+
+    private static void invokeScene(String hookName, SceneCall call) {
+        try {
+            call.accept(MCVulkanRT.sceneObservations());
+        } catch (RuntimeException | LinkageError throwable) {
+            long count = hookErrors.incrementAndGet();
+            if (count <= 4 || count % ERROR_LOG_INTERVAL == 0) {
+                MCVulkanRT.LOGGER.warn("observation hook failed: hook={}, failures={}", hookName, count, throwable);
+            }
+        }
+    }
+
+    @FunctionalInterface
+    private interface SceneCall {
+        void accept(RendererSceneObservationPort observation);
     }
 
     record CameraBasis(Vector3f forward, Vector3f right, Vector3f up) {

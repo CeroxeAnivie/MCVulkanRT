@@ -5556,24 +5556,16 @@ public final class RtCoreIntegrationSelfTest {
     }
 
     private static void rejectsDynamicBindFromStaleScenePublication() {
-        Object capturedPublication = new Object();
-        Object successorPublication = new Object();
         require(
-                !VulkanRtDeviceContext.capturedPublicationIsStale(
-                        capturedPublication,
-                        capturedPublication
-                ),
-                "a dynamic TLAS/material transaction must remain valid for its captured publication identity"
+                !VulkanRtDeviceContext.capturedDescriptorGenerationIsStale(7L, 7L),
+                "a metadata-only publication successor must retain an in-flight dynamic transaction"
         );
         require(
-                VulkanRtDeviceContext.capturedPublicationIsStale(
-                        capturedPublication,
-                        successorPublication
-                ),
-                "a block mutation successor must invalidate an in-flight dynamic TLAS/material transaction"
+                VulkanRtDeviceContext.capturedDescriptorGenerationIsStale(7L, 8L),
+                "a descriptor successor must invalidate an in-flight dynamic TLAS/material transaction"
         );
-        expectFailure(() -> VulkanRtDeviceContext.capturedPublicationIsStale(null, successorPublication));
-        expectFailure(() -> VulkanRtDeviceContext.capturedPublicationIsStale(capturedPublication, null));
+        expectFailure(() -> VulkanRtDeviceContext.capturedDescriptorGenerationIsStale(0L, 7L));
+        expectFailure(() -> VulkanRtDeviceContext.capturedDescriptorGenerationIsStale(7L, 0L));
     }
 
     private static void clearsInteractiveUrgencyAfterMaterialOnlyConvergence() {

@@ -1,11 +1,15 @@
 package top.ceroxe.mcvulkanrt.renderer.rt.device;
 
+import top.ceroxe.mcvulkanrt.renderer.RendererForegroundWork;
 import top.ceroxe.mcvulkanrt.renderer.rt.RtSceneReadiness;
 import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtAccelerationStructure;
+import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.NativeTerrainOwnership;
 import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtDynamicBlasCache;
 import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtDynamicInstanceSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtDynamicInstanceStats;
 import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtDynamicResidencyState;
+import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtDynamicEntityDebugState;
+import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionDebugState;
 import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtFarFieldBlasCache;
 import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionBlasCache;
 import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtWorldTlasCache;
@@ -75,21 +79,21 @@ import org.lwjgl.util.vma.Vma;
 import org.lwjgl.util.vma.VmaAllocatorCreateInfo;
 import org.lwjgl.util.vma.VmaVulkanFunctions;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
-import top.ceroxe.mcvulkanrt.diagnostics.RtMaterialDiagnostics;
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanValidationFileLogger;
 import top.ceroxe.mcvulkanrt.mixin.accessor.VulkanCommandEncoderAccessor;
 import top.ceroxe.mcvulkanrt.mixin.accessor.CommandEncoderAccessor;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameCommitPlan;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameCausality;
+import top.ceroxe.mcvulkanrt.renderer.RendererFrameSubmission;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
+import top.ceroxe.mcvulkanrt.renderer.DynamicModelIdentity;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
+import top.ceroxe.mcvulkanrt.renderer.RendererRtDiagnostics;
 import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
 import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
 import top.ceroxe.mcvulkanrt.renderer.SectionLifecycleFlightRecorder;
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtFirstFrontCausalityRecorder;
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtSceneCausalityRecorder;
-import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverTimeline;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
@@ -241,6 +245,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
     private PendingDynamicTlasBind pendingDynamicTlasBind;
     private DeferredWorldSceneBind deferredWorldSceneBind;
     private RtScenePublication publishedScene;
+    private RendererFrameCausality latestTerrainCausality = RendererFrameCausality.untraced(0L);
+    private RendererFrameCausality latestDynamicCausality = RendererFrameCausality.untraced(0L);
     private long latestViewRevision = -1L;
     /*
      * Explicit scene-removal provenance survives the asynchronous TLAS build
@@ -294,12 +300,13 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
     private String lastDynamicWorldTlasDispatchBlockReason = "none";
     private long lastSlowPreBuildDiagnosticNanos;
     private long lastSlowPreBuildPolicyDiagnosticNanos;
-    private final VulkanAcceptFrameTiming acceptFrameTiming = new VulkanAcceptFrameTiming();
+    private final VulkanAcceptFrameTiming acceptFrameTiming;
     private long minecraftSameDevicePresentationCopies;
     private long minecraftSameDevicePresentationHoldCopies;
     private long minecraftSameDevicePresentationFailures;
     private long minecraftSameDevicePresentationWindowStartNanos;
     private long minecraftSameDevicePresentationWindowCopies;
+    private final RendererRtDiagnostics diagnostics;
 
     private VulkanRtDeviceContext(
             VkDevice device,
@@ -327,7 +334,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             List<String> enabledExtensions,
             ExternalInteropSupport externalInteropSupport,
             VulkanWin32ExternalMemoryProbe.Result externalMemoryProbe,
-            VulkanWin32ExternalSemaphoreProbe.Result externalSemaphoreProbe
+            VulkanWin32ExternalSemaphoreProbe.Result externalSemaphoreProbe,
+            RendererRtDiagnostics diagnostics
     ) {
         this.device = Objects.requireNonNull(device, "device");
         this.physicalDevice = Objects.requireNonNull(physicalDevice, "physicalDevice");
@@ -352,7 +360,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         this.rayTracingPipeline = Objects.requireNonNull(rayTracingPipeline, "rayTracingPipeline");
         this.publishedScene = RtScenePublication.bootstrap(
                 bootstrapTlas,
-                rayTracingPipeline.activeDescriptorGeneration()
+                rayTracingPipeline.activeDescriptorGeneration(),
+                diagnostics.causality()
         );
         this.deviceName = Objects.requireNonNull(deviceName, "deviceName");
         this.queueFamilyIndex = queueFamilyIndex;
@@ -365,11 +374,22 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         this.externalInteropSupport = Objects.requireNonNull(externalInteropSupport, "externalInteropSupport");
         this.externalMemoryProbe = Objects.requireNonNull(externalMemoryProbe, "externalMemoryProbe");
         this.externalSemaphoreProbe = Objects.requireNonNull(externalSemaphoreProbe, "externalSemaphoreProbe");
+        this.diagnostics = Objects.requireNonNull(diagnostics, "diagnostics");
+        this.acceptFrameTiming = new VulkanAcceptFrameTiming(diagnostics.builds());
     }
 
     public static VulkanRtDeviceContext open(VulkanRtCapabilityProbe.Result capability, RtResourceScope parentScope) {
+        return open(capability, parentScope, RendererRtDiagnostics.noop());
+    }
+
+    public static VulkanRtDeviceContext open(
+            VulkanRtCapabilityProbe.Result capability,
+            RtResourceScope parentScope,
+            RendererRtDiagnostics diagnostics
+    ) {
         Objects.requireNonNull(capability, "capability");
         Objects.requireNonNull(parentScope, "parentScope");
+        Objects.requireNonNull(diagnostics, "diagnostics");
         MinecraftVulkanDeviceRegistry.BorrowedDevice minecraft =
                 MinecraftVulkanDeviceRegistry.requireBorrowedDevice();
         RtResourceScope contextScope = new RtResourceScope();
@@ -387,15 +407,18 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             requireBootstrapStorageImageFormat(stack, physicalDevice);
 
             RtCommandContext.QueueSubmitLock queueLock = RtCommandContext.queueSubmitLock(frameQueue);
-            RtCommandContext frameCommands = RtCommandContext.create(device, frameQueue, queueLock, queueFamilyIndex);
+            RtCommandContext frameCommands = RtCommandContext.create(
+                    device, frameQueue, queueLock, queueFamilyIndex, diagnostics.stalls());
             contextScope.retain("borrowed-device RT frame command context", frameCommands);
-            RtCommandContext buildCommands = RtCommandContext.create(device, frameQueue, queueLock, queueFamilyIndex);
+            RtCommandContext buildCommands = RtCommandContext.create(
+                    device, frameQueue, queueLock, queueFamilyIndex, diagnostics.stalls());
             contextScope.retain("borrowed-device RT build command context", buildCommands);
-            RtCommandContext sectionCommands = RtCommandContext.create(device, frameQueue, queueLock, queueFamilyIndex);
+            RtCommandContext sectionCommands = RtCommandContext.create(
+                    device, frameQueue, queueLock, queueFamilyIndex, diagnostics.stalls());
             contextScope.retain("borrowed-device RT section command context", sectionCommands);
 
             RtGpuBuffer bootstrapBuffer = RtGpuBuffer.createDeviceAddressBuffer(
-                    device, allocator, BOOTSTRAP_BUFFER_BYTES, bootstrapBufferUsageFlags());
+                    device, allocator, BOOTSTRAP_BUFFER_BYTES, bootstrapBufferUsageFlags(), diagnostics.stalls());
             contextScope.retain("borrowed-device RT bootstrap device-address buffer", bootstrapBuffer);
             RtAccelerationStructure bootstrapBlas = RtAccelerationStructure.buildBootstrapTriangleBlas(
                     device, allocator, buildCommands, scratchAlignment);
@@ -403,19 +426,23 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             RtAccelerationStructure bootstrapTlas = RtAccelerationStructure.buildBootstrapTlas(
                     device, allocator, buildCommands, scratchAlignment, bootstrapBlas);
             contextScope.retain("borrowed-device RT bootstrap tlas", bootstrapTlas);
-            RtSceneMaterialTable materialTable = new RtSceneMaterialTable(device, allocator);
+            RtSceneMaterialTable materialTable = new RtSceneMaterialTable(
+                    device, allocator, diagnostics.materials(), diagnostics.stalls());
             materialTable.upload(buildCommands, RtSceneMaterialTable.bootstrapSnapshot());
             contextScope.retain("borrowed-device RT scene material table", materialTable);
-            RtSectionBlasCache sections = new RtSectionBlasCache(device, allocator, sectionCommands, scratchAlignment);
+            RtSectionBlasCache sections = new RtSectionBlasCache(
+                    device, allocator, sectionCommands, scratchAlignment, diagnostics);
             contextScope.retain("borrowed-device RT section blas cache", sections);
             RtDynamicBlasCache dynamicBlas = new RtDynamicBlasCache(
-                    device, allocator, buildCommands, scratchAlignment, bootstrapBlas.deviceAddress());
+                    device, allocator, buildCommands, scratchAlignment,
+                    bootstrapBlas.deviceAddress(), diagnostics);
             contextScope.retain("borrowed-device RT dynamic blas cache", dynamicBlas);
             RtDynamicTlasCache dynamicTlas = new RtDynamicTlasCache(
                     device, allocator, buildCommands, scratchAlignment, bootstrapBlas.deviceAddress());
             contextScope.retain("borrowed-device RT dynamic tlas cache", dynamicTlas);
             RtWorldTlasCache worldTlas = new RtWorldTlasCache(
-                    device, allocator, buildCommands, scratchAlignment, bootstrapBlas.deviceAddress());
+                    device, allocator, buildCommands, scratchAlignment,
+                    bootstrapBlas.deviceAddress(), diagnostics);
             contextScope.retain("borrowed-device RT world tlas cache", worldTlas);
             RtRayTracingPipeline pipeline = RtRayTracingPipeline.create(
                     device,
@@ -426,7 +453,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                     frameCommands,
                     bootstrapTlas,
                     materialTable,
-                    pipelineProperties
+                    pipelineProperties,
+                    diagnostics
             );
             contextScope.retain("borrowed-device RT ray tracing pipeline", pipeline);
 
@@ -440,7 +468,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                     "Minecraft " + device.getPhysicalDevice().address(), queueFamilyIndex, 1, scratchAlignment,
                     minecraft.enabledRtExtensions(), noOpenGlInterop,
                     VulkanWin32ExternalMemoryProbe.Result.skipped("minecraftVulkanSameDevicePresentation"),
-                    VulkanWin32ExternalSemaphoreProbe.Result.skipped("minecraftVulkanSameDevicePresentation")
+                    VulkanWin32ExternalSemaphoreProbe.Result.skipped("minecraftVulkanSameDevicePresentation"),
+                    diagnostics
             );
             contextScope.retain("pending world scene bind", context::closePendingWorldSceneBind);
             contextScope.retain("pending material-only bind", context::closePendingMaterialOnlyBind);
@@ -469,8 +498,17 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
 
     /** Retained only for isolated diagnostics; production must use {@link #open}. */
     public static VulkanRtDeviceContext openIndependentUnsafe(VulkanRtCapabilityProbe.Result capability, RtResourceScope parentScope) {
+        return openIndependentUnsafe(capability, parentScope, RendererRtDiagnostics.noop());
+    }
+
+    public static VulkanRtDeviceContext openIndependentUnsafe(
+            VulkanRtCapabilityProbe.Result capability,
+            RtResourceScope parentScope,
+            RendererRtDiagnostics diagnostics
+    ) {
         Objects.requireNonNull(capability, "capability");
         Objects.requireNonNull(parentScope, "parentScope");
+        Objects.requireNonNull(diagnostics, "diagnostics");
         VulkanRtCapabilityProbe.DeviceReport preferred = capability.preferredDevice();
         if (preferred == null) {
             throw new IllegalStateException("capability result does not contain a hardware RT ready device");
@@ -541,21 +579,24 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                     device,
                     frameQueue,
                     frameQueueSubmitLock,
-                    queueFamily.index()
+                    queueFamily.index(),
+                    diagnostics.stalls()
             );
             contextScope.retain("rt frame command context", frameCommandContext);
             RtCommandContext buildCommandContext = RtCommandContext.create(
                     device,
                     buildQueue,
                     buildQueueSubmitLock,
-                    queueFamily.index()
+                    queueFamily.index(),
+                    diagnostics.stalls()
             );
             contextScope.retain("rt build command context", buildCommandContext);
             RtCommandContext sectionBlasCommandContext = RtCommandContext.create(
                     device,
                     buildQueue,
                     buildQueueSubmitLock,
-                    queueFamily.index()
+                    queueFamily.index(),
+                    diagnostics.stalls()
             );
             contextScope.retain("rt section BLAS command context", sectionBlasCommandContext);
 
@@ -563,7 +604,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                     device,
                     allocator,
                     BOOTSTRAP_BUFFER_BYTES,
-                    bootstrapBufferUsageFlags()
+                    bootstrapBufferUsageFlags(),
+                    diagnostics.stalls()
             );
             contextScope.retain("rt bootstrap device-address buffer", bootstrapBuffer);
 
@@ -582,14 +624,16 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                     bootstrapBlas
             );
             contextScope.retain("rt bootstrap tlas", bootstrapTlas);
-            RtSceneMaterialTable sceneMaterialTable = new RtSceneMaterialTable(device, allocator);
+            RtSceneMaterialTable sceneMaterialTable = new RtSceneMaterialTable(
+                    device, allocator, diagnostics.materials(), diagnostics.stalls());
             sceneMaterialTable.upload(buildCommandContext, RtSceneMaterialTable.bootstrapSnapshot());
             contextScope.retain("rt scene material table", sceneMaterialTable);
             RtSectionBlasCache sectionBlasCache = new RtSectionBlasCache(
                     device,
                     allocator,
                     sectionBlasCommandContext,
-                    scratchAlignment
+                    scratchAlignment,
+                    diagnostics
             );
             contextScope.retain("rt section blas cache", sectionBlasCache);
             RtDynamicBlasCache dynamicBlasCache = new RtDynamicBlasCache(
@@ -597,7 +641,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                     allocator,
                     buildCommandContext,
                     scratchAlignment,
-                    bootstrapBlas.deviceAddress()
+                    bootstrapBlas.deviceAddress(),
+                    diagnostics
             );
             contextScope.retain("rt dynamic blas cache", dynamicBlasCache);
             RtDynamicTlasCache dynamicTlasCache = new RtDynamicTlasCache(
@@ -613,7 +658,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                     allocator,
                     buildCommandContext,
                     scratchAlignment,
-                    bootstrapBlas.deviceAddress()
+                    bootstrapBlas.deviceAddress(),
+                    diagnostics
             );
             contextScope.retain("rt world tlas cache", worldTlasCache);
             RtRayTracingPipeline rayTracingPipeline = RtRayTracingPipeline.create(
@@ -629,7 +675,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                     frameCommandContext,
                     bootstrapTlas,
                     sceneMaterialTable,
-                    rayTracingPipelineProperties
+                    rayTracingPipelineProperties,
+                    diagnostics
             );
             contextScope.retain("rt ray tracing pipeline", rayTracingPipeline);
             contextScope.retain("rt queues idle before native resource destroy", () -> {
@@ -665,7 +712,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                     enabledExtensions,
                     externalInteropSupport,
                     externalMemoryProbe,
-                    externalSemaphoreProbe
+                    externalSemaphoreProbe,
+                    diagnostics
             );
             contextScope.retain("pending world scene bind", context::closePendingWorldSceneBind);
             contextScope.retain("pending material-only bind", context::closePendingMaterialOnlyBind);
@@ -689,18 +737,26 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             RendererViewState viewState,
             Set<SectionKey> retainedPresentationSections
     ) {
-        RendererViewState acceptedViewState = Objects.requireNonNull(viewState, "viewState");
-        Set<SectionKey> acceptedRetainedSections = Set.copyOf(Objects.requireNonNull(
-                retainedPresentationSections,
-                "retainedPresentationSections"
-        ));
-        latestViewRevision = acceptedViewState.revision();
-        sectionBlasCache.acceptViewState(acceptedViewState, acceptedRetainedSections);
+        acceptForegroundWork(RendererForegroundWork.untraced(viewState, retainedPresentationSections));
+    }
+
+    @Override
+    public void acceptForegroundWork(RendererForegroundWork work) {
+        RendererForegroundWork acceptedWork = Objects.requireNonNull(work, "work");
+        latestViewRevision = acceptedWork.authorityRevision();
+        sectionBlasCache.acceptForegroundWork(acceptedWork);
     }
 
     @Override
     public void acceptFrameUpdate(RendererFrameUpdate update) {
-        Objects.requireNonNull(update, "update");
+        acceptFrameSubmission(RendererFrameSubmission.untraced(update));
+    }
+
+    @Override
+    public void acceptFrameSubmission(RendererFrameSubmission submission) {
+        Objects.requireNonNull(submission, "submission");
+        RendererFrameUpdate update = submission.update();
+        RendererFrameCausality causality = submission.causality();
         long acceptStartNanos = System.nanoTime();
         long stageStartNanos = acceptStartNanos;
         long detailStartNanos;
@@ -724,11 +780,12 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         rayTracingPipeline.beginFrameCompletionPoll(update.frameState().sequence());
         acceptFrameTiming.framePoll.record(System.nanoTime() - detailStartNanos);
         if (update.hasDynamicSceneUpdate()) {
+            latestDynamicCausality = causality;
             detailStartNanos = System.nanoTime();
             rayTracingPipeline.acceptDynamicSceneUpdate(update.dynamicScene());
             acceptFrameTiming.dynamicPipelineIngest.record(System.nanoTime() - detailStartNanos);
             detailStartNanos = System.nanoTime();
-            dynamicBlasCache.acceptDynamicScene(update.dynamicScene());
+            dynamicBlasCache.acceptDynamicScene(update.dynamicScene(), causality);
             acceptFrameTiming.dynamicBlasIngest.record(System.nanoTime() - detailStartNanos);
             acceptFrameTiming.recordDynamicLaneShadow(
                     publishedScene.worldTlas() != null,
@@ -741,13 +798,15 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             );
         }
         if (commitPlan.hasTerrainWork()) {
+            latestTerrainCausality = causality;
             detailStartNanos = System.nanoTime();
             sectionBlasCache.enqueue(
                     commitPlan.sectionMeshes(),
                     commitPlan.sectionContentRevisions(),
                     commitPlan.sectionSourceFlags(),
                     commitPlan.removedSections(),
-                    commitPlan.fullResyncRequested()
+                    commitPlan.fullResyncRequested(),
+                    latestTerrainCausality
             );
             captureInteractiveTerrainTargets(update);
             acceptFrameTiming.sectionEnqueue.record(System.nanoTime() - detailStartNanos);
@@ -778,7 +837,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         completePendingDynamicTlasBindIfReady(worldSceneDescriptorsCanBeUpdated);
         advanceDynamicTlasLane(
                 worldSceneDescriptorsCanBeUpdated,
-                RtWorldSceneConvergencePolicy.shouldPrioritizeSceneConvergence(observedSceneReadiness())
+                RtWorldSceneConvergencePolicy.shouldPrioritizeSceneConvergence(observedSceneReadiness()),
+                latestDynamicCausality
         );
         acceptFrameTiming.pendingBindCompletion.record(System.nanoTime() - detailStartNanos);
         detailStartNanos = System.nanoTime();
@@ -786,7 +846,11 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         acceptFrameTiming.deferredBindSubmit.record(System.nanoTime() - detailStartNanos);
         if (textureCatalogRevisionOutranBoundMaterialSnapshot(publishedScene.materialSnapshot(), RtTextureCatalog.revision())) {
             detailStartNanos = System.nanoTime();
-            submitMaterialOnlyUploadIfNeeded(update, rayTracingPipeline.canUpdateMaterialBuffersInPlace());
+            submitMaterialOnlyUploadIfNeeded(
+                    update,
+                    rayTracingPipeline.canUpdateMaterialBuffersInPlace(),
+                    causality
+            );
             completedMaterialOnlyThisFrame |= completePendingMaterialOnlyBindIfReady(
                     update,
                     rayTracingPipeline.canUpdateWorldSceneDescriptors()
@@ -876,7 +940,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 remainingForegroundBudgetNanos,
                 firstWorldFrontPending
         );
-        promoteBoundWorldViewIfCovered();
+        promoteBoundWorldViewIfCovered(causality);
         acceptFrameTiming.buildSection.record(System.nanoTime() - detailStartNanos);
         detailStartNanos = System.nanoTime();
         if (foregroundBudgetExhausted(acceptStartNanos) && !shouldContinueForWorldTlasConvergence()) {
@@ -966,7 +1030,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                         worldSceneDescriptorsCanBeUpdated,
                         forceWorldSceneBind,
                         pendingWorldTlasUrgencySource,
-                        worldCoverageContractionAuthorizationGeneration
+                        worldCoverageContractionAuthorizationGeneration,
+                        worldBuildCausality(update, causality)
                         )
                         : null;
         acceptFrameTiming.worldTlasScheduler.record(System.nanoTime() - stageStartNanos);
@@ -980,7 +1045,11 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             );
             releaseRetiredFrameBoundResourcesIfFrameIdle();
         } else if (!completedMaterialOnlyThisFrame) {
-            submitMaterialOnlyUploadIfNeeded(update, rayTracingPipeline.canUpdateMaterialBuffersInPlace());
+            submitMaterialOnlyUploadIfNeeded(
+                    update,
+                    rayTracingPipeline.canUpdateMaterialBuffersInPlace(),
+                    causality
+            );
         }
         acceptFrameTiming.worldTlasBind.record(System.nanoTime() - detailStartNanos);
         acceptFrameTiming.worldTlas.record(System.nanoTime() - stageStartNanos);
@@ -998,7 +1067,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
      * persistent terrain TLAS. Coverage and content proof stays in the BLAS
      * owner; this device method owns only the atomic scene-publication swap.
      */
-    private void promoteBoundWorldViewIfCovered() {
+    private void promoteBoundWorldViewIfCovered(RendererFrameCausality causality) {
         if (publishedScene.worldTlas() == null) {
             return;
         }
@@ -1010,13 +1079,26 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         if (promotedView == null) {
             return;
         }
-        publishedScene = publishedScene.promoteWorldView(promotedView);
-        RtTakeoverTimeline.logEdge(
+        publishedScene = publishedScene.promoteWorldView(promotedView, causality);
+        diagnostics.edges().edge(
                 "worldViewMetadataPromoted",
                 "viewRevision=" + promotedView.revision()
                         + ", sections=" + publishedScene.worldSectionKeys().size()
                         + ", worldTlasRevision=" + publishedScene.worldTlasRevision()
         );
+    }
+
+    private RendererFrameCausality worldBuildCausality(
+            RendererFrameUpdate update,
+            RendererFrameCausality currentCausality
+    ) {
+        if (update.commitPlan().hasTerrainWork()) {
+            return latestTerrainCausality;
+        }
+        if (update.commitPlan().dynamicSceneUpdate()) {
+            return latestDynamicCausality;
+        }
+        return currentCausality;
     }
 
     private void finishAcceptStage(
@@ -1173,10 +1255,34 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         return RtWorldSceneConvergencePolicy.shouldRunDynamicTlasScheduler(pendingDynamicTlasBindPresent);
     }
 
-    static boolean capturedPublicationIsStale(Object capturedPublication, Object currentPublication) {
+    static boolean capturedPublicationIsStale(
+            RtScenePublication capturedPublication,
+            RtScenePublication currentPublication
+    ) {
         Objects.requireNonNull(capturedPublication, "capturedPublication");
         Objects.requireNonNull(currentPublication, "currentPublication");
-        return capturedPublication != currentPublication;
+        /*
+         * Publication identity is a logical history token, not a resource
+         * compatibility token. promoteWorldView() intentionally creates a new
+         * publication while retaining the exact descriptor generation. An
+         * in-flight dynamic upload can safely complete across that metadata
+         * promotion; it must be rejected only after a descriptor-bound resource
+         * generation has changed.
+         */
+        return capturedDescriptorGenerationIsStale(
+                capturedPublication.descriptorGeneration(),
+                currentPublication.descriptorGeneration()
+        );
+    }
+
+    static boolean capturedDescriptorGenerationIsStale(
+            long capturedDescriptorGeneration,
+            long currentDescriptorGeneration
+    ) {
+        if (capturedDescriptorGeneration <= 0L || currentDescriptorGeneration <= 0L) {
+            throw new IllegalArgumentException("descriptor generations must be positive");
+        }
+        return capturedDescriptorGeneration != currentDescriptorGeneration;
     }
 
     static boolean dynamicTlasCanReuseBoundMaterialSnapshot(
@@ -1342,7 +1448,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
 
     private boolean shouldDispatchBeforeBuildBudget(RendererFrameUpdate update) {
         Objects.requireNonNull(update, "update");
-        if (!RtTakeoverTimeline.edgeLoggingEnabled()) {
+        if (!diagnostics.edges().enabled()) {
             return shouldDispatchBeforeBuildBudgetWithoutDiagnostics(update);
         }
 
@@ -1484,7 +1590,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 publishedScene.materialSnapshot(),
                 dynamicMaterialRevision,
                 nextDescriptorGeneration,
-                RtScenePublication.Reason.DYNAMIC_TLAS
+                RtScenePublication.Reason.DYNAMIC_TLAS,
+                update.causality()
         );
         RtRayTracingPipeline.DescriptorGenerationBinding descriptorBinding = rayTracingPipeline.bindWorldScene(
                 publishedScene.worldTlas(),
@@ -1507,7 +1614,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 update.activeInstances()
         );
         publishedScene = nextPublication;
-        RtTakeoverTimeline.logEdge(
+        diagnostics.edges().edge(
                 "dynamicTlasBound",
                 "revision=" + update.revision()
                         + ", transformRevision=" + update.transformRevision()
@@ -1519,10 +1626,11 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
     /** Advances completed dynamic-TLAS work before the stable-frame fast path may return. */
     private void advanceDynamicTlasLane(
             boolean descriptorsCanBeUpdated,
-            boolean resourceConvergencePending
+            boolean resourceConvergencePending,
+            RendererFrameCausality causality
     ) {
         if (!shouldRunDynamicTlasScheduler(pendingDynamicTlasBind != null)) {
-            RtTakeoverTimeline.logEdgeOnce(
+            diagnostics.edges().edgeOnce(
                     "dynamicTlasAdvanceDeferredForDescriptorOwner",
                     "dynamicTlasAdvanceDeferred",
                     "reason=pendingDescriptorTransaction"
@@ -1540,8 +1648,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             }
             RtDynamicInstanceSnapshot snapshot = dynamicBlasCache.snapshotInstanceState();
             update = resourceConvergencePending
-                    ? dynamicTlasCache.process(snapshot, maxConvergenceVisualStalenessNanos)
-                    : dynamicTlasCache.process(snapshot);
+                    ? dynamicTlasCache.process(snapshot, maxConvergenceVisualStalenessNanos, causality)
+                    : dynamicTlasCache.process(snapshot, causality);
         }
         if (update == null) {
             return;
@@ -1567,7 +1675,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             boolean descriptorsCanBeUpdated
     ) {
         if (publishedScene.worldTlas() == null || pendingDynamicTlasBind != null || !descriptorsCanBeUpdated) {
-            RtTakeoverTimeline.logEdgeOnce(
+            diagnostics.edges().edgeOnce(
                     "dynamicTlasAtomicSubmitDeferred:" + update.revision(),
                     "dynamicTlasAtomicSubmitDeferred",
                     "revision=" + update.revision()
@@ -1586,7 +1694,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                         update.instanceSnapshot()
                 );
         if (snapshot == null || snapshot.sectionCount() <= 0) {
-            RtTakeoverTimeline.logEdgeOnce(
+            diagnostics.edges().edgeOnce(
                     "dynamicTlasAtomicSnapshotRejected:" + update.revision(),
                     "dynamicTlasAtomicSnapshotRejected",
                     "revision=" + update.revision()
@@ -1604,7 +1712,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
              * so a no-op upload must not strand the completed TLAS candidate.
              */
             bindDynamicTlasForRtDispatch(update, update.instanceSnapshot().materialRevision());
-            RtTakeoverTimeline.logEdge(
+            diagnostics.edges().edge(
                     "dynamicTlasBoundReusingMaterial",
                     "revision=" + update.revision()
                             + ", materialRevision=" + dynamicBlasCache.materialRevision()
@@ -1618,7 +1726,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 rayTracingPipeline.canUpdateMaterialBuffersInPlace()
         );
         if (upload == null) {
-            RtTakeoverTimeline.logEdgeOnce(
+            diagnostics.edges().edgeOnce(
                     "dynamicTlasAtomicUploadDeduplicated:" + update.revision(),
                     "dynamicTlasAtomicUploadDeduplicated",
                     "revision=" + update.revision()
@@ -1632,7 +1740,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 upload,
                 update.instanceSnapshot().materialRevision()
         );
-        RtTakeoverTimeline.logEdge(
+        diagnostics.edges().edge(
                 "dynamicTlasAtomicBindSubmitted",
                 "revision=" + update.revision()
                         + ", materialRevision=" + snapshot.revision()
@@ -1657,7 +1765,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             return;
         }
         if (!descriptorsCanBeUpdated) {
-            RtTakeoverTimeline.logEdgeOnce(
+            diagnostics.edges().edgeOnce(
                     "dynamicTlasAtomicCompletionDeferred:" + pending.dynamicUpdate().revision(),
                     "dynamicTlasAtomicCompletionDeferred",
                     "revision=" + pending.dynamicUpdate().revision() + ", reason=descriptorBusy"
@@ -1666,7 +1774,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         }
         RtSceneMaterialTable.ActivatedUpload activated = sceneMaterialTable.activateUploadIfReady(pending.materialUpload());
         if (activated == null) {
-            RtTakeoverTimeline.logEdgeOnce(
+            diagnostics.edges().edgeOnce(
                     "dynamicTlasAtomicUploadPending:" + pending.dynamicUpdate().revision(),
                     "dynamicTlasAtomicUploadPending",
                     "revision=" + pending.dynamicUpdate().revision()
@@ -1675,13 +1783,20 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         }
         try {
             long nextDescriptorGeneration = Math.addExact(rayTracingPipeline.activeDescriptorGeneration(), 1L);
-            RtScenePublication basePublication = pending.basePublication();
+            /*
+             * The current publication may be a metadata-only successor of the
+             * captured one. Rebase the logical publication on that current
+             * successor so world-view metadata never regresses when the async
+             * dynamic transaction becomes visible.
+             */
+            RtScenePublication basePublication = publishedScene;
             RtScenePublication nextPublication = basePublication.publishDynamic(
                     pending.dynamicUpdate(),
                     pending.materialSnapshot(),
                     pending.dynamicMaterialRevision(),
                     nextDescriptorGeneration,
-                    RtScenePublication.Reason.DYNAMIC_TLAS_WITH_MATERIAL
+                    RtScenePublication.Reason.DYNAMIC_TLAS_WITH_MATERIAL,
+                    pending.dynamicUpdate().causality()
             );
             RtRayTracingPipeline.DescriptorGenerationBinding binding = rayTracingPipeline.bindWorldScene(
                     basePublication.worldTlas(),
@@ -1706,7 +1821,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             );
             publishedScene = nextPublication;
             pendingDynamicTlasBind = null;
-            RtTakeoverTimeline.logEdge(
+            diagnostics.edges().edge(
                     "dynamicTlasAtomicBound",
                     "revision=" + pending.dynamicUpdate().revision()
                             + ", descriptorGeneration=" + binding.activeGeneration()
@@ -1746,7 +1861,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 failure.addSuppressed(discardFailure);
             }
         }
-        RtTakeoverTimeline.logEdge(
+        diagnostics.edges().edge(
                 "dynamicTlasAtomicBindDiscarded",
                 "revision=" + pending.dynamicUpdate().revision()
                         + ", basePublication=" + pending.basePublication().generation()
@@ -2191,6 +2306,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         ) ? update.dynamicScene() : publishedScene.dynamicScene();
         rayTracingPipeline.dispatchFrameIfDue(
                 frameCommandContext,
+                latestTerrainCausality,
                 update.frameState(),
                 dispatchDynamicScene,
                 publishedScene.dynamicScene().revision(),
@@ -2203,28 +2319,29 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         dispatchStageStartNanos = System.nanoTime();
         maybeLogWorldTlasDispatch(previousDispatches, true, readiness);
         long dispatchesAfterAttempt = rayTracingPipeline.runtimeActivity().frameDispatches();
-        RtFirstFrontCausalityRecorder.recordFrame(
+        diagnostics.causality().firstFrontFrame(
                 "nativeDispatchAttempt",
                 update.frameState().sequence(),
                 "boundWorldScene=" + (publishedScene.worldTlas() != null)
                         + ", sections=" + publishedScene.worldSectionKeys().size()
                         + ", submitted=" + (dispatchesAfterAttempt > previousDispatches)
         );
-        RtSceneCausalityRecorder.recordFrame(
-                RtSceneCausalityRecorder.GPU_DISPATCH,
+        diagnostics.causality().frame(
+                top.ceroxe.mcvulkanrt.renderer.RtCausalitySink.Stage.GPU_DISPATCH,
                 update.frameState().sequence(),
                 publishedScene.worldViewRevision(),
                 publishedScene.worldSectionKeys().size(),
                 dispatchesAfterAttempt > previousDispatches ? 1 : 0
         );
-        RtSceneCausalityRecorder.recordDispatch(
+        diagnostics.causality().dispatch(
+                latestTerrainCausality,
                 update.frameState().sequence(),
                 publishedScene.generation(),
                 publishedScene.descriptorGeneration(),
                 dispatchesAfterAttempt,
                 dispatchesAfterAttempt > previousDispatches
-                        ? RtSceneCausalityRecorder.REASON_SUBMITTED
-                        : RtSceneCausalityRecorder.REASON_NONE
+                        ? top.ceroxe.mcvulkanrt.renderer.RtCausalitySink.Reason.SUBMITTED
+                        : top.ceroxe.mcvulkanrt.renderer.RtCausalitySink.Reason.NONE
         );
         acceptFrameTiming.dispatchRecorders.record(System.nanoTime() - dispatchStageStartNanos);
         if (dispatchesAfterAttempt > previousDispatches) {
@@ -2553,7 +2670,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             boolean urgentWorldSceneBind
     ) {
         if (pendingMaterialOnlyBind != null) {
-            RtMaterialDiagnostics.materialBindDeferred(
+            diagnostics.materials().materialBindDeferred(
                     "worldScene",
                     "materialOnlyBindPending",
                     updatedWorldTlas.materialSnapshot().revision(),
@@ -2570,7 +2687,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                             rayTracingPipeline.canUpdateMaterialBuffersInPlace()
                     );
             if (materialUpload == null) {
-                RtMaterialDiagnostics.materialOnlyDecision(
+                diagnostics.materials().materialOnlyDecision(
                         "worldSceneUploadDeduplicated",
                         publishedScene.materialSnapshot().revision(),
                         updatedWorldTlas.materialSnapshot().revision(),
@@ -2591,7 +2708,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 pendingInteractiveWorldSceneBindUrgency = false;
             }
             asyncSceneBindSubmissions++;
-            RtTakeoverTimeline.logEdge(
+            diagnostics.edges().edge(
                     "materialUploadSubmitted",
                     "worldTlasRevision=" + updatedWorldTlas.revision()
                             + ", materialRevision=" + updatedWorldTlas.materialSnapshot().revision()
@@ -2599,7 +2716,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                             + ", instances=" + updatedWorldTlas.instanceCount()
             );
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
-            RtMaterialDiagnostics.materialFailure(
+            diagnostics.materials().materialFailure(
                     "submitWorldSceneMaterialUpload",
                     updatedWorldTlas.materialSnapshot().revision(),
                     updatedWorldTlas.materialSnapshot().textureSnapshot().revision(),
@@ -2612,11 +2729,12 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
 
     private void submitMaterialOnlyUploadIfNeeded(
             RendererFrameUpdate update,
-            boolean allowInPlaceMaterialUpdate
+            boolean allowInPlaceMaterialUpdate,
+            RendererFrameCausality causality
     ) {
         Objects.requireNonNull(update, "update");
         if (pendingMaterialOnlyBind != null) {
-            RtMaterialDiagnostics.materialBindDeferred(
+            diagnostics.materials().materialBindDeferred(
                     "materialOnly",
                     "materialOnlyBindAlreadyPending",
                     publishedScene.materialSnapshot().revision(),
@@ -2626,7 +2744,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         }
         if (pendingWorldSceneBind != null || deferredWorldSceneBind != null) {
             asyncMaterialOnlySkippedPendingWorldBind++;
-            RtMaterialDiagnostics.materialBindDeferred(
+            diagnostics.materials().materialBindDeferred(
                     "materialOnly",
                     "worldSceneBindPending",
                     publishedScene.materialSnapshot().revision(),
@@ -2636,7 +2754,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         }
         if (publishedScene.worldTlas() == null || publishedScene.materialSnapshot().sectionCount() <= 0) {
             asyncMaterialOnlySkippedNoBoundWorld++;
-            RtMaterialDiagnostics.materialOnlyDecision(
+            diagnostics.materials().materialOnlyDecision(
                     "skippedNoBoundWorld",
                     publishedScene.materialSnapshot().revision(),
                     publishedScene.materialSnapshot().revision(),
@@ -2663,7 +2781,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 worldTlasCache.snapshotBuiltMaterialForCurrentGeometry(sectionBlasCache, dynamicBlasCache);
         if (nextMaterialSnapshot == null) {
             asyncMaterialOnlySkippedUnchanged++;
-            RtMaterialDiagnostics.materialOnlyDecision(
+            diagnostics.materials().materialOnlyDecision(
                     "skippedNoGeometryMaterialChange",
                     publishedScene.materialSnapshot().revision(),
                     publishedScene.materialSnapshot().revision(),
@@ -2675,7 +2793,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         nextMaterialSnapshot = nextMaterialSnapshot.withCurrentTextureSnapshot();
         if (!shouldSubmitMaterialOnlyUpload(publishedScene.materialSnapshot(), nextMaterialSnapshot)) {
             if (!materialGenerationCanAdvanceWithoutUpload(publishedScene.materialSnapshot(), nextMaterialSnapshot)) {
-                RtMaterialDiagnostics.materialOnlyDecision(
+                diagnostics.materials().materialOnlyDecision(
                         "deferredForTlasLayoutChange",
                         publishedScene.materialSnapshot().revision(),
                         nextMaterialSnapshot.revision(),
@@ -2685,7 +2803,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 asyncMaterialOnlySkippedUnchanged++;
                 return;
             }
-            RtMaterialDiagnostics.materialOnlyDecision(
+            diagnostics.materials().materialOnlyDecision(
                     "skippedSignatureOrLayoutUnchanged",
                     publishedScene.materialSnapshot().revision(),
                     nextMaterialSnapshot.revision(),
@@ -2697,7 +2815,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                     sectionMaterialRevision,
                     dynamicMaterialRevision,
                     publishedScene.descriptorGeneration(),
-                    RtScenePublication.Reason.MATERIAL_METADATA_ONLY
+                    RtScenePublication.Reason.MATERIAL_METADATA_ONLY,
+                    causality
             );
             asyncMaterialOnlySkippedUnchanged++;
             return;
@@ -2710,7 +2829,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                         allowInPlaceMaterialUpdate
                 );
         if (materialUpload == null) {
-            RtMaterialDiagnostics.materialOnlyDecision(
+            diagnostics.materials().materialOnlyDecision(
                     "uploadDeduplicated",
                     publishedScene.materialSnapshot().revision(),
                     nextMaterialSnapshot.revision(),
@@ -2722,7 +2841,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                     sectionMaterialRevision,
                     dynamicMaterialRevision,
                     publishedScene.descriptorGeneration(),
-                    RtScenePublication.Reason.MATERIAL_UPLOAD_DEDUPLICATED
+                    RtScenePublication.Reason.MATERIAL_UPLOAD_DEDUPLICATED,
+                    causality
             );
             asyncMaterialOnlySkippedUnchanged++;
             return;
@@ -2731,10 +2851,11 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 nextMaterialSnapshot,
                 materialUpload,
                 sectionMaterialRevision,
-                dynamicMaterialRevision
+                dynamicMaterialRevision,
+                causality
         );
         asyncMaterialOnlySubmissions++;
-        RtMaterialDiagnostics.materialOnlyDecision(
+        diagnostics.materials().materialOnlyDecision(
                 "uploadSubmitted",
                 publishedScene.materialSnapshot().revision(),
                 nextMaterialSnapshot.revision(),
@@ -2869,7 +2990,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         RtScenePublication nextPublication = publishedScene.publishWorld(
                 updatedWorldTlas,
                 nextDescriptorGeneration,
-                RtScenePublication.Reason.WORLD_TRANSFORM_REFIT
+                RtScenePublication.Reason.WORLD_TRANSFORM_REFIT,
+                updatedWorldTlas.causality()
         );
         RtRayTracingPipeline.DescriptorGenerationBinding descriptorBinding =
                 rayTracingPipeline.bindWorldSceneLazily(
@@ -2934,7 +3056,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         }
         if (!worldSceneDescriptorsCanBeUpdated) {
             asyncSceneBindDescriptorDeferrals++;
-            RtMaterialDiagnostics.materialBindDeferred(
+            diagnostics.materials().materialBindDeferred(
                     "worldScene",
                     "descriptorGenerationBusy",
                     pending.worldTlasUpdate().materialSnapshot().revision(),
@@ -2947,14 +3069,14 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 sceneMaterialTable.activateUploadIfReady(pending.materialUpload());
         if (activatedUpload == null) {
             asyncSceneBindPollsNotReady++;
-            RtTakeoverTimeline.logEdgeOnce(
+            diagnostics.edges().edgeOnce(
                     "materialUploadNotReady:" + pending.worldTlasUpdate().revision(),
                     "materialUploadPollNotReady",
                     "worldTlasRevision=" + pending.worldTlasUpdate().revision()
                             + ", materialRevision=" + pending.worldTlasUpdate().materialSnapshot().revision()
                             + ", pollsNotReady=" + asyncSceneBindPollsNotReady
             );
-            RtMaterialDiagnostics.materialUploadAwaiting(
+            diagnostics.materials().materialUploadAwaiting(
                     "worldScene",
                     pending.worldTlasUpdate().materialSnapshot().revision(),
                     pending.worldTlasUpdate().materialSnapshot().textureSnapshot().revision()
@@ -2967,7 +3089,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             RtScenePublication nextPublication = publishedScene.publishWorld(
                     pending.worldTlasUpdate(),
                     nextDescriptorGeneration,
-                    RtScenePublication.Reason.WORLD_TLAS
+                    RtScenePublication.Reason.WORLD_TLAS,
+                    pending.worldTlasUpdate().causality()
             );
             RtRayTracingPipeline.DescriptorGenerationBinding descriptorBinding = rayTracingPipeline.bindWorldScene(
                     pending.worldTlasUpdate().topLevelAccelerationStructure(),
@@ -2993,7 +3116,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             settlePublishedInteractiveTerrainTargets();
             pendingWorldSceneBind = null;
             asyncSceneBindCompletions++;
-            RtTakeoverTimeline.logEdge(
+            diagnostics.edges().edge(
                     "worldSceneBound",
                     "worldTlasRevision=" + pending.worldTlasUpdate().revision()
                             + ", materialRevision=" + pending.worldTlasUpdate().materialSnapshot().revision()
@@ -3008,7 +3131,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             );
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             pendingWorldSceneBind = null;
-            RtMaterialDiagnostics.materialFailure(
+            diagnostics.materials().materialFailure(
                     "completePendingWorldSceneBind",
                     pending.worldTlasUpdate().materialSnapshot().revision(),
                     pending.worldTlasUpdate().materialSnapshot().textureSnapshot().revision(),
@@ -3035,7 +3158,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         }
         if (!worldSceneDescriptorsCanBeUpdated) {
             asyncMaterialOnlyDescriptorDeferrals++;
-            RtMaterialDiagnostics.materialBindDeferred(
+            diagnostics.materials().materialBindDeferred(
                     "materialOnly",
                     "descriptorGenerationBusy",
                     pending.materialSnapshot().revision(),
@@ -3048,7 +3171,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 sceneMaterialTable.activateUploadIfReady(pending.materialUpload());
         if (activatedUpload == null) {
             asyncMaterialOnlyPollsNotReady++;
-            RtMaterialDiagnostics.materialUploadAwaiting(
+            diagnostics.materials().materialUploadAwaiting(
                     "materialOnly",
                     pending.materialSnapshot().revision(),
                     pending.materialSnapshot().textureSnapshot().revision()
@@ -3082,7 +3205,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                     pending.sectionMaterialRevision(),
                     pending.dynamicMaterialRevision(),
                     nextDescriptorGeneration,
-                    RtScenePublication.Reason.MATERIAL_ONLY
+                    RtScenePublication.Reason.MATERIAL_ONLY,
+                    pending.causality()
             );
             activatedUpload.commit(retiredDescriptorGeneration);
             publishedScene = nextPublication;
@@ -3098,7 +3222,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 pendingInteractiveWorldSceneBindUrgency = false;
             }
             asyncMaterialOnlyCompletions++;
-            RtMaterialDiagnostics.materialOnlyDecision(
+            diagnostics.materials().materialOnlyDecision(
                     "bindCompleted",
                     publishedScene.materialSnapshot().revision(),
                     pending.materialSnapshot().revision(),
@@ -3108,7 +3232,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             return true;
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             pendingMaterialOnlyBind = null;
-            RtMaterialDiagnostics.materialFailure(
+            diagnostics.materials().materialFailure(
                     "completePendingMaterialOnlyBind",
                     pending.materialSnapshot().revision(),
                     pending.materialSnapshot().textureSnapshot().revision(),
@@ -3151,7 +3275,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         RtScenePublication nextPublication = publishedScene.publishWorld(
                 updatedWorldTlas,
                 nextDescriptorGeneration,
-                RtScenePublication.Reason.WORLD_TLAS
+                RtScenePublication.Reason.WORLD_TLAS,
+                updatedWorldTlas.causality()
         );
         RtRayTracingPipeline.DescriptorGenerationBinding descriptorBinding = rayTracingPipeline.bindWorldScene(
                 updatedWorldTlas.topLevelAccelerationStructure(),
@@ -3179,13 +3304,13 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
     }
 
     private void recordBoundWorldTlas(RtWorldTlasCache.WorldTlasUpdate updatedWorldTlas) {
-        RtFirstFrontCausalityRecorder.recordWorld(
+        diagnostics.causality().firstFrontWorld(
                 "worldTlasBound",
                 updatedWorldTlas.revision(),
                 "sections=" + publishedScene.worldSectionKeys().size()
                         + ", viewRevision=" + publishedScene.worldViewRevision()
         );
-        RtSceneCausalityRecorder.recordWorld(
+        diagnostics.causality().world(
                 updatedWorldTlas.revision(),
                 publishedScene.worldSectionKeys().size(),
                 publishedScene.worldViewRevision(),
@@ -3193,8 +3318,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         );
         for (SectionKey key : publishedScene.worldSectionKeys()) {
             long contentRevision = publishedScene.worldSectionContentRevisions().getOrDefault(key, -1L);
-            RtSceneCausalityRecorder.recordSection(
-                    RtSceneCausalityRecorder.SECTION_TLAS_BOUND,
+            diagnostics.causality().section(
+                    top.ceroxe.mcvulkanrt.renderer.RtCausalitySink.Stage.SECTION_TLAS_BOUND,
                     key,
                     contentRevision,
                     updatedWorldTlas.revision(),
@@ -3532,7 +3657,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
     }
 
     private void recordMinecraftSameDevicePresentation(long copyOrdinal) {
-        if (!RtTakeoverTimeline.edgeLoggingEnabled()) {
+        if (!diagnostics.builds().enabled()) {
             return;
         }
         long nowNanos = System.nanoTime();
@@ -3544,7 +3669,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         if (windowNanos < 1_000_000_000L) {
             return;
         }
-        RtTakeoverTimeline.logSmokeAggregate(
+        diagnostics.builds().aggregate(
                 "minecraftSameDevicePresentation",
                 "windowMs=" + windowNanos / 1_000_000L
                         + ", copies=" + minecraftSameDevicePresentationWindowCopies
@@ -3662,6 +3787,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 dynamicBlasCache.revision(),
                 dynamicBlasCache.topologyRevision(),
                 dynamicBlasCache.geometryRevision(),
+                dynamicBlasCache.latestCausality(),
                 residency.pendingAssetBuilds(),
                 residency.queuedAssetBuilds(),
                 residency.inactiveAssetSlots(),
@@ -3677,16 +3803,97 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
     }
 
     @Override
+    public RtCore.SectionGenerationState sectionGenerationState(SectionKey key) {
+        Objects.requireNonNull(key, "key");
+        RtSectionDebugState cache = sectionBlasCache.snapshotSectionDebugState(key);
+        long publishedRevision = publishedScene.worldSectionContentRevisions().getOrDefault(key, -1L);
+        boolean published = publishedRevision >= 0L && publishedScene.worldSectionKeys().contains(key);
+        RtCore.FrameGenerationProgress progress = published
+                ? rayTracingPipeline.sectionFrameProgress(key, publishedRevision)
+                : RtCore.FrameGenerationProgress.unavailable();
+        return new RtCore.SectionGenerationState(
+                key,
+                cache.desiredContentRevision(),
+                cache.activeContentRevision(),
+                publishedRevision,
+                cache.geometryGeneration(),
+                cache.materialGeneration(),
+                cache.buildSequence(),
+                cache.queued(),
+                cache.recording(),
+                cache.gpuInFlight(),
+                cache.active(),
+                published,
+                published,
+                published ? publishedScene.worldTlasRevision() : -1L,
+                published ? publishedScene.generation() : -1L,
+                progress,
+                cache.causality(),
+                published ? publishedScene.worldSectionCausality(key) : RendererFrameCausality.untraced(0L)
+        );
+    }
+
+    @Override
+    public RtCore.DynamicEntityGenerationState dynamicEntityGenerationState(long entityId) {
+        RtDynamicEntityDebugState cache = dynamicBlasCache.snapshotEntityDebugState(entityId);
+        int publishedPrimitiveCount = 0;
+        long publishedNewestAssetRevision = -1L;
+        for (DynamicRenderScene.DynamicModelInstance instance : publishedScene.dynamicScene().modelInstances()) {
+            if (DynamicModelIdentity.entityIdFromPrimitiveId(instance.id()) == entityId) {
+                publishedPrimitiveCount++;
+                publishedNewestAssetRevision = Math.max(
+                        publishedNewestAssetRevision,
+                        instance.asset().revision()
+                );
+            }
+        }
+        boolean published = publishedPrimitiveCount > 0;
+        if (!cache.observed() && !published) {
+            return RtCore.DynamicEntityGenerationState.unavailable(entityId);
+        }
+        long publishedSceneRevision = published ? publishedScene.dynamicScene().revision() : -1L;
+        RtCore.FrameGenerationProgress progress = published
+                ? rayTracingPipeline.dynamicFrameProgress(publishedSceneRevision)
+                : RtCore.FrameGenerationProgress.unavailable();
+        return new RtCore.DynamicEntityGenerationState(
+                entityId,
+                cache.sceneRevision(),
+                cache.primitiveCount(),
+                cache.assetCount(),
+                cache.queuedAssetCount(),
+                cache.pendingAssetCount(),
+                cache.residentAssetCount(),
+                cache.newestAssetRevision(),
+                cache.observed() ? dynamicBlasCache.revision() : -1L,
+                worldTlasCache.boundDynamicRevision(),
+                published,
+                publishedPrimitiveCount,
+                publishedNewestAssetRevision,
+                published ? publishedScene.generation() : -1L,
+                published ? publishedScene.dynamicTlasRevision() : -1L,
+                publishedSceneRevision,
+                progress,
+                cache.causality(),
+                published ? publishedScene.causality() : RendererFrameCausality.untraced(0L)
+        );
+    }
+
+    @Override
     public RtCore.ScenePublicationState scenePublicationState() {
         return publishedScene.snapshot();
     }
 
     @Override
-    public RtCore.NativeTerrainOwnership nativeTerrainOwnership() {
+    public NativeTerrainOwnership nativeTerrainOwnership() {
         return sectionBlasCache.terrainOwnership(
                 publishedScene.worldSectionKeys(),
                 publishedScene.worldTlasRevision()
         );
+    }
+
+    @Override
+    public long nativeTerrainOwnershipGeneration() {
+        return sectionBlasCache.terrainOwnershipGeneration(publishedScene.worldTlasRevision());
     }
 
     @Override
@@ -4640,11 +4847,13 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             RtSceneMaterialTable.Snapshot materialSnapshot,
             RtSceneMaterialTable.PendingUpload materialUpload,
             long sectionMaterialRevision,
-            long dynamicMaterialRevision
+            long dynamicMaterialRevision,
+            RendererFrameCausality causality
     ) implements AutoCloseable {
         private PendingMaterialOnlyBind {
             materialSnapshot = Objects.requireNonNull(materialSnapshot, "materialSnapshot");
             materialUpload = Objects.requireNonNull(materialUpload, "materialUpload");
+            causality = Objects.requireNonNull(causality, "causality");
             if (sectionMaterialRevision < 0L || dynamicMaterialRevision < 0L) {
                 throw new IllegalArgumentException("material revisions must not be negative");
             }

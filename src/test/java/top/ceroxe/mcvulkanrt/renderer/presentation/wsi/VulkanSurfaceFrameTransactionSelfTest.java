@@ -27,6 +27,7 @@ public final class VulkanSurfaceFrameTransactionSelfTest {
             failedPresentDoesNotConfirmOrLeakTheStagedSequence();
             enqueueFailureRetainsTheSequenceForSynchronousFallback();
             asyncPresentConfirmsOnlySuccessfulVulkanResults();
+            clientLifecycleRejectsStaleAsyncConfirmation();
             System.out.println("VulkanSurfaceFrameTransactionSelfTest passed");
         } finally {
             restoreProperty(DELAY_PROPERTY, previousDelay);
@@ -165,7 +166,7 @@ public final class VulkanSurfaceFrameTransactionSelfTest {
         VulkanSurfaceFrameTransaction.beginFrame();
         VulkanSurfaceFrameTransaction.stageFreshVisualSequence(9L);
 
-        // An enqueue rejection deliberately does not call markStagedVisualSequenceQueued.
+        // An enqueue rejection deliberately does not transfer the staged lifecycle token.
         require(VulkanSurfaceFrameTransaction.confirmSynchronousWsiPresentation(),
                 "async enqueue failure must leave the sequence for Minecraft's synchronous fallback");
         require(VulkanSurfaceFrameTransaction.wsiVisualProgressSnapshot().queuedVisualSequences() == 0L,
@@ -176,7 +177,9 @@ public final class VulkanSurfaceFrameTransactionSelfTest {
         VulkanSurfaceFrameTransaction.resetForTest();
         VulkanSurfaceFrameTransaction.beginFrame();
         VulkanSurfaceFrameTransaction.stageFreshVisualSequence(10L);
-        VulkanSurfaceFrameTransaction.markStagedVisualSequenceQueued(10L);
+        VulkanSurfaceFrameTransaction.markStagedVisualTokenQueued(
+                VulkanSurfaceFrameTransaction.stagedVisualToken()
+        );
         require(VulkanPresentScheduler.confirmVisualPresentationForResult(VK10.VK_SUCCESS, 10L),
                 "VK_SUCCESS must confirm the queued visual sequence");
         require(!VulkanPresentScheduler.confirmVisualPresentationForResult(VK10.VK_SUCCESS, 10L),
@@ -184,14 +187,18 @@ public final class VulkanSurfaceFrameTransactionSelfTest {
 
         VulkanSurfaceFrameTransaction.beginFrame();
         VulkanSurfaceFrameTransaction.stageFreshVisualSequence(11L);
-        VulkanSurfaceFrameTransaction.markStagedVisualSequenceQueued(11L);
+        VulkanSurfaceFrameTransaction.markStagedVisualTokenQueued(
+                VulkanSurfaceFrameTransaction.stagedVisualToken()
+        );
         require(VulkanPresentScheduler.confirmVisualPresentationForResult(
                         KHRSwapchain.VK_SUBOPTIMAL_KHR, 11L
                 ), "VK_SUBOPTIMAL_KHR still presents and must confirm visual progress");
 
         VulkanSurfaceFrameTransaction.beginFrame();
         VulkanSurfaceFrameTransaction.stageFreshVisualSequence(12L);
-        VulkanSurfaceFrameTransaction.markStagedVisualSequenceQueued(12L);
+        VulkanSurfaceFrameTransaction.markStagedVisualTokenQueued(
+                VulkanSurfaceFrameTransaction.stagedVisualToken()
+        );
         require(!VulkanPresentScheduler.confirmVisualPresentationForResult(
                         KHRSwapchain.VK_ERROR_OUT_OF_DATE_KHR, 12L
                 ), "failed async present must not confirm visual progress");
@@ -200,6 +207,28 @@ public final class VulkanSurfaceFrameTransactionSelfTest {
                 "only successful and suboptimal async presents may advance progress");
         require(VulkanSurfaceFrameTransaction.wsiVisualProgressSnapshot().queuedVisualSequences() == 3L,
                 "every accepted async token must retain queued ownership even if WSI later fails");
+    }
+
+    private static void clientLifecycleRejectsStaleAsyncConfirmation() {
+        VulkanSurfaceFrameTransaction.resetForTest();
+        VulkanSurfaceFrameTransaction.beginFrame();
+        VulkanSurfaceFrameTransaction.stageFreshVisualSequence(13L);
+        VulkanSurfaceFrameTransaction.QueuedVisualToken staleToken =
+                VulkanSurfaceFrameTransaction.stagedVisualToken();
+        VulkanSurfaceFrameTransaction.markStagedVisualTokenQueued(staleToken);
+        long previousGeneration = staleToken.lifecycleGeneration();
+
+        VulkanSurfaceFrameTransaction.resetClientLifecycle();
+        require(VulkanSurfaceFrameTransaction.wsiVisualProgressSnapshot().lifecycleGeneration()
+                        > previousGeneration,
+                "client reset must publish a strictly newer WSI ownership generation");
+        require(!VulkanSurfaceFrameTransaction.confirmQueuedWsiPresentation(staleToken),
+                "an old present worker must not publish progress into a new client generation");
+        require(VulkanSurfaceFrameTransaction.wsiVisualProgressSnapshot()
+                        .frameRate().uniquePresentations() == 0L,
+                "stale async completion must leave the new generation visually empty");
+        require(VulkanSurfaceFrameTransaction.wsiVisualProgressSnapshot().queuedVisualSequences() == 0L,
+                "stale queued ownership must remain attributed to its retired generation");
     }
 
     private static void require(boolean condition, String message) {
