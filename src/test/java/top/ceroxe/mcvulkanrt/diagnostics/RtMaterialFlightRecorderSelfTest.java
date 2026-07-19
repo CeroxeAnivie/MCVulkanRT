@@ -79,6 +79,7 @@ public final class RtMaterialFlightRecorderSelfTest {
                 "mcvulkanrt.takeoverFlightRecorder.materialMaxEvents",
                 Long.toString(TEST_FULL_FIDELITY_EVENTS)
         );
+        initializeDiagnosticsOutsideRecording();
         Path recordingPath = Files.createTempFile("mcvulkanrt-material-", ".jfr");
         try (Recording recording = new Recording()) {
             for (String eventName : EVENT_NAMES) {
@@ -152,6 +153,21 @@ public final class RtMaterialFlightRecorderSelfTest {
             Files.deleteIfExists(recordingPath);
         }
         System.out.println("RtMaterialFlightRecorderSelfTest passed");
+    }
+
+    private static void initializeDiagnosticsOutsideRecording() {
+        /*
+         * The first log emission initializes MCVulkanRT's composition root,
+         * which installs the process-wide texture telemetry owner and reports
+         * its missing texture. Keep that legitimate bootstrap event outside
+         * the recording under test so the strict one-event-per-stage contract
+         * below cannot be contaminated by class-initialization order.
+         */
+        RtMaterialDiagnostics.textureLoadRequested(
+                "selfTestWarmup",
+                "selfTestWarmup",
+                "mcvulkanrt:self_test_warmup"
+        );
     }
 
     private static void verifiesHotCacheHitSamplingPolicy() {
