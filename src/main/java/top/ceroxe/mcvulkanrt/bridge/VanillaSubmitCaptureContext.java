@@ -26,6 +26,7 @@ import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialPass;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAsset;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAssetIdAllocator;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
+import top.ceroxe.mcvulkanrt.renderer.DynamicRenderSceneCollector;
 
 import java.util.ArrayDeque;
 import java.util.IdentityHashMap;
@@ -65,8 +66,8 @@ public final class VanillaSubmitCaptureContext {
             ThreadLocal.withInitial(BatchPrimitiveIdValidator::new);
     private static Consumer<DynamicRenderScene.DynamicPrimitive> primitiveSink =
             RenderObservationHooks::dynamicPrimitive;
-    private static Consumer<DynamicRenderScene.DynamicModelInstance> modelInstanceSink =
-            RenderObservationHooks::dynamicModelInstance;
+    private static Consumer<DynamicRenderScene.DynamicModelObservation> modelInstanceSink =
+            RenderObservationHooks::dynamicModelObservation;
     private static Consumer<DynamicRenderScene.BillboardParticle> particleSink =
             RenderObservationHooks::dynamicParticle;
     private static Consumer<DynamicRenderScene.Beam> beamSink = RenderObservationHooks::dynamicBeam;
@@ -628,6 +629,7 @@ public final class VanillaSubmitCaptureContext {
         }
         stack.pop();
         if (!commit) {
+            session.discardModelObservations();
             VanillaCaptureDiagnostics.sessionAborted(session);
             return;
         }
@@ -641,13 +643,13 @@ public final class VanillaSubmitCaptureContext {
         }
         VanillaCaptureSession.CommitBatch batch = session.snapshot();
         List<DynamicRenderScene.DynamicPrimitive> committed = batch.primitives();
-        List<DynamicRenderScene.DynamicModelInstance> committedModelInstances = batch.modelInstances();
+        List<DynamicRenderScene.DynamicModelObservation> committedModelObservations = batch.modelObservations();
         if (profile) {
             VanillaCaptureDiagnostics.ownerCommitted(
                     session.frameEpoch(),
                     session.owner(),
                     committed,
-                    committedModelInstances
+                    committedModelObservations
             );
         }
         VanillaCaptureDiagnostics.recordStage(
@@ -665,10 +667,10 @@ public final class VanillaSubmitCaptureContext {
                             + primitive.id());
                 }
             }
-            for (DynamicRenderScene.DynamicModelInstance instance : committedModelInstances) {
-                if (!batchIds.add(instance.id()) || COMMITTED_PRIMITIVE_IDS.contains(instance.id())) {
+            for (DynamicRenderScene.DynamicModelObservation observation : committedModelObservations) {
+                if (!batchIds.add(observation.id()) || COMMITTED_PRIMITIVE_IDS.contains(observation.id())) {
                     throw new IllegalStateException("duplicate dynamic model instance id in vanilla submit frame: "
-                            + instance.id());
+                            + observation.id());
                 }
             }
             COMMITTED_PRIMITIVE_IDS.addAll(batchIds.ids());
@@ -680,7 +682,7 @@ public final class VanillaSubmitCaptureContext {
                 stageStart
         );
         Consumer<DynamicRenderScene.DynamicPrimitive> sink;
-        Consumer<DynamicRenderScene.DynamicModelInstance> modelSink;
+        Consumer<DynamicRenderScene.DynamicModelObservation> modelSink;
         Consumer<DynamicRenderScene.BillboardParticle> particleConsumer;
         Consumer<DynamicRenderScene.Beam> beamConsumer;
         synchronized (LOCK) {
@@ -693,8 +695,8 @@ public final class VanillaSubmitCaptureContext {
         for (DynamicRenderScene.DynamicPrimitive primitive : committed) {
             sink.accept(primitive);
         }
-        for (DynamicRenderScene.DynamicModelInstance instance : committedModelInstances) {
-            modelSink.accept(instance);
+        for (DynamicRenderScene.DynamicModelObservation observation : committedModelObservations) {
+            modelSink.accept(observation);
         }
         for (DynamicRenderScene.BillboardParticle particle : batch.particles()) {
             particleConsumer.accept(particle);
@@ -706,10 +708,13 @@ public final class VanillaSubmitCaptureContext {
         VanillaCaptureDiagnostics.commitCompleted(
                 session.owner(),
                 committed,
-                committedModelInstances,
+                committedModelObservations,
                 profile
         );
         VanillaCaptureDiagnostics.firstPersonCommitted(session, batch);
+        for (DynamicRenderScene.DynamicModelObservation observation : committedModelObservations) {
+            DynamicRenderSceneCollector.commitCapturedModelObservation(observation);
+        }
     }
 
     static boolean smokeWindowElapsed(long windowStartNanos, long nowNanos) {

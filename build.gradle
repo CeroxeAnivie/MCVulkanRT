@@ -435,12 +435,172 @@ tasks.register('rtSectionBlasRetirementQueueSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionBlasRetirementQueueSelfTest'
 }
 
+tasks.register('rtActiveSectionContentStateSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies paired live-BLAS revision/causality ownership and publication reuse.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtActiveSectionContentStateSelfTest'
+}
+
+tasks.register('rtSectionSourceStoreSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies atomic section-source accounting, stable LRU policy, and membership invalidation.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionSourceStoreSelfTest'
+}
+
+tasks.register('rtSectionTlasBuildInputCacheSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies persistent TLAS input identity keys, miss accounting, and stale-publish rejection.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionTlasBuildInputCacheSelfTest'
+}
+
+tasks.register('rtSectionTerrainOwnershipPublisherSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies revision-vector native terrain ownership publication and identity reuse.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionTerrainOwnershipPublisherSelfTest'
+}
+
+tasks.register('rtSectionActiveViewTelemetrySelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies active-view cache telemetry windows, deltas, and current-state publication.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionActiveViewTelemetrySelfTest'
+}
+
+tasks.register('rtSectionActiveViewCacheSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies active-view scalar cache keys, material promotion, and topology invalidation.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionActiveViewCacheSelfTest'
+}
+
+tasks.register('rtSectionLifecycleMembershipStateSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies revision-paired resident, active, and bound memberships.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionLifecycleMembershipStateSelfTest'
+}
+
+tasks.register('rtSectionAsyncBuildInventorySelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies atomic section-BLAS recording ownership, metrics, revisions, and rejection cleanup.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionAsyncBuildInventorySelfTest'
+}
+
+tasks.register('rtSectionBlasBuildBatchSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies atomic claimed section-BLAS mesh and generation metadata ownership.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionBlasBuildBatchSelfTest'
+}
+
+tasks.register('rtSectionBuildIntentStateSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies atomic desired section revision, causality, and source-flag publication.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionBuildIntentStateSelfTest'
+}
+
+tasks.register('rtSectionBuildPriorityStateSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies provisional, authoritative, and interactive section-BLAS priority ownership.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionBuildPriorityStateSelfTest'
+}
+
+tasks.register('rtSectionForegroundStateSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies atomic foreground view, retention, authority identity, and revision publication.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionForegroundStateSelfTest'
+}
+
+tasks.register('rtSectionBlasConfigurationSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies unified section-BLAS defaults, explicit limits, validation, and queue derivation.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionBlasConfigurationSelfTest'
+}
+
+tasks.register('rtSectionMaterialPublicationStateSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies atomic section material slots, composition history, and revision publication.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionMaterialPublicationStateSelfTest'
+}
+
+tasks.register('rtSectionSceneRevisionStateSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies exact section geometry and scene publication revision ownership.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionSceneRevisionStateSelfTest'
+}
+
+tasks.register('rtDeferredEmptySectionStateSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies retained-front empty deferral and interactive removal semantics.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtDeferredEmptySectionStateSelfTest'
+}
+
+tasks.register('rtSectionBlasStatisticsSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies monotonic section-BLAS scheduler/resource counters and summary fields.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionBlasStatisticsSelfTest'
+}
+
+tasks.register('rtSectionForegroundBuildLedgerSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies durable foreground requirements and bounded fair recovery order.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionForegroundBuildLedgerSelfTest'
+}
+
 tasks.register('rtFirstFrontBlasFlightRecorderSelfTest', JavaExec) {
     group = 'verification'
     description = 'Verifies bounded first-front BLAS flight recording, overwrite, dump, and reset semantics.'
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtFirstFrontBlasFlightRecorderSelfTest'
+}
+
+tasks.register('rtFirstFrontBlasProgressTrackerSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies isolated first-front lifecycle coverage, progress publication, and reset semantics.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtFirstFrontBlasProgressTrackerSelfTest'
+}
+
+tasks.register('rtSectionBlasLifecycleFlightRecorderSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies section BLAS lifecycle JFR join fields, retirement fences, and loss accounting.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionBlasLifecycleFlightRecorderSelfTest'
 }
 
 tasks.register('vanillaParticleRenderStateAdapterSelfTest', JavaExec) {
@@ -1052,7 +1212,27 @@ tasks.named('check') {
     dependsOn tasks.named('rtCoreIntegrationSelfTest')
     dependsOn tasks.named('rtCommittedFrontPolicySelfTest')
     dependsOn tasks.named('rtSectionBlasRetirementQueueSelfTest')
+    dependsOn tasks.named('rtActiveSectionContentStateSelfTest')
+    dependsOn tasks.named('rtSectionSourceStoreSelfTest')
+    dependsOn tasks.named('rtSectionTlasBuildInputCacheSelfTest')
+    dependsOn tasks.named('rtSectionTerrainOwnershipPublisherSelfTest')
+    dependsOn tasks.named('rtSectionActiveViewTelemetrySelfTest')
+    dependsOn tasks.named('rtSectionActiveViewCacheSelfTest')
+    dependsOn tasks.named('rtSectionLifecycleMembershipStateSelfTest')
+    dependsOn tasks.named('rtSectionAsyncBuildInventorySelfTest')
+    dependsOn tasks.named('rtSectionBlasBuildBatchSelfTest')
+    dependsOn tasks.named('rtSectionBuildIntentStateSelfTest')
+    dependsOn tasks.named('rtSectionBuildPriorityStateSelfTest')
+    dependsOn tasks.named('rtSectionForegroundStateSelfTest')
+    dependsOn tasks.named('rtSectionBlasConfigurationSelfTest')
+    dependsOn tasks.named('rtSectionMaterialPublicationStateSelfTest')
+    dependsOn tasks.named('rtSectionSceneRevisionStateSelfTest')
+    dependsOn tasks.named('rtDeferredEmptySectionStateSelfTest')
+    dependsOn tasks.named('rtSectionBlasStatisticsSelfTest')
+    dependsOn tasks.named('rtSectionForegroundBuildLedgerSelfTest')
     dependsOn tasks.named('rtFirstFrontBlasFlightRecorderSelfTest')
+    dependsOn tasks.named('rtFirstFrontBlasProgressTrackerSelfTest')
+    dependsOn tasks.named('rtSectionBlasLifecycleFlightRecorderSelfTest')
     dependsOn tasks.named('frameLowFpsWindowSelfTest')
     dependsOn tasks.named('frameTelemetryFormattingSelfTest')
     dependsOn tasks.named('rendererFrameTransactionExecutorSelfTest')
@@ -1079,4 +1259,156 @@ tasks.named('check') {
     dependsOn tasks.named('rtFirstFrontCausalityRecorderSelfTest')
     dependsOn tasks.named('rtSceneCausalityRecorderSelfTest')
     dependsOn tasks.named('renderSystemFenceTaskDiagnosticsSelfTest')
+}
+
+/*
+ * Full pre-fix bridge orchestration.
+ *
+ * Only the dependency-free contract check joins ordinary `check`. Strict
+ * Vanilla parity, pixel artifacts and hardware Vulkan work intentionally stay
+ * in explicit lanes: known renderer mismatches must remain visible without
+ * making unrelated agents contend for a GPU or lose their focused feedback.
+ */
+tasks.register('rendererBridgeContractSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies the bounded 24-domain renderer bridge manifest, timeline, codec, routing and coverage contracts.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.oracle.bridge.RendererBridgeContractSelfTest'
+}
+
+tasks.register('rendererBridgeCodecSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Rejects corrupt, ambiguous or non-canonical MCBR timeline transports.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.oracle.bridge.RendererBridgeCodecSelfTest'
+}
+
+tasks.register('rendererBridgeRoutingSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies exact replay routing, narrow producer ports and bounded concurrent recording.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.oracle.bridge.RendererBridgeRoutingSelfTest'
+}
+
+tasks.register('rendererBridgeArtifactSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies exact artifact identity, root confinement and atomic MCBR publication.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.oracle.bridge.RendererBridgeArtifactSelfTest'
+}
+
+tasks.register('rendererBridgeContractGate') {
+    group = 'verification'
+    description = 'Runs all dependency-free manifest, transport, routing and concurrency bridge contracts.'
+    dependsOn tasks.named('rendererBridgeContractSelfTest')
+    dependsOn tasks.named('rendererBridgeCodecSelfTest')
+    dependsOn tasks.named('rendererBridgeRoutingSelfTest')
+    dependsOn tasks.named('rendererBridgeArtifactSelfTest')
+}
+
+tasks.register('rendererBridgeTimelineValidator', JavaExec) {
+    group = 'verification'
+    description = 'Validates one external MCBR timeline, all referenced artifacts, and complete 24-domain coverage.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.oracle.bridge.RendererBridgeTimelineValidator'
+    doFirst {
+        def timeline = providers.gradleProperty('rendererBridgeTimeline').orNull
+        def artifactRoot = providers.gradleProperty('rendererBridgeArtifactRoot').orNull
+        if (timeline == null || timeline.isBlank() || artifactRoot == null || artifactRoot.isBlank()) {
+            throw new GradleException(
+                    'rendererBridgeTimelineValidator requires -PrendererBridgeTimeline=<absolute.mcbr> '
+                            + 'and -PrendererBridgeArtifactRoot=<absolute-directory>')
+        }
+        args timeline, artifactRoot
+    }
+}
+
+tasks.register('rendererBridgeCpuOracleGate') {
+    group = 'verification'
+    description = 'Runs the strict headless Vanilla/RT CPU evidence lane; known data mismatches remain hard failures.'
+    dependsOn tasks.named('rendererBridgeContractGate')
+    dependsOn tasks.named('vanillaRtOracleCheck')
+}
+
+tasks.register('rendererBridgeRuntimeObservationGate') {
+    group = 'verification'
+    description = 'Runs runtime capture, owner, dynamic-scene, lifecycle and causality bridge checks without native Vulkan.'
+    dependsOn tasks.named('rendererBridgeContractGate')
+    dependsOn tasks.named('compiledSectionSnapshotInboxSelfTest')
+    dependsOn tasks.named('sectionOracleRuntimeRecorderSelfTest')
+    dependsOn tasks.named('sectionLifecycleFlightRecorderSelfTest')
+    dependsOn tasks.named('sectionCausalitySnapshotSelfTest')
+    dependsOn tasks.named('renderObservationHooksSelfTest')
+    dependsOn tasks.named('fabricRendererOracleBoundarySelfTest')
+    dependsOn tasks.named('vanillaSubmitCaptureContextSelfTest')
+    dependsOn tasks.named('vanillaFeatureSubmissionBoundarySelfTest')
+    dependsOn tasks.named('vanillaEntityRenderStateAdapterSelfTest')
+    dependsOn tasks.named('vanillaItemRenderStateAdapterSelfTest')
+    dependsOn tasks.named('vanillaModelRenderStateAdapterSelfTest')
+    dependsOn tasks.named('vanillaParticleRenderStateAdapterSelfTest')
+    dependsOn tasks.named('vanillaBlockEntityRenderStateAdapterSelfTest')
+    dependsOn tasks.named('dynamicRenderSceneCollectorSelfTest')
+    dependsOn tasks.named('rendererSceneAuthoritySelfTest')
+    dependsOn tasks.named('rendererCausalityChainArchitectureSelfTest')
+}
+
+tasks.register('rendererBridgePixelArtifactGate') {
+    group = 'verification'
+    description = 'Runs semantic G-buffer, lightmap and final-color artifact bridge checks, including headless target-Jar exporters.'
+    dependsOn tasks.named('rendererBridgeContractGate')
+    dependsOn tasks.named('rtGBufferComparatorSelfTest')
+    dependsOn tasks.named('forwardColorSnapshotSelfTest')
+    dependsOn tasks.named('vanillaLightmapArtifactCodecSelfTest')
+    dependsOn tasks.named('headlessVanillaSemanticRasterizerSelfTest')
+    dependsOn tasks.named('headlessVanillaSemanticGBufferSelfTest')
+    dependsOn tasks.named('headlessVanillaSnapshotGBufferExporterSelfTest')
+    dependsOn tasks.named('headlessVanillaSnapshotForwardColorExporterSelfTest')
+}
+
+tasks.register('rendererBridgePerformanceEvidenceGate') {
+    group = 'verification'
+    description = 'Runs JFR-style CPU/GPU-stage, low-window, queue and presentation evidence contracts without claiming an FPS fix.'
+    dependsOn tasks.named('rendererBridgeContractGate')
+    dependsOn tasks.named('rtTakeoverFlightRecorderSelfTest')
+    dependsOn tasks.named('rtMaterialFlightRecorderSelfTest')
+    dependsOn tasks.named('vanillaCaptureFlightRecorderSelfTest')
+    dependsOn tasks.named('rtDynamicInstanceFlightRecorderSelfTest')
+    dependsOn tasks.named('rtFrameDispatchFlightRecorderSelfTest')
+    dependsOn tasks.named('rtFirstFrontBlasFlightRecorderSelfTest')
+    dependsOn tasks.named('rtSectionBlasLifecycleFlightRecorderSelfTest')
+    dependsOn tasks.named('rtFirstFrontCausalityRecorderSelfTest')
+    dependsOn tasks.named('rtSceneCausalityRecorderSelfTest')
+    dependsOn tasks.named('frameLowFpsWindowSelfTest')
+    dependsOn tasks.named('frameTelemetryFormattingSelfTest')
+    dependsOn tasks.named('renderSystemFenceTaskDiagnosticsSelfTest')
+    dependsOn tasks.named('vulkanQueueHostSyncSelfTest')
+    dependsOn tasks.named('vulkanSurfaceFrameTransactionSelfTest')
+    dependsOn tasks.named('vulkanPresentImageLedgerSelfTest')
+    dependsOn tasks.named('vulkanSwapchainImagePolicySelfTest')
+}
+
+tasks.register('rendererBridgeNativeGate') {
+    group = 'verification'
+    description = 'Runs the existing serialized hardware Vulkan workload lane through the full bridge contract.'
+    dependsOn tasks.named('rendererBridgeContractGate')
+    dependsOn tasks.named('rtNativeExternalGate')
+}
+
+tasks.register('rendererFullBridgeGate') {
+    group = 'verification'
+    description = 'Runs every pre-fix CPU, runtime, pixel, performance-evidence and native renderer bridge lane.'
+    dependsOn tasks.named('rendererBridgeCpuOracleGate')
+    dependsOn tasks.named('rendererBridgeRuntimeObservationGate')
+    dependsOn tasks.named('rendererBridgePixelArtifactGate')
+    dependsOn tasks.named('rendererBridgePerformanceEvidenceGate')
+    dependsOn tasks.named('rendererBridgeNativeGate')
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('rendererBridgeContractGate')
 }

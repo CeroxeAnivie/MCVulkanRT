@@ -45,6 +45,8 @@ public final class RendererUpdateLoopSelfTest {
         sceneBackedPendingWorkResolvesOnlyLatestResidentGeneration();
         periodicallyDrainsOldestSectionToAvoidCameraPriorityStarvation();
         keepsBackpressuredRequeuesEligibleForFairDrain();
+        preservesStreamingNeighborAgeAcrossBackpressureRequeue();
+        preservesNewerIngressAcrossOlderBackpressureRequeue();
         coalescesBootstrapNeighborLaneUntilDirectWorkSettles();
         coalescesSuccessorNeighborLaneWithoutStarvingBackgroundDirectWork();
         coalescesStreamingNeighborAcrossAdjacentBridgeWave();
@@ -772,6 +774,89 @@ public final class RendererUpdateLoopSelfTest {
                 "backpressured requeue should keep the latest snapshot payload");
     }
 
+    private static void preservesStreamingNeighborAgeAcrossBackpressureRequeue() {
+        AtomicLong clock = new AtomicLong(1_500_000_000L);
+        RendererPendingSceneWork work = new RendererPendingSceneWork(clock::get);
+        SectionVoxelSnapshot neighbor = filledSection(new SectionKey(14, 4, 14), 109);
+        int sourceFlags = SceneUpdateBatch.sourceFlagsForNeighborDependency(
+                SceneUpdateBatch.sourceFlagsForChunkStreaming()
+        );
+        work.ingest(batchWithSectionSources(Map.of(neighbor, sourceFlags)));
+
+        clock.addAndGet(RendererPendingSceneWork.streamingNeighborQuietNanosForTesting());
+        SceneUpdateBatch firstAttempt = work.drainFrame(
+                1,
+                frameStateAt(40L, 224.0D, 72.0D, 224.0D),
+                Set.of(),
+                true,
+                false,
+                false,
+                Set.of(),
+                Set.of()
+        );
+        require(firstAttempt.sectionSnapshots().containsKey(neighbor.key()),
+                "a quiet streaming neighbor should reach the downstream CPU lane");
+
+        work.requeueFront(List.copyOf(firstAttempt.sectionSnapshots().values()), firstAttempt);
+        clock.addAndGet(RendererPendingSceneWork.streamingNeighborMaxDeferNanosForTesting()
+                - RendererPendingSceneWork.streamingNeighborQuietNanosForTesting());
+        SceneUpdateBatch boundedRetry = work.drainFrame(
+                1,
+                frameStateAt(41L, 224.0D, 72.0D, 224.0D),
+                Set.of(),
+                true,
+                false,
+                false,
+                Set.of(new ChunkKey(14, 14)),
+                Set.of()
+        );
+        require(boundedRetry.sectionSnapshots().containsKey(neighbor.key()),
+                "downstream backpressure must not reset the neighbor age and permit infinite deferral");
+    }
+
+    private static void preservesNewerIngressAcrossOlderBackpressureRequeue() {
+        RendererPendingSceneWork work = new RendererPendingSceneWork();
+        SectionKey key = new SectionKey(15, 4, 15);
+        SectionVoxelSnapshot first = filledSection(key, 201);
+        SectionVoxelSnapshot successor = filledSection(key, 202);
+        work.ingest(batchWithSectionSources(Map.of(
+                first,
+                SceneUpdateBatch.sourceFlagsForDirectContent(SceneUpdateBatch.sourceFlagsForChunkStreaming())
+        )));
+        SceneUpdateBatch drained = work.drainFrame(
+                1,
+                frameStateAt(42L, 240.0D, 72.0D, 240.0D),
+                Set.of(),
+                true,
+                false,
+                true,
+                Set.of(),
+                Set.of()
+        );
+
+        /* A new block/packet generation may arrive while the CPU lane rejects the older ticket. */
+        work.ingest(batchWithSectionSources(Map.of(
+                successor,
+                SceneUpdateBatch.sourceFlagsForDirectContent(SceneUpdateBatch.sourceFlagsForBlockMutation())
+        )));
+        work.requeueFront(List.copyOf(drained.sectionSnapshots().values()), drained);
+        SceneUpdateBatch retry = work.drainFrame(
+                1,
+                frameStateAt(43L, 240.0D, 72.0D, 240.0D),
+                Set.of(),
+                true,
+                false,
+                true,
+                Set.of(),
+                Set.of()
+        );
+
+        require(retry.sectionSnapshots().get(key).blockStateIdAtLinearIndex(0) == 202,
+                "an older backpressure retry must never overwrite a newer resident generation");
+        require(retry.hasBatchBlockMutationSource() && retry.hasBatchChunkStreamingSource(),
+                "a coalesced retry must retain provenance from both generations");
+    }
+
     private static void preservesBatchSourceAcrossPendingWorkSplitsAndRequeues() {
         RendererPendingSceneWork work = new RendererPendingSceneWork();
         SectionVoxelSnapshot first = filledSection(new SectionKey(1, 4, 0), 110);
@@ -993,6 +1078,13 @@ public final class RendererUpdateLoopSelfTest {
                         Set.of(nativeOwned, pending, submitted, missing), accounted
                 ).equals(Set.of(missing)),
                 "backfill must not requeue work already owned by native, pending in CPU, or submitted to native");
+
+        SectionKey retiredWindowMember = new SectionKey(29, 4, 30);
+        require(RendererCore.missingNativeTerrainSections(
+                        Set.of(nativeOwned, missing),
+                        Set.of(nativeOwned, retiredWindowMember)
+                ).equals(Set.of(missing)),
+                "equal-cardinality camera windows must reconcile membership instead of treating counts as coverage");
     }
 
     private static void streamsGeometryBeforePendingChunkNeighborsSettle() {

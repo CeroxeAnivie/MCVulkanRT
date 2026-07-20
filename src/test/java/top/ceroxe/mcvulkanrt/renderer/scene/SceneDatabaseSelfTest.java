@@ -38,10 +38,12 @@ public final class SceneDatabaseSelfTest {
         omittedChunkSnapshotSectionsRemoveStaleSections();
         evictsNonVisibleResidentSourcesWithinBudget();
         protectsPendingSourcesUntilAtomicDrain();
+        protectsRendererInFlightSourcesUntilCpuPublication();
         reportsBlockedEvictionOwnershipExactly();
         reusesOwnershipPublicationUntilOwnedFactsChange();
         requiresEveryRequestedSectionForSourceReuse();
         classifiesMissingResidentSectionSourcesExactly();
+        publishesResidentSourceMembershipIncrementally();
         requeuesResidentSourcesAfterCpuMeshStagingEviction();
         distinguishesResidentCountFromCapacityLimit();
         reportsSceneLockTelemetryByStage();
@@ -113,6 +115,7 @@ public final class SceneDatabaseSelfTest {
         retainsRenderableMeshStagingWhenBudgetIsExceeded();
         tracksKnownRenderableMeshSectionsAcrossBudgetPressure();
         tracksResolvedEmptyTopologyAcrossStagingRelease();
+        distinguishesTopologyLedgerFromRecoverableOutputOwnership();
         snapshotsRenderableMeshBackfillFromRetainedCpuStaging();
         releasesTransferredCpuMeshWithoutForgettingRenderableOwnership();
         appliesSectionRemovalsAcrossCaches();
@@ -614,6 +617,32 @@ public final class SceneDatabaseSelfTest {
                 "drained, unpinned sources must become evictable on the next admission");
     }
 
+    private static void protectsRendererInFlightSourcesUntilCpuPublication() {
+        SceneDatabase database = new SceneDatabase(2);
+        SectionKey inFlight = new SectionKey(1, 2, 3);
+        SectionKey evictable = new SectionKey(4, 2, 3);
+        SectionKey incoming = new SectionKey(7, 2, 3);
+
+        database.replaceRenderDirtySectionSnapshot(filledSection(inFlight, 41));
+        database.replaceRenderDirtySectionSnapshot(filledSection(evictable, 42));
+        database.drainPendingUpdates();
+        database.updateInFlightSectionSourcePins(Set.of(inFlight));
+        database.replaceRenderDirtySectionSnapshot(filledSection(incoming, 43));
+
+        require(database.hasResidentSection(inFlight),
+                "renderer-owned CPU work must retain its immutable dense source");
+        require(!database.hasResidentSection(evictable),
+                "ordinary LRU source must be evicted before an in-flight CPU input");
+        require(database.hasResidentSection(incoming),
+                "the newly admitted dirty source must survive its atomic drain");
+
+        database.drainPendingUpdates();
+        database.updateInFlightSectionSourcePins(Set.of());
+        database.replaceRenderDirtySectionSnapshot(filledSection(new SectionKey(10, 2, 3), 44));
+        require(!database.hasResidentSection(inFlight),
+                "completed CPU work must release its dense source pin for bounded reuse");
+    }
+
     private static void reportsSceneLockTelemetryByStage() {
         SceneDatabase database = new SceneDatabase();
         database.hasPendingUpdates();
@@ -702,11 +731,20 @@ public final class SceneDatabaseSelfTest {
         SectionKey missingUpper = new SectionKey(12, 4, -8);
         database.replaceRenderDirtySectionSnapshot(filledSection(resident, 33));
 
-        Set<SectionKey> missing = database.missingResidentSectionSources(
+        Set<SectionKey> request = PackedSectionMembership.copyOf(
                 Set.of(resident, missingLower, missingUpper)
         );
+        Set<SectionKey> missing = database.missingResidentSectionSources(request);
         require(missing.equals(Set.of(missingLower, missingUpper)),
                 "batch source classification must return only exact missing section keys");
+        require(database.missingResidentSectionSources(request) == missing,
+                "stable request/source revisions must reuse the missing-source publication identity");
+        database.replaceRenderDirtySectionSnapshot(filledSection(missingLower, 34));
+        Set<SectionKey> afterSourcePublication = database.missingResidentSectionSources(request);
+        require(afterSourcePublication.equals(Set.of(missingUpper)) && afterSourcePublication != missing,
+                "source revision changes must invalidate and exactly rebuild missing-source membership");
+        require(database.missingResidentSectionSources(request) == afterSourcePublication,
+                "rebuilt missing-source publication must remain stable until the next source revision");
         require(database.missingResidentSectionSources(Set.of(resident)).isEmpty(),
                 "a fully resident batch must not report false missing sources");
         require(database.missingResidentSectionSources(Set.of()).isEmpty(),
@@ -717,6 +755,38 @@ public final class SceneDatabaseSelfTest {
         } catch (UnsupportedOperationException expected) {
             // Expected: bridge consumers must observe one coherent database generation.
         }
+    }
+
+    private static void publishesResidentSourceMembershipIncrementally() {
+        SceneDatabase database = new SceneDatabase();
+        SectionKey first = new SectionKey(21, 2, -5);
+        SectionKey second = new SectionKey(22, 3, -5);
+
+        PackedSectionMembership empty = database.residentSectionSourceMembership();
+        require(empty.isEmpty(), "a new database must publish empty source membership");
+        require(database.residentSectionSourceMembership() == empty,
+                "stable source membership must retain immutable publication identity");
+
+        database.replaceRenderDirtySectionSnapshot(filledSection(first, 91));
+        PackedSectionMembership firstPublication = database.residentSectionSourceMembership();
+        require(firstPublication.equals(Set.of(first)),
+                "source entry must publish the exact resident section");
+        database.replaceRenderDirtySectionSnapshot(filledSection(first, 92));
+        require(database.residentSectionSourceMembership() == firstPublication,
+                "content replacement must not rebuild unchanged source membership");
+
+        database.replaceRenderDirtySectionSnapshot(filledSection(second, 93));
+        PackedSectionMembership expanded = database.residentSectionSourceMembership();
+        require(expanded.equals(Set.of(first, second)) && expanded != firstPublication,
+                "a source entry must advance membership through one exact delta");
+        database.removeRenderDirtySectionSnapshot(first);
+        PackedSectionMembership contracted = database.residentSectionSourceMembership();
+        require(contracted.equals(Set.of(second)),
+                "source retirement must remove only the retired section");
+
+        database.clear();
+        require(database.residentSectionSourceMembership().isEmpty(),
+                "world reset must clear resident source membership atomically");
     }
 
     private static void requeuesResidentSourcesAfterCpuMeshStagingEviction() {
@@ -3515,6 +3585,54 @@ public final class SceneDatabaseSelfTest {
         cache.applyPrepared(Map.of(), Set.of(), true);
         require(cache.snapshotKnownRenderableSections().resolvedSectionKeys().isEmpty(),
                 "full resync must clear resolved topology");
+    }
+
+    private static void distinguishesTopologyLedgerFromRecoverableOutputOwnership() {
+        SectionKey cachedRenderable = new SectionKey(31, 1, 32);
+        SectionKey transferredRenderable = new SectionKey(31, 2, 32);
+        SectionKey resolvedEmpty = new SectionKey(31, 3, 32);
+        SectionKey unresolved = new SectionKey(31, 4, 32);
+        SectionMeshCache cache = new SectionMeshCache();
+        cache.applyPrepared(
+                Map.of(
+                        cachedRenderable, singleFaceMesh(cachedRenderable, 81),
+                        transferredRenderable, singleFaceMesh(transferredRenderable, 82),
+                        resolvedEmpty, emptyMesh(resolvedEmpty)
+                ),
+                Set.of(),
+                false
+        );
+        cache.releaseTransferredToRt(Set.of(transferredRenderable, resolvedEmpty));
+
+        Set<SectionKey> requested = Set.of(
+                cachedRenderable,
+                transferredRenderable,
+                resolvedEmpty,
+                unresolved
+        );
+        require(
+                cache.sectionsRequiringSourceRecovery(requested, key -> false)
+                        .equals(Set.of(transferredRenderable, unresolved)),
+                "a renderable topology ledger without CPU/native payload must request source recovery"
+        );
+        require(
+                cache.sectionsRequiringSourceRecovery(requested, transferredRenderable::equals)
+                        .equals(Set.of(unresolved)),
+                "native ownership must satisfy transferred renderable output without reviving CPU staging"
+        );
+
+        SectionMeshCache exactTransfer = new SectionMeshCache();
+        exactTransfer.applyPrepared(
+                Map.of(cachedRenderable, singleFaceMesh(cachedRenderable, 83)),
+                Set.of(),
+                false
+        );
+        require(exactTransfer.releaseTransferredToRt(key -> false) == 0
+                        && exactTransfer.snapshot(cachedRenderable) != null,
+                "compact source-only ownership must not release exact CPU staging");
+        require(exactTransfer.releaseTransferredToRt(cachedRenderable::equals) == 1
+                        && exactTransfer.snapshot(cachedRenderable) == null,
+                "exact queued/recording/GPU/active ownership must release transferred staging");
     }
 
     private static void snapshotsRenderableMeshBackfillFromRetainedCpuStaging() {

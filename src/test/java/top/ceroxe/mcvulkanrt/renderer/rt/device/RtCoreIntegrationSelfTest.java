@@ -17,6 +17,7 @@ import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
 import top.ceroxe.mcvulkanrt.renderer.SectionRevisionSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.VanillaLightmapLut;
 import top.ceroxe.mcvulkanrt.renderer.VanillaLightmapState;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.work.SectionWorkLane;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
@@ -158,7 +159,6 @@ public final class RtCoreIntegrationSelfTest {
         keepsCommittedFrontRenderingDuringSuccessorConvergence();
         readsPreBuildGpuBacklogForStreaming();
         separatesActiveViewMaterialRefreshFromTopologyRebuild();
-        preservesCommittedActiveViewDuringForegroundConvergence();
         retainsPresentedFrontInPhysicalAdmissionUntilAcknowledged();
         defersEmptySuccessorRetirementUntilPresentationReleasesCommittedFront();
         excludesPresentationOwnedSectionsFromBlasCacheEviction();
@@ -173,7 +173,6 @@ public final class RtCoreIntegrationSelfTest {
         summarizesRtFrameForegroundCoverage();
         defersSparseInitialWorldTlas();
         defersBackloggedStreamingWorldTlasWhenStreamingBuildsAreDisabled();
-        defersIncompleteForegroundSuccessorWorldTlas();
         coalescesBackloggedStreamingWorldTlasByDefault();
         doesNotCoalesceStableWorldTlasAcrossSectionMaterialRevision();
         predictsWorldTlasPresentationBlockBeforeSubmission();
@@ -913,7 +912,7 @@ public final class RtCoreIntegrationSelfTest {
         );
         RtFarFieldProxyMeshBuilder.ProxyMesh proxy = new RtFarFieldProxyMeshBuilder().build(
                 cell,
-                Map.of(sourceKey, sourceMesh)
+                Map.of(sourceKey, farFieldSource(sourceMesh))
         );
 
         require(proxy.faceCount() == 1,
@@ -956,14 +955,38 @@ public final class RtCoreIntegrationSelfTest {
         );
         SectionTriangleMesh firstMesh = twoUpwardFaceMesh(firstSource, 1, 5);
         SectionTriangleMesh secondMesh = twoUpwardFaceMesh(secondSource, 1, 5);
+        RtSectionSourcePublication releasedIdentity = farFieldSource(firstMesh).withoutPayload();
 
-        require(!RtFarFieldBlasCache.sourceMeshesCoverCell(cell, Map.of(firstSource, firstMesh)),
+        require(!RtFarFieldBlasCache.sourcePublicationsCoverCell(
+                        cell, Map.of(firstSource, farFieldSource(firstMesh))
+                ),
                 "a FarField cell must remain deferred while any asynchronously published source mesh is absent");
-        require(RtFarFieldBlasCache.sourceMeshesCoverCell(
+        require(RtFarFieldBlasCache.sourcePublicationsCoverCell(
                         cell,
-                        Map.of(firstSource, firstMesh, secondSource, secondMesh)
+                        Map.of(
+                                firstSource, farFieldSource(firstMesh),
+                                secondSource, farFieldSource(secondMesh)
+                        )
                 ),
                 "a FarField cell may build only after one coherent source-mesh snapshot covers every source section");
+        require(!releasedIdentity.hasPayload()
+                        && releasedIdentity.hasFarFieldPayload()
+                        && releasedIdentity.geometryGeneration() == 1L
+                        && releasedIdentity.materialGeneration() == 1L,
+                "releasing heavy Base payload must preserve one coherent compact FarField generation");
+        require(RtFarFieldBlasCache.sourcePublicationsCoverCell(
+                        new RtSectionInstanceAdmission.FarFieldCell(
+                                cell.key(), List.of(firstSource), cell.distanceSquared()
+                        ),
+                        Map.of(firstSource, releasedIdentity)
+                ),
+                "a released Base publication must remain independently buildable by FarField");
+        require(releasedIdentity.requireFarFieldSource().faceCount() <= 96,
+                "FarField source retention must remain bounded independently of exact mesh complexity");
+        require(expectFailure(() -> new RtSectionSourcePublication(
+                        firstMesh, null, 1L, 1L
+                )) instanceof IllegalArgumentException,
+                "source mesh and material payload lanes must never publish independently");
     }
 
     private static void preservesFarFieldCutoutAndCoverageContracts() {
@@ -984,7 +1007,7 @@ public final class RtCoreIntegrationSelfTest {
         );
         RtFarFieldProxyMeshBuilder.ProxyMesh proxy = new RtFarFieldProxyMeshBuilder().build(
                 cell,
-                Map.of(sourceKey, sourceMesh)
+                Map.of(sourceKey, farFieldSource(sourceMesh))
         );
 
         require(proxy.faceCount() == 2, "different directional proxy buckets must remain independent");
@@ -995,7 +1018,9 @@ public final class RtCoreIntegrationSelfTest {
                         && !proxy.geometryParts().get(1).opaque(),
                 "FarField BLAS geometry parts must preserve opaque and any-hit ownership");
         RtSceneMaterialTable.SectionMaterial material =
-                RtSceneMaterialTable.SectionMaterial.fromFarFieldProxy(proxy, Map.of(sourceKey, sourceMesh));
+                RtSceneMaterialTable.SectionMaterial.fromFarFieldProxy(
+                        proxy, Map.of(sourceKey, farFieldSource(sourceMesh))
+                );
         require(material.secondGeometryFaceOffset() == proxy.secondGeometryFaceOffset(),
                 "FarField material geometry offset must match the proxy BLAS partition");
         int[] faceRecords = material.faceRecords();
@@ -1027,6 +1052,15 @@ public final class RtCoreIntegrationSelfTest {
         );
         require(input.sectionKeys().size() == 3 && input.instances().size() == 1,
                 "one FarField proxy instance must be allowed to cover multiple source sections");
+    }
+
+    private static RtSectionSourcePublication farFieldSource(SectionTriangleMesh mesh) {
+        return new RtSectionSourcePublication(
+                mesh,
+                RtSceneMaterialTable.SectionMaterial.fromMesh(mesh),
+                1L,
+                1L
+        );
     }
 
     private static void disablesWhenNativeBackendUpdateFailsAndClosesResources() {
@@ -1407,30 +1441,13 @@ public final class RtCoreIntegrationSelfTest {
         SectionKey background = new SectionKey(35, 4, 36);
         SectionKey foreground = new SectionKey(37, 4, 38);
         SectionKey interactive = new SectionKey(39, 4, 40);
-        queue.enqueue(singleFaceMesh(background, 6));
-        queue.enqueue(singleFaceMesh(foreground, 7));
-        queue.enqueue(singleFaceMesh(interactive, 8));
-        SectionTriangleMesh prioritized = queue.pollNext(
-                0,
-                0L,
-                8,
-                Long.MAX_VALUE,
-                0L,
-                Long.MAX_VALUE,
-                Set.of(interactive),
-                Set.of(foreground)
-        );
+        queue.enqueue(singleFaceMesh(background, 6), SectionWorkLane.BACKGROUND);
+        queue.enqueue(singleFaceMesh(foreground, 7), SectionWorkLane.FOREGROUND);
+        queue.enqueue(singleFaceMesh(interactive, 8), SectionWorkLane.INTERACTIVE);
+        SectionTriangleMesh prioritized = queue.pollNext(0, 0L, 8, Long.MAX_VALUE);
         require(prioritized != null && prioritized.key().equals(interactive),
                 "interactive topology must preempt ordinary foreground streaming work");
-        SectionTriangleMesh foregroundPolled = queue.pollNext(
-                0,
-                0L,
-                8,
-                Long.MAX_VALUE,
-                0L,
-                Long.MAX_VALUE,
-                Set.of(foreground)
-        );
+        SectionTriangleMesh foregroundPolled = queue.pollNext(0, 0L, 8, Long.MAX_VALUE);
         require(foregroundPolled != null && foregroundPolled.key().equals(foreground),
                 "foreground section must bypass older background work without discarding it");
         SectionTriangleMesh preservedBackground = queue.pollNext(0, 0L, 8, Long.MAX_VALUE);
@@ -1466,9 +1483,9 @@ public final class RtCoreIntegrationSelfTest {
 
         RtSectionBlasCache.PendingBuildQueue prioritizedQueue =
                 new RtSectionBlasCache.PendingBuildQueue(2, Long.MAX_VALUE);
-        prioritizedQueue.enqueue(singleFaceMesh(first, 1), Set.of(), Set.of(first));
-        prioritizedQueue.enqueue(singleFaceMesh(second, 2), Set.of(), Set.of(first));
-        prioritizedQueue.enqueue(singleFaceMesh(third, 3), Set.of(), Set.of(first));
+        prioritizedQueue.enqueue(singleFaceMesh(first, 1), SectionWorkLane.FOREGROUND);
+        prioritizedQueue.enqueue(singleFaceMesh(second, 2), SectionWorkLane.BACKGROUND);
+        prioritizedQueue.enqueue(singleFaceMesh(third, 3), SectionWorkLane.BACKGROUND);
         require(prioritizedQueue.contains(first),
                 "successor foreground must survive background lookahead overflow");
         require(!prioritizedQueue.contains(second),
@@ -1615,6 +1632,12 @@ public final class RtCoreIntegrationSelfTest {
                 "one foreground BLAS recording must remain a preemptible bounded page");
         require(foregroundLimits.maxTriangles() == 384_000L,
                 "foreground priority must not create an unbounded single Vulkan command recording");
+        RtSectionBlasCache.AdaptiveBuildBudget.Limits interactiveLimits =
+                RtSectionBlasCache.submissionLimits(frameLimits, true, true);
+        require(interactiveLimits.maxBuilds() == 1,
+                "one block-mutation BLAS must own an independently preemptible recording page");
+        require(interactiveLimits.maxTriangles() == 96_000L,
+                "interactive BLAS pages must not absorb ordinary camera-coverage work");
         RtSectionBlasCache.AdaptiveBuildBudget.Limits backgroundLimits =
                 RtSectionBlasCache.submissionLimits(frameLimits, false);
         require(backgroundLimits.maxBuilds() == 32,
@@ -1638,6 +1661,13 @@ public final class RtCoreIntegrationSelfTest {
                 "the BLAS submission window must retain configured recording capacity across queue counts");
         require(RtSectionBlasCache.effectiveSubmissionWindow(2, 3) == 2,
                 "the configured submission ceiling must remain authoritative on wider devices");
+        require(RtSectionBlasCache.gpuSubmissionWindow(1) == 1,
+                "one ordered Vulkan queue must retain only one non-preemptible BLAS page");
+        require(RtSectionBlasCache.gpuSubmissionWindow(3) == 3,
+                "independent ordered queues may each retain one submitted BLAS page");
+        require(expectFailure(() -> RtSectionBlasCache.submissionLimits(frameLimits, false, true))
+                        instanceof IllegalArgumentException,
+                "interactive submission must never bypass foreground ownership");
         require(VulkanRtDeviceContext.requestedQueueCount(1) == 1,
                 "single-queue devices must retain one ordered RHI queue");
         require(VulkanRtDeviceContext.requestedQueueCount(8) == 1,
@@ -1785,15 +1815,15 @@ public final class RtCoreIntegrationSelfTest {
     private static void keepsDefaultStreamingBudgetsAlignedWithRtWorldLoading() {
         top.ceroxe.mcvulkanrt.renderer.scene.SceneCacheBudget budget =
                 top.ceroxe.mcvulkanrt.renderer.scene.SceneCacheBudget.DEFAULT;
-        require(budget.maxCpuBuildsInFlight() >= 64 && budget.maxCpuBuildsInFlight() <= 128,
-                "default CPU build queue must feed the active view without retaining an entire streamed world");
-        require(budget.maxCompletedBuildsWaiting() >= 32 && budget.maxCompletedBuildsWaiting() <= 96,
-                "default completed-build queue must absorb a bounded worker burst without heap-scale retention");
-        require(budget.maxRtPendingMeshSections() >= 256 && budget.maxRtPendingMeshSections() <= 1024,
-                "default RT pending queue must be view-scale rather than world-stream-scale");
-        require(budget.maxRtPendingMeshBytes() >= 128L * 1024L * 1024L
+        require(budget.maxCpuBuildsInFlight() >= 24 && budget.maxCpuBuildsInFlight() <= 128,
+                "heap-aware CPU build queue must feed the foreground without retaining a streamed world");
+        require(budget.maxCompletedBuildsWaiting() >= 16 && budget.maxCompletedBuildsWaiting() <= 96,
+                "heap-aware completed queue must absorb a bounded worker burst");
+        require(budget.maxRtPendingMeshSections() >= 128 && budget.maxRtPendingMeshSections() <= 1024,
+                "heap-aware RT pending queue must remain view-scale");
+        require(budget.maxRtPendingMeshBytes() >= 64L * 1024L * 1024L
                         && budget.maxRtPendingMeshBytes() <= 512L * 1024L * 1024L,
-                "default RT pending bytes must bound Java source retention under the smoke heap");
+                "heap-aware RT pending bytes must preserve Minecraft generation headroom");
         require(budget.maxRtCachedMeshSections() >= 4096 && budget.maxRtCachedMeshSections() <= 8192,
                 "32-distance RT must retain one complete authoritative generation without the legacy 1024-section cliff");
         require(budget.maxRtCachedBlasBytes() >= 512L * 1024L * 1024L
@@ -4249,48 +4279,6 @@ public final class RtCoreIntegrationSelfTest {
         );
     }
 
-    private static void defersIncompleteForegroundSuccessorWorldTlas() {
-        require(
-                RtWorldTlasCache.shouldDeferIncompleteForegroundSuccessor(true, true, true, true, false),
-                "a partial authoritative successor must not build a world TLAS that coverage protection will discard"
-        );
-        require(
-                !RtWorldTlasCache.shouldDeferIncompleteForegroundSuccessor(false, true, true, true, false),
-                "the initial world TLAS remains owned by the dedicated initial-front gate"
-        );
-        require(
-                !RtWorldTlasCache.shouldDeferIncompleteForegroundSuccessor(true, false, false, true, false),
-                "all-resident diagnostics must not inherit authoritative successor gating"
-        );
-        require(
-                !RtWorldTlasCache.shouldDeferIncompleteForegroundSuccessor(true, true, true, false, false),
-                "a complete authoritative successor must advance immediately"
-        );
-        require(
-                !RtWorldTlasCache.shouldDeferIncompleteForegroundSuccessor(true, true, true, true, true),
-                "an explicit interactive revision must bypass steady-state successor coalescing"
-        );
-    }
-
-    private static void preservesCommittedActiveViewDuringForegroundConvergence() {
-        require(
-                RtSectionBlasCache.shouldPreserveActiveViewDuringForegroundConvergence(true, true, true, true),
-                "incomplete authoritative coverage must retain the committed active-view snapshot"
-        );
-        require(
-                !RtSectionBlasCache.shouldPreserveActiveViewDuringForegroundConvergence(false, true, true, true),
-                "initial construction cannot preserve an active view that does not exist"
-        );
-        require(
-                !RtSectionBlasCache.shouldPreserveActiveViewDuringForegroundConvergence(true, false, false, true),
-                "all-resident diagnostics must continue to refresh their active view"
-        );
-        require(
-                !RtSectionBlasCache.shouldPreserveActiveViewDuringForegroundConvergence(true, true, true, false),
-                "completed foreground coverage must publish its successor active view"
-        );
-    }
-
     private static void retainsPresentedFrontInPhysicalAdmissionUntilAcknowledged() {
         SectionKey committedOnly = new SectionKey(0, 4, 0);
         SectionKey sharedMember = new SectionKey(1, 4, 0);
@@ -4810,8 +4798,20 @@ public final class RtCoreIntegrationSelfTest {
                 "an in-place material upload must block dispatch through the descriptor that owns its target buffers"
         );
         require(
+                !VulkanRtDeviceContext.descriptorGenerationCanDispatch(true, true, true, false),
+                "an in-place dynamic material upload must block the descriptor that owns its target buffers"
+        );
+        require(
                 !VulkanRtDeviceContext.descriptorGenerationCanDispatch(false, true, true),
                 "copy-on-write resources must not bypass the first-world descriptor bind"
+        );
+        require(
+                !RtDescriptorTransactionPolicy.allowInPlaceMaterialUpload(true, true),
+                "a committed scene successor must preserve immutable copy-on-write material buffers"
+        );
+        require(
+                RtDescriptorTransactionPolicy.allowInPlaceMaterialUpload(false, true),
+                "bootstrap may use in-place upload when no descriptor-visible front exists"
         );
         require(
                 RtRayTracingPipeline.committedFrontContinuityRequired(true, true, false),
@@ -5255,6 +5255,20 @@ public final class RtCoreIntegrationSelfTest {
                         false
                 ),
                 "complete candidate coverage must atomically replace the committed foreground scene"
+        );
+        SectionKey newlyResident = new SectionKey(2, 4, 0);
+        SectionKey stillBuilding = new SectionKey(3, 4, 0);
+        require(
+                !VulkanRtDeviceContext.shouldProtectBoundWorldSceneCoverage(
+                        true,
+                        42L,
+                        41L,
+                        committedForeground,
+                        Set.of(camera, neighbor, newlyResident),
+                        List.of(camera, neighbor, newlyResident, stillBuilding),
+                        false
+                ),
+                "a monotonic coverage expansion must publish even while later foreground BLAS work remains"
         );
         require(
                 !VulkanRtDeviceContext.coverageContractionAuthorized(0L, 0L),

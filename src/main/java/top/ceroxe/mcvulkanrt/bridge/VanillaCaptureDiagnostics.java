@@ -172,7 +172,7 @@ final class VanillaCaptureDiagnostics {
             long frameEpoch,
             VanillaCaptureSession.Owner owner,
             List<DynamicRenderScene.DynamicPrimitive> primitives,
-            List<DynamicRenderScene.DynamicModelInstance> modelInstances
+            List<? extends DynamicRenderScene.DynamicModelObservation> modelInstances
     ) {
         OwnerIdentity identity = new OwnerIdentity(owner.kind(), owner.stableId());
         long topologyFingerprint = 0x9E37_79B9_7F4A_7C15L;
@@ -186,11 +186,11 @@ final class VanillaCaptureDiagnostics {
                 transformFingerprint = mixTransform(transformFingerprint, primitive.meshInstance().transform());
             }
         }
-        for (DynamicRenderScene.DynamicModelInstance instance : modelInstances) {
+        for (DynamicRenderScene.DynamicModelObservation instance : modelInstances) {
             modelGeometry = true;
             topologyFingerprint = mix64(topologyFingerprint ^ instance.id());
             topologyFingerprint = mix64(topologyFingerprint ^ instance.asset().id());
-            transformFingerprint = mixTransform(transformFingerprint, instance.transform());
+            transformFingerprint = mixTransform(transformFingerprint, instance);
         }
         OwnerTopology topology = new OwnerTopology(
                 owner,
@@ -228,12 +228,12 @@ final class VanillaCaptureDiagnostics {
                 session.frameEpoch(),
                 session.diagnosticCamera(),
                 session.diagnosticSubmitPrefix(),
-                batch.modelInstances().size(),
+                batch.modelObservations().size(),
                 batch.primitives().size(),
                 batch.particles().size(),
                 batch.beams().size()
         );
-        for (DynamicRenderScene.DynamicModelInstance instance : batch.modelInstances()) {
+        for (DynamicRenderScene.DynamicModelObservation instance : batch.modelObservations()) {
             VanillaCaptureFlightRecorder.firstPersonInstance(session.frameEpoch(), instance);
         }
     }
@@ -241,7 +241,7 @@ final class VanillaCaptureDiagnostics {
     static void commitCompleted(
             VanillaCaptureSession.Owner owner,
             List<DynamicRenderScene.DynamicPrimitive> primitives,
-            List<DynamicRenderScene.DynamicModelInstance> modelInstances,
+            List<? extends DynamicRenderScene.DynamicModelObservation> modelInstances,
             boolean profile
     ) {
         if (profile) {
@@ -258,7 +258,7 @@ final class VanillaCaptureDiagnostics {
             return;
         }
         long assets = modelInstances.stream()
-                .map(DynamicRenderScene.DynamicModelInstance::asset)
+                .map(DynamicRenderScene.DynamicModelObservation::asset)
                 .map(asset -> asset.id())
                 .distinct()
                 .count();
@@ -399,6 +399,22 @@ final class VanillaCaptureDiagnostics {
         long mixed = fingerprint;
         for (int matrixIndex = 0; matrixIndex < 12; matrixIndex++) {
             mixed = mix64(mixed ^ Float.floatToRawIntBits(transform.value(matrixIndex)));
+        }
+        return mixed;
+    }
+
+    /**
+     * Fingerprints the producer's numeric transform lane without materializing an immutable
+     * model publication. Diagnostics must remain an observer of renderer facts, never a second
+     * owner of the captured model object graph.
+     */
+    private static long mixTransform(
+            long fingerprint,
+            DynamicRenderScene.DynamicModelObservation observation
+    ) {
+        long mixed = fingerprint;
+        for (int component = 0; component < 12; component++) {
+            mixed = mix64(mixed ^ Float.floatToRawIntBits(observation.transformValue(component)));
         }
         return mixed;
     }

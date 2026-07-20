@@ -14,7 +14,7 @@ public interface RendererSceneObservationPort {
     void onObservedDynamicFrameCollectionStart();
     void onObservedDynamicFrameCollectionEnd();
     void onObservedDynamicPrimitive(DynamicRenderScene.DynamicPrimitive primitive);
-    void onObservedDynamicModelInstance(DynamicRenderScene.DynamicModelInstance instance);
+    void onObservedDynamicModelObservation(DynamicRenderScene.DynamicModelObservation observation);
     void onObservedDynamicParticle(DynamicRenderScene.BillboardParticle particle);
     void onObservedDynamicBeam(DynamicRenderScene.Beam beam);
     void onObservedDynamicBlockDecal(DynamicRenderScene.BlockDecal decal);

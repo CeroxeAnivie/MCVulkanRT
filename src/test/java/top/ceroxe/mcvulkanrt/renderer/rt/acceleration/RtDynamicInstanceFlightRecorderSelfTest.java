@@ -23,13 +23,16 @@ public final class RtDynamicInstanceFlightRecorderSelfTest {
         System.setProperty("mcvulkanrt.takeoverFlightRecorder.enabled", "true");
         DynamicMeshAsset asset = asset();
         DynamicRenderScene.DynamicModelInstance instance = instance(asset);
+        RtDynamicTransformSlots transforms = new RtDynamicTransformSlots();
+        transforms.resize(18);
+        transforms.set(17, instance);
         Path recordingPath = Files.createTempFile("mcvulkanrt-dynamic-instance-", ".jfr");
         try (Recording recording = new Recording()) {
             recording.enable(EVENT_NAME).withoutThreshold();
             recording.start();
             RtDynamicInstanceFlightRecorder.record(
                     "ready", 64L, 4L, 63L, 2L, 8L, 60L,
-                    17, 0x0080_0012, 0x7F, 0x1234_5678L, instance, asset, false
+                    17, 0x0080_0012, 0x7F, 0x1234_5678L, instance, transforms, asset, false
             );
             recording.stop();
             recording.dump(recordingPath);

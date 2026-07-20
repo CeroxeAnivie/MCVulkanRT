@@ -20,9 +20,9 @@ import top.ceroxe.mcvulkanrt.renderer.rt.material.RtSceneMaterialTable;
 import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 
 import java.util.Map;
-import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
 
@@ -184,6 +184,24 @@ final class RtScenePublication {
             Reason publicationReason,
             RendererFrameCausality causality
     ) {
+        return publishWorld(
+                update,
+                update.materialSnapshot(),
+                update.dynamicMaterialRevision(),
+                nextDescriptorGeneration,
+                publicationReason,
+                causality
+        );
+    }
+
+    RtScenePublication publishWorld(
+            RtWorldTlasCache.WorldTlasUpdate update,
+            RtSceneMaterialTable.Snapshot nextMaterialSnapshot,
+            long nextDynamicMaterialRevision,
+            long nextDescriptorGeneration,
+            Reason publicationReason,
+            RendererFrameCausality causality
+    ) {
         Objects.requireNonNull(update, "update");
         return new RtScenePublication(
                 nextGeneration(),
@@ -196,9 +214,9 @@ final class RtScenePublication {
                 update.sectionContentRevisions(),
                 update.sectionCausalities(),
                 update.viewState(),
-                update.materialSnapshot(),
+                Objects.requireNonNull(nextMaterialSnapshot, "nextMaterialSnapshot"),
                 update.sectionMaterialRevision(),
-                update.dynamicMaterialRevision(),
+                nextDynamicMaterialRevision,
                 dynamicScene,
                 update.terrainMaterialCount(),
                 publicationReason,
@@ -390,6 +408,24 @@ final class RtScenePublication {
         return causality;
     }
 
+    /**
+     * Resource compatibility fence for an asynchronous descriptor transaction. Logical view-only
+     * promotions may advance {@link #generation} while retaining these exact identities; any
+     * change below means the candidate was built against a different descriptor resource base.
+     */
+    boolean hasSameDescriptorResourceBase(RtScenePublication other) {
+        Objects.requireNonNull(other, "other");
+        return descriptorGeneration == other.descriptorGeneration
+                && worldTlas == other.worldTlas
+                && worldTlasRevision == other.worldTlasRevision
+                && dynamicTlas == other.dynamicTlas
+                && dynamicTlasRevision == other.dynamicTlasRevision
+                && materialSnapshot == other.materialSnapshot
+                && sectionMaterialRevision == other.sectionMaterialRevision
+                && dynamicMaterialRevision == other.dynamicMaterialRevision
+                && terrainMaterialCount == other.terrainMaterialCount;
+    }
+
     RendererFrameCausality worldSectionCausality(SectionKey key) {
         return worldSectionCausalities.causality(Objects.requireNonNull(key, "key"));
     }
@@ -470,7 +506,7 @@ final class RtScenePublication {
                 }
             }
             if (reason == Reason.DYNAMIC_TLAS || reason == Reason.DYNAMIC_TLAS_WITH_MATERIAL) {
-                Set<Long> entityIds = new HashSet<>();
+                LongOpenHashSet entityIds = new LongOpenHashSet();
                 for (DynamicRenderScene.DynamicModelInstance instance : dynamicScene.modelInstances()) {
                     long entityId = DynamicModelIdentity.entityIdFromPrimitiveId(instance.id());
                     if (entityId >= 0L && entityIds.add(entityId)) {

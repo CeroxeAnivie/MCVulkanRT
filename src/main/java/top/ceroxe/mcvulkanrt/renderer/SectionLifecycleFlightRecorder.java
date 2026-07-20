@@ -46,6 +46,10 @@ public final class SectionLifecycleFlightRecorder {
     public static final int STAGE_CPU_INPUT_COALESCED = 15;
     public static final int STAGE_SOURCE_ADMITTED = 16;
     public static final int STAGE_TLAS_BOUND = 17;
+    public static final int STAGE_INTERACTIVE_TARGET_CAPTURED = 18;
+    public static final int STAGE_INTERACTIVE_ACTIVE_READY = 19;
+    public static final int STAGE_INTERACTIVE_PRESENTED = 20;
+    public static final int STAGE_SOURCE_RECOVERY_DECISION = 21;
 
     public static final int OUTCOME_ACCEPTED = 1;
     public static final int OUTCOME_REPLACED = 2;

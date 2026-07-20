@@ -91,12 +91,12 @@ public final class FrameTelemetryFormattingSelfTest {
         SectionKey oldSection = new SectionKey(0, 0, 0);
         SectionKey newSection = new SectionKey(1, 0, 0);
         List<SectionKey> visible = new ArrayList<>(List.of(oldSection));
-        RendererCore.RasterSectionObservation first = RendererCore.RasterSectionObservation.capture(
+        RendererRasterSectionObservation first = RendererRasterSectionObservation.capture(
                 1L,
                 visible,
                 List.of(oldSection)
         );
-        RendererCore.RasterSectionObservation second = RendererCore.RasterSectionObservation.capture(
+        RendererRasterSectionObservation second = RendererRasterSectionObservation.capture(
                 2L,
                 List.of(newSection),
                 List.of()
@@ -144,8 +144,8 @@ public final class FrameTelemetryFormattingSelfTest {
             );
             require(epoch.frozenSectionKeys() == publication,
                     "foreground and successor authority must retain the same immutable packed membership");
-            RendererCore.RasterSectionObservation observation =
-                    RendererCore.RasterSectionObservation.capture(4L, publication, publication);
+            RendererRasterSectionObservation observation =
+                    RendererRasterSectionObservation.capture(4L, publication, publication);
             require(observation.visibleMembership() == publication
                             && observation.drawableMembership() == publication,
                     "core raster observation must not refreeze an already immutable packed membership");

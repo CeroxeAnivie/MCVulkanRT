@@ -24,8 +24,8 @@ final class DynamicObservationBridge {
         if (value != null) observation.onObservedDynamicPrimitive(value);
     }
 
-    static void model(RendererSceneObservationPort observation, DynamicRenderScene.DynamicModelInstance value) {
-        if (value != null) observation.onObservedDynamicModelInstance(value);
+    static void model(RendererSceneObservationPort observation, DynamicRenderScene.DynamicModelObservation value) {
+        if (value != null) observation.onObservedDynamicModelObservation(value);
     }
 
     static void particle(RendererSceneObservationPort observation, DynamicRenderScene.BillboardParticle value) {

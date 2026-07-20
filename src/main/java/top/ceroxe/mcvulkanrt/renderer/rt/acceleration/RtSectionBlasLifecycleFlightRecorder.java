@@ -3,10 +3,10 @@ package top.ceroxe.mcvulkanrt.renderer.rt.acceleration;
 import jdk.jfr.EventType;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameCausality;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
 
-import java.util.ArrayList;
 import java.util.IdentityHashMap;
-import java.util.List;
+import java.util.Iterator;
 import java.util.Map;
 import java.util.Objects;
 
@@ -50,8 +50,25 @@ final class RtSectionBlasLifecycleFlightRecorder {
         }
         this.enabled = enabled;
         this.maxEvents = maxEvents;
-        this.lifecycleEventType = EventType.getEventType(RtSectionBlasLifecycleEvent.class);
-        this.captureLossEventType = EventType.getEventType(RtSectionBlasCaptureLossEvent.class);
+        EventType lifecycleType = null;
+        EventType lossType = null;
+        boolean initializationFailed = false;
+        if (enabled) {
+            try {
+                lifecycleType = EventType.getEventType(RtSectionBlasLifecycleEvent.class);
+                lossType = EventType.getEventType(RtSectionBlasCaptureLossEvent.class);
+            } catch (RuntimeException | LinkageError ignored) {
+                /*
+                 * JFR is an optional diagnostic sink.  A missing JFR runtime,
+                 * a malformed event declaration, or an agent-side failure must
+                 * never prevent the renderer cache from being constructed.
+                 */
+                initializationFailed = true;
+            }
+        }
+        this.lifecycleEventType = lifecycleType;
+        this.captureLossEventType = lossType;
+        this.failedClosed = initializationFailed;
     }
 
     void record(
@@ -64,6 +81,21 @@ final class RtSectionBlasLifecycleFlightRecorder {
             String outcome,
             RendererFrameCausality causality
     ) {
+        record(stage, key, contentRevision, buildSequence, resourceRevision, safeAfterRevision,
+                outcome, causality, BatchEvidence.NONE);
+    }
+
+    private void record(
+            String stage,
+            SectionKey key,
+            long contentRevision,
+            long buildSequence,
+            long resourceRevision,
+            long safeAfterRevision,
+            String outcome,
+            RendererFrameCausality causality,
+            BatchEvidence batchEvidence
+    ) {
         if (!enabled || failedClosed) {
             return;
         }
@@ -72,6 +104,7 @@ final class RtSectionBlasLifecycleFlightRecorder {
             Objects.requireNonNull(key, "key");
             Objects.requireNonNull(outcome, "outcome");
             Objects.requireNonNull(causality, "causality");
+            Objects.requireNonNull(batchEvidence, "batchEvidence");
             stageAttempts[lifecycleStage.ordinal()]++;
             if (!admit()) {
                 return;
@@ -91,9 +124,60 @@ final class RtSectionBlasLifecycleFlightRecorder {
             event.frameSequence = causality.frameSequence();
             event.captureSequence = nextCaptureSequence;
             event.droppedBefore = dropped;
+            event.batchSectionCount = batchEvidence.sectionCount();
+            event.batchTriangleCount = batchEvidence.triangleCount();
+            event.interactiveSectionCount = batchEvidence.interactiveSectionCount();
+            event.preferredSectionCount = batchEvidence.preferredSectionCount();
+            event.gpuBatchesAhead = batchEvidence.gpuBatchesAhead();
+            event.gpuSubmissionWindow = batchEvidence.gpuSubmissionWindow();
+            event.elapsedNanos = batchEvidence.elapsedNanos();
             event.commit();
             committed++;
             stageCommitted[lifecycleStage.ordinal()]++;
+        } catch (RuntimeException | LinkageError failure) {
+            failedClosed = true;
+        }
+    }
+
+    /**
+     * Captures the immutable metadata of every section still owned by one native submission.
+     * Mapping the batch here keeps JFR failure policy and event-shape ownership out of the Vulkan
+     * scheduler; an observer failure closes only this sink and cannot interrupt GPU polling.
+     */
+    void recordPending(RtPendingSectionBlasBuild pending, Stage stage, String outcome) {
+        recordPending(pending, stage, outcome, BatchEvidence.NONE);
+    }
+
+    void recordPending(
+            RtPendingSectionBlasBuild pending,
+            Stage stage,
+            String outcome,
+            BatchEvidence batchEvidence
+    ) {
+        if (!enabled || failedClosed) {
+            return;
+        }
+        try {
+            Objects.requireNonNull(pending, "pending");
+            Objects.requireNonNull(stage, "stage");
+            Objects.requireNonNull(outcome, "outcome");
+            for (SectionTriangleMesh mesh : pending.meshes()) {
+                SectionKey key = mesh.key();
+                record(
+                        stage.name(),
+                        key,
+                        pending.contentRevision(key),
+                        pending.sequence(),
+                        -1L,
+                        -1L,
+                        outcome,
+                        pending.causality(key),
+                        batchEvidence
+                );
+                if (failedClosed) {
+                    return;
+                }
+            }
         } catch (RuntimeException | LinkageError failure) {
             failedClosed = true;
         }
@@ -108,19 +192,23 @@ final class RtSectionBlasLifecycleFlightRecorder {
             RendererFrameCausality causality,
             String outcome
     ) {
-        if (!enabled || failedClosed) {
-            return;
-        }
-        Objects.requireNonNull(resource, "resource");
         try {
+            if (!enabled || failedClosed) {
+                return;
+            }
+            Objects.requireNonNull(resource, "resource");
             retired.remove(resource);
         } catch (RuntimeException | LinkageError failure) {
             failedClosed = true;
             return;
         }
-        record("APPLIED", key, contentRevision, buildSequence, resourceRevision, -1L, outcome, causality);
-        if (!failedClosed) {
-            retired.put(resource, new Resource(key, contentRevision, buildSequence, resourceRevision, causality));
+        try {
+            record("APPLIED", key, contentRevision, buildSequence, resourceRevision, -1L, outcome, causality);
+            if (!failedClosed) {
+                retired.put(resource, new Resource(key, contentRevision, buildSequence, resourceRevision, causality));
+            }
+        } catch (RuntimeException | LinkageError failure) {
+            failedClosed = true;
         }
     }
 
@@ -133,47 +221,62 @@ final class RtSectionBlasLifecycleFlightRecorder {
             long buildSequence,
             RendererFrameCausality causality
     ) {
-        if (!enabled || failedClosed) {
-            return;
+        try {
+            if (!enabled || failedClosed) {
+                return;
+            }
+            Resource identity = retired.remove(Objects.requireNonNull(resource, "resource"));
+            Resource metadata = identity == null
+                    ? new Resource(key, contentRevision, buildSequence, resourceRevision, causality)
+                    : identity;
+            retired.put(resource, metadata.withSafeAfter(safeAfterRevision));
+            record("RETIRE_QUEUED", metadata.key(), metadata.contentRevision(), metadata.buildSequence(),
+                    metadata.resourceRevision(), safeAfterRevision, "queued", metadata.causality());
+        } catch (RuntimeException | LinkageError failure) {
+            failedClosed = true;
         }
-        Resource identity = retired.remove(resource);
-        Resource metadata = identity == null
-                ? new Resource(key, contentRevision, buildSequence, resourceRevision, causality)
-                : identity;
-        retired.put(resource, metadata.withSafeAfter(safeAfterRevision));
-        record("RETIRE_QUEUED", metadata.key(), metadata.contentRevision(), metadata.buildSequence(),
-                metadata.resourceRevision(), safeAfterRevision, "queued", metadata.causality());
     }
 
     void releaseThrough(long protectedRevision, boolean batchSucceeded) {
-        if (!enabled || failedClosed) {
-            return;
-        }
-        List<Map.Entry<Object, Resource>> releasable = new ArrayList<>();
-        for (Map.Entry<Object, Resource> entry : retired.entrySet()) {
-            if (entry.getValue().safeAfterRevision() <= protectedRevision) {
-                releasable.add(entry);
+        try {
+            if (!enabled || failedClosed) {
+                return;
             }
-        }
-        for (Map.Entry<Object, Resource> entry : releasable) {
-            Resource resource = entry.getValue();
-            record("RELEASED", resource.key(), resource.contentRevision(), resource.buildSequence(),
-                    resource.resourceRevision(), resource.safeAfterRevision(),
-                    batchSucceeded ? "released" : "releaseBatchFailed", resource.causality());
-            retired.remove(entry.getKey());
+            /*
+             * IdentityHashMap's entry iterator allocates a wrapper per visited resource. This is a
+             * frame-boundary diagnostic path, so walk stable identity keys and retire in place.
+             */
+            Iterator<Object> identities = retired.keySet().iterator();
+            while (identities.hasNext()) {
+                Object identity = identities.next();
+                Resource resource = retired.get(identity);
+                if (resource.safeAfterRevision() > protectedRevision) {
+                    continue;
+                }
+                record("RELEASED", resource.key(), resource.contentRevision(), resource.buildSequence(),
+                        resource.resourceRevision(), resource.safeAfterRevision(),
+                        batchSucceeded ? "released" : "releaseBatchFailed", resource.causality());
+                identities.remove();
+            }
+        } catch (RuntimeException | LinkageError failure) {
+            failedClosed = true;
         }
     }
 
     void releaseAll(boolean batchSucceeded) {
-        if (!enabled || failedClosed) {
-            return;
+        try {
+            if (!enabled || failedClosed) {
+                return;
+            }
+            for (Resource resource : retired.values()) {
+                record("RELEASED", resource.key(), resource.contentRevision(), resource.buildSequence(),
+                        resource.resourceRevision(), resource.safeAfterRevision(),
+                        batchSucceeded ? "releasedOnClose" : "releaseBatchFailedOnClose", resource.causality());
+            }
+            retired.clear();
+        } catch (RuntimeException | LinkageError failure) {
+            failedClosed = true;
         }
-        for (Resource resource : List.copyOf(retired.values())) {
-            record("RELEASED", resource.key(), resource.contentRevision(), resource.buildSequence(),
-                    resource.resourceRevision(), resource.safeAfterRevision(),
-                    batchSucceeded ? "releasedOnClose" : "releaseBatchFailedOnClose", resource.causality());
-        }
-        retired.clear();
     }
 
     Snapshot snapshot() {
@@ -182,7 +285,7 @@ final class RtSectionBlasLifecycleFlightRecorder {
     }
 
     private boolean admit() {
-        if (!lifecycleEventType.isEnabled()) {
+        if (lifecycleEventType == null || !lifecycleEventType.isEnabled()) {
             return false;
         }
         attempts++;
@@ -199,7 +302,7 @@ final class RtSectionBlasLifecycleFlightRecorder {
     }
 
     private void recordCaptureLoss(long attemptedEvents) {
-        if (!captureLossEventType.isEnabled()) {
+        if (captureLossEventType == null || !captureLossEventType.isEnabled()) {
             return;
         }
         try {
@@ -228,11 +331,33 @@ final class RtSectionBlasLifecycleFlightRecorder {
     }
 
     enum Stage {
+        RECOVERY_MISSING_EXACT_SOURCE,
+        RECOVERY_REQUEUED,
         BLAS_RECORD_SUBMIT,
         GPU_COMPLETE,
         APPLIED,
         RETIRE_QUEUED,
         RELEASED
+    }
+
+    record BatchEvidence(
+            int sectionCount,
+            long triangleCount,
+            int interactiveSectionCount,
+            int preferredSectionCount,
+            int gpuBatchesAhead,
+            int gpuSubmissionWindow,
+            long elapsedNanos
+    ) {
+        private static final BatchEvidence NONE = new BatchEvidence(-1, -1L, -1, -1, -1, -1, -1L);
+
+        BatchEvidence {
+            if (sectionCount < -1 || triangleCount < -1L || interactiveSectionCount < -1
+                    || preferredSectionCount < -1 || gpuBatchesAhead < -1
+                    || gpuSubmissionWindow < -1 || elapsedNanos < -1L) {
+                throw new IllegalArgumentException("section BLAS batch evidence must be -1 or non-negative");
+            }
+        }
     }
 
     record Snapshot(

@@ -44,7 +44,7 @@ final class VanillaCaptureSession {
     private final List<SeenSubmission> submissions = new ArrayList<>();
     private Map<FeatureOccurrenceKey, Integer> featureOccurrences;
     private List<DynamicRenderScene.DynamicPrimitive> pendingPrimitives;
-    private final List<DynamicRenderScene.DynamicModelInstance> pendingModelInstances = new ArrayList<>();
+    private final List<DynamicRenderScene.DynamicModelObservation> pendingModelInstances = new ArrayList<>();
     private List<DynamicRenderScene.BillboardParticle> pendingParticles;
     private List<DynamicRenderScene.Beam> pendingBeams;
     private final ModelSubmissionSink modelSubmissionSink = new ModelSubmissionSink(this);
@@ -426,6 +426,12 @@ final class VanillaCaptureSession {
         );
     }
 
+    void discardModelObservations() {
+        for (DynamicRenderScene.DynamicModelObservation observation : pendingModelInstances) {
+            DynamicRenderSceneCollector.discardCapturedModelObservation(observation);
+        }
+    }
+
     private int pendingPrimitiveCount() {
         return pendingPrimitives == null ? 0 : pendingPrimitives.size();
     }
@@ -605,17 +611,40 @@ final class VanillaCaptureSession {
         }
     }
 
-    record CommitBatch(
-            List<DynamicRenderScene.DynamicPrimitive> primitives,
-            List<DynamicRenderScene.DynamicModelInstance> modelInstances,
-            List<DynamicRenderScene.BillboardParticle> particles,
-            List<DynamicRenderScene.Beam> beams
-    ) {
-        CommitBatch {
-            primitives = List.copyOf(primitives);
-            modelInstances = List.copyOf(modelInstances);
-            particles = List.copyOf(particles);
-            beams = List.copyOf(beams);
+    static final class CommitBatch {
+        private final List<DynamicRenderScene.DynamicPrimitive> primitives;
+        private final List<DynamicRenderScene.DynamicModelObservation> modelObservations;
+        private final List<DynamicRenderScene.BillboardParticle> particles;
+        private final List<DynamicRenderScene.Beam> beams;
+
+        CommitBatch(
+                List<DynamicRenderScene.DynamicPrimitive> primitives,
+                List<DynamicRenderScene.DynamicModelObservation> modelObservations,
+                List<DynamicRenderScene.BillboardParticle> particles,
+                List<DynamicRenderScene.Beam> beams
+        ) {
+            this.primitives = List.copyOf(primitives);
+            this.modelObservations = List.copyOf(modelObservations);
+            this.particles = List.copyOf(particles);
+            this.beams = List.copyOf(beams);
+        }
+
+        List<DynamicRenderScene.DynamicPrimitive> primitives() { return primitives; }
+        List<DynamicRenderScene.DynamicModelObservation> modelObservations() { return modelObservations; }
+        List<DynamicRenderScene.BillboardParticle> particles() { return particles; }
+        List<DynamicRenderScene.Beam> beams() { return beams; }
+
+        /** Test/legacy view; the production sink consumes split lanes directly. */
+        List<DynamicRenderScene.DynamicModelInstance> modelInstances() {
+            if (modelObservations.isEmpty()) {
+                return List.of();
+            }
+            ArrayList<DynamicRenderScene.DynamicModelInstance> instances =
+                    new ArrayList<>(modelObservations.size());
+            for (DynamicRenderScene.DynamicModelObservation observation : modelObservations) {
+                instances.add(observation.materialize());
+            }
+            return List.copyOf(instances);
         }
     }
 
@@ -793,7 +822,7 @@ final class VanillaCaptureSession {
         }
     }
 
-    private DynamicRenderScene.DynamicModelInstance retainedModelInstance(
+    private DynamicRenderScene.DynamicModelObservation retainedModelInstance(
             long id,
             DynamicRenderScene.PrimitiveKind kind,
             DynamicMeshAsset asset,
@@ -807,7 +836,7 @@ final class VanillaCaptureSession {
         );
     }
 
-    private DynamicRenderScene.DynamicModelInstance retainedModelInstance(
+    private DynamicRenderScene.DynamicModelObservation retainedModelInstance(
             long id,
             DynamicRenderScene.PrimitiveKind kind,
             DynamicMeshAsset asset,
@@ -817,12 +846,12 @@ final class VanillaCaptureSession {
             String debugName,
             DynamicRenderLane renderLane
     ) {
-        return DynamicRenderSceneCollector.retainCapturedModelInstance(
+        return DynamicRenderSceneCollector.retainCapturedModelObservation(
                 id, kind, asset, transform, faceMaterials, packedLight, debugName, renderLane, frameEpoch
         );
     }
 
-    private DynamicRenderScene.DynamicModelInstance retainedModelInstance(
+    private DynamicRenderScene.DynamicModelObservation retainedModelInstance(
             long id,
             DynamicRenderScene.PrimitiveKind kind,
             DynamicMeshAsset asset,
@@ -831,7 +860,7 @@ final class VanillaCaptureSession {
             int packedLight,
             String debugName
     ) {
-        return DynamicRenderSceneCollector.retainCapturedModelInstance(
+        return DynamicRenderSceneCollector.retainCapturedModelObservation(
                 id, kind, asset, objectToWorld, faceMaterials, packedLight, debugName, frameEpoch
         );
     }

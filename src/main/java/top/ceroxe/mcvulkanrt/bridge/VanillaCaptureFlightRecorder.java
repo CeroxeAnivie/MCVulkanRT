@@ -164,7 +164,7 @@ final class VanillaCaptureFlightRecorder {
         }
     }
 
-    static void firstPersonInstance(long frameEpoch, DynamicRenderScene.DynamicModelInstance instance) {
+    static void firstPersonInstance(long frameEpoch, DynamicRenderScene.DynamicModelObservation instance) {
         if (!enabled()) {
             return;
         }
@@ -173,7 +173,6 @@ final class VanillaCaptureFlightRecorder {
                 return;
             }
             FirstPersonInstanceEvent event = new FirstPersonInstanceEvent();
-            DynamicMeshInstance.AffineTransform transform = instance.transform();
             event.frameEpoch = frameEpoch;
             event.primitiveId = instance.id();
             event.modelOrdinal = (int) ((instance.id() >>> 16) & 0xFFL);
@@ -187,19 +186,8 @@ final class VanillaCaptureFlightRecorder {
                     : WORLD_VISIBILITY_MASK;
             event.packedLight = instance.packedLight();
             event.debugName = instance.debugName();
-            event.m00 = transform.m00();
-            event.m01 = transform.m01();
-            event.m02 = transform.m02();
-            event.m03 = transform.m03();
-            event.m10 = transform.m10();
-            event.m11 = transform.m11();
-            event.m12 = transform.m12();
-            event.m13 = transform.m13();
-            event.m20 = transform.m20();
-            event.m21 = transform.m21();
-            event.m22 = transform.m22();
-            event.m23 = transform.m23();
-            event.determinant = determinant(transform);
+            copyTransform(instance, event);
+            event.determinant = determinant(instance);
             event.droppedBefore = DROPPED.get();
             event.commit();
         } catch (RuntimeException | LinkageError failure) {
@@ -210,12 +198,12 @@ final class VanillaCaptureFlightRecorder {
     static void ownerInstances(
             long frameEpoch,
             VanillaCaptureSession.Owner owner,
-            List<DynamicRenderScene.DynamicModelInstance> instances
+            List<? extends DynamicRenderScene.DynamicModelObservation> instances
     ) {
         if (!enabled() || (frameEpoch > 4L && (frameEpoch & 63L) != 0L)) {
             return;
         }
-        for (DynamicRenderScene.DynamicModelInstance instance : instances) {
+        for (DynamicRenderScene.DynamicModelObservation instance : instances) {
             ownerInstance(frameEpoch, owner, instance);
         }
     }
@@ -223,14 +211,13 @@ final class VanillaCaptureFlightRecorder {
     private static void ownerInstance(
             long frameEpoch,
             VanillaCaptureSession.Owner owner,
-            DynamicRenderScene.DynamicModelInstance instance
+            DynamicRenderScene.DynamicModelObservation instance
     ) {
         try {
             if (!admit(OWNER_INSTANCE_EVENT_TYPE)) {
                 return;
             }
             OwnerInstanceEvent event = new OwnerInstanceEvent();
-            DynamicMeshInstance.AffineTransform transform = instance.transform();
             event.frameEpoch = frameEpoch;
             event.ownerKind = owner.kind().name();
             event.ownerStableId = owner.stableId();
@@ -245,19 +232,8 @@ final class VanillaCaptureFlightRecorder {
                     : WORLD_VISIBILITY_MASK;
             event.packedLight = instance.packedLight();
             event.instanceDebugName = instance.debugName();
-            event.m00 = transform.m00();
-            event.m01 = transform.m01();
-            event.m02 = transform.m02();
-            event.m03 = transform.m03();
-            event.m10 = transform.m10();
-            event.m11 = transform.m11();
-            event.m12 = transform.m12();
-            event.m13 = transform.m13();
-            event.m20 = transform.m20();
-            event.m21 = transform.m21();
-            event.m22 = transform.m22();
-            event.m23 = transform.m23();
-            event.determinant = determinant(transform);
+            copyTransform(instance, event);
+            event.determinant = determinant(instance);
             event.droppedBefore = DROPPED.get();
             event.commit();
         } catch (RuntimeException | LinkageError failure) {
@@ -318,6 +294,57 @@ final class VanillaCaptureFlightRecorder {
         return transform.m00() * (transform.m11() * transform.m22() - transform.m12() * transform.m21())
                 - transform.m01() * (transform.m10() * transform.m22() - transform.m12() * transform.m20())
                 + transform.m02() * (transform.m10() * transform.m21() - transform.m11() * transform.m20());
+    }
+
+    private static float determinant(DynamicRenderScene.DynamicModelObservation observation) {
+        float m00 = observation.transformValue(0);
+        float m01 = observation.transformValue(1);
+        float m02 = observation.transformValue(2);
+        float m10 = observation.transformValue(4);
+        float m11 = observation.transformValue(5);
+        float m12 = observation.transformValue(6);
+        float m20 = observation.transformValue(8);
+        float m21 = observation.transformValue(9);
+        float m22 = observation.transformValue(10);
+        return m00 * (m11 * m22 - m12 * m21)
+                - m01 * (m10 * m22 - m12 * m20)
+                + m02 * (m10 * m21 - m11 * m20);
+    }
+
+    private static void copyTransform(
+            DynamicRenderScene.DynamicModelObservation observation,
+            FirstPersonInstanceEvent event
+    ) {
+        event.m00 = observation.transformValue(0);
+        event.m01 = observation.transformValue(1);
+        event.m02 = observation.transformValue(2);
+        event.m03 = observation.transformValue(3);
+        event.m10 = observation.transformValue(4);
+        event.m11 = observation.transformValue(5);
+        event.m12 = observation.transformValue(6);
+        event.m13 = observation.transformValue(7);
+        event.m20 = observation.transformValue(8);
+        event.m21 = observation.transformValue(9);
+        event.m22 = observation.transformValue(10);
+        event.m23 = observation.transformValue(11);
+    }
+
+    private static void copyTransform(
+            DynamicRenderScene.DynamicModelObservation observation,
+            OwnerInstanceEvent event
+    ) {
+        event.m00 = observation.transformValue(0);
+        event.m01 = observation.transformValue(1);
+        event.m02 = observation.transformValue(2);
+        event.m03 = observation.transformValue(3);
+        event.m10 = observation.transformValue(4);
+        event.m11 = observation.transformValue(5);
+        event.m12 = observation.transformValue(6);
+        event.m13 = observation.transformValue(7);
+        event.m20 = observation.transformValue(8);
+        event.m21 = observation.transformValue(9);
+        event.m22 = observation.transformValue(10);
+        event.m23 = observation.transformValue(11);
     }
 
     private static long positiveLongProperty(String property, long defaultValue) {

@@ -3,6 +3,7 @@ package top.ceroxe.mcvulkanrt.renderer;
 import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /** Contract checks for section revision/causality alignment. */
@@ -39,6 +40,39 @@ public final class SectionCausalitySnapshotSelfTest {
         SectionCausalitySnapshot rebased = snapshot.rebase(rebasedRevisions);
         require(rebased.causality(first) == firstCause, "rebase must preserve first section causality");
         require(rebased.causality(second) == secondCause, "rebase must preserve second section causality");
+
+        SectionCausalitySnapshot unchanged = SectionCausalitySnapshot.select(
+                revisions,
+                Map.of(first, firstCause, second, secondCause),
+                snapshot
+        );
+        require(unchanged == snapshot,
+                "unchanged causality generation must preserve the complete publication identity");
+
+        LinkedHashMap<SectionKey, Long> largeRevisions = new LinkedHashMap<>();
+        LinkedHashMap<SectionKey, RendererFrameCausality> largeCausalities = new LinkedHashMap<>();
+        for (int index = 0; index < 600; index++) {
+            SectionKey key = new SectionKey(index, 0, 0);
+            largeRevisions.put(key, (long) index);
+            largeCausalities.put(key, firstCause);
+        }
+        SectionRevisionSnapshot largeRevisionSnapshot = SectionRevisionSnapshot.copyOf(largeRevisions);
+        SectionCausalitySnapshot large = SectionCausalitySnapshot.select(
+                largeRevisionSnapshot,
+                largeCausalities
+        );
+        SectionKey changedKey = new SectionKey(300, 0, 0);
+        largeCausalities.put(changedKey, secondCause);
+        SectionCausalitySnapshot sparseSuccessor = SectionCausalitySnapshot.select(
+                largeRevisionSnapshot,
+                largeCausalities,
+                large
+        );
+        require(sparseSuccessor != large && sparseSuccessor.causality(changedKey) == secondCause,
+                "sparse causality update must publish the changed slot");
+        require(sparseSuccessor.causality(new SectionKey(299, 0, 0)) == firstCause
+                        && sparseSuccessor.causality(new SectionKey(301, 0, 0)) == firstCause,
+                "sparse causality update must preserve neighboring page values");
 
         expectFailure(() -> SectionCausalitySnapshot.select(revisions, Map.of(first, firstCause)));
         System.out.println("SectionCausalitySnapshotSelfTest passed");

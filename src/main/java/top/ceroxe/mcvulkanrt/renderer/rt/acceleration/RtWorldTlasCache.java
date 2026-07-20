@@ -146,7 +146,6 @@ public final class RtWorldTlasCache implements AutoCloseable {
     private long discardedUnboundWorldTlasUpdates;
     private long descriptorBusyWorldTlasDeferrals;
     private long staleWorldTlasCompletionsBoundForDispatch;
-    private long presentationBlockedRebuildDeferrals;
     private long emptyInputTransitionDeferrals;
     private long urgentRebuildRequests;
     private long urgentRebuildSubmissions;
@@ -168,7 +167,6 @@ public final class RtWorldTlasCache implements AutoCloseable {
     private boolean deferredByPendingBacklog;
     private int consecutiveEmptyInputs;
     private String lastUnboundWorldTlasDiscardReason = "none";
-    private String lastPresentationBlockedRebuildReason = "none";
     /* Fixed-window smoke evidence; counters are only touched under this cache's monitor. */
     private long smokeWindowStartNanos;
     private long smokeFullBuildSubmissions;
@@ -453,27 +451,6 @@ public final class RtWorldTlasCache implements AutoCloseable {
             deferredByPendingBacklog = true;
             return null;
         }
-        if (shouldDeferIncompleteForegroundSuccessor(
-                currentTlas != null,
-                sectionBlasCache.authoritativeViewEstablished(),
-                sectionBlasCache.authoritativeForegroundEstablished(),
-                sectionBlasCache.initialForegroundCoverageIncomplete(),
-                forceCurrentRevision
-        )) {
-            /*
-             * The bound terrain TLAS remains valid while one immutable
-             * successor is being prepared. Building from a partial successor
-             * cannot advance presentation: the coverage guard will reject that
-             * TLAS later and discard all of its instance/material work. Dynamic
-             * geometry continues through its independently bound TLAS lane, so
-             * coalescing terrain here does not freeze entities or particles.
-             */
-            deferredPasses++;
-            presentationBlockedRebuildDeferrals++;
-            lastPresentationBlockedRebuildReason = "authoritativeForegroundCoverageIncomplete";
-            deferredByPendingBacklog = true;
-            return null;
-        }
         if (shouldDeferInitialBuild(
                 currentTlas == null,
                 stats.instances(),
@@ -576,7 +553,6 @@ public final class RtWorldTlasCache implements AutoCloseable {
                 + ", discardedUnboundWorldTlasUpdates=" + discardedUnboundWorldTlasUpdates
                 + ", descriptorBusyWorldTlasDeferrals=" + descriptorBusyWorldTlasDeferrals
                 + ", staleWorldTlasCompletionsBoundForDispatch=" + staleWorldTlasCompletionsBoundForDispatch
-                + ", presentationBlockedRebuildDeferrals=" + presentationBlockedRebuildDeferrals
                 + ", emptyInputTransitionDeferrals=" + emptyInputTransitionDeferrals
                 + ", urgentRebuildRequests=" + urgentRebuildRequests
                 + ", urgentRebuildSubmissions=" + urgentRebuildSubmissions
@@ -590,7 +566,6 @@ public final class RtWorldTlasCache implements AutoCloseable {
                 + ", poolCapacityWorldTlasReleases=" + poolCapacityWorldTlasReleases
                 + ", consecutiveEmptyInputs=" + consecutiveEmptyInputs
                 + ", lastUnboundWorldTlasDiscardReason=" + lastUnboundWorldTlasDiscardReason
-                + ", lastPresentationBlockedRebuildReason=" + lastPresentationBlockedRebuildReason
                 + ", totalInstancesBuilt=" + totalInstancesBuilt
                 + ", lastRebuildMillis=" + lastRebuildMillis
                 + ", maxRebuildMillis=" + maxRebuildMillis
@@ -784,6 +759,90 @@ public final class RtWorldTlasCache implements AutoCloseable {
     }
 
     /**
+     * Reconciles an independently completed terrain TLAS with the descriptor-visible dynamic lane.
+     *
+     * <p>Terrain streaming may be deferred while entity animation publishes a newer dynamic TLAS.
+     * The physical TLAS resources are intentionally independent, but their material table is one
+     * descriptor resource. Reusing the terrain candidate's old dynamic suffix would pair current
+     * dynamic custom indices with stale records. Preserve the candidate's exact terrain prefix and
+     * the committed publication's exact dynamic suffix, then publish that combined transaction.</p>
+     */
+    public static RtSceneMaterialTable.Snapshot rebaseWorldMaterialSnapshot(
+            WorldTlasUpdate worldUpdate,
+            RtSceneMaterialTable.Snapshot publishedMaterialSnapshot,
+            int publishedTerrainMaterialCount,
+            long publishedDynamicMaterialRevision
+    ) {
+        Objects.requireNonNull(worldUpdate, "worldUpdate");
+        Objects.requireNonNull(publishedMaterialSnapshot, "publishedMaterialSnapshot");
+        return rebaseSplitWorldMaterialSnapshot(
+                worldUpdate.materialSnapshot(),
+                worldUpdate.terrainMaterialCount(),
+                worldUpdate.sectionMaterialRevision(),
+                worldUpdate.dynamicMaterialRevision(),
+                publishedMaterialSnapshot,
+                publishedTerrainMaterialCount,
+                publishedDynamicMaterialRevision
+        );
+    }
+
+    public static RtSceneMaterialTable.Snapshot rebaseSplitWorldMaterialSnapshot(
+            RtSceneMaterialTable.Snapshot worldCandidateMaterialSnapshot,
+            int worldCandidateTerrainMaterialCount,
+            long worldCandidateSectionMaterialRevision,
+            long worldCandidateDynamicMaterialRevision,
+            RtSceneMaterialTable.Snapshot publishedMaterialSnapshot,
+            int publishedTerrainMaterialCount,
+            long publishedDynamicMaterialRevision
+    ) {
+        Objects.requireNonNull(worldCandidateMaterialSnapshot, "worldCandidateMaterialSnapshot");
+        Objects.requireNonNull(publishedMaterialSnapshot, "publishedMaterialSnapshot");
+        if (worldCandidateTerrainMaterialCount <= 0
+                || worldCandidateTerrainMaterialCount > worldCandidateMaterialSnapshot.sectionCount()) {
+            throw new IllegalArgumentException("world candidate terrain prefix exceeds its material snapshot");
+        }
+        if (worldCandidateSectionMaterialRevision < 0L || worldCandidateDynamicMaterialRevision < 0L) {
+            throw new IllegalArgumentException("world candidate material revisions must not be negative");
+        }
+        if (publishedDynamicMaterialRevision < UNBUILT_REVISION) {
+            throw new IllegalArgumentException("published dynamic material revision must be -1 or greater");
+        }
+        if (publishedTerrainMaterialCount < 0
+                || publishedTerrainMaterialCount > publishedMaterialSnapshot.sectionCount()) {
+            throw new IllegalArgumentException("published terrain prefix exceeds its material snapshot");
+        }
+        if (publishedDynamicMaterialRevision == UNBUILT_REVISION
+                || worldCandidateDynamicMaterialRevision == publishedDynamicMaterialRevision) {
+            return worldCandidateMaterialSnapshot;
+        }
+
+        int publishedDynamicLayoutHash = dynamicSplitLayoutHash(
+                publishedTerrainMaterialCount,
+                publishedMaterialSnapshot.instanceLayoutHash()
+        );
+        int rebasedLayoutHash = combinedSplitLayoutHash(
+                worldCandidateTerrainMaterialCount,
+                publishedDynamicLayoutHash
+        );
+        RtSceneMaterialTable.Snapshot terrainPrefix = worldCandidateMaterialSnapshot.prefix(
+                worldCandidateTerrainMaterialCount,
+                worldCandidateSectionMaterialRevision,
+                rebasedLayoutHash
+        );
+        RtSceneMaterialTable.Snapshot dynamicSuffix = publishedMaterialSnapshot.suffix(
+                publishedTerrainMaterialCount,
+                publishedDynamicMaterialRevision,
+                rebasedLayoutHash
+        );
+        return RtSceneMaterialTable.Snapshot.compose(
+                terrainPrefix,
+                dynamicSuffix,
+                combinedRevision(worldCandidateSectionMaterialRevision, publishedDynamicMaterialRevision),
+                rebasedLayoutHash
+        );
+    }
+
+    /**
      * Composes the latest dynamic material suffix against the descriptor-visible terrain prefix.
      *
      * <p>The dynamic TLAS is an independent physical lane. Requiring the current terrain
@@ -856,13 +915,21 @@ public final class RtWorldTlasCache implements AutoCloseable {
         );
     }
 
-    static int combinedSplitLayoutHash(int terrainMaterialCount, int dynamicLayoutHash) {
+    public static int combinedSplitLayoutHash(int terrainMaterialCount, int dynamicLayoutHash) {
         if (terrainMaterialCount <= 0 || terrainMaterialCount > RtDynamicBlasCache.DYNAMIC_MATERIAL_INDEX_BIT) {
             throw new IllegalArgumentException("terrain material count must fit the split material namespace");
         }
         int result = 1;
         result = 31 * result + terrainMaterialCount;
         return 31 * result + dynamicLayoutHash;
+    }
+
+    /** Recovers the independently owned dynamic layout token from the split namespace hash. */
+    public static int dynamicSplitLayoutHash(int terrainMaterialCount, int combinedLayoutHash) {
+        if (terrainMaterialCount <= 0 || terrainMaterialCount > RtDynamicBlasCache.DYNAMIC_MATERIAL_INDEX_BIT) {
+            throw new IllegalArgumentException("terrain material count must fit the split material namespace");
+        }
+        return combinedLayoutHash - 31 * (31 + terrainMaterialCount);
     }
 
     public static boolean materialSnapshotRevisionsMatchBuiltGeometry(
@@ -945,17 +1012,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
             String bindReason,
             long retiredDescriptorGeneration
     ) {
-        Objects.requireNonNull(update, "update");
-        bindReason = Objects.requireNonNull(bindReason, "bindReason");
-        if (retiredDescriptorGeneration < 0L) {
-            throw new IllegalArgumentException("retiredDescriptorGeneration must not be negative");
-        }
-        if (closed) {
-            throw new IllegalStateException("RT world TLAS cache is already closed");
-        }
-        if (currentTlas != update.topLevelAccelerationStructure()) {
-            throw new IllegalStateException("cannot commit stale world TLAS update");
-        }
+        validateCommitBoundWorldTlas(update, bindReason, retiredDescriptorGeneration);
         boundRevision = update.revision();
         boundSectionRevision = update.sectionRevision();
         boundSectionResourceRevision = update.sectionResourceRevision();
@@ -972,6 +1029,29 @@ public final class RtWorldTlasCache implements AutoCloseable {
         assignUnboundRetirements(retiredDescriptorGeneration);
         retireWorldTlas(update.previousTopLevelAccelerationStructure(), retiredDescriptorGeneration);
         publishReadiness();
+    }
+
+    /**
+     * Proves that a completed world candidate still owns the cache commit slot before descriptor
+     * visibility changes.  The render thread is the sole commit owner, so a successful preflight
+     * remains valid through the immediately following descriptor bind and primitive assignments.
+     */
+    public synchronized void validateCommitBoundWorldTlas(
+            WorldTlasUpdate update,
+            String bindReason,
+            long retiredDescriptorGeneration
+    ) {
+        Objects.requireNonNull(update, "update");
+        Objects.requireNonNull(bindReason, "bindReason");
+        if (retiredDescriptorGeneration < 0L) {
+            throw new IllegalArgumentException("retiredDescriptorGeneration must not be negative");
+        }
+        if (closed) {
+            throw new IllegalStateException("RT world TLAS cache is already closed");
+        }
+        if (currentTlas != update.topLevelAccelerationStructure()) {
+            throw new IllegalStateException("cannot commit stale world TLAS update");
+        }
     }
 
     synchronized void releaseRetiredWorldTlases() {
@@ -1643,25 +1723,6 @@ public final class RtWorldTlasCache implements AutoCloseable {
         return currentWorldTlasPresent
                 || !authoritativeViewEstablished
                 || (authoritativeForegroundEstablished && !foregroundCoverageIncomplete);
-    }
-
-    /**
-     * Coalesces an in-flight authoritative successor behind the currently bound
-     * terrain TLAS. The initial build keeps its stricter policy above; an
-     * all-resident diagnostic view remains free to stream intermediate states.
-     */
-    public static boolean shouldDeferIncompleteForegroundSuccessor(
-            boolean currentWorldTlasPresent,
-            boolean authoritativeViewEstablished,
-            boolean authoritativeForegroundEstablished,
-            boolean foregroundCoverageIncomplete,
-            boolean forceCurrentRevision
-    ) {
-        return !forceCurrentRevision
-                && currentWorldTlasPresent
-                && authoritativeViewEstablished
-                && authoritativeForegroundEstablished
-                && foregroundCoverageIncomplete;
     }
 
     public static boolean shouldDeferInitialBuild(

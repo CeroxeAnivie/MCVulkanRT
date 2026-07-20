@@ -32,7 +32,8 @@ class RtSourcePreparationFrontier {
             Set<SectionKey> currentTransaction,
             Set<SectionKey> committedFront,
             Set<SectionKey> resolvedEmpty,
-            Set<SectionKey> invalidated
+            Set<SectionKey> invalidated,
+            Set<SectionKey> preparedSections
     ) {
         selected.clear();
         if (authority.isEmpty()) {
@@ -45,7 +46,8 @@ class RtSourcePreparationFrontier {
                     currentTransaction,
                     committedFront,
                     resolvedEmpty,
-                    invalidated
+                    invalidated,
+                    preparedSections
             );
             return selected;
         }
@@ -63,7 +65,8 @@ class RtSourcePreparationFrontier {
                     currentTransaction,
                     committedFront,
                     resolvedEmpty,
-                    invalidated
+                    invalidated,
+                    preparedSections
             );
             ringCandidates.sort(priority);
             int remaining = lookaheadSections - selected.size();
@@ -81,7 +84,8 @@ class RtSourcePreparationFrontier {
                 currentTransaction,
                 committedFront,
                 resolvedEmpty,
-                invalidated
+                invalidated,
+                preparedSections
         );
         return selected;
     }
@@ -94,7 +98,8 @@ class RtSourcePreparationFrontier {
             Set<SectionKey> currentTransaction,
             Set<SectionKey> committedFront,
             Set<SectionKey> resolvedEmpty,
-            Set<SectionKey> invalidated
+            Set<SectionKey> invalidated,
+            Set<SectionKey> preparedSections
     ) {
         if (radius == 0L) {
             return collectColumn(
@@ -104,7 +109,8 @@ class RtSourcePreparationFrontier {
                     currentTransaction,
                     committedFront,
                     resolvedEmpty,
-                    invalidated
+                    invalidated,
+                    preparedSections
             );
         }
 
@@ -116,21 +122,21 @@ class RtSourcePreparationFrontier {
         for (long x = minX; x <= maxX; x++) {
             scanned += collectColumn(
                     authority, x, minZ,
-                    currentTransaction, committedFront, resolvedEmpty, invalidated
+                    currentTransaction, committedFront, resolvedEmpty, invalidated, preparedSections
             );
             scanned += collectColumn(
                     authority, x, maxZ,
-                    currentTransaction, committedFront, resolvedEmpty, invalidated
+                    currentTransaction, committedFront, resolvedEmpty, invalidated, preparedSections
             );
         }
         for (long z = minZ + 1L; z < maxZ; z++) {
             scanned += collectColumn(
                     authority, minX, z,
-                    currentTransaction, committedFront, resolvedEmpty, invalidated
+                    currentTransaction, committedFront, resolvedEmpty, invalidated, preparedSections
             );
             scanned += collectColumn(
                     authority, maxX, z,
-                    currentTransaction, committedFront, resolvedEmpty, invalidated
+                    currentTransaction, committedFront, resolvedEmpty, invalidated, preparedSections
             );
         }
         return scanned;
@@ -143,7 +149,8 @@ class RtSourcePreparationFrontier {
             Set<SectionKey> currentTransaction,
             Set<SectionKey> committedFront,
             Set<SectionKey> resolvedEmpty,
-            Set<SectionKey> invalidated
+            Set<SectionKey> invalidated,
+            Set<SectionKey> preparedSections
     ) {
         if (columnX < Integer.MIN_VALUE || columnX > Integer.MAX_VALUE
                 || columnZ < Integer.MIN_VALUE || columnZ > Integer.MAX_VALUE) {
@@ -156,7 +163,8 @@ class RtSourcePreparationFrontier {
                     currentTransaction,
                     committedFront,
                     resolvedEmpty,
-                    invalidated
+                    invalidated,
+                    preparedSections
             )) {
                 ringCandidates.add(candidate);
             }
@@ -170,7 +178,8 @@ class RtSourcePreparationFrontier {
             Set<SectionKey> currentTransaction,
             Set<SectionKey> committedFront,
             Set<SectionKey> resolvedEmpty,
-            Set<SectionKey> invalidated
+            Set<SectionKey> invalidated,
+            Set<SectionKey> preparedSections
     ) {
         selected.clear();
         for (SectionKey candidate : authority) {
@@ -179,7 +188,8 @@ class RtSourcePreparationFrontier {
                     currentTransaction,
                     committedFront,
                     resolvedEmpty,
-                    invalidated
+                    invalidated,
+                    preparedSections
             )) {
                 continue;
             }
@@ -202,12 +212,13 @@ class RtSourcePreparationFrontier {
             Set<SectionKey> currentTransaction,
             Set<SectionKey> committedFront,
             Set<SectionKey> resolvedEmpty,
-            Set<SectionKey> invalidated
+            Set<SectionKey> invalidated,
+            Set<SectionKey> preparedSections
     ) {
         return !currentTransaction.contains(candidate)
                 && !committedFront.contains(candidate)
                 && !resolvedEmpty.contains(candidate)
-                && !invalidated.contains(candidate);
+                && !invalidated.contains(candidate)
+                && !preparedSections.contains(candidate);
     }
 }
-

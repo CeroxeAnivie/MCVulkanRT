@@ -2454,12 +2454,17 @@ public final class VanillaMaterialExtractor {
     private static final class MaterialCacheOwner {
         private final Map<String, Integer> textureIds = new HashMap<>();
         private final List<TextureEntry> textures = new ArrayList<>();
+        /*
+         * These are generation-owned immutable asset caches, not recency signals. Access-order
+         * maps turned every hit into a linked-list write while all workers held LOCK. Preserve
+         * deterministic oldest-insertion eviction without mutating cache topology on reads.
+         */
         private final Map<ModelFaceKey, FaceTexture> faceTextures =
-                new LinkedHashMap<>(256, 0.75F, true);
+                new LinkedHashMap<>(256);
         private final Map<ModelPrimitiveSelectionCache.SelectionKey, ModelQuads> modelQuads =
-                new LinkedHashMap<>(256, 0.75F, true);
+                new LinkedHashMap<>(256);
         private final Map<ModelPrimitiveSelectionCache.SelectionKey, SelectedModelPublication> modelPublications =
-                new LinkedHashMap<>(256, 0.75F, true);
+                new LinkedHashMap<>(256);
         private final ModelPrimitiveSelectionCache<BlockStateModelPart> modelSelections =
                 new ModelPrimitiveSelectionCache<>(65_536);
         private final PositionedModelSelectionCache<SelectedModelPublication> positionedModelSelections =

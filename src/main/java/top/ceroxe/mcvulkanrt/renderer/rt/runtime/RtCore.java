@@ -179,7 +179,9 @@ public interface RtCore extends AutoCloseable {
      * <p>This is deliberately a class rather than a record. Public construction stays
      * defensive because callers may hand us mutable scene collections, while the
      * render pipeline can publish the already-frozen submission payload without a
-     * second whole-world collection copy at the GPU-completion boundary.</p>
+     * second whole-world collection copy at the GPU-completion boundary. Production completion
+     * also carries the descriptor-visible scene proof captured at dispatch, so presentation never
+     * infers one frame's resource generation from a newer global readiness snapshot.</p>
      */
     final class SharedFrameState {
         private static final SharedFrameState UNAVAILABLE =
@@ -189,6 +191,7 @@ public interface RtCore extends AutoCloseable {
                         RendererViewState.allResident(),
                         SectionRevisionSnapshot.empty(),
                         RendererFrameCausality.untraced(0L),
+                        ScenePublicationState.unavailable(),
                         true
                 );
         private final long frameStateSequence;
@@ -196,6 +199,7 @@ public interface RtCore extends AutoCloseable {
         private final RendererViewState viewState;
         private final SectionRevisionSnapshot sectionContentRevisions;
         private final RendererFrameCausality causality;
+        private final ScenePublicationState publicationState;
 
         public SharedFrameState(long frameStateSequence, Set<SectionKey> sectionKeys) {
             this(frameStateSequence, sectionKeys, RendererViewState.allResident(), zeroRevisions(sectionKeys),
@@ -223,6 +227,24 @@ public interface RtCore extends AutoCloseable {
                 SectionRevisionSnapshot sectionContentRevisions,
                 RendererFrameCausality causality
         ) {
+            return trustedFrozen(
+                    frameStateSequence,
+                    sectionKeys,
+                    viewState,
+                    sectionContentRevisions,
+                    causality,
+                    ScenePublicationState.unavailable()
+            );
+        }
+
+        public static SharedFrameState trustedFrozen(
+                long frameStateSequence,
+                PackedSectionMembership sectionKeys,
+                RendererViewState viewState,
+                SectionRevisionSnapshot sectionContentRevisions,
+                RendererFrameCausality causality,
+                ScenePublicationState publicationState
+        ) {
             Objects.requireNonNull(sectionContentRevisions, "sectionContentRevisions");
             if (sectionContentRevisions.membership() != sectionKeys) {
                 throw new IllegalArgumentException(
@@ -230,12 +252,14 @@ public interface RtCore extends AutoCloseable {
                 );
             }
             validateHeader(frameStateSequence, sectionKeys, viewState);
+            validatePublicationProof(sectionKeys, viewState, publicationState);
             return new SharedFrameState(
                     frameStateSequence,
                     sectionKeys,
                     viewState,
                     sectionContentRevisions,
                     causality,
+                    publicationState,
                     true
             );
         }
@@ -311,6 +335,7 @@ public interface RtCore extends AutoCloseable {
             this.viewState = viewState;
             this.sectionContentRevisions = sectionContentRevisions;
             this.causality = Objects.requireNonNull(causality, "causality");
+            this.publicationState = ScenePublicationState.unavailable();
         }
 
         private SharedFrameState(
@@ -319,6 +344,7 @@ public interface RtCore extends AutoCloseable {
                 RendererViewState viewState,
                 SectionRevisionSnapshot sectionContentRevisions,
                 RendererFrameCausality causality,
+                ScenePublicationState publicationState,
                 boolean trustedFrozen
         ) {
             this.frameStateSequence = frameStateSequence;
@@ -329,6 +355,7 @@ public interface RtCore extends AutoCloseable {
                     "sectionContentRevisions"
             );
             this.causality = Objects.requireNonNull(causality, "causality");
+            this.publicationState = Objects.requireNonNull(publicationState, "publicationState");
         }
 
         public SharedFrameState(
@@ -344,6 +371,7 @@ public interface RtCore extends AutoCloseable {
             this.viewState = viewState;
             this.sectionContentRevisions = frozenRevisions;
             this.causality = RendererFrameCausality.untraced(Math.max(0L, frameStateSequence));
+            this.publicationState = ScenePublicationState.unavailable();
         }
 
         public long frameStateSequence() {
@@ -364,6 +392,30 @@ public interface RtCore extends AutoCloseable {
 
         public RendererFrameCausality causality() {
             return causality;
+        }
+
+        public ScenePublicationState publicationState() {
+            return publicationState;
+        }
+
+        private static void validatePublicationProof(
+                PackedSectionMembership sectionKeys,
+                RendererViewState viewState,
+                ScenePublicationState publicationState
+        ) {
+            Objects.requireNonNull(publicationState, "publicationState");
+            if (!publicationState.available()) {
+                return;
+            }
+            if (publicationState.descriptorGeneration() <= 0L
+                    || publicationState.worldTlasRevision() < 0L
+                    || publicationState.materialRevision() < 0L
+                    || publicationState.sectionCount() != sectionKeys.size()
+                    || publicationState.viewRevision() != viewState.revision()) {
+                throw new IllegalArgumentException(
+                        "shared frame publication proof does not match frozen scene coverage"
+                );
+            }
         }
 
         private static void validate(
@@ -402,6 +454,11 @@ public interface RtCore extends AutoCloseable {
             return frameStateSequence >= 0L;
         }
 
+        /** Production frames carry the exact descriptor-visible generation used by GPU dispatch. */
+        public boolean publicationProven() {
+            return publicationState.available();
+        }
+
         @Override
         public boolean equals(Object other) {
             if (this == other) {
@@ -414,12 +471,20 @@ public interface RtCore extends AutoCloseable {
                     && sectionKeys.equals(state.sectionKeys)
                     && viewState.equals(state.viewState)
                     && sectionContentRevisions.equals(state.sectionContentRevisions)
-                    && causality.equals(state.causality);
+                    && causality.equals(state.causality)
+                    && publicationState.equals(state.publicationState);
         }
 
         @Override
         public int hashCode() {
-            return java.util.Objects.hash(frameStateSequence, sectionKeys, viewState, sectionContentRevisions, causality);
+            return java.util.Objects.hash(
+                    frameStateSequence,
+                    sectionKeys,
+                    viewState,
+                    sectionContentRevisions,
+                    causality,
+                    publicationState
+            );
         }
 
         @Override

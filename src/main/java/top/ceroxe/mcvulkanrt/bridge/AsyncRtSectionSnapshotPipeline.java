@@ -7,6 +7,9 @@ import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.SectionLifecycleFlightRecorder;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.work.BoundedPriorityBlockingQueue;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.work.SectionWorkLane;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.work.SectionWorkTicket;
 import top.ceroxe.mcvulkanrt.renderer.scene.RtSectionGeometryParityRecorder;
 
 import java.util.ArrayList;
@@ -15,8 +18,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -32,19 +35,20 @@ import java.util.concurrent.atomic.AtomicLong;
  * producer's concrete region representation.</p>
  */
 final class AsyncRtSectionSnapshotPipeline {
-    private static final int WORKERS = 2;
+    private static final int FOREGROUND_WORKERS = 2;
+    private static final int INTERACTIVE_WORKERS = 1;
     /*
      * A queued job owns an immutable section source, not a small key. Two
      * workers need only a short prefetch runway; further source production must
      * remain with the producer until renderer backlog drains.
      */
-    private static final int MAX_QUEUED_JOBS = WORKERS * 8;
+    private static final int MAX_FOREGROUND_QUEUED_JOBS = FOREGROUND_WORKERS * 8;
+    private static final int MAX_INTERACTIVE_QUEUED_JOBS = INTERACTIVE_WORKERS * 8;
 
     private final ChunkSectionExtractor extractor;
-    private final ThreadPoolExecutor workers;
-    private final ConcurrentHashMap<SectionKey, Long> latestVersion = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<SectionKey, Integer> latestSourceFlags = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<SectionKey, Long> latestMutationGeneration = new ConcurrentHashMap<>();
+    private final ThreadPoolExecutor foregroundWorkers;
+    private final ThreadPoolExecutor interactiveWorkers;
+    private final ConcurrentHashMap<SectionKey, SectionWorkTicket> latestTickets = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<SectionKey, CompletedSnapshot> completed = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<SectionKey, FailedSource> failed = new ConcurrentHashMap<>();
     private final AtomicLong versions = new AtomicLong();
@@ -53,6 +57,8 @@ final class AsyncRtSectionSnapshotPipeline {
     private final AtomicLong workerCompleted = new AtomicLong();
     private final AtomicLong superseded = new AtomicLong();
     private final AtomicLong cancelledOutsideTarget = new AtomicLong();
+    private final AtomicLong interactiveAdmissions = new AtomicLong();
+    private final AtomicLong foregroundAdmissions = new AtomicLong();
     private final AtomicLong failures = new AtomicLong();
     private final AtomicLong sourceAdmissionNanos = new AtomicLong();
     private final AtomicLong workerNanos = new AtomicLong();
@@ -61,15 +67,34 @@ final class AsyncRtSectionSnapshotPipeline {
 
     AsyncRtSectionSnapshotPipeline(ChunkSectionExtractor extractor) {
         this.extractor = extractor;
-        workers = new ThreadPoolExecutor(
-                WORKERS,
-                WORKERS,
+        foregroundWorkers = createExecutor(
+                FOREGROUND_WORKERS,
+                MAX_FOREGROUND_QUEUED_JOBS,
+                "MCVulkanRT-Snapshot-Foreground-"
+        );
+        interactiveWorkers = createExecutor(
+                INTERACTIVE_WORKERS,
+                MAX_INTERACTIVE_QUEUED_JOBS,
+                "MCVulkanRT-Snapshot-Interactive-"
+        );
+    }
+
+    private static ThreadPoolExecutor createExecutor(int workers, int queueCapacity, String threadPrefix) {
+        BoundedPriorityBlockingQueue<Runnable> queue = new BoundedPriorityBlockingQueue<>(
+                queueCapacity,
+                (left, right) -> ((SnapshotTask) left).ticket.compareTo(((SnapshotTask) right).ticket)
+        );
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(
+                workers,
+                workers,
                 0L,
                 TimeUnit.MILLISECONDS,
-                new ArrayBlockingQueue<>(MAX_QUEUED_JOBS),
-                new SnapshotWorkerFactory(),
+                queue,
+                new SnapshotWorkerFactory(threadPrefix),
                 new ThreadPoolExecutor.AbortPolicy()
         );
+        executor.prestartAllCoreThreads();
+        return executor;
     }
 
     /**
@@ -97,7 +122,7 @@ final class AsyncRtSectionSnapshotPipeline {
     ) {
         if (key == null || region == null) {
             return new SourceAdmission(
-                    key, -1L, mutationGeneration, AdmissionOutcome.INVALID_SOURCE, workers.getQueue().size()
+                    key, -1L, mutationGeneration, AdmissionOutcome.INVALID_SOURCE, totalQueuedJobs()
             );
         }
         if (sourceFlags == 0) {
@@ -119,59 +144,62 @@ final class AsyncRtSectionSnapshotPipeline {
                             -1L,
                             mutationGeneration,
                             AdmissionOutcome.REJECTED_TARGET_CHANGE,
-                            workers.getQueue().size()
+                            totalQueuedJobs()
                     );
                 }
-                if (mutationSource) {
-                    /*
-                     * A stale queued source must not consume the capacity needed
-                     * by the newer content generation for the same stable slot.
-                     */
-                    workers.getQueue().removeIf(runnable ->
-                            runnable instanceof SnapshotTask task && task.key.equals(key));
-                }
-                if (workers.getQueue().remainingCapacity() == 0) {
+                /*
+                 * One stable section slot owns at most one queued generation. A running generation
+                 * cannot be interrupted safely, but replacing latestTickets makes its completion
+                 * stale while the new immutable source is scheduled immediately.
+                 */
+                removeQueuedGeneration(key);
+                SectionWorkLane lane = SectionWorkLane.fromSourceFlags(sourceFlags, true);
+                if (!reserveAdmissionFor(lane)) {
                     rejected.incrementAndGet();
                     return new SourceAdmission(
                             key,
                             -1L,
                             mutationGeneration,
                             AdmissionOutcome.REJECTED_CAPACITY,
-                            workers.getQueue().size()
+                            totalQueuedJobs()
                     );
                 }
                 long version = versions.incrementAndGet();
-                /* A newer immutable source owns the stable key immediately. */
+                SectionWorkTicket ticket = new SectionWorkTicket(
+                        key,
+                        version,
+                        mutationGeneration,
+                        sourceFlags,
+                        lane
+                );
+                /* A newer immutable ticket owns the stable key atomically. */
                 completed.remove(key);
                 failed.remove(key);
-                latestVersion.put(key, version);
-                latestSourceFlags.put(key, sourceFlags);
-                if (mutationSource) {
-                    latestMutationGeneration.put(key, mutationGeneration);
-                } else {
-                    latestMutationGeneration.remove(key);
-                }
+                latestTickets.put(key, ticket);
                 try {
-                    workers.execute(new SnapshotTask(region, key, version, sourceFlags, mutationGeneration));
+                    executorFor(lane).execute(new SnapshotTask(this, region, ticket));
                     submitted.incrementAndGet();
+                    if (lane == SectionWorkLane.INTERACTIVE) {
+                        interactiveAdmissions.incrementAndGet();
+                    } else {
+                        foregroundAdmissions.incrementAndGet();
+                    }
                     return new SourceAdmission(
                             key,
                             version,
                             mutationGeneration,
                             AdmissionOutcome.ACCEPTED,
-                            workers.getQueue().size()
+                            totalQueuedJobs()
                     );
-                } catch (RuntimeException rejectedExecution) {
-                    latestVersion.remove(key, version);
-                    latestSourceFlags.remove(key, sourceFlags);
-                    latestMutationGeneration.remove(key, mutationGeneration);
+                } catch (RejectedExecutionException rejectedExecution) {
+                    latestTickets.remove(key, ticket);
                     rejected.incrementAndGet();
                     return new SourceAdmission(
                             key,
                             version,
                             mutationGeneration,
                             AdmissionOutcome.REJECTED_EXECUTOR,
-                            workers.getQueue().size()
+                            totalQueuedJobs()
                     );
                 }
             }
@@ -180,9 +208,34 @@ final class AsyncRtSectionSnapshotPipeline {
         }
     }
 
+    /**
+     * Enforces physical lane isolation before a large immutable source enters a worker queue.
+     *
+     * <p>Queue reservation alone cannot protect latency once every shared worker is executing a
+     * streaming region. A dedicated interactive worker is the execution boundary: block mutation
+     * never waits behind foreground work, while each lane retains its own bounded priority queue.</p>
+     */
+    private boolean reserveAdmissionFor(SectionWorkLane lane) {
+        return executorFor(lane).getQueue().remainingCapacity() > 0;
+    }
+
+    private boolean removeQueuedGeneration(SectionKey key) {
+        for (ThreadPoolExecutor executor : List.of(interactiveWorkers, foregroundWorkers)) {
+            for (Runnable runnable : executor.getQueue()) {
+                if (runnable instanceof SnapshotTask task
+                        && task.ticket.key().equals(key)
+                        && executor.getQueue().remove(task)) {
+                    latestTickets.remove(key, task.ticket);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /** A current worker or completed source owns this key until it is drained or superseded. */
     boolean hasCurrentSource(SectionKey key) {
-        return key != null && latestVersion.containsKey(key);
+        return key != null && latestTickets.containsKey(key);
     }
 
     /** Whether the current worker generation proves ownership of this exact mutation fact. */
@@ -190,22 +243,38 @@ final class AsyncRtSectionSnapshotPipeline {
         if (key == null || mutationGeneration <= 0L) {
             return false;
         }
-        return latestVersion.containsKey(key)
-                && latestMutationGeneration.getOrDefault(key, 0L) >= mutationGeneration;
+        SectionWorkTicket ticket = latestTickets.get(key);
+        return ticket != null
+                && ticket.lane() == SectionWorkLane.INTERACTIVE
+                && ticket.producerGeneration() >= mutationGeneration;
     }
 
     long currentMutationGeneration(SectionKey key) {
-        return key == null ? 0L : latestMutationGeneration.getOrDefault(key, 0L);
+        SectionWorkTicket ticket = key == null ? null : latestTickets.get(key);
+        return ticket == null || ticket.lane() != SectionWorkLane.INTERACTIVE
+                ? 0L
+                : ticket.producerGeneration();
     }
 
+    /** Capacity owned exclusively by block-mutation source extraction. */
+    int availableInteractiveAdmissionSlots() {
+        return interactiveWorkers.getQueue().remainingCapacity();
+    }
+
+    /** Capacity owned exclusively by foreground/streaming source extraction. */
+    int availableForegroundAdmissionSlots() {
+        return foregroundWorkers.getQueue().remainingCapacity();
+    }
+
+    /** Retained for diagnostic callers; admission code should select the lane-specific method. */
     int availableAdmissionSlots() {
-        return workers.getQueue().remainingCapacity();
+        return availableForegroundAdmissionSlots();
     }
 
     /**
      * Drops source objects belonging to a superseded RT generation.
      *
-     * <p>Running jobs are invalidated through {@code latestVersion}; queued
+     * <p>Running jobs are invalidated through {@code latestTickets}; queued
      * jobs are removed eagerly so their immutable source becomes collectable
      * immediately. Completed dense snapshots are also generation-scoped and
      * must not survive solely because a later target never asks for them.</p>
@@ -217,26 +286,23 @@ final class AsyncRtSectionSnapshotPipeline {
                 return false;
             }
             /* Invalidate running workers before removing terminal payloads. */
-            latestVersion.entrySet().removeIf(entry -> {
+            latestTickets.entrySet().removeIf(entry -> {
                 if (retained.contains(entry.getKey())) {
                     return false;
                 }
-                if ((latestSourceFlags.getOrDefault(entry.getKey(), 0)
-                        & SceneUpdateBatch.SOURCE_BLOCK_MUTATION) != 0) {
+                if (entry.getValue().lane() == SectionWorkLane.INTERACTIVE) {
                     return false;
                 }
                 cancelledOutsideTarget.incrementAndGet();
-                latestSourceFlags.remove(entry.getKey());
-                latestMutationGeneration.remove(entry.getKey());
                 return true;
             });
-            workers.getQueue().removeIf(runnable ->
+            foregroundWorkers.getQueue().removeIf(runnable ->
                     runnable instanceof SnapshotTask task
-                            && !retained.contains(task.key)
-                            && (task.sourceFlags & SceneUpdateBatch.SOURCE_BLOCK_MUTATION) == 0);
+                            && !retained.contains(task.ticket.key())
+                            && task.ticket.lane() != SectionWorkLane.INTERACTIVE);
             completed.entrySet().removeIf(entry ->
                     !retained.contains(entry.getKey())
-                            && (entry.getValue().sourceFlags() & SceneUpdateBatch.SOURCE_BLOCK_MUTATION) == 0);
+                            && entry.getValue().ticket().lane() != SectionWorkLane.INTERACTIVE);
             failed.entrySet().removeIf(entry ->
                     !retained.contains(entry.getKey())
                             && (entry.getValue().sourceFlags()
@@ -257,13 +323,11 @@ final class AsyncRtSectionSnapshotPipeline {
         List<CompletedSnapshot> drained = new ArrayList<>();
         for (SectionKey key : target) {
             CompletedSnapshot candidate = completed.get(key);
-            if (candidate == null || latestVersion.getOrDefault(key, -1L) != candidate.version()) {
+            if (candidate == null || latestTickets.get(key) != candidate.ticket()) {
                 continue;
             }
             if (completed.remove(key, candidate)) {
-                latestVersion.remove(key, candidate.version());
-                latestSourceFlags.remove(key, candidate.sourceFlags());
-                latestMutationGeneration.remove(key, candidate.mutationGeneration());
+                latestTickets.remove(key, candidate.ticket());
                 drained.add(candidate);
             }
         }
@@ -279,8 +343,8 @@ final class AsyncRtSectionSnapshotPipeline {
         Map<SectionKey, Long> mutationGenerations = new LinkedHashMap<>(drained.size());
         for (CompletedSnapshot snapshot : drained) {
             result.put(snapshot.key(), snapshot.snapshot());
-            sourceFlags.put(snapshot.key(), snapshot.sourceFlags());
-            mutationGenerations.put(snapshot.key(), snapshot.mutationGeneration());
+            sourceFlags.put(snapshot.key(), snapshot.ticket().sourceFlags());
+            mutationGenerations.put(snapshot.key(), snapshot.ticket().producerGeneration());
         }
         return new CompletedSnapshotBatch(result, sourceFlags, mutationGenerations);
     }
@@ -309,14 +373,12 @@ final class AsyncRtSectionSnapshotPipeline {
         for (Map.Entry<SectionKey, CompletedSnapshot> entry : completed.entrySet()) {
             CompletedSnapshot candidate = entry.getValue();
             SectionKey key = entry.getKey();
-            if ((candidate.sourceFlags() & requiredSourceFlags) == 0
-                    || latestVersion.getOrDefault(key, -1L) != candidate.version()) {
+            if ((candidate.ticket().sourceFlags() & requiredSourceFlags) == 0
+                    || latestTickets.get(key) != candidate.ticket()) {
                 continue;
             }
             if (completed.remove(key, candidate)) {
-                latestVersion.remove(key, candidate.version());
-                latestSourceFlags.remove(key, candidate.sourceFlags());
-                latestMutationGeneration.remove(key, candidate.mutationGeneration());
+                latestTickets.remove(key, candidate.ticket());
                 drained.add(candidate);
             }
         }
@@ -332,8 +394,8 @@ final class AsyncRtSectionSnapshotPipeline {
         Map<SectionKey, Long> mutationGenerations = new LinkedHashMap<>(drained.size());
         for (CompletedSnapshot snapshot : drained) {
             result.put(snapshot.key(), snapshot.snapshot());
-            sourceFlags.put(snapshot.key(), snapshot.sourceFlags());
-            mutationGenerations.put(snapshot.key(), snapshot.mutationGeneration());
+            sourceFlags.put(snapshot.key(), snapshot.ticket().sourceFlags());
+            mutationGenerations.put(snapshot.key(), snapshot.ticket().producerGeneration());
         }
         return new CompletedSnapshotBatch(result, sourceFlags, mutationGenerations);
     }
@@ -348,8 +410,8 @@ final class AsyncRtSectionSnapshotPipeline {
         for (Map.Entry<SectionKey, FailedSource> entry : failed.entrySet()) {
             SectionKey key = entry.getKey();
             FailedSource failure = entry.getValue();
-            long currentVersion = latestVersion.getOrDefault(key, -1L);
-            if (currentVersion != failure.version()) {
+            SectionWorkTicket currentTicket = latestTickets.get(key);
+            if (currentTicket == null || currentTicket.stageGeneration() != failure.version()) {
                 failed.remove(key, failure);
                 continue;
             }
@@ -358,9 +420,7 @@ final class AsyncRtSectionSnapshotPipeline {
                 continue;
             }
             if (failed.remove(key, failure)) {
-                latestVersion.remove(key, failure.version());
-                latestSourceFlags.remove(key);
-                latestMutationGeneration.remove(key);
+                latestTickets.remove(key, currentTicket);
                 result.put(key, failure);
             }
         }
@@ -369,10 +429,9 @@ final class AsyncRtSectionSnapshotPipeline {
 
     void reset() {
         synchronized (targetPublicationLock) {
-            workers.getQueue().clear();
-            latestVersion.clear();
-            latestSourceFlags.clear();
-            latestMutationGeneration.clear();
+            foregroundWorkers.getQueue().clear();
+            interactiveWorkers.getQueue().clear();
+            latestTickets.clear();
             completed.clear();
             failed.clear();
             reconciledTarget = PackedSectionMembership.empty();
@@ -381,25 +440,43 @@ final class AsyncRtSectionSnapshotPipeline {
     }
 
     String exchangeTelemetry() {
-        return "asyncFallbackSnapshot{queued=" + workers.getQueue().size()
+        return "asyncFallbackSnapshot{queued=" + totalQueuedJobs()
+                + ", interactiveQueued=" + queuedCount(SectionWorkLane.INTERACTIVE)
+                + ", foregroundQueued=" + queuedCount(SectionWorkLane.FOREGROUND)
                 + ", completedPending=" + completed.size()
                 + ", submitted=" + submitted.getAndSet(0L)
                 + ", rejected=" + rejected.getAndSet(0L)
                 + ", workerCompleted=" + workerCompleted.getAndSet(0L)
                 + ", superseded=" + superseded.getAndSet(0L)
                 + ", cancelledOutsideTarget=" + cancelledOutsideTarget.getAndSet(0L)
+                + ", interactiveAdmissions=" + interactiveAdmissions.getAndSet(0L)
+                + ", foregroundAdmissions=" + foregroundAdmissions.getAndSet(0L)
+                + ", laneIsolation=dedicatedExecutors"
                 + ", failures=" + failures.getAndSet(0L)
                 + ", sourceAdmissionMicros=" + sourceAdmissionNanos.getAndSet(0L) / 1_000L
                 + ", workerMicros=" + workerNanos.getAndSet(0L) / 1_000L + '}';
     }
 
+    private int queuedCount(SectionWorkLane lane) {
+        return executorFor(lane).getQueue().size();
+    }
+
+    private ThreadPoolExecutor executorFor(SectionWorkLane lane) {
+        return lane == SectionWorkLane.INTERACTIVE ? interactiveWorkers : foregroundWorkers;
+    }
+
+    private int totalQueuedJobs() {
+        return Math.addExact(foregroundWorkers.getQueue().size(), interactiveWorkers.getQueue().size());
+    }
+
     private void extract(
             BlockAndTintGetter region,
-            SectionKey key,
-            long version,
-            int sourceFlags,
-            long mutationGeneration
+            SectionWorkTicket ticket
     ) {
+        SectionKey key = ticket.key();
+        long version = ticket.stageGeneration();
+        int sourceFlags = ticket.sourceFlags();
+        long mutationGeneration = ticket.producerGeneration();
         long start = System.nanoTime();
         try {
             SectionVoxelSnapshot snapshot = extractor.extractCompiledSection(
@@ -417,28 +494,30 @@ final class AsyncRtSectionSnapshotPipeline {
                     snapshot, version,
                     mutationGeneration > 0L ? mutationGeneration : -1L,
                     -1L, sourceFlags,
-                    workers.getQueue().size(), snapshot.primitivePayloadBytes()
+                    totalQueuedJobs(), snapshot.primitivePayloadBytes()
             );
-            long currentVersion;
+            SectionWorkTicket currentTicket;
             synchronized (targetPublicationLock) {
-                currentVersion = latestVersion.getOrDefault(key, -1L);
-                if (currentVersion == version) {
+                currentTicket = latestTickets.get(key);
+                if (currentTicket == ticket) {
                     completed.merge(
                             key,
-                            new CompletedSnapshot(key, version, snapshot, sourceFlags, mutationGeneration),
-                            (left, right) -> left.version() >= right.version() ? left : right
+                            new CompletedSnapshot(ticket, snapshot),
+                            (left, right) -> left.ticket().stageGeneration() >= right.ticket().stageGeneration()
+                                    ? left
+                                    : right
                     );
                 }
             }
-            if (currentVersion != version) {
+            if (currentTicket != ticket) {
                 SectionLifecycleFlightRecorder.record(
                         SectionLifecycleFlightRecorder.STAGE_SOURCE_REJECTED,
                         SectionLifecycleFlightRecorder.SOURCE_ASYNC_FALLBACK,
                         SectionLifecycleFlightRecorder.OUTCOME_STALE,
                         snapshot, version,
                         mutationGeneration > 0L ? mutationGeneration : -1L,
-                        currentVersion,
-                        sourceFlags, workers.getQueue().size(), 0L
+                        currentTicket == null ? -1L : currentTicket.stageGeneration(),
+                        sourceFlags, totalQueuedJobs(), 0L
                 );
                 superseded.incrementAndGet();
                 return;
@@ -455,7 +534,7 @@ final class AsyncRtSectionSnapshotPipeline {
         } catch (RuntimeException | LinkageError failure) {
             failures.incrementAndGet();
             synchronized (targetPublicationLock) {
-                if (latestVersion.getOrDefault(key, -1L) == version) {
+                if (latestTickets.get(key) == ticket) {
                     failed.put(key, new FailedSource(version, sourceFlags, mutationGeneration));
                 }
             }
@@ -510,13 +589,18 @@ final class AsyncRtSectionSnapshotPipeline {
         }
     }
 
-    private record CompletedSnapshot(
-            SectionKey key,
-            long version,
-            SectionVoxelSnapshot snapshot,
-            int sourceFlags,
-            long mutationGeneration
-    ) {
+    private record CompletedSnapshot(SectionWorkTicket ticket, SectionVoxelSnapshot snapshot) {
+        private CompletedSnapshot {
+            ticket = java.util.Objects.requireNonNull(ticket, "ticket");
+            snapshot = java.util.Objects.requireNonNull(snapshot, "snapshot");
+            if (!ticket.key().equals(snapshot.key())) {
+                throw new IllegalArgumentException("completed snapshot key must match its work ticket");
+            }
+        }
+
+        SectionKey key() {
+            return ticket.key();
+        }
     }
 
     record FailedSource(long version, int sourceFlags, long mutationGeneration) {
@@ -538,30 +622,24 @@ final class AsyncRtSectionSnapshotPipeline {
         }
     }
 
-    private final class SnapshotTask implements Runnable {
+    private static final class SnapshotTask implements Runnable {
+        private final AsyncRtSectionSnapshotPipeline owner;
         private final BlockAndTintGetter region;
-        private final SectionKey key;
-        private final long version;
-        private final int sourceFlags;
-        private final long mutationGeneration;
+        private final SectionWorkTicket ticket;
 
         private SnapshotTask(
+                AsyncRtSectionSnapshotPipeline owner,
                 BlockAndTintGetter region,
-                SectionKey key,
-                long version,
-                int sourceFlags,
-                long mutationGeneration
+                SectionWorkTicket ticket
         ) {
-            this.region = region;
-            this.key = key;
-            this.version = version;
-            this.sourceFlags = sourceFlags;
-            this.mutationGeneration = mutationGeneration;
+            this.owner = java.util.Objects.requireNonNull(owner, "owner");
+            this.region = java.util.Objects.requireNonNull(region, "region");
+            this.ticket = java.util.Objects.requireNonNull(ticket, "ticket");
         }
 
         @Override
         public void run() {
-            extract(region, key, version, sourceFlags, mutationGeneration);
+            owner.extract(region, ticket);
         }
     }
 
@@ -622,11 +700,16 @@ final class AsyncRtSectionSnapshotPipeline {
 
 
     private static final class SnapshotWorkerFactory implements ThreadFactory {
+        private final String prefix;
         private final AtomicLong sequence = new AtomicLong();
+
+        private SnapshotWorkerFactory(String prefix) {
+            this.prefix = java.util.Objects.requireNonNull(prefix, "prefix");
+        }
 
         @Override
         public Thread newThread(Runnable runnable) {
-            Thread thread = new Thread(runnable, "MCVulkanRT-Snapshot-" + sequence.incrementAndGet());
+            Thread thread = new Thread(runnable, prefix + sequence.incrementAndGet());
             thread.setDaemon(true);
             return thread;
         }

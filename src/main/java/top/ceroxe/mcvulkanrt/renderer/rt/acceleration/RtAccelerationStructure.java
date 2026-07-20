@@ -2116,7 +2116,9 @@ public final class RtAccelerationStructure implements AutoCloseable {
     }
 
     private static void writeTlasInstance(VkAccelerationStructureInstanceKHR target, TlasInstance instance) {
-        writeAffineTransform(target.transform(), instance.transform());
+        for (int index = 0; index < 12; index++) {
+            target.transform().matrix(index, instance.transformValue(index));
+        }
         target.instanceCustomIndex(instance.customIndex())
                 .mask(instance.visibilityMask())
                 .instanceShaderBindingTableRecordOffset(0)
@@ -2813,7 +2815,9 @@ public final class RtAccelerationStructure implements AutoCloseable {
 
     public record TlasInstance(
             long blasDeviceAddress,
-            DynamicMeshInstance.AffineTransform transform,
+            float m00, float m01, float m02, float m03,
+            float m10, float m11, float m12, float m13,
+            float m20, float m21, float m22, float m23,
             int customIndex,
             int visibilityMask
     ) {
@@ -2821,13 +2825,33 @@ public final class RtAccelerationStructure implements AutoCloseable {
             if (blasDeviceAddress == 0L) {
                 throw new IllegalArgumentException("TLAS instance BLAS device address must not be null");
             }
-            transform = Objects.requireNonNull(transform, "transform");
+            if (!Float.isFinite(m00) || !Float.isFinite(m01) || !Float.isFinite(m02) || !Float.isFinite(m03)
+                    || !Float.isFinite(m10) || !Float.isFinite(m11) || !Float.isFinite(m12) || !Float.isFinite(m13)
+                    || !Float.isFinite(m20) || !Float.isFinite(m21) || !Float.isFinite(m22) || !Float.isFinite(m23)) {
+                throw new IllegalArgumentException("TLAS instance transform must be finite");
+            }
             if (customIndex < 0 || customIndex > MAX_INSTANCE_CUSTOM_INDEX) {
                 throw new IllegalArgumentException("TLAS instance custom index outside 24-bit range: " + customIndex);
             }
             if (visibilityMask < INSTANCE_MASK_NONE || visibilityMask > INSTANCE_MASK_ALL) {
                 throw new IllegalArgumentException("TLAS instance visibility mask outside 8-bit range: " + visibilityMask);
             }
+        }
+
+        TlasInstance(
+                long blasDeviceAddress,
+                DynamicMeshInstance.AffineTransform transform,
+                int customIndex,
+                int visibilityMask
+        ) {
+            this(
+                    blasDeviceAddress,
+                    Objects.requireNonNull(transform, "transform").m00(), transform.m01(), transform.m02(), transform.m03(),
+                    transform.m10(), transform.m11(), transform.m12(), transform.m13(),
+                    transform.m20(), transform.m21(), transform.m22(), transform.m23(),
+                    customIndex,
+                    visibilityMask
+            );
         }
 
         TlasInstance(
@@ -2847,26 +2871,51 @@ public final class RtAccelerationStructure implements AutoCloseable {
         ) {
             this(
                     blasDeviceAddress,
-                    new DynamicMeshInstance.AffineTransform(
-                            1.0F, 0.0F, 0.0F, translateX,
-                            0.0F, 1.0F, 0.0F, translateY,
-                            0.0F, 0.0F, 1.0F, translateZ
-                    ),
+                    1.0F, 0.0F, 0.0F, translateX,
+                    0.0F, 1.0F, 0.0F, translateY,
+                    0.0F, 0.0F, 1.0F, translateZ,
                     customIndex,
                     INSTANCE_MASK_ALL
             );
         }
 
         float translateX() {
-            return transform.translateX();
+            return m03;
         }
 
         float translateY() {
-            return transform.translateY();
+            return m13;
         }
 
         float translateZ() {
-            return transform.translateZ();
+            return m23;
+        }
+
+        public float transformValue(int index) {
+            return switch (index) {
+                case 0 -> m00;
+                case 1 -> m01;
+                case 2 -> m02;
+                case 3 -> m03;
+                case 4 -> m10;
+                case 5 -> m11;
+                case 6 -> m12;
+                case 7 -> m13;
+                case 8 -> m20;
+                case 9 -> m21;
+                case 10 -> m22;
+                case 11 -> m23;
+                default -> throw new IndexOutOfBoundsException(index);
+            };
+        }
+
+        /** Compatibility view for diagnostics and tests; GPU upload reads primitive components. */
+        public DynamicMeshInstance.AffineTransform transform() {
+            return new DynamicMeshInstance.AffineTransform(
+                    m00, m01, m02, m03,
+                    m10, m11, m12, m13,
+                    m20, m21, m22, m23
+            );
         }
 
         public static TlasInstance identity(long blasDeviceAddress) {
@@ -2876,11 +2925,9 @@ public final class RtAccelerationStructure implements AutoCloseable {
         static TlasInstance inactive(long placeholderBlasDeviceAddress) {
             return new TlasInstance(
                     placeholderBlasDeviceAddress,
-                    new DynamicMeshInstance.AffineTransform(
-                            1.0F, 0.0F, 0.0F, 0.0F,
-                            0.0F, 1.0F, 0.0F, 0.0F,
-                            0.0F, 0.0F, 1.0F, 0.0F
-                    ),
+                    1.0F, 0.0F, 0.0F, 0.0F,
+                    0.0F, 1.0F, 0.0F, 0.0F,
+                    0.0F, 0.0F, 1.0F, 0.0F,
                     0,
                     INSTANCE_MASK_NONE
             );

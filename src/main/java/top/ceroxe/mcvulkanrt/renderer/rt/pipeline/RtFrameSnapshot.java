@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer.rt.pipeline;
 
+import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
+
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Locale;
@@ -11,12 +13,15 @@ import java.util.Objects;
  * <p>The presentation layer consumes this value object instead of peeking into
  * Vulkan pipeline internals. That keeps the native backend free to replace
  * readback with shared images later while renderer-side code still has one
- * stable, testable contract.</p>
+ * stable, testable contract. Production snapshots retain the exact scene-publication proof used
+ * by their GPU submission; compatibility factories may expose an unavailable proof for isolated
+ * CPU tests.</p>
  */
 public record RtFrameSnapshot(
         long frameStateSequence,
         long dynamicSceneRevision,
         long boundTlasDynamicSceneRevision,
+        RtCore.ScenePublicationState publicationState,
         int width,
         int height,
         int origin,
@@ -37,6 +42,14 @@ public record RtFrameSnapshot(
         }
         if (boundTlasDynamicSceneRevision < -1L) {
             throw new IllegalArgumentException("boundTlasDynamicSceneRevision must be -1 or greater");
+        }
+        publicationState = Objects.requireNonNull(publicationState, "publicationState");
+        if (publicationState.available()
+                && (publicationState.descriptorGeneration() <= 0L
+                || publicationState.worldTlasRevision() < 0L
+                || publicationState.materialRevision() < 0L
+                || publicationState.dynamicSceneRevision() != boundTlasDynamicSceneRevision)) {
+            throw new IllegalArgumentException("RT frame publication proof does not match bound scene state");
         }
         if (width <= 0 || height <= 0) {
             throw new IllegalArgumentException("RT frame dimensions must be positive");
@@ -77,6 +90,28 @@ public record RtFrameSnapshot(
             long boundTlasDynamicSceneRevision,
             int backgroundPixel
     ) {
+        return capture(
+                rgba8,
+                width,
+                height,
+                frameStateSequence,
+                dynamicSceneRevision,
+                boundTlasDynamicSceneRevision,
+                RtCore.ScenePublicationState.unavailable(),
+                backgroundPixel
+        );
+    }
+
+    public static RtFrameSnapshot capture(
+            byte[] rgba8,
+            int width,
+            int height,
+            long frameStateSequence,
+            long dynamicSceneRevision,
+            long boundTlasDynamicSceneRevision,
+            RtCore.ScenePublicationState publicationState,
+            int backgroundPixel
+    ) {
         if (rgba8 == null) {
             throw new IllegalArgumentException("rgba8 must not be null");
         }
@@ -94,6 +129,7 @@ public record RtFrameSnapshot(
                 frameStateSequence,
                 dynamicSceneRevision,
                 boundTlasDynamicSceneRevision,
+                publicationState,
                 width,
                 height,
                 origin,
@@ -154,6 +190,8 @@ public record RtFrameSnapshot(
         return "{seq=" + frameStateSequence
                 + ", dynamicScene=" + dynamicSceneRevision
                 + ", boundTlasDynamicScene=" + boundTlasDynamicSceneRevision
+                + ", publication=" + publicationState.publicationGeneration()
+                + ", descriptor=" + publicationState.descriptorGeneration()
                 + ", extent=" + width + "x" + height
                 + ", origin=" + hex(origin)
                 + ", center=" + hex(center)
@@ -227,6 +265,7 @@ public record RtFrameSnapshot(
                 && frameStateSequence == that.frameStateSequence
                 && dynamicSceneRevision == that.dynamicSceneRevision
                 && boundTlasDynamicSceneRevision == that.boundTlasDynamicSceneRevision
+                && publicationState.equals(that.publicationState)
                 && width == that.width
                 && height == that.height
                 && origin == that.origin
@@ -244,6 +283,7 @@ public record RtFrameSnapshot(
         int result = Long.hashCode(frameStateSequence);
         result = 31 * result + Long.hashCode(dynamicSceneRevision);
         result = 31 * result + Long.hashCode(boundTlasDynamicSceneRevision);
+        result = 31 * result + publicationState.hashCode();
         result = 31 * result + width;
         result = 31 * result + height;
         result = 31 * result + origin;

@@ -249,6 +249,9 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
     /** Latest nearby block-edit revisions that must become descriptor-visible atomically. */
     private final Map<SectionKey, Long> interactivePresentTargets = new HashMap<>();
     private final Set<SectionKey> interactiveAbsentTargets = new HashSet<>();
+    /* Diagnostic-only identities prevent repeated ready events while a descriptor bind is pending. */
+    private final Map<SectionKey, Long> recordedInteractiveReadyPresentTargets = new HashMap<>();
+    private final Set<SectionKey> recordedInteractiveReadyAbsentTargets = new HashSet<>();
     private long asyncSceneBindSubmissions;
     private long asyncSceneBindCompletions;
     private long asyncSceneBindPollsNotReady;
@@ -756,6 +759,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         if (commitPlan.fullResyncRequested()) {
             interactivePresentTargets.clear();
             interactiveAbsentTargets.clear();
+            recordedInteractiveReadyPresentTargets.clear();
+            recordedInteractiveReadyAbsentTargets.clear();
         }
         if (commitPlan.fullResyncRequested()
                 || !commitPlan.removedSections().isEmpty()
@@ -823,15 +828,29 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         boolean completedMaterialOnlyThisFrame =
                 completePendingMaterialOnlyBindIfReady(update, worldSceneDescriptorsCanBeUpdated);
         completePendingDynamicTlasBindIfReady(worldSceneDescriptorsCanBeUpdated);
+        long pendingBindCompletionNanos = System.nanoTime() - detailStartNanos;
+        /*
+         * A deferred world publication represents terrain work that has already waited behind a
+         * descriptor owner. Give it the first opportunity to acquire the now-free commit token.
+         * Replenishing the continuously changing dynamic lane first can otherwise starve terrain
+         * forever; attempting both transactions is worse because it violates atomic descriptor
+         * publication and makes the guarded backend fail closed.
+         */
+        detailStartNanos = System.nanoTime();
+        worldSceneDescriptorsCanBeUpdated = rayTracingPipeline.canUpdateWorldSceneDescriptors();
+        submitDeferredWorldSceneBindIfReady(update, worldSceneDescriptorsCanBeUpdated);
+        long deferredBindSubmitNanos = System.nanoTime() - detailStartNanos;
+        detailStartNanos = System.nanoTime();
+        worldSceneDescriptorsCanBeUpdated = rayTracingPipeline.canUpdateWorldSceneDescriptors();
         advanceDynamicTlasLane(
                 worldSceneDescriptorsCanBeUpdated,
                 RtWorldSceneConvergencePolicy.shouldPrioritizeSceneConvergence(observedSceneReadiness()),
                 latestDynamicCausality
         );
-        acceptFrameTiming.pendingBindCompletion.record(System.nanoTime() - detailStartNanos);
-        detailStartNanos = System.nanoTime();
-        submitDeferredWorldSceneBindIfReady(update, worldSceneDescriptorsCanBeUpdated);
-        acceptFrameTiming.deferredBindSubmit.record(System.nanoTime() - detailStartNanos);
+        acceptFrameTiming.pendingBindCompletion.record(
+                pendingBindCompletionNanos + System.nanoTime() - detailStartNanos
+        );
+        acceptFrameTiming.deferredBindSubmit.record(deferredBindSubmitNanos);
         if (textureCatalogRevisionOutranBoundMaterialSnapshot(publishedScene.materialSnapshot(), RtTextureCatalog.revision())) {
             detailStartNanos = System.nanoTime();
             submitMaterialOnlyUploadIfNeeded(
@@ -1255,17 +1274,13 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         Objects.requireNonNull(capturedPublication, "capturedPublication");
         Objects.requireNonNull(currentPublication, "currentPublication");
         /*
-         * Publication identity is a logical history token, not a resource
-         * compatibility token. promoteWorldView() intentionally creates a new
-         * publication while retaining the exact descriptor generation. An
-         * in-flight dynamic upload can safely complete across that metadata
-         * promotion; it must be rejected only after a descriptor-bound resource
-         * generation has changed.
+         * Publication generation alone is a logical history token, not a resource compatibility
+         * token. promoteWorldView() may advance it while retaining the exact descriptor resource
+         * base. Conversely, a metadata-only material publication can retain the descriptor number
+         * while replacing the material authority. Compare the complete descriptor-visible identity
+         * tuple so only view-only successors remain compatible.
          */
-        return capturedDescriptorGenerationIsStale(
-                capturedPublication.descriptorGeneration(),
-                currentPublication.descriptorGeneration()
-        );
+        return !capturedPublication.hasSameDescriptorResourceBase(currentPublication);
     }
 
     static boolean capturedDescriptorGenerationIsStale(
@@ -1583,6 +1598,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             RtDynamicTlasCache.Update update,
             long dynamicMaterialRevision
     ) {
+        dynamicTlasCache.validateCommitBound(update, publishedScene.descriptorGeneration());
         long nextDescriptorGeneration = Math.addExact(rayTracingPipeline.activeDescriptorGeneration(), 1L);
         RtScenePublication nextPublication = publishedScene.publishDynamic(
                 update,
@@ -1605,6 +1621,8 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         if (descriptorBinding.activeGeneration() != nextPublication.descriptorGeneration()) {
             throw new IllegalStateException("dynamic TLAS descriptor generation diverged from its publication");
         }
+        /* The descriptor is now visible; publication must advance before any fallible bookkeeping. */
+        publishedScene = nextPublication;
         dynamicTlasCache.commitBound(update, descriptorBinding.previousGeneration());
         worldTlasCache.commitBoundDynamicLane(
                 update.revision(),
@@ -1612,7 +1630,6 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 update.geometryRevision(),
                 update.activeInstances()
         );
-        publishedScene = nextPublication;
         diagnostics.edges().edge(
                 "dynamicTlasBound",
                 "revision=" + update.revision()
@@ -1673,13 +1690,18 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             RtDynamicTlasCache.Update update,
             boolean descriptorsCanBeUpdated
     ) {
-        if (publishedScene.worldTlas() == null || sceneBindState.hasPendingDynamic() || !descriptorsCanBeUpdated) {
+        if (publishedScene.worldTlas() == null
+                || sceneBindState.hasPendingDynamic()
+                || sceneBindState.hasPendingWorld()
+                || sceneBindState.hasPendingMaterial()
+                || !descriptorsCanBeUpdated) {
             diagnostics.edges().edgeOnce(
                     "dynamicTlasAtomicSubmitDeferred:" + update.revision(),
                     "dynamicTlasAtomicSubmitDeferred",
                     "revision=" + update.revision()
                             + ", boundWorld=" + (publishedScene.worldTlas() != null)
                             + ", pending=" + sceneBindState.hasPendingDynamic()
+                            + ", descriptorTransaction=" + sceneBindState.hasDescriptorTransaction()
                             + ", descriptors=" + descriptorsCanBeUpdated
             );
             return;
@@ -1722,7 +1744,10 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         RtSceneMaterialTable.PendingUpload upload = sceneMaterialTable.submitUploadAsync(
                 buildCommandContext,
                 snapshot,
-                rayTracingPipeline.canUpdateMaterialBuffersInPlace()
+                RtDescriptorTransactionPolicy.allowInPlaceMaterialUpload(
+                        publishedScene.worldTlas() != null,
+                        rayTracingPipeline.canUpdateMaterialBuffersInPlace()
+                )
         );
         if (upload == null) {
             diagnostics.edges().edgeOnce(
@@ -1763,6 +1788,9 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             discardPendingDynamicTlasBind(pending, "staleBasePublication");
             return;
         }
+        dynamicTlasCache.validateCommitBound(
+                pending.dynamicUpdate(), pending.basePublication().descriptorGeneration()
+        );
         if (!descriptorsCanBeUpdated) {
             diagnostics.edges().edgeOnce(
                     "dynamicTlasAtomicCompletionDeferred:" + pending.dynamicUpdate().revision(),
@@ -1780,6 +1808,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             );
             return;
         }
+        boolean descriptorBound = false;
         try {
             long nextDescriptorGeneration = Math.addExact(rayTracingPipeline.activeDescriptorGeneration(), 1L);
             /*
@@ -1810,6 +1839,9 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             if (binding.activeGeneration() != nextPublication.descriptorGeneration()) {
                 throw new IllegalStateException("dynamic TLAS descriptor generation diverged from its publication");
             }
+            descriptorBound = true;
+            /* From this point rollback would destroy resources referenced by the active descriptor. */
+            publishedScene = nextPublication;
             activated.commit(binding.previousGeneration());
             dynamicTlasCache.commitBound(pending.dynamicUpdate(), binding.previousGeneration());
             worldTlasCache.commitBoundDynamicLane(
@@ -1818,7 +1850,6 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                     pending.dynamicUpdate().geometryRevision(),
                     pending.dynamicUpdate().activeInstances()
             );
-            publishedScene = nextPublication;
             sceneBindState.clearPendingDynamic(pending);
             diagnostics.edges().edge(
                     "dynamicTlasAtomicBound",
@@ -1829,10 +1860,17 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             );
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             sceneBindState.clearPendingDynamic(pending);
-            try {
-                activated.rollback();
-            } catch (RuntimeException rollbackFailure) {
-                ex.addSuppressed(rollbackFailure);
+            if (!descriptorBound) {
+                try {
+                    activated.rollback();
+                } catch (RuntimeException rollbackFailure) {
+                    ex.addSuppressed(rollbackFailure);
+                }
+                try {
+                    dynamicTlasCache.discardUnbound(pending.dynamicUpdate());
+                } catch (RuntimeException discardFailure) {
+                    ex.addSuppressed(discardFailure);
+                }
             }
             throw ex;
         }
@@ -1885,7 +1923,25 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 continue;
             }
             SectionKey key = source.getKey();
+            recordedInteractiveReadyPresentTargets.remove(key);
+            recordedInteractiveReadyAbsentTargets.remove(key);
             SectionTriangleMesh mesh = plan.sectionMeshes().get(key);
+            boolean removed = plan.removedSections().contains(key);
+            SectionLifecycleFlightRecorder.record(
+                    SectionLifecycleFlightRecorder.STAGE_INTERACTIVE_TARGET_CAPTURED,
+                    SectionLifecycleFlightRecorder.SOURCE_BLOCK_MUTATION,
+                    mesh != null || removed
+                            ? SectionLifecycleFlightRecorder.OUTCOME_ACCEPTED
+                            : SectionLifecycleFlightRecorder.OUTCOME_RETRY_REQUIRED,
+                    key,
+                    0,
+                    batch.totalBlockMutationMarks(),
+                    plan.sectionContentRevisions().getOrDefault(key, -1L),
+                    -1L,
+                    source.getValue(),
+                    interactivePresentTargets.size() + interactiveAbsentTargets.size(),
+                    mesh == null ? -1L : mesh.triangleCount()
+            );
             if (mesh == null) {
                 continue;
             }
@@ -1922,6 +1978,33 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 interactiveAbsentTargets
         );
         if (ready) {
+            int pendingTargets = interactivePresentTargets.size() + interactiveAbsentTargets.size();
+            for (Map.Entry<SectionKey, Long> entry : interactivePresentTargets.entrySet()) {
+                Long recordedRevision = recordedInteractiveReadyPresentTargets.get(entry.getKey());
+                if (recordedRevision != null && recordedRevision.longValue() == entry.getValue()) {
+                    continue;
+                }
+                SectionLifecycleFlightRecorder.record(
+                        SectionLifecycleFlightRecorder.STAGE_INTERACTIVE_ACTIVE_READY,
+                        SectionLifecycleFlightRecorder.SOURCE_BLOCK_MUTATION,
+                        SectionLifecycleFlightRecorder.OUTCOME_ACCEPTED,
+                        entry.getKey(), 0, -1L, entry.getValue(), publishedScene.generation(),
+                        SceneUpdateBatch.SOURCE_BLOCK_MUTATION, pendingTargets, 1L
+                );
+                recordedInteractiveReadyPresentTargets.put(entry.getKey(), entry.getValue());
+            }
+            for (SectionKey key : interactiveAbsentTargets) {
+                if (!recordedInteractiveReadyAbsentTargets.add(key)) {
+                    continue;
+                }
+                SectionLifecycleFlightRecorder.record(
+                        SectionLifecycleFlightRecorder.STAGE_INTERACTIVE_ACTIVE_READY,
+                        SectionLifecycleFlightRecorder.SOURCE_BLOCK_MUTATION,
+                        SectionLifecycleFlightRecorder.OUTCOME_ACCEPTED,
+                        key, 0, -1L, -1L, publishedScene.generation(),
+                        SceneUpdateBatch.SOURCE_BLOCK_MUTATION, pendingTargets, 0L
+                );
+            }
             pendingInteractiveWorldSceneBindUrgency = true;
             pendingWorldTlasUrgencySource = "interactiveTerrainTargetsReady";
         }
@@ -1930,10 +2013,51 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
 
     private void settlePublishedInteractiveTerrainTargets() {
         Map<SectionKey, Long> boundContent = publishedScene.worldSectionContentRevisions();
-        interactivePresentTargets.entrySet().removeIf(entry ->
-                boundContent.getOrDefault(entry.getKey(), -1L) >= entry.getValue()
-        );
-        interactiveAbsentTargets.removeIf(key -> !publishedScene.worldSectionKeys().contains(key));
+        int pendingTargets = interactivePresentTargets.size() + interactiveAbsentTargets.size();
+        var presentIterator = interactivePresentTargets.entrySet().iterator();
+        while (presentIterator.hasNext()) {
+            Map.Entry<SectionKey, Long> entry = presentIterator.next();
+            if (boundContent.getOrDefault(entry.getKey(), -1L) < entry.getValue()) {
+                continue;
+            }
+            SectionLifecycleFlightRecorder.record(
+                    SectionLifecycleFlightRecorder.STAGE_INTERACTIVE_PRESENTED,
+                    SectionLifecycleFlightRecorder.SOURCE_BLOCK_MUTATION,
+                    SectionLifecycleFlightRecorder.OUTCOME_ACCEPTED,
+                    entry.getKey(),
+                    0,
+                    publishedScene.generation(),
+                    entry.getValue(),
+                    publishedScene.worldViewRevision(),
+                    SceneUpdateBatch.SOURCE_BLOCK_MUTATION,
+                    pendingTargets,
+                    publishedScene.worldSectionKeys().size()
+            );
+            recordedInteractiveReadyPresentTargets.remove(entry.getKey());
+            presentIterator.remove();
+        }
+        var absentIterator = interactiveAbsentTargets.iterator();
+        while (absentIterator.hasNext()) {
+            SectionKey key = absentIterator.next();
+            if (publishedScene.worldSectionKeys().contains(key)) {
+                continue;
+            }
+            SectionLifecycleFlightRecorder.record(
+                    SectionLifecycleFlightRecorder.STAGE_INTERACTIVE_PRESENTED,
+                    SectionLifecycleFlightRecorder.SOURCE_BLOCK_MUTATION,
+                    SectionLifecycleFlightRecorder.OUTCOME_ACCEPTED,
+                    key,
+                    0,
+                    publishedScene.generation(),
+                    -1L,
+                    publishedScene.worldViewRevision(),
+                    SceneUpdateBatch.SOURCE_BLOCK_MUTATION,
+                    pendingTargets,
+                    publishedScene.worldSectionKeys().size()
+            );
+            recordedInteractiveReadyAbsentTargets.remove(key);
+            absentIterator.remove();
+        }
         if (!hasPendingInteractiveTerrainTargets()) {
             pendingInteractiveWorldSceneBindUrgency = false;
         }
@@ -2310,6 +2434,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         rayTracingPipeline.dispatchFrameIfDue(
                 frameCommandContext,
                 causality,
+                publishedScene.snapshot(),
                 update.frameState(),
                 dispatchDynamicScene,
                 publishedScene.dynamicScene().revision(),
@@ -2407,7 +2532,9 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 !sceneBindState.hasPendingWorld()
                         || sceneBindState.pendingWorld().materialUpload().materialBuffersChanged(),
                 !sceneBindState.hasPendingMaterial()
-                        || sceneBindState.pendingMaterial().materialUpload().materialBuffersChanged()
+                        || sceneBindState.pendingMaterial().materialUpload().materialBuffersChanged(),
+                !sceneBindState.hasPendingDynamic()
+                        || sceneBindState.pendingDynamic().materialUpload().materialBuffersChanged()
         );
     }
 
@@ -2416,9 +2543,24 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             boolean pendingWorldUploadIsCopyOnWrite,
             boolean pendingMaterialUploadIsCopyOnWrite
     ) {
+        return descriptorGenerationCanDispatch(
+                hasBoundWorldScene,
+                pendingWorldUploadIsCopyOnWrite,
+                pendingMaterialUploadIsCopyOnWrite,
+                true
+        );
+    }
+
+    static boolean descriptorGenerationCanDispatch(
+            boolean hasBoundWorldScene,
+            boolean pendingWorldUploadIsCopyOnWrite,
+            boolean pendingMaterialUploadIsCopyOnWrite,
+            boolean pendingDynamicUploadIsCopyOnWrite
+    ) {
         return hasBoundWorldScene
                 && pendingWorldUploadIsCopyOnWrite
-                && pendingMaterialUploadIsCopyOnWrite;
+                && pendingMaterialUploadIsCopyOnWrite
+                && pendingDynamicUploadIsCopyOnWrite;
     }
 
     private void recordNativeDispatchDecision(RendererFrameUpdate update, String stage, String reason) {
@@ -2516,6 +2658,10 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         )) {
             worldTlasCache.discardUnboundWorldTlas(updatedWorldTlas, "frontCoverageIncomplete");
             coverageProtectedWorldSceneDiscards++;
+            return;
+        }
+        if (sceneBindState.hasPendingDynamic()) {
+            deferWorldSceneBind(updatedWorldTlas, "dynamicDescriptorBindPending");
             return;
         }
         if (isTransformOnlyWorldTlasUpdate(
@@ -2685,6 +2831,16 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             String bindReason,
             boolean urgentWorldSceneBind
     ) {
+        if (sceneBindState.hasPendingDynamic()) {
+            diagnostics.materials().materialBindDeferred(
+                    "worldScene",
+                    "dynamicDescriptorBindPending",
+                    updatedWorldTlas.materialSnapshot().revision(),
+                    updatedWorldTlas.materialSnapshot().textureSnapshot().revision()
+            );
+            deferWorldSceneBind(updatedWorldTlas, bindReason);
+            return;
+        }
         if (sceneBindState.hasPendingMaterial()) {
             diagnostics.materials().materialBindDeferred(
                     "worldScene",
@@ -2695,51 +2851,112 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             deferWorldSceneBind(updatedWorldTlas, bindReason);
             return;
         }
+        RtSceneMaterialTable.Snapshot targetMaterialSnapshot;
+        long targetDynamicMaterialRevision;
+        RtSceneMaterialTable.PendingUpload materialUpload;
         try {
-            RtSceneMaterialTable.PendingUpload materialUpload =
+            targetDynamicMaterialRevision = publishedScene.dynamicMaterialRevision() >= 0L
+                    ? publishedScene.dynamicMaterialRevision()
+                    : updatedWorldTlas.dynamicMaterialRevision();
+            targetMaterialSnapshot =
+                    worldTlasCache.rebaseWorldMaterialSnapshot(
+                            updatedWorldTlas,
+                            publishedScene.materialSnapshot(),
+                            publishedScene.terrainMaterialCount(),
+                            publishedScene.dynamicMaterialRevision()
+                    );
+            materialUpload =
                     sceneMaterialTable.submitUploadAsync(
                             buildCommandContext,
-                            updatedWorldTlas.materialSnapshot(),
-                            rayTracingPipeline.canUpdateMaterialBuffersInPlace()
+                            targetMaterialSnapshot,
+                            RtDescriptorTransactionPolicy.allowInPlaceMaterialUpload(
+                                    publishedScene.worldTlas() != null,
+                                    rayTracingPipeline.canUpdateMaterialBuffersInPlace()
+                            )
                     );
-            if (materialUpload == null) {
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            worldTlasCache.rollbackUnboundWorldTlas(updatedWorldTlas, ex);
+            recordWorldSceneMaterialFailure(updatedWorldTlas, "submitWorldSceneMaterialUpload", ex);
+            throw ex;
+        }
+
+        if (materialUpload == null) {
+            try {
                 diagnostics.materials().materialOnlyDecision(
                         "worldSceneUploadDeduplicated",
                         publishedScene.materialSnapshot().revision(),
-                        updatedWorldTlas.materialSnapshot().revision(),
+                        targetMaterialSnapshot.revision(),
                         publishedScene.materialSnapshot().textureSnapshot().revision(),
-                        updatedWorldTlas.materialSnapshot().textureSnapshot().revision()
+                        targetMaterialSnapshot.textureSnapshot().revision()
                 );
-                bindWorldSceneDescriptors(updatedWorldTlas, false, bindReason);
-                if (urgentWorldSceneBind) {
-                    pendingInteractiveWorldSceneBindUrgency = false;
-                }
-                return;
+            } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+                worldTlasCache.rollbackUnboundWorldTlas(updatedWorldTlas, ex);
+                recordWorldSceneMaterialFailure(updatedWorldTlas, "deduplicatedWorldScenePreflight", ex);
+                throw ex;
             }
-            replacePendingWorldSceneBind(
-                    new PendingWorldSceneBind(updatedWorldTlas, materialUpload, bindReason, urgentWorldSceneBind),
-                    "replacedByNewWorldScene"
+            /* This method owns rollback on pre-commit failure and forbids it after visibility. */
+            bindWorldSceneDescriptors(
+                    updatedWorldTlas,
+                    targetMaterialSnapshot,
+                    targetDynamicMaterialRevision,
+                    false,
+                    bindReason
             );
             if (urgentWorldSceneBind) {
                 pendingInteractiveWorldSceneBindUrgency = false;
             }
-            asyncSceneBindSubmissions++;
+            return;
+        }
+
+        try {
+            PendingWorldSceneBind pending = new PendingWorldSceneBind(
+                    publishedScene,
+                    updatedWorldTlas,
+                    targetMaterialSnapshot,
+                    targetDynamicMaterialRevision,
+                    materialUpload,
+                    bindReason,
+                    urgentWorldSceneBind
+            );
+            /* Emit fallible telemetry before transferring ownership into the descriptor state. */
             diagnostics.edges().edge(
                     "materialUploadSubmitted",
                     "worldTlasRevision=" + updatedWorldTlas.revision()
-                            + ", materialRevision=" + updatedWorldTlas.materialSnapshot().revision()
-                            + ", textureRevision=" + updatedWorldTlas.materialSnapshot().textureSnapshot().revision()
+                            + ", materialRevision=" + targetMaterialSnapshot.revision()
+                            + ", textureRevision=" + targetMaterialSnapshot.textureSnapshot().revision()
                             + ", instances=" + updatedWorldTlas.instanceCount()
             );
+            replacePendingWorldSceneBind(pending, "replacedByNewWorldScene");
+            if (urgentWorldSceneBind) {
+                pendingInteractiveWorldSceneBindUrgency = false;
+            }
+            asyncSceneBindSubmissions++;
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
-            diagnostics.materials().materialFailure(
-                    "submitWorldSceneMaterialUpload",
-                    updatedWorldTlas.materialSnapshot().revision(),
-                    updatedWorldTlas.materialSnapshot().textureSnapshot().revision(),
-                    ex.getClass().getSimpleName()
-            );
+            try {
+                materialUpload.close();
+            } catch (RuntimeException closeFailure) {
+                ex.addSuppressed(closeFailure);
+            }
             worldTlasCache.rollbackUnboundWorldTlas(updatedWorldTlas, ex);
+            recordWorldSceneMaterialFailure(updatedWorldTlas, "publishPendingWorldSceneBind", ex);
             throw ex;
+        }
+    }
+
+    private void recordWorldSceneMaterialFailure(
+            RtWorldTlasCache.WorldTlasUpdate update,
+            String stage,
+            Throwable failure
+    ) {
+        try {
+            diagnostics.materials().materialFailure(
+                    stage,
+                    update.materialSnapshot().revision(),
+                    update.materialSnapshot().textureSnapshot().revision(),
+                    failure.getClass().getSimpleName()
+            );
+        } catch (RuntimeException | LinkageError | OutOfMemoryError diagnosticFailure) {
+            failure.addSuppressed(diagnosticFailure);
         }
     }
 
@@ -2749,6 +2966,15 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             RendererFrameCausality causality
     ) {
         Objects.requireNonNull(update, "update");
+        if (sceneBindState.hasPendingDynamic()) {
+            diagnostics.materials().materialBindDeferred(
+                    "materialOnly",
+                    "dynamicDescriptorBindPending",
+                    publishedScene.materialSnapshot().revision(),
+                    publishedScene.materialSnapshot().textureSnapshot().revision()
+            );
+            return;
+        }
         if (sceneBindState.hasPendingMaterial()) {
             diagnostics.materials().materialBindDeferred(
                     "materialOnly",
@@ -2842,7 +3068,10 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 sceneMaterialTable.submitUploadAsync(
                         buildCommandContext,
                         nextMaterialSnapshot,
-                        allowInPlaceMaterialUpdate
+                        RtDescriptorTransactionPolicy.allowInPlaceMaterialUpload(
+                                publishedScene.worldTlas() != null,
+                                allowInPlaceMaterialUpdate
+                        )
                 );
         if (materialUpload == null) {
             diagnostics.materials().materialOnlyDecision(
@@ -2864,6 +3093,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             return;
         }
         sceneBindState.publishPendingMaterial(new PendingMaterialOnlyBind(
+                publishedScene,
                 nextMaterialSnapshot,
                 materialUpload,
                 sectionMaterialRevision,
@@ -2956,7 +3186,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                 publishedScene.worldSectionKeys(),
                 publishedScene.materialSnapshot()
         )) {
-            if (sceneBindState.hasPendingMaterial()) {
+            if (sceneBindState.hasDescriptorTransaction()) {
                 asyncSceneBindDescriptorDeferrals++;
                 return;
             }
@@ -2965,9 +3195,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             bindTransformOnlyWorldScene(deferred.worldTlasUpdate());
             return;
         }
-        if (!worldSceneDescriptorsCanBeUpdated
-                || sceneBindState.hasPendingWorld()
-                || sceneBindState.hasPendingMaterial()) {
+        if (!worldSceneDescriptorsCanBeUpdated || sceneBindState.hasDescriptorTransaction()) {
             asyncSceneBindDescriptorDeferrals++;
             return;
         }
@@ -3021,13 +3249,13 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         if (descriptorBinding.activeGeneration() != nextPublication.descriptorGeneration()) {
             throw new IllegalStateException("transform-only descriptor generation diverged from its publication");
         }
+        publishedScene = nextPublication;
         worldTlasCache.commitBoundWorldTlas(
                 updatedWorldTlas,
                 RtSceneReadiness.READY_REASON,
                 descriptorBinding.previousGeneration()
         );
         rememberBoundCoverageContractionAuthorization(updatedWorldTlas);
-        publishedScene = nextPublication;
         recordBoundWorldTlas(updatedWorldTlas);
         maybeLogWorldTlasBound(
                 updatedWorldTlas.revision(),
@@ -3069,13 +3297,17 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         if (pending == null) {
             return;
         }
+        if (capturedPublicationIsStale(pending.basePublication(), publishedScene)) {
+            discardPendingWorldSceneBind(pending, "staleBasePublication");
+            return;
+        }
         if (!worldSceneDescriptorsCanBeUpdated) {
             asyncSceneBindDescriptorDeferrals++;
             diagnostics.materials().materialBindDeferred(
                     "worldScene",
                     "descriptorGenerationBusy",
-                    pending.worldTlasUpdate().materialSnapshot().revision(),
-                    pending.worldTlasUpdate().materialSnapshot().textureSnapshot().revision()
+                    pending.materialSnapshot().revision(),
+                    pending.materialSnapshot().textureSnapshot().revision()
             );
             return;
         }
@@ -3088,21 +3320,29 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                     "materialUploadNotReady:" + pending.worldTlasUpdate().revision(),
                     "materialUploadPollNotReady",
                     "worldTlasRevision=" + pending.worldTlasUpdate().revision()
-                            + ", materialRevision=" + pending.worldTlasUpdate().materialSnapshot().revision()
+                            + ", materialRevision=" + pending.materialSnapshot().revision()
                             + ", pollsNotReady=" + asyncSceneBindPollsNotReady
             );
             diagnostics.materials().materialUploadAwaiting(
                     "worldScene",
-                    pending.worldTlasUpdate().materialSnapshot().revision(),
-                    pending.worldTlasUpdate().materialSnapshot().textureSnapshot().revision()
+                    pending.materialSnapshot().revision(),
+                    pending.materialSnapshot().textureSnapshot().revision()
             );
             return;
         }
 
+        boolean descriptorBound = false;
         try {
             long nextDescriptorGeneration = Math.addExact(rayTracingPipeline.activeDescriptorGeneration(), 1L);
+            worldTlasCache.validateCommitBoundWorldTlas(
+                    pending.worldTlasUpdate(),
+                    pending.bindReason(update),
+                    rayTracingPipeline.activeDescriptorGeneration()
+            );
             RtScenePublication nextPublication = publishedScene.publishWorld(
                     pending.worldTlasUpdate(),
+                    pending.materialSnapshot(),
+                    pending.dynamicMaterialRevision(),
                     nextDescriptorGeneration,
                     RtScenePublication.Reason.WORLD_TLAS,
                     pending.worldTlasUpdate().causality()
@@ -3120,6 +3360,9 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             if (descriptorBinding.activeGeneration() != nextPublication.descriptorGeneration()) {
                 throw new IllegalStateException("world TLAS descriptor generation diverged from its publication");
             }
+            descriptorBound = true;
+            /* Descriptor activation is the irreversible resource/publication boundary. */
+            publishedScene = nextPublication;
             activatedUpload.commit(descriptorBinding.previousGeneration());
             worldTlasCache.commitBoundWorldTlas(
                     pending.worldTlasUpdate(),
@@ -3127,14 +3370,13 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                     descriptorBinding.previousGeneration()
             );
             rememberBoundCoverageContractionAuthorization(pending.worldTlasUpdate());
-            publishedScene = nextPublication;
             settlePublishedInteractiveTerrainTargets();
             sceneBindState.clearPendingWorld(pending);
             asyncSceneBindCompletions++;
             diagnostics.edges().edge(
                     "worldSceneBound",
                     "worldTlasRevision=" + pending.worldTlasUpdate().revision()
-                            + ", materialRevision=" + pending.worldTlasUpdate().materialSnapshot().revision()
+                            + ", materialRevision=" + pending.materialSnapshot().revision()
                             + ", descriptorGeneration=" + descriptorBinding.activeGeneration()
                             + ", sections=" + publishedScene.worldSectionKeys().size()
             );
@@ -3148,16 +3390,18 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             sceneBindState.clearPendingWorld(pending);
             diagnostics.materials().materialFailure(
                     "completePendingWorldSceneBind",
-                    pending.worldTlasUpdate().materialSnapshot().revision(),
-                    pending.worldTlasUpdate().materialSnapshot().textureSnapshot().revision(),
+                    pending.materialSnapshot().revision(),
+                    pending.materialSnapshot().textureSnapshot().revision(),
                     ex.getClass().getSimpleName()
             );
-            try {
-                activatedUpload.rollback();
-            } catch (RuntimeException rollbackFailure) {
-                ex.addSuppressed(rollbackFailure);
+            if (!descriptorBound) {
+                try {
+                    activatedUpload.rollback();
+                } catch (RuntimeException rollbackFailure) {
+                    ex.addSuppressed(rollbackFailure);
+                }
+                worldTlasCache.rollbackUnboundWorldTlas(pending.worldTlasUpdate(), ex);
             }
-            worldTlasCache.rollbackUnboundWorldTlas(pending.worldTlasUpdate(), ex);
             throw ex;
         }
     }
@@ -3171,6 +3415,10 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         if (pending == null) {
             return false;
         }
+        if (capturedPublicationIsStale(pending.basePublication(), publishedScene)) {
+            discardPendingMaterialOnlyBind(pending, "staleBasePublication");
+            return false;
+        }
         if (!worldSceneDescriptorsCanBeUpdated) {
             asyncMaterialOnlyDescriptorDeferrals++;
             diagnostics.materials().materialBindDeferred(
@@ -3182,6 +3430,21 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             return false;
         }
 
+        boolean materialBuffersChanged = pending.materialUpload().materialBuffersChanged();
+        if (materialBuffersChanged && publishedScene.worldTlas() == null) {
+            throw new IllegalStateException("cannot refresh material descriptors before a world TLAS is bound");
+        }
+        long nextDescriptorGeneration = materialBuffersChanged
+                ? Math.addExact(rayTracingPipeline.activeDescriptorGeneration(), 1L)
+                : rayTracingPipeline.activeDescriptorGeneration();
+        RtScenePublication nextPublication = publishedScene.publishMaterial(
+                pending.materialSnapshot(),
+                pending.sectionMaterialRevision(),
+                pending.dynamicMaterialRevision(),
+                nextDescriptorGeneration,
+                RtScenePublication.Reason.MATERIAL_ONLY,
+                pending.causality()
+        );
         RtSceneMaterialTable.ActivatedUpload activatedUpload =
                 sceneMaterialTable.activateUploadIfReady(pending.materialUpload());
         if (activatedUpload == null) {
@@ -3194,13 +3457,10 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             return false;
         }
 
+        boolean publicationVisible = false;
         try {
             long retiredDescriptorGeneration = 0L;
-            long nextDescriptorGeneration = rayTracingPipeline.activeDescriptorGeneration();
-            if (activatedUpload.materialBuffersChanged()) {
-                if (publishedScene.worldTlas() == null) {
-                    throw new IllegalStateException("cannot refresh material descriptors before a world TLAS is bound");
-                }
+            if (materialBuffersChanged) {
                 RtRayTracingPipeline.DescriptorGenerationBinding descriptorBinding =
                         rayTracingPipeline.bindWorldScene(
                                 publishedScene.worldTlas(),
@@ -3213,18 +3473,17 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                     throw new IllegalStateException("material bind did not advance the descriptor generation");
                 }
                 retiredDescriptorGeneration = descriptorBinding.previousGeneration();
-                nextDescriptorGeneration = descriptorBinding.activeGeneration();
+                if (descriptorBinding.activeGeneration() != nextPublication.descriptorGeneration()) {
+                    throw new IllegalStateException("material descriptor generation diverged from its publication");
+                }
             }
-            RtScenePublication nextPublication = publishedScene.publishMaterial(
-                    pending.materialSnapshot(),
-                    pending.sectionMaterialRevision(),
-                    pending.dynamicMaterialRevision(),
-                    nextDescriptorGeneration,
-                    RtScenePublication.Reason.MATERIAL_ONLY,
-                    pending.causality()
-            );
-            activatedUpload.commit(retiredDescriptorGeneration);
+            /*
+             * An in-place upload is already visible to the next dispatch; a COW upload becomes
+             * visible at descriptor bind. Neither case may be rolled back after this publication.
+             */
             publishedScene = nextPublication;
+            publicationVisible = true;
+            activatedUpload.commit(retiredDescriptorGeneration);
             sceneBindState.clearPendingMaterial(pending);
             if (pendingInteractiveWorldSceneBindUrgency
                     && materialOnlyBindSettlesInteractiveUrgency(
@@ -3253,10 +3512,12 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
                     pending.materialSnapshot().textureSnapshot().revision(),
                     ex.getClass().getSimpleName()
             );
-            try {
-                activatedUpload.rollback();
-            } catch (RuntimeException rollbackFailure) {
-                ex.addSuppressed(rollbackFailure);
+            if (!publicationVisible) {
+                try {
+                    activatedUpload.rollback();
+                } catch (RuntimeException rollbackFailure) {
+                    ex.addSuppressed(rollbackFailure);
+                }
             }
             throw ex;
         }
@@ -3283,39 +3544,58 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
 
     private void bindWorldSceneDescriptors(
             RtWorldTlasCache.WorldTlasUpdate updatedWorldTlas,
+            RtSceneMaterialTable.Snapshot materialSnapshot,
+            long dynamicMaterialRevision,
             boolean materialBuffersChanged,
             String bindReason
     ) {
-        long nextDescriptorGeneration = Math.addExact(rayTracingPipeline.activeDescriptorGeneration(), 1L);
-        RtScenePublication nextPublication = publishedScene.publishWorld(
-                updatedWorldTlas,
-                nextDescriptorGeneration,
-                RtScenePublication.Reason.WORLD_TLAS,
-                updatedWorldTlas.causality()
-        );
-        RtRayTracingPipeline.DescriptorGenerationBinding descriptorBinding = rayTracingPipeline.bindWorldScene(
-                updatedWorldTlas.topLevelAccelerationStructure(),
-                publishedScene.dynamicTlas(),
-                sceneMaterialTable,
-                updatedWorldTlas.terrainMaterialCount(),
-                materialBuffersChanged
-        );
-        if (!descriptorBinding.advanced()) {
-            throw new IllegalStateException("world TLAS bind did not advance the descriptor generation");
+        boolean descriptorBound = false;
+        try {
+            long previousDescriptorGeneration = rayTracingPipeline.activeDescriptorGeneration();
+            long nextDescriptorGeneration = Math.addExact(previousDescriptorGeneration, 1L);
+            worldTlasCache.validateCommitBoundWorldTlas(
+                    updatedWorldTlas,
+                    bindReason,
+                    previousDescriptorGeneration
+            );
+            RtScenePublication nextPublication = publishedScene.publishWorld(
+                    updatedWorldTlas,
+                    materialSnapshot,
+                    dynamicMaterialRevision,
+                    nextDescriptorGeneration,
+                    RtScenePublication.Reason.WORLD_TLAS,
+                    updatedWorldTlas.causality()
+            );
+            RtRayTracingPipeline.DescriptorGenerationBinding descriptorBinding = rayTracingPipeline.bindWorldScene(
+                    updatedWorldTlas.topLevelAccelerationStructure(),
+                    publishedScene.dynamicTlas(),
+                    sceneMaterialTable,
+                    updatedWorldTlas.terrainMaterialCount(),
+                    materialBuffersChanged
+            );
+            if (!descriptorBinding.advanced()) {
+                throw new IllegalStateException("world TLAS bind did not advance the descriptor generation");
+            }
+            if (descriptorBinding.activeGeneration() != nextPublication.descriptorGeneration()) {
+                throw new IllegalStateException("world TLAS descriptor generation diverged from its publication");
+            }
+            descriptorBound = true;
+            publishedScene = nextPublication;
+            worldTlasCache.commitBoundWorldTlas(
+                    updatedWorldTlas,
+                    bindReason,
+                    descriptorBinding.previousGeneration()
+            );
+            rememberBoundCoverageContractionAuthorization(updatedWorldTlas);
+            settlePublishedInteractiveTerrainTargets();
+            recordBoundWorldTlas(updatedWorldTlas);
+            maybeLogWorldTlasBound(updatedWorldTlas.revision(), updatedWorldTlas.instanceCount(), bindReason);
+        } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
+            if (!descriptorBound) {
+                worldTlasCache.rollbackUnboundWorldTlas(updatedWorldTlas, ex);
+            }
+            throw ex;
         }
-        if (descriptorBinding.activeGeneration() != nextPublication.descriptorGeneration()) {
-            throw new IllegalStateException("world TLAS descriptor generation diverged from its publication");
-        }
-        worldTlasCache.commitBoundWorldTlas(
-                updatedWorldTlas,
-                bindReason,
-                descriptorBinding.previousGeneration()
-        );
-        rememberBoundCoverageContractionAuthorization(updatedWorldTlas);
-        publishedScene = nextPublication;
-        settlePublishedInteractiveTerrainTargets();
-        recordBoundWorldTlas(updatedWorldTlas);
-        maybeLogWorldTlasBound(updatedWorldTlas.revision(), updatedWorldTlas.instanceCount(), bindReason);
     }
 
     private void recordBoundWorldTlas(RtWorldTlasCache.WorldTlasUpdate updatedWorldTlas) {
@@ -3386,18 +3666,62 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
     }
 
     private void replacePendingWorldSceneBind(PendingWorldSceneBind replacement, String reason) {
-        PendingWorldSceneBind previous = sceneBindState.replacePendingWorld(replacement);
-        if (previous == null) {
-            return;
+        Objects.requireNonNull(replacement, "replacement");
+        PendingWorldSceneBind previous = sceneBindState.takePendingWorld();
+        if (previous != null) {
+            asyncSceneBindReplacements++;
+            RuntimeException failure = null;
+            try {
+                previous.close();
+            } catch (RuntimeException closeFailure) {
+                failure = closeFailure;
+            }
+            try {
+                worldTlasCache.discardUnboundWorldTlas(previous.worldTlasUpdate(), reason);
+            } catch (RuntimeException discardFailure) {
+                if (failure == null) {
+                    failure = discardFailure;
+                } else {
+                    failure.addSuppressed(discardFailure);
+                }
+            }
+            if (failure != null) {
+                throw failure;
+            }
         }
-        asyncSceneBindReplacements++;
+        /* Ownership transfers only after the superseded transaction is fully retired. */
+        sceneBindState.replacePendingWorld(replacement);
+    }
+
+    private void discardPendingWorldSceneBind(PendingWorldSceneBind pending, String reason) {
+        Objects.requireNonNull(pending, "pending");
+        Objects.requireNonNull(reason, "reason");
+        sceneBindState.clearPendingWorld(pending);
+        RuntimeException failure = null;
         try {
-            previous.close();
-        } catch (RuntimeException ex) {
-            worldTlasCache.rollbackUnboundWorldTlas(previous.worldTlasUpdate(), ex);
-            throw ex;
+            pending.close();
+        } catch (RuntimeException closeFailure) {
+            failure = closeFailure;
         }
-        worldTlasCache.discardUnboundWorldTlas(previous.worldTlasUpdate(), reason);
+        try {
+            worldTlasCache.discardUnboundWorldTlas(pending.worldTlasUpdate(), reason);
+        } catch (RuntimeException discardFailure) {
+            if (failure == null) {
+                failure = discardFailure;
+            } else {
+                failure.addSuppressed(discardFailure);
+            }
+        }
+        diagnostics.edges().edge(
+                "worldSceneBindDiscarded",
+                "worldTlasRevision=" + pending.worldTlasUpdate().revision()
+                        + ", basePublication=" + pending.basePublication().generation()
+                        + ", currentPublication=" + publishedScene.generation()
+                        + ", reason=" + reason
+        );
+        if (failure != null) {
+            throw failure;
+        }
     }
 
     private long protectedSectionRevision() {
@@ -3473,6 +3797,20 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             return;
         }
         pending.close();
+    }
+
+    private void discardPendingMaterialOnlyBind(PendingMaterialOnlyBind pending, String reason) {
+        Objects.requireNonNull(pending, "pending");
+        Objects.requireNonNull(reason, "reason");
+        sceneBindState.clearPendingMaterial(pending);
+        pending.close();
+        diagnostics.edges().edge(
+                "materialOnlyBindDiscarded",
+                "materialRevision=" + pending.materialSnapshot().revision()
+                        + ", basePublication=" + pending.basePublication().generation()
+                        + ", currentPublication=" + publishedScene.generation()
+                        + ", reason=" + reason
+        );
     }
 
     private void closePendingDynamicTlasBind() {

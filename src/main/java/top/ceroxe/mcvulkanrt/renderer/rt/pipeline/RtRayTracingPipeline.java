@@ -850,11 +850,21 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         pollPendingFrameSubmissionsForActiveFrame();
         long previousDescriptorGeneration = activeDescriptorGeneration;
         long nextDescriptorGeneration = Math.addExact(previousDescriptorGeneration, 1L);
+        DescriptorGenerationBinding binding = new DescriptorGenerationBinding(
+                previousDescriptorGeneration,
+                nextDescriptorGeneration,
+                true
+        );
+        /*
+         * The assignments below are the descriptor-visible commit point. Construct every value
+         * that can validate or allocate before crossing it, so an exception can never leave a new
+         * resource generation active while the caller still believes rollback is safe.
+         */
         boundTopLevelAccelerationStructure = topLevelAccelerationStructure.handle();
         boundSceneMaterialTable = sceneMaterialTable;
         boundTerrainMaterialCount = terrainMaterialCount;
         activeDescriptorGeneration = nextDescriptorGeneration;
-        return new DescriptorGenerationBinding(previousDescriptorGeneration, nextDescriptorGeneration, true);
+        return binding;
     }
 
     public synchronized DescriptorGenerationBinding bindWorldScene(
@@ -880,11 +890,11 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         pollPendingFrameSubmissionsForActiveFrame();
         long previousDescriptorGeneration = activeDescriptorGeneration;
         long nextDescriptorGeneration = Math.addExact(previousDescriptorGeneration, 1L);
-        boundTopLevelAccelerationStructure = topLevelAccelerationStructure.handle();
-        boundDynamicTopLevelAccelerationStructure = dynamicTopLevelAccelerationStructure.handle();
-        boundSceneMaterialTable = sceneMaterialTable;
-        boundTerrainMaterialCount = terrainMaterialCount;
-        activeDescriptorGeneration = nextDescriptorGeneration;
+        DescriptorGenerationBinding binding = new DescriptorGenerationBinding(
+                previousDescriptorGeneration,
+                nextDescriptorGeneration,
+                true
+        );
         diagnostics.materials().descriptorGenerationBound(
                 "worldScene",
                 previousDescriptorGeneration,
@@ -896,11 +906,12 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 sceneMaterialTable.textureRecordBufferBytes(),
                 sceneMaterialTable.texturePixelBufferBytes()
         );
-        return new DescriptorGenerationBinding(
-                previousDescriptorGeneration,
-                nextDescriptorGeneration,
-                true
-        );
+        boundTopLevelAccelerationStructure = topLevelAccelerationStructure.handle();
+        boundDynamicTopLevelAccelerationStructure = dynamicTopLevelAccelerationStructure.handle();
+        boundSceneMaterialTable = sceneMaterialTable;
+        boundTerrainMaterialCount = terrainMaterialCount;
+        activeDescriptorGeneration = nextDescriptorGeneration;
+        return binding;
     }
 
     public synchronized DescriptorGenerationBinding bindWorldSceneLazily(
@@ -920,11 +931,16 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         }
         long previousDescriptorGeneration = activeDescriptorGeneration;
         long nextDescriptorGeneration = Math.addExact(previousDescriptorGeneration, 1L);
+        DescriptorGenerationBinding binding = new DescriptorGenerationBinding(
+                previousDescriptorGeneration,
+                nextDescriptorGeneration,
+                true
+        );
         boundTopLevelAccelerationStructure = topLevelAccelerationStructure.handle();
         boundSceneMaterialTable = sceneMaterialTable;
         boundTerrainMaterialCount = terrainMaterialCount;
         activeDescriptorGeneration = nextDescriptorGeneration;
-        return new DescriptorGenerationBinding(previousDescriptorGeneration, nextDescriptorGeneration, true);
+        return binding;
     }
 
     public synchronized DescriptorGenerationBinding bindWorldSceneLazily(
@@ -948,11 +964,11 @@ public final class RtRayTracingPipeline implements AutoCloseable {
 
         long previousDescriptorGeneration = activeDescriptorGeneration;
         long nextDescriptorGeneration = Math.addExact(previousDescriptorGeneration, 1L);
-        boundTopLevelAccelerationStructure = topLevelAccelerationStructure.handle();
-        boundDynamicTopLevelAccelerationStructure = dynamicTopLevelAccelerationStructure.handle();
-        boundSceneMaterialTable = sceneMaterialTable;
-        boundTerrainMaterialCount = terrainMaterialCount;
-        activeDescriptorGeneration = nextDescriptorGeneration;
+        DescriptorGenerationBinding binding = new DescriptorGenerationBinding(
+                previousDescriptorGeneration,
+                nextDescriptorGeneration,
+                true
+        );
         diagnostics.materials().descriptorGenerationBound(
                 "worldSceneLazy",
                 previousDescriptorGeneration,
@@ -964,11 +980,12 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 sceneMaterialTable.textureRecordBufferBytes(),
                 sceneMaterialTable.texturePixelBufferBytes()
         );
-        return new DescriptorGenerationBinding(
-                previousDescriptorGeneration,
-                nextDescriptorGeneration,
-                true
-        );
+        boundTopLevelAccelerationStructure = topLevelAccelerationStructure.handle();
+        boundDynamicTopLevelAccelerationStructure = dynamicTopLevelAccelerationStructure.handle();
+        boundSceneMaterialTable = sceneMaterialTable;
+        boundTerrainMaterialCount = terrainMaterialCount;
+        activeDescriptorGeneration = nextDescriptorGeneration;
+        return binding;
     }
 
 
@@ -1041,6 +1058,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     public synchronized RtFrameSnapshot dispatchFrameIfDue(
             RtCommandContext commandContext,
             RendererFrameCausality causality,
+            RtCore.ScenePublicationState scenePublicationState,
             RendererFrameState frameState,
             DynamicRenderScene dynamicScene,
             long boundTlasDynamicSceneRevision,
@@ -1051,6 +1069,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     ) {
         Objects.requireNonNull(commandContext, "commandContext");
         Objects.requireNonNull(causality, "causality");
+        Objects.requireNonNull(scenePublicationState, "scenePublicationState");
         Objects.requireNonNull(frameState, "frameState");
         Objects.requireNonNull(dynamicScene, "dynamicScene");
         if (boundTlasDynamicSceneRevision < 0L) {
@@ -1064,6 +1083,17 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             );
         }
         Objects.requireNonNull(boundViewState, "boundViewState");
+        if (!scenePublicationState.available()
+                || scenePublicationState.descriptorGeneration() != activeDescriptorGeneration
+                || scenePublicationState.worldTlasRevision() < 0L
+                || scenePublicationState.materialRevision() < 0L
+                || scenePublicationState.sectionCount() != boundSectionKeys.size()
+                || scenePublicationState.viewRevision() != boundViewState.revision()
+                || scenePublicationState.dynamicSceneRevision() != boundTlasDynamicSceneRevision) {
+            throw new IllegalArgumentException(
+                    "frame dispatch publication proof does not match active descriptor-visible scene"
+            );
+        }
         if (closed) {
             throw new IllegalStateException("ray tracing pipeline is already closed");
         }
@@ -1363,6 +1393,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 dispatchFrameSlot,
                 frameState.sequence(),
                 causality,
+                scenePublicationState,
                 boundSectionKeys,
                 boundSectionContentRevisions,
                 boundViewState,
@@ -2469,7 +2500,8 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 pending.sectionKeys,
                 pending.viewState,
                 pending.sectionContentRevisions,
-                pending.causality
+                pending.causality,
+                pending.scenePublicationState
         );
         replaceLatestSharedFrameSignalSemaphore(pending.signalSemaphore());
         diagnostics.causality().firstFrontFrame(
@@ -2497,6 +2529,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                     pending.frameStateSequence(),
                     pending.dynamicSceneRevision(),
                     pending.boundTlasDynamicSceneRevision(),
+                    pending.scenePublicationState,
                     RtSceneMaterialTable.missRgba8()
             );
         }
@@ -5824,6 +5857,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         private final VulkanWin32ExternalSemaphoreProbe.ExportedSemaphore signalSemaphore;
         private final long submittedNanos;
         private final long observedFrameStatesAtSubmit;
+        private final RtCore.ScenePublicationState scenePublicationState;
         private final long descriptorGeneration;
         private final long dynamicSceneRevision;
         private final long boundTlasDynamicSceneRevision;
@@ -5834,6 +5868,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 FrameSlot frameSlot,
                 long frameStateSequence,
                 RendererFrameCausality causality,
+                RtCore.ScenePublicationState scenePublicationState,
                 PackedSectionMembership sectionKeys,
                 SectionRevisionSnapshot sectionContentRevisions,
                 RendererViewState viewState,
@@ -5859,6 +5894,10 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             if (causality.frameSequence() != frameStateSequence) {
                 throw new IllegalArgumentException("pending frame causality must match its frame sequence");
             }
+            this.scenePublicationState = Objects.requireNonNull(
+                    scenePublicationState,
+                    "scenePublicationState"
+            );
             this.sectionKeys = Objects.requireNonNull(sectionKeys, "sectionKeys");
             this.sectionContentRevisions = Objects.requireNonNull(
                     sectionContentRevisions,
@@ -5897,6 +5936,15 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 throw new IllegalArgumentException("pending frame descriptorGeneration must be positive");
             }
             this.descriptorGeneration = descriptorGeneration;
+            if (!this.scenePublicationState.available()
+                    || this.scenePublicationState.descriptorGeneration() != descriptorGeneration
+                    || this.scenePublicationState.sectionCount() != this.sectionKeys.size()
+                    || this.scenePublicationState.viewRevision() != this.viewState.revision()
+                    || this.scenePublicationState.dynamicSceneRevision() != boundTlasDynamicSceneRevision) {
+                throw new IllegalArgumentException(
+                        "pending frame publication proof must match descriptor and frozen coverage"
+                );
+            }
             if (dynamicSceneRevision < 0L) {
                 throw new IllegalArgumentException("pending frame dynamicSceneRevision must not be negative");
             }

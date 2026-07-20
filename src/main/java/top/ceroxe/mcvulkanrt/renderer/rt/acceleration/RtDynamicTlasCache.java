@@ -301,13 +301,7 @@ public final class RtDynamicTlasCache implements AutoCloseable {
     }
 
     public synchronized void commitBound(Update update, long retiredDescriptorGeneration) {
-        Objects.requireNonNull(update, "update");
-        if (candidate != update) {
-            throw new IllegalStateException("cannot bind dynamic TLAS update that is not awaiting descriptor ownership");
-        }
-        if (update.previous() != active) {
-            throw new IllegalStateException("cannot bind dynamic TLAS candidate built from a stale active generation");
-        }
+        validateCommitBound(update, retiredDescriptorGeneration);
         active = update.topLevelAccelerationStructure();
         capacity = update.capacity();
         builtRevision = update.revision();
@@ -318,6 +312,19 @@ public final class RtDynamicTlasCache implements AutoCloseable {
         candidate = null;
         if (update.previous() != null) {
             retired.add(new Retired(update.previous(), retiredDescriptorGeneration));
+        }
+    }
+
+    public synchronized void validateCommitBound(Update update, long retiredDescriptorGeneration) {
+        Objects.requireNonNull(update, "update");
+        if (candidate != update) {
+            throw new IllegalStateException("cannot bind dynamic TLAS update that is not awaiting descriptor ownership");
+        }
+        if (update.previous() != active) {
+            throw new IllegalStateException("cannot bind dynamic TLAS candidate built from a stale active generation");
+        }
+        if (retiredDescriptorGeneration < 0L) {
+            throw new IllegalArgumentException("retired descriptor generation must not be negative");
         }
     }
 

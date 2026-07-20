@@ -4,6 +4,7 @@ import java.util.HashSet;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -19,6 +20,7 @@ import java.util.Arrays;
  * 这能防止未来 Vulkan resource 生命周期被 Minecraft world/chunk 对象生命周期拖着走。</p>
  */
 public final class SceneDatabase {
+    private static final Set<SectionKey> NO_RESOLVED_OUTPUT_SECTIONS = Set.of();
     private static final long MAX_SECTION_RANGE_EXPANSION = 4096L;
     private static final String REBUILD_ON_RENDER_DIRTY_PROPERTY =
             "mcvulkanrt.scene.rebuildOnRenderDirty.enabled";
@@ -39,12 +41,41 @@ public final class SceneDatabase {
             new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
     private final Map<SectionKey, Long> sectionGeometryRevisions = new HashMap<>();
     private final Map<SectionKey, Integer> sectionSourceFlags = new HashMap<>();
+    /*
+     * Source presence is a persistent lifecycle publication. Retaining exact entered/retired
+     * facts avoids reconstructing a complete packed membership for every chunk reuse query.
+     */
+    private PackedSectionMembership residentSourceMembership = PackedSectionMembership.empty();
+    private final Set<SectionKey> pendingResidentSourceEntries = new LinkedHashSet<>();
+    private final Set<SectionKey> pendingResidentSourceRetirements = new LinkedHashSet<>();
+    /* Query-local scratch is serialized by the database lock; publications remain immutable. */
+    private final PackedSectionMembership.Builder missingSourceMembershipBuilder =
+            PackedSectionMembership.builder(0);
+    /*
+     * Missing-source classification is a revisioned database publication.  The bridge asks the
+     * same immutable extraction target more than once while a source generation is stable; doing
+     * a fresh packed-index build for every query made a read-only ownership check the largest
+     * allocation site in the renderer.  Identity keys are intentional: callers already publish
+     * immutable memberships, and an equal-but-distinct request must still be classified.
+     */
+    private Set<SectionKey> cachedMissingSourceRequestIdentity = Set.of();
+    private Set<SectionKey> cachedMissingSourceResolvedIdentity = Set.of();
+    private long cachedMissingSourceRevision = -1L;
+    private Set<SectionKey> cachedMissingSourcePublication = Set.of();
     private long pendingSectionMetadataRevision;
     private PendingSectionMetadata cachedPendingSectionMetadata = PendingSectionMetadata.empty();
     /* Logical dense sources are palette-packed and bounded; they are never the RT generation authority. */
     private final int maxResidentSectionSnapshots;
     private Set<SectionKey> visibleResidentSections = Set.of();
     private Set<SectionKey> retainedGenerationSections = Set.of();
+    /*
+     * Dense source payloads already transferred to the renderer scheduler have a different
+     * lifetime from presentation pins.  Pending CPU work must retain its immutable input until
+     * the mesh/compact-source publication completes; otherwise LRU pressure can evict the input,
+     * make the scheduler resolve a null snapshot, and trigger an extract -> evict -> re-extract
+     * loop.  The update loop publishes this bounded lane from its own lifecycle identities.
+     */
+    private Set<SectionKey> inFlightSectionSourcePins = Set.of();
     private Set<ChunkKey> visibleResidentChunks = Set.of();
     private final Set<ChunkKey> streamingResidentChunks = new HashSet<>();
     private long sectionDirtyMarks;
@@ -679,6 +710,32 @@ public final class SceneDatabase {
         }
     }
 
+    /**
+     * Publishes immutable dense-source ownership held by pending/active CPU mesh work.
+     *
+     * <p>This is deliberately a separate lane from foreground presentation retention.  A source
+     * is released from this lane as soon as its CPU result becomes renderer output, while the
+     * foreground owner may independently retain or retire the corresponding visual generation.</p>
+     */
+    public void updateInFlightSectionSourcePins(Set<SectionKey> sectionKeys) {
+        Objects.requireNonNull(sectionKeys, "sectionKeys");
+        requireBoundedSourcePins(sectionKeys, "inFlightSectionSourcePins");
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.MUTATION);
+        try {
+            Set<SectionKey> nextPins = sectionKeys instanceof PackedSectionMembership
+                    ? sectionKeys
+                    : Set.copyOf(sectionKeys);
+            if (inFlightSectionSourcePins.equals(nextPins)) {
+                return;
+            }
+            inFlightSectionSourcePins = nextPins;
+            advanceOwnershipPublicationRevisionLocked();
+            evictNonResidentSourcesLocked();
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.MUTATION, stamp);
+        }
+    }
+
     public void updateResidentChunkPins(Set<ChunkKey> residentChunkKeys) {
         Objects.requireNonNull(residentChunkKeys, "residentChunkKeys");
         long stamp = lock.acquire(SceneDatabaseLock.Stage.MUTATION);
@@ -743,6 +800,24 @@ public final class SceneDatabase {
         }
     }
 
+    /** Returns the immutable exact source-membership publication without rescanning source maps. */
+    public PackedSectionMembership residentSectionSourceMembership() {
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.QUERY);
+        try {
+            if (!pendingResidentSourceEntries.isEmpty() || !pendingResidentSourceRetirements.isEmpty()) {
+                residentSourceMembership = residentSourceMembership.withDelta(
+                        pendingResidentSourceEntries,
+                        pendingResidentSourceRetirements
+                );
+                pendingResidentSourceEntries.clear();
+                pendingResidentSourceRetirements.clear();
+            }
+            return residentSourceMembership;
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.QUERY, stamp);
+        }
+    }
+
     /**
      * Classifies a complete source request under one database generation.
      *
@@ -754,7 +829,10 @@ public final class SceneDatabase {
      * policy one coherent resident-source view.</p>
      */
     public Set<SectionKey> missingResidentSectionSources(Set<SectionKey> requestedSectionKeys) {
-        return missingResidentSectionSourcesWithoutResolvedOutput(requestedSectionKeys, Set.of());
+        return missingResidentSectionSourcesWithoutResolvedOutput(
+                requestedSectionKeys,
+                NO_RESOLVED_OUTPUT_SECTIONS
+        );
     }
 
     /**
@@ -773,17 +851,42 @@ public final class SceneDatabase {
         }
         long stamp = lock.acquire(SceneDatabaseLock.Stage.QUERY);
         try {
-            Set<SectionKey> missing = null;
+            boolean cacheable = requestedSectionKeys instanceof PackedSectionMembership
+                    && (resolvedOutputSectionKeys == NO_RESOLVED_OUTPUT_SECTIONS
+                    || resolvedOutputSectionKeys instanceof PackedSectionMembership);
+            if (cacheable
+                    && cachedMissingSourceRequestIdentity == requestedSectionKeys
+                    && cachedMissingSourceResolvedIdentity == resolvedOutputSectionKeys
+                    && cachedMissingSourceRevision == residentSectionSourceRevision) {
+                return cachedMissingSourcePublication;
+            }
+            missingSourceMembershipBuilder.reset(requestedSectionKeys.size());
+            int missingCount = 0;
             for (SectionKey key : requestedSectionKeys) {
                 Objects.requireNonNull(key, "requested section key");
                 if (!sectionSnapshots.containsKey(key) && !resolvedOutputSectionKeys.contains(key)) {
-                    if (missing == null) {
-                        missing = new HashSet<>();
-                    }
-                    missing.add(key);
+                    missingCount += missingSourceMembershipBuilder.add(key) ? 1 : 0;
                 }
             }
-            return missing == null ? Set.of() : Set.copyOf(missing);
+            Set<SectionKey> previousPublication = cacheable
+                    ? cachedMissingSourcePublication
+                    : Set.of();
+            Set<SectionKey> nextPublication;
+            if (missingCount == 0) {
+                nextPublication = Set.of();
+            } else {
+                PackedSectionMembership previousPacked = previousPublication instanceof PackedSectionMembership packed
+                        ? packed
+                        : null;
+                nextPublication = missingSourceMembershipBuilder.buildCanonical(previousPacked);
+            }
+            if (cacheable) {
+                cachedMissingSourceRequestIdentity = requestedSectionKeys;
+                cachedMissingSourceResolvedIdentity = resolvedOutputSectionKeys;
+                cachedMissingSourceRevision = residentSectionSourceRevision;
+                cachedMissingSourcePublication = nextPublication;
+            }
+            return nextPublication;
         } finally {
             lock.release(SceneDatabaseLock.Stage.QUERY, stamp);
         }
@@ -1038,11 +1141,19 @@ public final class SceneDatabase {
                 advanceResidentSectionSourceRevisionLocked();
             }
             sectionSnapshots.clear();
+            residentSourceMembership = PackedSectionMembership.empty();
+            pendingResidentSourceEntries.clear();
+            pendingResidentSourceRetirements.clear();
             sectionKeysByChunk.clear();
             sectionGeometryRevisions.clear();
             sectionSourceFlags.clear();
             visibleResidentSections = Set.of();
             retainedGenerationSections = Set.of();
+            inFlightSectionSourcePins = Set.of();
+            cachedMissingSourceRequestIdentity = Set.of();
+            cachedMissingSourceResolvedIdentity = Set.of();
+            cachedMissingSourceRevision = -1L;
+            cachedMissingSourcePublication = Set.of();
             visibleResidentChunks = Set.of();
             streamingResidentChunks.clear();
             fullResyncRequested = false;
@@ -1127,6 +1238,7 @@ public final class SceneDatabase {
         pendingSourceFlags |= effectiveSourceFlags;
         sectionSnapshots.put(key, snapshot);
         if (previous == null) {
+            recordResidentSourceEntryLocked(key);
             sectionKeysByChunk.computeIfAbsent(
                     ChunkKey.pack(key.x(), key.z()),
                     ignored -> new HashSet<>()
@@ -1165,10 +1277,12 @@ public final class SceneDatabase {
                 SectionKey key = iterator.next().getKey();
                 if (visibleResidentSections.contains(key)
                         || retainedGenerationSections.contains(key)
+                        || inFlightSectionSourcePins.contains(key)
                         || dirtySections.contains(key)) {
                     continue;
                 }
                 iterator.remove();
+                recordResidentSourceRetirementLocked(key);
                 unindexSectionKeyLocked(key);
                 advanceResidentSectionSourceRevisionLocked();
                 sectionGeometryRevisions.remove(key);
@@ -1210,7 +1324,9 @@ public final class SceneDatabase {
         int streamingOnly = 0;
         int both = 0;
         for (SectionKey key : sectionSnapshots.keySet()) {
-            boolean visible = visibleResidentSections.contains(key) || retainedGenerationSections.contains(key);
+            boolean visible = visibleResidentSections.contains(key)
+                    || retainedGenerationSections.contains(key)
+                    || inFlightSectionSourcePins.contains(key);
             boolean streaming = streamingResidentChunks.contains(key.chunkKey());
             if (visible && streaming) {
                 both++;
@@ -1231,6 +1347,18 @@ public final class SceneDatabase {
         }
         residentSectionSourceRevision++;
         advanceOwnershipPublicationRevisionLocked();
+    }
+
+    private void recordResidentSourceEntryLocked(SectionKey key) {
+        if (!pendingResidentSourceRetirements.remove(key)) {
+            pendingResidentSourceEntries.add(key);
+        }
+    }
+
+    private void recordResidentSourceRetirementLocked(SectionKey key) {
+        if (!pendingResidentSourceEntries.remove(key)) {
+            pendingResidentSourceRetirements.add(key);
+        }
     }
 
     private void advanceOwnershipPublicationRevisionLocked() {
@@ -1366,6 +1494,7 @@ public final class SceneDatabase {
         }
         dirtySections.remove(key);
         if (sectionSnapshots.remove(key) != null) {
+            recordResidentSourceRetirementLocked(key);
             unindexSectionKeyLocked(key);
             advanceResidentSectionSourceRevisionLocked();
             sectionGeometryRevisions.remove(key);
@@ -1429,6 +1558,7 @@ public final class SceneDatabase {
             if (sectionSnapshots.remove(sectionKey) == null) {
                 throw new IllegalStateException("section source chunk index diverged for " + sectionKey);
             }
+            recordResidentSourceRetirementLocked(sectionKey);
             advanceResidentSectionSourceRevisionLocked();
             sectionGeometryRevisions.remove(sectionKey);
             recordChunkRemovalLocked(producer);

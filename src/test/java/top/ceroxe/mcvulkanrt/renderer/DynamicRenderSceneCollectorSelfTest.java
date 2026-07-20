@@ -367,8 +367,16 @@ public final class DynamicRenderSceneCollectorSelfTest {
         collector.submitModelInstance(animated);
         collector.endFrameCollection();
         DynamicRenderScene transformScene = collector.drain(frameState);
-        require(transformScene.modelFrameDelta().publicationAt(0) == animated,
-                "transform scatter must retain the collector's immutable slot publication for CPU consumers");
+        DynamicRenderScene.DynamicModelFrameDelta transformDelta = transformScene.modelFrameDelta();
+        require(transformDelta.publicationAt(0) == null,
+                "transform-only scatter must not materialize a complete model publication");
+        for (int component = 0; component < 12; component++) {
+            require(Float.floatToIntBits(transformDelta.transformAt(0, component))
+                            == Float.floatToIntBits(animated.transformValue(component)),
+                    "transform scatter diverged from the producer observation at component " + component);
+        }
+        require(transformDelta.membershipSnapshot().instanceAt(0) == stable,
+                "transform animation must preserve the membership/topology publication identity");
 
         DynamicMeshInstance.AffineTransform animatedTransform = animated.transform();
         DynamicRenderScene.DynamicModelInstance relit =

@@ -29,6 +29,7 @@ public final class RenderObservationHooksSelfTest {
     public static void main(String[] args) {
         admitsPlayerMutationWithoutBootstrapSourceTicket();
         retainsMutationGenerationUntilMatchingSourceAdmission();
+        retainsChunkPacketRefreshWithoutFabricatingMutationGeneration();
         mutationGenerationBypassesTransientViewMembership();
         retainsResidentOffCameraMutationTickets();
         admitsNewSectionInsideAlreadyVisibleChunkColumn();
@@ -79,6 +80,7 @@ public final class RenderObservationHooksSelfTest {
         rejectsUnticketedWorkerSectionBeforeExtraction();
         prioritizesImmutableSourcesAroundCurrentCamera();
         boundsImmutableSourcePrioritySelection();
+        reservesForegroundProgressForSourceRecovery();
         groupsForegroundTargetsByChunkOnce();
         sharesPackedVisibilityMembershipWithExtractionAndColumns();
         primitiveVisibilityBuilderPublishesOneCanonicalColumnIndex();
@@ -114,8 +116,7 @@ public final class RenderObservationHooksSelfTest {
     }
 
     private static void retainsMutationGenerationUntilMatchingSourceAdmission() {
-        RenderObservationHooks.PendingSectionRefreshes<String> pending =
-                new RenderObservationHooks.PendingSectionRefreshes<>();
+        PendingSectionRefreshes<String> pending = new PendingSectionRefreshes<>();
         SectionKey key = new SectionKey(3, 4, 5);
         int renderDirty = SceneUpdateBatch.sourceFlagsForRenderDirty();
         int mutation = SceneUpdateBatch.sourceFlagsForBlockMutation();
@@ -130,7 +131,7 @@ public final class RenderObservationHooksSelfTest {
         require(pending.snapshotMutationGenerations().equals(Map.of(key, firstGeneration)),
                 "the scheduler must publish the exact pending mutation generation");
 
-        List<RenderObservationHooks.PendingSectionRefresh<String>> observed =
+        List<PendingSectionRefresh<String>> observed =
                 pending.peek(1, RendererFrameState.unavailable());
         require(observed.size() == 1
                         && observed.get(0).mutationGeneration() == firstGeneration
@@ -164,6 +165,20 @@ public final class RenderObservationHooksSelfTest {
         );
         require(pending.mutationGenerationFor(key) == secondGeneration,
                 "worker failure must return the exact admitted generation to the producer lane");
+    }
+
+    private static void retainsChunkPacketRefreshWithoutFabricatingMutationGeneration() {
+        PendingSectionRefreshes<String> pending = new PendingSectionRefreshes<>();
+        SectionKey key = new SectionKey(7, 4, 9);
+
+        pending.enqueue(key, "packet", key.y(), SceneUpdateBatch.sourceFlagsForChunkStreaming());
+
+        require(pending.snapshotKeys().equals(Set.of(key)),
+                "a packet replacement must retain an explicit section source-refresh ticket");
+        require(pending.sourceFlagsFor(key) == SceneUpdateBatch.sourceFlagsForChunkStreaming(),
+                "the packet refresh ticket must preserve streaming provenance");
+        require(pending.mutationGenerationFor(key) == 0L,
+                "a full chunk packet must not fabricate a player block-mutation generation");
     }
 
     private static void mutationGenerationBypassesTransientViewMembership() {
@@ -269,6 +284,23 @@ public final class RenderObservationHooksSelfTest {
                         new SectionKey(1, 5, 0),
                         new SectionKey(2, 5, 0)
                 )), "bounded source selection must retain only the nearest eligible sections in priority order");
+    }
+
+    private static void reservesForegroundProgressForSourceRecovery() {
+        require(RenderObservationRuntime.fairSourceRecoverySlots(16, true, true) == 8,
+                "source recovery and ordinary refresh must share a saturated foreground lane fairly");
+        require(RenderObservationRuntime.fairSourceRecoverySlots(1, true, true) == 1,
+                "backpressure must never reduce lifecycle recovery to zero progress");
+        require(RenderObservationRuntime.fairSourceRecoverySlots(16, true, false) == 16,
+                "an idle refresh lane must lend all foreground capacity to source recovery");
+        require(RenderObservationRuntime.fairSourceRecoverySlots(16, false, true) == 0,
+                "ordinary refresh must retain the full lane when no source recovery is pending");
+        require(RenderObservationRuntime.sourceRecoverySlots(16, true, true, true) == 15,
+                "large scene backlog must reserve one refresh slot without serializing source recovery");
+        require(RenderObservationRuntime.sourceRecoverySlots(1, true, true, true) == 1,
+                "a one-slot lane must preserve source recovery forward progress");
+        require(RenderObservationRuntime.sourceRecoverySlots(16, false, true, true) == 0,
+                "large backlog must not fabricate recovery work when no source is missing");
     }
 
     private static void republishesUnchangedRasterProfileWhenBootstrapCommits() {
@@ -540,7 +572,7 @@ public final class RenderObservationHooksSelfTest {
     }
 
     private static void maintainsPersistentDirtyChunkIndexWithImmutableSnapshots() {
-        RenderObservationHooks.ChunkKeyIndex index = new RenderObservationHooks.ChunkKeyIndex();
+        ChunkKeyIndex index = new ChunkKeyIndex();
         ChunkKey first = new ChunkKey(3, -7);
         ChunkKey second = new ChunkKey(4, -7);
         require(index.add(first), "first dirty-key insertion must change the persistent index");
@@ -973,22 +1005,22 @@ public final class RenderObservationHooksSelfTest {
     private static void classifiesForegroundPacketGenerationAdmissions() {
         require(
                 RenderObservationHooks.classifyPacketAdmission(7L, null)
-                        == RenderObservationHooks.PacketAdmissionKind.FRESH,
+                        == PacketAdmissionKind.FRESH,
                 "a first packet generation must be classified as fresh content"
         );
         require(
                 RenderObservationHooks.classifyPacketAdmission(8L, 7L)
-                        == RenderObservationHooks.PacketAdmissionKind.FRESH,
+                        == PacketAdmissionKind.FRESH,
                 "a newer packet generation must be classified as fresh content"
         );
         require(
                 RenderObservationHooks.classifyPacketAdmission(8L, 8L)
-                        == RenderObservationHooks.PacketAdmissionKind.DUPLICATE,
+                        == PacketAdmissionKind.DUPLICATE,
                 "the same packet generation must not masquerade as fresh content"
         );
         require(
                 RenderObservationHooks.classifyPacketAdmission(null, 8L)
-                        == RenderObservationHooks.PacketAdmissionKind.MISSING,
+                        == PacketAdmissionKind.MISSING,
                 "a content refresh without a packet generation must remain explicit"
         );
     }
@@ -1008,14 +1040,13 @@ public final class RenderObservationHooksSelfTest {
     }
 
     private static void coalescesChunkReplacementByKey() {
-        RenderObservationHooks.PendingChunkReplacements<String> pending =
-                new RenderObservationHooks.PendingChunkReplacements<>();
+        PendingChunkReplacements<String> pending = new PendingChunkReplacements<>();
         ChunkKey key = new ChunkKey(4, 5);
 
         pending.enqueue(key, "old", false);
         pending.enqueue(key, "new", false);
 
-        List<RenderObservationHooks.PendingChunk<String>> drained = pending.drain(8, RendererFrameState.unavailable());
+        List<PendingChunk<String>> drained = pending.drain(8, RendererFrameState.unavailable());
         require(drained.size() == 1, "same chunk should be coalesced into one pending replacement");
         require(drained.get(0).key().equals(key), "drained chunk key should match replacement key");
         require(drained.get(0).value().equals("new"), "latest replacement payload should win");
@@ -1023,12 +1054,11 @@ public final class RenderObservationHooksSelfTest {
     }
 
     private static void preservesSourceRefreshAcrossChunkQueueCoalescing() {
-        RenderObservationHooks.PendingChunkReplacements<String> pending =
-                new RenderObservationHooks.PendingChunkReplacements<>();
+        PendingChunkReplacements<String> pending = new PendingChunkReplacements<>();
         ChunkKey key = new ChunkKey(4, 5);
         pending.enqueue(key, "visible", false);
         pending.enqueue(key, "packet", true);
-        RenderObservationHooks.PendingChunk<String> merged =
+        PendingChunk<String> merged =
                 pending.drain(1, RendererFrameState.unavailable()).getFirst();
         require(merged.requiresSourceRefresh(),
                 "packet invalidation must survive coalescing with a visibility-only reuse request");
@@ -1330,8 +1360,7 @@ public final class RenderObservationHooksSelfTest {
     }
 
     private static void discardsDroppedChunkReplacement() {
-        RenderObservationHooks.PendingChunkReplacements<String> pending =
-                new RenderObservationHooks.PendingChunkReplacements<>();
+        PendingChunkReplacements<String> pending = new PendingChunkReplacements<>();
         ChunkKey dropped = new ChunkKey(6, 7);
         ChunkKey retained = new ChunkKey(7, 7);
 
@@ -1339,14 +1368,13 @@ public final class RenderObservationHooksSelfTest {
         pending.enqueue(retained, "keep", false);
         pending.discard(dropped);
 
-        List<RenderObservationHooks.PendingChunk<String>> drained = pending.drain(8, RendererFrameState.unavailable());
+        List<PendingChunk<String>> drained = pending.drain(8, RendererFrameState.unavailable());
         require(drained.size() == 1, "discard should remove only the dropped chunk");
         require(drained.get(0).key().equals(retained), "retained chunk should still drain");
     }
 
     private static void prioritizesCameraAdjacentChunksDuringDrain() {
-        RenderObservationHooks.PendingChunkReplacements<String> pending =
-                new RenderObservationHooks.PendingChunkReplacements<>();
+        PendingChunkReplacements<String> pending = new PendingChunkReplacements<>();
         ChunkKey far = new ChunkKey(32, 32);
         ChunkKey middle = new ChunkKey(8, 8);
         ChunkKey near = new ChunkKey(0, 0);
@@ -1356,41 +1384,38 @@ public final class RenderObservationHooksSelfTest {
         pending.enqueue(near, "near", false);
 
         RendererFrameState frameState = frameStateAt(11L, 1.0D, 65.0D, 1.0D);
-        List<RenderObservationHooks.PendingChunk<String>> first = pending.drain(1, frameState);
+        List<PendingChunk<String>> first = pending.drain(1, frameState);
         require(first.size() == 1 && first.get(0).key().equals(near),
                 "camera-adjacent chunk should drain before older far chunks");
 
-        List<RenderObservationHooks.PendingChunk<String>> second = pending.drain(1, frameState);
+        List<PendingChunk<String>> second = pending.drain(1, frameState);
         require(second.size() == 1 && second.get(0).key().equals(middle),
                 "remaining chunks should continue draining by camera distance");
     }
 
     private static void periodicallyDrainsOldestChunkToAvoidStarvation() {
-        RenderObservationHooks.PendingChunkReplacements<String> pending =
-                new RenderObservationHooks.PendingChunkReplacements<>();
+        PendingChunkReplacements<String> pending = new PendingChunkReplacements<>();
         ChunkKey farOld = new ChunkKey(128, 128);
         RendererFrameState frameState = frameStateAt(12L, 1.0D, 65.0D, 1.0D);
 
         pending.enqueue(farOld, "far-old", false);
         for (int index = 0; index < 7; index++) {
             pending.enqueue(new ChunkKey(index, 0), "near-" + index, false);
-            List<RenderObservationHooks.PendingChunk<String>> drained = pending.drain(1, frameState);
+            List<PendingChunk<String>> drained = pending.drain(1, frameState);
             require(drained.size() == 1, "each pre-fairness drain should select one chunk");
             require(!drained.get(0).key().equals(farOld),
                     "old far chunk should wait while fairness interval has not elapsed");
         }
 
         pending.enqueue(new ChunkKey(7, 0), "near-7", false);
-        List<RenderObservationHooks.PendingChunk<String>> fairDrain = pending.drain(1, frameState);
+        List<PendingChunk<String>> fairDrain = pending.drain(1, frameState);
         require(fairDrain.size() == 1 && fairDrain.get(0).key().equals(farOld),
                 "oldest pending chunk should drain at the fairness interval");
     }
 
     private static void snapshotsPendingTerrainKeysForForegroundGate() {
-        RenderObservationHooks.PendingChunkReplacements<String> chunks =
-                new RenderObservationHooks.PendingChunkReplacements<>();
-        RenderObservationHooks.PendingSectionRefreshes<String> sections =
-                new RenderObservationHooks.PendingSectionRefreshes<>();
+        PendingChunkReplacements<String> chunks = new PendingChunkReplacements<>();
+        PendingSectionRefreshes<String> sections = new PendingSectionRefreshes<>();
         ChunkKey chunkKey = new ChunkKey(2, 3);
         SectionKey sectionKey = new SectionKey(2, 4, 3);
         chunks.enqueue(chunkKey, "chunk", false);
@@ -1427,8 +1452,7 @@ public final class RenderObservationHooksSelfTest {
     }
 
     private static void selectsBoundedNearestDirtySectionsWithoutSortingTheBacklog() {
-        RenderObservationHooks.PendingSectionRefreshes<String> pending =
-                new RenderObservationHooks.PendingSectionRefreshes<>();
+        PendingSectionRefreshes<String> pending = new PendingSectionRefreshes<>();
         for (int index = 0; index < 2_048; index++) {
             SectionKey key = new SectionKey(128 + index, 4 + index % 5, 128);
             pending.enqueue(key, "far-" + index, key.y(), SceneUpdateBatch.sourceFlagsForRenderDirty());
@@ -1438,7 +1462,7 @@ public final class RenderObservationHooksSelfTest {
         pending.enqueue(tiedLater, "tied-later", tiedLater.y(), SceneUpdateBatch.sourceFlagsForBlockMutation());
         pending.enqueue(tiedEarlier, "tied-earlier", tiedEarlier.y(), SceneUpdateBatch.sourceFlagsForBlockMutation());
 
-        List<RenderObservationHooks.PendingSectionRefresh<String>> selected = pending.drain(
+        List<PendingSectionRefresh<String>> selected = pending.drain(
                 2,
                 frameStateAt(7L, 8.0D, 72.0D, 8.0D)
         );
@@ -1451,8 +1475,7 @@ public final class RenderObservationHooksSelfTest {
     }
 
     private static void coalescesDirtySectionRefreshSources() {
-        RenderObservationHooks.PendingSectionRefreshes<String> pending =
-                new RenderObservationHooks.PendingSectionRefreshes<>();
+        PendingSectionRefreshes<String> pending = new PendingSectionRefreshes<>();
         SectionKey key = new SectionKey(2, 4, 3);
         pending.enqueue(key, "old", key.y(), SceneUpdateBatch.sourceFlagsForRenderDirty());
         pending.enqueue(key, "new", key.y(), SceneUpdateBatch.sourceFlagsForBlockMutation());
@@ -1465,7 +1488,7 @@ public final class RenderObservationHooksSelfTest {
                 "accepted immutable mutation source must atomically consume its pending ticket");
         pending.enqueue(key, "old", key.y(), SceneUpdateBatch.sourceFlagsForRenderDirty());
         pending.enqueue(key, "new", key.y(), SceneUpdateBatch.sourceFlagsForBlockMutation());
-        RenderObservationHooks.PendingSectionRefresh<String> refresh =
+        PendingSectionRefresh<String> refresh =
                 pending.drainOne(frameStateAt(1L, 40.0D, 72.0D, 56.0D));
         require(refresh != null && "new".equals(refresh.value()),
                 "coalesced refresh must retain the newest chunk reference");
@@ -1503,6 +1526,21 @@ public final class RenderObservationHooksSelfTest {
     private static void adaptsChunkDrainBudgetToRendererBacklog() {
         String previousBudget = System.getProperty(MAX_CHUNK_SNAPSHOTS_PER_FRAME_PROPERTY);
         try {
+            require(RenderObservationHooks.compiledSnapshotDrainBudget(
+                            backlog(0, 0, 0, 4, 64, 32), false) == 4,
+                    "empty CPU lane should admit one adaptive compiled-source window");
+            require(RenderObservationHooks.compiledSnapshotDrainBudget(
+                            backlog(4, 0, 0, 4, 64, 32), false) == 4,
+                    "compiled handoff may fill but not exceed its second CPU runway window");
+            require(RenderObservationHooks.compiledSnapshotDrainBudget(
+                            backlog(8, 0, 0, 4, 64, 32), false) == 0,
+                    "a full dense-source runway must pause ordinary compiled ingress");
+            require(RenderObservationHooks.compiledSnapshotDrainBudget(
+                            backlog(0, 64, 0, 4, 64, 32), false) == 0,
+                    "CPU saturation must retain compiled payloads in the bounded inbox");
+            require(RenderObservationHooks.compiledSnapshotDrainBudget(
+                            backlog(0, 0, 0, 4, 64, 32), true) == 48,
+                    "bootstrap may use the configured maximum CPU submission window");
             System.clearProperty(MAX_CHUNK_SNAPSHOTS_PER_FRAME_PROPERTY);
             require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(0, 0, 0, 48, 64, 32)) == 1,
                     "empty backlog should use the production default chunk snapshot budget");
