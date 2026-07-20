@@ -1,6 +1,5 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
-import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.renderer.SectionRevisionSnapshot;
 
 import java.io.IOException;
@@ -265,9 +264,9 @@ public final class SectionOracleRuntimeRecorder {
                     "runtime-oracle-session-" + sessionId + "-frame-" + frameSequence + ".mcor"
             );
             Path written = write(target);
-            MCVulkanRT.LOGGER.warn("RT dynamic oracle replay artifact written: {}", written);
+            top.ceroxe.mcvulkanrt.renderer.RendererLog.warn("RT dynamic oracle replay artifact written: {}", written);
         } catch (IOException | RuntimeException failure) {
-            MCVulkanRT.LOGGER.warn("RT dynamic oracle replay artifact write failed", failure);
+            top.ceroxe.mcvulkanrt.renderer.RendererLog.warn("RT dynamic oracle replay artifact write failed", failure);
         }
     }
 

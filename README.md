@@ -23,20 +23,16 @@ The long-term target is not a small visual tweak. The project aims for:
 
 ## Current Development Gate
 
-The active 0.1.0 route is renderer closure before more Minecraft smoke.
+The active 0.1.0 route is standalone `renderer-core` closure before more Minecraft smoke.
 When a visible RT failure is found, the required order is:
 
 1. Audit the relevant UE5 renderer/RHI/RDG/ray tracing implementation from the
    local source tree `D:\UnrealEngine-ue5-main`.
-2. Cross-check the matching Minecraft 26.2 behavior from local decompiled
-   sources and vanilla assets, especially baked quad order, sprite UVs,
-   render layers, cutout/transparent materials, fluids, entities, drops,
-   hand/tool composition, resource reload, and section dirty propagation.
-3. Build or extend an MC-outside hardware Vulkan RT stress test that reproduces
-   the Minecraft-visible failure under sustained high pressure. Lightweight toy
-   scenes are not enough for acceptance in this phase.
-4. Fix the RT-native path, rerun the heavy external gate, and only then consider
-   a Minecraft smoke run after user approval.
+2. Build or extend an MC-shaped but host-independent Vulkan RT stress test that
+   reproduces the observed pressure pattern. Lightweight toy scenes are not
+   enough for acceptance in this phase.
+3. Fix the renderer-owned path, rerun the independent contract and hardware
+   gates, and only then start a separate host compatibility task.
 
 Hard rule for core code changes: every patch that touches renderer-core,
 Vulkan RT, resource lifetime, synchronization, SBT, descriptors, BLAS/TLAS,
@@ -57,6 +53,15 @@ with per-slot descriptor/output/readback ownership, and the Vulkan command path
 uses reusable command buffer / fence pools. Further FPS work should build on
 this baseline instead of returning to per-frame native allocation or CPU
 readback-shaped presentation.
+
+The repository is now split deliberately:
+
+- `renderer-core` is a Java library with no Minecraft/Fabric/Mojang/mixin/bridge
+  dependency. It owns the Vulkan renderer and exposes `JavaRtRenderer` plus
+  renderer-owned immutable scene transactions and shared GPU frames.
+- The root Fabric project is a deferred compatibility host. It may observe and
+  translate Minecraft facts, but it must not make `renderer-core` borrow a
+  Minecraft device, `RenderTarget`, command encoder, or presentation lifetime.
 
 ## Current Capabilities
 
@@ -139,8 +144,10 @@ silently pretending that RT is active.
 ## Architecture
 
 ```text
-Minecraft 26.2 world hooks
-  -> RenderObservationHooks
+Minecraft 26.2 host (deferred compatibility layer)
+  -> immutable renderer-owned scene/frame transactions
+  -> renderer-core Java API
+  -> independent Vulkan instance/device/allocator
   -> renderer-owned SceneDatabase
   -> SectionVoxelSnapshot
   -> AsyncSectionBuildPipeline
@@ -149,14 +156,13 @@ Minecraft 26.2 world hooks
   -> SectionMeshCache
   -> RendererFrameUpdate
   -> RendererFrameTransactionExecutor (trace + resource epoch)
-  -> GuardedRtCore / RtCore
+  -> GuardedRtCore / JavaRtRenderer
   -> VulkanRtDeviceContext
   -> Section BLAS cache
   -> World TLAS cache
   -> Ray tracing pipeline / SBT
-  -> RT frame snapshot or shared GPU image
-  -> Visual output gate
-  -> final composite / present
+  -> RT frame snapshot or exported shared GPU image
+  -> host-specific import / final composite (outside core)
 ```
 
 The frame graph is an explicit ownership boundary rather than a generic task

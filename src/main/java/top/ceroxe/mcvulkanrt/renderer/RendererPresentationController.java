@@ -15,7 +15,6 @@ import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtVisualStabilityTr
 import top.ceroxe.mcvulkanrt.renderer.presentation.RtPresentationBridge;
 import top.ceroxe.mcvulkanrt.renderer.presentation.RtScenePresentationGate;
 import top.ceroxe.mcvulkanrt.renderer.presentation.RtVisualOutputGate;
-import top.ceroxe.mcvulkanrt.renderer.presentation.wsi.VulkanSurfaceFrameTransaction;
 import top.ceroxe.mcvulkanrt.renderer.rt.RtSceneReadiness;
 import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.NativeTerrainOwnership;
 import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtFrameSnapshot;
@@ -97,7 +96,6 @@ final class RendererPresentationController {
     void resetWorld() {
         DeferredPresentationCommit deferred = deferredMinecraftPresentation.getAndSet(null);
         if (deferred != null) {
-            rtCore.discardDeferredMinecraftVulkanPresentation();
             finishFlightEvent(
                     deferred.flightEvent(),
                     "discardDeferredPresentationOnWorldReset",
@@ -124,7 +122,6 @@ final class RendererPresentationController {
     boolean tryReplaceLevelRender(RenderTarget mainRenderTarget, Runnable onPresented) {
         DeferredPresentationCommit staleDeferredPresentation = deferredMinecraftPresentation.getAndSet(null);
         if (staleDeferredPresentation != null) {
-            rtCore.discardDeferredMinecraftVulkanPresentation();
             finishFlightEvent(
                     staleDeferredPresentation.flightEvent(),
                     "discardStaleDeferredPresentation",
@@ -189,35 +186,11 @@ final class RendererPresentationController {
             );
         }
 
-        boolean lateAcquire = sharedFrameSequence >= 0L
-                && VulkanSurfaceFrameTransaction.requiresLateAcquire();
-        boolean presented = lateAcquire
-                ? rtCore.deferMinecraftVulkanPresentation(sharedFrameSequence)
-                : rtCore.presentToMinecraftVulkanTarget(mainRenderTarget, sharedFrameSequence);
-        if (lateAcquire) {
-            if (!presented) {
-                skippedPresentation.incrementAndGet();
-                return finishFlightEvent(
-                        flightEvent,
-                        "rejectDeferredPresentationMailbox",
-                        rejectFrame(mainRenderTarget, "deferredPresentationMailboxUnavailable"),
-                        "deferredPresentationMailboxUnavailable"
-                );
-            }
-            DeferredPresentationCommit deferred = new DeferredPresentationCommit(
-                    sharedFrameSequence,
-                    sharedFrameState,
-                    onPresented,
-                    flightEvent,
-                    visualDecision.reason()
-            );
-            if (!deferredMinecraftPresentation.compareAndSet(null, deferred)) {
-                rtCore.discardDeferredMinecraftVulkanPresentation();
-                throw new IllegalStateException("only one deferred Minecraft presentation may own commit");
-            }
-            /* The surface-blit boundary owns the actual presentation and foreground commit. */
-            return true;
-        }
+        /*
+         * renderer-core owns only an exported GPU image. Any host-specific late-acquire or target
+         * blit belongs to the compatibility bridge and must never re-enter the core API.
+         */
+        boolean presented = false;
         if (!presented && !presentationBridge.present(
                 mainRenderTarget,
                 sharedFrameSequence >= 0L ? null : snapshot,
@@ -249,36 +222,14 @@ final class RendererPresentationController {
         if (deferred == null) {
             return false;
         }
-        boolean presented = rtCore.presentToMinecraftVulkanTarget(
-                mainRenderTarget,
-                deferred.frameStateSequence()
-        );
-        if (!presented) {
-            rtCore.discardDeferredMinecraftVulkanPresentation();
-            skippedPresentation.incrementAndGet();
-            finishFlightEvent(
-                    deferred.flightEvent(),
-                    "rejectDeferredSurfacePresentation",
-                    false,
-                    "deferredSurfacePresentationFailed"
-            );
-            return false;
-        }
-        presentationBridge.stageFreshVisualPresentation(deferred.frameStateSequence());
-        observePresented(deferred.sharedFrameState(), deferred.onPresented());
-        RtFirstFrontCausalityRecorder.dumpOnce(
-                "presentDeferredFreshFrame",
-                deferred.frameStateSequence()
-        );
-        maybeLogPresentation();
-        maybeLogAcceptedFrame();
+        skippedPresentation.incrementAndGet();
         finishFlightEvent(
                 deferred.flightEvent(),
-                "presentDeferredFreshFrame",
-                true,
-                deferred.visualDecisionReason()
+                "rejectRetiredDeferredPresentationPath",
+                false,
+                "rendererCoreHasNoHostPresentationTarget"
         );
-        return true;
+        return false;
     }
 
     private boolean tryRefreshFreshSharedFrame(
@@ -389,8 +340,7 @@ final class RendererPresentationController {
         if (hasCommittedFrame()) {
             RendererFrameState currentFrameState = updateLoop.latestFrameState();
             long expectedFrameStateSequence = currentFrameState.valid() ? currentFrameState.sequence() : -1L;
-            if (rtCore.presentLastPresentedToMinecraftVulkanTarget(mainRenderTarget)
-                    || presentationBridge.presentVisualHoldFrame(
+            if (presentationBridge.presentVisualHoldFrame(
                             mainRenderTarget,
                             rtCore,
                             expectedFrameStateSequence

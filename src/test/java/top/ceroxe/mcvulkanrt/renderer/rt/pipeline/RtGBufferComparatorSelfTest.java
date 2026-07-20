@@ -9,7 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 import org.lwjgl.util.shaderc.Shaderc;
-import top.ceroxe.mcvulkanrt.renderer.oracle.RtGBufferCaptureRequests;
+import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtGBufferCaptureRequests;
 import top.ceroxe.mcvulkanrt.renderer.oracle.RtGBufferArtifactWriter;
 import top.ceroxe.mcvulkanrt.renderer.oracle.ForwardColorComparator;
 import top.ceroxe.mcvulkanrt.renderer.oracle.ForwardColorSnapshot;

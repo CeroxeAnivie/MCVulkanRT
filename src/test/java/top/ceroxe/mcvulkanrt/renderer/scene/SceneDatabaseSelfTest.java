@@ -2,7 +2,6 @@ package top.ceroxe.mcvulkanrt.renderer.scene;
 
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtSceneMaterialTable;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
-import net.minecraft.world.phys.shapes.Shapes;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -1707,7 +1706,15 @@ public final class SceneDatabaseSelfTest {
         SectionGeometrySnapshot geometry = new SectionMesher(
                 VoxelMaterialClassifier.DEFAULT_CONSERVATIVE,
                 ignored -> false,
-                (blockStateId, ignoredDirection) -> blockStateId == stoneBlockStateId ? Shapes.block() : Shapes.empty()
+                new SectionMesher.BlockSemantics() {
+                    @Override
+                    public Boolean fluidFaceOccluded(int blockStateId, FaceDirection direction, float fluidHeight) {
+                        if (blockStateId != stoneBlockStateId) {
+                            return null;
+                        }
+                        return direction == FaceDirection.NEGATIVE_Y || fluidHeight >= 1.0F;
+                    }
+                }
         ).build(new SectionVoxelSnapshot(
                 key,
                 ids,
@@ -1768,7 +1775,12 @@ public final class SceneDatabaseSelfTest {
         SectionGeometrySnapshot geometry = new SectionMesher(
                 VoxelMaterialClassifier.DEFAULT_CONSERVATIVE,
                 ignored -> false,
-                (blockStateId, ignoredDirection) -> blockStateId == glassBlockStateId ? Shapes.empty() : null
+                new SectionMesher.BlockSemantics() {
+                    @Override
+                    public Boolean fluidFaceOccluded(int blockStateId, FaceDirection direction, float fluidHeight) {
+                        return blockStateId == glassBlockStateId ? false : null;
+                    }
+                }
         ).build(new SectionVoxelSnapshot(
                 key,
                 ids,

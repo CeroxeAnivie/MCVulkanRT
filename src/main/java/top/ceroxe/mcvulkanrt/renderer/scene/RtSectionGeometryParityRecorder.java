@@ -1,6 +1,5 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
-import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.renderer.diagnostics.RtTakeoverTimeline;
 
 import java.util.Arrays;
@@ -64,7 +63,7 @@ public final class RtSectionGeometryParityRecorder {
         meshes.incrementAndGet();
         if (!signature.localBoundsWithinSection()) {
             invalidMeshExtents.incrementAndGet();
-            MCVulkanRT.LOGGER.warn(
+            top.ceroxe.mcvulkanrt.renderer.RendererLog.warn(
                     "rt geometry parity: edge=meshOutsideSection, key={}, mesh={}, expectedWorldOrigin=({}, {}, {})",
                     snapshot.key(), signature,
                     snapshot.key().x() * SectionVoxelSnapshot.SECTION_SIZE,
@@ -126,7 +125,7 @@ public final class RtSectionGeometryParityRecorder {
         } else {
             mismatchingPairs.incrementAndGet();
         }
-        MCVulkanRT.LOGGER.info(
+        top.ceroxe.mcvulkanrt.renderer.RendererLog.info(
                 "rt geometry parity: T={}ms, key={}, worker={}, fallback={}, voxelMatch={}, mesh={}, expectedWorldOrigin=({}, {}, {})",
                 RtTakeoverTimeline.elapsedMillis(),
                 key,

@@ -2,7 +2,6 @@ package top.ceroxe.mcvulkanrt.renderer.orchestration.takeover;
 
 import top.ceroxe.mcvulkanrt.renderer.diagnostics.RtTakeoverTimeline;
 
-import net.minecraft.core.SectionPos;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
@@ -489,10 +488,10 @@ public final class RtForegroundSectionEpoch {
 
         sourcePreparationMembershipBuilder.reset(currentTransaction.size() + lookahead.size());
         for (SectionKey key : currentTransaction) {
-            sourcePreparationMembershipBuilder.addPacked(SectionPos.asLong(key.x(), key.y(), key.z()));
+            sourcePreparationMembershipBuilder.addPacked(key.packed());
         }
         for (SectionKey key : lookahead) {
-            sourcePreparationMembershipBuilder.addPacked(SectionPos.asLong(key.x(), key.y(), key.z()));
+            sourcePreparationMembershipBuilder.addPacked(key.packed());
         }
         sourcePreparationSectionKeys = sourcePreparationMembershipBuilder.buildCanonical(
                 sourcePreparationSectionKeys

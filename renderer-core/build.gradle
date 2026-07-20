@@ -1,0 +1,197 @@
+plugins {
+    id 'java-library'
+}
+
+group = rootProject.group
+version = rootProject.version
+
+dependencies {
+    implementation 'it.unimi.dsi:fastutil:8.5.18'
+    api 'org.joml:joml:1.10.8'
+    api 'org.lwjgl:lwjgl:3.4.1'
+    api 'org.lwjgl:lwjgl-vulkan:3.4.1'
+    api 'org.lwjgl:lwjgl-vma:3.4.1'
+    implementation 'org.lwjgl:lwjgl-shaderc:3.4.1'
+    implementation 'org.lwjgl:lwjgl-opengl:3.4.1'
+
+    testRuntimeOnly 'org.lwjgl:lwjgl:3.4.1:natives-windows'
+    testRuntimeOnly 'org.lwjgl:lwjgl-vma:3.4.1:natives-windows'
+    testRuntimeOnly 'org.lwjgl:lwjgl-shaderc:3.4.1:natives-windows'
+    testRuntimeOnly 'org.lwjgl:lwjgl-opengl:3.4.1:natives-windows'
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(rootProject.java_version as int)
+    }
+    withSourcesJar()
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = rootProject.java_version as int
+    options.compilerArgs.addAll(['-Xlint:deprecation', '-Xlint:unchecked'])
+}
+
+tasks.withType(ProcessResources).configureEach {
+    filteringCharset = 'UTF-8'
+}
+
+/*
+ * Core contracts are deterministic JavaExec programs registered below, not JUnit tests. Gradle 9.5
+ * otherwise treats the intentionally empty JUnit discovery result as a configuration failure before
+ * those real gates can run.
+ */
+tasks.withType(Test).configureEach {
+    failOnNoDiscoveredTests = false
+}
+
+tasks.withType(JavaExec).configureEach {
+    javaLauncher = javaToolchains.launcherFor {
+        languageVersion = JavaLanguageVersion.of(rootProject.java_version as int)
+    }
+    jvmArgs '--enable-native-access=ALL-UNNAMED',
+            '--sun-misc-unsafe-memory-access=allow',
+            '-Dfile.encoding=UTF-8',
+            '-Dstdout.encoding=UTF-8',
+            '-Dstderr.encoding=UTF-8',
+            '-Duser.language=en',
+            '-Duser.country=US'
+    systemProperties(System.getProperties().findAll { key, ignored ->
+        key.toString().startsWith('mcvulkanrt.')
+    })
+}
+
+def forbiddenCoreReferences = [
+        'net.minecraft.',
+        'com.mojang.',
+        'net.fabricmc.',
+        'top.ceroxe.mcvulkanrt.MCVulkanRT',
+        'top.ceroxe.mcvulkanrt.bridge.',
+        'top.ceroxe.mcvulkanrt.mixin.'
+].asImmutable()
+
+tasks.register('verifyNoMinecraftDependencies') {
+    group = 'verification'
+    description = 'Rejects Minecraft, Mojang, Fabric, bridge, and mixin dependencies in renderer-core.'
+    inputs.files(fileTree('src') { include '**/*.java' })
+
+    doLast {
+        def violations = []
+        fileTree('src') { include '**/*.java' }.files.sort().each { file ->
+            file.readLines('UTF-8').eachWithIndex { line, index ->
+                forbiddenCoreReferences.each { forbidden ->
+                    if (line.contains(forbidden)) {
+                        def relative = projectDir.toPath().relativize(file.toPath())
+                        violations << "${relative}:${index + 1}: ${forbidden}"
+                    }
+                }
+            }
+        }
+        if (!violations.isEmpty()) {
+            throw new GradleException(
+                    "renderer-core must remain Minecraft-independent:\n" + violations.join('\n')
+            )
+        }
+    }
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('verifyNoMinecraftDependencies')
+}
+
+def registerCoreSelfTest = { String taskName, String mainClassName, String taskDescription ->
+    tasks.register(taskName, JavaExec) {
+        group = 'verification'
+        description = taskDescription
+        dependsOn tasks.named('testClasses')
+        classpath = sourceSets.test.runtimeClasspath
+        mainClass = mainClassName
+    }
+}
+
+def contractSelfTests = [
+        coreJavaRtRendererLifecycleSelfTest: 'top.ceroxe.mcvulkanrt.renderer.api.JavaRtRendererLifecycleSelfTest',
+        coreRtPipelineFrameLifecycleSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtPipelineFrameLifecycleSelfTest',
+        coreRtShaderBindingTableSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtShaderBindingTableSelfTest',
+        coreRtFrameDispatchFlightRecorderSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtFrameDispatchFlightRecorderSelfTest',
+        coreRtMaterialStateSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.material.RtMaterialStateSelfTest',
+        coreMaterialSlotAllocatorSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.material.MaterialSlotAllocatorSelfTest',
+        coreRtResourceScopeSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.device.RtResourceScopeSelfTest',
+        coreRtVulkanDeviceCapabilitiesSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.device.RtVulkanDeviceCapabilitiesSelfTest',
+        coreRtDynamicMeshContractsSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtDynamicMeshContractsSelfTest',
+        coreRtSectionSourceStoreSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionSourceStoreSelfTest',
+        coreRtSectionActiveViewCacheSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionActiveViewCacheSelfTest',
+        coreRtSectionAsyncBuildInventorySelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionAsyncBuildInventorySelfTest',
+        coreRtSectionBlasBuildBatchSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionBlasBuildBatchSelfTest'
+]
+
+contractSelfTests.each { taskName, mainClassName ->
+    registerCoreSelfTest(taskName, mainClassName, "Runs the independent renderer-core contract check ${mainClassName}.")
+}
+
+tasks.register('rendererCoreContractGate') {
+    group = 'verification'
+    description = 'Runs renderer-core ownership, lifecycle, material, pipeline, and acceleration contracts.'
+    dependsOn contractSelfTests.keySet()
+}
+
+def nativeSelfTests = [
+        rtNativeMicroSceneSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeMicroSceneSelfTest',
+        rtNativeStressSceneSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeStressSceneSelfTest',
+        rtNativeMaskedMaterialStressSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeMaskedMaterialStressSelfTest',
+        rtNativeFluidSceneSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeFluidSceneSelfTest',
+        rtNativeDynamicSkySceneSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeDynamicSkySceneSelfTest',
+        rtNativeDynamicObjectSceneSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeDynamicObjectSceneSelfTest',
+        rtNativeDynamicBlasTlasStressSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeDynamicBlasTlasStressSelfTest',
+        rtNativeDynamicMeshInstanceStressSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeDynamicMeshInstanceStressSelfTest',
+        rtNativeVanillaDynamicLightingSceneSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeVanillaDynamicLightingSceneSelfTest',
+        rtNativeGpuThroughputSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeGpuThroughputSelfTest'
+]
+
+nativeSelfTests.each { taskName, mainClassName ->
+    registerCoreSelfTest(taskName, mainClassName, "Runs the independent hardware Vulkan RT check ${mainClassName}.")
+}
+
+abstract class RendererCoreHardwareGateLock implements org.gradle.api.services.BuildService<org.gradle.api.services.BuildServiceParameters.None> {
+}
+
+def rendererCoreHardwareGateLock = gradle.sharedServices.registerIfAbsent(
+        'rendererCoreHardwareGateLock',
+        RendererCoreHardwareGateLock
+) {
+    maxParallelUsages = 1
+}
+
+nativeSelfTests.keySet().each { taskName ->
+    tasks.named(taskName).configure {
+        usesService(rendererCoreHardwareGateLock)
+    }
+}
+
+def throughputTask = tasks.named('rtNativeGpuThroughputSelfTest')
+nativeSelfTests.keySet().findAll { it != 'rtNativeGpuThroughputSelfTest' }.each { taskName ->
+    tasks.named(taskName).configure {
+        mustRunAfter(throughputTask)
+    }
+}
+
+/*
+ * The largest 768-section convergence scene runs immediately after throughput.
+ * Smaller visual/dynamic scenes must not thermally precondition the GPU or leave
+ * driver retirement work ahead of the test with the largest initial BLAS front.
+ */
+def stressTask = tasks.named('rtNativeStressSceneSelfTest')
+nativeSelfTests.keySet().findAll {
+    it != 'rtNativeGpuThroughputSelfTest' && it != 'rtNativeStressSceneSelfTest'
+}.each { taskName ->
+    tasks.named(taskName).configure {
+        mustRunAfter(stressTask)
+    }
+}
+
+tasks.register('rendererCoreNativeGate') {
+    group = 'verification'
+    description = 'Runs the complete MC-independent hardware Vulkan RT correctness and throughput gate.'
+    dependsOn nativeSelfTests.keySet()
+}

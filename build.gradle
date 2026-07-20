@@ -46,6 +46,9 @@ loom {
 }
 
 dependencies {
+    implementation project(':renderer-core')
+    include project(':renderer-core')
+
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
     mappings files('gradle/mappings/minecraft-26.1-empty-named.jar')
     modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
@@ -1183,6 +1186,8 @@ tasks.register('sectionSourcePageCacheSelfTest', JavaExec) {
 }
 
 tasks.named('check') {
+    /* renderer-core owns its migrated contracts; root check owns only host compatibility contracts. */
+    dependsOn ':renderer-core:rendererCoreContractGate'
     dependsOn tasks.named('chunkSectionExtractorSelfTest')
     dependsOn tasks.named('sectionSourcePageCacheSelfTest')
     dependsOn tasks.named('compiledSectionSnapshotInboxSelfTest')
@@ -1192,7 +1197,6 @@ tasks.named('check') {
     dependsOn tasks.named('vanillaItemRenderStateAdapterSelfTest')
     dependsOn tasks.named('vanillaModelRenderStateAdapterSelfTest')
     dependsOn tasks.named('vanillaSubmitCaptureContextSelfTest')
-    dependsOn tasks.named('rtDynamicMeshContractsSelfTest')
     dependsOn tasks.named('cameraRayMathSelfTest')
     dependsOn tasks.named('minecraftSkySceneAdapterSelfTest')
     dependsOn tasks.named('hookSignatureAuditSelfTest')
@@ -1202,37 +1206,7 @@ tasks.named('check') {
     dependsOn tasks.named('smokeScreenshotCaptureSelfTest')
     dependsOn tasks.named('smokeCameraPoseControllerSelfTest')
     dependsOn tasks.named('smokeAutoWorldLoaderSelfTest')
-    dependsOn tasks.named('rtResourceScopeSelfTest')
     dependsOn tasks.named('rtRuntimeSelfTest')
-    dependsOn tasks.named('vulkanRtDeviceCapabilitySelfTest')
-    dependsOn tasks.named('rtVulkanDeviceCapabilitiesSelfTest')
-    dependsOn tasks.named('rtDeviceFrameAdmissionSelfTest')
-    dependsOn tasks.named('rtShaderBindingTableSelfTest')
-    dependsOn tasks.named('rtPipelineFrameLifecycleSelfTest')
-    dependsOn tasks.named('rtCoreIntegrationSelfTest')
-    dependsOn tasks.named('rtCommittedFrontPolicySelfTest')
-    dependsOn tasks.named('rtSectionBlasRetirementQueueSelfTest')
-    dependsOn tasks.named('rtActiveSectionContentStateSelfTest')
-    dependsOn tasks.named('rtSectionSourceStoreSelfTest')
-    dependsOn tasks.named('rtSectionTlasBuildInputCacheSelfTest')
-    dependsOn tasks.named('rtSectionTerrainOwnershipPublisherSelfTest')
-    dependsOn tasks.named('rtSectionActiveViewTelemetrySelfTest')
-    dependsOn tasks.named('rtSectionActiveViewCacheSelfTest')
-    dependsOn tasks.named('rtSectionLifecycleMembershipStateSelfTest')
-    dependsOn tasks.named('rtSectionAsyncBuildInventorySelfTest')
-    dependsOn tasks.named('rtSectionBlasBuildBatchSelfTest')
-    dependsOn tasks.named('rtSectionBuildIntentStateSelfTest')
-    dependsOn tasks.named('rtSectionBuildPriorityStateSelfTest')
-    dependsOn tasks.named('rtSectionForegroundStateSelfTest')
-    dependsOn tasks.named('rtSectionBlasConfigurationSelfTest')
-    dependsOn tasks.named('rtSectionMaterialPublicationStateSelfTest')
-    dependsOn tasks.named('rtSectionSceneRevisionStateSelfTest')
-    dependsOn tasks.named('rtDeferredEmptySectionStateSelfTest')
-    dependsOn tasks.named('rtSectionBlasStatisticsSelfTest')
-    dependsOn tasks.named('rtSectionForegroundBuildLedgerSelfTest')
-    dependsOn tasks.named('rtFirstFrontBlasFlightRecorderSelfTest')
-    dependsOn tasks.named('rtFirstFrontBlasProgressTrackerSelfTest')
-    dependsOn tasks.named('rtSectionBlasLifecycleFlightRecorderSelfTest')
     dependsOn tasks.named('frameLowFpsWindowSelfTest')
     dependsOn tasks.named('frameTelemetryFormattingSelfTest')
     dependsOn tasks.named('rendererFrameTransactionExecutorSelfTest')
@@ -1246,14 +1220,10 @@ tasks.named('check') {
     dependsOn tasks.named('sceneDatabaseSelfTest')
     dependsOn tasks.named('rtTextureCatalogSelfTest')
     dependsOn tasks.named('vanillaMaterialExtractorSelfTest')
-    dependsOn tasks.named('materialSlotAllocatorSelfTest')
-    dependsOn tasks.named('rtMaterialStateSelfTest')
     dependsOn tasks.named('rendererUpdateLoopSelfTest')
     dependsOn tasks.named('rendererSceneAuthoritySelfTest')
     dependsOn tasks.named('rtTakeoverFlightRecorderSelfTest')
     dependsOn tasks.named('rtMaterialFlightRecorderSelfTest')
-    dependsOn tasks.named('rtDynamicInstanceFlightRecorderSelfTest')
-    dependsOn tasks.named('rtFrameDispatchFlightRecorderSelfTest')
     dependsOn tasks.named('vanillaCaptureFlightRecorderSelfTest')
     dependsOn tasks.named('sectionLifecycleFlightRecorderSelfTest')
     dependsOn tasks.named('rtFirstFrontCausalityRecorderSelfTest')
