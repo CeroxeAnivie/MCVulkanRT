@@ -1,6 +1,5 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
-import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.diagnostics.HardwarePressureMonitor;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.MinecraftRenderFrameTiming;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
@@ -98,7 +97,7 @@ public final class RendererTelemetry {
         }
         long frame = framesStarted.incrementAndGet();
         if (shouldLog(frame, frameLogInterval)) {
-            MCVulkanRT.LOGGER.info(
+            top.ceroxe.mcvulkanrt.renderer.RendererLog.info(
                     "frame lifecycle start count={}, tick={}, {}, scene={}",
                     frame,
                     tick,
@@ -112,7 +111,7 @@ public final class RendererTelemetry {
         long frame = framesFinished.incrementAndGet();
         hardwarePressureMonitor.requestSample();
         if (shouldLog(frame, frameLogInterval)) {
-            MCVulkanRT.LOGGER.info(
+            top.ceroxe.mcvulkanrt.renderer.RendererLog.info(
                     "frame lifecycle end count={}, {}, {}, scene={}",
                     frame,
                     frameRateSummary(),
@@ -133,21 +132,21 @@ public final class RendererTelemetry {
     public void onGameLevelRenderStart() {
         long count = gameLevelRenderStarted.incrementAndGet();
         if (shouldLog(count, frameLogInterval)) {
-            MCVulkanRT.LOGGER.info("game renderer level render start count={}", count);
+            top.ceroxe.mcvulkanrt.renderer.RendererLog.info("game renderer level render start count={}", count);
         }
     }
 
     public void onGameLevelRenderEnd() {
         long count = gameLevelRenderFinished.incrementAndGet();
         if (shouldLog(count, frameLogInterval)) {
-            MCVulkanRT.LOGGER.info("game renderer level render end count={}", count);
+            top.ceroxe.mcvulkanrt.renderer.RendererLog.info("game renderer level render end count={}", count);
         }
     }
 
     public void onLevelRendererStart(boolean renderBlockOutline, boolean renderBlockEntities) {
         long count = levelRendererStarted.incrementAndGet();
         if (shouldLog(count, frameLogInterval)) {
-            MCVulkanRT.LOGGER.info(
+            top.ceroxe.mcvulkanrt.renderer.RendererLog.info(
                     "level renderer main pass start count={}, blockOutline={}, blockEntities={}",
                     count,
                     renderBlockOutline,
@@ -159,7 +158,7 @@ public final class RendererTelemetry {
     public void onLevelRendererEnd() {
         long count = levelRendererFinished.incrementAndGet();
         if (shouldLog(count, frameLogInterval)) {
-            MCVulkanRT.LOGGER.info("level renderer main pass end count={}", count);
+            top.ceroxe.mcvulkanrt.renderer.RendererLog.info("level renderer main pass end count={}", count);
         }
     }
 
@@ -232,7 +231,7 @@ public final class RendererTelemetry {
         if (slowFrame) {
             long slowFrames = slowFrameIntervals.incrementAndGet();
             if (shouldLog(slowFrames, slowFrameLogInterval)) {
-                MCVulkanRT.LOGGER.warn(
+                top.ceroxe.mcvulkanrt.renderer.RendererLog.warn(
                         "slow renderer frame: count={}, intervalMillis={}, {}",
                         slowFrames,
                         nanosToMillis(intervalNanos),

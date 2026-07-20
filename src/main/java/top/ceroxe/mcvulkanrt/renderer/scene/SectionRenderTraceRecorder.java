@@ -6,8 +6,7 @@ import jdk.jfr.EventType;
 import jdk.jfr.Label;
 import jdk.jfr.Name;
 import jdk.jfr.StackTrace;
-import top.ceroxe.mcvulkanrt.MCVulkanRT;
-import top.ceroxe.mcvulkanrt.renderer.oracle.RtGBufferCaptureRequests;
+import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtGBufferCaptureRequests;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -109,12 +108,12 @@ public final class SectionRenderTraceRecorder {
             SectionTraceFailureArtifactWriter.Artifact artifact = FAILURE_SNAPSHOT_ENABLED
                     ? SectionTraceFailureArtifactWriter.write(Path.of(FAILURE_DIRECTORY), snapshot, vanilla, rt, difference)
                     : SectionTraceFailureArtifactWriter.write(Path.of(FAILURE_DIRECTORY), vanilla, rt, difference);
-            MCVulkanRT.LOGGER.warn(
+            top.ceroxe.mcvulkanrt.renderer.RendererLog.warn(
                     "RT section oracle mismatch artifact written: vanilla={}, rt={}, snapshot={}, difference={}",
                     artifact.vanillaTrace(), artifact.rtTrace(), artifact.snapshot(), artifact.differenceReport()
             );
         } catch (IOException | RuntimeException failure) {
-            MCVulkanRT.LOGGER.warn("RT section oracle mismatch artifact write failed", failure);
+            top.ceroxe.mcvulkanrt.renderer.RendererLog.warn("RT section oracle mismatch artifact write failed", failure);
         }
     }
 

@@ -442,8 +442,14 @@ public final class RenderObservationHooksSelfTest {
 
     private static void appliesChunkMembershipDeltaWithoutMutatingPreviousAuthority() {
         ChunkKey retained = new ChunkKey(-7, 11);
-        ChunkKey retired = new ChunkKey(Integer.MIN_VALUE, Integer.MAX_VALUE);
-        ChunkKey entered = new ChunkKey(Integer.MAX_VALUE, Integer.MAX_VALUE);
+        ChunkKey retired = new ChunkKey(
+                SectionKey.MIN_HORIZONTAL_COORDINATE,
+                SectionKey.MAX_HORIZONTAL_COORDINATE
+        );
+        ChunkKey entered = new ChunkKey(
+                SectionKey.MAX_HORIZONTAL_COORDINATE,
+                SectionKey.MAX_HORIZONTAL_COORDINATE
+        );
         SectionKey retainedSection = new SectionKey(retained.x(), 4, retained.z());
         SectionKey retiredSection = new SectionKey(retired.x(), 5, retired.z());
         SectionKey enteredSection = new SectionKey(entered.x(), 6, entered.z());
@@ -482,7 +488,7 @@ public final class RenderObservationHooksSelfTest {
                 "chunk delta must share retained geometry and replace only changed columns");
         require(updated.residentChunks().contains(entered)
                         && !updated.residentChunks().contains(retired),
-                "primitive membership lookup must preserve extreme signed chunk coordinates");
+                "primitive membership lookup must preserve packed-boundary chunk coordinates");
     }
 
     private static void reusesGeometryAuthorityAcrossEmptyChunkMembershipDelta() {
@@ -824,28 +830,60 @@ public final class RenderObservationHooksSelfTest {
     }
 
     private static void persistentVisibilityPreservesPrimitiveIntColumnBoundaries() {
-        SectionKey minimum = new SectionKey(Integer.MIN_VALUE, 3, Integer.MAX_VALUE);
-        SectionKey maximum = new SectionKey(Integer.MAX_VALUE, 4, Integer.MIN_VALUE);
+        SectionKey minimum = new SectionKey(
+                SectionKey.MIN_HORIZONTAL_COORDINATE,
+                3,
+                SectionKey.MAX_HORIZONTAL_COORDINATE
+        );
+        SectionKey maximum = new SectionKey(
+                SectionKey.MAX_HORIZONTAL_COORDINATE,
+                4,
+                SectionKey.MIN_HORIZONTAL_COORDINATE
+        );
         PackedSectionMembership boundaryColumns = PackedSectionMembership.canonicalDistinct(
                 List.of(maximum, minimum)
         );
 
-        require(boundaryColumns.containsChunk(Integer.MIN_VALUE, Integer.MAX_VALUE)
-                        && boundaryColumns.sectionsInChunk(Integer.MIN_VALUE, Integer.MAX_VALUE)
+        require(boundaryColumns.containsChunk(
+                        SectionKey.MIN_HORIZONTAL_COORDINATE,
+                        SectionKey.MAX_HORIZONTAL_COORDINATE
+                )
+                        && boundaryColumns.sectionsInChunk(
+                                SectionKey.MIN_HORIZONTAL_COORDINATE,
+                                SectionKey.MAX_HORIZONTAL_COORDINATE
+                        )
                                 .equals(Set.of(minimum)),
-                "primitive column lookup must preserve the minimum/maximum signed coordinate pair");
-        require(boundaryColumns.containsChunk(Integer.MAX_VALUE, Integer.MIN_VALUE)
-                        && boundaryColumns.sectionsInChunk(Integer.MAX_VALUE, Integer.MIN_VALUE)
+                "primitive column lookup must preserve the minimum/maximum packed coordinate pair");
+        require(boundaryColumns.containsChunk(
+                        SectionKey.MAX_HORIZONTAL_COORDINATE,
+                        SectionKey.MIN_HORIZONTAL_COORDINATE
+                )
+                        && boundaryColumns.sectionsInChunk(
+                                SectionKey.MAX_HORIZONTAL_COORDINATE,
+                                SectionKey.MIN_HORIZONTAL_COORDINATE
+                        )
                                 .equals(Set.of(maximum)),
-                "primitive column lookup must preserve the maximum/minimum signed coordinate pair");
+                "primitive column lookup must preserve the maximum/minimum packed coordinate pair");
 
         PackedSectionMembership retained = boundaryColumns.intersect(Set.of(minimum));
-        require(retained.containsChunk(Integer.MIN_VALUE, Integer.MAX_VALUE)
-                        && !retained.containsChunk(Integer.MAX_VALUE, Integer.MIN_VALUE)
-                        && retained.sectionsInChunk(Integer.MAX_VALUE, Integer.MIN_VALUE).isEmpty(),
-                "retiring an extreme column must update only its COW page and preserve the opposite boundary");
-        require(boundaryColumns.containsChunk(Integer.MAX_VALUE, Integer.MIN_VALUE),
-                "an extreme-column retirement must not mutate the preceding immutable generation");
+        require(retained.containsChunk(
+                        SectionKey.MIN_HORIZONTAL_COORDINATE,
+                        SectionKey.MAX_HORIZONTAL_COORDINATE
+                )
+                        && !retained.containsChunk(
+                                SectionKey.MAX_HORIZONTAL_COORDINATE,
+                                SectionKey.MIN_HORIZONTAL_COORDINATE
+                        )
+                        && retained.sectionsInChunk(
+                                SectionKey.MAX_HORIZONTAL_COORDINATE,
+                                SectionKey.MIN_HORIZONTAL_COORDINATE
+                        ).isEmpty(),
+                "retiring a boundary column must update only its COW page and preserve the opposite boundary");
+        require(boundaryColumns.containsChunk(
+                        SectionKey.MAX_HORIZONTAL_COORDINATE,
+                        SectionKey.MIN_HORIZONTAL_COORDINATE
+                ),
+                "a boundary-column retirement must not mutate the preceding immutable generation");
     }
 
     private static void persistentVisibilitySupportsConcurrentOldGenerationReads() {

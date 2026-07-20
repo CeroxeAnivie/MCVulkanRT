@@ -24,3 +24,10 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = 'MCVulkanRT'
+
+/*
+ * The renderer core is a real Java library, not another Loom source set.  Keeping
+ * it as a separate Gradle project makes Minecraft/Fabric leakage fail during
+ * compilation instead of remaining a naming convention that can silently rot.
+ */
+include 'renderer-core'

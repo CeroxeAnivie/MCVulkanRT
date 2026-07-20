@@ -1,14 +1,11 @@
 package top.ceroxe.mcvulkanrt.renderer.rt.device;
 
 import org.lwjgl.vulkan.VK10;
-import com.mojang.blaze3d.pipeline.RenderTarget;
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.CameraFluidMedium;
 import top.ceroxe.mcvulkanrt.renderer.CameraRayMath;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.FastInverseSqrt;
-import top.ceroxe.mcvulkanrt.renderer.MinecraftFramePacingPolicy;
-import top.ceroxe.mcvulkanrt.renderer.RendererCore;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameEnvironment;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
@@ -105,7 +102,6 @@ public final class RtCoreIntegrationSelfTest {
         forwardsLatestFrameSnapshotFromReadyBackend();
         forwardsLatestSharedFrameSequenceFromReadyBackend();
         forwardsSharedFramePresentationAcknowledgement();
-        forwardsLastPresentedVulkanFrameReplay();
         forwardsRuntimeActivityFromReadyBackend();
         forwardsSceneReadinessFromReadyBackend();
         queuesSectionBlasBuildsWithBackpressure();
@@ -1293,32 +1289,6 @@ public final class RtCoreIntegrationSelfTest {
                         instanceof IllegalArgumentException,
                 "null shared presentation image must be rejected"
         );
-    }
-
-    private static void forwardsLastPresentedVulkanFrameReplay() {
-        boolean[] replayed = {false};
-        GuardedRtCore rtCore = new GuardedRtCore((capability, scope) -> new GuardedRtCore.NativeBackend() {
-            @Override
-            public void acceptFrameUpdate(RendererFrameUpdate update) {
-            }
-
-            @Override
-            public boolean presentLastPresentedToMinecraftVulkanTarget(RenderTarget mainTarget) {
-                replayed[0] = true;
-                return true;
-            }
-
-            @Override
-            public String summary() {
-                return "nativeBackend=lastPresentedReplayProbe";
-            }
-        });
-        require(!rtCore.presentLastPresentedToMinecraftVulkanTarget(null),
-                "not-ready RT core must not replay a presented Vulkan frame");
-        rtCore.acceptCapability(capability(true));
-        require(rtCore.presentLastPresentedToMinecraftVulkanTarget(null),
-                "ready RT core must forward the retained Vulkan-frame replay");
-        require(replayed[0], "retained Vulkan-frame replay must reach the native presentation owner");
     }
 
     private static void forwardsRuntimeActivityFromReadyBackend() {

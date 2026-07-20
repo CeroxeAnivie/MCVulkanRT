@@ -69,7 +69,6 @@ import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.scene.RtSectionGeometryParityRecorder;
-import top.ceroxe.mcvulkanrt.renderer.scene.SectionMesher;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionRenderTrace;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionRenderTraceRecorder;
@@ -245,7 +244,6 @@ class RenderObservationRuntime {
     public static void frameStart(boolean tick) {
         TAKEOVER.beginFrame(MinecraftRenderFrameTiming.currentFrameSequence());
         MinecraftRenderDistancePolicy.applyDefault(Minecraft.getInstance());
-        SectionMesher.enableMinecraftFluidOcclusionShapes();
         VanillaSubmitCaptureContext.frameStart();
         boolean loadingScreenActive = levelLoadingScreenActive();
         prewarmLoadingTerrain(loadingScreenActive);

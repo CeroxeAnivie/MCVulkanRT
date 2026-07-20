@@ -301,6 +301,9 @@ public final class RendererCausalityChainArchitectureSelfTest {
     private static void assertSourceContains(String relativePath, String requiredText) throws Exception {
         Path root = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize();
         Path file = root.resolve(relativePath);
+        if (!Files.exists(file)) {
+            file = root.resolve("renderer-core").resolve(relativePath);
+        }
         String source = Files.readString(file, StandardCharsets.UTF_8);
         require(source.contains(requiredText), "missing membership identity guard in " + relativePath);
     }

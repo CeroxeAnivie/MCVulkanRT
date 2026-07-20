@@ -53,7 +53,6 @@ public final class HeadlessVanillaRtDynamicSectionParitySelfTest {
         Bootstrap.bootStrap();
         ClientBootstrap.bootstrap();
         Bootstrap.validate();
-        SectionMesher.enableMinecraftFluidOcclusionShapes();
         VanillaMaterialExtractor.install();
 
         try (HeadlessVanillaModelOracle.BakedModels models = HeadlessVanillaModelOracle.load(

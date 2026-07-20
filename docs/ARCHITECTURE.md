@@ -15,6 +15,23 @@ Minecraft world state
 
 ## 分层
 
+`renderer-core` 先于任何游戏兼容层成立。它是独立的 Java Vulkan RT library，拥有自己的
+Vulkan instance、logical device、queue、VMA allocator、GPUScene、BLAS/TLAS、SBT、bounded
+frame-slot ring 和 exported GPU image。它不引用 Minecraft/Fabric/Mojang/mixin/bridge，也不接收
+host 的 `RenderTarget`、command encoder 或 swapchain。
+
+```text
+任意宿主事实
+  -> immutable RendererFrameUpdate / RendererFrameSubmission
+  -> renderer-core JavaRtRenderer
+  -> renderer-owned GPU scene / BLAS / TLAS / RT dispatch
+  -> exported GPU image + explicit sync ownership
+  -> 宿主兼容层 import/composite/present
+```
+
+Minecraft/Fabric 只是未来的一个宿主。其观测、模型/材质翻译、OpenGL/Vulkan import 和 visual
+takeover 都在 core 外部；不能为了缩短兼容层而把它们重新耦合进 RT device 或 pipeline。
+
 ```text
 Fabric Loader entrypoint
   -> MinecraftBridge
