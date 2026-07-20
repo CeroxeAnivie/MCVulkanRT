@@ -2,7 +2,6 @@ package top.ceroxe.mcvulkanrt.renderer.rt.acceleration;
 
 import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
-import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -37,10 +36,10 @@ public final class RtFarFieldProxyMeshBuilder {
 
     public ProxyMesh build(
             RtSectionInstanceAdmission.FarFieldCell cell,
-            Map<SectionKey, SectionTriangleMesh> sourceMeshes
+            Map<SectionKey, RtSectionSourcePublication> sourcePublications
     ) {
         Objects.requireNonNull(cell, "cell");
-        Objects.requireNonNull(sourceMeshes, "sourceMeshes");
+        Objects.requireNonNull(sourcePublications, "sourcePublications");
         if (cell.sourceSections().isEmpty()) {
             throw new IllegalArgumentException("far-field cell must contain source sections");
         }
@@ -58,11 +57,13 @@ public final class RtFarFieldProxyMeshBuilder {
         double minimumY = Double.POSITIVE_INFINITY;
         double maximumY = Double.NEGATIVE_INFINITY;
         for (SectionKey sourceKey : cell.sourceSections()) {
-            SectionTriangleMesh mesh = sourceMeshes.get(sourceKey);
-            if (mesh == null) {
-                throw new IllegalStateException("missing source mesh for far-field section " + sourceKey);
+            RtSectionSourcePublication publication = sourcePublications.get(sourceKey);
+            if (publication == null) {
+                throw new IllegalStateException("missing source publication for far-field section " + sourceKey);
             }
-            SourceMesh source = SourceMesh.from(mesh, originBlockX, originBlockY, originBlockZ);
+            SourceMesh source = SourceMesh.from(
+                    publication.requireFarFieldSource(), originBlockX, originBlockY, originBlockZ
+            );
             sources.add(source);
             minimumY = Math.min(minimumY, source.minimumY());
             maximumY = Math.max(maximumY, source.maximumY());
@@ -147,7 +148,7 @@ public final class RtFarFieldProxyMeshBuilder {
             BucketKey bucket = bucketFor(direction, center, cellWidth, minimumY, verticalHeight);
             CandidateFace candidate = new CandidateFace(
                     normalCoordinate(direction, center),
-                    new SourceFaceReference(source.key(), faceIndex),
+                    new SourceFaceReference(source.key(), source.sourceFaceIndex(faceIndex)),
                     source.alphaCutout(faceIndex)
             );
             selectedFaces.merge(
@@ -460,22 +461,27 @@ public final class RtFarFieldProxyMeshBuilder {
 
     private record SourceMesh(
             SectionKey key,
-            float[] localPositions,
+            float[] faceCenters,
             byte[] faceDirections,
             byte[] faceAlphaCutoutFlags,
+            int[] sourceFaceIndices,
             double minimumY,
             double maximumY
     ) {
         private SourceMesh {
             key = Objects.requireNonNull(key, "key");
-            localPositions = Arrays.copyOf(localPositions, localPositions.length);
+            faceCenters = Arrays.copyOf(faceCenters, faceCenters.length);
             faceDirections = Arrays.copyOf(faceDirections, faceDirections.length);
             faceAlphaCutoutFlags = Arrays.copyOf(faceAlphaCutoutFlags, faceAlphaCutoutFlags.length);
-            if (localPositions.length != faceDirections.length * VERTICES_PER_FACE * COMPONENTS_PER_VERTEX) {
-                throw new IllegalArgumentException("source proxy positions must match source faces");
+            sourceFaceIndices = Arrays.copyOf(sourceFaceIndices, sourceFaceIndices.length);
+            if (faceCenters.length != faceDirections.length * COMPONENTS_PER_VERTEX) {
+                throw new IllegalArgumentException("source proxy centers must match source faces");
             }
             if (faceAlphaCutoutFlags.length != faceDirections.length) {
                 throw new IllegalArgumentException("source proxy cutout flags must match source faces");
+            }
+            if (sourceFaceIndices.length != faceDirections.length) {
+                throw new IllegalArgumentException("source proxy identities must match source faces");
             }
             if (!Double.isFinite(minimumY) || !Double.isFinite(maximumY) || maximumY < minimumY) {
                 throw new IllegalArgumentException("invalid source proxy vertical bounds");
@@ -483,41 +489,35 @@ public final class RtFarFieldProxyMeshBuilder {
         }
 
         private static SourceMesh from(
-                SectionTriangleMesh mesh,
+                RtFarFieldSectionSource source,
                 float originBlockX,
                 float originBlockY,
                 float originBlockZ
         ) {
-            short[] packedPositions = mesh.vertexPositions();
-            float[] positions = new float[packedPositions.length];
-            double sectionBlockX = (long) mesh.key().x() * 16L - (double) originBlockX;
-            double sectionBlockY = (long) mesh.key().y() * 16L - (double) originBlockY;
-            double sectionBlockZ = (long) mesh.key().z() * 16L - (double) originBlockZ;
-            double minimumY = Double.POSITIVE_INFINITY;
-            double maximumY = Double.NEGATIVE_INFINITY;
-            for (int offset = 0; offset < packedPositions.length; offset += COMPONENTS_PER_VERTEX) {
-                positions[offset] = checkedFloat(
-                        sectionBlockX + packedPositions[offset] / (double) SectionTriangleMesh.POSITION_SCALE,
-                        "sourceProxyX"
-                );
-                positions[offset + 1] = checkedFloat(
-                        sectionBlockY + packedPositions[offset + 1] / (double) SectionTriangleMesh.POSITION_SCALE,
-                        "sourceProxyY"
-                );
-                positions[offset + 2] = checkedFloat(
-                        sectionBlockZ + packedPositions[offset + 2] / (double) SectionTriangleMesh.POSITION_SCALE,
-                        "sourceProxyZ"
-                );
-                minimumY = Math.min(minimumY, positions[offset + 1]);
-                maximumY = Math.max(maximumY, positions[offset + 1]);
+            float[] centers = new float[source.faceCount() * COMPONENTS_PER_VERTEX];
+            byte[] directions = new byte[source.faceCount()];
+            byte[] cutouts = new byte[source.faceCount()];
+            int[] sourceFaces = new int[source.faceCount()];
+            double sectionBlockX = (long) source.key().x() * 16L - (double) originBlockX;
+            double sectionBlockY = (long) source.key().y() * 16L - (double) originBlockY;
+            double sectionBlockZ = (long) source.key().z() * 16L - (double) originBlockZ;
+            for (int face = 0; face < source.faceCount(); face++) {
+                int offset = face * COMPONENTS_PER_VERTEX;
+                centers[offset] = checkedFloat(sectionBlockX + source.centerBlock(face, 0), "sourceProxyX");
+                centers[offset + 1] = checkedFloat(sectionBlockY + source.centerBlock(face, 1), "sourceProxyY");
+                centers[offset + 2] = checkedFloat(sectionBlockZ + source.centerBlock(face, 2), "sourceProxyZ");
+                directions[face] = (byte) source.direction(face).ordinal();
+                cutouts[face] = source.alphaCutout(face) ? (byte) 1 : 0;
+                sourceFaces[face] = source.sourceFaceIndex(face);
             }
             return new SourceMesh(
-                    mesh.key(),
-                    positions,
-                    mesh.faceDirections(),
-                    mesh.faceAlphaCutoutFlags(),
-                    minimumY,
-                    maximumY
+                    source.key(),
+                    centers,
+                    directions,
+                    cutouts,
+                    sourceFaces,
+                    sectionBlockY + source.minimumBlockY(),
+                    sectionBlockY + source.maximumBlockY()
             );
         }
 
@@ -541,18 +541,16 @@ public final class RtFarFieldProxyMeshBuilder {
             return faceAlphaCutoutFlags[faceIndex] != 0;
         }
 
-        private FaceCenter faceCenter(int faceIndex) {
-            int offset = faceIndex * VERTICES_PER_FACE * COMPONENTS_PER_VERTEX;
-            double x = 0.0D;
-            double y = 0.0D;
-            double z = 0.0D;
-            for (int vertex = 0; vertex < VERTICES_PER_FACE; vertex++) {
-                int vertexOffset = offset + vertex * COMPONENTS_PER_VERTEX;
-                x += localPositions[vertexOffset];
-                y += localPositions[vertexOffset + 1];
-                z += localPositions[vertexOffset + 2];
+        private int sourceFaceIndex(int faceIndex) {
+            if (faceIndex < 0 || faceIndex >= sourceFaceIndices.length) {
+                throw new IllegalArgumentException("source proxy face identity is out of range");
             }
-            return new FaceCenter(x / VERTICES_PER_FACE, y / VERTICES_PER_FACE, z / VERTICES_PER_FACE);
+            return sourceFaceIndices[faceIndex];
+        }
+
+        private FaceCenter faceCenter(int faceIndex) {
+            int offset = faceIndex * COMPONENTS_PER_VERTEX;
+            return new FaceCenter(faceCenters[offset], faceCenters[offset + 1], faceCenters[offset + 2]);
         }
     }
 }

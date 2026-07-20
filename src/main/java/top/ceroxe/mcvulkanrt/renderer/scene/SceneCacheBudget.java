@@ -23,13 +23,34 @@ public record SceneCacheBudget(
     private static final String MAX_RT_CACHED_BLAS_BYTES_PROPERTY = "mcvulkanrt.sceneCache.maxRtCachedBlasBytes";
 
     public static final SceneCacheBudget DEFAULT = new SceneCacheBudget(
-            positiveLongProperty(MATERIAL_BYTES_PROPERTY, 64L * MEBIBYTE),
-            positiveLongProperty(GEOMETRY_BYTES_PROPERTY, 128L * MEBIBYTE),
-            positiveLongProperty(MESH_BYTES_PROPERTY, 256L * MEBIBYTE),
-            positiveIntProperty(MAX_CPU_BUILDS_IN_FLIGHT_PROPERTY, 96),
-            positiveIntProperty(MAX_COMPLETED_BUILDS_WAITING_PROPERTY, 64),
-            positiveIntProperty(MAX_RT_PENDING_MESH_SECTIONS_PROPERTY, 512),
-            positiveLongProperty(MAX_RT_PENDING_MESH_BYTES_PROPERTY, 256L * MEBIBYTE),
+            positiveLongProperty(
+                    MATERIAL_BYTES_PROPERTY,
+                    RendererHeapBudget.defaultBytes(64L * MEBIBYTE, 16L * MEBIBYTE)
+            ),
+            positiveLongProperty(
+                    GEOMETRY_BYTES_PROPERTY,
+                    RendererHeapBudget.defaultBytes(128L * MEBIBYTE, 32L * MEBIBYTE)
+            ),
+            positiveLongProperty(
+                    MESH_BYTES_PROPERTY,
+                    RendererHeapBudget.defaultBytes(256L * MEBIBYTE, 64L * MEBIBYTE)
+            ),
+            positiveIntProperty(
+                    MAX_CPU_BUILDS_IN_FLIGHT_PROPERTY,
+                    RendererHeapBudget.defaultCount(96, 24)
+            ),
+            positiveIntProperty(
+                    MAX_COMPLETED_BUILDS_WAITING_PROPERTY,
+                    RendererHeapBudget.defaultCount(64, 16)
+            ),
+            positiveIntProperty(
+                    MAX_RT_PENDING_MESH_SECTIONS_PROPERTY,
+                    RendererHeapBudget.defaultCount(512, 128)
+            ),
+            positiveLongProperty(
+                    MAX_RT_PENDING_MESH_BYTES_PROPERTY,
+                    RendererHeapBudget.defaultBytes(256L * MEBIBYTE, 64L * MEBIBYTE)
+            ),
             /* A 32-chunk frustum has several thousand vertical sections. */
             positiveIntProperty(MAX_RT_CACHED_MESH_SECTIONS_PROPERTY, 4096),
             positiveLongProperty(MAX_RT_CACHED_BLAS_BYTES_PROPERTY, 1536L * MEBIBYTE)

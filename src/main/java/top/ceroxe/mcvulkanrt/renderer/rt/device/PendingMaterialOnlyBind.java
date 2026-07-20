@@ -5,8 +5,9 @@ import top.ceroxe.mcvulkanrt.renderer.rt.material.RtSceneMaterialTable;
 
 import java.util.Objects;
 
-/** Owns an asynchronous material upload that does not replace scene geometry. */
+/** Owns a material upload and the immutable descriptor resource base it was derived from. */
 record PendingMaterialOnlyBind(
+        RtScenePublication basePublication,
         RtSceneMaterialTable.Snapshot materialSnapshot,
         RtSceneMaterialTable.PendingUpload materialUpload,
         long sectionMaterialRevision,
@@ -14,6 +15,7 @@ record PendingMaterialOnlyBind(
         RendererFrameCausality causality
 ) implements AutoCloseable {
     PendingMaterialOnlyBind {
+        basePublication = Objects.requireNonNull(basePublication, "basePublication");
         materialSnapshot = Objects.requireNonNull(materialSnapshot, "materialSnapshot");
         materialUpload = Objects.requireNonNull(materialUpload, "materialUpload");
         causality = Objects.requireNonNull(causality, "causality");

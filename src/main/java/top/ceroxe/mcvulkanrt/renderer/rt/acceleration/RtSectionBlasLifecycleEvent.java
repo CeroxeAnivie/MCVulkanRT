@@ -26,6 +26,13 @@ final class RtSectionBlasLifecycleEvent extends Event {
     long frameSequence;
     long captureSequence;
     long droppedBefore;
+    int batchSectionCount;
+    long batchTriangleCount;
+    int interactiveSectionCount;
+    int preferredSectionCount;
+    int gpuBatchesAhead;
+    int gpuSubmissionWindow;
+    long elapsedNanos;
 }
 
 @Name("top.ceroxe.mcvulkanrt.SectionBlasCaptureLoss")

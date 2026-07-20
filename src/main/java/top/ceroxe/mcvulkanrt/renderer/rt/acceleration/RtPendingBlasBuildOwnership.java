@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.renderer.rt.acceleration;
 
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.work.SectionWorkLane;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -10,7 +11,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 
 /** Owns the mutually exclusive queued-versus-async section BLAS build claim. */
 class RtPendingBlasBuildOwnership {
@@ -18,22 +18,20 @@ class RtPendingBlasBuildOwnership {
 
     boolean enqueueIfUnowned(
             SectionTriangleMesh mesh,
-            RtPendingBlasBuildQueue queue,
-            Set<SectionKey> urgentSectionKeys,
-            Set<SectionKey> preferredSectionKeys
+            RtPendingBlasBuildQueue<?> queue,
+            SectionWorkLane lane
     ) {
         Objects.requireNonNull(mesh, "mesh");
         Objects.requireNonNull(queue, "queue");
-        Objects.requireNonNull(urgentSectionKeys, "urgentSectionKeys");
-        Objects.requireNonNull(preferredSectionKeys, "preferredSectionKeys");
+        Objects.requireNonNull(lane, "lane");
         if (queue.owns(mesh) || asyncOwners.get(mesh.key()) == mesh) {
             return false;
         }
-        queue.enqueue(mesh, urgentSectionKeys, preferredSectionKeys);
+        queue.enqueue(mesh, lane);
         return true;
     }
 
-    boolean ownsSection(SectionKey key, RtPendingBlasBuildQueue queue) {
+    boolean ownsSection(SectionKey key, RtPendingBlasBuildQueue<?> queue) {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(queue, "queue");
         return queue.contains(key) || asyncOwners.containsKey(key);

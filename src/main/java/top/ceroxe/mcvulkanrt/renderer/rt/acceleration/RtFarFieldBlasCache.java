@@ -143,34 +143,43 @@ public final class RtFarFieldBlasCache implements AutoCloseable {
         this.maxCachedBytes = maxCachedBytes;
     }
 
-    void reconcile(
+    boolean reconcile(
             List<RtSectionInstanceAdmission.FarFieldCell> admittedCells,
-            Map<SectionKey, SectionTriangleMesh> sourceMeshes,
-            Map<SectionKey, Long> geometryGenerations,
-            Map<SectionKey, Long> materialGenerations,
+            Map<SectionKey, RtSectionSourcePublication> sourcePublications,
             RevisionSink revisionSink
     ) {
         ensureOpen();
         Objects.requireNonNull(admittedCells, "admittedCells");
-        Objects.requireNonNull(sourceMeshes, "sourceMeshes");
-        Objects.requireNonNull(geometryGenerations, "geometryGenerations");
-        Objects.requireNonNull(materialGenerations, "materialGenerations");
+        Objects.requireNonNull(sourcePublications, "sourcePublications");
         Objects.requireNonNull(revisionSink, "revisionSink");
 
+        Map<RtSectionInstanceAdmission.FarFieldCellKey, DesiredCell> previousDesired = desiredCells;
         LinkedHashMap<RtSectionInstanceAdmission.FarFieldCellKey, DesiredCell> nextDesired =
                 new LinkedHashMap<>();
         for (RtSectionInstanceAdmission.FarFieldCell cell : admittedCells) {
-            CellSignature geometrySignature = CellSignature.from(cell, geometryGenerations, "geometry");
-            CellSignature materialSignature = CellSignature.from(cell, materialGenerations, "material");
+            DesiredCell desired = DesiredCell.capture(
+                    cell,
+                    sourcePublications,
+                    previousDesired.get(cell.key())
+            );
             DesiredCell previous = nextDesired.put(
                     cell.key(),
-                    new DesiredCell(cell, geometrySignature, materialSignature)
+                    desired
             );
             if (previous != null) {
                 throw new IllegalArgumentException("duplicate FarField cell admission " + cell.key());
             }
         }
-        desiredCells = Collections.unmodifiableMap(new LinkedHashMap<>(nextDesired));
+        /* nextDesired is method-local and is never mutated after publication. */
+        desiredCells = Collections.unmodifiableMap(nextDesired);
+        boolean activeMembershipChanged = false;
+        for (Map.Entry<RtSectionInstanceAdmission.FarFieldCellKey, DesiredCell> previous
+                : previousDesired.entrySet()) {
+            if (!nextDesired.containsKey(previous.getKey())
+                    && activeFor(previous.getValue(), cachedCells.get(previous.getKey()))) {
+                activeMembershipChanged = true;
+            }
+        }
         queuedCells.entrySet().removeIf(entry -> {
             DesiredCell desired = desiredCells.get(entry.getKey());
             return desired == null || !entry.getValue().geometrySignature().equals(desired.geometrySignature());
@@ -178,10 +187,27 @@ public final class RtFarFieldBlasCache implements AutoCloseable {
 
         for (DesiredCell desired : nextDesired.values()) {
             CachedCell cached = cachedCells.get(desired.cell().key());
+            boolean previouslyActive = activeFor(
+                    previousDesired.get(desired.cell().key()),
+                    cached
+            );
             if (cached != null && cached.geometrySignature().equals(desired.geometrySignature())) {
                 if (!cached.materialSignature().equals(desired.materialSignature())) {
+                    if (!sourcePublicationsCoverCell(desired.cell(), sourcePublications)) {
+                        /*
+                         * The compact generation identity intentionally outlives its heavy CPU
+                         * payload. Keep the old cache generation inactive until the authoritative
+                         * payload is republished; relabeling stale material or failing the backend
+                         * would violate generation atomicity.
+                         */
+                        sourceIncompleteDeferrals++;
+                        activeMembershipChanged |= previouslyActive;
+                        continue;
+                    }
                     RtSceneMaterialTable.SectionMaterial material =
-                            RtSceneMaterialTable.SectionMaterial.fromFarFieldProxy(cached.proxyMesh(), sourceMeshes);
+                            RtSceneMaterialTable.SectionMaterial.fromFarFieldProxy(
+                                    cached.proxyMesh(), sourcePublications
+                            );
                     if (!material.equals(cached.material())) {
                         materialState.submit(desired.cell().key(), material);
                         revisionSink.advanceMaterialRevision();
@@ -193,8 +219,13 @@ public final class RtFarFieldBlasCache implements AutoCloseable {
                     );
                 }
                 queuedCells.remove(desired.cell().key());
+                activeMembershipChanged |= previouslyActive != activeFor(
+                        desired,
+                        cachedCells.get(desired.cell().key())
+                );
                 continue;
             }
+            activeMembershipChanged |= previouslyActive;
             if (!hasPendingBuild(desired.cell().key(), desired.geometrySignature())) {
                 queuedCells.put(
                         desired.cell().key(),
@@ -202,22 +233,30 @@ public final class RtFarFieldBlasCache implements AutoCloseable {
                 );
             }
         }
+        return activeMembershipChanged;
+    }
+
+    private static boolean activeFor(DesiredCell desired, CachedCell cached) {
+        return desired != null
+                && cached != null
+                && cached.geometrySignature().equals(desired.geometrySignature())
+                && cached.materialSignature().equals(desired.materialSignature());
     }
 
     void processFrameBudget(
-            Map<SectionKey, SectionTriangleMesh> sourceMeshes,
+            Map<SectionKey, RtSectionSourcePublication> sourcePublications,
             RevisionSink revisionSink,
             long maxElapsedNanos
     ) {
         ensureOpen();
-        Objects.requireNonNull(sourceMeshes, "sourceMeshes");
+        Objects.requireNonNull(sourcePublications, "sourcePublications");
         Objects.requireNonNull(revisionSink, "revisionSink");
         if (maxElapsedNanos <= 0L) {
             throw new IllegalArgumentException("maxElapsedNanos must be positive");
         }
 
         long startedNanos = System.nanoTime();
-        pollCompletedBuilds(sourceMeshes, revisionSink);
+        pollCompletedBuilds(revisionSink);
         int submittedThisFrame = 0;
         while (submittedThisFrame < maxBuildsPerFrame
                 && pendingCells.size() < maxBuildsInFlight
@@ -235,7 +274,7 @@ public final class RtFarFieldBlasCache implements AutoCloseable {
                     iterator.remove();
                     continue;
                 }
-                if (!sourceMeshesCoverCell(candidateDesired.cell(), sourceMeshes)) {
+                if (!sourcePublicationsCoverCell(candidateDesired.cell(), sourcePublications)) {
                     /*
                      * CPU mesh publication and FarField admission are deliberately
                      * asynchronous. A cell may therefore be admitted before every
@@ -258,16 +297,18 @@ public final class RtFarFieldBlasCache implements AutoCloseable {
             if (desired == null) {
                 throw new IllegalStateException("ready FarField queue entry is missing desired state");
             }
-            if (!sourceMeshesCoverCell(desired.cell(), sourceMeshes)) {
-                throw new IllegalStateException("ready FarField queue entry lost a source mesh before build");
+            if (!sourcePublicationsCoverCell(desired.cell(), sourcePublications)) {
+                throw new IllegalStateException("ready FarField queue entry lost a source publication before build");
             }
             if (!desired.geometrySignature().equals(next.getValue().geometrySignature())) {
                 throw new IllegalStateException("ready FarField queue entry has mismatched geometry signature");
             }
             RtFarFieldProxyMeshBuilder.ProxyMesh proxyMesh = proxyMeshBuilder.build(
                     desired.cell(),
-                    sourceMeshes
+                    sourcePublications
             );
+            RtSceneMaterialTable.SectionMaterial material =
+                    RtSceneMaterialTable.SectionMaterial.fromFarFieldProxy(proxyMesh, sourcePublications);
             RtAccelerationStructure.FarFieldBlasBuildSubmission submission =
                     RtAccelerationStructure.submitFarFieldBlasAsync(
                             device,
@@ -276,7 +317,13 @@ public final class RtFarFieldBlasCache implements AutoCloseable {
                             scratchAlignmentBytes,
                             proxyMesh
                     );
-            pendingCells.add(new PendingCell(desired.cell().key(), desired.geometrySignature(), submission));
+            pendingCells.add(new PendingCell(
+                    desired.cell().key(),
+                    desired.geometrySignature(),
+                    desired.materialSignature(),
+                    material,
+                    submission
+            ));
             submittedBuilds++;
             submittedThisFrame++;
         }
@@ -288,7 +335,9 @@ public final class RtFarFieldBlasCache implements AutoCloseable {
         List<ActiveCell> result = new ArrayList<>();
         for (DesiredCell desired : desiredCells.values()) {
             CachedCell cached = cachedCells.get(desired.cell().key());
-            if (cached == null || !cached.geometrySignature().equals(desired.geometrySignature())) {
+            if (cached == null
+                    || !cached.geometrySignature().equals(desired.geometrySignature())
+                    || !cached.materialSignature().equals(desired.materialSignature())) {
                 continue;
             }
             Integer materialSlot = materialState.slotFor(desired.cell().key());
@@ -300,7 +349,8 @@ public final class RtFarFieldBlasCache implements AutoCloseable {
                     cached.proxyMesh(),
                     cached.blas(),
                     cached.material(),
-                    materialSlot
+                    materialSlot,
+                    desired.sourceContent()
             ));
         }
         return List.copyOf(result);
@@ -423,24 +473,22 @@ public final class RtFarFieldBlasCache implements AutoCloseable {
      * publication. Keeping that distinction here prevents error handling from
      * weakening the builder's data-integrity contract.</p>
      */
-    public static boolean sourceMeshesCoverCell(
+    public static boolean sourcePublicationsCoverCell(
             RtSectionInstanceAdmission.FarFieldCell cell,
-            Map<SectionKey, SectionTriangleMesh> sourceMeshes
+            Map<SectionKey, RtSectionSourcePublication> sourcePublications
     ) {
         Objects.requireNonNull(cell, "cell");
-        Objects.requireNonNull(sourceMeshes, "sourceMeshes");
+        Objects.requireNonNull(sourcePublications, "sourcePublications");
         for (SectionKey sourceSection : cell.sourceSections()) {
-            if (sourceMeshes.get(sourceSection) == null) {
+            RtSectionSourcePublication publication = sourcePublications.get(sourceSection);
+            if (publication == null || !publication.hasFarFieldPayload()) {
                 return false;
             }
         }
         return true;
     }
 
-    private void pollCompletedBuilds(
-            Map<SectionKey, SectionTriangleMesh> sourceMeshes,
-            RevisionSink revisionSink
-    ) {
+    private void pollCompletedBuilds(RevisionSink revisionSink) {
         Iterator<PendingCell> iterator = pendingCells.iterator();
         while (iterator.hasNext()) {
             PendingCell pending = iterator.next();
@@ -463,8 +511,6 @@ public final class RtFarFieldBlasCache implements AutoCloseable {
                 discardedBuilds++;
                 continue;
             }
-            RtSceneMaterialTable.SectionMaterial material =
-                    RtSceneMaterialTable.SectionMaterial.fromFarFieldProxy(completed.mesh(), sourceMeshes);
             long safeAfterRevision = revisionSink.advanceResourceRevision();
             if (existing != null) {
                 cachedBlasBytes -= existing.blas().storageBytes();
@@ -474,15 +520,15 @@ public final class RtFarFieldBlasCache implements AutoCloseable {
                     pending.cellKey(),
                     new CachedCell(
                             pending.geometrySignature(),
-                            desired.materialSignature(),
+                            pending.materialSignature(),
                             completed.mesh(),
                             completed.accelerationStructure(),
-                            material
+                            pending.material()
                     )
             );
             cachedBlasBytes += completed.accelerationStructure().storageBytes();
             peakCachedBlasBytes = Math.max(peakCachedBlasBytes, cachedBlasBytes);
-            materialState.submit(pending.cellKey(), material);
+            materialState.submit(pending.cellKey(), pending.material());
             revisionSink.advanceMaterialRevision();
             completedBuilds++;
         }
@@ -649,13 +695,15 @@ public final class RtFarFieldBlasCache implements AutoCloseable {
             RtFarFieldProxyMeshBuilder.ProxyMesh proxyMesh,
             RtAccelerationStructure blas,
             RtSceneMaterialTable.SectionMaterial material,
-            int materialSlot
+            int materialSlot,
+            List<SourceContent> sourceContent
     ) {
         ActiveCell {
             cell = Objects.requireNonNull(cell, "cell");
             proxyMesh = Objects.requireNonNull(proxyMesh, "proxyMesh");
             blas = Objects.requireNonNull(blas, "blas");
             material = Objects.requireNonNull(material, "material");
+            sourceContent = List.copyOf(sourceContent);
             if (materialSlot < 0) {
                 throw new IllegalArgumentException("FarField material slot must not be negative");
             }
@@ -665,13 +713,111 @@ public final class RtFarFieldBlasCache implements AutoCloseable {
     private record DesiredCell(
             RtSectionInstanceAdmission.FarFieldCell cell,
             CellSignature geometrySignature,
-            CellSignature materialSignature
+            CellSignature materialSignature,
+            List<SourceContent> sourceContent
     ) {
         private DesiredCell {
             cell = Objects.requireNonNull(cell, "cell");
             geometrySignature = Objects.requireNonNull(geometrySignature, "geometrySignature");
             materialSignature = Objects.requireNonNull(materialSignature, "materialSignature");
+            sourceContent = List.copyOf(sourceContent);
         }
+
+        /**
+         * Retains the complete immutable FarField cell publication when every source generation
+         * and content fact is unchanged. Reconcile runs from the TLAS frame budget, while source
+         * generations advance only on terrain content changes; rebuilding three object lists on
+         * every stable frame was therefore pure publication churn and a directly sampled GC owner.
+         */
+        private static DesiredCell capture(
+                RtSectionInstanceAdmission.FarFieldCell cell,
+                Map<SectionKey, RtSectionSourcePublication> sourcePublications,
+                DesiredCell previous
+        ) {
+            if (previous != null && previous.sourceStateMatches(cell, sourcePublications)) {
+                /* Distance is camera-relative and may change without a source generation change. */
+                return previous.cell.equals(cell)
+                        ? previous
+                        : new DesiredCell(
+                                cell,
+                                previous.geometrySignature,
+                                previous.materialSignature,
+                                previous.sourceContent
+                        );
+            }
+            return new DesiredCell(
+                    cell,
+                    CellSignature.from(cell, sourcePublications, true),
+                    CellSignature.from(cell, sourcePublications, false),
+                    RtFarFieldBlasCache.sourceContent(cell, sourcePublications)
+            );
+        }
+
+        private boolean sourceStateMatches(
+                RtSectionInstanceAdmission.FarFieldCell candidate,
+                Map<SectionKey, RtSectionSourcePublication> sourcePublications
+        ) {
+            if (!cell.key().equals(candidate.key())
+                    || !cell.sourceSections().equals(candidate.sourceSections())) {
+                return false;
+            }
+            List<SectionKey> sourceSections = candidate.sourceSections();
+            if (geometrySignature.sources().size() != sourceSections.size()
+                    || materialSignature.sources().size() != sourceSections.size()
+                    || sourceContent.size() != sourceSections.size()) {
+                return false;
+            }
+            for (int index = 0; index < sourceSections.size(); index++) {
+                SectionKey key = sourceSections.get(index);
+                RtSectionSourcePublication publication = sourcePublications.get(key);
+                if (publication == null) {
+                    throw new IllegalStateException("missing FarField source publication for " + key);
+                }
+                SourceGeneration geometry = geometrySignature.sources().get(index);
+                SourceGeneration material = materialSignature.sources().get(index);
+                SourceContent content = sourceContent.get(index);
+                if (!geometry.sectionKey().equals(key)
+                        || geometry.generation() != publication.geometryGeneration()
+                        || !material.sectionKey().equals(key)
+                        || material.generation() != publication.materialGeneration()
+                        || !content.key().equals(key)
+                        || content.revision() != publication.contentRevision()
+                        || !content.causality().equals(publication.causality())) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    record SourceContent(
+            SectionKey key,
+            long revision,
+            top.ceroxe.mcvulkanrt.renderer.RendererFrameCausality causality
+    ) {
+        SourceContent {
+            key = Objects.requireNonNull(key, "key");
+            if (revision < 0L) {
+                throw new IllegalArgumentException("FarField source content revision must not be negative");
+            }
+            causality = Objects.requireNonNull(causality, "causality");
+        }
+    }
+
+    private static List<SourceContent> sourceContent(
+            RtSectionInstanceAdmission.FarFieldCell cell,
+            Map<SectionKey, RtSectionSourcePublication> sourcePublications
+    ) {
+        List<SourceContent> content = new ArrayList<>(cell.sourceSections().size());
+        for (SectionKey key : cell.sourceSections()) {
+            RtSectionSourcePublication publication = sourcePublications.get(key);
+            if (publication == null) {
+                /* Error text is intentionally constructed only on the exceptional path. */
+                throw new IllegalStateException("missing FarField source publication for " + key);
+            }
+            content.add(new SourceContent(key, publication.contentRevision(), publication.causality()));
+        }
+        return List.copyOf(content);
     }
 
     private record QueuedCell(
@@ -710,11 +856,15 @@ public final class RtFarFieldBlasCache implements AutoCloseable {
     private record PendingCell(
             RtSectionInstanceAdmission.FarFieldCellKey cellKey,
             CellSignature geometrySignature,
+            CellSignature materialSignature,
+            RtSceneMaterialTable.SectionMaterial material,
             RtAccelerationStructure.FarFieldBlasBuildSubmission submission
     ) {
         private PendingCell {
             cellKey = Objects.requireNonNull(cellKey, "cellKey");
             geometrySignature = Objects.requireNonNull(geometrySignature, "geometrySignature");
+            materialSignature = Objects.requireNonNull(materialSignature, "materialSignature");
+            material = Objects.requireNonNull(material, "material");
             submission = Objects.requireNonNull(submission, "submission");
         }
     }
@@ -746,16 +896,18 @@ public final class RtFarFieldBlasCache implements AutoCloseable {
 
         private static CellSignature from(
                 RtSectionInstanceAdmission.FarFieldCell cell,
-                Map<SectionKey, Long> generations,
-                String generationKind
+                Map<SectionKey, RtSectionSourcePublication> sourcePublications,
+                boolean geometry
         ) {
             List<SourceGeneration> sources = new ArrayList<>(cell.sourceSections().size());
             for (SectionKey sourceSection : cell.sourceSections()) {
-                Long generation = generations.get(sourceSection);
-                if (generation == null || generation < 0L) {
-                    throw new IllegalStateException("missing FarField " + generationKind
-                            + " generation for " + sourceSection);
+                RtSectionSourcePublication publication = sourcePublications.get(sourceSection);
+                if (publication == null) {
+                    throw new IllegalStateException("missing FarField source publication for " + sourceSection);
                 }
+                long generation = geometry
+                        ? publication.geometryGeneration()
+                        : publication.materialGeneration();
                 sources.add(new SourceGeneration(sourceSection, generation));
             }
             return new CellSignature(cell.key(), sources);

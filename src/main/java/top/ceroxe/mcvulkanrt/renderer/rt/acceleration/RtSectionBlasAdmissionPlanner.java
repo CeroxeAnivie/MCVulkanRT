@@ -31,6 +31,23 @@ final class RtSectionBlasAdmissionPlanner {
         return configuredCapacity;
     }
 
+    /**
+     * Maximum number of section-BLAS pages submitted but not yet completed on the ordered queue.
+     *
+     * <p>A Vulkan queue is FIFO and submitted work cannot be reprioritized. Keeping twelve CPU
+     * recording transactions is useful, but submitting all twelve to one native queue turns a
+     * later block mutation into seconds of non-preemptible queue wait. One page per ordered queue
+     * keeps the device fed while leaving the next submission boundary available to newer
+     * interactive work. CPU recording remains independently pipelined by
+     * {@link #effectiveSubmissionWindow(int, int)}.</p>
+     */
+    static int gpuSubmissionWindow(int orderedQueueCount) {
+        if (orderedQueueCount <= 0) {
+            throw new IllegalArgumentException("orderedQueueCount must be positive");
+        }
+        return orderedQueueCount;
+    }
+
     static int backgroundBatchCapacity(int capacity) {
         return Math.min(2, backgroundCapacity(capacity));
     }

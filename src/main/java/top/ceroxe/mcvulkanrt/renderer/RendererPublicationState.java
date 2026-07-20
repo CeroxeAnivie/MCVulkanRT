@@ -15,8 +15,8 @@ final class RendererPublicationState {
     private final AtomicReference<RendererViewState> latestRendererView =
             new AtomicReference<>(RendererViewState.allResident());
     private final AtomicLong rasterObservationRevisions = new AtomicLong();
-    private final AtomicReference<RendererCore.RasterSectionObservation> latestRasterSectionObservation =
-            new AtomicReference<>(RendererCore.RasterSectionObservation.empty());
+    private final AtomicReference<RendererRasterSectionObservation> latestRasterSectionObservation =
+            new AtomicReference<>(RendererRasterSectionObservation.empty());
 
     RendererViewState latestRendererView() {
         return latestRendererView.get();
@@ -30,11 +30,11 @@ final class RendererPublicationState {
         return rendererViewRevisions.incrementAndGet();
     }
 
-    RendererCore.RasterSectionObservation latestRasterSectionObservation() {
+    RendererRasterSectionObservation latestRasterSectionObservation() {
         return latestRasterSectionObservation.get();
     }
 
-    void publishRasterSectionObservation(RendererCore.RasterSectionObservation observation) {
+    void publishRasterSectionObservation(RendererRasterSectionObservation observation) {
         latestRasterSectionObservation.set(observation);
     }
 

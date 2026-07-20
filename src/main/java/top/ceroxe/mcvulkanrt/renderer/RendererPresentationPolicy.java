@@ -6,13 +6,33 @@ import top.ceroxe.mcvulkanrt.renderer.presentation.RtPresentationBridge;
 import top.ceroxe.mcvulkanrt.renderer.presentation.RtVisualOutputGate;
 import top.ceroxe.mcvulkanrt.renderer.rt.RtSceneReadiness;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtVisualStabilityTracker;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverControlState;
 
 /** Pure visual-output policy; it owns no renderer, Vulkan, or Minecraft state. */
 final class RendererPresentationPolicy {
     private static final String RENDER_REPLACEMENT_ENABLED_PROPERTY = "mcvulkanrt.renderReplacement.enabled";
     private static final boolean DEFAULT_RENDER_REPLACEMENT_ENABLED = true;
+    private static final String VISUAL_OUTPUT_MIN_STABLE_FRAMES_PROPERTY =
+            "mcvulkanrt.visualOutput.minStableFrames";
+    private static final String VISUAL_OUTPUT_MAX_TRANSIENT_UNREADY_FRAMES_PROPERTY =
+            "mcvulkanrt.visualOutput.maxTransientUnreadyFrames";
+    private static final int DEFAULT_VISUAL_OUTPUT_MIN_STABLE_FRAMES = 3;
+    private static final int DEFAULT_VISUAL_OUTPUT_MAX_TRANSIENT_UNREADY_FRAMES = 2;
 
     private RendererPresentationPolicy() {
+    }
+
+    static RtTakeoverControlState createTakeoverControlState() {
+        return new RtTakeoverControlState(
+                positiveIntProperty(
+                        VISUAL_OUTPUT_MIN_STABLE_FRAMES_PROPERTY,
+                        DEFAULT_VISUAL_OUTPUT_MIN_STABLE_FRAMES
+                ),
+                nonNegativeIntProperty(
+                        VISUAL_OUTPUT_MAX_TRANSIENT_UNREADY_FRAMES_PROPERTY,
+                        DEFAULT_VISUAL_OUTPUT_MAX_TRANSIENT_UNREADY_FRAMES
+                )
+        );
     }
 
     static RtVisualOutputGate.Decision postVanillaPresentationDecision(
@@ -33,6 +53,24 @@ final class RendererPresentationPolicy {
                 && visualDecision.sceneDecision().accepted()
                 && (RtSceneReadiness.READY_REASON.equals(sceneReason)
                 || RtForegroundSectionEpoch.READY_REASON.equals(sceneReason));
+    }
+
+    static RtVisualOutputGate.Decision visualDecisionWithStability(
+            RtVisualOutputGate.Decision visualDecision,
+            top.ceroxe.mcvulkanrt.renderer.presentation.RtScenePresentationGate.Decision strictSceneDecision,
+            RtVisualStabilityTracker.Decision stabilityDecision
+    ) {
+        Objects.requireNonNull(visualDecision, "visualDecision");
+        Objects.requireNonNull(strictSceneDecision, "strictSceneDecision");
+        Objects.requireNonNull(stabilityDecision, "stabilityDecision");
+        if (!visualDecision.accepted()) {
+            return visualDecision.withStabilityDecision(stabilityDecision);
+        }
+        if (!stabilityDecision.accepted()) {
+            return RtVisualOutputGate.Decision.rejected(stabilityDecision.reason(), strictSceneDecision)
+                    .withStabilityDecision(stabilityDecision);
+        }
+        return visualDecision.withStabilityDecision(stabilityDecision);
     }
 
     static boolean renderReplacementAllowsFreshSharedRefresh(
@@ -99,5 +137,31 @@ final class RendererPresentationPolicy {
 
     static boolean renderReplacementFailClosedEnabled() {
         return true;
+    }
+
+    private static int positiveIntProperty(String name, int defaultValue) {
+        String value = System.getProperty(name);
+        if (value == null || value.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            int parsed = Integer.parseInt(value);
+            return parsed > 0 ? parsed : defaultValue;
+        } catch (NumberFormatException ignored) {
+            return defaultValue;
+        }
+    }
+
+    private static int nonNegativeIntProperty(String name, int defaultValue) {
+        String value = System.getProperty(name);
+        if (value == null || value.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            int parsed = Integer.parseInt(value);
+            return parsed >= 0 ? parsed : defaultValue;
+        } catch (NumberFormatException ignored) {
+            return defaultValue;
+        }
     }
 }

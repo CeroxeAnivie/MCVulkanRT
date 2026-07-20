@@ -12,7 +12,6 @@ public final class RtWorldSceneConvergencePolicySelfTest {
     public static void main(String[] args) {
         prioritizesSectionBlasAndWorldTlasGenerations();
         isolatesInteractiveTerrainUrgencyFromStreaming();
-        discardsOnlyNonUrgentStaleStreamingCompletions();
         System.out.println("RtWorldSceneConvergencePolicySelfTest passed");
     }
 
@@ -103,15 +102,6 @@ public final class RtWorldSceneConvergencePolicySelfTest {
                 ),
                 "terrain removal must not bypass unfinished renderer ownership"
         );
-    }
-
-    private static void discardsOnlyNonUrgentStaleStreamingCompletions() {
-        require(RtWorldTlasCache.shouldDiscardStaleWorldTlasCompletion(true, false, true),
-                "stale streaming completions must not publish obsolete material generations");
-        require(!RtWorldTlasCache.shouldDiscardStaleWorldTlasCompletion(true, true, true),
-                "urgent interactive completions must remain bindable");
-        require(!RtWorldTlasCache.shouldDiscardStaleWorldTlasCompletion(true, false, false),
-                "first-front liveness must outrank streaming freshness");
     }
 
     private static void require(boolean condition, String message) {

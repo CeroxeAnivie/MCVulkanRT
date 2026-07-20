@@ -37,6 +37,7 @@ public final class RtPresentationBridgeSelfTest {
         canDisableDefaultPresentationFlipWithProperty();
         rejectsUndersizedSnapshotCopyBuffer();
         snapshotsDoNotExposeMutableByteArrays();
+        completedSharedFramesRetainAtomicScenePublicationProof();
         disabledPresentationDoesNotRequireMinecraftRenderState();
         summarizesInitialPresentationTelemetry();
         rtReplacementDefaultsToGpuSharedPresentation();
@@ -83,6 +84,7 @@ public final class RtPresentationBridgeSelfTest {
         slidesBoundedResidentFrontAcrossOversizedAuthority();
         resolvedEmptySuccessorSectionsDoNotBlockAtomicPresentation();
         resolvedEmptySuccessorSectionsAdvanceAndCanBecomeRenderableAgain();
+        topologyOnlySuccessorRetiresWithoutDuplicatePresentation();
         cameraSectionMovementPreservesInFlightSuccessor();
         cameraSectionMovementInvalidatesEmptyAuthorityRevision();
         cameraMovementRetiresResolvedEmptySuccessorWithoutResurrection();
@@ -114,6 +116,45 @@ public final class RtPresentationBridgeSelfTest {
         takeoverTelemetryExcludesTheCrossActiveFrameInterval();
         takeoverTelemetryRequiresCorrelatedOuterFrameSnapshots();
         System.out.println("RtPresentationBridgeSelfTest passed");
+    }
+
+    private static void completedSharedFramesRetainAtomicScenePublicationProof() {
+        SectionKey section = new SectionKey(2, 4, 6);
+        SectionRevisionSnapshot revisions = SectionRevisionSnapshot.copyOf(Map.of(section, 9L));
+        RtCore.ScenePublicationState proof = new RtCore.ScenePublicationState(
+                11L, 7L, 5L, 3L, 13L, 9L, 4L,
+                RendererViewState.allResident().revision(),
+                1,
+                17L,
+                "test"
+        );
+        RtCore.SharedFrameState shared = RtCore.SharedFrameState.trustedFrozen(
+                23L,
+                revisions.membership(),
+                RendererViewState.allResident(),
+                revisions,
+                RendererFrameCausality.untraced(23L),
+                proof
+        );
+        require(shared.publicationProven() && shared.publicationState().equals(proof),
+                "completed shared frame must retain its exact descriptor-visible publication proof");
+
+        RtCore.ScenePublicationState mismatchedCoverage = new RtCore.ScenePublicationState(
+                12L, 8L, 6L, 4L, 14L, 10L, 5L,
+                RendererViewState.allResident().revision(),
+                2,
+                18L,
+                "testMismatch"
+        );
+        require(expectFailure(() -> RtCore.SharedFrameState.trustedFrozen(
+                24L,
+                revisions.membership(),
+                RendererViewState.allResident(),
+                revisions,
+                RendererFrameCausality.untraced(24L),
+                mismatchedCoverage
+        )) instanceof IllegalArgumentException,
+                "mixed coverage/publication generations must be rejected before presentation");
     }
 
     private static void validatesUploadByteCount() {
@@ -2479,6 +2520,50 @@ public final class RtPresentationBridgeSelfTest {
                 "the rebuilt section must re-enter the bounded transaction without replaying unrelated empties");
     }
 
+    private static void topologyOnlySuccessorRetiresWithoutDuplicatePresentation() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(369L, 8.0D, 72.0D, 8.0D);
+        SectionKey committed = new SectionKey(0, 4, 0);
+        SectionKey emptyAddition = new SectionKey(1, 4, 0);
+        Set<SectionKey> committedCoverage = Set.of(committed);
+        RendererViewState committedView = RendererViewState.minecraft(
+                210L, frameState, List.of(committed)
+        );
+        require(epoch.evaluateForTest(
+                frameState, committedCoverage, committedCoverage, streamingSceneReadiness(false)
+        ).accepted(), "complete front must be eligible for topology-only successor testing");
+        epoch.commitPresentedFrameGenerationForTest(
+                frameState,
+                committedCoverage,
+                new RtCore.SharedFrameState(210L, committedCoverage, committedView)
+        );
+
+        RendererViewState desired = RendererViewState.minecraft(
+                211L, frameState, List.of(committed, emptyAddition)
+        );
+        require(epoch.captureSuccessorGenerationForTest(desired, 1),
+                "an empty successor member must still enter the immutable transaction");
+        require(epoch.refreshSuccessorTopologyForTest(
+                        new SectionMeshCache.RenderableSectionsSnapshot(
+                                1L, committedCoverage, Set.of(committed, emptyAddition)
+                        )
+                ), "the empty successor topology must become resolved");
+        require(epoch.hasInFlightSuccessorGeneration(),
+                "topology resolution alone must not retire a transaction that can still change before present");
+        RendererViewState unchangedPresentation = epoch.nativeBuildGenerationView(desired, frameState, false);
+        epoch.commitPresentedFrameGenerationForTest(
+                frameState,
+                committedCoverage,
+                new RtCore.SharedFrameState(211L, committedCoverage, unchangedPresentation)
+        );
+        require(!epoch.hasInFlightSuccessorGeneration(),
+                "a topology-only successor must retire at presentation even when membership identity is unchanged");
+        require(epoch.resolvedEmptySuccessorSectionKeysForTest().equals(Set.of(emptyAddition)),
+                "topology-only retirement must preserve empty authority progress");
+        require(!epoch.captureSuccessorGenerationForTest(desired, 1),
+                "the settled authority must not replay a resolved empty successor");
+    }
+
     private static void cameraSectionMovementPreservesInFlightSuccessor() {
         RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
         RendererFrameState initialFrame = foregroundFrameState(363L, 8.0D, 72.0D, 8.0D);
@@ -3190,6 +3275,16 @@ public final class RtPresentationBridgeSelfTest {
                         new RtSceneReadiness(true, 96, 4, 32000L, 8000L, 10L, 11L, true)
                 ),
                 "RT mesh backfill must not scan when pending native builds already cover the TLAS gap"
+        );
+        require(
+                !RendererCore.shouldSubmitRtMeshBackfill(
+                        96,
+                        new RendererUpdateLoop.BacklogSnapshot(
+                                0, 0, 0, 0, 4, 4, 4, 4, 4, 96, 5_595, 0L
+                        ),
+                        new RtSceneReadiness(true, 92, 4, 32000L, 8000L, 10L, 11L, true)
+                ),
+                "far renderable cache entries outside the active RT authority must not keep backfill hot"
         );
         require(
                 RendererCore.shouldSubmitRtMeshBackfill(

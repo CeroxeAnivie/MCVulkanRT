@@ -123,6 +123,24 @@ consult Minecraft loading/frustum facts only through its policy hooks, but alway
 same `RendererFrameTransactionExecutor` transaction as frame-end. A committed RT front therefore returns terrain
 preparation to steady-state mode instead of accidentally re-enabling bootstrap admission.
 
+`RendererCore` is only the composition/lifecycle facade. Mutable orchestration is partitioned by
+write ownership:
+
+- `RendererCapabilityLifecycle` owns asynchronous capability enumeration and render-thread activation.
+- `RendererForegroundCoordinator` owns visibility publication, retained-source pins, successor admission,
+  and the bounded mesh-backfill repair ledger.
+- `RendererPresentationOwnership` is the canonical world-local committed-frame identity;
+  `RendererPresentationController` is its only writer and owns present/hold/fail-closed transactions.
+- `RendererRuntimeDiagnostics` consumes immutable owner snapshots and owns bounded probes/log counters;
+  it cannot submit scene or presentation work.
+- `RendererObservationController` orders Minecraft facts but does not expose queries or mutable owners.
+- `RendererFrameEndPolicy` and `RendererBootstrapPolicy` are preallocated adapters for their generic
+  executors, keeping the hot path free of per-frame closures.
+
+None of these owners may reference `RendererCore`. Dependency direction is
+`RendererCore -> owner -> lower renderer service`; the static architecture test enforces the missing
+back-edge and the single committed-presentation owner.
+
 - `traceId` 是单调 transaction join key；同一更新不能由 frame-end、terrain preparation
   和 bootstrap pump 分别产生不一致的 native admission 结论。
 - resource epoch 不是新的缓存或同步原语。它直接复用 RT owner 已发布的

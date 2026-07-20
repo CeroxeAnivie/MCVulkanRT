@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.renderer.rt.material;
 
+import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtWorldTlasCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
@@ -29,6 +30,7 @@ public final class RtMaterialStateSelfTest {
         keepsStableMaterialSlotsIncrementalAcrossSparseUpdates();
         reusesUnchangedStreamingMaterialPublicationIdentity();
         keepsComposedMaterialSlotsIncrementalAcrossBaseAndFarFieldUpdates();
+        rebasesDeferredWorldMaterialAgainstDescriptorVisibleDynamicSuffix();
         keepsDynamicMaterialSnapshotsIncrementalAcrossTransformOnlyFrames();
         dirtiesSameSlotFirstMaskedFaceTextureReplacement();
         usesPublicationIdentityWhenAsyncUploadSkipsSuccessors();
@@ -37,6 +39,78 @@ public final class RtMaterialStateSelfTest {
         meetsThousandFpsMcDynamicMaterialSlotChurnStressGate();
         meetsThousandFpsMaterialStreamingStressGate();
         System.out.println("RtMaterialStateSelfTest passed");
+    }
+
+    private static void rebasesDeferredWorldMaterialAgainstDescriptorVisibleDynamicSuffix() {
+        RtSceneMaterialTable.SectionMaterial candidateTerrainA = stressSectionMaterial(601, 2);
+        RtSceneMaterialTable.SectionMaterial candidateTerrainB = stressSectionMaterial(602, 3);
+        RtSceneMaterialTable.SectionMaterial staleDynamic = stressSectionMaterial(603, 4);
+        RtSceneMaterialTable.SectionMaterial publishedTerrain = stressSectionMaterial(604, 5);
+        RtSceneMaterialTable.SectionMaterial currentDynamicA = stressSectionMaterial(605, 6);
+        RtSceneMaterialTable.SectionMaterial currentDynamicB = stressSectionMaterial(606, 7);
+
+        RtSceneMaterialTable.Snapshot candidate = RtSceneMaterialTable.Snapshot.fromSectionMaterials(
+                List.of(candidateTerrainA, candidateTerrainB, staleDynamic),
+                31L,
+                0xCA11
+        );
+        RtSceneMaterialTable.Snapshot published = RtSceneMaterialTable.Snapshot.fromSectionMaterials(
+                List.of(publishedTerrain, currentDynamicA, currentDynamicB),
+                41L,
+                RtWorldTlasCache.combinedSplitLayoutHash(1, 0xD1A0)
+        );
+
+        RtSceneMaterialTable.Snapshot rebased = RtWorldTlasCache.rebaseSplitWorldMaterialSnapshot(
+                candidate,
+                2,
+                30L,
+                300L,
+                published,
+                1,
+                400L
+        );
+
+        require(rebased.sectionCount() == 4,
+                "rebased world material table must contain candidate terrain and current dynamic slots");
+        require(rebased.sectionMaterials().get(0) == candidateTerrainA
+                        && rebased.sectionMaterials().get(1) == candidateTerrainB,
+                "deferred world completion must preserve its exact terrain material prefix");
+        require(rebased.sectionMaterials().get(2) == currentDynamicA
+                        && rebased.sectionMaterials().get(3) == currentDynamicB,
+                "deferred world completion must use the descriptor-visible dynamic suffix");
+        require(!rebased.sectionMaterials().contains(staleDynamic),
+                "deferred world completion must not resurrect its captured dynamic suffix");
+        require(rebased.instanceLayoutHash() == RtWorldTlasCache.combinedSplitLayoutHash(2, 0xD1A0),
+                "rebased world material table must retain the current dynamic layout identity");
+        int[] sectionRecords = rebased.sectionRecords();
+        require(sectionRecords[2 * TEST_INTS_PER_SECTION_RECORD] == 5,
+                "first rebased dynamic slot must start after the complete candidate terrain face prefix");
+        require(sectionRecords[3 * TEST_INTS_PER_SECTION_RECORD] == 11,
+                "rebased dynamic face offsets must remain contiguous after terrain prefix composition");
+
+        RtSceneMaterialTable.Snapshot unchangedDynamic = RtWorldTlasCache.rebaseSplitWorldMaterialSnapshot(
+                candidate,
+                2,
+                30L,
+                300L,
+                published,
+                1,
+                300L
+        );
+        require(unchangedDynamic == candidate,
+                "matching dynamic generations must retain the candidate snapshot identity");
+
+        RtSceneMaterialTable.Snapshot bootstrap = RtWorldTlasCache.rebaseSplitWorldMaterialSnapshot(
+                candidate,
+                2,
+                30L,
+                300L,
+                RtSceneMaterialTable.Snapshot.empty(),
+                0,
+                -1L
+        );
+        require(bootstrap == candidate,
+                "bootstrap publication has no committed dynamic suffix and must retain the candidate identity");
     }
     private static void tracksMaterialSnapshotSignatureWithoutRetainingUploadedPayload() {
         RtSceneMaterialTable.SectionMaterial material = new RtSceneMaterialTable.SectionMaterial(singlePackedFaceRecord(
@@ -302,6 +376,23 @@ public final class RtMaterialStateSelfTest {
                 "composed material updates must stage exactly the changed base and far-field face runs");
         require(incrementalComposite.instanceLayoutHash() == 0x200,
                 "composed material updates must retain the current TLAS instance layout outside material upload state");
+
+        RtSceneMaterialTable.Snapshot unchangedBaseComposite =
+                RtSceneMaterialTable.Snapshot.composeIncremental(
+                        previousComposite,
+                        previousBase,
+                        previousBase,
+                        previousFarField,
+                        nextFarField,
+                        2L,
+                        0x200
+                );
+        RtSceneMaterialTable.MaterialUploadDiff unchangedBaseDiff =
+                unchangedBaseComposite.uploadDiffFrom(previousComposite, false);
+        require(unchangedBaseDiff.dirtySectionRecords() == 0L,
+                "identity-reused terrain base must preserve dynamic-only section record reuse");
+        require(unchangedBaseDiff.dirtyFaceRecords() == 4L,
+                "identity-reused terrain base must upload only the changed dynamic face run");
     }
 
     private static void keepsDynamicMaterialSnapshotsIncrementalAcrossTransformOnlyFrames() {

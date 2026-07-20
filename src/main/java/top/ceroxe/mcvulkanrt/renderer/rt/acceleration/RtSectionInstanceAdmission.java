@@ -294,7 +294,7 @@ public final class RtSectionInstanceAdmission {
             }
             List<SectionKey> rankedResidentSections = stableSectionList(residentSections);
             List<FarFieldCell> farFieldCells = selectFarFieldCellsWithRetention(
-                    buildFarFieldCells(RendererViewState.allResident(), rankedResidentSections, baseSet)
+                    buildFarFieldCells(RendererViewState.allResident(), rankedResidentSections, baseSet, true)
             );
             int coveredSections = baseSections.size();
             for (FarFieldCell cell : farFieldCells) {
@@ -343,7 +343,8 @@ public final class RtSectionInstanceAdmission {
         List<FarFieldCell> rankedFarFieldCells = buildFarFieldCells(
                 persistentResidentCoverage ? RendererViewState.allResident() : viewState,
                 rankedSections,
-                baseSet
+                baseSet,
+                persistentResidentCoverage
         );
         List<FarFieldCell> farFieldCells = selectFarFieldCellsWithRetention(rankedFarFieldCells);
 
@@ -672,14 +673,21 @@ public final class RtSectionInstanceAdmission {
     private static List<FarFieldCell> buildFarFieldCells(
             RendererViewState viewState,
             List<SectionKey> rankedSections,
-            Set<SectionKey> baseSections
+            Set<SectionKey> baseSections,
+            boolean stablePersistentCoverage
     ) {
         Map<FarFieldCellKey, FarFieldCellBuilder> builders = new LinkedHashMap<>();
         for (SectionKey key : rankedSections) {
             if (baseSections.contains(key)) {
                 continue;
             }
-            int span = farFieldSpan(key, viewState);
+            /*
+             * Persistent coverage must not regroup proxy cells when the camera rotates. A stable
+             * 8x8 section cell covers a 65x65-column render-distance authority in at most 81
+             * horizontal cells, leaving headroom inside the default 256-instance FarField budget.
+             * The exact Base authority remains camera-local and preserves nearby detail.
+             */
+            int span = stablePersistentCoverage ? DISTANT_FAR_FIELD_SPAN : farFieldSpan(key, viewState);
             FarFieldCellKey cellKey = new FarFieldCellKey(
                     Math.floorDiv(key.x(), span) * span,
                     Math.floorDiv(key.z(), span) * span,

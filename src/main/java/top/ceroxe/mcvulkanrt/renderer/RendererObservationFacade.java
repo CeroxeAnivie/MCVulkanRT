@@ -43,7 +43,7 @@ public final class RendererObservationFacade implements RendererFrameObservation
     @Override public void onObservedDynamicFrameCollectionStart() { core.onObservedDynamicFrameCollectionStart(); }
     @Override public void onObservedDynamicFrameCollectionEnd() { core.onObservedDynamicFrameCollectionEnd(); }
     @Override public void onObservedDynamicPrimitive(DynamicRenderScene.DynamicPrimitive primitive) { core.onObservedDynamicPrimitive(primitive); }
-    @Override public void onObservedDynamicModelInstance(DynamicRenderScene.DynamicModelInstance instance) { core.onObservedDynamicModelInstance(instance); }
+    @Override public void onObservedDynamicModelObservation(DynamicRenderScene.DynamicModelObservation observation) { core.onObservedDynamicModelObservation(observation); }
     @Override public void onObservedDynamicParticle(DynamicRenderScene.BillboardParticle particle) { core.onObservedDynamicParticle(particle); }
     @Override public void onObservedDynamicBeam(DynamicRenderScene.Beam beam) { core.onObservedDynamicBeam(beam); }
     @Override public void onObservedDynamicBlockDecal(DynamicRenderScene.BlockDecal decal) { core.onObservedDynamicBlockDecal(decal); }

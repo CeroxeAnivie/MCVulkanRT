@@ -7,7 +7,9 @@ import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderLane;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameCausality;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameSubmission;
+import top.ceroxe.mcvulkanrt.renderer.RendererForegroundWork;
 import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.work.SectionWorkLane;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtBlendMode;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtSceneMaterialTable;
 import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
@@ -68,9 +70,29 @@ public final class RtDynamicMeshContractsSelfTest {
         retainsGeometricPackedBuilderCapacityAcrossResets();
         keepsPackedMembershipConcurrentReadsImmutable();
         reusesNativeTerrainOwnershipUntilMembershipChanges();
+        rebasesEquivalentForegroundWorkOntoTheCurrentPublication();
         requeuesEvictedForegroundSourceWork();
         reusesPackedSectionMaterialsWithoutHidingCacheMissCauses();
         System.out.println("RtDynamicMeshContractsSelfTest passed");
+    }
+
+    private static void rebasesEquivalentForegroundWorkOntoTheCurrentPublication() {
+        List<SectionKey> keys = List.of(new SectionKey(1, 2, 3), new SectionKey(4, 5, 6));
+        PackedSectionMembership current = PackedSectionMembership.canonicalDistinct(keys);
+        PackedSectionMembership equalButNew = PackedSectionMembership.canonicalDistinct(new ArrayList<>(keys));
+        require(current != equalButNew && current.equals(equalButNew),
+                "test must exercise equal membership with a distinct publication identity");
+        RendererViewState candidateView = RendererViewState.minecraft(9L, equalButNew);
+        RendererForegroundWork candidate = new RendererForegroundWork(candidateView, 17L, Set.of());
+
+        RendererForegroundWork rebased = RtSectionBlasCache.rebaseEquivalentForegroundMembership(
+                current, candidate
+        );
+
+        require(rebased.sectionKeys() == current,
+                "equal foreground work must share the cache-owned immutable authority identity");
+        require(rebased.successorGeneration() == 17L && rebased.viewState().revision() == 9L,
+                "identity rebasing must preserve successor and view revisions");
     }
 
     private static void reusesImmutableIdentityAndVisibleMembershipViews() {
@@ -147,12 +169,11 @@ public final class RtDynamicMeshContractsSelfTest {
         SectionTriangleMesh first = sectionMaterialMesh(21, 100, 1_000);
         SectionTriangleMesh second = sectionMaterialMesh(22, 101, 1_000);
         SectionTriangleMesh third = sectionMaterialMesh(23, 102, 1_000);
-        Set<SectionKey> allForeground = Set.of(first.key(), second.key(), third.key());
-        queue.enqueue(first, allForeground, allForeground);
-        queue.enqueue(second, allForeground, allForeground);
-        queue.enqueue(third, allForeground, allForeground);
+        queue.enqueue(first, SectionWorkLane.FOREGROUND);
+        queue.enqueue(second, SectionWorkLane.FOREGROUND);
+        queue.enqueue(third, SectionWorkLane.FOREGROUND);
         require(!queue.contains(first.key()), "bounded foreground queue should expose eviction for recovery testing");
-        require(ownership.enqueueIfUnowned(first, queue, allForeground, allForeground),
+        require(ownership.enqueueIfUnowned(first, queue, SectionWorkLane.FOREGROUND),
                 "durable successor work must re-admit an evicted source mesh");
         require(queue.contains(first.key()), "re-admitted successor source must become actual queue ownership");
     }
@@ -428,6 +449,9 @@ public final class RtDynamicMeshContractsSelfTest {
         require(proof.matchedCount(shiftedAuthority, 4L, shiftedStage, 13L) == 2
                         && proof.recomputations() == 4L,
                 "revision-only changes on identical immutable publications must not trigger a scan");
+        require(expectFailure(() -> proof.matchedCount(shiftedAuthority, 3L, shiftedStage, 13L))
+                        instanceof IllegalStateException,
+                "coverage proof must reject a regressing revision on the same immutable publication");
     }
 
     private static void retainsGeometricPackedBuilderCapacityAcrossResets() {
@@ -1216,6 +1240,7 @@ public final class RtDynamicMeshContractsSelfTest {
                 transformOnly[update * 12 + component] =
                         fullScene.get(transformSlots[update]).transform().value(component);
             }
+            transformOnly[update * 12 + 3] += 100.0F + update;
         }
         DynamicRenderScene.DynamicModelFrameDelta lateConsumerDelta =
                 new DynamicRenderScene.DynamicModelFrameDelta(
@@ -1228,8 +1253,15 @@ public final class RtDynamicMeshContractsSelfTest {
                 );
         RtDynamicBlasCache.PersistentSlots<DynamicRenderScene.DynamicModelInstance> lateRebase =
                 RtDynamicBlasCache.rebaseAuthoritativeModelSlots(bootstrap, lateConsumerDelta);
+        RtDynamicTransformSlots lateTransforms =
+                RtDynamicBlasCache.rebaseAuthoritativeTransformSlots(lateConsumerDelta);
         require(lateRebase.activeCount() == 400 && lateRebase.get(397).equals(fullScene.get(397)),
                 "a late native consumer must rebase from retained membership, not the lossy dirty delta");
+        require(Float.compare(lateTransforms.value(3, 3), transformOnly[3]) == 0
+                        && Float.compare(lateTransforms.value(397, 3), transformOnly[15]) == 0,
+                "a late native consumer must rebase transforms from the latest authoritative lane");
+        require(Float.compare(lateRebase.get(3).transformValue(3), lateTransforms.value(3, 3)) != 0,
+                "membership metadata must not masquerade as authoritative animation state");
     }
 
     private static void keepsDynamicMaterialCustomIndicesStableAcrossTerrainGrowth() {

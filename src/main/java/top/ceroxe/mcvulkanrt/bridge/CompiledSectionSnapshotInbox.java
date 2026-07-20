@@ -52,7 +52,19 @@ final class CompiledSectionSnapshotInbox {
     }
 
     DrainResult drain(Set<SectionKey> acceptedKeys) {
+        return drain(acceptedKeys, Integer.MAX_VALUE);
+    }
+
+    /**
+     * Transfers at most {@code maxAccepted} dense payloads while still retiring stale generations.
+     * The inbox is the bounded producer/consumer handoff; draining it wholesale merely moves the
+     * unbounded queue one stage downstream and severs source lifetime from CPU build capacity.
+     */
+    DrainResult drain(Set<SectionKey> acceptedKeys, int maxAccepted) {
         Objects.requireNonNull(acceptedKeys, "acceptedKeys");
+        if (maxAccepted < 0) {
+            throw new IllegalArgumentException("maxAccepted must not be negative");
+        }
         Map<SectionKey, SectionVoxelSnapshot> drained = new LinkedHashMap<>();
         int stalePending = 0;
         int examinedPending = 0;
@@ -68,7 +80,7 @@ final class CompiledSectionSnapshotInbox {
             SectionKey key = entry.getKey();
             PendingSnapshot pending = entry.getValue();
             if (acceptedKeys.contains(key)) {
-                if (latest.remove(key, pending)) {
+                if (drained.size() < maxAccepted && latest.remove(key, pending)) {
                     drained.put(key, pending.snapshot());
                 }
             } else if (latest.remove(key, pending)) {

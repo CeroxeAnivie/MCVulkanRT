@@ -174,6 +174,71 @@ public final class SectionMeshCache {
     }
 
     /**
+     * Selects sections whose renderer output cannot be recovered without a new voxel source.
+     *
+     * <p>{@code knownRenderableSections} is a topology ledger, not retained geometry. After a
+     * mesh has transferred to native BLAS ownership, {@link #releaseTransferredToRt(Set)} keeps
+     * that ledger entry while intentionally releasing the Java mesh payload. Treating the ledger
+     * as reusable output after the native owner later drops the BLAS creates an unrecoverable
+     * section: neither the CPU cache nor native owns geometry, yet source extraction is suppressed.
+     *
+     * <p>A resolved empty section is different: its zero-triangle result is the complete reusable
+     * output and requires neither a mesh payload nor a BLAS. The supplied predicate represents the
+     * other legitimate payload owner (normally native terrain ownership).</p>
+     */
+    public Set<SectionKey> sectionsRequiringSourceRecovery(
+            Set<SectionKey> requestedSectionKeys,
+            Predicate<SectionKey> retainedOutputOwner
+    ) {
+        Objects.requireNonNull(requestedSectionKeys, "requestedSectionKeys");
+        Objects.requireNonNull(retainedOutputOwner, "retainedOutputOwner");
+        if (requestedSectionKeys.isEmpty()) {
+            return Set.of();
+        }
+        synchronized (lock) {
+            LinkedHashSet<SectionKey> missing = null;
+            for (SectionKey key : requestedSectionKeys) {
+                Objects.requireNonNull(key, "requested section key");
+                boolean cachedPayload = sections.containsKey(key);
+                boolean resolvedEmpty = knownResolvedSections.contains(key)
+                        && !knownRenderableSections.contains(key);
+                if (cachedPayload || resolvedEmpty || retainedOutputOwner.test(key)) {
+                    continue;
+                }
+                if (missing == null) {
+                    missing = new LinkedHashSet<>();
+                }
+                missing.add(key);
+            }
+            return missing == null ? Set.of() : Set.copyOf(missing);
+        }
+    }
+
+    /**
+     * Allocation-free coverage query for chunk admission. The supplied predicate represents
+     * immutable source/native ownership captured before entering this cache.
+     */
+    public boolean hasReusableOutputForAll(
+            Set<SectionKey> requestedSectionKeys,
+            Predicate<SectionKey> retainedOutputOwner
+    ) {
+        Objects.requireNonNull(requestedSectionKeys, "requestedSectionKeys");
+        Objects.requireNonNull(retainedOutputOwner, "retainedOutputOwner");
+        synchronized (lock) {
+            for (SectionKey key : requestedSectionKeys) {
+                Objects.requireNonNull(key, "requested section key");
+                boolean cachedPayload = sections.containsKey(key);
+                boolean resolvedEmpty = knownResolvedSections.contains(key)
+                        && !knownRenderableSections.contains(key);
+                if (!cachedPayload && !resolvedEmpty && !retainedOutputOwner.test(key)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    /**
      * Releases CPU geometry after native exact-BLAS ownership is observable.
      * The renderable-key ledger intentionally remains: it records that the
      * section has a valid renderer representation, while RendererCore uses
@@ -196,6 +261,35 @@ public final class SectionMeshCache {
                     }
                     released++;
                 }
+            }
+            return released;
+        }
+    }
+
+    /**
+     * Releases staging payloads only after an exact-geometry lifecycle owner accepts them.
+     *
+     * <p>Native source membership may retain only a compact FarField proxy after the full mesh is
+     * gone. A predicate keeps that proxy identity from masquerading as exact BLAS ownership and
+     * avoids allocating a six-stage union merely to perform this transfer.</p>
+     */
+    public int releaseTransferredToRt(Predicate<SectionKey> exactGeometryOwner) {
+        Objects.requireNonNull(exactGeometryOwner, "exactGeometryOwner");
+        synchronized (lock) {
+            int released = 0;
+            var entries = sections.entrySet().iterator();
+            while (entries.hasNext()) {
+                Map.Entry<SectionKey, SectionTriangleMesh> entry = entries.next();
+                if (!exactGeometryOwner.test(entry.getKey())) {
+                    continue;
+                }
+                SectionTriangleMesh removed = entry.getValue();
+                entries.remove();
+                cachedEstimatedBytes = Math.max(0L, cachedEstimatedBytes - removed.estimatedBytes());
+                if (removed.triangleCount() > 0) {
+                    cachedRenderableSectionCount--;
+                }
+                released++;
             }
             return released;
         }
@@ -410,29 +504,21 @@ public final class SectionMeshCache {
 
     private int evictUntilWithinBudget(Set<SectionKey> protectedKeys) {
         int evictedInBatch = 0;
-        while (cachedEstimatedBytes > budget.meshBytes()) {
-            boolean evicted = false;
-            var iterator = sections.entrySet().iterator();
-            while (iterator.hasNext()) {
-                Map.Entry<SectionKey, SectionTriangleMesh> entry = iterator.next();
-                if (protectedKeys.contains(entry.getKey())) {
-                    continue;
-                }
-                // Renderable CPU meshes are the only authoritative RT backfill source;
-                // evicting them makes coverage look complete while TLAS instances are missing.
-                if (entry.getValue().triangleCount() > 0) {
-                    continue;
-                }
-                SectionTriangleMesh removed = entry.getValue();
-                iterator.remove();
-                cachedEstimatedBytes -= removed.estimatedBytes();
-                evictedInBatch++;
-                evicted = true;
-                break;
+        /*
+         * LinkedHashMap already exposes LRU order. Walk it once: restarting from the head for
+         * every empty mesh made an over-budget cache repeatedly rescan thousands of renderable
+         * entries and showed up directly in execution samples.
+         */
+        var iterator = sections.entrySet().iterator();
+        while (cachedEstimatedBytes > budget.meshBytes() && iterator.hasNext()) {
+            Map.Entry<SectionKey, SectionTriangleMesh> entry = iterator.next();
+            if (protectedKeys.contains(entry.getKey()) || entry.getValue().triangleCount() > 0) {
+                continue;
             }
-            if (!evicted) {
-                break;
-            }
+            SectionTriangleMesh removed = entry.getValue();
+            iterator.remove();
+            cachedEstimatedBytes -= removed.estimatedBytes();
+            evictedInBatch++;
         }
         evictedSections += evictedInBatch;
         return evictedInBatch;

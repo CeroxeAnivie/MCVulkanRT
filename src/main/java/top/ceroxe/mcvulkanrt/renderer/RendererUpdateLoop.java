@@ -76,6 +76,9 @@ public final class RendererUpdateLoop implements AutoCloseable {
     private final RendererPendingSceneWork pendingSceneWork;
     private final AsyncSectionBuildPipeline sectionBuildPipeline;
     private final Map<SectionKey, SectionBuildTicket> sectionBuildGenerations = new HashMap<>();
+    private final PackedSectionMembership.Builder inFlightSourcePinBuilder =
+            PackedSectionMembership.builder(0);
+    private PackedSectionMembership inFlightSourcePins = PackedSectionMembership.empty();
     private final Map<SectionKey, SceneDatabase.SectionNeighborhoodRevision> committedSectionBuildInputs =
             new HashMap<>();
     private final Map<SectionKey, Long> sectionContentRevisions = new HashMap<>();
@@ -293,6 +296,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
             }
         }
         pendingSceneWork.ingest(ingestedBatch);
+        publishInFlightSourcePins();
         int completedDrainBudgetThisFrame = completedBuildDrainBudgetThisFrame(bootstrapPrewarm);
         int sectionBudgetThisFrame = sectionSubmissionBudgetThisFrame(
                 completedDrainBudgetThisFrame,
@@ -488,6 +492,27 @@ public final class RendererUpdateLoop implements AutoCloseable {
         return sceneDatabase.requestResidentSectionRebuilds(sectionKeys);
     }
 
+    /**
+     * Publishes the exact dense inputs still owned by renderer scheduling.
+     *
+     * <p>The database remains the payload owner; this loop owns only pending/build identities.
+     * Reusing the packed publication avoids a HashSet/SectionKey graph on every frame and gives
+     * source eviction one coherent lifecycle fence.</p>
+     */
+    private void publishInFlightSourcePins() {
+        int expected = Math.addExact(
+                pendingSceneWork.pendingSectionSnapshots(),
+                sectionBuildGenerations.size()
+        );
+        inFlightSourcePinBuilder.reset(expected);
+        pendingSceneWork.appendPendingSectionKeys(inFlightSourcePinBuilder);
+        for (SectionKey key : sectionBuildGenerations.keySet()) {
+            inFlightSourcePinBuilder.add(key);
+        }
+        inFlightSourcePins = inFlightSourcePinBuilder.buildCanonical(inFlightSourcePins);
+        sceneDatabase.updateInFlightSectionSourcePins(inFlightSourcePins);
+    }
+
     public void submitDynamicScene(DynamicRenderScene dynamicScene) {
         DynamicRenderScene scene = Objects.requireNonNull(dynamicScene, "dynamicScene");
         pendingDynamicScene.set(scene);
@@ -510,7 +535,11 @@ public final class RendererUpdateLoop implements AutoCloseable {
     }
 
     public void submitDynamicModelInstance(DynamicRenderScene.DynamicModelInstance instance) {
-        dynamicSceneCollector.submitModelInstance(instance);
+        submitDynamicModelObservation(instance);
+    }
+
+    public void submitDynamicModelObservation(DynamicRenderScene.DynamicModelObservation observation) {
+        dynamicSceneCollector.submitModelObservation(observation);
         submittedDynamicFacts.incrementAndGet();
     }
 
@@ -558,6 +587,8 @@ public final class RendererUpdateLoop implements AutoCloseable {
         pendingSceneWork.clear();
         sectionBuildPipeline.cancelAll();
         clearSectionBuildTickets();
+        inFlightSourcePins = PackedSectionMembership.empty();
+        sceneDatabase.updateInFlightSectionSourcePins(inFlightSourcePins);
         pendingDynamicScene.set(DynamicRenderScene.empty());
         dynamicSceneCollector.reset();
         dynamicScenePublicationState.reset();
@@ -716,7 +747,6 @@ public final class RendererUpdateLoop implements AutoCloseable {
     PendingTerrainProvenance pendingTerrainProvenance(Map<SectionKey, Long> completedRevisions) {
         Objects.requireNonNull(completedRevisions, "completedRevisions");
         Map<SectionKey, Integer> sceneFlags = sceneDatabase.snapshotPendingSectionSourceFlags();
-        Map<SectionKey, Integer> queuedFlags = pendingSceneWork.snapshotPendingSectionSourceFlags();
         Map<SectionKey, Long> pendingRevisions = snapshotPendingTerrainSectionRevisions();
         int sceneOverlap = 0;
         int queuedOverlap = 0;
@@ -739,8 +769,8 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 if ((sceneSource & SceneUpdateBatch.SOURCE_NEIGHBOR_DEPENDENCY) != 0
                         && (sceneSource & SceneUpdateBatch.SOURCE_DIRECT_CONTENT) == 0) sceneNeighbor++;
             }
-            Integer queuedSource = queuedFlags.get(key);
-            if (queuedSource != null) {
+            int queuedSource = pendingSceneWork.sourceFlagsForSection(key);
+            if (queuedSource != 0) {
                 queuedOverlap++;
                 queuedSources |= queuedSource;
                 if ((queuedSource & SceneUpdateBatch.SOURCE_NEIGHBOR_DEPENDENCY) != 0

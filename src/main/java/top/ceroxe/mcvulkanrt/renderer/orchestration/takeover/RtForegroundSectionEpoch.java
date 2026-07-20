@@ -105,6 +105,7 @@ public final class RtForegroundSectionEpoch {
     private Set<SectionKey> sourcePreparationSuccessorIdentity = Set.of();
     private Set<SectionKey> sourcePreparationResolvedEmptyIdentity = Set.of();
     private Set<SectionKey> sourcePreparationInvalidatedIdentity = Set.of();
+    private Set<SectionKey> sourcePreparationPreparedIdentity = Set.of();
 
     public RtForegroundSectionEpoch() {
         this(SceneDatabase.configuredResidentSectionCapacity());
@@ -156,7 +157,8 @@ public final class RtForegroundSectionEpoch {
     private long lastVisibleLogSignature = Long.MIN_VALUE;
     private long lastCandidateLogSignature = Long.MIN_VALUE;
     private long lastBootstrapGenerationDiagnosticSignature = Long.MIN_VALUE;
-    private long lastCommittedRejectSignature = Long.MIN_VALUE;
+    private RtCommittedFrontValidation lastLoggedCommittedRejectValidation;
+    private String lastLoggedCommittedRejectEdge;
     private long lastPendingFrozenDiagnosticSignature = Long.MIN_VALUE;
     /*
      * Minecraft continues replacing its frustum after the loading screen has
@@ -266,8 +268,11 @@ public final class RtForegroundSectionEpoch {
         }
         accumulateBootstrapResidentWorkset(observedVisibleSet, viewRevision);
         reconcileAuthoritativeVisibleGeneration();
-        long visibleSignature = keySetSignature(observedVisibleSectionKeys);
-        if (RtTakeoverTimeline.verboseIoEnabled() && visibleSignature != lastVisibleLogSignature) {
+        if (RtTakeoverTimeline.verboseIoEnabled()) {
+            long visibleSignature = keySetSignature(observedVisibleSectionKeys);
+            if (visibleSignature == lastVisibleLogSignature) {
+                return;
+            }
             lastVisibleLogSignature = visibleSignature;
             MCVulkanRT.LOGGER.info(
                     "rt foreground input: T={}ms, edge=mcVisible, camera={}, sections={}, fingerprint=0x{}, candidateObserved={}, frozenSections={}",
@@ -433,7 +438,21 @@ public final class RtForegroundSectionEpoch {
             RendererViewState authoritativeView,
             boolean firstWorldFrontPending
     ) {
+        return sourcePreparationSectionKeys(authoritativeView, firstWorldFrontPending, Set.of());
+    }
+
+    /**
+     * Returns the bounded exact/proxy source ticket and advances lookahead past completed output.
+     * Prepared identity is a topology fact, not a retained heavyweight mesh; it lets the frontier
+     * stream outward through the complete resident authority without keeping 32K voxel payloads.
+     */
+    public synchronized Set<SectionKey> sourcePreparationSectionKeys(
+            RendererViewState authoritativeView,
+            boolean firstWorldFrontPending,
+            Set<SectionKey> preparedSections
+    ) {
         Objects.requireNonNull(authoritativeView, "authoritativeView");
+        Objects.requireNonNull(preparedSections, "preparedSections");
         if (firstWorldFrontPending || committedFront.sectionKeys().isEmpty() || !authoritativeView.authoritative()) {
             return bootstrapPrioritySectionKeys(firstWorldFrontPending);
         }
@@ -448,7 +467,8 @@ public final class RtForegroundSectionEpoch {
                 && sourcePreparationCommittedFrontIdentity == committedFront.sectionKeys()
                 && sourcePreparationSuccessorIdentity == successorWork.generationSectionKeys()
                 && sourcePreparationResolvedEmptyIdentity == successorWork.resolvedEmptySectionKeys()
-                && sourcePreparationInvalidatedIdentity == committedFront.invalidatedSectionKeys()) {
+                && sourcePreparationInvalidatedIdentity == committedFront.invalidatedSectionKeys()
+                && sourcePreparationPreparedIdentity == preparedSections) {
             return sourcePreparationSectionKeys;
         }
 
@@ -463,7 +483,8 @@ public final class RtForegroundSectionEpoch {
                 currentTransaction,
                 committedFront.sectionKeys(),
                 successorWork.resolvedEmptySectionKeys(),
-                committedFront.invalidatedSectionKeys()
+                committedFront.invalidatedSectionKeys(),
+                preparedSections
         );
 
         sourcePreparationMembershipBuilder.reset(currentTransaction.size() + lookahead.size());
@@ -486,6 +507,7 @@ public final class RtForegroundSectionEpoch {
         sourcePreparationSuccessorIdentity = successorWork.generationSectionKeys();
         sourcePreparationResolvedEmptyIdentity = successorWork.resolvedEmptySectionKeys();
         sourcePreparationInvalidatedIdentity = committedFront.invalidatedSectionKeys();
+        sourcePreparationPreparedIdentity = preparedSections;
         return sourcePreparationSectionKeys;
     }
 
@@ -1327,7 +1349,7 @@ public final class RtForegroundSectionEpoch {
      * contains the retired key, so an old TLAS image cannot resurrect terrain
      * after the owning Minecraft section has gone away.</p>
      */
-    public synchronized void observeExplicitWorldRemovals(
+    public synchronized boolean observeExplicitWorldRemovals(
             Set<SectionKey> removedSections,
             Set<ChunkKey> unloadedChunks,
             SceneDatabase.RemovalProvenance removalProvenance
@@ -1336,7 +1358,7 @@ public final class RtForegroundSectionEpoch {
         Objects.requireNonNull(unloadedChunks, "unloadedChunks");
         Objects.requireNonNull(removalProvenance, "removalProvenance");
         if (removedSections.isEmpty() && unloadedChunks.isEmpty()) {
-            return;
+            return false;
         }
 
         LinkedHashSet<SectionKey> retired = new LinkedHashSet<>(removedSections);
@@ -1345,7 +1367,7 @@ public final class RtForegroundSectionEpoch {
         collectSectionsForUnloadedChunks(retired, unloadedChunks, committedFront.sectionKeys());
         collectSectionsForUnloadedChunks(retired, unloadedChunks, successorWork.generationSectionKeys());
         if (retired.isEmpty()) {
-            return;
+            return false;
         }
 
         LinkedHashSet<SectionKey> nextInvalidated = new LinkedHashSet<>(committedFront.invalidatedSectionKeys());
@@ -1369,6 +1391,7 @@ public final class RtForegroundSectionEpoch {
                 Long.toUnsignedString(keyFingerprint(retired), 16),
                 removalProvenance.asLogFragment()
         );
+        return true;
     }
 
     public synchronized long committedFrontViewRevision() {
@@ -1503,6 +1526,7 @@ public final class RtForegroundSectionEpoch {
             );
             logCommittedReject(
                     "olderViewRevision",
+                    validation,
                     sharedFrameState,
                     renderableSectionKeys,
                     validation.survivingCommittedSections(),
@@ -1520,6 +1544,7 @@ public final class RtForegroundSectionEpoch {
             );
             logCommittedReject(
                     "missingRequiredSharedSections",
+                    validation,
                     sharedFrameState,
                     renderableSectionKeys,
                     validation.requiredSections(),
@@ -1556,31 +1581,27 @@ public final class RtForegroundSectionEpoch {
     /** Logs one structured record per distinct rejected committed generation. */
     private void logCommittedReject(
             String edge,
+            RtCommittedFrontValidation validation,
             RtCore.SharedFrameState sharedFrameState,
             Set<SectionKey> renderableSectionKeys,
             Set<SectionKey> requiredSections,
             Set<SectionKey> missingSections
     ) {
+        Objects.requireNonNull(validation, "validation");
         RendererViewState candidateViewState = sharedFrameState.viewState();
         /*
-         * Rejection diagnostics are sampled on the render thread, often once per frame while a
-         * successor is incomplete. The old code built six HashSets before checking its signature,
-         * and included the Minecraft frame sequence in that signature; therefore every frame was
-         * treated as a new rejection and allocated a full copy of the visible section set. The
-         * immutable membership fingerprints below are the diagnostic identity. They deliberately
-         * omit frame sequence: a new frame is not a new ownership generation.
+         * validateCandidateGeneration() already caches this immutable proof by all membership and
+         * revision identities. Re-hashing six large sets merely to rediscover the same proof made
+         * a held frame O(world sections) even after diagnostic allocations were removed. Identity
+         * is the generation token here; full fingerprints are computed only for a genuinely new
+         * rejection and never include Minecraft's per-frame sequence.
          */
-        long identitySignature = edge.hashCode();
-        identitySignature = identitySignature * 31L + candidateViewState.revision();
-        identitySignature = identitySignature * 31L + keySetSignature(requiredSections);
-        identitySignature = identitySignature * 31L + keySetSignature(missingSections);
-        identitySignature = identitySignature * 31L + keySetSignature(candidateViewState.visibleSectionKeys());
-        identitySignature = identitySignature * 31L + keySetSignature(sharedFrameState.sectionKeys());
-        identitySignature = identitySignature * 31L + keySetSignature(renderableSectionKeys);
-        if (identitySignature == lastCommittedRejectSignature) {
+        if (validation == lastLoggedCommittedRejectValidation
+                && edge.equals(lastLoggedCommittedRejectEdge)) {
             return;
         }
-        lastCommittedRejectSignature = identitySignature;
+        lastLoggedCommittedRejectValidation = validation;
+        lastLoggedCommittedRejectEdge = edge;
         Set<SectionKey> candidateVisibleSections = new HashSet<>(candidateViewState.visibleSectionKeys());
         Set<SectionKey> candidateMissingSections = new HashSet<>(candidateVisibleSections);
         candidateMissingSections.removeAll(sharedFrameState.sectionKeys());
@@ -1958,9 +1979,12 @@ public final class RtForegroundSectionEpoch {
     /**
      * UE-style persistent scene fast path: a completed front may be reused
      * only when the exact renderer and shared-frame generations remain in
-     * place.  Identity is intentional here. Equal-but-new sets take the full
-     * validation path, so a producer ownership regression can never be hidden
-     * by a hash collision or a stale revision counter.
+     * place and no successor transaction is waiting to commit. Identity is
+     * intentional here. Equal-but-new sets take the full validation path, so
+     * a producer ownership regression cannot be hidden by a hash collision or
+     * stale revision counter. A topology-only successor may intentionally have
+     * the same presentation membership; it must still reach the commit path to
+     * publish resolved-empty progress and release its in-flight generation.
      */
     private boolean canReusePresentedFront(
             RendererViewState candidateViewState,
@@ -1969,6 +1993,7 @@ public final class RtForegroundSectionEpoch {
     ) {
         return committedFront.invalidatedSectionKeys().isEmpty()
                 && candidateViewState.authoritative()
+                && !successorWork.inFlight()
                 && committedFront.canReuse(
                         renderableSectionKeys,
                         renderableSectionRevision,
@@ -1983,6 +2008,13 @@ public final class RtForegroundSectionEpoch {
             Map<SectionKey, Long> sourceRevisions,
             Map<SectionKey, Long> previousRevisions
     ) {
+        if (sourceRevisions == previousRevisions) {
+            return previousRevisions;
+        }
+        if (sectionKeys instanceof PackedSectionMembership packed
+                && previousRevisions instanceof SectionRevisionSnapshot previousSnapshot) {
+            return SectionRevisionSnapshot.select(packed, sourceRevisions, previousSnapshot);
+        }
         if (previousRevisions.size() == sectionKeys.size()) {
             boolean unchanged = true;
             for (SectionKey key : sectionKeys) {
@@ -2752,6 +2784,7 @@ public final class RtForegroundSectionEpoch {
         sourcePreparationSuccessorIdentity = Set.of();
         sourcePreparationResolvedEmptyIdentity = Set.of();
         sourcePreparationInvalidatedIdentity = Set.of();
+        sourcePreparationPreparedIdentity = Set.of();
     }
 
     private void resetHandoff() {
@@ -2773,7 +2806,8 @@ public final class RtForegroundSectionEpoch {
         renderableSectionRevision = -1L;
         lastCandidateLogSignature = Long.MIN_VALUE;
         lastBootstrapGenerationDiagnosticSignature = Long.MIN_VALUE;
-        lastCommittedRejectSignature = Long.MIN_VALUE;
+        lastLoggedCommittedRejectValidation = null;
+        lastLoggedCommittedRejectEdge = null;
         lastPendingFrozenDiagnosticSignature = Long.MIN_VALUE;
         lastInitialFrontSuccessorDiagnosticSignature = Long.MIN_VALUE;
         clearSourcePreparationCache();
@@ -2937,12 +2971,18 @@ public final class RtForegroundSectionEpoch {
 
         public CommittedFrontDiagnostic {
             edge = Objects.requireNonNull(edge, "edge");
-            committedSections = Set.copyOf(committedSections);
-            requiredSections = Set.copyOf(requiredSections);
-            missingSections = Set.copyOf(missingSections);
-            renderableSections = Set.copyOf(renderableSections);
+            committedSections = freezeDiagnosticMembership(committedSections);
+            requiredSections = freezeDiagnosticMembership(requiredSections);
+            missingSections = freezeDiagnosticMembership(missingSections);
+            renderableSections = freezeDiagnosticMembership(renderableSections);
             committedRevisions = SectionRevisionSnapshot.copyOf(committedRevisions);
             sharedRevisions = SectionRevisionSnapshot.copyOf(sharedRevisions);
+        }
+
+        private static Set<SectionKey> freezeDiagnosticMembership(Set<SectionKey> sections) {
+            Objects.requireNonNull(sections, "diagnostic section membership");
+            /* Packed publications are already immutable; Set.copyOf would duplicate their world array. */
+            return sections instanceof PackedSectionMembership ? sections : Set.copyOf(sections);
         }
 
         static CommittedFrontDiagnostic unavailable() {

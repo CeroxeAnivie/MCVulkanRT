@@ -10,6 +10,7 @@ import org.lwjgl.vulkan.VkMemoryBarrier;
 import top.ceroxe.mcvulkanrt.renderer.RtMaterialTelemetrySink;
 import top.ceroxe.mcvulkanrt.renderer.RtStallTelemetrySink;
 import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtFarFieldProxyMeshBuilder;
+import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionSourcePublication;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtCommandContext;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtGpuBuffer;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
@@ -910,19 +911,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         MaterialBuffers previousBuffers = currentMaterialBuffers();
         SnapshotSignature previousSnapshot = uploadedSnapshot;
         Snapshot previousMaterialSnapshot = uploadedMaterialSnapshot;
-        sectionRecordBuffer = pendingUpload.materialBuffers().sectionRecordBuffer();
-        faceRecordBuffer = pendingUpload.materialBuffers().faceRecordBuffer();
-        textureRecordBuffer = pendingUpload.materialBuffers().textureRecordBuffer();
-        texturePixelBuffer = pendingUpload.materialBuffers().texturePixelBuffer();
-        pendingUpload.markActivated();
-        materialTelemetry.materialUploadActivated(
-                pendingUpload.snapshot().revision(),
-                pendingUpload.snapshot().textureSnapshot().revision(),
-                pendingUpload.materialBuffersChanged(),
-                pendingUpload.fullUpload(),
-                pendingUpload.stagedBytes()
-        );
-        return new ActivatedUpload(
+        ActivatedUpload activatedUpload = new ActivatedUpload(
                 pendingUpload.snapshot().signature(),
                 pendingUpload.snapshot(),
                 previousSnapshot,
@@ -939,6 +928,24 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                 pendingUpload.stagedBytes(),
                 pendingUpload.copiedPreviousBuffers()
         );
+        /*
+         * Buffer-pointer replacement is the material activation commit point. Build the rollback
+         * owner and emit fallible diagnostics first; after the assignments below this method must
+         * either return that exact owner or leave the old generation untouched.
+         */
+        materialTelemetry.materialUploadActivated(
+                pendingUpload.snapshot().revision(),
+                pendingUpload.snapshot().textureSnapshot().revision(),
+                pendingUpload.materialBuffersChanged(),
+                pendingUpload.fullUpload(),
+                pendingUpload.stagedBytes()
+        );
+        sectionRecordBuffer = pendingUpload.materialBuffers().sectionRecordBuffer();
+        faceRecordBuffer = pendingUpload.materialBuffers().faceRecordBuffer();
+        textureRecordBuffer = pendingUpload.materialBuffers().textureRecordBuffer();
+        texturePixelBuffer = pendingUpload.materialBuffers().texturePixelBuffer();
+        pendingUpload.markActivated();
+        return activatedUpload;
     }
 
     private void commitActivatedUpload(
@@ -1758,7 +1765,6 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             if (retiredDescriptorGeneration < 0L) {
                 throw new IllegalArgumentException("retiredDescriptorGeneration must not be negative");
             }
-            resolved = true;
             commitActivatedUpload(
                     snapshot,
                     materialSnapshot,
@@ -1774,6 +1780,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                     stagedBytes,
                     copiedPreviousBuffers
             );
+            resolved = true;
         }
 
         public synchronized void rollback() {
@@ -2111,21 +2118,21 @@ public final class RtSceneMaterialTable implements AutoCloseable {
 
         public static SectionMaterial fromFarFieldProxy(
                 RtFarFieldProxyMeshBuilder.ProxyMesh proxyMesh,
-                Map<SectionKey, SectionTriangleMesh> sourceMeshes
+                Map<SectionKey, RtSectionSourcePublication> sourcePublications
         ) {
             Objects.requireNonNull(proxyMesh, "proxyMesh");
-            Objects.requireNonNull(sourceMeshes, "sourceMeshes");
+            Objects.requireNonNull(sourcePublications, "sourcePublications");
             int[] faceRecords = new int[checkedIntMultiply(proxyMesh.faceCount(), INTS_PER_FACE_RECORD)];
             for (int targetFace = 0; targetFace < proxyMesh.sourceFaces().size(); targetFace++) {
                 RtFarFieldProxyMeshBuilder.SourceFaceReference sourceFace = proxyMesh.sourceFaces().get(targetFace);
-                SectionTriangleMesh sourceMesh = sourceMeshes.get(sourceFace.sectionKey());
-                if (sourceMesh == null) {
-                    throw new IllegalStateException("missing proxy material source mesh " + sourceFace.sectionKey());
+                RtSectionSourcePublication publication = sourcePublications.get(sourceFace.sectionKey());
+                if (publication == null) {
+                    throw new IllegalStateException("missing proxy material source publication "
+                            + sourceFace.sectionKey());
                 }
-                if (sourceFace.faceIndex() >= sourceMesh.faceCount()) {
-                    throw new IllegalStateException("proxy material source face is outside its section mesh");
-                }
-                copyMeshFaceRecord(sourceMesh, sourceFace.faceIndex(), faceRecords, targetFace);
+                publication.requireFarFieldSource().copySourceFaceRecordTo(
+                        sourceFace.faceIndex(), faceRecords, targetFace
+                );
             }
             return new SectionMaterial(faceRecords, proxyMesh.secondGeometryFaceOffset(), true);
         }
@@ -2140,7 +2147,12 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             }
         }
 
-        private static void copyMeshFaceRecord(
+        /**
+         * Copies one authoritative source-face record into an independently owned compact payload.
+         * FarField source publication uses this at the mesh lifetime boundary so later proxy builds
+         * never retain or dereference the complete section mesh.
+         */
+        public static void copyMeshFaceRecord(
                 SectionTriangleMesh mesh,
                 int sourceFace,
                 int[] faceRecords,
@@ -2167,6 +2179,10 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             faceRecords[recordOffset + 9] = mesh.faceVertexLighting(sourceFace, 1);
             faceRecords[recordOffset + 10] = mesh.faceVertexLighting(sourceFace, 2);
             faceRecords[recordOffset + 11] = mesh.faceVertexLighting(sourceFace, 3);
+        }
+
+        public static int intsPerFaceRecord() {
+            return INTS_PER_FACE_RECORD;
         }
 
         private static int appendMeshFaceRecordHash(int hash, SectionTriangleMesh mesh, int sourceFace) {
@@ -3152,8 +3168,20 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             int nextSectionCount = checkedIntAdd(nextBase.sectionCount, nextAppended.sectionCount);
             int previousFaceCount = checkedIntAdd(previousBase.faceCount, previousAppended.faceCount);
             int nextFaceCount = checkedIntAdd(nextBase.faceCount, nextAppended.faceCount);
-            if (!nextBase.isIncrementalSuccessorOf(previousBase)
-                    || !nextAppended.isIncrementalSuccessorOf(previousAppended)
+            /*
+             * A split publication often advances only the dynamic suffix.  In
+             * that case the terrain base is the exact same immutable object,
+             * not an "incremental successor" with a back-reference.  Treating
+             * identity reuse as a valid successor keeps the composer on its
+             * dirty-slot path instead of rebuilding the complete world table
+             * for every animated entity update.
+             */
+            boolean baseUnchanged = nextBase == previousBase
+                    || nextBase.isIncrementalSuccessorOf(previousBase);
+            boolean appendedUnchanged = nextAppended == previousAppended
+                    || nextAppended.isIncrementalSuccessorOf(previousAppended);
+            if (!baseUnchanged
+                    || !appendedUnchanged
                     || previousComposite.sectionCount != previousSectionCount
                     || previousComposite.faceCount != previousFaceCount
                     || previousSectionCount != nextSectionCount
@@ -3358,6 +3386,46 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                     materials,
                     firstFaces,
                     prefixFaceCount,
+                    revision,
+                    instanceLayoutHash
+            );
+        }
+
+        /**
+         * Retains the independently published material suffix and rebases its face offsets to zero.
+         * Split terrain/dynamic descriptor transactions use this to combine a newer terrain prefix
+         * with the exact dynamic generation already visible, without retaining or re-packing the
+         * superseded terrain records.
+         */
+        public Snapshot suffix(int prefixSections, long revision, int instanceLayoutHash) {
+            if (prefixSections < 0 || prefixSections > sectionCount) {
+                throw new IllegalArgumentException("material suffix prefix must fit the snapshot section count");
+            }
+            if (revision < 0L) {
+                throw new IllegalArgumentException("material suffix revision must not be negative");
+            }
+            if (prefixSections == sectionCount) {
+                return Snapshot.empty();
+            }
+            List<SectionMaterial> materials = sectionMaterials().subList(prefixSections, sectionCount);
+            int sourceFirstFace = sectionFirstFaces[prefixSections];
+            int[] firstFaces = new int[materials.size()];
+            int suffixFaceCount = 0;
+            for (int index = 0; index < materials.size(); index++) {
+                int firstFace = sectionFirstFaces[prefixSections + index] - sourceFirstFace;
+                if (firstFace < 0) {
+                    throw new IllegalStateException("material suffix face ranges are not monotonic");
+                }
+                firstFaces[index] = firstFace;
+                suffixFaceCount = Math.max(
+                        suffixFaceCount,
+                        checkedIntAdd(firstFace, materials.get(index).faceCount())
+                );
+            }
+            return Snapshot.fromMaterialSlots(
+                    materials,
+                    firstFaces,
+                    suffixFaceCount,
                     revision,
                     instanceLayoutHash
             );

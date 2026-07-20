@@ -5,9 +5,10 @@ import java.util.Objects;
 /**
  * Single mutable owner for descriptor-visible scene bind transactions.
  *
- * <p>Each slot represents a different resource transaction and may advance independently, but
- * every replacement or clear remains explicit. This keeps the device coordinator focused on
- * Vulkan ordering while making pending ownership inspectable from one debugger object.</p>
+ * <p>Each slot represents a different producer lane, but all three mutate one descriptor-visible
+ * scene and therefore share a single commit token. Build work may progress independently; at most
+ * one world/material/dynamic bind transaction may own descriptor commit. Every replacement or
+ * clear remains explicit, keeping ownership inspectable from one debugger object.</p>
  */
 final class RtSceneBindState {
     private PendingWorldSceneBind pendingWorld;
@@ -24,6 +25,7 @@ final class RtSceneBindState {
     }
 
     PendingWorldSceneBind replacePendingWorld(PendingWorldSceneBind replacement) {
+        requireNoForeignDescriptorTransaction("world", pendingMaterial, pendingDynamic);
         PendingWorldSceneBind previous = pendingWorld;
         pendingWorld = Objects.requireNonNull(replacement, "replacement");
         return previous;
@@ -50,6 +52,7 @@ final class RtSceneBindState {
     }
 
     void publishPendingMaterial(PendingMaterialOnlyBind pending) {
+        requireNoForeignDescriptorTransaction("material", pendingWorld, pendingDynamic);
         if (pendingMaterial != null) {
             throw new IllegalStateException("only one pending material-only bind is allowed");
         }
@@ -77,6 +80,7 @@ final class RtSceneBindState {
     }
 
     void publishPendingDynamic(PendingDynamicTlasBind pending) {
+        requireNoForeignDescriptorTransaction("dynamic", pendingWorld, pendingMaterial);
         if (pendingDynamic != null) {
             throw new IllegalStateException("only one pending dynamic TLAS bind is allowed");
         }
@@ -114,6 +118,16 @@ final class RtSceneBindState {
         DeferredWorldSceneBind current = deferredWorld;
         deferredWorld = null;
         return current;
+    }
+
+    boolean hasDescriptorTransaction() {
+        return pendingWorld != null || pendingMaterial != null || pendingDynamic != null;
+    }
+
+    private static void requireNoForeignDescriptorTransaction(String owner, Object first, Object second) {
+        if (first != null || second != null) {
+            throw new IllegalStateException(owner + " bind cannot overlap another descriptor transaction");
+        }
     }
 
     private static void requireOwner(Object current, Object expected, String label) {

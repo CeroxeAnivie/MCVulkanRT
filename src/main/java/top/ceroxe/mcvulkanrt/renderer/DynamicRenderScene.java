@@ -652,6 +652,7 @@ public record DynamicRenderScene(
         private static final DynamicModelFrameDelta NONE = new DynamicModelFrameDelta(
                 0L, 0L, 0L, 0L, 0L, 0, 0,
                 DynamicModelSlotSnapshot.empty(),
+                DynamicModelTransformSnapshot.empty(),
                 new int[0], new byte[0], new DynamicModelInstance[0], new float[0]
         );
 
@@ -663,6 +664,7 @@ public record DynamicRenderScene(
         private final int physicalSlotCount;
         private final int activeSlotCount;
         private final DynamicModelSlotSnapshot membershipSnapshot;
+        private final DynamicModelTransformSnapshot transformSnapshot;
         private final int[] slots;
         private final byte[] dirtyMasks;
         private final DynamicModelInstance[] publications;
@@ -682,6 +684,114 @@ public record DynamicRenderScene(
                 DynamicModelInstance[] publications,
                 float[] packedTransforms
         ) {
+            this(
+                    membershipRevision,
+                    topologyRevision,
+                    transformRevision,
+                    materialRevision,
+                    lightRevision,
+                    physicalSlotCount,
+                    activeSlotCount,
+                    membershipSnapshot,
+                    DynamicModelTransformSnapshot.fromFrame(
+                            transformRevision, membershipSnapshot, slots, dirtyMasks, packedTransforms
+                    ),
+                    slots,
+                    dirtyMasks,
+                    publications,
+                    packedTransforms
+            );
+        }
+
+        public DynamicModelFrameDelta(
+                long membershipRevision,
+                long topologyRevision,
+                long transformRevision,
+                long materialRevision,
+                long lightRevision,
+                int physicalSlotCount,
+                int activeSlotCount,
+                DynamicModelSlotSnapshot membershipSnapshot,
+                DynamicModelTransformSnapshot transformSnapshot,
+                int[] slots,
+                byte[] dirtyMasks,
+                DynamicModelInstance[] publications,
+                float[] packedTransforms
+        ) {
+            this(
+                    membershipRevision,
+                    topologyRevision,
+                    transformRevision,
+                    materialRevision,
+                    lightRevision,
+                    physicalSlotCount,
+                    activeSlotCount,
+                    membershipSnapshot,
+                    transformSnapshot,
+                    slots,
+                    dirtyMasks,
+                    publications,
+                    packedTransforms,
+                    false
+            );
+        }
+
+        /**
+         * Transfers fresh collector arrays into one immutable frame publication.
+         *
+         * <p>Public constructors stay defensive for external/test callers. The collector creates
+         * these arrays solely for this publication and never mutates them afterward, so copying
+         * the transform scatter a second time only doubles per-animation-frame allocation.</p>
+         */
+        static DynamicModelFrameDelta takeCollectorOwnership(
+                long membershipRevision,
+                long topologyRevision,
+                long transformRevision,
+                long materialRevision,
+                long lightRevision,
+                int physicalSlotCount,
+                int activeSlotCount,
+                DynamicModelSlotSnapshot membershipSnapshot,
+                DynamicModelTransformSnapshot transformSnapshot,
+                int[] slots,
+                byte[] dirtyMasks,
+                DynamicModelInstance[] publications,
+                float[] packedTransforms
+        ) {
+            return new DynamicModelFrameDelta(
+                    membershipRevision,
+                    topologyRevision,
+                    transformRevision,
+                    materialRevision,
+                    lightRevision,
+                    physicalSlotCount,
+                    activeSlotCount,
+                    membershipSnapshot,
+                    transformSnapshot,
+                    slots,
+                    dirtyMasks,
+                    publications,
+                    packedTransforms,
+                    true
+            );
+        }
+
+        private DynamicModelFrameDelta(
+                long membershipRevision,
+                long topologyRevision,
+                long transformRevision,
+                long materialRevision,
+                long lightRevision,
+                int physicalSlotCount,
+                int activeSlotCount,
+                DynamicModelSlotSnapshot membershipSnapshot,
+                DynamicModelTransformSnapshot transformSnapshot,
+                int[] slots,
+                byte[] dirtyMasks,
+                DynamicModelInstance[] publications,
+                float[] packedTransforms,
+                boolean takeOwnership
+        ) {
             if (membershipRevision < 0L || topologyRevision < 0L || transformRevision < 0L
                     || materialRevision < 0L || lightRevision < 0L) {
                 throw new IllegalArgumentException("dynamic model lane revisions must not be negative");
@@ -690,21 +800,28 @@ public record DynamicRenderScene(
                 throw new IllegalArgumentException("dynamic model slot counts are invalid");
             }
             this.membershipSnapshot = Objects.requireNonNull(membershipSnapshot, "membershipSnapshot");
+            this.transformSnapshot = Objects.requireNonNull(transformSnapshot, "transformSnapshot");
             if (this.membershipSnapshot.membershipRevision() != membershipRevision
                     || this.membershipSnapshot.physicalSlotCount() != physicalSlotCount
                     || this.membershipSnapshot.activeSlotCount() != activeSlotCount) {
                 throw new IllegalArgumentException("dynamic model membership snapshot does not match lane identity");
             }
-            this.slots = Arrays.copyOf(Objects.requireNonNull(slots, "slots"), slots.length);
-            this.dirtyMasks = Arrays.copyOf(
-                    Objects.requireNonNull(dirtyMasks, "dirtyMasks"), dirtyMasks.length
-            );
-            this.publications = Arrays.copyOf(
-                    Objects.requireNonNull(publications, "publications"), publications.length
-            );
-            this.packedTransforms = Arrays.copyOf(
-                    Objects.requireNonNull(packedTransforms, "packedTransforms"), packedTransforms.length
-            );
+            if (this.transformSnapshot.revision() != transformRevision
+                    || this.transformSnapshot.physicalSlotCount() != physicalSlotCount) {
+                throw new IllegalArgumentException("dynamic model transform snapshot does not match lane identity");
+            }
+            Objects.requireNonNull(slots, "slots");
+            Objects.requireNonNull(dirtyMasks, "dirtyMasks");
+            Objects.requireNonNull(publications, "publications");
+            Objects.requireNonNull(packedTransforms, "packedTransforms");
+            this.slots = takeOwnership ? slots : Arrays.copyOf(slots, slots.length);
+            this.dirtyMasks = takeOwnership ? dirtyMasks : Arrays.copyOf(dirtyMasks, dirtyMasks.length);
+            this.publications = takeOwnership
+                    ? publications
+                    : Arrays.copyOf(publications, publications.length);
+            this.packedTransforms = takeOwnership
+                    ? packedTransforms
+                    : Arrays.copyOf(packedTransforms, packedTransforms.length);
             if (this.slots.length != this.dirtyMasks.length
                     || this.slots.length != this.publications.length
                     || this.packedTransforms.length != this.slots.length * TRANSFORM_COMPONENTS) {
@@ -762,6 +879,7 @@ public record DynamicRenderScene(
         public int physicalSlotCount() { return physicalSlotCount; }
         public int activeSlotCount() { return activeSlotCount; }
         public DynamicModelSlotSnapshot membershipSnapshot() { return membershipSnapshot; }
+        public DynamicModelTransformSnapshot transformSnapshot() { return transformSnapshot; }
         public int updateCount() { return slots.length; }
         public boolean hasUpdates() { return slots.length > 0; }
         public boolean isAuthoritative() {
@@ -788,6 +906,7 @@ public record DynamicRenderScene(
                     && physicalSlotCount == that.physicalSlotCount
                     && activeSlotCount == that.activeSlotCount
                     && membershipSnapshot.equals(that.membershipSnapshot)
+                    && transformSnapshot.equals(that.transformSnapshot)
                     && Arrays.equals(slots, that.slots)
                     && Arrays.equals(dirtyMasks, that.dirtyMasks)
                     && Arrays.equals(publications, that.publications)
@@ -798,7 +917,7 @@ public record DynamicRenderScene(
         public int hashCode() {
             int hash = Objects.hash(
                     membershipRevision, topologyRevision, transformRevision, materialRevision,
-                    lightRevision, physicalSlotCount, activeSlotCount, membershipSnapshot
+                    lightRevision, physicalSlotCount, activeSlotCount, membershipSnapshot, transformSnapshot
             );
             hash = 31 * hash + Arrays.hashCode(slots);
             hash = 31 * hash + Arrays.hashCode(dirtyMasks);
@@ -886,6 +1005,45 @@ public record DynamicRenderScene(
     }
 
     /**
+     * Split-lane producer view of one persistent model slot.
+     *
+     * <p>Capture owns topology/material/light facts separately from the twelve transform
+     * components. Implementations may be persistent mutable staging slots consumed synchronously
+     * at the renderer boundary; consumers must copy only the lanes they own and must not retain a
+     * non-{@link DynamicModelInstance} implementation.</p>
+     */
+    public interface DynamicModelObservation {
+        long id();
+        PrimitiveKind kind();
+        DynamicMeshAsset asset();
+        List<DynamicMeshInstance.FaceMaterial> faceMaterials();
+        DynamicRenderLane renderLane();
+        int packedLight();
+        String debugName();
+        float transformValue(int component);
+
+        default DynamicModelInstance materialize() {
+            if (this instanceof DynamicModelInstance instance) {
+                return instance;
+            }
+            return new DynamicModelInstance(
+                    id(),
+                    kind(),
+                    asset(),
+                    new DynamicMeshInstance.AffineTransform(
+                            transformValue(0), transformValue(1), transformValue(2), transformValue(3),
+                            transformValue(4), transformValue(5), transformValue(6), transformValue(7),
+                            transformValue(8), transformValue(9), transformValue(10), transformValue(11)
+                    ),
+                    faceMaterials(),
+                    packedLight(),
+                    debugName(),
+                    renderLane()
+            );
+        }
+    }
+
+    /**
      * Persistent-slot payload for captured vanilla model cubes.
      *
      * <p>This is intentionally separate from {@link DynamicPrimitive}: model
@@ -895,7 +1053,7 @@ public record DynamicRenderScene(
      * UE-style dirty lanes without rebuilding generic analytic primitive data
      * for every Minecraft submit traversal.</p>
      */
-    public static final class DynamicModelInstance {
+    public static final class DynamicModelInstance implements DynamicModelObservation {
         private final long id;
         private final PrimitiveKind kind;
         private final DynamicMeshAsset asset;
@@ -1008,6 +1166,11 @@ public record DynamicRenderScene(
 
         public DynamicMeshInstance.AffineTransform transform() {
             return transform;
+        }
+
+        @Override
+        public float transformValue(int component) {
+            return transform.value(component);
         }
 
         public List<DynamicMeshInstance.FaceMaterial> faceMaterials() {

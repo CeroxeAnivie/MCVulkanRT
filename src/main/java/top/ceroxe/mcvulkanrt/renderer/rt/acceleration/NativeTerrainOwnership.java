@@ -30,6 +30,7 @@ public final class NativeTerrainOwnership {
     private final Set<SectionKey> activeSectionKeys;
     private final Set<SectionKey> boundSectionKeys;
     private final Set<SectionKey> authoritativeForegroundSectionKeys;
+    private final boolean authoritativeForegroundFullyActive;
     private final PackedSectionMembership sourcePackedSectionKeys;
     private final PackedSectionMembership queuedPackedSectionKeys;
     private final PackedSectionMembership recordingPackedSectionKeys;
@@ -51,7 +52,10 @@ public final class NativeTerrainOwnership {
                 0L,
                 Set.copyOf(sourceSectionKeys), Set.copyOf(queuedSectionKeys), Set.copyOf(recordingSectionKeys),
                 Set.copyOf(gpuInFlightSectionKeys), Set.copyOf(activeSectionKeys), Set.copyOf(boundSectionKeys),
-                Set.copyOf(authoritativeForegroundSectionKeys), true
+                Set.copyOf(authoritativeForegroundSectionKeys),
+                !authoritativeForegroundSectionKeys.isEmpty()
+                        && activeSectionKeys.containsAll(authoritativeForegroundSectionKeys),
+                true
         );
     }
 
@@ -91,7 +95,35 @@ public final class NativeTerrainOwnership {
         return new NativeTerrainOwnership(
                 ownershipGeneration,
                 sourceSectionKeys, queuedSectionKeys, recordingSectionKeys, gpuInFlightSectionKeys,
-                activeSectionKeys, boundSectionKeys, authoritativeForegroundSectionKeys, true
+                activeSectionKeys, boundSectionKeys, authoritativeForegroundSectionKeys,
+                !authoritativeForegroundSectionKeys.isEmpty()
+                        && activeSectionKeys.containsAll(authoritativeForegroundSectionKeys),
+                true
+        );
+    }
+
+    /**
+     * Creates a versioned snapshot with the scalar coverage proof maintained by
+     * the BLAS lifecycle owner.  Consumers must not reconstruct this fact by
+     * scanning the six stage memberships on every frame.
+     */
+    static NativeTerrainOwnership fromFrozenSets(
+            long ownershipGeneration,
+            Set<SectionKey> sourceSectionKeys,
+            Set<SectionKey> queuedSectionKeys,
+            Set<SectionKey> recordingSectionKeys,
+            Set<SectionKey> gpuInFlightSectionKeys,
+            Set<SectionKey> activeSectionKeys,
+            Set<SectionKey> boundSectionKeys,
+            Set<SectionKey> authoritativeForegroundSectionKeys,
+            boolean authoritativeForegroundFullyActive
+    ) {
+        return new NativeTerrainOwnership(
+                ownershipGeneration,
+                sourceSectionKeys, queuedSectionKeys, recordingSectionKeys, gpuInFlightSectionKeys,
+                activeSectionKeys, boundSectionKeys, authoritativeForegroundSectionKeys,
+                authoritativeForegroundFullyActive,
+                true
         );
     }
 
@@ -104,6 +136,7 @@ public final class NativeTerrainOwnership {
             Set<SectionKey> activeSectionKeys,
             Set<SectionKey> boundSectionKeys,
             Set<SectionKey> authoritativeForegroundSectionKeys,
+            boolean authoritativeForegroundFullyActive,
             boolean frozen
     ) {
         if (ownershipGeneration < -1L) {
@@ -119,6 +152,10 @@ public final class NativeTerrainOwnership {
         this.authoritativeForegroundSectionKeys = Objects.requireNonNull(
                 authoritativeForegroundSectionKeys, "authoritativeForegroundSectionKeys"
         );
+        if (authoritativeForegroundFullyActive && authoritativeForegroundSectionKeys.isEmpty()) {
+            throw new IllegalArgumentException("empty foreground cannot publish complete active coverage");
+        }
+        this.authoritativeForegroundFullyActive = authoritativeForegroundFullyActive;
         this.sourcePackedSectionKeys = packedView(sourceSectionKeys);
         this.queuedPackedSectionKeys = packedView(queuedSectionKeys);
         this.recordingPackedSectionKeys = packedView(recordingSectionKeys);
@@ -135,6 +172,7 @@ public final class NativeTerrainOwnership {
     public Set<SectionKey> activeSectionKeys() { return activeSectionKeys; }
     public Set<SectionKey> boundSectionKeys() { return boundSectionKeys; }
     public Set<SectionKey> authoritativeForegroundSectionKeys() { return authoritativeForegroundSectionKeys; }
+    public boolean authoritativeForegroundFullyActive() { return authoritativeForegroundFullyActive; }
     public long ownershipGeneration() { return ownershipGeneration; }
 
     public static NativeTerrainOwnership unavailable() {
@@ -150,6 +188,24 @@ public final class NativeTerrainOwnership {
         long packedSection = SectionPos.asLong(key.x(), key.y(), key.z());
         return containsOwned(sourcePackedSectionKeys, sourceSectionKeys, key, packedSection)
                 || containsOwned(queuedPackedSectionKeys, queuedSectionKeys, key, packedSection)
+                || containsOwned(recordingPackedSectionKeys, recordingSectionKeys, key, packedSection)
+                || containsOwned(gpuInFlightPackedSectionKeys, gpuInFlightSectionKeys, key, packedSection)
+                || containsOwned(activePackedSectionKeys, activeSectionKeys, key, packedSection)
+                || containsOwned(boundPackedSectionKeys, boundSectionKeys, key, packedSection);
+    }
+
+    /**
+     * Tests ownership capable of producing an exact Base instance.
+     *
+     * <p>The source stage also retains compact FarField-only publications after its heavyweight
+     * mesh payload is released. Such a publication is valid proxy ownership but cannot rebuild an
+     * exact BLAS. Callers deciding whether Minecraft must re-extract a full source must therefore
+     * ignore source-only membership and require a queued, recording, GPU, active, or bound owner.</p>
+     */
+    public boolean ownsExactSection(SectionKey key) {
+        Objects.requireNonNull(key, "section key");
+        long packedSection = SectionPos.asLong(key.x(), key.y(), key.z());
+        return containsOwned(queuedPackedSectionKeys, queuedSectionKeys, key, packedSection)
                 || containsOwned(recordingPackedSectionKeys, recordingSectionKeys, key, packedSection)
                 || containsOwned(gpuInFlightPackedSectionKeys, gpuInFlightSectionKeys, key, packedSection)
                 || containsOwned(activePackedSectionKeys, activeSectionKeys, key, packedSection)

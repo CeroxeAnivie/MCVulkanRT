@@ -1,9 +1,12 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import net.minecraft.core.SectionPos;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtForegroundAdmissionFlightRecorder;
 import top.ceroxe.mcvulkanrt.renderer.diagnostics.RtSceneCausalityRecorder;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
+import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
@@ -17,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.function.LongSupplier;
 
@@ -36,6 +40,14 @@ class RendererPendingSceneWork {
     private final SectionSnapshotLookup snapshotLookup;
     private final LongSupplier nanoClock;
     private final LinkedHashMap<SectionKey, PendingSnapshot> pendingSnapshots = new LinkedHashMap<>();
+    /*
+     * A drained snapshot is not necessarily accepted by the CPU mesh lane: downstream capacity
+     * can reject it synchronously and ask this owner to requeue it. Retain only that bounded
+     * drain's scheduling identity until the caller makes its decision. This is deliberately not a
+     * second payload queue; scene-backed production entries retain no voxel snapshot here.
+     */
+    private final LinkedHashMap<SectionKey, PendingSnapshot> drainedAwaitingDisposition =
+            new LinkedHashMap<>();
     private final LinkedHashMap<SectionKey, Integer> pendingRemovedSections = new LinkedHashMap<>();
     private final LinkedHashMap<ChunkKey, Integer> pendingUnloadedChunks = new LinkedHashMap<>();
     private long metadataRevision;
@@ -98,6 +110,7 @@ class RendererPendingSceneWork {
                 || batch.fullResyncRequested();
         if (batch.fullResyncRequested()) {
             pendingSnapshots.clear();
+            drainedAwaitingDisposition.clear();
             pendingRemovedSections.clear();
             pendingUnloadedChunks.clear();
             pendingFullResync = true;
@@ -106,6 +119,7 @@ class RendererPendingSceneWork {
 
         for (SectionKey key : batch.removedSections()) {
             pendingSnapshots.remove(key);
+            drainedAwaitingDisposition.remove(key);
             pendingRemovedSections.merge(
                     key,
                     SceneUpdateBatch.sourceFlagsForRemoval(batch.sourceFlagsForSection(key)),
@@ -219,6 +233,14 @@ class RendererPendingSceneWork {
         Objects.requireNonNull(unsettledStreamingChunks, "unsettledStreamingChunks");
         Objects.requireNonNull(directBuildKeysInFlight, "directBuildKeysInFlight");
 
+        /*
+         * The previous drain has now been accepted except for keys explicitly returned through
+         * requeueFront(). Dropping those terminal identities here bounds retention to one caller
+         * transaction and makes a forgotten acknowledgement fail as ordinary work completion,
+         * never as a permanent shadow queue.
+         */
+        drainedAwaitingDisposition.clear();
+
         Map<SectionKey, SectionVoxelSnapshot> selectedSnapshots = new LinkedHashMap<>();
         Map<SectionKey, Integer> selectedSectionSourceFlags = new LinkedHashMap<>();
         int selectedSourceFlags = 0;
@@ -260,6 +282,7 @@ class RendererPendingSceneWork {
         for (SectionKey key : selectedKeys) {
             PendingSnapshot pending = pendingSnapshots.remove(key);
             if (pending != null) {
+                drainedAwaitingDisposition.put(key, pending);
                 RtSceneCausalityRecorder.recordSection(
                         RtSceneCausalityRecorder.PENDING_SELECTED,
                         key,
@@ -366,6 +389,17 @@ class RendererPendingSceneWork {
         return pendingSnapshots.size();
     }
 
+    /** Appends scheduling identities without materializing another pending-key collection. */
+    void appendPendingSectionKeys(PackedSectionMembership.Builder target) {
+        Objects.requireNonNull(target, "target");
+        for (SectionKey key : pendingSnapshots.keySet()) {
+            target.add(key);
+        }
+        for (SectionKey key : drainedAwaitingDisposition.keySet()) {
+            target.add(key);
+        }
+    }
+
     int pendingRemovedSections() {
         return pendingRemovedSections.size();
     }
@@ -384,47 +418,65 @@ class RendererPendingSceneWork {
         if (snapshots.isEmpty()) {
             return;
         }
-        LinkedHashMap<SectionKey, SectionVoxelSnapshot> requeued = new LinkedHashMap<>();
+        LinkedHashMap<SectionKey, SectionVoxelSnapshot> requeued = new LinkedHashMap<>(snapshots.size());
         for (SectionVoxelSnapshot snapshot : snapshots) {
             Objects.requireNonNull(snapshot, "snapshot");
             requeued.put(snapshot.key(), snapshot);
         }
-        LinkedHashMap<SectionKey, PendingSnapshot> requeuedPending = new LinkedHashMap<>();
         long updateNanos = nanoClock.getAsLong();
-        for (Map.Entry<SectionKey, SectionVoxelSnapshot> entry : requeued.entrySet()) {
+        List<Map.Entry<SectionKey, SectionVoxelSnapshot>> ordered = new ArrayList<>(requeued.entrySet());
+        /* putFirst reverses insertion order, so replay the bounded retry batch from tail to head. */
+        for (int index = ordered.size() - 1; index >= 0; index--) {
+            Map.Entry<SectionKey, SectionVoxelSnapshot> entry = ordered.get(index);
+            PendingSnapshot drained = drainedAwaitingDisposition.remove(entry.getKey());
             PendingSnapshot previous = pendingSnapshots.get(entry.getKey());
             int mergedSourceFlags = sourceLookup.sourceFlagsForSection(entry.getKey());
+            if (drained != null) {
+                mergedSourceFlags |= drained.sourceFlags();
+            }
             if (previous != null) {
                 mergedSourceFlags |= previous.sourceFlags();
             }
-            requeuedPending.put(
+            long sequence = drained != null && previous != null
+                    ? Math.min(drained.sequence(), previous.sequence())
+                    : drained != null ? drained.sequence()
+                    : previous != null ? previous.sequence() : nextPendingSequence();
+            long firstQueuedNanos = drained != null && previous != null
+                    ? Math.min(drained.firstQueuedNanos(), previous.firstQueuedNanos())
+                    : drained != null ? drained.firstQueuedNanos()
+                    : previous != null ? previous.firstQueuedNanos() : updateNanos;
+            /*
+             * A newer ingress may arrive after drain but before downstream backpressure returns
+             * the older ticket. Preserve the oldest fairness age, but retain the newest mutation
+             * time and payload so neighborhood quieting cannot publish stale block/lighting data.
+             */
+            long lastUpdatedNanos = previous == null
+                    ? drained == null ? updateNanos : drained.lastUpdatedNanos()
+                    : drained == null
+                    ? previous.lastUpdatedNanos()
+                    : Math.max(drained.lastUpdatedNanos(), previous.lastUpdatedNanos());
+            /*
+             * Only a pending value that appeared while a drained generation was
+             * awaiting disposition is provably newer than the returned retry.
+             * Without that drained identity, requeueFront itself is the latest
+             * authoritative payload and must replace the pending value.
+             */
+            SectionVoxelSnapshot retrySnapshot = snapshotLookup == null
+                    && drained != null
+                    && previous != null
+                    ? previous.snapshot()
+                    : entry.getValue();
+            pendingSnapshots.putFirst(
                     entry.getKey(),
                     new PendingSnapshot(
-                            snapshotLookup == null ? entry.getValue() : null,
-                            requeuedPending.size() + 1L,
+                            snapshotLookup == null ? retrySnapshot : null,
+                            sequence,
                             mergedSourceFlags,
-                            previous == null ? updateNanos : previous.firstQueuedNanos(),
-                            updateNanos
+                            firstQueuedNanos,
+                            lastUpdatedNanos
                     )
             );
         }
-        for (Map.Entry<SectionKey, PendingSnapshot> entry : pendingSnapshots.entrySet()) {
-            if (!requeued.containsKey(entry.getKey())) {
-                requeuedPending.put(
-                        entry.getKey(),
-                        new PendingSnapshot(
-                                entry.getValue().snapshot(),
-                                requeuedPending.size() + 1L,
-                                entry.getValue().sourceFlags(),
-                                entry.getValue().firstQueuedNanos(),
-                                entry.getValue().lastUpdatedNanos()
-                        )
-                );
-            }
-        }
-        pendingSnapshots.clear();
-        pendingSnapshots.putAll(requeuedPending);
-        nextPendingSequence = requeuedPending.size() + 1L;
         advanceMetadataRevision();
     }
 
@@ -434,6 +486,7 @@ class RendererPendingSceneWork {
                 || !pendingRemovedSections.isEmpty()
                 || !pendingUnloadedChunks.isEmpty();
         pendingSnapshots.clear();
+        drainedAwaitingDisposition.clear();
         pendingRemovedSections.clear();
         pendingUnloadedChunks.clear();
         pendingFullResync = false;
@@ -466,6 +519,15 @@ class RendererPendingSceneWork {
         return Map.copyOf(pending);
     }
 
+    /** Scalar provenance lookup for bounded completion batches; never copies the full backlog. */
+    int sourceFlagsForSection(SectionKey key) {
+        Objects.requireNonNull(key, "key");
+        PendingSnapshot snapshot = pendingSnapshots.get(key);
+        int sourceFlags = snapshot == null ? 0 : snapshot.sourceFlags();
+        Integer removalFlags = pendingRemovedSections.get(key);
+        return removalFlags == null ? sourceFlags : sourceFlags | removalFlags;
+    }
+
     private void advanceMetadataRevision() {
         metadataRevision = nextMetadataRevision(metadataRevision, "pending scene queue");
     }
@@ -495,6 +557,11 @@ class RendererPendingSceneWork {
             return List.of();
         }
         long selectionNanos = nanoClock.getAsLong();
+        StreamingDependencyIndex streamingDependencies = StreamingDependencyIndex.capture(
+                unsettledStreamingChunks,
+                directBuildKeysInFlight,
+                pendingSnapshots
+        );
 
         /*
          * The initial RT front is a transaction over the Minecraft-published
@@ -523,8 +590,7 @@ class RendererPendingSceneWork {
                 if (pending != null && !deferStreamingNeighbor(
                         key,
                         pending,
-                        unsettledStreamingChunks,
-                        directBuildKeysInFlight,
+                        streamingDependencies,
                         selectionNanos
                 )) {
                     selected.add(key);
@@ -540,8 +606,7 @@ class RendererPendingSceneWork {
             addOldestPendingSnapshotKeys(
                     selected,
                     selectedCount,
-                    unsettledStreamingChunks,
-                    directBuildKeysInFlight,
+                    streamingDependencies,
                     selectionNanos
             );
             return new ArrayList<>(selected);
@@ -552,25 +617,37 @@ class RendererPendingSceneWork {
         addOldestPendingSnapshotKeys(
                 selected,
                 fairDrainSlots(selectedCount),
-                unsettledStreamingChunks,
-                directBuildKeysInFlight,
+                streamingDependencies,
                 selectionNanos
         );
+        if (selected.size() >= selectedCount) {
+            return new ArrayList<>(selected);
+        }
 
-        List<Map.Entry<SectionKey, PendingSnapshot>> prioritized = new ArrayList<>(pendingSnapshots.size());
+        int remainingSlots = selectedCount - selected.size();
+        Comparator<Map.Entry<SectionKey, PendingSnapshot>> priority =
+                cameraPriorityComparator(effectiveFrameState);
+        Comparator<Map.Entry<SectionKey, PendingSnapshot>> worstFirst = priority.reversed();
+        PriorityQueue<Map.Entry<SectionKey, PendingSnapshot>> prioritized =
+                new PriorityQueue<>(Math.max(1, remainingSlots), worstFirst);
         for (Map.Entry<SectionKey, PendingSnapshot> entry : pendingSnapshots.entrySet()) {
             if (!selected.contains(entry.getKey()) && !deferStreamingNeighbor(
                     entry.getKey(),
                     entry.getValue(),
-                    unsettledStreamingChunks,
-                    directBuildKeysInFlight,
+                    streamingDependencies,
                     selectionNanos
             )) {
-                prioritized.add(entry);
+                if (prioritized.size() < remainingSlots) {
+                    prioritized.offer(entry);
+                } else if (priority.compare(entry, prioritized.peek()) < 0) {
+                    prioritized.poll();
+                    prioritized.offer(entry);
+                }
             }
         }
-        prioritized.sort(cameraPriorityComparator(effectiveFrameState));
-        for (Map.Entry<SectionKey, PendingSnapshot> entry : prioritized) {
+        List<Map.Entry<SectionKey, PendingSnapshot>> selectedPriority = new ArrayList<>(prioritized);
+        selectedPriority.sort(priority);
+        for (Map.Entry<SectionKey, PendingSnapshot> entry : selectedPriority) {
             if (selected.size() >= selectedCount) {
                 break;
             }
@@ -613,6 +690,24 @@ class RendererPendingSceneWork {
             Set<SectionKey> directBuildKeysInFlight,
             long selectionNanos
     ) {
+        addOldestPendingSnapshotKeys(
+                selected,
+                count,
+                StreamingDependencyIndex.capture(
+                        unsettledStreamingChunks,
+                        directBuildKeysInFlight,
+                        pendingSnapshots
+                ),
+                selectionNanos
+        );
+    }
+
+    private void addOldestPendingSnapshotKeys(
+            Set<SectionKey> selected,
+            int count,
+            StreamingDependencyIndex streamingDependencies,
+            long selectionNanos
+    ) {
         if (count <= 0) {
             return;
         }
@@ -623,8 +718,7 @@ class RendererPendingSceneWork {
             if (!deferStreamingNeighbor(
                     entry.getKey(),
                     entry.getValue(),
-                    unsettledStreamingChunks,
-                    directBuildKeysInFlight,
+                    streamingDependencies,
                     selectionNanos
             )) {
                 selected.add(entry.getKey());
@@ -642,8 +736,7 @@ class RendererPendingSceneWork {
     private boolean deferStreamingNeighbor(
             SectionKey key,
             PendingSnapshot pending,
-            Set<ChunkKey> unsettledStreamingChunks,
-            Set<SectionKey> directBuildKeysInFlight,
+            StreamingDependencyIndex streamingDependencies,
             long selectionNanos
     ) {
         int sourceFlags = pending.sourceFlags();
@@ -657,21 +750,8 @@ class RendererPendingSceneWork {
                 >= STREAMING_NEIGHBOR_MAX_DEFER_NANOS) {
             return false;
         }
-        for (ChunkKey chunk : unsettledStreamingChunks) {
-            if (withinStreamingNeighborhood(key, chunk)) {
-                return true;
-            }
-        }
-        for (SectionKey directKey : directBuildKeysInFlight) {
-            if (withinStreamingNeighborhood(key, directKey)) {
-                return true;
-            }
-        }
-        for (Map.Entry<SectionKey, PendingSnapshot> entry : pendingSnapshots.entrySet()) {
-            if ((entry.getValue().sourceFlags() & SceneUpdateBatch.SOURCE_DIRECT_CONTENT) != 0
-                    && withinStreamingNeighborhood(key, entry.getKey())) {
-                return true;
-            }
+        if (streamingDependencies.intersects(key)) {
+            return true;
         }
         return elapsedNanos(selectionNanos, pending.lastUpdatedNanos())
                 < STREAMING_NEIGHBOR_QUIET_NANOS;
@@ -690,15 +770,72 @@ class RendererPendingSceneWork {
         return elapsed < 0L ? 0L : elapsed;
     }
 
-    private static boolean withinStreamingNeighborhood(SectionKey center, SectionKey candidate) {
-        return Math.abs((long) center.x() - candidate.x()) <= 1L
-                && Math.abs((long) center.y() - candidate.y()) <= 1L
-                && Math.abs((long) center.z() - candidate.z()) <= 1L;
-    }
+    /**
+     * One drain-local primitive dependency index shared by every streaming-neighbor decision.
+     * The previous implementation rescanned every pending direct section and every unsettled
+     * chunk for every candidate, making a streaming wave quadratic exactly when the queue was
+     * largest. A fixed 3x3/3x3x3 probe preserves the same neighborhood contract in bounded time.
+     */
+    private static final class StreamingDependencyIndex {
+        private final LongOpenHashSet unsettledChunks;
+        private final LongOpenHashSet directSections;
 
-    private static boolean withinStreamingNeighborhood(SectionKey center, ChunkKey candidate) {
-        return Math.abs((long) center.x() - candidate.x()) <= 1L
-                && Math.abs((long) center.z() - candidate.z()) <= 1L;
+        private StreamingDependencyIndex(LongOpenHashSet unsettledChunks, LongOpenHashSet directSections) {
+            this.unsettledChunks = unsettledChunks;
+            this.directSections = directSections;
+        }
+
+        private static StreamingDependencyIndex capture(
+                Set<ChunkKey> unsettledStreamingChunks,
+                Set<SectionKey> directBuildKeysInFlight,
+                Map<SectionKey, PendingSnapshot> pendingSnapshots
+        ) {
+            LongOpenHashSet chunks = new LongOpenHashSet(unsettledStreamingChunks.size());
+            for (ChunkKey chunk : unsettledStreamingChunks) {
+                chunks.add(packChunk(chunk.x(), chunk.z()));
+            }
+            LongOpenHashSet sections = new LongOpenHashSet(
+                    directBuildKeysInFlight.size() + Math.min(pendingSnapshots.size(), 64)
+            );
+            for (SectionKey key : directBuildKeysInFlight) {
+                sections.add(SectionPos.asLong(key.x(), key.y(), key.z()));
+            }
+            for (Map.Entry<SectionKey, PendingSnapshot> entry : pendingSnapshots.entrySet()) {
+                if ((entry.getValue().sourceFlags() & SceneUpdateBatch.SOURCE_DIRECT_CONTENT) != 0) {
+                    SectionKey key = entry.getKey();
+                    sections.add(SectionPos.asLong(key.x(), key.y(), key.z()));
+                }
+            }
+            return new StreamingDependencyIndex(chunks, sections);
+        }
+
+        private boolean intersects(SectionKey center) {
+            for (int x = -1; x <= 1; x++) {
+                for (int z = -1; z <= 1; z++) {
+                    if (unsettledChunks.contains(packChunk(center.x() + x, center.z() + z))) {
+                        return true;
+                    }
+                }
+            }
+            for (int x = -1; x <= 1; x++) {
+                for (int y = -1; y <= 1; y++) {
+                    for (int z = -1; z <= 1; z++) {
+                        if (directSections.contains(SectionPos.asLong(
+                                center.x() + x,
+                                center.y() + y,
+                                center.z() + z
+                        ))) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static long packChunk(int x, int z) {
+            return Integer.toUnsignedLong(x) | Integer.toUnsignedLong(z) << Integer.SIZE;
+        }
     }
 
     private int fairDrainSlots(int selectedCount) {

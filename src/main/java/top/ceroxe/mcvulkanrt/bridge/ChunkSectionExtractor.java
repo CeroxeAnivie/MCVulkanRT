@@ -461,7 +461,7 @@ public final class ChunkSectionExtractor {
             for (int y = 0; y < SectionVoxelSnapshot.SECTION_SIZE; y++) {
                 for (int z = 0; z < SectionVoxelSnapshot.SECTION_SIZE; z++) {
                     for (int x = 0; x < SectionVoxelSnapshot.SECTION_SIZE; x++) {
-                        int index = SectionVoxelSnapshot.localBlockIndex(x, y, z);
+                        int index = uncheckedLocalBlockIndex(x, y, z);
                         long stageStartNanos = detailedSample ? System.nanoTime() : 0L;
                         BlockState state = capturedBlockStates[index];
                         if (state == null) {
@@ -750,7 +750,7 @@ public final class ChunkSectionExtractor {
         for (int y = 0; y < SectionVoxelSnapshot.SECTION_SIZE; y++) {
             for (int z = 0; z < SectionVoxelSnapshot.SECTION_SIZE; z++) {
                 for (int x = 0; x < SectionVoxelSnapshot.SECTION_SIZE; x++) {
-                    int index = SectionVoxelSnapshot.localBlockIndex(x, y, z);
+                    int index = uncheckedLocalBlockIndex(x, y, z);
                     if (isLightingBoundaryCoordinate(x)
                             || isLightingBoundaryCoordinate(y)
                             || isLightingBoundaryCoordinate(z)) {
@@ -771,13 +771,13 @@ public final class ChunkSectionExtractor {
         for (int sourceY = 0; sourceY < SectionVoxelSnapshot.SECTION_SIZE; sourceY++) {
             for (int sourceZ = 0; sourceZ < SectionVoxelSnapshot.SECTION_SIZE; sourceZ++) {
                 for (int sourceX = 0; sourceX < SectionVoxelSnapshot.SECTION_SIZE; sourceX++) {
-                    if (!sources[SectionVoxelSnapshot.localBlockIndex(sourceX, sourceY, sourceZ)]) {
+                    if (!sources[uncheckedLocalBlockIndex(sourceX, sourceY, sourceZ)]) {
                         continue;
                     }
                     for (int y = Math.max(0, sourceY - 2); y <= Math.min(15, sourceY + 2); y++) {
                         for (int z = Math.max(0, sourceZ - 2); z <= Math.min(15, sourceZ + 2); z++) {
                             for (int x = Math.max(0, sourceX - 2); x <= Math.min(15, sourceX + 2); x++) {
-                                dependencies[SectionVoxelSnapshot.localBlockIndex(x, y, z)] = true;
+                                dependencies[uncheckedLocalBlockIndex(x, y, z)] = true;
                             }
                         }
                     }
@@ -803,7 +803,7 @@ public final class ChunkSectionExtractor {
                         throw new IllegalStateException("section returned null BlockState at " + key
                                 + " local=(" + x + ", " + y + ", " + z + ")");
                     }
-                    captured[SectionVoxelSnapshot.localBlockIndex(x, y, z)] = state;
+                    captured[uncheckedLocalBlockIndex(x, y, z)] = state;
                 }
             }
         }
@@ -812,6 +812,11 @@ public final class ChunkSectionExtractor {
 
     private static boolean isLightingBoundaryCoordinate(int coordinate) {
         return coordinate < 2 || coordinate >= SectionVoxelSnapshot.SECTION_SIZE - 2;
+    }
+
+    /** Caller is an internal 0..15 section loop; public coordinate APIs retain validation. */
+    private static int uncheckedLocalBlockIndex(int x, int y, int z) {
+        return (y << 8) | (z << 4) | x;
     }
 
     /**
@@ -1032,7 +1037,7 @@ public final class ChunkSectionExtractor {
             for (int z = 0; z < SectionVoxelSnapshot.SECTION_SIZE; z++) {
                 for (int x = 0; x < SectionVoxelSnapshot.SECTION_SIZE; x++) {
                     blockPos.set((key.x() << 4) + x, (key.y() << 4) + y, (key.z() << 4) + z);
-                    int index = SectionVoxelSnapshot.localBlockIndex(x, y, z);
+                    int index = uncheckedLocalBlockIndex(x, y, z);
                     int tintLayer0Color = extractBlockTintLayerColor(state, level, blockPos, facts.tintSource(0), 0);
                     blockTintLayer0Colors.set(index, tintLayer0Color);
                     mapColors[index] = SectionVoxelSnapshot.packMapColorAndLight(
@@ -1075,7 +1080,7 @@ public final class ChunkSectionExtractor {
             for (int z = 0; z < SectionVoxelSnapshot.SECTION_SIZE; z++) {
                 for (int x = 0; x < SectionVoxelSnapshot.SECTION_SIZE; x++) {
                     blockPos.set((key.x() << 4) + x, (key.y() << 4) + y, (key.z() << 4) + z);
-                    target[SectionVoxelSnapshot.localBlockIndex(x, y, z)] =
+                    target[uncheckedLocalBlockIndex(x, y, z)] =
                             extractFluidTintMapColorAndLight(fluid, state, fluidBlockState, level, blockPos);
                 }
             }
@@ -1109,7 +1114,7 @@ public final class ChunkSectionExtractor {
                 for (int x = 0; x < SectionVoxelSnapshot.SECTION_SIZE; x++) {
                     blockPos.set((key.x() << 4) + x, (key.y() << 4) + y, (key.z() << 4) + z);
                     int packedFlow = packedFluidFlow(fluid, level, blockPos, neighborPos, verticalNeighborPos);
-                    int index = SectionVoxelSnapshot.localBlockIndex(x, y, z);
+                    int index = uncheckedLocalBlockIndex(x, y, z);
                     targetX[index] = (byte) packedFlow;
                     targetZ[index] = (byte) (packedFlow >>> Byte.SIZE);
                 }
@@ -1273,7 +1278,7 @@ public final class ChunkSectionExtractor {
             for (int z = 0; z < SectionVoxelSnapshot.SECTION_SIZE; z++) {
                 for (int x = 0; x < SectionVoxelSnapshot.SECTION_SIZE; x++) {
                     blockPos.set((key.x() << 4) + x, (key.y() << 4) + y, (key.z() << 4) + z);
-                    int index = SectionVoxelSnapshot.localBlockIndex(x, y, z);
+                    int index = uncheckedLocalBlockIndex(x, y, z);
                     materialFlags[index] = packMaterialFlags(state, level, blockPos, facts);
                     shadeBrightnesses[index] = packShadeBrightness(state, level, blockPos);
                 }

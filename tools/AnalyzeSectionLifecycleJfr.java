@@ -23,6 +23,7 @@ public final class AnalyzeSectionLifecycleJfr {
         }
         Map<StageKey, StageStats> stages = new HashMap<>();
         Map<SectionKey, SectionStats> sections = new HashMap<>();
+        Map<MutationRevisionKey, MutationRevisionStats> mutationRevisions = new HashMap<>();
         Map<Integer, SnapshotStats> snapshots = new HashMap<>();
         long events = 0L;
         long maxSequence = 0L;
@@ -83,6 +84,11 @@ public final class AnalyzeSectionLifecycleJfr {
                 long revision = event.getLong("contentRevision");
                 int sourceFlags = event.getInt("sourceFlags");
                 int queueDepth = event.getInt("queueDepth");
+                var timestamp = event.getStartTime();
+                long eventNanos = Math.addExact(
+                        Math.multiplyExact(timestamp.getEpochSecond(), 1_000_000_000L),
+                        timestamp.getNano()
+                );
 
                 maxSequence = Math.max(maxSequence, sequence);
                 maxDropped = Math.max(maxDropped, event.getLong("droppedBefore"));
@@ -90,6 +96,12 @@ public final class AnalyzeSectionLifecycleJfr {
                         .record(key, identity, queueDepth);
                 sections.computeIfAbsent(key, ignored -> new SectionStats())
                         .record(stage, source, identity, generation, revision, sourceFlags);
+                if (revision >= 0L && (source == 5 || (sourceFlags & 2) != 0)) {
+                    mutationRevisions.computeIfAbsent(
+                            new MutationRevisionKey(key, revision),
+                            ignored -> new MutationRevisionStats()
+                    ).record(stage, eventNanos);
+                }
                 if (identity != 0) {
                     snapshots.computeIfAbsent(identity, ignored -> new SnapshotStats(key))
                             .record(stage, source, generation, revision);
@@ -141,6 +153,16 @@ public final class AnalyzeSectionLifecycleJfr {
                 .filter(snapshot -> snapshot.blas > 1).count();
         System.out.printf("snapshot joins: multipleSources=%d multipleTickets=%d multipleBlas=%d%n",
                 snapshotsWithMultipleSources, snapshotsWithMultipleTickets, snapshotsReachingBlasMoreThanOnce);
+        System.out.println("block mutation latency: key revision ticket->workCompleteMs ticket->blasMs "
+                + "ticket->targetMs ticket->activeReadyMs ticket->presentedMs firstMissingStage");
+        mutationRevisions.entrySet().stream()
+                .sorted(Comparator
+                        .<Map.Entry<MutationRevisionKey, MutationRevisionStats>>comparingLong(
+                                entry -> entry.getValue().anchorNanos()
+                        )
+                        .thenComparing(Map.Entry::getKey))
+                .forEach(entry -> System.out.println(entry.getKey().key() + " "
+                        + entry.getKey().revision() + " " + entry.getValue().asLine()));
     }
 
     private record StageKey(int stage, int source, int outcome) implements Comparable<StageKey> {
@@ -163,6 +185,61 @@ public final class AnalyzeSectionLifecycleJfr {
         @Override
         public String toString() {
             return x + "," + y + "," + z;
+        }
+    }
+
+    private record MutationRevisionKey(SectionKey key, long revision)
+            implements Comparable<MutationRevisionKey> {
+        @Override
+        public int compareTo(MutationRevisionKey other) {
+            int result = key.compareTo(other.key);
+            return result == 0 ? Long.compare(revision, other.revision) : result;
+        }
+    }
+
+    private static final class MutationRevisionStats {
+        private long ticketNanos = Long.MAX_VALUE;
+        private long workCompleteNanos = Long.MAX_VALUE;
+        private long blasNanos = Long.MAX_VALUE;
+        private long targetNanos = Long.MAX_VALUE;
+        private long activeReadyNanos = Long.MAX_VALUE;
+        private long presentedNanos = Long.MAX_VALUE;
+
+        private void record(int stage, long eventNanos) {
+            if (stage == 6) ticketNanos = Math.min(ticketNanos, eventNanos);
+            else if (stage == 10) workCompleteNanos = Math.min(workCompleteNanos, eventNanos);
+            else if (stage == 14) blasNanos = Math.min(blasNanos, eventNanos);
+            else if (stage == 18) targetNanos = Math.min(targetNanos, eventNanos);
+            else if (stage == 19) activeReadyNanos = Math.min(activeReadyNanos, eventNanos);
+            else if (stage == 20) presentedNanos = Math.min(presentedNanos, eventNanos);
+        }
+
+        private long anchorNanos() {
+            return ticketNanos != Long.MAX_VALUE ? ticketNanos : targetNanos;
+        }
+
+        private String asLine() {
+            return latencyMillis(workCompleteNanos) + " " + latencyMillis(blasNanos) + " "
+                    + latencyMillis(targetNanos) + " " + latencyMillis(activeReadyNanos) + " "
+                    + latencyMillis(presentedNanos) + " " + firstMissingStage();
+        }
+
+        private String latencyMillis(long stageNanos) {
+            long anchor = anchorNanos();
+            if (anchor == Long.MAX_VALUE || stageNanos == Long.MAX_VALUE || stageNanos < anchor) {
+                return "-";
+            }
+            return String.format("%.3f", (stageNanos - anchor) / 1_000_000.0);
+        }
+
+        private String firstMissingStage() {
+            if (ticketNanos == Long.MAX_VALUE) return "CPU_TICKET";
+            if (workCompleteNanos == Long.MAX_VALUE) return "CPU_WORK_COMPLETE";
+            if (blasNanos == Long.MAX_VALUE) return "BLAS_ENQUEUE";
+            if (targetNanos == Long.MAX_VALUE) return "TARGET_CAPTURED";
+            if (activeReadyNanos == Long.MAX_VALUE) return "ACTIVE_READY";
+            if (presentedNanos == Long.MAX_VALUE) return "PRESENTED";
+            return "NONE";
         }
     }
 

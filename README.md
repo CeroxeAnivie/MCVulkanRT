@@ -168,6 +168,14 @@ ThreadLocal or polling-frame inference is allowed in the production chain.
 
 Terrain publications pair `SectionRevisionSnapshot` with
 `SectionCausalitySnapshot` over the same `PackedSectionMembership` identity.
+The section-BLAS path keeps each mutable invariant behind one package-private
+owner: source/build intent and priority feed an immutable `RtSectionBlasBuildBatch`;
+that same mesh/revision/causality/material identity crosses CPU recording and GPU
+pending ownership before `RtSectionBlasResidentStore` publishes it. Material slots,
+lifecycle memberships, geometry/scene revisions, active-view/TLAS caches, and native
+terrain ownership snapshots advance through separate one-way owners. The remaining
+`RtSectionBlasCache` is the serialized orchestration facade; extracted owners must
+not reference it back or acquire unrelated Vulkan/presentation responsibilities.
 Dynamic model assets retain causality independently through queued, pending-BLAS,
 active-BLAS, dynamic-TLAS, and publication phases. `RtCore.DynamicGenerationState`
 and the immutable dynamic asset debug projection expose these ownership facts for

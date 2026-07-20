@@ -1,5 +1,8 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
+import top.ceroxe.mcvulkanrt.renderer.orchestration.work.BoundedPriorityBlockingQueue;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.work.SectionWorkLane;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.work.SectionWorkTicket;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
@@ -14,6 +17,7 @@ public final class CompiledSectionSnapshotInboxSelfTest {
     }
 
     public static void main(String[] args) {
+        schedulesInteractiveSectionWorkWithoutConsumingUnboundedPayloads();
         reconcilesOnlyChangedPackedTargetPublications();
         SectionKey admissionKey = new SectionKey(1, 2, 3);
         AsyncRtSectionSnapshotPipeline.SourceAdmission acceptedAdmission =
@@ -87,9 +91,55 @@ public final class CompiledSectionSnapshotInboxSelfTest {
         bounded.publish(snapshot(newest, 3), prefetch);
         require(bounded.pendingSnapshots() == 2, "prefetch inbox must enforce its hard capacity");
         require(!bounded.hasPendingSnapshot(oldest), "capacity overflow must evict the oldest payload");
-        require(bounded.drain(Set.of(middle, newest)).accepted().size() == 2,
-                "capacity overflow must retain the newest payloads");
+        CompiledSectionSnapshotInbox.DrainResult firstBoundedDrain =
+                bounded.drain(Set.of(middle, newest), 1);
+        require(firstBoundedDrain.accepted().size() == 1 && firstBoundedDrain.pendingAfter() == 1,
+                "bounded handoff must retain accepted work beyond downstream capacity");
+        require(bounded.drain(Set.of(middle, newest), 1).accepted().size() == 1,
+                "the next downstream window must consume the retained compiled payload");
+        expectFailure(() -> bounded.drain(Set.of(), -1));
         System.out.println("CompiledSectionSnapshotInboxSelfTest passed");
+    }
+
+    private static void schedulesInteractiveSectionWorkWithoutConsumingUnboundedPayloads() {
+        BoundedPriorityBlockingQueue<SectionWorkTicket> queue =
+                new BoundedPriorityBlockingQueue<>(3, SectionWorkTicket::compareTo);
+        SectionWorkTicket background = new SectionWorkTicket(
+                new SectionKey(1, 2, 3),
+                1L,
+                0L,
+                SceneUpdateBatch.sourceFlagsForChunkStreaming(),
+                SectionWorkLane.BACKGROUND
+        );
+        SectionWorkTicket foreground = new SectionWorkTicket(
+                new SectionKey(2, 2, 3),
+                2L,
+                0L,
+                SceneUpdateBatch.sourceFlagsForChunkStreaming(),
+                SectionWorkLane.FOREGROUND
+        );
+        SectionWorkTicket interactive = new SectionWorkTicket(
+                new SectionKey(3, 2, 3),
+                3L,
+                7L,
+                SceneUpdateBatch.sourceFlagsForBlockMutation(),
+                SectionWorkLane.INTERACTIVE
+        );
+        require(queue.offer(background) && queue.offer(foreground) && queue.offer(interactive),
+                "bounded scheduler must admit work through its declared capacity");
+        require(queue.remainingCapacity() == 0 && !queue.offer(new SectionWorkTicket(
+                        new SectionKey(4, 2, 3),
+                        4L,
+                        0L,
+                        SceneUpdateBatch.sourceFlagsForChunkStreaming(),
+                        SectionWorkLane.STREAMING
+                )), "bounded scheduler must reject payload ownership beyond its hard capacity");
+        require(queue.poll() == interactive, "interactive work must preempt queued terrain streaming");
+        require(queue.poll() == foreground, "foreground work must precede background maintenance");
+        require(queue.removeIf(ticket -> ticket == background),
+                "generation cancellation must remove the exact immutable ticket");
+        require(queue.remainingCapacity() == 3,
+                "every priority-queue removal path must return its capacity permit exactly once");
     }
 
     private static void reconcilesOnlyChangedPackedTargetPublications() {

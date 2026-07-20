@@ -3,8 +3,12 @@ package top.ceroxe.mcvulkanrt.renderer.rt.acceleration;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
+import top.ceroxe.mcvulkanrt.renderer.orchestration.work.SectionWorkLane;
 import net.minecraft.core.SectionPos;
 
+import java.util.EnumMap;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -13,12 +17,15 @@ import java.util.Set;
 /**
  * Byte- and section-bounded admission queue for section BLAS builds.
  *
- * <p>Insertion order defines the background policy while an explicit preferred-key
- * set provides the foreground lane. The queue owns accounting and eviction only;
- * worker execution and Vulkan resource lifetime remain outside this class.</p>
+ * <p>Stable per-lane insertion order defines scheduling, while camera authority may reclassify a
+ * queued identity without rebuilding its payload. The queue owns accounting, lane membership and
+ * priority-safe eviction only; worker execution and Vulkan resource lifetime remain outside this
+ * class.</p>
  */
-class RtPendingBlasBuildQueue {
-    private final LinkedHashMap<SectionKey, SectionTriangleMesh> meshes = new LinkedHashMap<>();
+class RtPendingBlasBuildQueue<T> {
+    private final LinkedHashMap<SectionKey, Work<T>> workBySection = new LinkedHashMap<>();
+    private final EnumMap<SectionWorkLane, LinkedHashSet<SectionKey>> keysByLane =
+            new EnumMap<>(SectionWorkLane.class);
     private final int sectionCapacity;
     private final long maxBytes;
     private long pendingTriangles;
@@ -45,6 +52,9 @@ class RtPendingBlasBuildQueue {
         }
         sectionCapacity = maxSections;
         this.maxBytes = maxBytes;
+        for (SectionWorkLane lane : SectionWorkLane.values()) {
+            keysByLane.put(lane, new LinkedHashSet<>());
+        }
     }
 
     public int sectionCapacity() {
@@ -56,46 +66,80 @@ class RtPendingBlasBuildQueue {
     }
 
     int availableSectionCapacity() {
-        return Math.max(0, sectionCapacity - meshes.size());
+        return Math.max(0, sectionCapacity - workBySection.size());
     }
 
     public void enqueue(SectionTriangleMesh mesh) {
-        enqueue(mesh, Set.of(), Set.of());
+        enqueue(mesh, null, SectionWorkLane.BACKGROUND);
     }
 
     public void enqueue(
             SectionTriangleMesh mesh,
-            Set<SectionKey> urgentSectionKeys,
-            Set<SectionKey> preferredSectionKeys
+            SectionWorkLane lane
+    ) {
+        enqueue(mesh, null, lane);
+    }
+
+    public void enqueue(
+            SectionTriangleMesh mesh,
+            T payload,
+            SectionWorkLane lane
     ) {
         Objects.requireNonNull(mesh, "mesh");
-        Objects.requireNonNull(urgentSectionKeys, "urgentSectionKeys");
-        Objects.requireNonNull(preferredSectionKeys, "preferredSectionKeys");
+        Objects.requireNonNull(lane, "lane");
         if (mesh.triangleCount() <= 0) {
             throw new IllegalArgumentException("pending BLAS build mesh must contain triangles");
         }
-        SectionTriangleMesh previous = meshes.put(mesh.key(), mesh);
+        Work<T> previous = workBySection.put(mesh.key(), new Work<>(mesh, payload, lane));
         if (previous == null) {
             membershipRevision = Math.incrementExact(membershipRevision);
+            keysByLane.get(lane).add(mesh.key());
+        } else if (previous.lane() != lane) {
+            keysByLane.get(previous.lane()).remove(mesh.key());
+            keysByLane.get(lane).add(mesh.key());
         }
         enqueuedSections++;
         pendingTriangles += mesh.triangleCount();
         pendingBytes += mesh.estimatedBytes();
         if (previous != null) {
             replacedSections++;
-            pendingTriangles -= previous.triangleCount();
-            pendingBytes -= previous.estimatedBytes();
+            pendingTriangles -= previous.mesh().triangleCount();
+            pendingBytes -= previous.mesh().estimatedBytes();
         }
-        evictOldestUntilWithinBudget(mesh.key(), urgentSectionKeys, preferredSectionKeys);
+        evictLowestPriorityUntilWithinBudget(mesh.key());
+    }
+
+    /** Reclassifies queued identities after a new camera authority publication. */
+    void classify(Set<SectionKey> interactiveSectionKeys, Set<SectionKey> foregroundSectionKeys) {
+        Objects.requireNonNull(interactiveSectionKeys, "interactiveSectionKeys");
+        Objects.requireNonNull(foregroundSectionKeys, "foregroundSectionKeys");
+        for (Map.Entry<SectionKey, Work<T>> entry : workBySection.entrySet()) {
+            SectionKey key = entry.getKey();
+            Work<T> work = entry.getValue();
+            SectionWorkLane lane = interactiveSectionKeys.contains(key)
+                    ? SectionWorkLane.INTERACTIVE
+                    : foregroundSectionKeys.contains(key)
+                    ? SectionWorkLane.FOREGROUND
+                    : work.lane() == SectionWorkLane.INTERACTIVE || work.lane() == SectionWorkLane.FOREGROUND
+                    ? SectionWorkLane.STREAMING
+                    : work.lane();
+            if (lane == work.lane()) {
+                continue;
+            }
+            keysByLane.get(work.lane()).remove(key);
+            keysByLane.get(lane).add(key);
+            entry.setValue(work.withLane(lane));
+        }
     }
 
     public boolean owns(SectionTriangleMesh mesh) {
         Objects.requireNonNull(mesh, "mesh");
-        return meshes.get(mesh.key()) == mesh;
+        Work<T> work = workBySection.get(mesh.key());
+        return work != null && work.mesh() == mesh;
     }
 
     public boolean contains(SectionKey key) {
-        return meshes.containsKey(Objects.requireNonNull(key, "key"));
+        return workBySection.containsKey(Objects.requireNonNull(key, "key"));
     }
 
     public SectionTriangleMesh pollNext(
@@ -106,7 +150,7 @@ class RtPendingBlasBuildQueue {
     ) {
         return pollNext(
                 builtInPass, trianglesInPass, maxBuildsPerFrame, maxTrianglesPerFrame,
-                0L, Long.MAX_VALUE, Set.of()
+                0L, Long.MAX_VALUE
         );
     }
 
@@ -118,69 +162,65 @@ class RtPendingBlasBuildQueue {
             long bytesInPass,
             long maxBytesPerBatch
     ) {
-        return pollNext(
+        return pollNextInternal(
                 builtInPass, trianglesInPass, maxBuildsPerFrame, maxTrianglesPerFrame,
-                bytesInPass, maxBytesPerBatch, Set.of()
+                bytesInPass, maxBytesPerBatch
         );
     }
 
-    public SectionTriangleMesh pollNext(
+    private SectionTriangleMesh pollNextInternal(
             int builtInPass,
             long trianglesInPass,
             int maxBuildsPerFrame,
             long maxTrianglesPerFrame,
             long bytesInPass,
-            long maxBytesPerBatch,
-            Set<SectionKey> preferredSectionKeys
+            long maxBytesPerBatch
     ) {
-        return pollNext(
-                builtInPass,
-                trianglesInPass,
-                maxBuildsPerFrame,
-                maxTrianglesPerFrame,
-                bytesInPass,
-                maxBytesPerBatch,
-                Set.of(),
-                preferredSectionKeys
+        Work<T> work = pollNextWork(
+                builtInPass, trianglesInPass, maxBuildsPerFrame, maxTrianglesPerFrame,
+                bytesInPass, maxBytesPerBatch
         );
+        return work == null ? null : work.mesh();
     }
 
-    public SectionTriangleMesh pollNext(
+    Work<T> pollNextWork(
             int builtInPass,
             long trianglesInPass,
             int maxBuildsPerFrame,
             long maxTrianglesPerFrame,
             long bytesInPass,
-            long maxBytesPerBatch,
-            Set<SectionKey> urgentSectionKeys,
-            Set<SectionKey> preferredSectionKeys
+            long maxBytesPerBatch
     ) {
-        if (builtInPass >= maxBuildsPerFrame || meshes.isEmpty()) {
+        if (builtInPass >= maxBuildsPerFrame || workBySection.isEmpty()) {
             return null;
         }
         if (bytesInPass < 0L || maxBytesPerBatch <= 0L) {
             throw new IllegalArgumentException("pending BLAS byte budget must be positive");
         }
-        Objects.requireNonNull(urgentSectionKeys, "urgentSectionKeys");
-        Objects.requireNonNull(preferredSectionKeys, "preferredSectionKeys");
-        SectionTriangleMesh mesh = preferredMesh(urgentSectionKeys);
-        if (mesh == null) {
-            mesh = preferredMesh(preferredSectionKeys);
-        }
-        if (mesh == null) {
-            mesh = meshes.entrySet().iterator().next().getValue();
-        }
+        Work<T> work = nextScheduledWork();
+        SectionTriangleMesh mesh = work.mesh();
         if (builtInPass > 0 && trianglesInPass + mesh.triangleCount() > maxTrianglesPerFrame) {
             return null;
         }
         if (builtInPass > 0 && bytesInPass + mesh.estimatedBytes() > maxBytesPerBatch) {
             return null;
         }
-        meshes.remove(mesh.key());
+        workBySection.remove(mesh.key());
+        keysByLane.get(work.lane()).remove(mesh.key());
         membershipRevision = Math.incrementExact(membershipRevision);
         pendingTriangles -= mesh.triangleCount();
         pendingBytes -= mesh.estimatedBytes();
-        return mesh;
+        return work;
+    }
+
+    private Work<T> nextScheduledWork() {
+        for (SectionWorkLane lane : SectionWorkLane.values()) {
+            Iterator<SectionKey> iterator = keysByLane.get(lane).iterator();
+            if (iterator.hasNext()) {
+                return workBySection.get(iterator.next());
+            }
+        }
+        throw new IllegalStateException("pending BLAS work has no scheduling lane");
     }
 
     boolean hasPreferred(Set<SectionKey> preferredSectionKeys) {
@@ -191,7 +231,7 @@ class RtPendingBlasBuildQueue {
         Objects.requireNonNull(preferredSectionKeys, "preferredSectionKeys");
         int preferred = 0;
         for (SectionKey key : preferredSectionKeys) {
-            if (meshes.containsKey(key)) {
+            if (workBySection.containsKey(key)) {
                 preferred++;
             }
         }
@@ -201,7 +241,7 @@ class RtPendingBlasBuildQueue {
     int preferredCount(PackedSectionMembership preferredSectionKeys) {
         Objects.requireNonNull(preferredSectionKeys, "preferredSectionKeys");
         int preferred = 0;
-        for (SectionKey key : meshes.keySet()) {
+        for (SectionKey key : workBySection.keySet()) {
             if (preferredSectionKeys.containsPacked(SectionPos.asLong(key.x(), key.y(), key.z()))) {
                 preferred++;
             }
@@ -209,55 +249,47 @@ class RtPendingBlasBuildQueue {
         return preferred;
     }
 
-    private SectionTriangleMesh preferredMesh(Set<SectionKey> preferredSectionKeys) {
-        for (SectionKey key : preferredSectionKeys) {
-            SectionTriangleMesh mesh = meshes.get(key);
-            if (mesh != null) {
-                return mesh;
-            }
-        }
-        return null;
-    }
-
     public boolean cancel(SectionKey key) {
         Objects.requireNonNull(key, "key");
-        SectionTriangleMesh removed = meshes.remove(key);
+        Work<T> removed = workBySection.remove(key);
         if (removed == null) {
             return false;
         }
+        keysByLane.get(removed.lane()).remove(key);
         cancelledSections++;
         membershipRevision = Math.incrementExact(membershipRevision);
-        pendingTriangles -= removed.triangleCount();
-        pendingBytes -= removed.estimatedBytes();
+        pendingTriangles -= removed.mesh().triangleCount();
+        pendingBytes -= removed.mesh().estimatedBytes();
         return true;
     }
 
     void clear() {
-        cancelledSections += meshes.size();
-        if (!meshes.isEmpty()) {
+        cancelledSections += workBySection.size();
+        if (!workBySection.isEmpty()) {
             membershipRevision = Math.incrementExact(membershipRevision);
         }
-        meshes.clear();
+        workBySection.clear();
+        keysByLane.values().forEach(Set::clear);
         pendingTriangles = 0L;
         pendingBytes = 0L;
     }
 
     public boolean isEmpty() {
-        return meshes.isEmpty();
+        return workBySection.isEmpty();
     }
 
     public int size() {
-        return meshes.size();
+        return workBySection.size();
     }
 
     Set<SectionKey> snapshotKeys() {
-        return Set.copyOf(meshes.keySet());
+        return Set.copyOf(workBySection.keySet());
     }
 
     PackedSectionMembership snapshotMembership() {
         if (publishedMembershipRevision != membershipRevision) {
-            membershipBuilder.reset(meshes.size());
-            for (SectionKey key : meshes.keySet()) {
+            membershipBuilder.reset(workBySection.size());
+            for (SectionKey key : workBySection.keySet()) {
                 membershipBuilder.addPacked(SectionPos.asLong(key.x(), key.y(), key.z()));
             }
             publishedMembership = membershipBuilder.buildCanonical(publishedMembership);
@@ -294,51 +326,47 @@ class RtPendingBlasBuildQueue {
         return evictedSections;
     }
 
-    private void evictOldestUntilWithinBudget(
-            SectionKey newestKey,
-            Set<SectionKey> urgentSectionKeys,
-            Set<SectionKey> preferredSectionKeys
-    ) {
-        while ((meshes.size() > sectionCapacity || pendingBytes > maxBytes) && meshes.size() > 1) {
-            Map.Entry<SectionKey, SectionTriangleMesh> eldest = oldestEvictableEntry(
-                    newestKey,
-                    urgentSectionKeys,
-                    preferredSectionKeys,
-                    true
-            );
-            if (eldest == null) {
-                /* A large bootstrap can exceed the queue even when every entry is foreground. */
-                eldest = oldestEvictableEntry(newestKey, urgentSectionKeys, preferredSectionKeys, false);
-            }
-            if (eldest == null) {
-                return;
-            }
-            SectionTriangleMesh evicted = eldest.getValue();
-            meshes.remove(eldest.getKey());
+    private void evictLowestPriorityUntilWithinBudget(SectionKey newestKey) {
+        while ((workBySection.size() > sectionCapacity || pendingBytes > maxBytes)
+                && workBySection.size() > 1) {
+            SectionKey victimKey = lowestPriorityOldestKey(newestKey);
+            Work<T> victim = workBySection.remove(victimKey);
+            keysByLane.get(victim.lane()).remove(victimKey);
             membershipRevision = Math.incrementExact(membershipRevision);
-            pendingTriangles -= evicted.triangleCount();
-            pendingBytes -= evicted.estimatedBytes();
+            pendingTriangles -= victim.mesh().triangleCount();
+            pendingBytes -= victim.mesh().estimatedBytes();
             evictedSections++;
         }
     }
 
-    private Map.Entry<SectionKey, SectionTriangleMesh> oldestEvictableEntry(
-            SectionKey newestKey,
-            Set<SectionKey> urgentSectionKeys,
-            Set<SectionKey> preferredSectionKeys,
-            boolean backgroundOnly
-    ) {
-        for (Map.Entry<SectionKey, SectionTriangleMesh> entry : meshes.entrySet()) {
-            SectionKey key = entry.getKey();
-            if (key.equals(newestKey)) {
-                continue;
-            }
-            boolean foreground = urgentSectionKeys.contains(key) || preferredSectionKeys.contains(key);
-            if (!backgroundOnly || !foreground) {
-                return entry;
+    private SectionKey lowestPriorityOldestKey(SectionKey newestKey) {
+        SectionWorkLane[] lanes = SectionWorkLane.values();
+        Work<T> newest = Objects.requireNonNull(workBySection.get(newestKey), "newest queued BLAS work");
+        for (int laneIndex = lanes.length - 1; laneIndex >= newest.lane().rank(); laneIndex--) {
+            for (SectionKey key : keysByLane.get(lanes[laneIndex])) {
+                if (!key.equals(newestKey)) {
+                    return key;
+                }
             }
         }
-        return null;
+        if (workBySection.containsKey(newestKey)) {
+            return newestKey;
+        }
+        throw new IllegalStateException("over-budget BLAS queue has no eviction candidate");
+    }
+
+    record Work<T>(SectionTriangleMesh mesh, T payload, SectionWorkLane lane) {
+        Work {
+            mesh = Objects.requireNonNull(mesh, "mesh");
+            lane = Objects.requireNonNull(lane, "lane");
+        }
+
+        Work<T> withLane(SectionWorkLane replacement) {
+            if (lane == replacement) {
+                return this;
+            }
+            return new Work<>(mesh, payload, replacement);
+        }
     }
 
 }

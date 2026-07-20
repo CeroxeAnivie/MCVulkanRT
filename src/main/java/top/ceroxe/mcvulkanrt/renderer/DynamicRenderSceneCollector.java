@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import org.joml.Matrix4fc;
 
@@ -10,7 +11,6 @@ import java.util.BitSet;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.EnumMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -52,6 +52,8 @@ public final class DynamicRenderSceneCollector {
     private List<DynamicRenderScene.DynamicModelInstance> lastModelMembershipPublication = List.of();
     private DynamicRenderScene.DynamicModelSlotSnapshot lastModelSlotSnapshot =
             DynamicRenderScene.DynamicModelSlotSnapshot.empty();
+    private DynamicModelTransformSnapshot lastModelTransformSnapshot =
+            DynamicModelTransformSnapshot.empty();
     private final Long2ObjectLinkedOpenHashMap<DynamicRenderScene.BillboardParticle> particles =
             new Long2ObjectLinkedOpenHashMap<>();
     private final Long2ObjectLinkedOpenHashMap<DynamicRenderScene.Beam> beams =
@@ -118,6 +120,105 @@ public final class DynamicRenderSceneCollector {
         synchronized (CAPTURE_MODEL_SLOTS_LOCK) {
             return CAPTURE_MODEL_SLOTS.size();
         }
+    }
+
+    /**
+     * Stages a model observation without manufacturing an immutable model object for animation.
+     * The returned view is consumed synchronously at capture commit and must then be committed or
+     * discarded through the matching lifecycle method below.
+     */
+    public static DynamicRenderScene.DynamicModelObservation retainCapturedModelObservation(
+            long id,
+            DynamicRenderScene.PrimitiveKind kind,
+            DynamicMeshAsset asset,
+            DynamicMeshInstance.AffineTransform transform,
+            List<DynamicMeshInstance.FaceMaterial> faceMaterials,
+            int packedLight,
+            String debugName,
+            DynamicRenderLane renderLane,
+            long frameEpoch
+    ) {
+        requireCapturedModelEpoch(frameEpoch);
+        Objects.requireNonNull(transform, "transform");
+        synchronized (CAPTURE_MODEL_SLOTS_LOCK) {
+            CaptureModelSlot slot = captureSlot(id, frameEpoch);
+            if (slot == null) {
+                return new DynamicRenderScene.DynamicModelInstance(
+                        id, kind, asset, transform, faceMaterials, packedLight, debugName, renderLane
+                );
+            }
+            return slot.stage(
+                    kind,
+                    asset,
+                    transform,
+                    faceMaterials,
+                    packedLight,
+                    debugName,
+                    renderLane,
+                    frameEpoch
+            );
+        }
+    }
+
+    public static DynamicRenderScene.DynamicModelObservation retainCapturedModelObservation(
+            long id,
+            DynamicRenderScene.PrimitiveKind kind,
+            DynamicMeshAsset asset,
+            Matrix4fc objectToWorld,
+            List<DynamicMeshInstance.FaceMaterial> faceMaterials,
+            int packedLight,
+            String debugName,
+            long frameEpoch
+    ) {
+        requireCapturedModelEpoch(frameEpoch);
+        Objects.requireNonNull(objectToWorld, "objectToWorld");
+        synchronized (CAPTURE_MODEL_SLOTS_LOCK) {
+            CaptureModelSlot slot = captureSlot(id, frameEpoch);
+            if (slot == null) {
+                return new DynamicRenderScene.DynamicModelInstance(
+                        id, kind, asset, affineTransform(objectToWorld), faceMaterials, packedLight, debugName
+                );
+            }
+            return slot.stage(
+                    kind,
+                    asset,
+                    objectToWorld,
+                    faceMaterials,
+                    packedLight,
+                    debugName,
+                    null,
+                    frameEpoch
+            );
+        }
+    }
+
+    public static void commitCapturedModelObservation(DynamicRenderScene.DynamicModelObservation observation) {
+        if (observation instanceof CaptureModelSlot slot) {
+            synchronized (CAPTURE_MODEL_SLOTS_LOCK) {
+                slot.commitStaged();
+            }
+        }
+    }
+
+    public static void discardCapturedModelObservation(DynamicRenderScene.DynamicModelObservation observation) {
+        if (observation instanceof CaptureModelSlot slot) {
+            synchronized (CAPTURE_MODEL_SLOTS_LOCK) {
+                slot.discardStaged();
+            }
+        }
+    }
+
+    private static CaptureModelSlot captureSlot(long id, long frameEpoch) {
+        CaptureModelSlot slot = CAPTURE_MODEL_SLOTS.get(id);
+        if (slot != null) {
+            return slot;
+        }
+        if (CAPTURE_MODEL_SLOTS.size() >= MAX_RETAINED_CAPTURE_MODEL_INSTANCES) {
+            return null;
+        }
+        slot = new CaptureModelSlot(id, Math.max(0L, frameEpoch - 2L));
+        CAPTURE_MODEL_SLOTS.put(id, slot);
+        return slot;
     }
 
     public static DynamicRenderScene.DynamicModelInstance retainCapturedModelInstance(
@@ -209,7 +310,15 @@ public final class DynamicRenderSceneCollector {
     }
 
     public synchronized void submitModelInstance(DynamicRenderScene.DynamicModelInstance instance) {
-        DynamicRenderScene.DynamicModelInstance fact = Objects.requireNonNull(instance, "instance");
+        submitModelObservation(instance);
+    }
+
+    /**
+     * Consumes a split-lane model observation synchronously into the renderer-owned persistent slot.
+     * Transform-only observations never materialize a second complete model object.
+     */
+    public synchronized void submitModelObservation(DynamicRenderScene.DynamicModelObservation observation) {
+        DynamicRenderScene.DynamicModelObservation fact = Objects.requireNonNull(observation, "observation");
         ModelInstanceSlot slot = modelInstances.get(fact.id());
         if (slot == null) {
             if (modelInstances.size() >= limits.maxTlasPrimitives()) {
@@ -479,7 +588,7 @@ public final class DynamicRenderSceneCollector {
                 effectiveFrameState,
                 DynamicRenderSceneCollector::primitivePriorityPoint
         );
-        HashSet<Long> selectedPrimitiveIds = new HashSet<>(
+        LongOpenHashSet selectedPrimitiveIds = new LongOpenHashSet(
                 selectedAnalyticPrimitives.size() + selectedTlasPrimitives.size()
         );
         for (DynamicRenderScene.DynamicPrimitive primitive : selectedAnalyticPrimitives) {
@@ -705,6 +814,7 @@ public final class DynamicRenderSceneCollector {
         modelLightRevision = 0L;
         lastModelMembershipPublication = List.of();
         lastModelSlotSnapshot = DynamicRenderScene.DynamicModelSlotSnapshot.empty();
+        lastModelTransformSnapshot = DynamicModelTransformSnapshot.empty();
         modelLaneSummary = ModelLaneSummary.empty();
         resetFrameModelCounters();
         clearPending();
@@ -791,6 +901,7 @@ public final class DynamicRenderSceneCollector {
         if (modelPhysicalSlots.isEmpty() && updateCount == 0 && modelInstances.isEmpty()) {
             lastModelMembershipPublication = List.of();
             lastModelSlotSnapshot = DynamicRenderScene.DynamicModelSlotSnapshot.empty();
+            lastModelTransformSnapshot = DynamicModelTransformSnapshot.empty();
             return DynamicRenderScene.DynamicModelFrameDelta.none();
         }
 
@@ -848,12 +959,13 @@ public final class DynamicRenderSceneCollector {
             DynamicRenderScene.DynamicModelInstance instance = modelSlot == null ? null : modelSlot.instance();
             slots[update] = slot;
             masks[update] = (byte) mask;
-            if (instance != null) {
+            if (instance != null
+                    && (mask & ~DynamicRenderScene.DynamicModelFrameDelta.TRANSFORM) != 0) {
                 publications[update] = instance;
             }
-            if (instance != null && (mask & DynamicRenderScene.DynamicModelFrameDelta.TRANSFORM) != 0) {
+            if (modelSlot != null && (mask & DynamicRenderScene.DynamicModelFrameDelta.TRANSFORM) != 0) {
                 for (int component = 0; component < 12; component++) {
-                    packedTransforms[update * 12 + component] = instance.transform().value(component);
+                    packedTransforms[update * 12 + component] = modelSlot.transformValue(component);
                 }
             }
             update++;
@@ -867,7 +979,14 @@ public final class DynamicRenderSceneCollector {
             }
             lastModelMembershipPublication = List.copyOf(active);
         }
-        return new DynamicRenderScene.DynamicModelFrameDelta(
+        lastModelTransformSnapshot = lastModelTransformSnapshot.withUpdates(
+                modelTransformRevision,
+                modelPhysicalSlots.size(),
+                slots,
+                masks,
+                packedTransforms
+        );
+        return DynamicRenderScene.DynamicModelFrameDelta.takeCollectorOwnership(
                 modelMembershipRevision,
                 modelTopologyRevision,
                 modelTransformRevision,
@@ -876,6 +995,7 @@ public final class DynamicRenderSceneCollector {
                 modelPhysicalSlots.size(),
                 modelInstances.size(),
                 lastModelSlotSnapshot,
+                lastModelTransformSnapshot,
                 slots,
                 masks,
                 publications,
@@ -1129,17 +1249,45 @@ public final class DynamicRenderSceneCollector {
     }
 
     /** Renderer-owned producer slot; capture sessions never retain a parallel object graph. */
-    private static final class CaptureModelSlot {
+    private static final class CaptureModelSlot implements DynamicRenderScene.DynamicModelObservation {
+        private final long id;
         private DynamicRenderScene.DynamicModelInstance instance;
+        private final float[] committedTransform = new float[12];
+        private final float[] stagedTransform = new float[12];
         private long seenEpoch;
+        private boolean staged;
+        private long stagedEpoch;
+        private DynamicRenderScene.PrimitiveKind stagedKind;
+        private DynamicMeshAsset stagedAsset;
+        private List<DynamicMeshInstance.FaceMaterial> stagedMaterials;
+        private int stagedPackedLight;
+        private String stagedDebugName;
+        private DynamicRenderLane stagedRenderLane;
 
-        private CaptureModelSlot(DynamicRenderScene.DynamicModelInstance instance, long seenEpoch) {
-            this.instance = Objects.requireNonNull(instance, "instance");
+        private CaptureModelSlot(long id, long seenEpoch) {
+            if (id < 0L || seenEpoch < 0L) {
+                throw new IllegalArgumentException("capture model identity and epoch must not be negative");
+            }
+            this.id = id;
             this.seenEpoch = seenEpoch;
         }
 
+        private CaptureModelSlot(DynamicRenderScene.DynamicModelInstance instance, long seenEpoch) {
+            this(Objects.requireNonNull(instance, "instance").id(), seenEpoch);
+            this.instance = instance;
+            for (int component = 0; component < committedTransform.length; component++) {
+                committedTransform[component] = instance.transformValue(component);
+            }
+        }
+
         private DynamicRenderScene.DynamicModelInstance instance() {
-            return instance;
+            if (instance != null) {
+                return instance;
+            }
+            if (staged) {
+                return materialize();
+            }
+            throw new IllegalStateException("capture model slot has no committed publication");
         }
 
         private long seenEpoch() {
@@ -1160,11 +1308,170 @@ public final class DynamicRenderSceneCollector {
                 DynamicRenderLane renderLane,
                 long epoch
         ) {
-            instance = instance.withObservation(
-                    kind, asset, transform, faceMaterials, packedLight, debugName, renderLane
-            );
+            Objects.requireNonNull(transform, "transform");
+            if (instance == null) {
+                instance = new DynamicRenderScene.DynamicModelInstance(
+                        id, kind, asset, transform, faceMaterials, packedLight, debugName, renderLane
+                );
+            } else {
+                /*
+                 * Legacy/test callers explicitly request an immutable model value and therefore
+                 * retain value-object transform semantics. Production capture uses stage/commit
+                 * through DynamicModelObservation and never enters this materialization path for
+                 * transform-only animation.
+                 */
+                instance = instance.withObservation(
+                        kind, asset, transform, faceMaterials, packedLight, debugName, renderLane
+                );
+            }
+            for (int component = 0; component < committedTransform.length; component++) {
+                committedTransform[component] = instance.transformValue(component);
+            }
             seen(epoch);
             return instance;
+        }
+
+        private DynamicRenderScene.DynamicModelObservation stage(
+                DynamicRenderScene.PrimitiveKind kind,
+                DynamicMeshAsset asset,
+                DynamicMeshInstance.AffineTransform transform,
+                List<DynamicMeshInstance.FaceMaterial> faceMaterials,
+                int packedLight,
+                String debugName,
+                DynamicRenderLane renderLane,
+                long epoch
+        ) {
+            Objects.requireNonNull(transform, "transform");
+            beginStage(kind, asset, faceMaterials, packedLight, debugName, renderLane, epoch);
+            for (int component = 0; component < stagedTransform.length; component++) {
+                stagedTransform[component] = transform.value(component);
+            }
+            return this;
+        }
+
+        private DynamicRenderScene.DynamicModelObservation stage(
+                DynamicRenderScene.PrimitiveKind kind,
+                DynamicMeshAsset asset,
+                Matrix4fc transform,
+                List<DynamicMeshInstance.FaceMaterial> faceMaterials,
+                int packedLight,
+                String debugName,
+                DynamicRenderLane renderLane,
+                long epoch
+        ) {
+            Objects.requireNonNull(transform, "transform");
+            beginStage(kind, asset, faceMaterials, packedLight, debugName, renderLane, epoch);
+            stagedTransform[0] = transform.m00();
+            stagedTransform[1] = transform.m10();
+            stagedTransform[2] = transform.m20();
+            stagedTransform[3] = transform.m30();
+            stagedTransform[4] = transform.m01();
+            stagedTransform[5] = transform.m11();
+            stagedTransform[6] = transform.m21();
+            stagedTransform[7] = transform.m31();
+            stagedTransform[8] = transform.m02();
+            stagedTransform[9] = transform.m12();
+            stagedTransform[10] = transform.m22();
+            stagedTransform[11] = transform.m32();
+            return this;
+        }
+
+        private void beginStage(
+                DynamicRenderScene.PrimitiveKind kind,
+                DynamicMeshAsset asset,
+                List<DynamicMeshInstance.FaceMaterial> faceMaterials,
+                int packedLight,
+                String debugName,
+                DynamicRenderLane renderLane,
+                long epoch
+        ) {
+            if (staged) {
+                throw new IllegalStateException("capture model identity was staged twice before commit: " + id);
+            }
+            stagedKind = kind == null ? DynamicRenderScene.PrimitiveKind.ENTITY : kind;
+            stagedAsset = Objects.requireNonNull(asset, "asset");
+            stagedMaterials = Objects.requireNonNull(faceMaterials, "faceMaterials");
+            if (stagedMaterials.size() != stagedAsset.faceCount()) {
+                throw new IllegalArgumentException("captured model materials must match asset face count");
+            }
+            stagedPackedLight = packedLight;
+            stagedDebugName = debugName == null ? "dynamic" : debugName;
+            stagedRenderLane = renderLane == null
+                    ? DynamicRenderLane.fromFaceMaterials(stagedMaterials)
+                    : renderLane;
+            stagedEpoch = epoch;
+            staged = true;
+        }
+
+        private void commitStaged() {
+            if (!staged) {
+                return;
+            }
+            boolean publicationChanged = instance == null
+                    || instance.kind() != stagedKind
+                    || (instance.asset() != stagedAsset && !instance.asset().equals(stagedAsset))
+                    || instance.faceMaterials() != stagedMaterials
+                    && !instance.faceMaterials().equals(stagedMaterials)
+                    || instance.packedLight() != stagedPackedLight
+                    || instance.renderLane() != stagedRenderLane
+                    || !instance.debugName().equals(stagedDebugName);
+            if (publicationChanged) {
+                instance = materialize();
+            }
+            System.arraycopy(stagedTransform, 0, committedTransform, 0, committedTransform.length);
+            seen(stagedEpoch);
+            discardStaged();
+        }
+
+        private void discardStaged() {
+            staged = false;
+            stagedEpoch = 0L;
+            stagedKind = null;
+            stagedAsset = null;
+            stagedMaterials = null;
+            stagedDebugName = null;
+            stagedRenderLane = null;
+        }
+
+        @Override
+        public long id() {
+            return id;
+        }
+
+        @Override
+        public DynamicRenderScene.PrimitiveKind kind() {
+            return staged ? stagedKind : instance().kind();
+        }
+
+        @Override
+        public DynamicMeshAsset asset() {
+            return staged ? stagedAsset : instance().asset();
+        }
+
+        @Override
+        public List<DynamicMeshInstance.FaceMaterial> faceMaterials() {
+            return staged ? stagedMaterials : instance().faceMaterials();
+        }
+
+        @Override
+        public DynamicRenderLane renderLane() {
+            return staged ? stagedRenderLane : instance().renderLane();
+        }
+
+        @Override
+        public int packedLight() {
+            return staged ? stagedPackedLight : instance().packedLight();
+        }
+
+        @Override
+        public String debugName() {
+            return staged ? stagedDebugName : instance().debugName();
+        }
+
+        @Override
+        public float transformValue(int component) {
+            Objects.checkIndex(component, stagedTransform.length);
+            return staged ? stagedTransform[component] : committedTransform[component];
         }
     }
 
@@ -1176,15 +1483,18 @@ public final class DynamicRenderSceneCollector {
      */
     private static final class ModelInstanceSlot {
         private DynamicRenderScene.DynamicModelInstance instance;
+        private final float[] transform = new float[12];
         private long seenEpoch;
         private final int physicalSlot;
 
         private ModelInstanceSlot(
-                DynamicRenderScene.DynamicModelInstance instance,
+                DynamicRenderScene.DynamicModelObservation observation,
                 long seenEpoch,
                 int physicalSlot
         ) {
-            this.instance = Objects.requireNonNull(instance, "instance");
+            DynamicRenderScene.DynamicModelObservation initial = Objects.requireNonNull(observation, "observation");
+            this.instance = initial.materialize();
+            copyTransform(initial);
             this.seenEpoch = seenEpoch;
             if (physicalSlot < 0) {
                 throw new IllegalArgumentException("model physical slot must not be negative");
@@ -1204,14 +1514,18 @@ public final class DynamicRenderSceneCollector {
             return physicalSlot;
         }
 
-        private ModelLaneChanges observe(DynamicRenderScene.DynamicModelInstance next, long epoch) {
+        private float transformValue(int component) {
+            return transform[component];
+        }
+
+        private ModelLaneChanges observe(DynamicRenderScene.DynamicModelObservation next, long epoch) {
+            Objects.requireNonNull(next, "next");
             DynamicRenderScene.DynamicModelInstance previous = instance;
             boolean topologyChanged = previous.kind() != next.kind()
                     || (previous.asset() != next.asset() && !previous.asset().equals(next.asset()))
                     || (previous.debugName() != next.debugName()
                     && !previous.debugName().equals(next.debugName()));
-            boolean transformChanged = previous.transform() != next.transform()
-                    && !previous.transform().equals(next.transform());
+            boolean transformChanged = !transformMatches(next);
             boolean materialChanged = previous.renderLane() != next.renderLane()
                     || (previous.faceMaterials() != next.faceMaterials()
                     && !previous.faceMaterials().equals(next.faceMaterials()));
@@ -1223,10 +1537,29 @@ public final class DynamicRenderSceneCollector {
                     materialChanged,
                     lightChanged
             );
-            if (changes.anyChanged()) {
-                instance = next;
+            if (topologyChanged || materialChanged || lightChanged) {
+                instance = next.materialize();
+            }
+            if (transformChanged) {
+                copyTransform(next);
             }
             return changes;
+        }
+
+        private boolean transformMatches(DynamicRenderScene.DynamicModelObservation observation) {
+            for (int component = 0; component < transform.length; component++) {
+                if (Float.floatToIntBits(transform[component])
+                        != Float.floatToIntBits(observation.transformValue(component))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private void copyTransform(DynamicRenderScene.DynamicModelObservation observation) {
+            for (int component = 0; component < transform.length; component++) {
+                transform[component] = observation.transformValue(component);
+            }
         }
     }
 

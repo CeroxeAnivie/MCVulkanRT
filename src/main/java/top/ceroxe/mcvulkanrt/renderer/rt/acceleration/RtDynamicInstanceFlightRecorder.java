@@ -43,6 +43,7 @@ final class RtDynamicInstanceFlightRecorder {
             int visibilityMask,
             long blasDeviceAddress,
             DynamicRenderScene.DynamicModelInstance instance,
+            RtDynamicTransformSlots transforms,
             DynamicMeshAsset residentAsset,
             boolean critical
     ) {
@@ -55,7 +56,6 @@ final class RtDynamicInstanceFlightRecorder {
                 return;
             }
             DynamicTlasInstanceEvent event = new DynamicTlasInstanceEvent();
-            DynamicMeshInstance.AffineTransform transform = instance.transform();
             event.stage = stage;
             event.revision = revision;
             event.topologyRevision = topologyRevision;
@@ -75,19 +75,19 @@ final class RtDynamicInstanceFlightRecorder {
             event.residentAssetRevision = residentAsset == null ? -1L : residentAsset.revision();
             event.faceCount = instance.asset().faceCount();
             event.renderLane = instance.renderLane().name();
-            event.m00 = transform.m00();
-            event.m01 = transform.m01();
-            event.m02 = transform.m02();
-            event.m03 = transform.m03();
-            event.m10 = transform.m10();
-            event.m11 = transform.m11();
-            event.m12 = transform.m12();
-            event.m13 = transform.m13();
-            event.m20 = transform.m20();
-            event.m21 = transform.m21();
-            event.m22 = transform.m22();
-            event.m23 = transform.m23();
-            event.determinant = determinant(transform);
+            event.m00 = transforms.value(physicalSlot, 0);
+            event.m01 = transforms.value(physicalSlot, 1);
+            event.m02 = transforms.value(physicalSlot, 2);
+            event.m03 = transforms.value(physicalSlot, 3);
+            event.m10 = transforms.value(physicalSlot, 4);
+            event.m11 = transforms.value(physicalSlot, 5);
+            event.m12 = transforms.value(physicalSlot, 6);
+            event.m13 = transforms.value(physicalSlot, 7);
+            event.m20 = transforms.value(physicalSlot, 8);
+            event.m21 = transforms.value(physicalSlot, 9);
+            event.m22 = transforms.value(physicalSlot, 10);
+            event.m23 = transforms.value(physicalSlot, 11);
+            event.determinant = determinant(transforms, physicalSlot);
             event.droppedBefore = DROPPED.get();
             event.commit();
         } catch (RuntimeException | LinkageError failure) {
@@ -122,10 +122,19 @@ final class RtDynamicInstanceFlightRecorder {
         event.commit();
     }
 
-    private static float determinant(DynamicMeshInstance.AffineTransform transform) {
-        return transform.m00() * (transform.m11() * transform.m22() - transform.m12() * transform.m21())
-                - transform.m01() * (transform.m10() * transform.m22() - transform.m12() * transform.m20())
-                + transform.m02() * (transform.m10() * transform.m21() - transform.m11() * transform.m20());
+    private static float determinant(RtDynamicTransformSlots transforms, int slot) {
+        float m00 = transforms.value(slot, 0);
+        float m01 = transforms.value(slot, 1);
+        float m02 = transforms.value(slot, 2);
+        float m10 = transforms.value(slot, 4);
+        float m11 = transforms.value(slot, 5);
+        float m12 = transforms.value(slot, 6);
+        float m20 = transforms.value(slot, 8);
+        float m21 = transforms.value(slot, 9);
+        float m22 = transforms.value(slot, 10);
+        return m00 * (m11 * m22 - m12 * m21)
+                - m01 * (m10 * m22 - m12 * m20)
+                + m02 * (m10 * m21 - m11 * m20);
     }
 
     private static long positiveLongProperty(String property, long defaultValue) {

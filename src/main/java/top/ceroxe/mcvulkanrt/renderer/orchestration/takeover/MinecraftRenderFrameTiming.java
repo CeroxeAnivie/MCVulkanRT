@@ -86,7 +86,7 @@ public final class MinecraftRenderFrameTiming {
         recordLowFpsWindow(now, intervalNanos, previousCompletedFrame);
         long observedFrame = observedFrames.incrementAndGet();
         boolean severeVisibleStall = intervalNanos >= SEVERE_VISIBLE_STALL_NANOS
-                && MCVulkanRT.diagnostics().diagnosticsSnapshot().renderReplacementFrames() > 0L;
+                && MCVulkanRT.rendererQueries().hasCommittedRenderReplacementFrame();
         boolean lowFpsEvidenceEnabled = RtTakeoverTimeline.edgeLoggingEnabled();
         if (!lowFpsEvidenceEnabled && !severeVisibleStall && !shouldSampleFrame(observedFrame, sampleInterval())) {
             sample.clear();

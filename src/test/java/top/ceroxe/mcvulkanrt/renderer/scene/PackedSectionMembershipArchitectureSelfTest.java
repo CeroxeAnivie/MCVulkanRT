@@ -1,6 +1,13 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
+import top.ceroxe.mcvulkanrt.renderer.SectionRevisionSnapshot;
+
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
 
 /** Verifies the facade delegates storage, transition facts, and views to distinct internal owners. */
 public final class PackedSectionMembershipArchitectureSelfTest {
@@ -27,7 +34,59 @@ public final class PackedSectionMembershipArchitectureSelfTest {
                 "view owner must expose the changed column without rebuilding the facade set");
         require(second.canonicalIndex(secondKey) == 1,
                 "facade canonical index must remain unchanged after owner extraction");
+        preservesExactMembershipAcrossSameSizeReplacementChurn();
         System.out.println("PackedSectionMembershipArchitectureSelfTest passed");
+    }
+
+    /** Reproduces the active-view builder's persistent same-size replacement pattern. */
+    private static void preservesExactMembershipAcrossSameSizeReplacementChurn() {
+        int sectionCount = 259;
+        Set<SectionKey> expected = new LinkedHashSet<>();
+        for (int index = 0; index < sectionCount; index++) {
+            expected.add(new SectionKey(index - 129, -3 + index % 7, index * 17 - 2_000));
+        }
+        PackedSectionMembership.Builder builder = PackedSectionMembership.builder(sectionCount);
+        PackedSectionMembership publication = build(builder, expected, null);
+        Random random = new Random(0x5EC710L);
+        long nextIdentity = 10_000L;
+        for (int generation = 0; generation < 20_000; generation++) {
+            int retiredIndex = random.nextInt(expected.size());
+            SectionKey retired = expected.stream().skip(retiredIndex).findFirst().orElseThrow();
+            expected.remove(retired);
+            SectionKey entered = generation == 7_093
+                    ? new SectionKey(7, -3, 64)
+                    : new SectionKey(
+                            (int) (nextIdentity % 8_000L) - 4_000,
+                            (int) (nextIdentity % 31L) - 15,
+                            (int) (nextIdentity * 13L % 8_000L) - 4_000
+                    );
+            nextIdentity++;
+            while (!expected.add(entered)) {
+                entered = new SectionKey(entered.x() + 1, entered.y(), entered.z() - 1);
+            }
+            publication = build(builder, expected, publication);
+            require(publication.size() == expected.size()
+                            && publication.containsAll(expected)
+                            && expected.containsAll(publication),
+                    "persistent packed membership retained a ghost key at generation " + generation);
+            Map<SectionKey, Long> revisions = new HashMap<>();
+            for (SectionKey key : expected) {
+                revisions.put(key, (long) generation);
+            }
+            SectionRevisionSnapshot.select(publication, revisions, SectionRevisionSnapshot.empty());
+        }
+    }
+
+    private static PackedSectionMembership build(
+            PackedSectionMembership.Builder builder,
+            Set<SectionKey> keys,
+            PackedSectionMembership previous
+    ) {
+        builder.reset(keys.size());
+        for (SectionKey key : keys) {
+            builder.add(key);
+        }
+        return builder.buildCanonical(previous);
     }
 
     private static void require(boolean condition, String message) {

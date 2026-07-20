@@ -553,6 +553,17 @@ public record SectionTriangleMesh(
         return faceBlockStateIds.length;
     }
 
+    /**
+     * Reads one immutable fixed-point vertex component without cloning the complete mesh array.
+     * Compact proxy builders are sparse consumers; forcing them through the defensive array
+     * accessor allocated one full {@code short[]} for every streamed section.
+     */
+    public short vertexPositionComponent(int vertexIndex, int component) {
+        Objects.checkIndex(vertexIndex, vertexCount());
+        Objects.checkIndex(component, COMPONENTS_PER_VERTEX);
+        return vertexPositions[vertexIndex * COMPONENTS_PER_VERTEX + component];
+    }
+
     public int triangleCount() {
         return indices.length / 3;
     }
