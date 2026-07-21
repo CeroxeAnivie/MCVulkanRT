@@ -69,6 +69,9 @@ final class RtFrameDispatchFlightRecorder {
                 "submitted",
                 0L,
                 elapsedNanos,
+                0L,
+                0L,
+                0L,
                 cpuTimings
         );
     }
@@ -81,7 +84,10 @@ final class RtFrameDispatchFlightRecorder {
             long descriptorGeneration,
             long boundTlasDynamicSceneRevision,
             long pollCount,
-            long elapsedNanos
+            long elapsedNanos,
+            long traceGpuNanos,
+            long postTraceGpuNanos,
+            long totalGpuNanos
     ) {
         record(
                 causality,
@@ -94,6 +100,9 @@ final class RtFrameDispatchFlightRecorder {
                 "completed",
                 pollCount,
                 elapsedNanos,
+                traceGpuNanos,
+                postTraceGpuNanos,
+                totalGpuNanos,
                 CpuTimings.NONE
         );
     }
@@ -115,6 +124,9 @@ final class RtFrameDispatchFlightRecorder {
                 boundTlasDynamicSceneRevision,
                 OUTCOME_REJECTED,
                 reason,
+                0L,
+                0L,
+                0L,
                 0L,
                 0L,
                 CpuTimings.NONE
@@ -141,6 +153,9 @@ final class RtFrameDispatchFlightRecorder {
                 reason,
                 0L,
                 elapsedNanos,
+                0L,
+                0L,
+                0L,
                 CpuTimings.NONE
         );
     }
@@ -156,6 +171,9 @@ final class RtFrameDispatchFlightRecorder {
             String reason,
             long pollCount,
             long elapsedNanos,
+            long traceGpuNanos,
+            long postTraceGpuNanos,
+            long totalGpuNanos,
             CpuTimings cpu
     ) {
         if (!ENABLED || FAILED_CLOSED.get()) {
@@ -167,7 +185,9 @@ final class RtFrameDispatchFlightRecorder {
             requireReason(reason);
             if (frameStateSequence < 0L || dynamicSceneRevision < 0L
                     || descriptorGeneration <= 0L || boundTlasDynamicSceneRevision < 0L
-                    || pollCount < 0L || elapsedNanos < 0L) {
+                    || pollCount < 0L || elapsedNanos < 0L || traceGpuNanos < 0L
+                    || postTraceGpuNanos < 0L || totalGpuNanos < 0L
+                    || totalGpuNanos < traceGpuNanos || totalGpuNanos < postTraceGpuNanos) {
                 throw new IllegalArgumentException("frame dispatch evidence contains an invalid scalar");
             }
             if (!admit()) {
@@ -185,6 +205,9 @@ final class RtFrameDispatchFlightRecorder {
             event.reason = reason;
             event.pollCount = pollCount;
             event.elapsedNanos = elapsedNanos;
+            event.traceGpuNanos = traceGpuNanos;
+            event.postTraceGpuNanos = postTraceGpuNanos;
+            event.totalGpuNanos = totalGpuNanos;
             event.resourcePrepNanos = cpu.resourcePrepNanos();
             event.frameUniformNanos = cpu.frameUniformNanos();
             event.dynamicScenePackNanos = cpu.dynamicScenePackNanos();
@@ -313,6 +336,9 @@ final class RtFrameDispatchFlightRecorder {
         String reason;
         long pollCount;
         long elapsedNanos;
+        long traceGpuNanos;
+        long postTraceGpuNanos;
+        long totalGpuNanos;
         long resourcePrepNanos;
         long frameUniformNanos;
         long dynamicScenePackNanos;

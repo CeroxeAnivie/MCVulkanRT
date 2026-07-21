@@ -266,7 +266,8 @@ public final class RtNativeGpuThroughputSelfTest {
             );
             long elapsedNanos = Math.max(1L, System.nanoTime() - startNanos);
 
-            submittedFrames = rtCore.runtimeActivity().frameDispatches() - startDispatches;
+            RtCore.RuntimeActivity finalActivity = rtCore.runtimeActivity();
+            submittedFrames = finalActivity.frameDispatches() - startDispatches;
             long completedFrames = completionRates.completedFrames();
             require(
                     completedFrames > 0L && submittedFrames > 0L,
@@ -292,18 +293,44 @@ public final class RtNativeGpuThroughputSelfTest {
                             + ", activity=" + rtCore.runtimeActivity().asLogFragment()
             );
             require(
-                    rtCore.runtimeActivity().frameReadbacks() == 0L,
+                    finalActivity.frameReadbacks() == 0L,
                     "GPU-only throughput gate must not use CPU frame readbacks"
-                            + ", activity=" + rtCore.runtimeActivity().asLogFragment()
+                            + ", activity=" + finalActivity.asLogFragment()
                             + ", summary=" + rtCore.summary().asLogFragment()
             );
             require(
-                    !rtCore.runtimeActivity().pendingFrame(),
+                    !finalActivity.pendingFrame(),
                     "GPU-only throughput gate ended with uncompleted RT submissions"
                             + ", completedFrames=" + completedFrames
                             + ", submittedFrames=" + submittedFrames
-                            + ", activity=" + rtCore.runtimeActivity().asLogFragment()
+                            + ", activity=" + finalActivity.asLogFragment()
                             + ", summary=" + rtCore.summary().asLogFragment()
+            );
+            RtCore.GpuFrameTiming gpuFrameTiming = finalActivity.gpuFrameTiming();
+            require(
+                    gpuFrameTiming.enabled(),
+                    "GPU-only throughput gate did not enable Vulkan timestamp instrumentation"
+                            + ", activity=" + finalActivity.asLogFragment()
+            );
+            require(
+                    gpuFrameTiming.completedSamples() > 0L,
+                    "GPU-only throughput gate did not resolve any Vulkan timestamp samples"
+                            + ", activity=" + finalActivity.asLogFragment()
+            );
+            require(
+                    gpuFrameTiming.failedSamples() == 0L,
+                    "GPU-only throughput gate observed invalid Vulkan timestamp results"
+                            + ", activity=" + finalActivity.asLogFragment()
+            );
+            require(
+                    gpuFrameTiming.averageTraceNanos() > 0L,
+                    "GPU-only throughput gate reported no ray-trace GPU duration"
+                            + ", activity=" + finalActivity.asLogFragment()
+            );
+            require(
+                    gpuFrameTiming.averageTotalNanos() >= gpuFrameTiming.averageTraceNanos(),
+                    "GPU-only throughput gate reported a total GPU duration shorter than ray tracing"
+                            + ", activity=" + finalActivity.asLogFragment()
             );
             require(
                     terrainMutationSections > 0,
@@ -322,6 +349,17 @@ public final class RtNativeGpuThroughputSelfTest {
                             + ", summary=" + rtCore.summary().asLogFragment()
             );
             refreshBackendSummary(rtCore, 50_000L);
+            RtCore.Summary finalSummary = rtCore.summary();
+            require(
+                    finalActivity.asLogFragment().contains("gpuFrame{enabled=true"),
+                    "runtime activity omitted structured GPU frame timing"
+                            + ", activity=" + finalActivity.asLogFragment()
+            );
+            require(
+                    finalSummary.asLogFragment().contains("gpuTimestamps{enabled=true"),
+                    "backend summary omitted Vulkan timestamp-pool diagnostics"
+                            + ", summary=" + finalSummary.asLogFragment()
+            );
             return new ThroughputResult(
                     completedFrames,
                     submittedFrames,
@@ -334,9 +372,9 @@ public final class RtNativeGpuThroughputSelfTest {
                     terrainMutationSections,
                     pressureFrameUpdates,
                     pressureElapsedNanos,
-                    rtCore.runtimeActivity(),
+                    finalActivity,
                     rtCore.sceneReadiness(),
-                    rtCore.summary()
+                    finalSummary
             );
         } finally {
             restoreProperties(previous);

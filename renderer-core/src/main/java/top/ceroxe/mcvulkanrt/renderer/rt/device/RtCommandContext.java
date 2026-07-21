@@ -11,6 +11,7 @@ import org.lwjgl.vulkan.VkCommandBufferBeginInfo;
 import org.lwjgl.vulkan.VkCommandPoolCreateInfo;
 import org.lwjgl.vulkan.VkDevice;
 import org.lwjgl.vulkan.VkFenceCreateInfo;
+import org.lwjgl.vulkan.VkPhysicalDevice;
 import org.lwjgl.vulkan.VkQueue;
 import org.lwjgl.vulkan.VkSubmitInfo;
 
@@ -36,6 +37,7 @@ public final class RtCommandContext implements AutoCloseable {
     private final QueueSubmitLock queueSubmitLock;
     private final Object commandPoolLock = new Object();
     private final long commandPool;
+    private final RtGpuTimestampPool gpuTimestamps;
     private final RtStallTelemetrySink stallTelemetry;
     private final Deque<PooledCommandBuffer> freeCommandBuffers = new ArrayDeque<>();
     private final Deque<PooledFence> freeFences = new ArrayDeque<>();
@@ -90,6 +92,7 @@ public final class RtCommandContext implements AutoCloseable {
             VkQueue queue,
             QueueSubmitLock queueSubmitLock,
             long commandPool,
+            RtGpuTimestampPool gpuTimestamps,
             RtStallTelemetrySink stallTelemetry
     ) {
         this.device = Objects.requireNonNull(device, "device");
@@ -97,29 +100,52 @@ public final class RtCommandContext implements AutoCloseable {
         this.queueSubmitLock = Objects.requireNonNull(queueSubmitLock, "queueSubmitLock");
         queueSubmitLock.requireQueue(queue);
         this.commandPool = commandPool;
+        this.gpuTimestamps = gpuTimestamps;
         this.stallTelemetry = Objects.requireNonNull(stallTelemetry, "stallTelemetry");
     }
 
-    static RtCommandContext create(VkDevice device, VkQueue queue, int queueFamilyIndex) {
-        return create(device, queue, queueSubmitLock(queue), queueFamilyIndex, RtStallTelemetrySink.NOOP);
+    static RtCommandContext create(
+            VkPhysicalDevice physicalDevice,
+            VkDevice device,
+            VkQueue queue,
+            int queueFamilyIndex
+    ) {
+        return create(
+                physicalDevice,
+                device,
+                queue,
+                queueSubmitLock(queue),
+                queueFamilyIndex,
+                RtStallTelemetrySink.NOOP
+        );
     }
 
     static RtCommandContext create(
+            VkPhysicalDevice physicalDevice,
             VkDevice device,
             VkQueue queue,
             QueueSubmitLock queueSubmitLock,
             int queueFamilyIndex
     ) {
-        return create(device, queue, queueSubmitLock, queueFamilyIndex, RtStallTelemetrySink.NOOP);
+        return create(
+                physicalDevice,
+                device,
+                queue,
+                queueSubmitLock,
+                queueFamilyIndex,
+                RtStallTelemetrySink.NOOP
+        );
     }
 
     static RtCommandContext create(
+            VkPhysicalDevice physicalDevice,
             VkDevice device,
             VkQueue queue,
             QueueSubmitLock queueSubmitLock,
             int queueFamilyIndex,
             RtStallTelemetrySink stallTelemetry
     ) {
+        Objects.requireNonNull(physicalDevice, "physicalDevice");
         Objects.requireNonNull(device, "device");
         Objects.requireNonNull(queue, "queue");
         Objects.requireNonNull(queueSubmitLock, "queueSubmitLock").requireQueue(queue);
@@ -135,7 +161,44 @@ public final class RtCommandContext implements AutoCloseable {
 
             LongBuffer poolHandle = stack.longs(0L);
             checkVk(VK10.vkCreateCommandPool(device, createInfo, null, poolHandle), "vkCreateCommandPool");
-            return new RtCommandContext(device, queue, queueSubmitLock, poolHandle.get(0), stallTelemetry);
+            long commandPool = poolHandle.get(0);
+            RtGpuTimestampPool gpuTimestamps = null;
+            boolean transferred = false;
+            try {
+                try {
+                    gpuTimestamps = RtGpuTimestampPool.create(stack, physicalDevice, device, queueFamilyIndex);
+                } catch (RuntimeException | LinkageError ex) {
+                    /*
+                     * GPU timing is evidence, never a renderer availability dependency. A driver
+                     * may expose timestamp bits yet reject query-pool allocation under pressure;
+                     * keep the command lane operational and make the degraded mode explicit.
+                     */
+                    top.ceroxe.mcvulkanrt.renderer.RendererLog.warn(
+                            "Vulkan GPU timestamp instrumentation unavailable; continuing without it",
+                            ex
+                    );
+                }
+                RtCommandContext context = new RtCommandContext(
+                        device,
+                        queue,
+                        queueSubmitLock,
+                        commandPool,
+                        gpuTimestamps,
+                        stallTelemetry
+                );
+                transferred = true;
+                return context;
+            } finally {
+                if (!transferred) {
+                    try {
+                        if (gpuTimestamps != null) {
+                            gpuTimestamps.close();
+                        }
+                    } finally {
+                        VK10.vkDestroyCommandPool(device, commandPool, null);
+                    }
+                }
+            }
         }
     }
 
@@ -345,6 +408,17 @@ public final class RtCommandContext implements AutoCloseable {
         }
     }
 
+    /** Acquires diagnostic timestamp storage without waiting for an in-flight slot. */
+    public RtGpuTimestampPool.Capture acquireGpuTimestampCapture(String label, String[] checkpoints) {
+        RtGpuTimestampPool timestamps = gpuTimestamps;
+        return timestamps == null ? null : timestamps.acquire(label, checkpoints);
+    }
+
+    public RtGpuTimestampPool.Snapshot gpuTimestampSnapshot() {
+        RtGpuTimestampPool timestamps = gpuTimestamps;
+        return timestamps == null ? RtGpuTimestampPool.Snapshot.disabled() : timestamps.snapshot();
+    }
+
     public String summary(String name) {
         return name
                 + "{commandPool=0x" + Long.toHexString(commandPool)
@@ -389,6 +463,7 @@ public final class RtCommandContext implements AutoCloseable {
                 + ", lastVkQueueSubmitMillis=" + nanosToMillis(lastVkQueueSubmitNanos)
                 + ", maxVkQueueSubmitMillis=" + nanosToMillis(maxVkQueueSubmitNanos)
                 + ", totalVkQueueSubmitMillis=" + nanosToMillis(totalVkQueueSubmitNanos)
+                + ", " + (gpuTimestamps == null ? "gpuTimestamps{enabled=false}" : gpuTimestamps.summary())
                 + "}";
     }
 
@@ -416,6 +491,9 @@ public final class RtCommandContext implements AutoCloseable {
         commandBuffers.clear();
         synchronized (commandPoolLock) {
             VK10.vkDestroyCommandPool(device, commandPool, null);
+        }
+        if (gpuTimestamps != null) {
+            gpuTimestamps.close();
         }
         if (interrupted) {
             Thread.currentThread().interrupt();
