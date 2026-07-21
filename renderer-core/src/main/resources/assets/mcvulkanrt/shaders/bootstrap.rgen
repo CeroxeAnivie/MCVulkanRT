@@ -583,6 +583,19 @@ void resetPayload()
 #endif
 }
 
+void resetDirectionalVisibilityPayload()
+{
+    /*
+     * Visibility rays only need an occluded/not-occluded result. Seed the
+     * payload as occluded so an accepted any-hit can terminate traversal while
+     * SkipClosestHitShader avoids running the material shader. The miss shader
+     * clears this sentinel through its dedicated constant-time visibility path.
+     */
+    resetPayload();
+    payload.hit = 1u;
+    payload.reserved = RAY_QUERY_DIRECTIONAL_VISIBILITY;
+}
+
 float directionalLightVisibility(vec3 worldPosition)
 {
     vec3 lightDirection = dynamicScene.primaryLightDirectionIntensity.xyz;
@@ -594,11 +607,10 @@ float directionalLightVisibility(vec3 worldPosition)
 
     lightDirection = normalize(lightDirection);
     vec3 shadowOrigin = worldPosition + lightDirection * SHADOW_ORIGIN_EPSILON;
-    resetPayload();
-    payload.reserved = RAY_QUERY_DIRECTIONAL_VISIBILITY;
+    resetDirectionalVisibilityPayload();
     traceRayEXT(
         sceneTlas,
-        gl_RayFlagsTerminateOnFirstHitEXT,
+        gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT,
         WORLD_VISIBILITY_MASK,
         0,
         0,
@@ -614,11 +626,10 @@ float directionalLightVisibility(vec3 worldPosition)
     }
 
     if ((dynamicScene.info.w & DYNAMIC_SCENE_FLAG_TLAS_GEOMETRY) != 0u) {
-        resetPayload();
-        payload.reserved = RAY_QUERY_DIRECTIONAL_VISIBILITY;
+        resetDirectionalVisibilityPayload();
         traceRayEXT(
             dynamicTlas,
-            gl_RayFlagsTerminateOnFirstHitEXT,
+            gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT,
             WORLD_VISIBILITY_MASK,
             0,
             0,

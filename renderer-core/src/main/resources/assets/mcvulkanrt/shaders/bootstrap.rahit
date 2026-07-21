@@ -155,6 +155,14 @@ void main()
     uvec4 faceUv = faceRecords.faces[faceRecordIndex + 1u];
     uint direction = (face.y >> 8u) & 0xffu;
     if (direction == BOOTSTRAP_SENTINEL_DIRECTION) {
+        /*
+         * The descriptor-safe bootstrap triangle is not scene geometry. A
+         * visibility ray skips closest-hit, so reject the sentinel here rather
+         * than relying on closest-hit to leave the payload untouched.
+         */
+        if (payload.reserved == RAY_QUERY_DIRECTIONAL_VISIBILITY) {
+            ignoreIntersectionEXT;
+        }
         return;
     }
     uint textureInfo = face.w;
