@@ -46,7 +46,7 @@ public final class HeadlessVanillaSectionCompilerSelfTest {
                     position -> -1);
             int stoneStateId = Block.getId(Blocks.STONE.defaultBlockState());
             if (owned.quads().size() != 6
-                    || owned.quads().stream().anyMatch(quad -> quad.trace().blockStateId() != stoneStateId)) {
+                    || owned.quads().stream().anyMatch(quad -> quad.trace().voxelTypeId() != stoneStateId)) {
                 throw new AssertionError("owned trace must retain all six stone quad owners");
             }
             if (owned.canonical().quads().stream().anyMatch(quad -> quad.tintIndex() != -1
@@ -64,12 +64,12 @@ public final class HeadlessVanillaSectionCompilerSelfTest {
                     position -> 0xff3f76e4);
             int waterStateId = Block.getId(Blocks.WATER.defaultBlockState());
             if (waterOwned.quads().isEmpty()
-                    || waterOwned.quads().stream().anyMatch(quad -> quad.trace().blockStateId() != waterStateId)) {
+                    || waterOwned.quads().stream().anyMatch(quad -> quad.trace().voxelTypeId() != waterStateId)) {
                 throw new AssertionError("owned trace must retain every water quad owner");
             }
             if (waterOwned.canonical().quads().stream().anyMatch(quad ->
-                    quad.fluidTypeId() == SectionRenderTrace.UNKNOWN
-                            || quad.fluidAmount() <= 0
+                    quad.mediumTypeId() == SectionRenderTrace.UNKNOWN
+                            || quad.mediumAmount() <= 0
                             || quad.fluidFlowX() == SectionRenderTrace.UNKNOWN
                             || quad.fluidFlowZ() == SectionRenderTrace.UNKNOWN
                             || quad.fluidOverlay() == SectionRenderTrace.UNKNOWN
@@ -149,14 +149,14 @@ public final class HeadlessVanillaSectionCompilerSelfTest {
         int[] blockStates = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         Arrays.fill(blockStates, Block.getId(Blocks.AIR.defaultBlockState()));
         blockStates[SectionVoxelSnapshot.localBlockIndex(1, 1, 1)] = Block.getId(Blocks.STONE.defaultBlockState());
-        byte[] fluidAmounts = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] mediumAmounts = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] emissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] materialFlags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         return new SectionVoxelSnapshot(
                 new SectionKey(0, 0, 0),
                 blockStates,
-                fluidAmounts,
+                mediumAmounts,
                 mapColors,
                 emissions,
                 materialFlags,

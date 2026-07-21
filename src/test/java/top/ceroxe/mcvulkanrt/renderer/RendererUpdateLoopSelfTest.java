@@ -577,7 +577,7 @@ public final class RendererUpdateLoopSelfTest {
             loop.submitDynamicScene(source);
 
             RendererFrameUpdate first = loop.drainFrameUpdates();
-            loop.updateVanillaLightmapState(lightmapState(1L, 0.65F));
+            loop.updateLightmapPayload(VanillaLightmapLut.bake(lightmapState(1L, 0.65F)).toPayload());
             RendererFrameUpdate lightmapOnly = loop.drainFrameUpdates();
 
             require(lightmapOnly.hasDynamicSceneUpdate(),
@@ -590,7 +590,7 @@ public final class RendererUpdateLoopSelfTest {
                     "lightmap-only publication must retain persistent model instances");
             require(lightmapOnly.dynamicScene().revision() > first.dynamicScene().revision(),
                     "independent lightmap publication must advance the shared scene generation");
-            require(lightmapOnly.dynamicScene().lightmapState().revision() == 1L,
+            require(lightmapOnly.dynamicScene().lightmapPayload().revision() == 1L,
                     "lightmap-only publication must expose the newest lightmap revision");
         }
     }
@@ -613,7 +613,7 @@ public final class RendererUpdateLoopSelfTest {
             require(clear.dynamicScene().revision() > direct.dynamicScene().revision(),
                     "collector revisions must not move backwards after a direct-scene publication");
 
-            loop.updateVanillaLightmapState(lightmapState(2L, 0.8F));
+            loop.updateLightmapPayload(VanillaLightmapLut.bake(lightmapState(2L, 0.8F)).toPayload());
             RendererFrameUpdate clearedLightmap = loop.drainFrameUpdates();
             require(!clearedLightmap.dynamicScene().hasRenderContent(),
                     "lightmap updates after an explicit clear must not resurrect old dynamic content");
@@ -624,12 +624,12 @@ public final class RendererUpdateLoopSelfTest {
         SceneDatabase database = new SceneDatabase();
         try (RendererUpdateLoop loop = updateLoop(database, 1, 1)) {
             loop.updateFrameState(frameState(122L, 1280, 720));
-            loop.updateVanillaLightmapState(lightmapState(7L, 0.6F));
+            loop.updateLightmapPayload(VanillaLightmapLut.bake(lightmapState(7L, 0.6F)).toPayload());
             RendererFrameUpdate first = loop.drainFrameUpdates();
-            require(first.dynamicScene().lightmapState().revision() == 7L,
+            require(first.dynamicScene().lightmapPayload().revision() == 7L,
                     "test setup must publish the first lightmap payload");
 
-            loop.updateVanillaLightmapState(lightmapState(7L, 0.9F));
+            loop.updateLightmapPayload(VanillaLightmapLut.bake(lightmapState(7L, 0.9F)).toPayload());
             RuntimeException failure = expectFailure(loop::drainFrameUpdates);
             require(failure instanceof IllegalArgumentException,
                     "conflicting payloads for one lightmap revision must fail at the publication boundary");
@@ -719,7 +719,7 @@ public final class RendererUpdateLoopSelfTest {
         SectionVoxelSnapshot latest = filledSection(key, 122);
         database.replaceBlockMutationSectionSnapshot(latest);
         SceneUpdateBatch drained = work.drainFrame(1, frameStateAt(45L, 64.0D, 64.0D, 32.0D));
-        require(drained.sectionSnapshots().get(key).blockStateIdAtLinearIndex(0) == 122,
+        require(drained.sectionSnapshots().get(key).voxelTypeIdAtLinearIndex(0) == 122,
                 "scene-backed pending work must resolve the latest resident generation instead of retaining stale voxels");
 
         work.ingest(database.drainPendingUpdates());
@@ -770,7 +770,7 @@ public final class RendererUpdateLoopSelfTest {
         SceneUpdateBatch fairDrain = work.drainFrame(1, frameState);
         require(onlySnapshotKey(fairDrain).equals(farOld),
                 "backpressured requeue should retain oldest fairness eligibility");
-        require(fairDrain.sectionSnapshots().get(farOld).blockStateIdAtLinearIndex(0) == 91,
+        require(fairDrain.sectionSnapshots().get(farOld).voxelTypeIdAtLinearIndex(0) == 91,
                 "backpressured requeue should keep the latest snapshot payload");
     }
 
@@ -851,7 +851,7 @@ public final class RendererUpdateLoopSelfTest {
                 Set.of()
         );
 
-        require(retry.sectionSnapshots().get(key).blockStateIdAtLinearIndex(0) == 202,
+        require(retry.sectionSnapshots().get(key).voxelTypeIdAtLinearIndex(0) == 202,
                 "an older backpressure retry must never overwrite a newer resident generation");
         require(retry.hasBatchBlockMutationSource() && retry.hasBatchChunkStreamingSource(),
                 "a coalesced retry must retain provenance from both generations");
@@ -917,7 +917,7 @@ public final class RendererUpdateLoopSelfTest {
         )));
         clock.addAndGet(RendererPendingSceneWork.streamingNeighborQuietNanosForTesting());
         SceneUpdateBatch settledNeighbor = work.drainFrame(8, frame, Set.of(), true, false);
-        require(settledNeighbor.sectionSnapshots().get(neighbor.key()).blockStateIdAtLinearIndex(0) == 122,
+        require(settledNeighbor.sectionSnapshots().get(neighbor.key()).voxelTypeIdAtLinearIndex(0) == 122,
                 "settled neighbor lane must publish only the latest coalesced source");
         require(work.pendingSectionSnapshots() == 0,
                 "settled neighbor lane must make forward progress after direct work clears");
@@ -1031,7 +1031,7 @@ public final class RendererUpdateLoopSelfTest {
                 Set.of(),
                 Set.of()
         );
-        require(settled.sectionSnapshots().get(neighbor.key()).blockStateIdAtLinearIndex(0) == 133,
+        require(settled.sectionSnapshots().get(neighbor.key()).voxelTypeIdAtLinearIndex(0) == 133,
                 "the settled neighbor build must consume only the latest neighborhood source");
 
         SectionVoxelSnapshot mutationNeighbor = filledSection(new SectionKey(20, 4, 20), 134);
@@ -1384,7 +1384,7 @@ public final class RendererUpdateLoopSelfTest {
 
             RendererFrameUpdate built = drainUntil(loop, update -> update.hasChanges()
                     && update.materialResult().updatedSections().contains(second), "newest replacement should be built");
-            require(built.batch().sectionSnapshots().get(second).blockStateIdAtLinearIndex(0) == 99,
+            require(built.batch().sectionSnapshots().get(second).voxelTypeIdAtLinearIndex(0) == 99,
                     "queued renderer work should use the newest section snapshot");
             require(meshCache.snapshot(first) == null, "removed stale section must not be resurrected by an old build");
         }
@@ -1571,14 +1571,14 @@ public final class RendererUpdateLoopSelfTest {
         throw new AssertionError("expected action to fail");
     }
 
-    private static SectionVoxelSnapshot filledSection(SectionKey key, int blockStateId) {
+    private static SectionVoxelSnapshot filledSection(SectionKey key, int voxelTypeId) {
         int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        java.util.Arrays.fill(ids, blockStateId);
+        java.util.Arrays.fill(ids, voxelTypeId);
         return new SectionVoxelSnapshot(key, ids, fluids, false, false);
     }
 
-    private static SectionVoxelSnapshot recoloredSection(SectionKey key, int blockStateId, int rgb) {
+    private static SectionVoxelSnapshot recoloredSection(SectionKey key, int voxelTypeId, int rgb) {
         int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         int[] fluidBlockStateIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
@@ -1587,7 +1587,7 @@ public final class RendererUpdateLoopSelfTest {
         byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] flags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] shadeBrightnesses = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        java.util.Arrays.fill(ids, blockStateId);
+        java.util.Arrays.fill(ids, voxelTypeId);
         java.util.Arrays.fill(mapColors, SectionVoxelSnapshot.packMapColorAndLight(rgb, 15, 0));
         java.util.Arrays.fill(flags, (byte) (SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
                 | SectionVoxelSnapshot.FLAG_OCCLUDES_NEIGHBORS
@@ -1694,7 +1694,7 @@ public final class RendererUpdateLoopSelfTest {
                 List.of(),
                 List.of(),
                 DynamicRenderScene.EnvironmentState.unknown(),
-                VanillaLightmapState.unknown(),
+                VanillaLightmapLut.bake(VanillaLightmapState.unknown()).toPayload(),
                 List.of(instance)
         );
     }
@@ -1897,7 +1897,7 @@ public final class RendererUpdateLoopSelfTest {
                 0.0F,
                 -1.0F,
                 0.0F,
-                CameraFluidMedium.air(),
+                CameraMedium.air(),
                 frameEnvironment,
                 true,
                 true

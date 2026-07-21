@@ -20,7 +20,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Sole bridge owner for Minecraft world facts entering {@link SceneDatabase}.
+ * Sole bridge owner for host world facts entering {@link SceneDatabase}.
  *
  * <p>This boundary performs state mutation and emits primitive JFR facts. It
  * does not own frame timing, rendering policy, BLAS/TLAS work or presentation.
@@ -372,7 +372,7 @@ public final class RendererSceneIngress {
     }
 
     @Name("top.ceroxe.mcvulkanrt.SceneIngress")
-    @Label("Minecraft Scene Ingress")
+    @Label("host Scene Ingress")
     @Category({"MCVulkanRT", "Causality"})
     @StackTrace(false)
     static final class SceneIngressEvent extends Event {

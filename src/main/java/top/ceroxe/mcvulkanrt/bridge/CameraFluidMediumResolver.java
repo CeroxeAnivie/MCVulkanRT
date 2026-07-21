@@ -8,32 +8,32 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.material.MapColor;
 import net.minecraft.world.phys.Vec3;
-import top.ceroxe.mcvulkanrt.renderer.CameraFluidMedium;
+import top.ceroxe.mcvulkanrt.renderer.CameraMedium;
 
 /** Resolves vanilla camera-medium semantics without leaking Minecraft state into the renderer. */
-final class CameraFluidMediumResolver {
-    private CameraFluidMediumResolver() {
+final class CameraMediumResolver {
+    private CameraMediumResolver() {
     }
 
-    static CameraFluidMedium resolve(Vec3 cameraPos) {
+    static CameraMedium resolve(Vec3 cameraPos) {
         if (cameraPos == null) {
-            return CameraFluidMedium.air();
+            return CameraMedium.air();
         }
         try {
             Minecraft minecraft = Minecraft.getInstance();
             ClientLevel level = minecraft == null ? null : minecraft.level;
             if (level == null) {
-                return CameraFluidMedium.air();
+                return CameraMedium.air();
             }
             BlockPos cameraBlock = BlockPos.containing(cameraPos.x, cameraPos.y, cameraPos.z);
             FluidState fluidState = level.getFluidState(cameraBlock);
             if (fluidState == null || fluidState.isEmpty()) {
-                return CameraFluidMedium.air();
+                return CameraMedium.air();
             }
             float fluidHeight = Math.max(fluidState.getHeight(level, cameraBlock), fluidState.getOwnHeight());
             double localCameraY = cameraPos.y - cameraBlock.getY();
             if (!(localCameraY < fluidHeight - 1.0e-4D)) {
-                return CameraFluidMedium.air();
+                return CameraMedium.air();
             }
 
             boolean lava = fluidState.is(FluidTags.LAVA);
@@ -42,9 +42,9 @@ final class CameraFluidMediumResolver {
             int alpha = lava ? 255 : (water ? 175 : 210);
             float amountScale = Math.max(0.25F, Math.min(1.0F, fluidState.getAmount() / 8.0F));
             float density = (lava ? 2.60F : (water ? 0.22F : 0.48F)) * amountScale;
-            return CameraFluidMedium.fluid(rgb, alpha, density);
+            return CameraMedium.fluid(rgb, alpha, density);
         } catch (RuntimeException | LinkageError ignored) {
-            return CameraFluidMedium.air();
+            return CameraMedium.air();
         }
     }
 

@@ -4,9 +4,9 @@ package top.ceroxe.mcvulkanrt.renderer;
  * Shared camera-ray math used by both Java diagnostics and the Vulkan raygen
  * uniform packer.
  *
- * <p>The LevelRenderer boundary exposes several matrices with similar-looking
+ * <p>The host level renderer boundary exposes several matrices with similar-looking
  * element names. Keeping the ray scale derivation in one place prevents the RT
- * path and the diagnostics from drifting when Minecraft changes which matrix is
+ * path and the diagnostics from drifting when host changes which matrix is
  * passed through a render hook.</p>
  */
 public final class CameraRayMath {

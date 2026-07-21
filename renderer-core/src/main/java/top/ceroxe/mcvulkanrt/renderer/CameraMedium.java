@@ -3,20 +3,20 @@ package top.ceroxe.mcvulkanrt.renderer;
 /**
  * Render-thread copy of the camera's current volumetric medium.
  *
- * <p>This intentionally does not expose Minecraft's {@code FluidState} to the
+ * <p>This intentionally does not expose host's {@code FluidState} to the
  * RT backend.  The renderer only needs stable optical properties: a tint and an
- * extinction density.  Keeping the boundary data-oriented lets vanilla water,
+ * extinction density.  Keeping the boundary data-oriented lets sourceEngine water,
  * lava, and modded fluids use the same shader path instead of growing a new
  * special-case every time another fluid appears.</p>
  */
-public record CameraFluidMedium(
+public record CameraMedium(
         boolean active,
         int packedRgba,
         float density
 ) {
-    private static final CameraFluidMedium AIR = new CameraFluidMedium(false, 0, 0.0F);
+    private static final CameraMedium AIR = new CameraMedium(false, 0, 0.0F);
 
-    public CameraFluidMedium {
+    public CameraMedium {
         if (!active) {
             packedRgba = 0;
             density = 0.0F;
@@ -31,12 +31,12 @@ public record CameraFluidMedium(
         }
     }
 
-    public static CameraFluidMedium air() {
+    public static CameraMedium air() {
         return AIR;
     }
 
-    public static CameraFluidMedium fluid(int rgb24, int alpha8, float density) {
-        return new CameraFluidMedium(true, packRgba8(rgb24, alpha8), density);
+    public static CameraMedium fluid(int rgb24, int alpha8, float density) {
+        return new CameraMedium(true, packRgba8(rgb24, alpha8), density);
     }
 
     public static int packRgba8(int rgb24, int alpha8) {

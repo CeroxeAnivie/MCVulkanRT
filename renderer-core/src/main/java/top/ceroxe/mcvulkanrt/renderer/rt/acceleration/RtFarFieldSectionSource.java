@@ -14,7 +14,7 @@ import java.util.Objects;
  * <p>Base BLAS upload needs the complete section mesh only until native build completion. FarField
  * coverage has a longer lifetime: a section may leave the camera-local Base window long after that
  * upload. Retaining the complete mesh for that possibility caused heap growth proportional to the
- * full Minecraft view authority. This publication keeps at most one directional depth winner in
+ * full host view authority. This publication keeps at most one directional depth winner in
  * each 4x4 section-local bucket (96 faces total), including the exact packed material record of the
  * winner. Its cost is therefore bounded independently of source triangle count.</p>
  */

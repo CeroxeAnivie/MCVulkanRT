@@ -23,6 +23,51 @@ final class RtDynamicSceneDispatchPolicy {
         ));
     }
 
+    /** A descriptor-visible in-place upload invalidates the current frame generation. */
+    static boolean descriptorGenerationCanDispatch(
+            boolean hasBoundWorldScene,
+            boolean pendingWorldUploadIsCopyOnWrite,
+            boolean pendingMaterialUploadIsCopyOnWrite,
+            boolean pendingDynamicUploadIsCopyOnWrite
+    ) {
+        return hasBoundWorldScene
+                && pendingWorldUploadIsCopyOnWrite
+                && pendingMaterialUploadIsCopyOnWrite
+                && pendingDynamicUploadIsCopyOnWrite;
+    }
+
+    static boolean shouldBlockForInteractiveWorldSceneBind(
+            boolean hasBoundWorldScene,
+            boolean interactiveWorldSceneBindPending
+    ) {
+        return interactiveWorldSceneBindPending && !hasBoundWorldScene;
+    }
+
+    /** Frame-slot-local analytic content is safe only while neither generation carries TLAS geometry. */
+    static boolean shouldDispatchCurrentSsboScene(
+            boolean allowBoundDynamicGeneration,
+            boolean publishedSceneHasTlasGeometry,
+            boolean updateHasTlasGeometry
+    ) {
+        return allowBoundDynamicGeneration && !publishedSceneHasTlasGeometry && !updateHasTlasGeometry;
+    }
+
+    static String committedFrontBlockReason(
+            boolean hasBoundWorldScene,
+            boolean publishedSceneHasTlasGeometry,
+            int builtDynamicInstances
+    ) {
+        if (builtDynamicInstances < 0) {
+            throw new IllegalArgumentException("builtDynamicInstances must not be negative");
+        }
+        if (!hasBoundWorldScene) {
+            return "worldTlasNotBound";
+        }
+        return publishedSceneHasTlasGeometry && builtDynamicInstances <= 0
+                ? RtSceneReadiness.RT_DYNAMIC_BUILD_PENDING_REASON
+                : RtSceneReadiness.READY_REASON;
+    }
+
     static String blockReason(
             boolean hasBoundWorldScene,
             boolean hasBoundDynamicLane,

@@ -21,21 +21,18 @@ import java.nio.LongBuffer;
 import java.util.Objects;
 
 /**
- * Proves the exact Vulkan half of the future OpenGL/Vulkan presentation path.
+ * Proves the Vulkan external-memory export contract for a host presentation adapter.
  *
  * <p>The current renderer still presents by CPU readback and texture upload. The
- * next high-performance path needs an exportable Vulkan image that OpenGL can
- * import through {@code EXT_memory_object_win32}. This probe intentionally
- * creates a tiny throw-away image, exports an {@code OPAQUE_WIN32} NT handle, and
- * closes that handle immediately. Keeping this separate from the production
- * output image lets us validate driver and lifetime behavior without risking the
- * visible render path.</p>
+ * <p>This probe intentionally creates a tiny throw-away image, exports an
+ * {@code OPAQUE_WIN32} NT handle, and closes that handle immediately. Keeping it
+ * separate from the production output image validates driver and lifetime
+ * behavior without risking the visible render path.</p>
  */
 public final class VulkanWin32ExternalMemoryProbe {
     public static final int PROBE_WIDTH = 64;
     public static final int PROBE_HEIGHT = 64;
     private static final int HANDLE_TYPE = VK11.VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
-    public static final int GL_RGBA8_INTERNAL_FORMAT = 0x8058;
     private static final int IMAGE_USAGE = VK10.VK_IMAGE_USAGE_STORAGE_BIT | VK10.VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 
     private VulkanWin32ExternalMemoryProbe() {
@@ -129,7 +126,6 @@ public final class VulkanWin32ExternalMemoryProbe {
                         PROBE_WIDTH,
                         PROBE_HEIGHT,
                         format,
-                        GL_RGBA8_INTERNAL_FORMAT,
                         allocationSize,
                         memoryTypeIndex,
                         dedicatedAllocationRequired
@@ -386,7 +382,6 @@ public final class VulkanWin32ExternalMemoryProbe {
         private final int width;
         private final int height;
         private final int vulkanFormat;
-        private final int glInternalFormat;
         private final long allocationSize;
         private final int memoryTypeIndex;
         private final boolean dedicatedAllocation;
@@ -401,7 +396,6 @@ public final class VulkanWin32ExternalMemoryProbe {
                 int width,
                 int height,
                 int vulkanFormat,
-                int glInternalFormat,
                 long allocationSize,
                 int memoryTypeIndex,
                 boolean dedicatedAllocation
@@ -413,7 +407,6 @@ public final class VulkanWin32ExternalMemoryProbe {
             this.width = width;
             this.height = height;
             this.vulkanFormat = vulkanFormat;
-            this.glInternalFormat = glInternalFormat;
             this.allocationSize = allocationSize;
             this.memoryTypeIndex = memoryTypeIndex;
             this.dedicatedAllocation = dedicatedAllocation;
@@ -433,10 +426,6 @@ public final class VulkanWin32ExternalMemoryProbe {
 
         public int vulkanFormat() {
             return vulkanFormat;
-        }
-
-        public int glInternalFormat() {
-            return glInternalFormat;
         }
 
         public long allocationSize() {

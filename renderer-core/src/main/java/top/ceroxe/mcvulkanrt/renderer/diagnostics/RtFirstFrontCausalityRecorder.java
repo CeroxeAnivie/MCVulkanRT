@@ -14,8 +14,8 @@ import java.util.function.Predicate;
  *
  * <p>The existing CPU, BLAS and presentation traces are intentionally local to
  * their owners. This recorder adds the shared correlation keys needed to prove
- * where a first-front generation waits as it crosses the Minecraft bridge,
- * CPU workers, Vulkan AS scheduler, frame pipeline and OpenGL presentation.
+ * where a first-front generation waits as it crosses the host bridge,
+ * CPU workers, Vulkan AS scheduler, frame pipeline and external graphics API presentation.
  * It never writes from a hot path; the complete trace is emitted once after the
  * first successfully presented RT frame.</p>
  */
@@ -64,7 +64,7 @@ public final class RtFirstFrontCausalityRecorder {
      * Records a bridge-side section edge before a renderer content revision exists.
      *
      * <p>Every revision-bearing section event also writes this key-only subject. That is
-     * what makes the Minecraft frustum publication and extraction path causally joinable
+     * what makes the host frustum publication and extraction path causally joinable
      * to the later renderer-owned revision without treating either timestamp as a proxy
      * for the other.</p>
      */
@@ -104,7 +104,7 @@ public final class RtFirstFrontCausalityRecorder {
     }
 
     /**
-     * Records one complete Minecraft visible-authority publication without
+     * Records one complete host visible-authority publication without
      * constructing per-section diagnostic strings after the fixed text window
      * is full.
      *

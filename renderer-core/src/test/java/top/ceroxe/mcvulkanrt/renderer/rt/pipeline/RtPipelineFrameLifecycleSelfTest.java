@@ -444,42 +444,42 @@ public final class RtPipelineFrameLifecycleSelfTest {
 
 
     private static void enforcesFrameSlotOwnershipTransitions() {
-        RtRayTracingPipeline.FrameSlotState state = RtRayTracingPipeline.FrameSlotState.WRITABLE;
-        state = RtRayTracingPipeline.transitionFrameSlotState(
+        RtFrameSlotStateMachine.State state = RtFrameSlotStateMachine.State.WRITABLE;
+        state = RtFrameSlotStateMachine.transition(
                 state,
-                RtRayTracingPipeline.FrameSlotEvent.BEGIN_WRITE
+                RtFrameSlotStateMachine.Event.BEGIN_WRITE
         );
-        require(state == RtRayTracingPipeline.FrameSlotState.WRITING,
+        require(state == RtFrameSlotStateMachine.State.WRITING,
                 "writer acquisition must move a frame slot to WRITING");
-        state = RtRayTracingPipeline.transitionFrameSlotState(
+        state = RtFrameSlotStateMachine.transition(
                 state,
-                RtRayTracingPipeline.FrameSlotEvent.COMPLETE_WRITE
+                RtFrameSlotStateMachine.Event.COMPLETE_WRITE
         );
-        require(state == RtRayTracingPipeline.FrameSlotState.COMPLETED,
+        require(state == RtFrameSlotStateMachine.State.COMPLETED,
                 "GPU completion must move a frame slot to COMPLETED");
-        state = RtRayTracingPipeline.transitionFrameSlotState(
+        state = RtFrameSlotStateMachine.transition(
                 state,
-                RtRayTracingPipeline.FrameSlotEvent.PRESENT
+                RtFrameSlotStateMachine.Event.PRESENT
         );
-        require(state == RtRayTracingPipeline.FrameSlotState.PRESENTED,
+        require(state == RtFrameSlotStateMachine.State.PRESENTED,
                 "successful external blit must move a frame slot to PRESENTED");
-        state = RtRayTracingPipeline.transitionFrameSlotState(
+        state = RtFrameSlotStateMachine.transition(
                 state,
-                RtRayTracingPipeline.FrameSlotEvent.RELEASE_PRESENTED_TO_WRITABLE
+                RtFrameSlotStateMachine.Event.RELEASE_PRESENTED_TO_WRITABLE
         );
-        require(state == RtRayTracingPipeline.FrameSlotState.WRITABLE,
+        require(state == RtFrameSlotStateMachine.State.WRITABLE,
                 "only replacement of the presented frame may return its slot to WRITABLE");
         require(
-                expectFailure(() -> RtRayTracingPipeline.transitionFrameSlotState(
-                        RtRayTracingPipeline.FrameSlotState.PRESENTED,
-                        RtRayTracingPipeline.FrameSlotEvent.BEGIN_WRITE
+                expectFailure(() -> RtFrameSlotStateMachine.transition(
+                        RtFrameSlotStateMachine.State.PRESENTED,
+                        RtFrameSlotStateMachine.Event.BEGIN_WRITE
                 )) instanceof IllegalStateException,
                 "a presented frame slot must never be reacquired as a writer"
         );
         require(
-                expectFailure(() -> RtRayTracingPipeline.transitionFrameSlotState(
-                        RtRayTracingPipeline.FrameSlotState.WRITABLE,
-                        RtRayTracingPipeline.FrameSlotEvent.PRESENT
+                expectFailure(() -> RtFrameSlotStateMachine.transition(
+                        RtFrameSlotStateMachine.State.WRITABLE,
+                        RtFrameSlotStateMachine.Event.PRESENT
                 )) instanceof IllegalStateException,
                 "an uncompleted frame slot must never be published to the presenter"
         );
@@ -565,25 +565,25 @@ public final class RtPipelineFrameLifecycleSelfTest {
 
 
     private static void resolvesFrameOutputExtentForPresentation() {
-        RtRayTracingPipeline.FrameOutputConfig backgroundConfig =
+        RtFrameOutputConfig backgroundConfig =
                 RtRayTracingPipeline.frameOutputConfig(0, 0, 1280 * 720, false);
         require(
-                backgroundConfig.resolve(frameState(124L, 1920, 1080)).equals(new RtRayTracingPipeline.FrameOutputExtent(320, 180)),
+                backgroundConfig.resolve(frameState(124L, 1920, 1080)).equals(new RtFrameOutputConfig.Extent(320, 180)),
                 "background RT output should keep the conservative default extent"
         );
 
-        RtRayTracingPipeline.FrameOutputConfig presentationConfig =
+        RtFrameOutputConfig presentationConfig =
                 RtRayTracingPipeline.frameOutputConfig(0, 0, 854 * 480, true);
         require(
-                presentationConfig.initialExtent().equals(new RtRayTracingPipeline.FrameOutputExtent(854, 480)),
+                presentationConfig.initialExtent().equals(new RtFrameOutputConfig.Extent(854, 480)),
                 "visible RT output should start from the high-FPS internal budget instead of the tiny diagnostic extent"
         );
         require(
-                presentationConfig.resolve(frameState(125L, 1920, 1080)).equals(new RtRayTracingPipeline.FrameOutputExtent(853, 480)),
+                presentationConfig.resolve(frameState(125L, 1920, 1080)).equals(new RtFrameOutputConfig.Extent(853, 480)),
                 "presentation output should downscale large render targets while CPU readback presentation is temporary"
         );
         require(
-                presentationConfig.resolve(frameState(126L, 854, 480)).equals(new RtRayTracingPipeline.FrameOutputExtent(854, 480)),
+                presentationConfig.resolve(frameState(126L, 854, 480)).equals(new RtFrameOutputConfig.Extent(854, 480)),
                 "presentation output should not upscale or distort a target already within budget"
         );
 
@@ -596,16 +596,16 @@ public final class RtPipelineFrameLifecycleSelfTest {
             System.clearProperty(RtRayTracingPipeline.FRAME_OUTPUT_HEIGHT_PROPERTY);
             System.clearProperty(RtRayTracingPipeline.FRAME_OUTPUT_MAX_PIXELS_PROPERTY);
             System.clearProperty(RtRayTracingPipeline.PRIMARY_RAY_UPSCALE_FACTOR_PROPERTY);
-            RtRayTracingPipeline.FrameOutputConfig defaultVisibleConfig =
+            RtFrameOutputConfig defaultVisibleConfig =
                     RtRayTracingPipeline.frameOutputConfigByProperties(true);
             require(
                     defaultVisibleConfig.resolve(frameState(126L, 2560, 1494))
-                            .equals(new RtRayTracingPipeline.FrameOutputExtent(2560, 1494)),
+                            .equals(new RtFrameOutputConfig.Extent(2560, 1494)),
                     "default visible RT output must not blur 2560x1494 by silently downsampling"
             );
             require(
                     defaultVisibleConfig.resolve(frameState(127L, 5120, 2880))
-                            .equals(new RtRayTracingPipeline.FrameOutputExtent(5120, 2880)),
+                            .equals(new RtFrameOutputConfig.Extent(5120, 2880)),
                     "default visible RT output must follow high-resolution Minecraft targets without a hard-coded 4K cap"
             );
             require(
@@ -615,7 +615,7 @@ public final class RtPipelineFrameLifecycleSelfTest {
             require(
                     defaultVisibleConfig.resolve(frameState(128L, 2560, 1440)).divideAndRoundUp(
                             defaultVisibleConfig.primaryRayUpscaleFactor()
-                    ).equals(new RtRayTracingPipeline.FrameOutputExtent(2560, 1440)),
+                    ).equals(new RtFrameOutputConfig.Extent(2560, 1440)),
                     "2.5K visible RT must not downscale primary rays before presentation"
             );
 
@@ -636,22 +636,22 @@ public final class RtPipelineFrameLifecycleSelfTest {
             restoreProperty(RtRayTracingPipeline.PRIMARY_RAY_UPSCALE_FACTOR_PROPERTY, previousPrimaryRayScale);
         }
 
-        RtRayTracingPipeline.FrameOutputConfig highResolutionConfig =
+        RtFrameOutputConfig highResolutionConfig =
                 RtRayTracingPipeline.frameOutputConfig(0, 0, 3840 * 2160, true);
         require(
                 highResolutionConfig.resolve(frameState(126L, 2560, 1494))
-                        .equals(new RtRayTracingPipeline.FrameOutputExtent(2560, 1494)),
+                        .equals(new RtFrameOutputConfig.Extent(2560, 1494)),
                 "visible RT output should preserve native render-target resolution inside the default 4K-class budget"
         );
 
-        RtRayTracingPipeline.FrameOutputConfig fixedFromWidth =
+        RtFrameOutputConfig fixedFromWidth =
                 RtRayTracingPipeline.frameOutputConfig(854, 0, 1280 * 720, true);
         require(
-                fixedFromWidth.initialExtent().equals(new RtRayTracingPipeline.FrameOutputExtent(854, 480)),
+                fixedFromWidth.initialExtent().equals(new RtFrameOutputConfig.Extent(854, 480)),
                 "single fixed width should infer the default 16:9 height"
         );
         require(
-                fixedFromWidth.resolve(frameState(127L, 1920, 1080)).equals(new RtRayTracingPipeline.FrameOutputExtent(854, 480)),
+                fixedFromWidth.resolve(frameState(127L, 1920, 1080)).equals(new RtFrameOutputConfig.Extent(854, 480)),
                 "explicit output size should take precedence over target-following"
         );
     }
@@ -688,14 +688,14 @@ public final class RtPipelineFrameLifecycleSelfTest {
     }
 
     private static RendererFrameState frameState(long sequence, int targetWidth, int targetHeight) {
-        return frameState(sequence, targetWidth, targetHeight, CameraFluidMedium.air());
+        return frameState(sequence, targetWidth, targetHeight, CameraMedium.air());
     }
 
     private static RendererFrameState frameState(
             long sequence,
             int targetWidth,
             int targetHeight,
-            CameraFluidMedium cameraFluidMedium
+            CameraMedium cameraFluidMedium
     ) {
         return new RendererFrameState(
                 sequence,

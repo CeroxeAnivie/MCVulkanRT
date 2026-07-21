@@ -9,7 +9,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtBlendMode;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
-import top.ceroxe.mcvulkanrt.renderer.scene.VanillaQuadLighting;
+import top.ceroxe.mcvulkanrt.renderer.scene.PackedVoxelLighting;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtSceneMaterialTable;
 
 import java.util.ArrayList;
@@ -19,11 +19,11 @@ import java.util.Objects;
 /**
  * Renderer-owned dynamic triangle payload for the RT scene.
  *
- * <p>This is intentionally not a Minecraft object wrapper. It is the first
+ * <p>This is intentionally not a host object wrapper. It is the first
  * MC-free geometry contract that lets entity/drop-like facts participate in the
  * same BLAS/TLAS/material-table path as terrain. The generated cube impostor is
  * a temporary model source; the ownership and lifetime contract is the important
- * piece that later real vanilla model extraction will reuse.</p>
+ * piece that later real sourceEngine model extraction will reuse.</p>
  */
 public final class RtDynamicTriangleMesh {
     private static final int COMPONENTS_PER_VERTEX = 3;
@@ -33,7 +33,7 @@ public final class RtDynamicTriangleMesh {
     private static final int TEXTURE_INFO_TEXTURE_ID_MASK = 0x3FFF_FFFF;
     private static final int TEXTURE_INFO_ALPHA_CUTOUT_BIT = 0x4000_0000;
     private static final int TEXTURE_INFO_TINT_BIT = 0x8000_0000;
-    /* Dynamic faces reserve terrain-unused material flag bits 3-4 for Vanilla foil mode. */
+    /* Dynamic faces reserve terrain-unused material flag bits 3-4 for sourceEngine foil mode. */
     private static final int DYNAMIC_FOIL_MODE_SHIFT = 3;
     private static final int DYNAMIC_FOIL_MODE_MASK = 0b11 << DYNAMIC_FOIL_MODE_SHIFT;
     private static final int DYNAMIC_FACE_MARKER = 0x0200_0000;
@@ -384,13 +384,13 @@ public final class RtDynamicTriangleMesh {
             int rgb24 = primitiveMapColor(primitive);
             int packedMapColorAndLight = SectionVoxelSnapshot.packMapColorAndLight(
                     rgb24,
-                    minecraftSkyLight(primitive.packedLight()),
-                    minecraftBlockLight(primitive.packedLight())
+                    hostSkyLight(primitive.packedLight()),
+                    hostBlockLight(primitive.packedLight())
             );
-            int blockStateId = primitiveBlockStateId(primitive);
+            int voxelTypeId = primitiveVoxelStateId(primitive);
             int textureId = Math.max(0, primitive.textureKey());
             int materialFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
-                    | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                    | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
             int primitiveFaces = FaceDirection.values().length;
             if (diagnosticsEnabled) {
                 if (textureId > 0) {
@@ -399,7 +399,7 @@ public final class RtDynamicTriangleMesh {
                 minimumTextureId = Math.min(minimumTextureId, textureId);
                 maximumTextureId = Math.max(maximumTextureId, textureId);
                 textureSignature = 31 * textureSignature + textureId;
-                materialSignature = 31 * materialSignature + blockStateId;
+                materialSignature = 31 * materialSignature + voxelTypeId;
                 materialSignature = 31 * materialSignature + packedMapColorAndLight;
                 materialSignature = 31 * materialSignature + textureId;
                 materialSignature = 31 * materialSignature + materialFlags;
@@ -407,7 +407,7 @@ public final class RtDynamicTriangleMesh {
 
             addFace(
                     FaceDirection.NEGATIVE_X,
-                    blockStateId,
+                    voxelTypeId,
                     packedMapColorAndLight,
                     textureId,
                     materialFlags,
@@ -418,7 +418,7 @@ public final class RtDynamicTriangleMesh {
             );
             addFace(
                     FaceDirection.POSITIVE_X,
-                    blockStateId,
+                    voxelTypeId,
                     packedMapColorAndLight,
                     textureId,
                     materialFlags,
@@ -429,7 +429,7 @@ public final class RtDynamicTriangleMesh {
             );
             addFace(
                     FaceDirection.NEGATIVE_Y,
-                    blockStateId,
+                    voxelTypeId,
                     packedMapColorAndLight,
                     textureId,
                     materialFlags,
@@ -440,7 +440,7 @@ public final class RtDynamicTriangleMesh {
             );
             addFace(
                     FaceDirection.POSITIVE_Y,
-                    blockStateId,
+                    voxelTypeId,
                     packedMapColorAndLight,
                     textureId,
                     materialFlags,
@@ -451,7 +451,7 @@ public final class RtDynamicTriangleMesh {
             );
             addFace(
                     FaceDirection.NEGATIVE_Z,
-                    blockStateId,
+                    voxelTypeId,
                     packedMapColorAndLight,
                     textureId,
                     materialFlags,
@@ -462,7 +462,7 @@ public final class RtDynamicTriangleMesh {
             );
             addFace(
                     FaceDirection.POSITIVE_Z,
-                    blockStateId,
+                    voxelTypeId,
                     packedMapColorAndLight,
                     textureId,
                     materialFlags,
@@ -475,7 +475,7 @@ public final class RtDynamicTriangleMesh {
 
         private void addFace(
                 FaceDirection direction,
-                int blockStateId,
+                int voxelTypeId,
                 int packedMapColorAndLight,
                 int textureId,
                 int materialFlags,
@@ -504,12 +504,12 @@ public final class RtDynamicTriangleMesh {
             indices.add(vertexBase + 2);
             indices.add(vertexBase + 3);
 
-            faceRecords.add(blockStateId);
+            faceRecords.add(voxelTypeId);
             /*
-             * Dynamic MODEL faces are already sampled against Minecraft light
+             * Dynamic MODEL faces are already sampled against host light
              * coordinates at the render boundary. Sky light is not emission:
              * storing it as lightEmission made TLAS-promoted models glow and
-             * skipped the closest-hit path that applies vanilla lightmaps.
+             * skipped the closest-hit path that applies sourceEngine lightmaps.
              */
             faceRecords.add(packFaceMetadata(0, direction.ordinal(), 0, materialFlags));
             faceRecords.add(packedMapColorAndLight);
@@ -518,7 +518,7 @@ public final class RtDynamicTriangleMesh {
             faceRecords.add(RtTextureCatalog.packUv16(1.0F, 0.0F));
             faceRecords.add(RtTextureCatalog.packUv16(1.0F, 1.0F));
             faceRecords.add(RtTextureCatalog.packUv16(0.0F, 1.0F));
-            int vertexLighting = VanillaQuadLighting.packFlatVertex(packedMapColorAndLight, direction);
+            int vertexLighting = PackedVoxelLighting.packFlatVertex(packedMapColorAndLight, direction);
             faceRecords.add(vertexLighting);
             faceRecords.add(vertexLighting);
             faceRecords.add(vertexLighting);
@@ -578,7 +578,7 @@ public final class RtDynamicTriangleMesh {
         }
     }
 
-    private static int primitiveBlockStateId(DynamicRenderScene.DynamicPrimitive primitive) {
+    private static int primitiveVoxelStateId(DynamicRenderScene.DynamicPrimitive primitive) {
         long idFold = primitive.id() ^ (primitive.id() >>> 32);
         return 0x0100_0000
                 | ((primitive.kind().ordinal() & 0xFF) << 16)
@@ -665,13 +665,13 @@ public final class RtDynamicTriangleMesh {
             int rgb24 = rgbaToRgb24(tintRgba8);
             int packedMapColorAndLight = SectionVoxelSnapshot.packMapColorAndLight(
                     rgb24,
-                    minecraftSkyLight(packedLight),
-                    minecraftBlockLight(packedLight)
+                    hostSkyLight(packedLight),
+                    hostBlockLight(packedLight)
             );
             int materialFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
-                    | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                    | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
             if (material.translucent()) {
-                materialFlags |= SectionVoxelSnapshot.FLAG_VANILLA_AO_TRANSLUCENT;
+                materialFlags |= SectionVoxelSnapshot.FLAG_AO_TRANSLUCENT;
             }
             if (((material.outlineRgba8() >>> 24) & 0xFF) != 0) {
                 materialFlags |= DYNAMIC_OUTLINE_ENABLED_BIT;
@@ -702,7 +702,7 @@ public final class RtDynamicTriangleMesh {
             faceRecords[recordOffset + 7] = material.uv3();
             FaceDirection lightingDirection = face.shade() ? direction : FaceDirection.POSITIVE_Y;
             int vertexLighting = packDynamicOverlay(
-                    VanillaQuadLighting.packFlatVertex(packedMapColorAndLight, lightingDirection),
+                    PackedVoxelLighting.packFlatVertex(packedMapColorAndLight, lightingDirection),
                     material.overlayCoords()
             );
             faceRecords[recordOffset + 8] = vertexLighting;
@@ -844,8 +844,8 @@ public final class RtDynamicTriangleMesh {
         return java.util.Collections.nCopies(faceCount, material);
     }
 
-    private static int packFaceMetadata(int fluidAmount, int faceDirection, int lightEmission, int materialFlags) {
-        return (fluidAmount & 0xFF)
+    private static int packFaceMetadata(int mediumAmount, int faceDirection, int lightEmission, int materialFlags) {
+        return (mediumAmount & 0xFF)
                 | ((faceDirection & 0xFF) << 8)
                 | ((lightEmission & 0xFF) << 16)
                 | ((materialFlags & 0xFF) << 24);
@@ -876,11 +876,11 @@ public final class RtDynamicTriangleMesh {
         return (red << 16) | (green << 8) | blue;
     }
 
-    private static int minecraftBlockLight(int packedLightCoords) {
+    private static int hostBlockLight(int packedLightCoords) {
         return (packedLightCoords >>> 4) & 0x0F;
     }
 
-    private static int minecraftSkyLight(int packedLightCoords) {
+    private static int hostSkyLight(int packedLightCoords) {
         return (packedLightCoords >>> 20) & 0x0F;
     }
 

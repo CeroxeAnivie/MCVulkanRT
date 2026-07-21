@@ -5,7 +5,7 @@ package top.ceroxe.mcvulkanrt.renderer.rt.device;
  *
  * <p>A committed world generation remains safe to read while its successor is
  * built, but that lifetime guarantee is not permission to enqueue a full ray
- * dispatch for every Minecraft extraction frame. Terrain BLAS, material, TLAS,
+ * dispatch for every host extraction frame. Terrain BLAS, material, TLAS,
  * dynamic TLAS and ray dispatches share one ordered Vulkan queue. During large
  * streaming bursts, unbounded display work therefore increases the fence
  * latency of the very resources needed to advance the visible front.</p>

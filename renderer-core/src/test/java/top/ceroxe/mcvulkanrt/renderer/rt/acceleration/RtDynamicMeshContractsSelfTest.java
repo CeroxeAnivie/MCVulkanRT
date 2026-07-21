@@ -49,6 +49,7 @@ public final class RtDynamicMeshContractsSelfTest {
         coalescesOnlyTransformOnlyTlasUpdates();
         retriesDynamicGenerationAfterStalePublicationDiscard();
         keepsTlasTopologyStableInsidePersistentCapacity();
+        preservesPagedTlasInstanceGenerationsAcrossSparseUpdates();
         invalidatesActiveViewOnlyForTopologyOwnerGenerations();
         keepsMaterialLayoutStableForTransformOnlyChanges();
         composesDynamicMaterialsAgainstBoundTerrainPrefix();
@@ -76,16 +77,57 @@ public final class RtDynamicMeshContractsSelfTest {
         System.out.println("RtDynamicMeshContractsSelfTest passed");
     }
 
+    private static void preservesPagedTlasInstanceGenerationsAcrossSparseUpdates() {
+        List<RtAccelerationStructure.TlasInstance> initial = List.of(
+                tlasInstance(0x1000L, 0.0F),
+                tlasInstance(0x2000L, 1.0F),
+                tlasInstance(0x3000L, 2.0F)
+        );
+        List<RtAccelerationStructure.TlasInstance> firstGeneration =
+                RtPersistentTlasInstanceTable.update(List.of(), initial, new java.util.BitSet());
+        List<RtAccelerationStructure.TlasInstance> unchangedGeneration =
+                RtPersistentTlasInstanceTable.update(firstGeneration, initial, new java.util.BitSet());
+        require(unchangedGeneration == firstGeneration,
+                "an unchanged dynamic TLAS slot table must retain its immutable generation");
+
+        List<RtAccelerationStructure.TlasInstance> moved = List.of(
+                initial.get(0),
+                tlasInstance(0x2000L, 9.0F),
+                initial.get(2)
+        );
+        java.util.BitSet dirtySlots = new java.util.BitSet();
+        dirtySlots.set(1);
+        List<RtAccelerationStructure.TlasInstance> sparseGeneration =
+                RtPersistentTlasInstanceTable.update(firstGeneration, moved, dirtySlots);
+        require(sparseGeneration != firstGeneration
+                        && sparseGeneration.get(0) == initial.get(0)
+                        && sparseGeneration.get(1).m03() == 9.0F
+                        && sparseGeneration.get(2) == initial.get(2),
+                "a sparse dynamic TLAS update must replace only the named physical slot values");
+
+        List<RtAccelerationStructure.TlasInstance> expanded = List.of(
+                moved.get(0), moved.get(1), moved.get(2), tlasInstance(0x4000L, 4.0F)
+        );
+        List<RtAccelerationStructure.TlasInstance> resizedGeneration =
+                RtPersistentTlasInstanceTable.update(sparseGeneration, expanded, dirtySlots);
+        require(resizedGeneration.size() == 4 && resizedGeneration.get(3).blasDeviceAddress() == 0x4000L,
+                "a physical TLAS capacity change must publish a complete new immutable generation");
+    }
+
+    private static RtAccelerationStructure.TlasInstance tlasInstance(long address, float translateX) {
+        return new RtAccelerationStructure.TlasInstance(address, translateX, 0.0F, 0.0F, 0);
+    }
+
     private static void rebasesEquivalentForegroundWorkOntoTheCurrentPublication() {
         List<SectionKey> keys = List.of(new SectionKey(1, 2, 3), new SectionKey(4, 5, 6));
         PackedSectionMembership current = PackedSectionMembership.canonicalDistinct(keys);
         PackedSectionMembership equalButNew = PackedSectionMembership.canonicalDistinct(new ArrayList<>(keys));
         require(current != equalButNew && current.equals(equalButNew),
                 "test must exercise equal membership with a distinct publication identity");
-        RendererViewState candidateView = RendererViewState.minecraft(9L, equalButNew);
+        RendererViewState candidateView = RendererViewState.host(9L, equalButNew);
         RendererForegroundWork candidate = new RendererForegroundWork(candidateView, 17L, Set.of());
 
-        RendererForegroundWork rebased = RtSectionBlasCache.rebaseEquivalentForegroundMembership(
+        RendererForegroundWork rebased = RtSectionForegroundState.rebaseEquivalentMembership(
                 current, candidate
         );
 
@@ -102,7 +144,7 @@ public final class RtDynamicMeshContractsSelfTest {
 
         SectionKey first = new SectionKey(-4, 2, 7);
         SectionKey second = new SectionKey(9, 3, 11);
-        RendererViewState view = RendererViewState.minecraft(7L, List.of(second, first, second));
+        RendererViewState view = RendererViewState.host(7L, List.of(second, first, second));
         Set<SectionKey> membership = view.visibleSectionKeySet();
         require(membership.size() == 2 && membership.contains(first) && membership.contains(second),
                 "canonical visible membership must retain exact set semantics without duplicate keys");
@@ -123,8 +165,7 @@ public final class RtDynamicMeshContractsSelfTest {
                 Set.of(source), Set.of(queued), Set.of(recording), Set.of(gpuInFlight), Set.of(active),
                 Set.of(bound), Set.of(authority)
         );
-        RtSectionBlasCache.NativeTerrainOwnershipCache cache =
-                new RtSectionBlasCache.NativeTerrainOwnershipCache();
+        RtNativeTerrainOwnershipCache cache = new RtNativeTerrainOwnershipCache();
         long firstGeneration = cache.observeGeneration(1L, 2L, 3L, 4L, 5L, 6L, 7L);
         cache.publish(ownership, 1L, 2L, 3L, 4L, 5L, 6L, 7L);
 
@@ -164,8 +205,8 @@ public final class RtDynamicMeshContractsSelfTest {
     }
 
     private static void requeuesEvictedForegroundSourceWork() {
-        RtPendingBlasBuildQueue queue = new RtPendingBlasBuildQueue(2, Long.MAX_VALUE);
-        RtSectionBlasCache.PendingBuildOwnership ownership = new RtSectionBlasCache.PendingBuildOwnership();
+        RtPendingBlasBuildQueue<Void> queue = new RtPendingBlasBuildQueue<>(2, Long.MAX_VALUE);
+        RtPendingBlasBuildOwnership ownership = new RtPendingBlasBuildOwnership();
         SectionTriangleMesh first = sectionMaterialMesh(21, 100, 1_000);
         SectionTriangleMesh second = sectionMaterialMesh(22, 101, 1_000);
         SectionTriangleMesh third = sectionMaterialMesh(23, 102, 1_000);
@@ -185,8 +226,7 @@ public final class RtDynamicMeshContractsSelfTest {
         require(RtSectionInstanceAdmission.immutableMembershipSnapshot(publication) == publication,
                 "admission must forward an existing packed membership without freezing it again");
 
-        RtSectionBlasCache.NativeTerrainOwnershipCache cache =
-                new RtSectionBlasCache.NativeTerrainOwnershipCache();
+        RtNativeTerrainOwnershipCache cache = new RtNativeTerrainOwnershipCache();
         require(cache.freezeSource(publication, 10L) == publication
                         && cache.freezeActive(publication, 11L) == publication
                         && cache.freezeBound(publication, 12L) == publication
@@ -211,7 +251,7 @@ public final class RtDynamicMeshContractsSelfTest {
         PackedSectionMembership base = packedSuccessor(null, first);
         RtSectionInstanceAdmission planner = new RtSectionInstanceAdmission(8, 8, 0, true, true);
 
-        planner.plan(RendererViewState.minecraft(1L, resident), resident, base, 1L, 1L);
+        planner.plan(RendererViewState.host(1L, resident), resident, base, 1L, 1L);
         require(planner.fullMembershipValidations() == 1L
                         && planner.deltaMembershipValidations() == 0L,
                 "the first trusted producer generation must establish its subset relation in full");
@@ -219,7 +259,7 @@ public final class RtDynamicMeshContractsSelfTest {
         PackedSectionMembership expandedResident = packedSuccessor(resident, first, second, third);
         PackedSectionMembership expandedBase = packedSuccessor(base, first, third);
         planner.plan(
-                RendererViewState.minecraft(2L, expandedResident),
+                RendererViewState.host(2L, expandedResident),
                 expandedResident,
                 expandedBase,
                 2L,
@@ -232,7 +272,7 @@ public final class RtDynamicMeshContractsSelfTest {
         PackedSectionMembership retiredResident = packedSuccessor(expandedResident, second, third);
         PackedSectionMembership retiredBase = packedSuccessor(expandedBase, third);
         planner.plan(
-                RendererViewState.minecraft(3L, retiredResident),
+                RendererViewState.host(3L, retiredResident),
                 retiredResident,
                 retiredBase,
                 3L,
@@ -244,7 +284,7 @@ public final class RtDynamicMeshContractsSelfTest {
         PackedSectionMembership emptyResident = packedSuccessor(retiredResident);
         PackedSectionMembership emptyBase = packedSuccessor(retiredBase);
         planner.plan(
-                RendererViewState.minecraft(4L, emptyResident),
+                RendererViewState.host(4L, emptyResident),
                 emptyResident,
                 emptyBase,
                 4L,
@@ -255,7 +295,7 @@ public final class RtDynamicMeshContractsSelfTest {
 
         RtSectionInstanceAdmission invalidPlanner = new RtSectionInstanceAdmission(8, 8, 0, true, true);
         invalidPlanner.plan(
-                RendererViewState.minecraft(10L, expandedResident),
+                RendererViewState.host(10L, expandedResident),
                 expandedResident,
                 expandedBase,
                 10L,
@@ -263,7 +303,7 @@ public final class RtDynamicMeshContractsSelfTest {
         );
         PackedSectionMembership unrevisionedReplacement = packedSuccessor(null, first, second, third);
         require(expectFailure(() -> invalidPlanner.plan(
-                        RendererViewState.minecraft(10L, unrevisionedReplacement),
+                        RendererViewState.host(10L, unrevisionedReplacement),
                         unrevisionedReplacement,
                         expandedBase,
                         10L,
@@ -272,7 +312,7 @@ public final class RtDynamicMeshContractsSelfTest {
                 "a packed producer must advance its revision when publication identity changes");
         PackedSectionMembership invalidResident = packedSuccessor(expandedResident, first, second);
         require(expectFailure(() -> invalidPlanner.plan(
-                        RendererViewState.minecraft(11L, invalidResident),
+                        RendererViewState.host(11L, invalidResident),
                         invalidResident,
                         expandedBase,
                         11L,
@@ -283,7 +323,7 @@ public final class RtDynamicMeshContractsSelfTest {
                 "an invalid or non-provable transition must never bypass complete validation");
 
         require(expectFailure(() -> planner.plan(
-                        RendererViewState.minecraft(20L, List.of(first)),
+                        RendererViewState.host(20L, List.of(first)),
                         List.of(first),
                         List.of(third),
                         20L,
@@ -424,7 +464,7 @@ public final class RtDynamicMeshContractsSelfTest {
         SectionKey third = new SectionKey(1, 3, 4);
         PackedSectionMembership authoritative = packedSuccessor(null, first, second, third);
         PackedSectionMembership partial = packedSuccessor(null, first, third);
-        RtSectionBlasCache.StageCoverageProof proof = new RtSectionBlasCache.StageCoverageProof();
+        RtSectionCoverageProof proof = new RtSectionCoverageProof();
 
         require(proof.matchedCount(authoritative, 1L, partial, 10L) == 2,
                 "the first stage publication must establish exact foreground overlap");
@@ -490,13 +530,13 @@ public final class RtDynamicMeshContractsSelfTest {
     }
 
     private static void reusesPackedSectionMaterialsWithoutHidingCacheMissCauses() {
-        RtSectionBlasCache.MaterialReuseCache cache = new RtSectionBlasCache.MaterialReuseCache();
+        RtSectionMaterialReuseCache cache = new RtSectionMaterialReuseCache();
         SectionTriangleMesh first = sectionMaterialMesh(1, 100, 1_000);
-        RtSectionBlasCache.MaterialReuseResult firstResult = cache.materialFor(first);
-        require(firstResult.outcome() == RtSectionBlasCache.MaterialReuseOutcome.EMPTY,
+        RtSectionMaterialReuseCache.Result firstResult = cache.materialFor(first);
+        require(firstResult.outcome() == RtSectionMaterialReuseCache.Outcome.EMPTY,
                 "the first packed section material must report an empty-cache miss");
-        RtSectionBlasCache.MaterialReuseResult identityRetry = cache.materialFor(first);
-        require(identityRetry.outcome() == RtSectionBlasCache.MaterialReuseOutcome.GENERATION_HIT,
+        RtSectionMaterialReuseCache.Result identityRetry = cache.materialFor(first);
+        require(identityRetry.outcome() == RtSectionMaterialReuseCache.Outcome.GENERATION_HIT,
                 "retrying one mesh identity must consume its generation-owned publication");
         require(identityRetry.material() == firstResult.material(),
                 "identity retries must not derive or allocate a second packed material");
@@ -506,8 +546,8 @@ public final class RtDynamicMeshContractsSelfTest {
                 "queued source ownership may retain its lazy generation until BLAS installation");
 
         SectionTriangleMesh identical = sectionMaterialMesh(1, 100, 1_000);
-        RtSectionBlasCache.MaterialReuseResult hit = cache.materialFor(identical);
-        require(hit.outcome() == RtSectionBlasCache.MaterialReuseOutcome.HIT,
+        RtSectionMaterialReuseCache.Result hit = cache.materialFor(identical);
+        require(hit.outcome() == RtSectionMaterialReuseCache.Outcome.HIT,
                 "an equivalent successor revision must reuse the existing packed record array");
         require(hit.material() == firstResult.material(),
                 "equivalent mesh revisions must share immutable material publication identity");
@@ -515,8 +555,8 @@ public final class RtDynamicMeshContractsSelfTest {
                 "cross-generation reuse must be installed on the successor mesh for later retries");
 
         SectionTriangleMesh different = sectionMaterialMesh(1, 101, 1_000);
-        RtSectionBlasCache.MaterialReuseResult fingerprintMiss = cache.materialFor(different);
-        require(fingerprintMiss.outcome() == RtSectionBlasCache.MaterialReuseOutcome.FINGERPRINT_MISS,
+        RtSectionMaterialReuseCache.Result fingerprintMiss = cache.materialFor(different);
+        require(fingerprintMiss.outcome() == RtSectionMaterialReuseCache.Outcome.FINGERPRINT_MISS,
                 "a changed material revision must report a fingerprint miss before packing");
         require(fingerprintMiss.material() != firstResult.material(),
                 "a material revision change must publish a distinct immutable payload");
@@ -537,9 +577,9 @@ public final class RtDynamicMeshContractsSelfTest {
                 "test setup must produce a material fingerprint collision"
         );
         cache.clear();
-        RtSectionBlasCache.MaterialReuseResult collisionFirstResult = cache.materialFor(collisionFirst);
-        RtSectionBlasCache.MaterialReuseResult collisionResult = cache.materialFor(collisionSecond);
-        require(collisionResult.outcome() == RtSectionBlasCache.MaterialReuseOutcome.FINGERPRINT_COLLISION,
+        RtSectionMaterialReuseCache.Result collisionFirstResult = cache.materialFor(collisionFirst);
+        RtSectionMaterialReuseCache.Result collisionResult = cache.materialFor(collisionSecond);
+        require(collisionResult.outcome() == RtSectionMaterialReuseCache.Outcome.FINGERPRINT_COLLISION,
                 "a colliding but unequal material must report the collision miss cause");
         require(collisionResult.material() != collisionFirstResult.material(),
                 "a fingerprint collision must never alias different material records");
@@ -1009,16 +1049,16 @@ public final class RtDynamicMeshContractsSelfTest {
     }
 
     private static void invalidatesActiveViewOnlyForTopologyOwnerGenerations() {
-        require(!RtSectionBlasCache.activeViewTopologyInputsChanged(7L, 7L, 11L, 11L, 13L, 13L),
+        require(!RtSectionActiveViewCache.topologyInputsChanged(7L, 7L, 11L, 11L, 13L, 13L),
                 "stable resident, BLAS and source-geometry owners must reuse one ActiveView publication");
-        require(RtSectionBlasCache.activeViewTopologyInputsChanged(7L, 8L, 11L, 11L, 13L, 13L),
+        require(RtSectionActiveViewCache.topologyInputsChanged(7L, 8L, 11L, 11L, 13L, 13L),
                 "resident membership changes must invalidate ActiveView topology");
-        require(RtSectionBlasCache.activeViewTopologyInputsChanged(7L, 7L, 11L, 12L, 13L, 13L),
+        require(RtSectionActiveViewCache.topologyInputsChanged(7L, 7L, 11L, 12L, 13L, 13L),
                 "completed BLAS membership changes must invalidate ActiveView topology");
-        require(RtSectionBlasCache.activeViewTopologyInputsChanged(7L, 7L, 11L, 11L, 13L, 14L),
+        require(RtSectionActiveViewCache.topologyInputsChanged(7L, 7L, 11L, 11L, 13L, 14L),
                 "proxy geometry publication changes must invalidate ActiveView topology");
-        require(RtSectionBlasCache.activeViewRefresh(17L, 17L, 23L, 24L, false)
-                        == RtSectionBlasCache.ActiveViewRefresh.MATERIAL_ONLY,
+        require(RtSectionActiveViewPolicy.refresh(17L, 17L, 23L, 24L, false)
+                        == RtSectionActiveViewPolicy.Refresh.MATERIAL_ONLY,
                 "material generations must refresh material ownership without rebuilding ActiveView topology");
     }
 
@@ -1301,10 +1341,10 @@ public final class RtDynamicMeshContractsSelfTest {
                 List.of(sharedMember, successorOnly)
         );
 
-        require(RtSectionBlasCache.physicalAdmissionView(logicalSuccessor, Set.of()) == logicalSuccessor,
+        require(RtSectionActiveViewPolicy.physicalAdmissionView(logicalSuccessor, Set.of()) == logicalSuccessor,
                 "an empty presentation generation must preserve the logical view identity");
 
-        RendererViewState beforePresentationAck = RtSectionBlasCache.physicalAdmissionView(
+        RendererViewState beforePresentationAck = RtSectionActiveViewPolicy.physicalAdmissionView(
                 logicalSuccessor,
                 Set.of(committedOnly, sharedMember)
         );
@@ -1314,19 +1354,19 @@ public final class RtDynamicMeshContractsSelfTest {
                         && beforePresentationAck.cameraSectionX() == logicalSuccessor.cameraSectionX(),
                 "physical admission must preserve logical successor generation and camera priority");
 
-        RendererViewState largerRetainedFront = RtSectionBlasCache.physicalAdmissionView(
+        RendererViewState largerRetainedFront = RtSectionActiveViewPolicy.physicalAdmissionView(
                 logicalSuccessor,
                 Set.of(earlierCommitted, committedOnly, sharedMember)
         );
         require(largerRetainedFront == logicalSuccessor,
                 "a larger GPU-owned front must not expand active BLAS residency beyond the logical successor");
 
-        require(RtSectionBlasCache.physicalAdmissionView(
+        require(RtSectionActiveViewPolicy.physicalAdmissionView(
                         logicalSuccessor,
                         Set.of(sharedMember, successorOnly)
                 ) == logicalSuccessor,
                 "presentation acknowledgement must immediately retire committed-only admission");
-        expectFailure(() -> RtSectionBlasCache.physicalAdmissionView(logicalSuccessor, null));
+        expectFailure(() -> RtSectionActiveViewPolicy.physicalAdmissionView(logicalSuccessor, null));
     }
 
     private static void serializesDynamicFoilModeIntoFaceMetadata() {

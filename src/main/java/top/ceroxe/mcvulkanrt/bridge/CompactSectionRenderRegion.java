@@ -17,7 +17,7 @@ import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.lighting.LevelLightEngine;
 import net.minecraft.world.level.material.FluidState;
 import org.jspecify.annotations.Nullable;
-import top.ceroxe.mcvulkanrt.renderer.scene.CapturedSectionBlockStates;
+import top.ceroxe.mcvulkanrt.renderer.scene.CapturedSectionVoxelTypes;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionBoundarySnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
@@ -44,7 +44,7 @@ public final class CompactSectionRenderRegion implements BlockAndTintGetter {
 
     private final ClientLevel level;
     private final SectionKey key;
-    private final CapturedSectionBlockStates blockStates;
+    private final CapturedSectionVoxelTypes blockStates;
     private final CardinalLighting cardinalLighting;
     private final LevelLightEngine lightEngine;
     private final int minY;
@@ -53,7 +53,7 @@ public final class CompactSectionRenderRegion implements BlockAndTintGetter {
     private CompactSectionRenderRegion(
             ClientLevel level,
             SectionKey key,
-            CapturedSectionBlockStates blockStates
+            CapturedSectionVoxelTypes blockStates
     ) {
         this.level = level;
         this.key = key;
@@ -69,7 +69,7 @@ public final class CompactSectionRenderRegion implements BlockAndTintGetter {
         Objects.requireNonNull(key, "key");
         if (level.isDebug()) {
             CaptureScratchPool scratchPool = CAPTURE_SCRATCH.get();
-            CapturedSectionBlockStates.Builder captured = scratchPool.acquire();
+            CapturedSectionVoxelTypes.Builder captured = scratchPool.acquire();
             try {
                 captureDebugWorld(level, key, captured);
                 return new CompactSectionRenderRegion(level, key, captured.build());
@@ -77,8 +77,8 @@ public final class CompactSectionRenderRegion implements BlockAndTintGetter {
                 scratchPool.release(captured);
             }
         }
-        CapturedSectionBlockStates.SourcePage[] sourcePages =
-                new CapturedSectionBlockStates.SourcePage[27];
+        CapturedSectionVoxelTypes.SourcePage[] sourcePages =
+                new CapturedSectionVoxelTypes.SourcePage[27];
         for (int sectionDeltaZ = -1; sectionDeltaZ <= 1; sectionDeltaZ++) {
             for (int sectionDeltaX = -1; sectionDeltaX <= 1; sectionDeltaX++) {
                 LevelChunk chunk = level.getChunkSource().getChunk(
@@ -100,7 +100,7 @@ public final class CompactSectionRenderRegion implements BlockAndTintGetter {
         return new CompactSectionRenderRegion(
                 level,
                 key,
-                CapturedSectionBlockStates.fromSourcePages(sourcePages)
+                CapturedSectionVoxelTypes.fromSourcePages(sourcePages)
         );
     }
 
@@ -121,7 +121,7 @@ public final class CompactSectionRenderRegion implements BlockAndTintGetter {
         SOURCE_PAGES.clear();
     }
 
-    private static CapturedSectionBlockStates.SourcePage resolveSourcePage(
+    private static CapturedSectionVoxelTypes.SourcePage resolveSourcePage(
             ClientLevel level,
             int sectionX,
             int sectionY,
@@ -146,14 +146,14 @@ public final class CompactSectionRenderRegion implements BlockAndTintGetter {
         );
     }
 
-    private static CapturedSectionBlockStates.SourcePage captureSourcePage(
+    private static CapturedSectionVoxelTypes.SourcePage captureSourcePage(
             LevelChunkSection section,
             int sectionX,
             int sectionY,
             int sectionZ
     ) {
         SourceCaptureScratchPool scratchPool = SOURCE_CAPTURE_SCRATCH.get();
-        CapturedSectionBlockStates.SourcePageBuilder page = scratchPool.acquire();
+        CapturedSectionVoxelTypes.SourcePageBuilder page = scratchPool.acquire();
         section.acquire();
         try {
             if (section.hasOnlyAir()) {
@@ -174,7 +174,7 @@ public final class CompactSectionRenderRegion implements BlockAndTintGetter {
                             lastState = state;
                             lastStateId = Block.getId(state);
                         }
-                        page.setBlockStateId(x, y, z, lastStateId);
+                        page.setVoxelStateId(x, y, z, lastStateId);
                     }
                 }
             }
@@ -192,7 +192,7 @@ public final class CompactSectionRenderRegion implements BlockAndTintGetter {
     private static void captureDebugWorld(
             ClientLevel level,
             SectionKey key,
-            CapturedSectionBlockStates.Builder captured
+            CapturedSectionVoxelTypes.Builder captured
     ) {
         BlockPos.MutableBlockPos position = new BlockPos.MutableBlockPos();
         int originX = key.x() << 4;
@@ -216,7 +216,7 @@ public final class CompactSectionRenderRegion implements BlockAndTintGetter {
                         lastState = state;
                         lastStateId = Block.getId(state);
                     }
-                    captured.setBlockStateId(x, y, z, lastStateId);
+                    captured.setVoxelStateId(x, y, z, lastStateId);
                 }
             }
         }
@@ -236,10 +236,10 @@ public final class CompactSectionRenderRegion implements BlockAndTintGetter {
         int x = position.getX() - (key.x() << 4);
         int y = position.getY() - (key.y() << 4);
         int z = position.getZ() - (key.z() << 4);
-        int blockStateId = blockStates.blockStateIdAt(x, y, z);
-        BlockState state = Block.stateById(blockStateId);
+        int voxelTypeId = blockStates.voxelTypeIdAt(x, y, z);
+        BlockState state = Block.stateById(voxelTypeId);
         if (state == null) {
-            throw new IllegalStateException("captured block-state id is unknown: " + blockStateId + " at " + key);
+            throw new IllegalStateException("captured block-state id is unknown: " + voxelTypeId + " at " + key);
         }
         return state;
     }
@@ -291,19 +291,19 @@ public final class CompactSectionRenderRegion implements BlockAndTintGetter {
 
     /** Render-thread arena with isolated fallback builders for unexpected reentrant capture. */
     private static final class CaptureScratchPool {
-        private final CapturedSectionBlockStates.Builder primary = CapturedSectionBlockStates.builder();
+        private final CapturedSectionVoxelTypes.Builder primary = CapturedSectionVoxelTypes.builder();
         private boolean primaryInUse;
 
-        private CapturedSectionBlockStates.Builder acquire() {
+        private CapturedSectionVoxelTypes.Builder acquire() {
             if (primaryInUse) {
-                return CapturedSectionBlockStates.builder();
+                return CapturedSectionVoxelTypes.builder();
             }
             primaryInUse = true;
             primary.reset();
             return primary;
         }
 
-        private void release(CapturedSectionBlockStates.Builder captured) {
+        private void release(CapturedSectionVoxelTypes.Builder captured) {
             captured.reset();
             if (captured == primary) {
                 primaryInUse = false;
@@ -312,20 +312,20 @@ public final class CompactSectionRenderRegion implements BlockAndTintGetter {
     }
 
     private static final class SourceCaptureScratchPool {
-        private final CapturedSectionBlockStates.SourcePageBuilder primary =
-                CapturedSectionBlockStates.SourcePage.builder();
+        private final CapturedSectionVoxelTypes.SourcePageBuilder primary =
+                CapturedSectionVoxelTypes.SourcePage.builder();
         private boolean primaryInUse;
 
-        private CapturedSectionBlockStates.SourcePageBuilder acquire() {
+        private CapturedSectionVoxelTypes.SourcePageBuilder acquire() {
             if (primaryInUse) {
-                return CapturedSectionBlockStates.SourcePage.builder();
+                return CapturedSectionVoxelTypes.SourcePage.builder();
             }
             primaryInUse = true;
             primary.reset();
             return primary;
         }
 
-        private void release(CapturedSectionBlockStates.SourcePageBuilder captured) {
+        private void release(CapturedSectionVoxelTypes.SourcePageBuilder captured) {
             captured.reset();
             if (captured == primary) {
                 primaryInUse = false;
@@ -334,8 +334,8 @@ public final class CompactSectionRenderRegion implements BlockAndTintGetter {
     }
 
     private static final class AirSourcePage {
-        private static final CapturedSectionBlockStates.SourcePage PAGE =
-                CapturedSectionBlockStates.SourcePage.uniform(Block.getId(Blocks.AIR.defaultBlockState()));
+        private static final CapturedSectionVoxelTypes.SourcePage PAGE =
+                CapturedSectionVoxelTypes.SourcePage.uniform(Block.getId(Blocks.AIR.defaultBlockState()));
     }
 
 }

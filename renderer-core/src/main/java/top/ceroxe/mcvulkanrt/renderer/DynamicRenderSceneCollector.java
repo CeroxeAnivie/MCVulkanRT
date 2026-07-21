@@ -19,10 +19,10 @@ import java.util.Objects;
 /**
  * Frame-lifetime collector for non-terrain render facts.
  *
- * <p>Minecraft 26.2 extracts entities, dropped-item clusters, block entities,
+ * <p>host 26.2 extracts entities, dropped-item clusters, block entities,
  * particles, sky, and beams through renderer paths that are separate from
  * terrain sections. This collector is the renderer-owned boundary for those
- * facts: future mixins should convert Minecraft state into the immutable value
+ * facts: host adapters should convert host state into the immutable value
  * records from {@link DynamicRenderScene}, then submit those records here. The
  * collector deliberately owns revisioning, de-duplication, clear semantics, and
  * GPU-capacity clipping so individual hook sites cannot silently invent
@@ -417,14 +417,14 @@ public final class DynamicRenderSceneCollector {
 
     public synchronized void beginFrameCollection() {
         /*
-         * Minecraft 26.2 extracts and submits non-terrain render state as a
-         * per-LevelRenderer frame collection. UE5's FRayTracingInstanceCollector
+         * host 26.2 extracts and submits non-terrain render state as a
+         * per-host level renderer frame collection. UE5's FRayTracingInstanceCollector
          * has the same lifetime: a frame owns the temporary dynamic RT instances
          * gathered for that view. Once a hook site opts into this mode, stale
          * facts from an older frame must not survive merely because the new frame
          * contains no entities, particles, beams, or sky facts.
          *
-         * LevelExtractor owns the normal begin hook, while LevelRenderer owns the
+         * LevelExtractor owns the normal begin hook, while host level renderer owns the
          * final frame facts and replacement decision. The renderer hook must be a
          * safe fallback when extraction injection is unavailable, so a repeated
          * begin in the same frame is intentionally idempotent instead of clearing
@@ -535,7 +535,7 @@ public final class DynamicRenderSceneCollector {
                     List.of(),
                     List.of(),
                     DynamicRenderScene.EnvironmentState.unknown(),
-                    VanillaLightmapState.unknown(),
+                    LightmapPayload.unknown(),
                     lastModelMembershipPublication,
                     List.of(),
                     modelDelta
@@ -605,7 +605,7 @@ public final class DynamicRenderSceneCollector {
             }
         }
         /*
-         * Vanilla extracts entities in raster-frustum traversal order. That
+         * sourceEngine extracts entities in raster-frustum traversal order. That
          * order changes when the camera turns even if the stable RT candidate
          * set, BLAS asset, and transform payload are unchanged. TLAS UPDATE
          * eligibility is positional in Vulkan instance input, so canonicalize
@@ -644,7 +644,7 @@ public final class DynamicRenderSceneCollector {
         /*
          * Open-addressed GPU slots depend on insertion order when coordinates
          * collide. Canonical BlockPos order keeps identical visible sets byte-
-         * identical across vanilla traversal changes, so dirty-range upload
+         * identical across sourceEngine traversal changes, so dirty-range upload
          * tracks real decal changes instead of rebuilding collision chains.
          */
         selectedBlockDecals.sort(Comparator.comparingLong(DynamicRenderScene.BlockDecal::stableId));
@@ -673,7 +673,7 @@ public final class DynamicRenderSceneCollector {
                 selectedLights,
                 selectedWeatherColumns,
                 selectedEnvironmentState,
-                VanillaLightmapState.unknown(),
+                LightmapPayload.unknown(),
                 selectedModelInstances,
                 selectedBlockDecals,
                 modelDelta
@@ -715,7 +715,7 @@ public final class DynamicRenderSceneCollector {
                     selectedLights,
                     selectedWeatherColumns,
                     selectedEnvironmentState,
-                    VanillaLightmapState.unknown(),
+                    LightmapPayload.unknown(),
                     selectedModelInstances,
                     selectedBlockDecals,
                     modelDelta

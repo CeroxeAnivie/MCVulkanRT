@@ -18,11 +18,11 @@ class RtSectionMaterialReuseCache {
     private int materialCount;
     private long retainedBytes;
 
-    RtSectionBlasCache.MaterialReuseResult materialFor(SectionTriangleMesh mesh) {
+    Result materialFor(SectionTriangleMesh mesh) {
         Objects.requireNonNull(mesh, "mesh");
         RtSceneMaterialTable.SectionMaterial published = mesh.packedMaterialPublication();
         if (published != null && !published.meshBackedPublication()) {
-            return result(published, RtSectionBlasCache.MaterialReuseOutcome.GENERATION_HIT);
+            return result(published, Outcome.GENERATION_HIT);
         }
         long fingerprint = materialFingerprint(mesh);
         List<RtSceneMaterialTable.SectionMaterial> candidates = materials.get(fingerprint);
@@ -35,18 +35,18 @@ class RtSectionMaterialReuseCache {
                     return result(
                             candidate,
                             published == null
-                                    ? RtSectionBlasCache.MaterialReuseOutcome.HIT
-                                    : RtSectionBlasCache.MaterialReuseOutcome.GENERATION_HIT
+                                    ? Outcome.HIT
+                                    : Outcome.GENERATION_HIT
                     );
                 }
             }
         }
 
-        RtSectionBlasCache.MaterialReuseOutcome missCause = candidates == null
+        Outcome missCause = candidates == null
                 ? materialCount == 0
-                ? RtSectionBlasCache.MaterialReuseOutcome.EMPTY
-                : RtSectionBlasCache.MaterialReuseOutcome.FINGERPRINT_MISS
-                : RtSectionBlasCache.MaterialReuseOutcome.FINGERPRINT_COLLISION;
+                ? Outcome.EMPTY
+                : Outcome.FINGERPRINT_MISS
+                : Outcome.FINGERPRINT_COLLISION;
         RtSceneMaterialTable.SectionMaterial material = RtSceneMaterialTable.SectionMaterial
                 .fromMesh(mesh)
                 .detachedPublication();
@@ -54,7 +54,7 @@ class RtSectionMaterialReuseCache {
         if (materialCount >= MAX_ENTRIES || retainedBytes + materialBytes > MAX_RETAINED_BYTES) {
             clear();
             candidates = null;
-            missCause = RtSectionBlasCache.MaterialReuseOutcome.CAPACITY_EVICTION;
+            missCause = Outcome.CAPACITY_EVICTION;
         }
         if (candidates == null) {
             candidates = new ArrayList<>(1);
@@ -72,15 +72,31 @@ class RtSectionMaterialReuseCache {
         retainedBytes = 0L;
     }
 
-    private static RtSectionBlasCache.MaterialReuseResult result(
+    private static Result result(
             RtSceneMaterialTable.SectionMaterial material,
-            RtSectionBlasCache.MaterialReuseOutcome outcome
+            Outcome outcome
     ) {
-        return new RtSectionBlasCache.MaterialReuseResult(material, outcome);
+        return new Result(material, outcome);
     }
 
     private static long materialFingerprint(SectionTriangleMesh mesh) {
         return ((long) RtSceneMaterialTable.SectionMaterial.meshRecordHash(mesh) << Integer.SIZE)
                 ^ Integer.toUnsignedLong(mesh.faceCount());
+    }
+
+    enum Outcome {
+        GENERATION_HIT,
+        HIT,
+        EMPTY,
+        FINGERPRINT_MISS,
+        FINGERPRINT_COLLISION,
+        CAPACITY_EVICTION
+    }
+
+    record Result(RtSceneMaterialTable.SectionMaterial material, Outcome outcome) {
+        Result {
+            Objects.requireNonNull(material, "material");
+            Objects.requireNonNull(outcome, "outcome");
+        }
     }
 }

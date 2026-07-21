@@ -8,16 +8,16 @@ import java.util.Objects;
 /**
  * 面向 renderer backend 的 section 材料编码。
  *
- * <p>第一版使用 palette + RLE：palette 去重 block state / fluid 材料，RLE 保留
+ * <p>第一版使用 palette + RLE：palette 去重 voxel state / fluid 材料，RLE 保留
  * linear voxel order 中的连续材料 run。它还不是最终 meshlet 格式，但已经把原始
  * 4096 voxel 数组压成后端更容易批处理和 profile 的稳定结构。</p>
  */
 public record SectionEncodedSnapshot(
         SectionKey key,
         int[] blockStatePalette,
-        int[] fluidBlockStatePalette,
-        int[] fluidTypePalette,
-        byte[] fluidAmountPalette,
+        int[] fluidVoxelStatePalette,
+        int[] mediumTypePalette,
+        byte[] mediumAmountPalette,
         byte[] fluidFlowXPalette,
         byte[] fluidFlowZPalette,
         int[] mapColorPalette,
@@ -37,9 +37,9 @@ public record SectionEncodedSnapshot(
     public SectionEncodedSnapshot {
         key = Objects.requireNonNull(key, "key");
         blockStatePalette = copyIntArray(blockStatePalette, "blockStatePalette");
-        fluidBlockStatePalette = copyIntArray(fluidBlockStatePalette, "fluidBlockStatePalette", blockStatePalette.length);
-        fluidTypePalette = copyIntArray(fluidTypePalette, "fluidTypePalette", blockStatePalette.length);
-        fluidAmountPalette = copyByteArray(fluidAmountPalette, "fluidAmountPalette", blockStatePalette.length);
+        fluidVoxelStatePalette = copyIntArray(fluidVoxelStatePalette, "fluidVoxelStatePalette", blockStatePalette.length);
+        mediumTypePalette = copyIntArray(mediumTypePalette, "mediumTypePalette", blockStatePalette.length);
+        mediumAmountPalette = copyByteArray(mediumAmountPalette, "mediumAmountPalette", blockStatePalette.length);
         fluidFlowXPalette = copyByteArray(fluidFlowXPalette, "fluidFlowXPalette", blockStatePalette.length);
         fluidFlowZPalette = copyByteArray(fluidFlowZPalette, "fluidFlowZPalette", blockStatePalette.length);
         mapColorPalette = copyIntArray(mapColorPalette, "mapColorPalette", blockStatePalette.length);
@@ -62,7 +62,7 @@ public record SectionEncodedSnapshot(
     public SectionEncodedSnapshot(
             SectionKey key,
             int[] blockStatePalette,
-            byte[] fluidAmountPalette,
+            byte[] mediumAmountPalette,
             int[] runPaletteIndices,
             int[] runLengths,
             boolean hasOnlyAir,
@@ -71,9 +71,9 @@ public record SectionEncodedSnapshot(
         this(
                 key,
                 blockStatePalette,
-                defaultFluidBlockStatePalette(blockStatePalette, fluidAmountPalette),
-                defaultFluidTypePalette(defaultFluidBlockStatePalette(blockStatePalette, fluidAmountPalette), fluidAmountPalette),
-                fluidAmountPalette,
+                defaultFluidVoxelStatePalette(blockStatePalette, mediumAmountPalette),
+                defaultFluidTypePalette(defaultFluidVoxelStatePalette(blockStatePalette, mediumAmountPalette), mediumAmountPalette),
+                mediumAmountPalette,
                 new byte[blockStatePalette.length],
                 new byte[blockStatePalette.length],
                 new int[blockStatePalette.length],
@@ -83,7 +83,7 @@ public record SectionEncodedSnapshot(
                 defaultBlockTintLayerPalette(blockStatePalette.length),
                 new int[blockStatePalette.length],
                 new byte[blockStatePalette.length],
-                defaultMaterialFlags(blockStatePalette, fluidAmountPalette),
+                defaultMaterialFlags(blockStatePalette, mediumAmountPalette),
                 defaultShadeBrightnessPalette(blockStatePalette.length),
                 runPaletteIndices,
                 runLengths,
@@ -103,10 +103,10 @@ public record SectionEncodedSnapshot(
 
         for (int index = 0; index < SectionVoxelSnapshot.BLOCKS_PER_SECTION; index++) {
             MaterialKey material = new MaterialKey(
-                    snapshot.blockStateIdAtLinearIndex(index),
-                    snapshot.fluidBlockStateIdAtLinearIndex(index),
-                    snapshot.fluidTypeIdAtLinearIndex(index),
-                    snapshot.fluidAmountAtLinearIndex(index),
+                    snapshot.voxelTypeIdAtLinearIndex(index),
+                    snapshot.mediumStateIdAtLinearIndex(index),
+                    snapshot.mediumTypeIdAtLinearIndex(index),
+                    snapshot.mediumAmountAtLinearIndex(index),
                     snapshot.fluidFlowXAtLinearIndex(index),
                     snapshot.fluidFlowZAtLinearIndex(index),
                     snapshot.mapColorAtLinearIndex(index),
@@ -136,9 +136,9 @@ public record SectionEncodedSnapshot(
         }
 
         int[] blockStatePalette = new int[palette.size()];
-        int[] fluidBlockStatePalette = new int[palette.size()];
-        int[] fluidTypePalette = new int[palette.size()];
-        byte[] fluidAmountPalette = new byte[palette.size()];
+        int[] fluidVoxelStatePalette = new int[palette.size()];
+        int[] mediumTypePalette = new int[palette.size()];
+        byte[] mediumAmountPalette = new byte[palette.size()];
         byte[] fluidFlowXPalette = new byte[palette.size()];
         byte[] fluidFlowZPalette = new byte[palette.size()];
         int[] mapColorPalette = new int[palette.size()];
@@ -152,10 +152,10 @@ public record SectionEncodedSnapshot(
         byte[] shadeBrightnessPalette = new byte[palette.size()];
         for (Map.Entry<MaterialKey, Integer> entry : palette.entrySet()) {
             int paletteIndex = entry.getValue();
-            blockStatePalette[paletteIndex] = entry.getKey().blockStateId();
-            fluidBlockStatePalette[paletteIndex] = entry.getKey().fluidBlockStateId();
-            fluidTypePalette[paletteIndex] = entry.getKey().fluidTypeId();
-            fluidAmountPalette[paletteIndex] = (byte) entry.getKey().fluidAmount();
+            blockStatePalette[paletteIndex] = entry.getKey().voxelTypeId();
+            fluidVoxelStatePalette[paletteIndex] = entry.getKey().mediumStateId();
+            mediumTypePalette[paletteIndex] = entry.getKey().mediumTypeId();
+            mediumAmountPalette[paletteIndex] = (byte) entry.getKey().mediumAmount();
             fluidFlowXPalette[paletteIndex] = (byte) entry.getKey().fluidFlowX();
             fluidFlowZPalette[paletteIndex] = (byte) entry.getKey().fluidFlowZ();
             mapColorPalette[paletteIndex] = entry.getKey().mapColor();
@@ -172,9 +172,9 @@ public record SectionEncodedSnapshot(
         return new SectionEncodedSnapshot(
                 snapshot.key(),
                 blockStatePalette,
-                fluidBlockStatePalette,
-                fluidTypePalette,
-                fluidAmountPalette,
+                fluidVoxelStatePalette,
+                mediumTypePalette,
+                mediumAmountPalette,
                 fluidFlowXPalette,
                 fluidFlowZPalette,
                 mapColorPalette,
@@ -201,24 +201,24 @@ public record SectionEncodedSnapshot(
         return runLengths.length;
     }
 
-    public int blockStateIdAt(int x, int y, int z) {
+    public int voxelTypeIdAt(int x, int y, int z) {
         int paletteIndex = paletteIndexAtLinearIndex(SectionVoxelSnapshot.localBlockIndex(x, y, z));
         return blockStatePalette[paletteIndex];
     }
 
-    public int fluidBlockStateIdAt(int x, int y, int z) {
+    public int mediumStateIdAt(int x, int y, int z) {
         int paletteIndex = paletteIndexAtLinearIndex(SectionVoxelSnapshot.localBlockIndex(x, y, z));
-        return fluidBlockStatePalette[paletteIndex];
+        return fluidVoxelStatePalette[paletteIndex];
     }
 
-    public int fluidTypeIdAt(int x, int y, int z) {
+    public int mediumTypeIdAt(int x, int y, int z) {
         int paletteIndex = paletteIndexAtLinearIndex(SectionVoxelSnapshot.localBlockIndex(x, y, z));
-        return fluidTypePalette[paletteIndex];
+        return mediumTypePalette[paletteIndex];
     }
 
-    public int fluidAmountAt(int x, int y, int z) {
+    public int mediumAmountAt(int x, int y, int z) {
         int paletteIndex = paletteIndexAtLinearIndex(SectionVoxelSnapshot.localBlockIndex(x, y, z));
-        return Byte.toUnsignedInt(fluidAmountPalette[paletteIndex]);
+        return Byte.toUnsignedInt(mediumAmountPalette[paletteIndex]);
     }
 
     public int fluidFlowXAt(int x, int y, int z) {
@@ -269,9 +269,9 @@ public record SectionEncodedSnapshot(
 
     public int estimatedBytes() {
         return Integer.BYTES * blockStatePalette.length
-                + Integer.BYTES * fluidBlockStatePalette.length
-                + Integer.BYTES * fluidTypePalette.length
-                + fluidAmountPalette.length
+                + Integer.BYTES * fluidVoxelStatePalette.length
+                + Integer.BYTES * mediumTypePalette.length
+                + mediumAmountPalette.length
                 + fluidFlowXPalette.length
                 + fluidFlowZPalette.length
                 + Integer.BYTES * mapColorPalette.length
@@ -293,18 +293,18 @@ public record SectionEncodedSnapshot(
     }
 
     @Override
-    public int[] fluidBlockStatePalette() {
-        return Arrays.copyOf(fluidBlockStatePalette, fluidBlockStatePalette.length);
+    public int[] fluidVoxelStatePalette() {
+        return Arrays.copyOf(fluidVoxelStatePalette, fluidVoxelStatePalette.length);
     }
 
     @Override
-    public int[] fluidTypePalette() {
-        return Arrays.copyOf(fluidTypePalette, fluidTypePalette.length);
+    public int[] mediumTypePalette() {
+        return Arrays.copyOf(mediumTypePalette, mediumTypePalette.length);
     }
 
     @Override
-    public byte[] fluidAmountPalette() {
-        return Arrays.copyOf(fluidAmountPalette, fluidAmountPalette.length);
+    public byte[] mediumAmountPalette() {
+        return Arrays.copyOf(mediumAmountPalette, mediumAmountPalette.length);
     }
 
     @Override
@@ -433,15 +433,15 @@ public record SectionEncodedSnapshot(
         return Arrays.copyOf(source, source.length);
     }
 
-    private static byte[] defaultMaterialFlags(int[] blockStatePalette, byte[] fluidAmountPalette) {
+    private static byte[] defaultMaterialFlags(int[] blockStatePalette, byte[] mediumAmountPalette) {
         Objects.requireNonNull(blockStatePalette, "blockStatePalette");
-        Objects.requireNonNull(fluidAmountPalette, "fluidAmountPalette");
-        if (blockStatePalette.length != fluidAmountPalette.length) {
+        Objects.requireNonNull(mediumAmountPalette, "mediumAmountPalette");
+        if (blockStatePalette.length != mediumAmountPalette.length) {
             throw new IllegalArgumentException("legacy palette arrays must have matching lengths");
         }
         byte[] flags = new byte[blockStatePalette.length];
         for (int index = 0; index < flags.length; index++) {
-            if (blockStatePalette[index] != 0 || Byte.toUnsignedInt(fluidAmountPalette[index]) > 0) {
+            if (blockStatePalette[index] != 0 || Byte.toUnsignedInt(mediumAmountPalette[index]) > 0) {
                 flags[index] = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE;
             } else {
                 flags[index] = SectionVoxelSnapshot.FLAG_AIR;
@@ -462,41 +462,41 @@ public record SectionEncodedSnapshot(
         return colors;
     }
 
-    private static int[] defaultFluidBlockStatePalette(int[] blockStatePalette, byte[] fluidAmountPalette) {
+    private static int[] defaultFluidVoxelStatePalette(int[] blockStatePalette, byte[] mediumAmountPalette) {
         Objects.requireNonNull(blockStatePalette, "blockStatePalette");
-        Objects.requireNonNull(fluidAmountPalette, "fluidAmountPalette");
-        if (blockStatePalette.length != fluidAmountPalette.length) {
+        Objects.requireNonNull(mediumAmountPalette, "mediumAmountPalette");
+        if (blockStatePalette.length != mediumAmountPalette.length) {
             throw new IllegalArgumentException("legacy palette arrays must have matching lengths");
         }
-        int[] fluidBlockStatePalette = new int[blockStatePalette.length];
-        for (int index = 0; index < fluidBlockStatePalette.length; index++) {
-            if (Byte.toUnsignedInt(fluidAmountPalette[index]) > 0) {
-                fluidBlockStatePalette[index] = blockStatePalette[index];
+        int[] fluidVoxelStatePalette = new int[blockStatePalette.length];
+        for (int index = 0; index < fluidVoxelStatePalette.length; index++) {
+            if (Byte.toUnsignedInt(mediumAmountPalette[index]) > 0) {
+                fluidVoxelStatePalette[index] = blockStatePalette[index];
             }
         }
-        return fluidBlockStatePalette;
+        return fluidVoxelStatePalette;
     }
 
-    private static int[] defaultFluidTypePalette(int[] fluidBlockStatePalette, byte[] fluidAmountPalette) {
-        Objects.requireNonNull(fluidBlockStatePalette, "fluidBlockStatePalette");
-        Objects.requireNonNull(fluidAmountPalette, "fluidAmountPalette");
-        if (fluidBlockStatePalette.length != fluidAmountPalette.length) {
+    private static int[] defaultFluidTypePalette(int[] fluidVoxelStatePalette, byte[] mediumAmountPalette) {
+        Objects.requireNonNull(fluidVoxelStatePalette, "fluidVoxelStatePalette");
+        Objects.requireNonNull(mediumAmountPalette, "mediumAmountPalette");
+        if (fluidVoxelStatePalette.length != mediumAmountPalette.length) {
             throw new IllegalArgumentException("legacy fluid type palette arrays must have matching lengths");
         }
-        int[] fluidTypePalette = new int[fluidBlockStatePalette.length];
-        for (int index = 0; index < fluidTypePalette.length; index++) {
-            if (Byte.toUnsignedInt(fluidAmountPalette[index]) > 0) {
-                fluidTypePalette[index] = fluidBlockStatePalette[index];
+        int[] mediumTypePalette = new int[fluidVoxelStatePalette.length];
+        for (int index = 0; index < mediumTypePalette.length; index++) {
+            if (Byte.toUnsignedInt(mediumAmountPalette[index]) > 0) {
+                mediumTypePalette[index] = fluidVoxelStatePalette[index];
             }
         }
-        return fluidTypePalette;
+        return mediumTypePalette;
     }
 
     private record MaterialKey(
-            int blockStateId,
-            int fluidBlockStateId,
-            int fluidTypeId,
-            int fluidAmount,
+            int voxelTypeId,
+            int mediumStateId,
+            int mediumTypeId,
+            int mediumAmount,
             int fluidFlowX,
             int fluidFlowZ,
             int mapColor,
@@ -510,11 +510,11 @@ public record SectionEncodedSnapshot(
             int shadeBrightness
     ) {
         private MaterialKey {
-            if (fluidTypeId < 0) {
-                throw new IllegalArgumentException("fluidTypeId must not be negative: " + fluidTypeId);
+            if (mediumTypeId < 0) {
+                throw new IllegalArgumentException("mediumTypeId must not be negative: " + mediumTypeId);
             }
-            if (fluidAmount < 0 || fluidAmount > 255) {
-                throw new IllegalArgumentException("fluidAmount must be unsigned byte compatible: " + fluidAmount);
+            if (mediumAmount < 0 || mediumAmount > 255) {
+                throw new IllegalArgumentException("mediumAmount must be unsigned byte compatible: " + mediumAmount);
             }
             if (fluidFlowX < Byte.MIN_VALUE || fluidFlowX > Byte.MAX_VALUE) {
                 throw new IllegalArgumentException("fluidFlowX must be signed byte compatible: " + fluidFlowX);

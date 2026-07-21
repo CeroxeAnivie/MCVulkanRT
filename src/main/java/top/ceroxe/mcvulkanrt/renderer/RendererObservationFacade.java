@@ -38,7 +38,7 @@ public final class RendererObservationFacade implements RendererFrameObservation
     @Override public void onObservedVisibleSections(List<SectionKey> visible, List<SectionKey> drawable) { core.onObservedVisibleSections(visible, drawable); }
     @Override public void onObservedVisibleSections(PackedSectionMembership visible, PackedSectionMembership drawable) { core.onObservedVisibleSections(visible, drawable); }
     @Override public void onObservedLevelRendererEnd(RenderTarget target, boolean vanillaExecuted) { core.onObservedLevelRendererEnd(target, vanillaExecuted); }
-    @Override public void onObservedVanillaLightmapState(VanillaLightmapState state) { core.onObservedVanillaLightmapState(state); }
+    @Override public void onObservedLightmapPayload(LightmapPayload payload) { core.onObservedLightmapPayload(payload); }
     @Override public void onObservedDynamicScene(DynamicRenderScene scene) { core.onObservedDynamicScene(scene); }
     @Override public void onObservedDynamicFrameCollectionStart() { core.onObservedDynamicFrameCollectionStart(); }
     @Override public void onObservedDynamicFrameCollectionEnd() { core.onObservedDynamicFrameCollectionEnd(); }

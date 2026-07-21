@@ -700,7 +700,7 @@ public final class RtForegroundSectionEpoch {
              * This view exists only to give the native scheduler the same
              * finite priority set that presentation will later prove.
              */
-            return RendererViewState.minecraft(
+            return RendererViewState.host(
                     authority.viewRevision() >= 0L
                             ? authority.viewRevision()
                             : minecraftView.revision(),
@@ -713,7 +713,7 @@ public final class RtForegroundSectionEpoch {
                 ? successorWork.generationViewRevision()
                 : minecraftView.revision();
         if (!firstWorldFrontPending && successorWork.topologyResolved()) {
-            return RendererViewState.minecraft(
+            return RendererViewState.host(
                     revision,
                     frameState,
                     PackedSectionMembership.canonicalDistinct(buildKeys)
@@ -721,7 +721,7 @@ public final class RtForegroundSectionEpoch {
         }
         return buildKeys.isEmpty()
                 ? minecraftView
-                : RendererViewState.minecraft(
+                : RendererViewState.host(
                         revision,
                         frameState,
                         PackedSectionMembership.canonicalDistinct(buildKeys)

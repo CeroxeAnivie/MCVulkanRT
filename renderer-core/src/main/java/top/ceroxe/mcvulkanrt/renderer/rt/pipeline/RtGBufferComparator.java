@@ -2,7 +2,7 @@ package top.ceroxe.mcvulkanrt.renderer.rt.pipeline;
 
 import java.util.Objects;
 
-/** First-pixel semantic diff for vanilla and RT G-buffer snapshots. */
+/** First-pixel semantic diff for sourceEngine and RT G-buffer snapshots. */
 public final class RtGBufferComparator {
     private RtGBufferComparator() {
     }

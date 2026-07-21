@@ -4,7 +4,7 @@ import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtWorldTlasCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
-import top.ceroxe.mcvulkanrt.renderer.scene.VanillaQuadLighting;
+import top.ceroxe.mcvulkanrt.renderer.scene.PackedVoxelLighting;
 
 import java.util.Arrays;
 import java.util.List;
@@ -1235,7 +1235,7 @@ public final class RtMaterialStateSelfTest {
     }
 
     private static RtSceneMaterialTable.SectionMaterial maskedSlotMaterial(
-            int blockStateId,
+            int voxelTypeId,
             int firstMaskedTexture,
             int secondMaskedTexture,
             int opaqueTexture
@@ -1247,17 +1247,17 @@ public final class RtMaterialStateSelfTest {
         int uv2 = RtTextureCatalog.packUv16(1.0F, 1.0F);
         int uv3 = RtTextureCatalog.packUv16(0.0F, 1.0F);
         int[] records = new int[3 * TEST_INTS_PER_FACE_RECORD];
-        System.arraycopy(singlePackedFaceRecord(blockStateId, metadata, 0, opaqueTexture, uv0, uv1, uv2, uv3),
+        System.arraycopy(singlePackedFaceRecord(voxelTypeId, metadata, 0, opaqueTexture, uv0, uv1, uv2, uv3),
                 0, records, 0, TEST_INTS_PER_FACE_RECORD);
-        System.arraycopy(singlePackedFaceRecord(blockStateId, metadata, 0, 0x4000_0000 | firstMaskedTexture, uv0, uv1, uv2, uv3),
+        System.arraycopy(singlePackedFaceRecord(voxelTypeId, metadata, 0, 0x4000_0000 | firstMaskedTexture, uv0, uv1, uv2, uv3),
                 0, records, TEST_INTS_PER_FACE_RECORD, TEST_INTS_PER_FACE_RECORD);
-        System.arraycopy(singlePackedFaceRecord(blockStateId, metadata, 0, 0x4000_0000 | secondMaskedTexture, uv0, uv1, uv2, uv3),
+        System.arraycopy(singlePackedFaceRecord(voxelTypeId, metadata, 0, 0x4000_0000 | secondMaskedTexture, uv0, uv1, uv2, uv3),
                 0, records, 2 * TEST_INTS_PER_FACE_RECORD, TEST_INTS_PER_FACE_RECORD);
         return new RtSceneMaterialTable.SectionMaterial(records, 1);
     }
 
     private static int[] singlePackedFaceRecord(
-            int blockStateId,
+            int voxelTypeId,
             int metadata,
             int mapColor,
             int textureInfo,
@@ -1267,7 +1267,7 @@ public final class RtMaterialStateSelfTest {
             int uv3
     ) {
         int[] record = new int[TEST_INTS_PER_FACE_RECORD];
-        record[0] = blockStateId;
+        record[0] = voxelTypeId;
         record[1] = metadata;
         record[2] = mapColor;
         record[3] = textureInfo;
@@ -1279,7 +1279,7 @@ public final class RtMaterialStateSelfTest {
         FaceDirection faceDirection = direction >= 0 && direction < FaceDirection.values().length
                 ? FaceDirection.values()[direction]
                 : FaceDirection.POSITIVE_Y;
-        int vertexLighting = VanillaQuadLighting.packFlatVertex(mapColor, faceDirection);
+        int vertexLighting = PackedVoxelLighting.packFlatVertex(mapColor, faceDirection);
         record[8] = vertexLighting;
         record[9] = vertexLighting;
         record[10] = vertexLighting;
@@ -1300,24 +1300,24 @@ public final class RtMaterialStateSelfTest {
         for (int face = 0; face < faces; face++) {
             int offset = face * TEST_INTS_PER_FACE_RECORD;
             int value = seed * 1_103_515_245 + face * 12_345;
-            int fluidAmount = (value >>> 3) & 7;
+            int mediumAmount = (value >>> 3) & 7;
             int direction = face % 6;
             int lightEmission = (value >>> 11) & 15;
             int flags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
-                    | (fluidAmount == 0 ? 0 : SectionVoxelSnapshot.FLAG_LIQUID)
-                    | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                    | (mediumAmount == 0 ? 0 : SectionVoxelSnapshot.FLAG_LIQUID)
+                    | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
             records[offset] = 10_000 + seed * 31 + face;
-            records[offset + 1] = fluidAmount | (direction << 8) | (lightEmission << 16) | (flags << 24);
+            records[offset + 1] = mediumAmount | (direction << 8) | (lightEmission << 16) | (flags << 24);
             records[offset + 2] = 0x303030 | ((value >>> 8) & 0x00C0C0C0);
             records[offset + 3] = textureIds.length == 0 ? 0 : textureIds[Math.floorMod(seed + face, textureIds.length)];
             records[offset + 4] = uv0;
             records[offset + 5] = uv1;
             records[offset + 6] = uv2;
             records[offset + 7] = uv3;
-            int vertexLighting = VanillaQuadLighting.packVertex(
-                    VanillaQuadLighting.SMOOTH_LIGHT_MAX,
-                    VanillaQuadLighting.SMOOTH_LIGHT_MAX,
-                    VanillaQuadLighting.cardinalShade(top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection.values()[direction])
+            int vertexLighting = PackedVoxelLighting.packVertex(
+                    PackedVoxelLighting.SMOOTH_LIGHT_MAX,
+                    PackedVoxelLighting.SMOOTH_LIGHT_MAX,
+                    PackedVoxelLighting.cardinalShade(top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection.values()[direction])
             );
             records[offset + 8] = vertexLighting;
             records[offset + 9] = vertexLighting;

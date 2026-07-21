@@ -495,8 +495,8 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
         observationController.onDynamicSceneClear();
     }
 
-    public void onObservedVanillaLightmapState(VanillaLightmapState lightmapState) {
-        observationController.onVanillaLightmapState(lightmapState);
+    public void onObservedLightmapPayload(LightmapPayload lightmapPayload) {
+        observationController.onLightmapPayload(lightmapPayload);
     }
 
     public void onObservedLevelRendererEnd(
@@ -634,7 +634,7 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
         Objects.requireNonNull(buildSectionKeys, "buildSectionKeys");
         return buildSectionKeys.isEmpty()
                 ? minecraftView
-                : RendererViewState.minecraft(minecraftView.revision(), frameState, List.copyOf(buildSectionKeys));
+                : RendererViewState.host(minecraftView.revision(), frameState, List.copyOf(buildSectionKeys));
     }
 
     /**

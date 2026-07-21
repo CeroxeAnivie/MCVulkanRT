@@ -37,7 +37,7 @@ public interface RendererFrameObservationPort {
     }
 
     void onObservedLevelRendererEnd(RenderTarget mainRenderTarget, boolean vanillaWorldFrameGraphExecuted);
-    void onObservedVanillaLightmapState(VanillaLightmapState lightmapState);
+    void onObservedLightmapPayload(LightmapPayload lightmapPayload);
     void onObservedBridgeFrame(RtTakeoverBridgeTelemetry.Publication publication);
     void onObservedFrameThrottleState(String state);
     void onObservedGameLevelRenderStart();

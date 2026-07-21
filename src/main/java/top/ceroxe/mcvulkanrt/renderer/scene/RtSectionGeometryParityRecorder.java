@@ -158,8 +158,8 @@ public final class RtSectionGeometryParityRecorder {
 
     private record VoxelSignature(long fingerprint, int solidCount, int fluidCount, Bounds occupiedBounds) {
         private static VoxelSignature from(SectionVoxelSnapshot snapshot) {
-            int[] states = snapshot.blockStateIds();
-            byte[] fluids = snapshot.fluidAmounts();
+            int[] states = snapshot.voxelTypeIds();
+            byte[] fluids = snapshot.mediumAmounts();
             byte[] flags = snapshot.materialFlags();
             long fingerprint = 0xcbf29ce484222325L;
             int solid = 0;

@@ -74,9 +74,9 @@ public final class HeadlessVanillaSnapshotGBufferExporter {
                 for (int x = -1; x <= SectionVoxelSnapshot.SECTION_SIZE; x++) {
                     int stateId;
                     if (inside(x, y, z)) {
-                        stateId = snapshot.blockStateIdAt(x, y, z);
+                        stateId = snapshot.voxelTypeIdAt(x, y, z);
                     } else if (snapshot.capturedBoundary() != null) {
-                        stateId = snapshot.capturedBoundary().blockStateIdAt(x, y, z);
+                        stateId = snapshot.capturedBoundary().voxelTypeIdAt(x, y, z);
                     } else {
                         continue;
                     }

@@ -11,7 +11,7 @@ import java.util.Set;
 /**
  * Decides whether an immutable, already-published world generation remains safe to render.
  *
- * <p>Minecraft extracts camera and entity render state every frame. UE similarly keeps rendering
+ * <p>host extracts camera and entity render state every frame. UE similarly keeps rendering
  * the committed GPUScene generation while dirty resources for its successor are uploaded. A
  * successor request therefore does not invalidate the committed front by itself; only updates
  * that change the visible meaning or membership of that front must suspend continuity.</p>

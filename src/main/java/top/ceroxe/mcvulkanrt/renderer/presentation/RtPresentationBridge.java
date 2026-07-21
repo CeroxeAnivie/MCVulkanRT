@@ -21,6 +21,7 @@ import org.lwjgl.opengl.GL30C;
 import org.lwjgl.opengl.GL42C;
 import org.lwjgl.opengl.GL45C;
 import org.lwjgl.system.MemoryUtil;
+import org.lwjgl.vulkan.VK10;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.diagnostics.MinecraftGpuInteropProbe;
 import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
@@ -1063,7 +1064,7 @@ public final class RtPresentationBridge implements AutoCloseable {
             EXTMemoryObject.glTextureStorageMem2DEXT(
                     sharedTexture,
                     1,
-                    sharedImage.glInternalFormat(),
+                    glInternalFormatForVulkan(sharedImage.vulkanFormat()),
                     sharedImage.width(),
                     sharedImage.height(),
                     memoryObject,
@@ -1091,7 +1092,7 @@ public final class RtPresentationBridge implements AutoCloseable {
                     sharedImage.vulkanMemory(),
                     sharedImage.width(),
                     sharedImage.height(),
-                    sharedImage.glInternalFormat(),
+                    glInternalFormatForVulkan(sharedImage.vulkanFormat()),
                     sharedImage.allocationSize(),
                     sharedImage.memoryTypeIndex(),
                     sharedImage.dedicatedAllocation(),
@@ -1733,7 +1734,8 @@ public final class RtPresentationBridge implements AutoCloseable {
                 && left.width() == right.width()
                 && left.height() == right.height()
                 && left.vulkanFormat() == right.vulkanFormat()
-                && left.glInternalFormat() == right.glInternalFormat()
+                && glInternalFormatForVulkan(left.vulkanFormat())
+                == glInternalFormatForVulkan(right.vulkanFormat())
                 && left.allocationSize() == right.allocationSize()
                 && left.memoryTypeIndex() == right.memoryTypeIndex()
                 && left.dedicatedAllocation() == right.dedicatedAllocation();
@@ -1745,6 +1747,13 @@ public final class RtPresentationBridge implements AutoCloseable {
         }
         sharedLaggedFramesPresented++;
         lastSharedLag = staleSharedFrameReason(sharedFrameSequence, expectedFrameStateSequence);
+    }
+
+    private static int glInternalFormatForVulkan(int vulkanFormat) {
+        if (vulkanFormat == VK10.VK_FORMAT_R8G8B8A8_UNORM) {
+            return GL11C.GL_RGBA8;
+        }
+        throw new IllegalArgumentException("unsupported Vulkan presentation format: " + vulkanFormat);
     }
 
     private enum CachedSharedPresentationMode {
@@ -1846,7 +1855,7 @@ public final class RtPresentationBridge implements AutoCloseable {
                     && width == image.width()
                     && height == image.height()
                     && vulkanFormat == image.vulkanFormat()
-                    && glInternalFormat == image.glInternalFormat()
+                    && glInternalFormat == glInternalFormatForVulkan(image.vulkanFormat())
                     && allocationSize == image.allocationSize()
                     && memoryTypeIndex == image.memoryTypeIndex()
                     && dedicatedAllocation == image.dedicatedAllocation();

@@ -1,14 +1,14 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
 /**
- * Renderer-owned copy of Minecraft's 16x16 lightmap uniform state.
+ * Renderer-owned copy of host's 16x16 lightmap uniform state.
  *
- * <p>Vanilla does not light terrain by multiplying a packed sky/block value into
+ * <p>sourceEngine does not light terrain by multiplying a packed sky/block value into
  * the material. It first builds a lightmap from ambient color, sky light, block
  * tint, gamma/brightness, darkness, night vision, and boss overlay state. Keeping
  * those values as a first-class render input mirrors the UE-style split between
  * base material data and view/scene lighting uniforms, while avoiding any
- * Minecraft object lifetime crossing into the RT backend.</p>
+ * host object lifetime crossing into the RT backend.</p>
  */
 public record VanillaLightmapState(
         long revision,
@@ -89,7 +89,7 @@ public record VanillaLightmapState(
     }
 
     public String asLogFragment() {
-        return "vanillaLightmap{revision=" + revision
+        return "sourceEngineLightmap{revision=" + revision
                 + ", known=" + known()
                 + ", skyFactor=" + skyFactor
                 + ", blockFactor=" + blockFactor

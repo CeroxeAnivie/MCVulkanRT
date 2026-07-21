@@ -18,22 +18,22 @@ public final class SectionVoxelSnapshotCodecSelfTest {
     }
 
     private static void buildsPackedCapturedBlockStates() {
-        CapturedSectionBlockStates.Builder builder = CapturedSectionBlockStates.builder();
-        builder.setBlockStateId(2, 3, 4, 123);
-        builder.setBlockStateId(-1, 3, 4, 456);
-        builder.setBlockStateId(-2, 3, 4, 789);
-        CapturedSectionBlockStates states = builder.build();
+        CapturedSectionVoxelTypes.Builder builder = CapturedSectionVoxelTypes.builder();
+        builder.setVoxelStateId(2, 3, 4, 123);
+        builder.setVoxelStateId(-1, 3, 4, 456);
+        builder.setVoxelStateId(-2, 3, 4, 789);
+        CapturedSectionVoxelTypes states = builder.build();
 
-        require(states.blockStateIdAt(2, 3, 4) == 123, "captured center state was not published");
-        require(states.blockStateIdAt(-1, 3, 4) == 456, "captured geometry boundary was not published");
-        require(states.blockStateIdAt(-2, 3, 4) == 789, "captured AO boundary was not published");
-        require(states.blockStateIdAt(0, 0, 0) == 0, "unset center state must retain the default id");
+        require(states.voxelTypeIdAt(2, 3, 4) == 123, "captured center state was not published");
+        require(states.voxelTypeIdAt(-1, 3, 4) == 456, "captured geometry boundary was not published");
+        require(states.voxelTypeIdAt(-2, 3, 4) == 789, "captured AO boundary was not published");
+        require(states.voxelTypeIdAt(0, 0, 0) == 0, "unset center state must retain the default id");
 
-        CapturedSectionBlockStates empty = CapturedSectionBlockStates.builder().build();
+        CapturedSectionVoxelTypes empty = CapturedSectionVoxelTypes.builder().build();
         require(empty.estimatedRetainedBytes() == Integer.BYTES * 2L,
                 "uniform captured state pages must publish singleton storage");
         try {
-            states.blockStateIdAt(18, 18, 18);
+            states.voxelTypeIdAt(18, 18, 18);
             throw new AssertionError("captured state volume accepted an unavailable coordinate");
         } catch (IndexOutOfBoundsException expected) {
             // The worker may only read the center and the declared mesher shell.
@@ -46,27 +46,27 @@ public final class SectionVoxelSnapshotCodecSelfTest {
         }
         builder.reset();
         builder.reset();
-        builder.setBlockStateId(0, 0, 0, 999);
-        CapturedSectionBlockStates reused = builder.build();
-        require(reused.blockStateIdAt(0, 0, 0) == 999,
+        builder.setVoxelStateId(0, 0, 0, 999);
+        CapturedSectionVoxelTypes reused = builder.build();
+        require(reused.voxelTypeIdAt(0, 0, 0) == 999,
                 "reset captured-state builder must publish its new generation");
-        require(reused.blockStateIdAt(2, 3, 4) == 0,
+        require(reused.voxelTypeIdAt(2, 3, 4) == 0,
                 "reset captured-state builder must clear previous center staging");
-        require(states.blockStateIdAt(2, 3, 4) == 123,
+        require(states.voxelTypeIdAt(2, 3, 4) == 123,
                         "reusing captured-state staging must not mutate its previous publication");
 
-        CapturedSectionBlockStates.Builder identicalBuilder = CapturedSectionBlockStates.builder();
-        identicalBuilder.setBlockStateId(2, 3, 4, 123);
-        identicalBuilder.setBlockStateId(-1, 3, 4, 456);
-        identicalBuilder.setBlockStateId(-2, 3, 4, 789);
-        CapturedSectionBlockStates identical = identicalBuilder.build();
+        CapturedSectionVoxelTypes.Builder identicalBuilder = CapturedSectionVoxelTypes.builder();
+        identicalBuilder.setVoxelStateId(2, 3, 4, 123);
+        identicalBuilder.setVoxelStateId(-1, 3, 4, 456);
+        identicalBuilder.setVoxelStateId(-2, 3, 4, 789);
+        CapturedSectionVoxelTypes identical = identicalBuilder.build();
         require(states.sharedPageCount(identical) == 2,
                 "stable compact capture must reuse center and boundary page identities");
-        CapturedSectionBlockStates.Builder centerChangedBuilder = CapturedSectionBlockStates.builder();
-        centerChangedBuilder.setBlockStateId(2, 3, 4, 124);
-        centerChangedBuilder.setBlockStateId(-1, 3, 4, 456);
-        centerChangedBuilder.setBlockStateId(-2, 3, 4, 789);
-        CapturedSectionBlockStates centerChanged = centerChangedBuilder.build();
+        CapturedSectionVoxelTypes.Builder centerChangedBuilder = CapturedSectionVoxelTypes.builder();
+        centerChangedBuilder.setVoxelStateId(2, 3, 4, 124);
+        centerChangedBuilder.setVoxelStateId(-1, 3, 4, 456);
+        centerChangedBuilder.setVoxelStateId(-2, 3, 4, 789);
+        CapturedSectionVoxelTypes centerChanged = centerChangedBuilder.build();
         require(states.sharedPageCount(centerChanged) == 1,
                 "changing only compact center content must retain the stable boundary page identity");
     }
@@ -75,8 +75,8 @@ public final class SectionVoxelSnapshotCodecSelfTest {
         SectionBoundarySnapshot.Builder builder = SectionBoundarySnapshot.builder();
         int geometryIndex = SectionBoundarySnapshot.geometrySampleIndex(-1, 5, 7);
         int lightIndex = SectionBoundarySnapshot.lightSampleIndex(-2, 5, 7);
-        builder.setBlockStateId(geometryIndex, 77);
-        builder.setFluidBlockStateId(geometryIndex, 78);
+        builder.setVoxelStateId(geometryIndex, 77);
+        builder.setFluidVoxelStateId(geometryIndex, 78);
         builder.setFluidTypeId(geometryIndex, 9);
         builder.setFluidAmount(geometryIndex, (byte) 6);
         builder.setGeometryMaterialFlags(geometryIndex, (byte) 3);
@@ -86,10 +86,10 @@ public final class SectionVoxelSnapshotCodecSelfTest {
         builder.setShadeBrightness(lightIndex, (byte) 201);
         SectionBoundarySnapshot boundary = builder.build();
 
-        require(boundary.blockStateIdAt(-1, 5, 7) == 77, "packed builder lost block state");
-        require(boundary.fluidBlockStateIdAt(-1, 5, 7) == 78, "packed builder lost fluid state");
-        require(boundary.fluidTypeIdAt(-1, 5, 7) == 9, "packed builder lost fluid family");
-        require(boundary.fluidAmountAt(-1, 5, 7) == 6, "packed builder lost fluid amount");
+        require(boundary.voxelTypeIdAt(-1, 5, 7) == 77, "packed builder lost block state");
+        require(boundary.mediumStateIdAt(-1, 5, 7) == 78, "packed builder lost fluid state");
+        require(boundary.mediumTypeIdAt(-1, 5, 7) == 9, "packed builder lost fluid family");
+        require(boundary.mediumAmountAt(-1, 5, 7) == 6, "packed builder lost fluid amount");
         require(boundary.geometryMaterialFlagsAt(-1, 5, 7) == 3, "packed builder lost material flags");
         require(boundary.packedMapColorAt(-2, 5, 7) == 0x1234_5678, "packed builder lost light payload");
         require(boundary.lightEmissionAt(-2, 5, 7) == 12, "packed builder lost emission");
@@ -106,7 +106,7 @@ public final class SectionVoxelSnapshotCodecSelfTest {
                 aliasedLightInts, aliasedLightBytes, aliasedLightBytes, aliasedLightBytes
         );
         aliasedStates[geometryIndex] = 0;
-        require(defensive.blockStateIdAt(-1, 5, 7) == 912,
+        require(defensive.voxelTypeIdAt(-1, 5, 7) == 912,
                 "public boundary construction must not expose raw-array ownership transfer");
 
         SectionBoundarySnapshot empty = SectionBoundarySnapshot.builder().build();
@@ -120,16 +120,16 @@ public final class SectionVoxelSnapshotCodecSelfTest {
         }
         builder.reset();
         builder.reset();
-        builder.setBlockStateId(geometryIndex, 177);
+        builder.setVoxelStateId(geometryIndex, 177);
         builder.setFluidAmount(geometryIndex, (byte) 9);
         SectionBoundarySnapshot reused = builder.build();
-        require(reused.blockStateIdAt(-1, 5, 7) == 177 && reused.fluidAmountAt(-1, 5, 7) == 9,
+        require(reused.voxelTypeIdAt(-1, 5, 7) == 177 && reused.mediumAmountAt(-1, 5, 7) == 9,
                 "reset boundary builder must publish its new generation");
-        require(reused.fluidBlockStateIdAt(-1, 5, 7) == 0
+        require(reused.mediumStateIdAt(-1, 5, 7) == 0
                         && reused.packedMapColorAt(-2, 5, 7) == 0,
                 "reset boundary builder must clear all previous page staging");
-        require(boundary.blockStateIdAt(-1, 5, 7) == 77
-                        && boundary.fluidAmountAt(-1, 5, 7) == 6
+        require(boundary.voxelTypeIdAt(-1, 5, 7) == 77
+                        && boundary.mediumAmountAt(-1, 5, 7) == 6
                         && boundary.packedMapColorAt(-2, 5, 7) == 0x1234_5678,
                 "reusing boundary staging must not mutate its previous publication");
     }
@@ -140,14 +140,14 @@ public final class SectionVoxelSnapshotCodecSelfTest {
         SectionVoxelSnapshotCodec.write(expected, bytes);
         SectionVoxelSnapshot actual = SectionVoxelSnapshotCodec.read(new ByteArrayInputStream(bytes.toByteArray()));
         require(actual.key().equals(expected.key()), "section key must round-trip");
-        require(actual.blockStateIdAt(2, 3, 4) == 12345, "block state must round-trip");
+        require(actual.voxelTypeIdAt(2, 3, 4) == 12345, "block state must round-trip");
         require(actual.fluidFlowXAt(2, 3, 4) == 7 && actual.fluidFlowZAt(2, 3, 4) == -6,
                 "fluid flow must round-trip");
         require(actual.blockTintLayerColorAt(2, 3, 4, 3) == 0x334455,
                 "all tint layers must round-trip");
         SectionBoundarySnapshot boundary = actual.capturedBoundary();
         require(boundary != null, "boundary must round-trip");
-        require(boundary.blockStateIdAt(-1, 0, 0) == 9876, "boundary state must round-trip");
+        require(boundary.voxelTypeIdAt(-1, 0, 0) == 9876, "boundary state must round-trip");
         require(boundary.packedMapColorAt(-2, 0, 0) == SectionVoxelSnapshot.packMapColorAndLight(0x112233, 14, 3),
                 "boundary light must round-trip");
     }

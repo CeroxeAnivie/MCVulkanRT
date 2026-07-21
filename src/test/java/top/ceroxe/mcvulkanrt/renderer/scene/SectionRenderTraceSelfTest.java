@@ -212,26 +212,26 @@ public final class SectionRenderTraceSelfTest {
     }
 
     private static void canonicalizesRtLightmapWithoutAoBits() {
-        int packed = VanillaQuadLighting.packVertex(80, 240, 0.25F);
+        int packed = PackedVoxelLighting.packVertex(80, 240, 0.25F);
         require(SectionRenderTrace.canonicalLightCoords(packed) == (80 | (240 << 16)),
                 "RT trace lightmap must use Vanilla UV2 coordinates without AO bits");
-        int differentShade = VanillaQuadLighting.withShade(packed, 1.0F);
+        int differentShade = PackedVoxelLighting.withShade(packed, 1.0F);
         require(SectionRenderTrace.canonicalLightCoords(differentShade)
                         == SectionRenderTrace.canonicalLightCoords(packed),
                 "AO/cardinal shade must not corrupt canonical lightmap equality");
     }
 
     private static void truncatesShadeExactlyLikeVanillaArgb() {
-        int downward = VanillaQuadLighting.packVertex(0, 0, 0.50F);
-        require(VanillaQuadLighting.shadeByte(downward) == 127,
+        int downward = PackedVoxelLighting.packVertex(0, 0, 0.50F);
+        require(PackedVoxelLighting.shadeByte(downward) == 127,
                 "downward shade must truncate 255 * 0.5 exactly like Vanilla ARGB.scaleRGB");
-        int replaced = VanillaQuadLighting.withShade(downward, 0.25F);
-        require(VanillaQuadLighting.shadeByte(replaced) == 63,
+        int replaced = PackedVoxelLighting.withShade(downward, 0.25F);
+        require(PackedVoxelLighting.shadeByte(replaced) == 63,
                 "withShade must use the same Vanilla truncation rule as packVertex");
     }
 
     private static void carriesRtTintShadeAndFluidSemantics() {
-        int packedLighting = VanillaQuadLighting.packVertex(64, 192, 0.75F);
+        int packedLighting = PackedVoxelLighting.packVertex(64, 192, 0.75F);
         int liquidFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE | SectionVoxelSnapshot.FLAG_LIQUID;
         SectionFace face = new SectionFace(
                 1, 2, 3, FaceDirection.NEGATIVE_X, 91, 7,
@@ -257,9 +257,9 @@ public final class SectionRenderTraceSelfTest {
         ).build(new SectionGeometrySnapshot(new SectionKey(4, 5, 6), List.of(face), 1, 1));
         SectionRenderTrace.Quad quad = SectionRenderTrace.rt(mesh, 9L).quads().getFirst();
         require(quad.tintIndex() == 2, "RT trace must preserve the resolved model tint index");
-        require(quad.shadeFactors()[0] == VanillaQuadLighting.shadeByte(packedLighting),
+        require(quad.shadeFactors()[0] == PackedVoxelLighting.shadeByte(packedLighting),
                 "RT trace must split AO/cardinal shade from final color");
-        require(quad.fluidTypeId() == 5 && quad.fluidAmount() == 7,
+        require(quad.mediumTypeId() == 5 && quad.mediumAmount() == 7,
                 "RT trace must preserve fluid family and amount");
         require(quad.fluidFlowX() == 31 && quad.fluidFlowZ() == -47 && quad.fluidOverlay() == 1,
                 "RT trace must preserve fluid flow and overlay selection");
@@ -280,10 +280,10 @@ public final class SectionRenderTraceSelfTest {
                 "shadeFactor[2]", 2);
         requireSemanticDifference(key, baseline,
                 semanticQuad(owner, 2, baseline.shadeFactors(), 6, 7, 31, -47, 1, baseline.fluidHeights()),
-                "fluidTypeId", SectionRenderTrace.UNKNOWN);
+                "mediumTypeId", SectionRenderTrace.UNKNOWN);
         requireSemanticDifference(key, baseline,
                 semanticQuad(owner, 2, baseline.shadeFactors(), 5, 8, 31, -47, 1, baseline.fluidHeights()),
-                "fluidAmount", SectionRenderTrace.UNKNOWN);
+                "mediumAmount", SectionRenderTrace.UNKNOWN);
         requireSemanticDifference(key, baseline,
                 semanticQuad(owner, 2, baseline.shadeFactors(), 5, 7, 32, -47, 1, baseline.fluidHeights()),
                 "fluidFlowX", SectionRenderTrace.UNKNOWN);
@@ -388,7 +388,7 @@ public final class SectionRenderTraceSelfTest {
             data.writeLong(9L);
             data.writeInt(1);
             data.writeInt(quad.layer());
-            data.writeInt(quad.blockStateId());
+            data.writeInt(quad.voxelTypeId());
             data.writeInt(quad.textureId());
             data.writeInt(quad.materialFlags());
             writeInts(data, quad.positions());
@@ -428,7 +428,7 @@ public final class SectionRenderTraceSelfTest {
             data.writeLong(9L);
             data.writeInt(1);
             data.writeInt(quad.layer());
-            data.writeInt(quad.blockStateId());
+            data.writeInt(quad.voxelTypeId());
             data.writeInt(quad.textureId());
             data.writeInt(quad.materialFlags());
             writeInts(data, quad.positions());
@@ -446,7 +446,7 @@ public final class SectionRenderTraceSelfTest {
                             && decoded.faceDirection() == quad.faceDirection(),
                     "legacy v3 payload must preserve its owner fields");
             require(decoded.tintIndex() == SectionRenderTrace.UNKNOWN
-                            && decoded.fluidAmount() == SectionRenderTrace.UNKNOWN
+                            && decoded.mediumAmount() == SectionRenderTrace.UNKNOWN
                             && java.util.Arrays.stream(decoded.shadeFactors())
                             .allMatch(value -> value == SectionRenderTrace.UNKNOWN),
                     "legacy v3 payload must not invent v4 semantic facts");
@@ -505,7 +505,7 @@ public final class SectionRenderTraceSelfTest {
                     require(SectionRenderTraceCodec.read(input).key().equals(key), "artifact trace must remain decodable");
                 }
                 try (var input = Files.newInputStream(artifact.snapshot())) {
-                    require(SectionVoxelSnapshotCodec.read(input).blockStateIdAt(0, 0, 0) == 42,
+                    require(SectionVoxelSnapshotCodec.read(input).voxelTypeIdAt(0, 0, 0) == 42,
                             "artifact snapshot must remain decodable");
                 }
                 String report = Files.readString(artifact.differenceReport());
@@ -583,8 +583,8 @@ public final class SectionRenderTraceSelfTest {
             int sourceBlockIndex,
             int tintIndex,
             int[] shadeFactors,
-            int fluidTypeId,
-            int fluidAmount,
+            int mediumTypeId,
+            int mediumAmount,
             int fluidFlowX,
             int fluidFlowZ,
             int fluidOverlay,
@@ -594,7 +594,7 @@ public final class SectionRenderTraceSelfTest {
                 2, 12, 3, SectionVoxelSnapshot.FLAG_LIQUID,
                 positions(0), SectionTraceNormal.fromFixedPositions(positions(0)),
                 uvs(0), colors(1), lights(2), sourceBlockIndex, FaceDirection.POSITIVE_Z.ordinal(),
-                tintIndex, shadeFactors, fluidTypeId, fluidAmount, fluidFlowX, fluidFlowZ,
+                tintIndex, shadeFactors, mediumTypeId, mediumAmount, fluidFlowX, fluidFlowZ,
                 fluidOverlay, fluidHeights
         );
     }
@@ -609,12 +609,12 @@ public final class SectionRenderTraceSelfTest {
         return new int[]{base, 0, 0, base + 1, 0, 0, base + 1, 1, 0, base, 1, 0};
     }
 
-    private static SectionVoxelSnapshot snapshot(SectionKey key, int blockStateId, int fluidAmount) {
+    private static SectionVoxelSnapshot snapshot(SectionKey key, int voxelTypeId, int mediumAmount) {
         int[] blockStates = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        blockStates[0] = blockStateId;
-        fluids[0] = (byte) fluidAmount;
-        return new SectionVoxelSnapshot(key, blockStates, fluids, blockStateId == 0 && fluidAmount == 0, fluidAmount > 0);
+        blockStates[0] = voxelTypeId;
+        fluids[0] = (byte) mediumAmount;
+        return new SectionVoxelSnapshot(key, blockStates, fluids, voxelTypeId == 0 && mediumAmount == 0, mediumAmount > 0);
     }
 
     private static SectionVoxelSnapshot fullSnapshot(

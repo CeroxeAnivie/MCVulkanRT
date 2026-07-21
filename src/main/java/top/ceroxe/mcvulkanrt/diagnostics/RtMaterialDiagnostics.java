@@ -462,7 +462,7 @@ public final class RtMaterialDiagnostics {
     }
 
     public static void blockFaceTextureResolved(
-            int blockStateId,
+            int voxelTypeId,
             int direction,
             String source,
             int textureId,
@@ -479,7 +479,7 @@ public final class RtMaterialDiagnostics {
                 "blockFaceTextureResolved", sequence, false
         );
         if (event != null) {
-            event.blockStateId = blockStateId;
+            event.voxelTypeId = voxelTypeId;
             event.direction = direction;
             event.source = source;
             event.textureId = textureId;
@@ -491,17 +491,17 @@ public final class RtMaterialDiagnostics {
         }
         if (shouldLog(sequence)) {
             logInfo(
-                    "rt material block face texture resolved: sequence={}, blockStateId={}, direction={}, source={}, textureId={}, tinted={}, tintIndex={}, alphaCutout={}, shade={}",
-                    sequence, blockStateId, direction, source, textureId, tinted, tintIndex, alphaCutout, shade
+                    "rt material block face texture resolved: sequence={}, voxelTypeId={}, direction={}, source={}, textureId={}, tinted={}, tintIndex={}, alphaCutout={}, shade={}",
+                    sequence, voxelTypeId, direction, source, textureId, tinted, tintIndex, alphaCutout, shade
             );
         }
         maybeLogSummary();
     }
 
     public static void fluidTextureResolved(
-            int blockStateId,
+            int voxelTypeId,
             int direction,
-            int fluidAmount,
+            int mediumAmount,
             boolean flowingSurface,
             boolean overlaySide,
             String source,
@@ -517,9 +517,9 @@ public final class RtMaterialDiagnostics {
                 "fluidTextureResolved", sequence, false
         );
         if (event != null) {
-            event.blockStateId = blockStateId;
+            event.voxelTypeId = voxelTypeId;
             event.direction = direction;
-            event.fluidAmount = fluidAmount;
+            event.mediumAmount = mediumAmount;
             event.flowingSurface = flowingSurface;
             event.overlaySide = overlaySide;
             event.source = source;
@@ -530,15 +530,15 @@ public final class RtMaterialDiagnostics {
         }
         if (shouldLog(sequence)) {
             logInfo(
-                    "rt material fluid texture resolved: sequence={}, blockStateId={}, direction={}, fluidAmount={}, flowingSurface={}, overlaySide={}, source={}, textureId={}, tinted={}, alphaCutout={}",
-                    sequence, blockStateId, direction, fluidAmount, flowingSurface, overlaySide, source, textureId, tinted, alphaCutout
+                    "rt material fluid texture resolved: sequence={}, voxelTypeId={}, direction={}, mediumAmount={}, flowingSurface={}, overlaySide={}, source={}, textureId={}, tinted={}, alphaCutout={}",
+                    sequence, voxelTypeId, direction, mediumAmount, flowingSurface, overlaySide, source, textureId, tinted, alphaCutout
             );
         }
         maybeLogSummary();
     }
 
     public static void modelQuadsResolved(
-            int blockStateId,
+            int voxelTypeId,
             String source,
             int partCount,
             int directionalQuads,
@@ -554,7 +554,7 @@ public final class RtMaterialDiagnostics {
                 "modelQuadsResolved", sequence, false
         );
         if (event != null) {
-            event.blockStateId = blockStateId;
+            event.voxelTypeId = voxelTypeId;
             event.source = source;
             event.partCount = partCount;
             event.directionalQuads = directionalQuads;
@@ -565,8 +565,8 @@ public final class RtMaterialDiagnostics {
         }
         if (shouldLog(sequence)) {
             logInfo(
-                    "rt material model quads resolved: sequence={}, blockStateId={}, source={}, parts={}, directionalQuads={}, unculledQuads={}, simpleCube={}, usesBakedGeometry={}",
-                    sequence, blockStateId, source, partCount, directionalQuads, unculledQuads, simpleCube, usesBakedGeometry
+                    "rt material model quads resolved: sequence={}, voxelTypeId={}, source={}, parts={}, directionalQuads={}, unculledQuads={}, simpleCube={}, usesBakedGeometry={}",
+                    sequence, voxelTypeId, source, partCount, directionalQuads, unculledQuads, simpleCube, usesBakedGeometry
             );
         }
         maybeLogSummary();

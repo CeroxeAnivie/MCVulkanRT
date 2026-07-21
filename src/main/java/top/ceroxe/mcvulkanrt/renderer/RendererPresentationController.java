@@ -297,8 +297,8 @@ final class RendererPresentationController {
         RendererFrameState frameState = updateLoop.latestFrameState();
         RtSceneCausalityRecorder.recordFrame(
                 success
-                        ? RtSceneCausalityRecorder.MINECRAFT_TAKEOVER_ACCEPTED
-                        : RtSceneCausalityRecorder.MINECRAFT_TAKEOVER_REJECTED,
+                        ? RtSceneCausalityRecorder.HOST_TAKEOVER_ACCEPTED
+                        : RtSceneCausalityRecorder.HOST_TAKEOVER_REJECTED,
                 frameState.valid() ? frameState.sequence() : -1L,
                 ownership.acceptedFrameCount(),
                 acceptedFrames.get(),

@@ -14,7 +14,7 @@ import java.util.Objects;
 /**
  * Builds a bounded directional-depth proxy for one FarField admission cell.
  *
- * <p>Each source face votes into an orthographic bucket for its vanilla face
+ * <p>Each source face votes into an orthographic bucket for its sourceEngine face
  * direction. The outermost face wins and is expanded to the bucket footprint.
  * This preserves terrain/building silhouettes from all six directions while
  * keeping proxy complexity independent of the number of source triangles. Face

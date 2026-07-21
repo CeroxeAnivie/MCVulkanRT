@@ -44,8 +44,8 @@ public record SectionRenderTrace(
     public static SectionRenderTrace rt(SectionTriangleMesh mesh, long contentRevision) {
         Objects.requireNonNull(mesh, "mesh");
         short[] positions = mesh.vertexPositions();
-        int[] blockStates = mesh.faceBlockStateIds();
-        byte[] fluidAmounts = mesh.faceFluidAmounts();
+        int[] blockStates = mesh.faceVoxelStateIds();
+        byte[] mediumAmounts = mesh.faceFluidAmounts();
         int[] textures = mesh.faceTextureIds();
         byte[] renderLayers = mesh.faceRenderLayers();
         byte[] directions = mesh.faceDirections();
@@ -93,13 +93,13 @@ public record SectionRenderTrace(
                     Byte.toUnsignedInt(directions[face]),
                     semantic(mesh.faceTintIndex(face), SectionTriangleMesh.UNKNOWN_TINT_INDEX),
                     new int[]{
-                            VanillaQuadLighting.shadeByte(light0[face]),
-                            VanillaQuadLighting.shadeByte(light1[face]),
-                            VanillaQuadLighting.shadeByte(light2[face]),
-                            VanillaQuadLighting.shadeByte(light3[face])
+                            PackedVoxelLighting.shadeByte(light0[face]),
+                            PackedVoxelLighting.shadeByte(light1[face]),
+                            PackedVoxelLighting.shadeByte(light2[face]),
+                            PackedVoxelLighting.shadeByte(light3[face])
                     },
                     semantic(mesh.faceFluidTypeId(face), SectionTriangleMesh.UNKNOWN_FLUID_TYPE_ID),
-                    Byte.toUnsignedInt(fluidAmounts[face]),
+                    Byte.toUnsignedInt(mediumAmounts[face]),
                     mesh.faceFluidFlowX(face),
                     mesh.faceFluidFlowZ(face),
                     semantic(mesh.faceFluidOverlay(face), SectionTriangleMesh.UNKNOWN_FLUID_OVERLAY),
@@ -157,10 +157,10 @@ public record SectionRenderTrace(
                 ? SectionVoxelSnapshot.mapColorRgb(packedMapColorAndLight)
                 : 0x00ff_ffff;
         return new int[]{
-                shadeArgb(baseRgb, VanillaQuadLighting.shadeByte(lighting0)),
-                shadeArgb(baseRgb, VanillaQuadLighting.shadeByte(lighting1)),
-                shadeArgb(baseRgb, VanillaQuadLighting.shadeByte(lighting2)),
-                shadeArgb(baseRgb, VanillaQuadLighting.shadeByte(lighting3))
+                shadeArgb(baseRgb, PackedVoxelLighting.shadeByte(lighting0)),
+                shadeArgb(baseRgb, PackedVoxelLighting.shadeByte(lighting1)),
+                shadeArgb(baseRgb, PackedVoxelLighting.shadeByte(lighting2)),
+                shadeArgb(baseRgb, PackedVoxelLighting.shadeByte(lighting3))
         };
     }
 
@@ -173,8 +173,8 @@ public record SectionRenderTrace(
 
     /** Converts the RT packed smooth-light/AO word into Vanilla UV2 light coordinates. */
     static int canonicalLightCoords(int packedVertexLighting) {
-        int block = VanillaQuadLighting.smoothBlock(packedVertexLighting) & 0xFF;
-        int sky = VanillaQuadLighting.smoothSky(packedVertexLighting) & 0xFF;
+        int block = PackedVoxelLighting.smoothBlock(packedVertexLighting) & 0xFF;
+        int sky = PackedVoxelLighting.smoothSky(packedVertexLighting) & 0xFF;
         return block | (sky << 16);
     }
 
@@ -187,7 +187,7 @@ public record SectionRenderTrace(
     /** One clockwise quad in section-local fixed-point coordinates. */
     public record Quad(
             int layer,
-            int blockStateId,
+            int voxelTypeId,
             int textureId,
             int materialFlags,
             int[] positions,
@@ -199,8 +199,8 @@ public record SectionRenderTrace(
             int faceDirection,
             int tintIndex,
             int[] shadeFactors,
-            int fluidTypeId,
-            int fluidAmount,
+            int mediumTypeId,
+            int mediumAmount,
             int fluidFlowX,
             int fluidFlowZ,
             int fluidOverlay,
@@ -225,10 +225,10 @@ public record SectionRenderTrace(
                 throw new IllegalArgumentException("tintIndex must be non-negative, NO_TINT, or UNKNOWN");
             }
             validateKnownRange(shadeFactors, 0, 255, "shadeFactors");
-            if (fluidTypeId != UNKNOWN && fluidTypeId < 0) {
-                throw new IllegalArgumentException("fluidTypeId must be non-negative or UNKNOWN");
+            if (mediumTypeId != UNKNOWN && mediumTypeId < 0) {
+                throw new IllegalArgumentException("mediumTypeId must be non-negative or UNKNOWN");
             }
-            validateKnownRange(fluidAmount, 0, 255, "fluidAmount");
+            validateKnownRange(mediumAmount, 0, 255, "mediumAmount");
             validateKnownRange(fluidFlowX, Byte.MIN_VALUE, Byte.MAX_VALUE, "fluidFlowX");
             validateKnownRange(fluidFlowZ, Byte.MIN_VALUE, Byte.MAX_VALUE, "fluidFlowZ");
             if (fluidOverlay != UNKNOWN && fluidOverlay != 0 && fluidOverlay != 1) {
@@ -239,7 +239,7 @@ public record SectionRenderTrace(
 
         public Quad(
                 int layer,
-                int blockStateId,
+                int voxelTypeId,
                 int textureId,
                 int materialFlags,
                 int[] positions,
@@ -251,7 +251,7 @@ public record SectionRenderTrace(
                 int faceDirection
         ) {
             this(
-                    layer, blockStateId, textureId, materialFlags, positions, normalOct16,
+                    layer, voxelTypeId, textureId, materialFlags, positions, normalOct16,
                     uv0, colors, lightmaps, sourceBlockIndex, faceDirection,
                     UNKNOWN, unknown(4), UNKNOWN, UNKNOWN, UNKNOWN, UNKNOWN, UNKNOWN, unknown(4)
             );
@@ -259,7 +259,7 @@ public record SectionRenderTrace(
 
         public Quad(
                 int layer,
-                int blockStateId,
+                int voxelTypeId,
                 int textureId,
                 int materialFlags,
                 int[] positions,
@@ -269,14 +269,14 @@ public record SectionRenderTrace(
                 int[] lightmaps
         ) {
             this(
-                    layer, blockStateId, textureId, materialFlags, positions, normalOct16,
+                    layer, voxelTypeId, textureId, materialFlags, positions, normalOct16,
                     uv0, colors, lightmaps, UNKNOWN, UNKNOWN
             );
         }
 
         public Quad(
                 int layer,
-                int blockStateId,
+                int voxelTypeId,
                 int textureId,
                 int materialFlags,
                 int[] positions,
@@ -284,7 +284,7 @@ public record SectionRenderTrace(
                 int[] colors,
                 int[] lightmaps
         ) {
-            this(layer, blockStateId, textureId, materialFlags, positions,
+            this(layer, voxelTypeId, textureId, materialFlags, positions,
                     SectionTraceNormal.fromFixedPositions(positions), uv0, colors, lightmaps, UNKNOWN, UNKNOWN);
         }
 

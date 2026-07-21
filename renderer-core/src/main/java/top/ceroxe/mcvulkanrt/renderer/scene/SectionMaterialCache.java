@@ -353,7 +353,7 @@ public final class SectionMaterialCache {
                 sections++;
                 int[] runPaletteIndices = encoded.runPaletteIndices();
                 int[] runLengths = encoded.runLengths();
-                byte[] fluidPalette = encoded.fluidAmountPalette();
+                byte[] fluidPalette = encoded.mediumAmountPalette();
                 int[] mapColorPalette = encoded.mapColorPalette();
                 byte[] lightPalette = encoded.lightEmissionPalette();
                 byte[] flagPalette = encoded.materialFlagPalette();
@@ -373,7 +373,7 @@ public final class SectionMaterialCache {
                 sections++;
                 for (int index = 0; index < SectionVoxelSnapshot.BLOCKS_PER_SECTION; index++) {
                     addRepeatedBlock(
-                            snapshot.fluidAmountAtLinearIndex(index),
+                            snapshot.mediumAmountAtLinearIndex(index),
                             snapshot.mapColorAtLinearIndex(index),
                             snapshot.lightEmissionAtLinearIndex(index),
                             snapshot.materialFlagsAtLinearIndex(index),
@@ -383,7 +383,7 @@ public final class SectionMaterialCache {
             }
 
             private void addRepeatedBlock(
-                    int fluidAmount,
+                    int mediumAmount,
                     int mapColor,
                     int lightEmission,
                     int materialFlags,
@@ -393,7 +393,7 @@ public final class SectionMaterialCache {
                     throw new IllegalArgumentException("material fact run length must be positive");
                 }
                 blocks += count;
-                boolean visible = (materialFlags & SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE) != 0 || fluidAmount > 0;
+                boolean visible = (materialFlags & SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE) != 0 || mediumAmount > 0;
                 if (visible) {
                     visibleBlocks += count;
                     if (mapColor == SectionVoxelSnapshot.NO_MAP_COLOR) {
@@ -403,7 +403,7 @@ public final class SectionMaterialCache {
                 if ((materialFlags & SectionVoxelSnapshot.FLAG_AIR) != 0) {
                     airBlocks += count;
                 }
-                if ((materialFlags & SectionVoxelSnapshot.FLAG_LIQUID) != 0 || fluidAmount > 0) {
+                if ((materialFlags & SectionVoxelSnapshot.FLAG_LIQUID) != 0 || mediumAmount > 0) {
                     fluidBlocks += count;
                 }
                 if (lightEmission > 0) {

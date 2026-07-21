@@ -18,7 +18,7 @@ import java.util.function.Supplier;
  * Renderer-owned material texture store consumed by the RT closest-hit path.
  *
  * <p>This package owns stable texture ids, immutable snapshots, animation revisions
- * and dirty pixel segments. Minecraft atlas and model inspection belongs to
+ * and dirty pixel segments. host atlas and model inspection belongs to
  * {@code bridge.material}; it may register immutable texture facts here but may
  * never leak client objects into this store.</p>
  */
@@ -143,7 +143,7 @@ public final class RtTextureCatalog {
     }
 
     /**
-     * Installs the Minecraft-facing extractor.  The extractor may observe
+     * Installs the host-facing extractor.  The extractor may observe
      * client objects while producing these facts, but every returned value is
      * renderer-owned and therefore safe for scene and Vulkan consumers.
      */
@@ -151,19 +151,19 @@ public final class RtTextureCatalog {
         materialFactResolver = Objects.requireNonNull(resolver, "resolver");
     }
 
-    public static FaceTexture resolveFaceTexture(int blockStateId, FaceDirection direction) {
-        return materialFactResolver.resolveFaceTexture(blockStateId, Objects.requireNonNull(direction, "direction"));
+    public static FaceTexture resolveFaceTexture(int voxelTypeId, FaceDirection direction) {
+        return materialFactResolver.resolveFaceTexture(voxelTypeId, Objects.requireNonNull(direction, "direction"));
     }
 
     public static FaceTexture resolveFaceTexture(
-            int blockStateId,
+            int voxelTypeId,
             FaceDirection direction,
             int worldX,
             int worldY,
             int worldZ
     ) {
         return materialFactResolver.resolveFaceTexture(
-                blockStateId,
+                voxelTypeId,
                 Objects.requireNonNull(direction, "direction"),
                 worldX,
                 worldY,
@@ -172,68 +172,68 @@ public final class RtTextureCatalog {
     }
 
     public static FaceTexture resolveFluidTexture(
-            int blockStateId,
+            int voxelTypeId,
             FaceDirection direction,
-            int fluidAmount,
+            int mediumAmount,
             boolean flowingSurface,
             boolean overlaySide
     ) {
         return materialFactResolver.resolveFluidTexture(
-                blockStateId,
+                voxelTypeId,
                 Objects.requireNonNull(direction, "direction"),
-                fluidAmount,
+                mediumAmount,
                 flowingSurface,
                 overlaySide
         );
     }
 
-    public static ModelQuads resolveModelQuads(int blockStateId) {
-        return materialFactResolver.resolveModelQuads(blockStateId);
+    public static ModelQuads resolveModelQuads(int voxelTypeId) {
+        return materialFactResolver.resolveModelQuads(voxelTypeId);
     }
 
-    public static ModelQuads resolveModelQuads(int blockStateId, int worldX, int worldY, int worldZ) {
-        return materialFactResolver.resolveModelQuads(blockStateId, worldX, worldY, worldZ);
+    public static ModelQuads resolveModelQuads(int voxelTypeId, int worldX, int worldY, int worldZ) {
+        return materialFactResolver.resolveModelQuads(voxelTypeId, worldX, worldY, worldZ);
     }
 
     public interface MaterialFactResolver {
-        FaceTexture resolveFaceTexture(int blockStateId, FaceDirection direction);
+        FaceTexture resolveFaceTexture(int voxelTypeId, FaceDirection direction);
 
         default FaceTexture resolveFaceTexture(
-                int blockStateId,
+                int voxelTypeId,
                 FaceDirection direction,
                 int worldX,
                 int worldY,
                 int worldZ
         ) {
-            return resolveFaceTexture(blockStateId, direction);
+            return resolveFaceTexture(voxelTypeId, direction);
         }
 
         FaceTexture resolveFluidTexture(
-                int blockStateId,
+                int voxelTypeId,
                 FaceDirection direction,
-                int fluidAmount,
+                int mediumAmount,
                 boolean flowingSurface,
                 boolean overlaySide
         );
 
-        ModelQuads resolveModelQuads(int blockStateId);
+        ModelQuads resolveModelQuads(int voxelTypeId);
 
-        default ModelQuads resolveModelQuads(int blockStateId, int worldX, int worldY, int worldZ) {
-            return resolveModelQuads(blockStateId);
+        default ModelQuads resolveModelQuads(int voxelTypeId, int worldX, int worldY, int worldZ) {
+            return resolveModelQuads(voxelTypeId);
         }
 
         static MaterialFactResolver missing() {
             return new MaterialFactResolver() {
                 @Override
-                public FaceTexture resolveFaceTexture(int blockStateId, FaceDirection direction) {
+                public FaceTexture resolveFaceTexture(int voxelTypeId, FaceDirection direction) {
                     return FaceTexture.missing();
                 }
 
                 @Override
                 public FaceTexture resolveFluidTexture(
-                        int blockStateId,
+                        int voxelTypeId,
                         FaceDirection direction,
-                        int fluidAmount,
+                        int mediumAmount,
                         boolean flowingSurface,
                         boolean overlaySide
                 ) {
@@ -241,7 +241,7 @@ public final class RtTextureCatalog {
                 }
 
                 @Override
-                public ModelQuads resolveModelQuads(int blockStateId) {
+                public ModelQuads resolveModelQuads(int voxelTypeId) {
                     return ModelQuads.generatedFaceFallback();
                 }
             };

@@ -480,12 +480,12 @@ public final class RtNativeGpuThroughputSelfTest {
             int textureId = fire
                     ? textures.textureId((phase & 1) == 0 ? FIRE_TEXTURE_A : FIRE_TEXTURE_B)
                     : (cutout ? textures.textureId(CUTOUT_TEXTURE) : 0);
-            int fluidAmount = liquid ? 4 + Math.floorMod(phase, 5) : 0;
+            int mediumAmount = liquid ? 4 + Math.floorMod(phase, 5) : 0;
             int lightEmission = fire ? 15 : 0;
             int rgb = pressureMapColor(pattern, phase, liquid, fire);
             return sectionQuad(
                     key,
-                    fluidAmount,
+                    mediumAmount,
                     liquid,
                     cutout,
                     textureId,
@@ -604,18 +604,18 @@ public final class RtNativeGpuThroughputSelfTest {
 
     private static SectionTriangleMesh sectionQuad(
             SectionKey key,
-            int fluidAmount,
+            int mediumAmount,
             boolean liquid,
             boolean alphaCutout,
             int textureId,
             int packedMapColorAndLight
     ) {
-        return sectionQuad(key, fluidAmount, liquid, alphaCutout, textureId, 0, packedMapColorAndLight);
+        return sectionQuad(key, mediumAmount, liquid, alphaCutout, textureId, 0, packedMapColorAndLight);
     }
 
     private static SectionTriangleMesh sectionQuad(
             SectionKey key,
-            int fluidAmount,
+            int mediumAmount,
             boolean liquid,
             boolean alphaCutout,
             int textureId,
@@ -623,7 +623,7 @@ public final class RtNativeGpuThroughputSelfTest {
             int packedMapColorAndLight
     ) {
         int flags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
         if (liquid) {
             flags |= SectionVoxelSnapshot.FLAG_LIQUID;
         }
@@ -637,7 +637,7 @@ public final class RtNativeGpuThroughputSelfTest {
                 },
                 new int[]{0, 1, 2, 0, 2, 3},
                 new int[]{BLOCK_STATE_ID},
-                new byte[]{(byte) fluidAmount},
+                new byte[]{(byte) mediumAmount},
                 new byte[]{(byte) FaceDirection.POSITIVE_Z.ordinal()},
                 new int[]{packedMapColorAndLight},
                 new byte[]{(byte) lightEmission},
@@ -674,7 +674,7 @@ public final class RtNativeGpuThroughputSelfTest {
         ));
         Arrays.fill(emissions, (byte) (fire ? 15 : 0));
         int blockFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN
                 | (liquid ? SectionVoxelSnapshot.FLAG_LIQUID : 0);
         Arrays.fill(flags, (byte) blockFlags);
         return new SectionVoxelSnapshot(key, ids, fluids, mapColors, emissions, flags, false, false);

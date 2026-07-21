@@ -11,10 +11,10 @@ import org.lwjgl.vulkan.VkSubmitInfo2;
 import java.util.Objects;
 
 /**
- * Owns Vulkan's host-synchronization contract for borrowed Minecraft queues.
+ * Owns Vulkan's host-synchronization contract for borrowed host queues.
  *
  * <p>{@code VkQueue} commands require external synchronization even when the
- * command buffers and fences are otherwise independent. Minecraft submits its
+ * command buffers and fences are otherwise independent. host submits its
  * frame timeline on the render thread while section BLAS work may submit from
  * an RT worker. Both paths therefore have to resolve the same queue handle to
  * the same monitor. Keeping that identity here prevents each subsystem from

@@ -44,7 +44,7 @@ import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractor;
 import top.ceroxe.mcvulkanrt.diagnostics.SmokeCameraRaycastProbe;
 import top.ceroxe.mcvulkanrt.diagnostics.SmokeRtRayCoverageProbe;
 import top.ceroxe.mcvulkanrt.renderer.CameraRayMath;
-import top.ceroxe.mcvulkanrt.renderer.CameraFluidMedium;
+import top.ceroxe.mcvulkanrt.renderer.CameraMedium;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftEnvironmentSceneAdapter;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.MinecraftRenderFrameTiming;
@@ -64,7 +64,6 @@ import top.ceroxe.mcvulkanrt.renderer.diagnostics.RtSceneCausalityRecorder;
 import top.ceroxe.mcvulkanrt.renderer.SectionLifecycleFlightRecorder;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverBridgeTelemetry;
 import top.ceroxe.mcvulkanrt.renderer.diagnostics.RtTakeoverTimeline;
-import top.ceroxe.mcvulkanrt.renderer.VanillaLightmapState;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
@@ -911,7 +910,7 @@ class RenderObservationRuntime {
         for (SectionKey key : nextVisibleKeys) {
             if (!previousVisibleSectionKeys.contains(key)) {
                 RtSceneCausalityRecorder.recordSection(
-                        RtSceneCausalityRecorder.MC_VISIBLE,
+                        RtSceneCausalityRecorder.HOST_VISIBLE,
                         key,
                         -1L,
                         -1L,
@@ -1342,7 +1341,7 @@ class RenderObservationRuntime {
                 }
                 SectionLifecycleFlightRecorder.record(
                         SectionLifecycleFlightRecorder.STAGE_SOURCE_CAPTURED,
-                        SectionLifecycleFlightRecorder.SOURCE_VANILLA_COMPILE,
+                        SectionLifecycleFlightRecorder.SOURCE_HOST_COMPILE,
                         SectionLifecycleFlightRecorder.OUTCOME_ACCEPTED,
                         snapshot, -1L, -1L, -1L, 0,
                         COMPILED_SECTION_SNAPSHOT_INBOX.pendingSnapshots(), snapshot.primitivePayloadBytes()
@@ -1360,7 +1359,7 @@ class RenderObservationRuntime {
                         published
                                 ? SectionLifecycleFlightRecorder.STAGE_SOURCE_PUBLISHED
                                 : SectionLifecycleFlightRecorder.STAGE_SOURCE_REJECTED,
-                        SectionLifecycleFlightRecorder.SOURCE_VANILLA_COMPILE,
+                        SectionLifecycleFlightRecorder.SOURCE_HOST_COMPILE,
                         published
                                 ? SectionLifecycleFlightRecorder.OUTCOME_ACCEPTED
                                 : SectionLifecycleFlightRecorder.OUTCOME_STALE,

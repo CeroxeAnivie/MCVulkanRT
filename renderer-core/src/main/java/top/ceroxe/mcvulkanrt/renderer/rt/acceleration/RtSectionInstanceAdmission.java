@@ -255,7 +255,7 @@ public final class RtSectionInstanceAdmission {
             /*
              * UE5 GPUScene keeps persistent primitives resident and treats view
              * relevance as a consumer-side selection. Rebuilding the TLAS from
-             * Minecraft's rotating frustum when every resident section already
+             * host's rotating frustum when every resident section already
              * fits the Base budget turns camera motion into topology churn.
              * Keep the complete resident set in stable section order; only real
              * section residency changes may alter this compact TLAS.
@@ -269,7 +269,7 @@ public final class RtSectionInstanceAdmission {
         if (persistentResidentCoverage && residentSections.size() <= baseCapacity) {
             /*
              * GPUScene keeps persistent primitive identities independent from
-             * per-view relevance. While Minecraft's complete resident section
+             * per-view relevance. While host's complete resident section
              * set fits the exact BLAS/TLAS capacity, making Base membership a
              * function of the rotating frustum needlessly converts camera motion
              * into FarField topology churn. Admit every completed exact BLAS in
@@ -529,7 +529,7 @@ public final class RtSectionInstanceAdmission {
                 && first.cameraSectionZ() == second.cameraSectionZ()
                 /*
                  * Persistent coverage ranks the renderer-owned resident
-                 * membership, never Minecraft's rotating raster render list.
+                 * membership, never host's rotating raster render list.
                  * Keeping that list in this key made yaw-only updates rebuild
                  * an identical Base/FarField plan and allocate its complete
                  * Set/sort graph. Legacy view-owned admission still needs the
@@ -907,7 +907,7 @@ public final class RtSectionInstanceAdmission {
              * JFR proved the old HashSet<SectionKey> validation allocated a
              * HashMap node per section on the ACTIVE path.  Keep the same
              * duplicate/overlap invariant, but validate packed section
-             * coordinates: the admission boundary cares about Minecraft's
+             * coordinates: the admission boundary cares about host's
              * section identity, not record-object allocation.
              */
             int expectedSize = coveredSectionCount(baseSections, farFieldCells);

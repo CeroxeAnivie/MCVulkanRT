@@ -3,16 +3,16 @@ package top.ceroxe.mcvulkanrt.renderer.scene;
 import java.util.Objects;
 
 /**
- * CPU-side copy of Minecraft 26.2 BlockModelLighter/LightCoordsUtil semantics
+ * CPU-side copy of host 26.2 BlockModelLighter/LightCoordsUtil semantics
  * for the renderer-owned section mesh path.
  *
- * <p>The RT shader cannot reproduce vanilla smooth lighting if the material
- * table only carries one light value per face. Minecraft computes four vertex
+ * <p>The RT shader cannot reproduce sourceEngine smooth lighting if the material
+ * table only carries one light value per face. host computes four vertex
  * light coordinates and four AO shade values before the vertex reaches the GPU;
  * this class bakes that same per-vertex contract into an engine-neutral packed
  * word so closest-hit can interpolate it exactly like a rasterized quad.</p>
  */
-public final class VanillaQuadLighting {
+public final class PackedVoxelLighting {
     public static final int VERTICES_PER_QUAD = 4;
     public static final int SMOOTH_LIGHT_MAX = 240;
 
@@ -27,7 +27,7 @@ public final class VanillaQuadLighting {
     private static final int[] REMAP_WEST = {3, 0, 1, 2};
     private static final int[] REMAP_EAST = {1, 2, 3, 0};
 
-    private VanillaQuadLighting() {
+    private PackedVoxelLighting() {
     }
 
     public static int packVertex(int smoothBlock, int smoothSky, float shade) {
@@ -66,7 +66,7 @@ public final class VanillaQuadLighting {
     }
 
     /**
-     * Matches {@code ARGB.scaleRGB(float)} exactly. Vanilla narrows the scaled
+     * Matches {@code ARGB.scaleRGB(float)} exactly. sourceEngine narrows the scaled
      * channel with a Java float-to-int conversion, which truncates toward zero;
      * rounding here changes a downward face from 127 to 128 and therefore makes
      * the RT vertex payload observably different before any shader runs.
@@ -261,7 +261,7 @@ public final class VanillaQuadLighting {
                 baseX + corner3.stepX(), baseY + corner3.stepY(), baseZ + corner3.stepZ()), source);
 
         long translucentAir = packLightSample(0, 0, 255, SectionVoxelSnapshot.FLAG_AIR
-                | SectionVoxelSnapshot.FLAG_VANILLA_AO_TRANSLUCENT);
+                | SectionVoxelSnapshot.FLAG_AO_TRANSLUCENT);
         boolean translucent0 = packedAoTranslucent(packedSampleOrDefault(sampler.sample(
                 baseX + corner0.stepX() + direction.stepX(),
                 baseY + corner0.stepY() + direction.stepY(),
@@ -337,7 +337,7 @@ public final class VanillaQuadLighting {
          * Keep the packed hot path bit-identical to LightSample.shade() and
          * averageShade(). Reassociating this as an integer sum followed by one
          * division is mathematically equivalent, but can round one ULP higher;
-         * Vanilla's final float-to-int truncation then exposes a one-byte seam.
+         * sourceEngine's final float-to-int truncation then exposes a one-byte seam.
          */
         return (((a >>> 16) & 0xFFL) / 255.0F
                 + ((b >>> 16) & 0xFFL) / 255.0F
@@ -346,7 +346,7 @@ public final class VanillaQuadLighting {
     }
 
     private static boolean packedAoTranslucent(long sample) {
-        return (((int) (sample >>> 24)) & SectionVoxelSnapshot.FLAG_VANILLA_AO_TRANSLUCENT) != 0;
+        return (((int) (sample >>> 24)) & SectionVoxelSnapshot.FLAG_AO_TRANSLUCENT) != 0;
     }
 
     private static FaceDirection corner(FaceDirection direction, int index) {
@@ -516,7 +516,7 @@ public final class VanillaQuadLighting {
 
     public record LightSample(int compactLight, int lightEmission, int shadeByte, int materialFlags) {
         public static final LightSample TRANSLUCENT_AIR = new LightSample(0, 0, 255, SectionVoxelSnapshot.FLAG_AIR
-                | SectionVoxelSnapshot.FLAG_VANILLA_AO_TRANSLUCENT);
+                | SectionVoxelSnapshot.FLAG_AO_TRANSLUCENT);
 
         public LightSample {
             compactLight &= 0xFF;
@@ -534,7 +534,7 @@ public final class VanillaQuadLighting {
         }
 
         public boolean aoTranslucent() {
-            return (materialFlags & SectionVoxelSnapshot.FLAG_VANILLA_AO_TRANSLUCENT) != 0;
+            return (materialFlags & SectionVoxelSnapshot.FLAG_AO_TRANSLUCENT) != 0;
         }
     }
 }

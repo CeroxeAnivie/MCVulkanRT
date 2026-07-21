@@ -1111,7 +1111,7 @@ public final class RtNativeFluidSceneSelfTest {
         Arrays.fill(ids, fluidPresent ? WATER_BLOCK_STATE_ID : SOLID_BLOCK_STATE_ID);
         Arrays.fill(mapColors, fluidPresent ? 0x2A6FDB : 0xB46430);
         byte materialFlags = (byte) (SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
-                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
+                | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN
                 | (fluidPresent
                         ? SectionVoxelSnapshot.FLAG_LIQUID
                         : SectionVoxelSnapshot.FLAG_OCCLUDES_NEIGHBORS));
@@ -1157,18 +1157,18 @@ public final class RtNativeFluidSceneSelfTest {
             maxSectionFaces = Math.max(maxSectionFaces, geometry.faceCount());
 
             for (top.ceroxe.mcvulkanrt.renderer.scene.SectionFace face : geometry.faces()) {
-                if (isWaterloggedPlantState(face.blockStateId())) {
+                if (isWaterloggedPlantState(face.voxelTypeId())) {
                     plantFaces++;
                     require(
-                            face.fluidAmount() == 0
+                            face.mediumAmount() == 0
                                     && (face.materialFlags() & SectionVoxelSnapshot.FLAG_LIQUID) == 0,
                             "waterlogged stress leaked fluid material into plant face"
                                     + ", section=" + key
                                     + ", face=" + face
                     );
                 }
-                if (face.blockStateId() == WATER_BLOCK_STATE_ID
-                        && face.fluidAmount() == FULL_FLUID_AMOUNT
+                if (face.voxelTypeId() == WATER_BLOCK_STATE_ID
+                        && face.mediumAmount() == FULL_FLUID_AMOUNT
                         && face.direction() == FaceDirection.POSITIVE_Y
                         && (face.materialFlags() & SectionVoxelSnapshot.FLAG_LIQUID) != 0) {
                     fluidTopFaces++;
@@ -1176,7 +1176,7 @@ public final class RtNativeFluidSceneSelfTest {
             }
 
             SectionTriangleMesh mesh = meshBuilder.build(geometry);
-            int[] blockIds = mesh.faceBlockStateIds();
+            int[] blockIds = mesh.faceVoxelStateIds();
             byte[] fluids = mesh.faceFluidAmounts();
             byte[] flags = mesh.faceMaterialFlags();
             for (int face = 0; face < mesh.faceCount(); face++) {
@@ -1236,7 +1236,7 @@ public final class RtNativeFluidSceneSelfTest {
             maxSectionFaces = Math.max(maxSectionFaces, geometry.faceCount());
             maxMeshFaces = Math.max(maxMeshFaces, mesh.faceCount());
 
-            require(encoded.fluidTypeIdAt(0, 0, 0) == WATER_FLUID_TYPE_ID,
+            require(encoded.mediumTypeIdAt(0, 0, 0) == WATER_FLUID_TYPE_ID,
                     "fluid family stress lost fluid type id through palette/RLE");
             require(geometry.faceCount() < 1_600,
                     "fluid family stress generated pathological internal same-fluid faces"
@@ -1332,16 +1332,16 @@ public final class RtNativeFluidSceneSelfTest {
         return geometry.faces()
                 .stream()
                 .filter(face -> face.direction() == FaceDirection.POSITIVE_Y)
-                .filter(face -> face.fluidAmount() > 0)
+                .filter(face -> face.mediumAmount() > 0)
                 .findFirst()
                 .orElseThrow(() -> new AssertionError("fluid neighborhood stress top face missing: " + geometry.key()));
     }
 
     private static SectionVoxelSnapshot singleFluidVoxel(SectionKey key, int x, int y, int z, int amount) {
-        int[] blockStateIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        int[] fluidBlockStateIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        int[] fluidTypeIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        byte[] fluidAmounts = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] voxelTypeIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mediumStateIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mediumTypeIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] mediumAmounts = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         int[] fluidMapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
@@ -1349,21 +1349,21 @@ public final class RtNativeFluidSceneSelfTest {
         byte[] shadeBrightnesses = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         Arrays.fill(shadeBrightnesses, (byte) 255);
         int index = SectionVoxelSnapshot.localBlockIndex(x, y, z);
-        blockStateIds[index] = amount == FULL_FLUID_AMOUNT ? WATER_BLOCK_STATE_ID : WATER_FLOWING_BLOCK_STATE_ID;
-        fluidBlockStateIds[index] = blockStateIds[index];
-        fluidTypeIds[index] = WATER_FLUID_TYPE_ID;
-        fluidAmounts[index] = (byte) amount;
+        voxelTypeIds[index] = amount == FULL_FLUID_AMOUNT ? WATER_BLOCK_STATE_ID : WATER_FLOWING_BLOCK_STATE_ID;
+        mediumStateIds[index] = voxelTypeIds[index];
+        mediumTypeIds[index] = WATER_FLUID_TYPE_ID;
+        mediumAmounts[index] = (byte) amount;
         mapColors[index] = SectionVoxelSnapshot.packMapColorAndLight(0x2A6FDB, 15, 0);
         fluidMapColors[index] = mapColors[index];
         materialFlags[index] = SectionVoxelSnapshot.FLAG_LIQUID
-                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
         return new SectionVoxelSnapshot(
                 key,
-                blockStateIds,
-                fluidBlockStateIds,
-                fluidTypeIds,
-                fluidAmounts,
+                voxelTypeIds,
+                mediumStateIds,
+                mediumTypeIds,
+                mediumAmounts,
                 mapColors,
                 fluidMapColors,
                 lightEmissions,
@@ -1375,9 +1375,9 @@ public final class RtNativeFluidSceneSelfTest {
     }
 
     private static SectionVoxelSnapshot waterloggedStressSection(SectionKey key, int sectionOrdinal) {
-        int[] blockStateIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        int[] fluidBlockStateIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        byte[] fluidAmounts = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] voxelTypeIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mediumStateIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] mediumAmounts = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] materialFlags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
@@ -1387,22 +1387,22 @@ public final class RtNativeFluidSceneSelfTest {
                 for (int x = 0; x < SectionVoxelSnapshot.SECTION_SIZE; x++) {
                     int index = SectionVoxelSnapshot.localBlockIndex(x, y, z);
                     if (y < 8) {
-                        blockStateIds[index] = WATER_BLOCK_STATE_ID;
-                        fluidBlockStateIds[index] = WATER_BLOCK_STATE_ID;
-                        fluidAmounts[index] = FULL_FLUID_AMOUNT;
+                        voxelTypeIds[index] = WATER_BLOCK_STATE_ID;
+                        mediumStateIds[index] = WATER_BLOCK_STATE_ID;
+                        mediumAmounts[index] = FULL_FLUID_AMOUNT;
                         materialFlags[index] = SectionVoxelSnapshot.FLAG_LIQUID
-                                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
+                                | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN;
                     } else if (y == 8 && isWaterloggedStressPlant(x, z, sectionOrdinal)) {
-                        blockStateIds[index] = waterloggedPlantStateId(x, z, sectionOrdinal);
-                        fluidBlockStateIds[index] = WATER_BLOCK_STATE_ID;
-                        fluidAmounts[index] = FULL_FLUID_AMOUNT;
+                        voxelTypeIds[index] = waterloggedPlantStateId(x, z, sectionOrdinal);
+                        mediumStateIds[index] = WATER_BLOCK_STATE_ID;
+                        mediumAmounts[index] = FULL_FLUID_AMOUNT;
                         materialFlags[index] = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
-                                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
+                                | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN;
                     } else if (y == 8 && ((x * 31 + z * 17 + sectionOrdinal) & 7) == 0) {
-                        blockStateIds[index] = SOLID_BLOCK_STATE_ID;
+                        voxelTypeIds[index] = SOLID_BLOCK_STATE_ID;
                         materialFlags[index] = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
                                 | SectionVoxelSnapshot.FLAG_OCCLUDES_NEIGHBORS
-                                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
+                                | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN;
                     } else {
                         materialFlags[index] = SectionVoxelSnapshot.FLAG_AIR;
                     }
@@ -1412,9 +1412,9 @@ public final class RtNativeFluidSceneSelfTest {
 
         return new SectionVoxelSnapshot(
                 key,
-                blockStateIds,
-                fluidBlockStateIds,
-                fluidAmounts,
+                voxelTypeIds,
+                mediumStateIds,
+                mediumAmounts,
                 mapColors,
                 lightEmissions,
                 materialFlags,
@@ -1424,10 +1424,10 @@ public final class RtNativeFluidSceneSelfTest {
     }
 
     private static SectionVoxelSnapshot fluidFamilyStressSection(SectionKey key, int sectionOrdinal) {
-        int[] blockStateIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        int[] fluidBlockStateIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        int[] fluidTypeIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        byte[] fluidAmounts = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] voxelTypeIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mediumStateIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] mediumTypeIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        byte[] mediumAmounts = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         int[] mapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         int[] fluidMapColors = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
@@ -1443,15 +1443,15 @@ public final class RtNativeFluidSceneSelfTest {
                             ? WATER_BLOCK_STATE_ID
                             : WATER_FLOWING_BLOCK_STATE_ID;
                     int amount = legacyState == WATER_BLOCK_STATE_ID ? FULL_FLUID_AMOUNT : 2 + ((x + z + sectionOrdinal) & 3);
-                    blockStateIds[index] = legacyState;
-                    fluidBlockStateIds[index] = legacyState;
-                    fluidTypeIds[index] = WATER_FLUID_TYPE_ID;
-                    fluidAmounts[index] = (byte) amount;
+                    voxelTypeIds[index] = legacyState;
+                    mediumStateIds[index] = legacyState;
+                    mediumTypeIds[index] = WATER_FLUID_TYPE_ID;
+                    mediumAmounts[index] = (byte) amount;
                     mapColors[index] = SectionVoxelSnapshot.packMapColorAndLight(0x2A6FDB, 15, 0);
                     fluidMapColors[index] = mapColors[index];
                     materialFlags[index] = SectionVoxelSnapshot.FLAG_LIQUID
-                            | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
-                            | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                            | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN
+                            | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
                 }
             }
         }
@@ -1466,10 +1466,10 @@ public final class RtNativeFluidSceneSelfTest {
 
         return new SectionVoxelSnapshot(
                 key,
-                blockStateIds,
-                fluidBlockStateIds,
-                fluidTypeIds,
-                fluidAmounts,
+                voxelTypeIds,
+                mediumStateIds,
+                mediumTypeIds,
+                mediumAmounts,
                 mapColors,
                 fluidMapColors,
                 lightEmissions,
@@ -1504,8 +1504,8 @@ public final class RtNativeFluidSceneSelfTest {
         return 2_001 + Math.floorMod(x + z + sectionOrdinal, 3);
     }
 
-    private static boolean isWaterloggedPlantState(int blockStateId) {
-        return blockStateId >= 2_001 && blockStateId <= 2_003;
+    private static boolean isWaterloggedPlantState(int voxelTypeId) {
+        return voxelTypeId >= 2_001 && voxelTypeId <= 2_003;
     }
 
     private static List<RtTextureCatalog.TestTexture> testTextures() {
@@ -1963,8 +1963,8 @@ public final class RtNativeFluidSceneSelfTest {
         private final SectionKey key;
         private final List<Short> positions = new ArrayList<>();
         private final List<Integer> indices = new ArrayList<>();
-        private final List<Integer> blockStateIds = new ArrayList<>();
-        private final List<Byte> fluidAmounts = new ArrayList<>();
+        private final List<Integer> voxelTypeIds = new ArrayList<>();
+        private final List<Byte> mediumAmounts = new ArrayList<>();
         private final List<Byte> directions = new ArrayList<>();
         private final List<Integer> mapColors = new ArrayList<>();
         private final List<Byte> lightEmissions = new ArrayList<>();
@@ -2007,7 +2007,7 @@ public final class RtNativeFluidSceneSelfTest {
                 float y1,
                 float z,
                 int textureId,
-                int fluidAmount
+                int mediumAmount
         ) {
             addQuad(
                     new float[]{
@@ -2018,7 +2018,7 @@ public final class RtNativeFluidSceneSelfTest {
                     },
                     FaceDirection.POSITIVE_Z,
                     WATER_BLOCK_STATE_ID,
-                    fluidAmount,
+                    mediumAmount,
                     SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE | SectionVoxelSnapshot.FLAG_LIQUID,
                     textureId,
                     false,
@@ -2044,8 +2044,8 @@ public final class RtNativeFluidSceneSelfTest {
         private void addQuad(
                 float[] quadPositions,
                 FaceDirection direction,
-                int blockStateId,
-                int fluidAmount,
+                int voxelTypeId,
+                int mediumAmount,
                 int packedMaterialFlags,
                 int textureId,
                 boolean tinted,
@@ -2069,8 +2069,8 @@ public final class RtNativeFluidSceneSelfTest {
             indices.add(firstVertex);
             indices.add(firstVertex + 2);
             indices.add(firstVertex + 3);
-            blockStateIds.add(blockStateId);
-            fluidAmounts.add((byte) fluidAmount);
+            voxelTypeIds.add(voxelTypeId);
+            mediumAmounts.add((byte) mediumAmount);
             directions.add((byte) direction.ordinal());
             mapColors.add(0);
             lightEmissions.add((byte) 0);
@@ -2091,15 +2091,15 @@ public final class RtNativeFluidSceneSelfTest {
         }
 
         private SectionTriangleMesh build() {
-            int faceCount = blockStateIds.size();
+            int faceCount = voxelTypeIds.size();
             require(positions.size() == faceCount * VERTICES_PER_FACE * 3, "fluid mesh vertex count mismatch");
             require(indices.size() == faceCount * INDICES_PER_FACE, "fluid mesh index count mismatch");
             return new SectionTriangleMesh(
                     key,
                     shorts(positions),
                     ints(indices),
-                    ints(blockStateIds),
-                    bytes(fluidAmounts),
+                    ints(voxelTypeIds),
+                    bytes(mediumAmounts),
                     bytes(directions),
                     ints(mapColors),
                     bytes(lightEmissions),

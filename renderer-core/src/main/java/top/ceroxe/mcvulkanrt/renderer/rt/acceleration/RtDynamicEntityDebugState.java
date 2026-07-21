@@ -4,7 +4,7 @@ import top.ceroxe.mcvulkanrt.renderer.RendererFrameCausality;
 
 import java.util.Objects;
 
-/** Immutable cache-owned projection for one vanilla entity's current model primitives. */
+/** Immutable cache-owned projection for one sourceEngine entity's current model primitives. */
 public record RtDynamicEntityDebugState(
         long entityId,
         long sceneRevision,

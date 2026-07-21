@@ -78,13 +78,13 @@ final class SectionFaceStaging {
         SectionFaceStaging staging = new SectionFaceStaging(geometry.key(), geometry.faceCount());
         for (SectionFace face : geometry.faces()) {
             staging.append(
-                    face.x(), face.y(), face.z(), face.direction(), face.blockStateId(), face.fluidAmount(),
+                    face.x(), face.y(), face.z(), face.direction(), face.voxelTypeId(), face.mediumAmount(),
                     face.mapColor(), face.blockTintLayer0Color(), face.blockTintLayer1Color(),
                     face.blockTintLayer2Color(), face.blockTintLayer3Color(), face.lightEmission(),
                     face.materialFlags(), face.faceVisible(), face.vertexLighting0(), face.vertexLighting1(),
                     face.vertexLighting2(), face.vertexLighting3(), face.fluidHeight0(), face.fluidHeight1(),
                     face.fluidHeight2(), face.fluidHeight3(), face.fluidFlowX(), face.fluidFlowZ(),
-                    face.fluidOverlay(), face.fluidTypeId()
+                    face.fluidOverlay(), face.mediumTypeId()
             );
         }
         staging.modelFacts = geometry.modelFacts();
@@ -111,13 +111,13 @@ final class SectionFaceStaging {
         List<SectionFace> faces = new ArrayList<>(faceCount);
         for (int faceIndex = 0; faceIndex < faceCount; faceIndex++) {
             faces.add(new SectionFace(
-                    x(faceIndex), y(faceIndex), z(faceIndex), direction(faceIndex), blockStateId(faceIndex),
-                    fluidAmount(faceIndex), mapColor(faceIndex), tint(faceIndex, 0), tint(faceIndex, 1),
+                    x(faceIndex), y(faceIndex), z(faceIndex), direction(faceIndex), voxelTypeId(faceIndex),
+                    mediumAmount(faceIndex), mapColor(faceIndex), tint(faceIndex, 0), tint(faceIndex, 1),
                     tint(faceIndex, 2), tint(faceIndex, 3), lightEmission(faceIndex), materialFlags(faceIndex),
                     faceVisible(faceIndex), vertexLight(faceIndex, 0), vertexLight(faceIndex, 1),
                     vertexLight(faceIndex, 2), vertexLight(faceIndex, 3), fluidHeight(faceIndex, 0),
                     fluidHeight(faceIndex, 1), fluidHeight(faceIndex, 2), fluidHeight(faceIndex, 3),
-                    fluidFlowX(faceIndex), fluidFlowZ(faceIndex), fluidOverlay(faceIndex), fluidTypeId(faceIndex)
+                    fluidFlowX(faceIndex), fluidFlowZ(faceIndex), fluidOverlay(faceIndex), mediumTypeId(faceIndex)
             ));
         }
         return new SectionGeometrySnapshot(key, faces, sourcePaletteSize, sourceRunCount, modelFacts);
@@ -134,8 +134,8 @@ final class SectionFaceStaging {
     int y(int faceIndex) { return valueAt(faceIndex, Y); }
     int z(int faceIndex) { return valueAt(faceIndex, Z); }
     FaceDirection direction(int faceIndex) { return DIRECTIONS[valueAt(faceIndex, DIRECTION)]; }
-    int blockStateId(int faceIndex) { return valueAt(faceIndex, BLOCK_STATE); }
-    int fluidAmount(int faceIndex) { return valueAt(faceIndex, FLUID_AMOUNT); }
+    int voxelTypeId(int faceIndex) { return valueAt(faceIndex, BLOCK_STATE); }
+    int mediumAmount(int faceIndex) { return valueAt(faceIndex, FLUID_AMOUNT); }
     int mapColor(int faceIndex) { return valueAt(faceIndex, MAP_COLOR); }
     int tint(int faceIndex, int layer) {
         if (layer < 0 || layer > 3) {
@@ -161,23 +161,23 @@ final class SectionFaceStaging {
     int fluidFlowX(int faceIndex) { return valueAt(faceIndex, FLUID_FLOW_X); }
     int fluidFlowZ(int faceIndex) { return valueAt(faceIndex, FLUID_FLOW_Z); }
     boolean fluidOverlay(int faceIndex) { return valueAt(faceIndex, FLUID_OVERLAY) != 0; }
-    int fluidTypeId(int faceIndex) { return valueAt(faceIndex, FLUID_TYPE); }
+    int mediumTypeId(int faceIndex) { return valueAt(faceIndex, FLUID_TYPE); }
 
     void append(
-            int x, int y, int z, FaceDirection direction, int blockStateId, int fluidAmount,
+            int x, int y, int z, FaceDirection direction, int voxelTypeId, int mediumAmount,
             int mapColor, int tint0, int tint1, int tint2, int tint3, int lightEmission,
             int materialFlags, boolean faceVisible, int vertexLight0, int vertexLight1,
             int vertexLight2, int vertexLight3, int fluidHeight0, int fluidHeight1,
             int fluidHeight2, int fluidHeight3, int fluidFlowX, int fluidFlowZ,
-            boolean fluidOverlay, int fluidTypeId
+            boolean fluidOverlay, int mediumTypeId
     ) {
         int offset = reserveFace();
         values[offset + X] = x;
         values[offset + Y] = y;
         values[offset + Z] = z;
         values[offset + DIRECTION] = direction.ordinal();
-        values[offset + BLOCK_STATE] = blockStateId;
-        values[offset + FLUID_AMOUNT] = fluidAmount;
+        values[offset + BLOCK_STATE] = voxelTypeId;
+        values[offset + FLUID_AMOUNT] = mediumAmount;
         values[offset + MAP_COLOR] = mapColor;
         values[offset + TINT_0] = tint0;
         values[offset + TINT_1] = tint1;
@@ -197,7 +197,7 @@ final class SectionFaceStaging {
         values[offset + FLUID_FLOW_X] = fluidFlowX;
         values[offset + FLUID_FLOW_Z] = fluidFlowZ;
         values[offset + FLUID_OVERLAY] = fluidOverlay ? 1 : 0;
-        values[offset + FLUID_TYPE] = fluidTypeId;
+        values[offset + FLUID_TYPE] = mediumTypeId;
     }
 
     private int reserveFace() {

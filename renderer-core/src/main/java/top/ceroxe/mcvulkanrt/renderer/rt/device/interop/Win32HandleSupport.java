@@ -7,7 +7,7 @@ import org.lwjgl.system.windows.WinBase;
 /**
  * Centralizes ownership release for Win32 NT handles exported by Vulkan.
  *
- * <p>Both Vulkan and OpenGL external-object specs keep handle lifetime in the
+ * <p>Both Vulkan and external graphics API external-object specs keep handle lifetime in the
  * application for OPAQUE_WIN32 imports. Keeping CloseHandle behind one small
  * utility makes that ownership rule visible and avoids each probe inventing a
  * slightly different native call path.</p>

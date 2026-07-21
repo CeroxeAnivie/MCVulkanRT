@@ -271,10 +271,6 @@ public final class JavaRtRenderer implements AutoCloseable {
             return image.vulkanFormat();
         }
 
-        public int glInternalFormat() {
-            return image.glInternalFormat();
-        }
-
         public long vulkanImage() {
             return image.vulkanImage();
         }

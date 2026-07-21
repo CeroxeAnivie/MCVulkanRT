@@ -563,7 +563,7 @@ class RendererPendingSceneWork {
         );
 
         /*
-         * The initial RT front is a transaction over the Minecraft-published
+         * The initial RT front is a transaction over the host-published
          * frustum. Camera distance alone lets already-loaded background
          * sections consume the bounded ingestion slots while a newly visible
          * uncompiled neighbor waits until after the loading screen closes.

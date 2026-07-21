@@ -175,9 +175,9 @@ public final class CompiledSectionSnapshotInboxSelfTest {
                 "reset must invalidate the remembered target generation for a new world");
     }
 
-    private static SectionVoxelSnapshot snapshot(SectionKey key, int blockStateId) {
+    private static SectionVoxelSnapshot snapshot(SectionKey key, int voxelTypeId) {
         int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        ids[0] = blockStateId;
+        ids[0] = voxelTypeId;
         return new SectionVoxelSnapshot(key, ids, new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION], false, false);
     }
 

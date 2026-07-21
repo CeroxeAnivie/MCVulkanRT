@@ -1,10 +1,10 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
 /**
- * Immutable render-thread view state captured at the LevelRenderer boundary.
+ * Immutable render-thread view state captured at the host level renderer boundary.
  *
- * <p>RT backend code must not retain Minecraft camera objects. They are mutable,
- * owned by the vanilla renderer, and their lifetime is tied to the render call.
+ * <p>RT backend code must not retain host camera objects. They are mutable,
+ * owned by the sourceEngine renderer, and their lifetime is tied to the render call.
  * This value object copies only the small set of primitive facts the native path
  * needs to make a frame-output decision.</p>
  */
@@ -33,7 +33,7 @@ public record RendererFrameState(
         float projection23,
         float projection32,
         float projection33,
-        CameraFluidMedium cameraFluidMedium,
+        CameraMedium cameraFluidMedium,
         RendererFrameEnvironment frameEnvironment,
         boolean renderBlockOutline,
         boolean renderBlockEntities
@@ -63,7 +63,7 @@ public record RendererFrameState(
             0.0F,
             0.0F,
             0.0F,
-            CameraFluidMedium.air(),
+            CameraMedium.air(),
             RendererFrameEnvironment.unknown(),
             false,
             false
@@ -94,7 +94,7 @@ public record RendererFrameState(
             float projection23,
             float projection32,
             float projection33,
-            CameraFluidMedium cameraFluidMedium,
+            CameraMedium cameraFluidMedium,
             boolean renderBlockOutline,
             boolean renderBlockEntities
     ) {
@@ -183,7 +183,7 @@ public record RendererFrameState(
                 projection23,
                 projection32,
                 projection33,
-                CameraFluidMedium.air(),
+                CameraMedium.air(),
                 RendererFrameEnvironment.unknown(),
                 renderBlockOutline,
                 renderBlockEntities
@@ -191,7 +191,7 @@ public record RendererFrameState(
     }
 
     public RendererFrameState {
-        cameraFluidMedium = cameraFluidMedium == null ? CameraFluidMedium.air() : cameraFluidMedium;
+        cameraFluidMedium = cameraFluidMedium == null ? CameraMedium.air() : cameraFluidMedium;
         frameEnvironment = frameEnvironment == null ? RendererFrameEnvironment.unknown() : frameEnvironment;
         if (sequence < 0L) {
             throw new IllegalArgumentException("sequence must not be negative");
@@ -227,7 +227,7 @@ public record RendererFrameState(
         } else {
             targetWidth = 0;
             targetHeight = 0;
-            cameraFluidMedium = CameraFluidMedium.air();
+            cameraFluidMedium = CameraMedium.air();
         }
     }
 
@@ -261,7 +261,7 @@ public record RendererFrameState(
                 0.0F,
             0.0F,
             0.0F,
-            CameraFluidMedium.air(),
+            CameraMedium.air(),
             RendererFrameEnvironment.unknown(),
             false,
             false
@@ -342,7 +342,7 @@ public record RendererFrameState(
     ) {
         /*
          * The raygen shader expands NDC as forward + right*x + up*y. For the
-         * Minecraft camera convention used here, up x right must point forward;
+         * host camera convention used here, up x right must point forward;
          * otherwise every mathematically unit/orthogonal basis still renders a
          * mirrored RT image.
          */
@@ -351,7 +351,7 @@ public record RendererFrameState(
         float crossZ = upX * rightY - upY * rightX;
         float alignment = crossX * forwardX + crossY * forwardY + crossZ * forwardZ;
         if (alignment < 1.0F - 1.0e-3F) {
-            throw new IllegalArgumentException("camera basis must preserve Minecraft screen handedness");
+            throw new IllegalArgumentException("camera basis must preserve host screen handedness");
         }
     }
 }

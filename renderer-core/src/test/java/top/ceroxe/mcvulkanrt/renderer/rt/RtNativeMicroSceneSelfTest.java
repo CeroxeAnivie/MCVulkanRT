@@ -21,7 +21,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtSceneMaterialTable;
-import top.ceroxe.mcvulkanrt.renderer.scene.VanillaQuadLighting;
+import top.ceroxe.mcvulkanrt.renderer.scene.PackedVoxelLighting;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -522,10 +522,10 @@ public final class RtNativeMicroSceneSelfTest {
 
     private static RendererFrameUpdate buildFrameUpdate(
             SectionKey key,
-            int blockStateId,
+            int voxelTypeId,
             RendererFrameState frameState
     ) {
-        return buildFrameUpdate(filledSection(key, blockStateId), frameState);
+        return buildFrameUpdate(filledSection(key, voxelTypeId), frameState);
     }
 
     private static RendererFrameUpdate buildFrameUpdate(
@@ -634,7 +634,7 @@ public final class RtNativeMicroSceneSelfTest {
     private static SectionTriangleMesh texturedPositiveZQuadAtLocalZ(SectionKey key, int textureId, int localZ) {
         int vertexLighting = fullBrightPositiveZVertexLighting();
         byte knownLightMaterial = (byte) (SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN);
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN);
         return new SectionTriangleMesh(
                 key,
                 new short[]{
@@ -671,7 +671,7 @@ public final class RtNativeMicroSceneSelfTest {
     ) {
         int vertexLighting = fullBrightPositiveZVertexLighting();
         byte knownLightMaterial = (byte) (SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN);
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN);
         return new SectionTriangleMesh(
                 key,
                 new short[]{
@@ -776,10 +776,10 @@ public final class RtNativeMicroSceneSelfTest {
     }
 
     private static int fullBrightPositiveZVertexLighting() {
-        return VanillaQuadLighting.packVertex(
-                VanillaQuadLighting.SMOOTH_LIGHT_MAX,
-                VanillaQuadLighting.SMOOTH_LIGHT_MAX,
-                VanillaQuadLighting.cardinalShade(FaceDirection.POSITIVE_Z)
+        return PackedVoxelLighting.packVertex(
+                PackedVoxelLighting.SMOOTH_LIGHT_MAX,
+                PackedVoxelLighting.SMOOTH_LIGHT_MAX,
+                PackedVoxelLighting.cardinalShade(FaceDirection.POSITIVE_Z)
         );
     }
 
@@ -849,10 +849,10 @@ public final class RtNativeMicroSceneSelfTest {
         );
     }
 
-    private static SectionVoxelSnapshot filledSection(SectionKey key, int blockStateId) {
+    private static SectionVoxelSnapshot filledSection(SectionKey key, int voxelTypeId) {
         int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        Arrays.fill(ids, blockStateId);
+        Arrays.fill(ids, voxelTypeId);
         return new SectionVoxelSnapshot(key, ids, fluids, false, false);
     }
 

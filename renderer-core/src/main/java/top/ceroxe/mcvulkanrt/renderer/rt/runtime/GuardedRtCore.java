@@ -475,49 +475,41 @@ public final class GuardedRtCore implements RtCore {
     }
 
     @Override
-    public OpenGlExternalMemoryInteropProbe probeOpenGlExternalMemoryInterop() {
+    public ExternalMemoryInteropProbe probeExternalMemoryInterop() {
         if (state.get() != State.READY_FOR_SCENE_UPDATES) {
-            return OpenGlExternalMemoryInteropProbe.skipped("rtCoreNotReady:" + state.get());
+            return ExternalMemoryInteropProbe.skipped("rtCoreNotReady:" + state.get());
         }
         try {
-            return nativeBackend.get().probeOpenGlExternalMemoryInterop();
+            return nativeBackend.get().probeExternalMemoryInterop();
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
-            recordFailure(FailureKind.INTEROP_PROBE, "probeOpenGlExternalMemoryInterop", ex);
-            return OpenGlExternalMemoryInteropProbe.failed(
+            recordFailure(FailureKind.INTEROP_PROBE, "probeExternalMemoryInterop", ex);
+            return ExternalMemoryInteropProbe.failed(
                     ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""),
-                    0,
                     0,
                     0,
                     0,
                     0L,
                     -1,
                     false,
-                    false,
-                    false,
-                    false,
-                    false,
-                    false,
-                    0
+                    false
             );
         }
     }
 
     @Override
-    public OpenGlExternalSemaphoreInteropProbe probeOpenGlExternalSemaphoreInterop() {
+    public ExternalSemaphoreInteropProbe probeExternalSemaphoreInterop() {
         if (state.get() != State.READY_FOR_SCENE_UPDATES) {
-            return OpenGlExternalSemaphoreInteropProbe.skipped("rtCoreNotReady:" + state.get());
+            return ExternalSemaphoreInteropProbe.skipped("rtCoreNotReady:" + state.get());
         }
         try {
-            return nativeBackend.get().probeOpenGlExternalSemaphoreInterop();
+            return nativeBackend.get().probeExternalSemaphoreInterop();
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
-            recordFailure(FailureKind.INTEROP_PROBE, "probeOpenGlExternalSemaphoreInterop", ex);
-            return OpenGlExternalSemaphoreInteropProbe.failed(
+            recordFailure(FailureKind.INTEROP_PROBE, "probeExternalSemaphoreInterop", ex);
+            return ExternalSemaphoreInteropProbe.failed(
                     ex.getClass().getSimpleName() + ": " + Objects.toString(ex.getMessage(), ""),
                     0,
                     false,
-                    false,
-                    false,
-                    0
+                    false
             );
         }
     }
@@ -754,12 +746,12 @@ public final class GuardedRtCore implements RtCore {
             return RtSceneReadiness.unavailable();
         }
 
-        default OpenGlExternalMemoryInteropProbe probeOpenGlExternalMemoryInterop() {
-            return OpenGlExternalMemoryInteropProbe.skipped("nativeBackendDoesNotSupportOpenGlInteropProbe");
+        default ExternalMemoryInteropProbe probeExternalMemoryInterop() {
+            return ExternalMemoryInteropProbe.skipped("nativeBackendDoesNotSupportExternalInteropProbe");
         }
 
-        default OpenGlExternalSemaphoreInteropProbe probeOpenGlExternalSemaphoreInterop() {
-            return OpenGlExternalSemaphoreInteropProbe.skipped("nativeBackendDoesNotSupportOpenGlInteropProbe");
+        default ExternalSemaphoreInteropProbe probeExternalSemaphoreInterop() {
+            return ExternalSemaphoreInteropProbe.skipped("nativeBackendDoesNotSupportExternalInteropProbe");
         }
 
         String summary();

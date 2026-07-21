@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * CPU-build and native-admission ownership boundaries.
  *
  * <p>Aggregate counters cannot distinguish a genuine block revision from two
- * producers observing the same Minecraft section. Every event therefore keeps
+ * producers observing the same host section. Every event therefore keeps
  * the section coordinate, JVM identity of the immutable snapshot, renderer
  * content revision and worker generation as independent correlation axes. The
  * recorder is completely dormant outside causality smoke runs and deliberately
@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class SectionLifecycleFlightRecorder {
     public static final int SOURCE_UNKNOWN = 0;
-    public static final int SOURCE_VANILLA_COMPILE = 1;
+    public static final int SOURCE_HOST_COMPILE = 1;
     public static final int SOURCE_FOREGROUND_COMPILED = 2;
     public static final int SOURCE_ASYNC_FALLBACK = 3;
     public static final int SOURCE_RENDER_DIRTY = 4;

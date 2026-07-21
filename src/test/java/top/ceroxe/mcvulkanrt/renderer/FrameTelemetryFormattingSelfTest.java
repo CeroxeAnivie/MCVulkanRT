@@ -149,7 +149,7 @@ public final class FrameTelemetryFormattingSelfTest {
             require(observation.visibleMembership() == publication
                             && observation.drawableMembership() == publication,
                     "core raster observation must not refreeze an already immutable packed membership");
-            RendererViewState view = RendererViewState.minecraft(5L, frameState, publication);
+            RendererViewState view = RendererViewState.host(5L, frameState, publication);
             require(view.visibleSectionMembership() == publication
                             && view.visibleSectionKeySet() == publication,
                     "renderer view and native admission must share the exact packed publication");

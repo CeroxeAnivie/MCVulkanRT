@@ -1128,7 +1128,7 @@ public final class RtPresentationBridgeSelfTest {
                 "camera rotation must not demote the sealed first visual generation behind later resident work"
         );
         RendererViewState nativeView = epoch.nativeBuildGenerationView(
-                RendererViewState.minecraft(11L, frameState, List.of(cameraSection, south)),
+                RendererViewState.host(11L, frameState, List.of(cameraSection, south)),
                 frameState,
                 true
         );
@@ -1251,7 +1251,7 @@ public final class RtPresentationBridgeSelfTest {
         RtCore.SharedFrameState currentFront = new RtCore.SharedFrameState(
                 71L,
                 Set.of(frontSection),
-                RendererViewState.minecraft(71L, frameState, List.of(frontSection)),
+                RendererViewState.host(71L, frameState, List.of(frontSection)),
                 Map.of(frontSection, 5L)
         );
         require(
@@ -1371,7 +1371,7 @@ public final class RtPresentationBridgeSelfTest {
         SectionKey cameraSection = new SectionKey(0, 4, 0);
         SectionKey committedNeighbor = new SectionKey(1, 4, 0);
         Set<SectionKey> committedCoverage = Set.of(cameraSection, committedNeighbor);
-        RendererViewState lowView = RendererViewState.minecraft(
+        RendererViewState lowView = RendererViewState.host(
                 36L,
                 frameState,
                 List.copyOf(committedCoverage)
@@ -1426,7 +1426,7 @@ public final class RtPresentationBridgeSelfTest {
                 ).accepted(),
                 "the sealed complete first frame must remain eligible while the later view builds"
         );
-        RendererViewState widerNativeView = RendererViewState.minecraft(
+        RendererViewState widerNativeView = RendererViewState.host(
                 36L,
                 frameState,
                 List.copyOf(committedCoverage)
@@ -1520,7 +1520,7 @@ public final class RtPresentationBridgeSelfTest {
         SectionKey highNeighbor = new SectionKey(1, 12, 0);
         Set<SectionKey> highViewCoverage = Set.of(highCameraSection, highNeighbor);
         Set<SectionKey> migratedRenderable = Set.of(cameraSection, highCameraSection, highNeighbor);
-        RendererViewState highView = RendererViewState.minecraft(
+        RendererViewState highView = RendererViewState.host(
                 50L,
                 highFrameState,
                 List.copyOf(highViewCoverage)
@@ -1571,7 +1571,7 @@ public final class RtPresentationBridgeSelfTest {
         RendererFrameState frameState = foregroundFrameState(331L, 8.0D, 72.0D, 8.0D);
         SectionKey terrainSection = new SectionKey(3, 2, -5);
         Set<SectionKey> committedCoverage = Set.of(terrainSection);
-        RendererViewState view = RendererViewState.minecraft(37L, frameState, List.copyOf(committedCoverage));
+        RendererViewState view = RendererViewState.host(37L, frameState, List.copyOf(committedCoverage));
         RtCore.SharedFrameState sharedFrame = new RtCore.SharedFrameState(37L, committedCoverage, view);
 
         require(!epoch.committedFrontContainsChunk(3, -5),
@@ -1602,7 +1602,7 @@ public final class RtPresentationBridgeSelfTest {
         SectionKey committedSection = new SectionKey(0, 4, 0);
         SectionKey pendingNextSection = new SectionKey(1, 4, 0);
         Set<SectionKey> committedCoverage = Set.of(committedSection);
-        RendererViewState committedView = RendererViewState.minecraft(
+        RendererViewState committedView = RendererViewState.host(
                 60L,
                 frameState,
                 List.copyOf(committedCoverage)
@@ -1648,7 +1648,7 @@ public final class RtPresentationBridgeSelfTest {
         require(epoch.frozenSectionKeys().equals(committedCoverage),
                 "successor authoritative streaming must not rewrite the active front before its own complete frame exists");
 
-        RendererViewState partialSuccessorView = RendererViewState.minecraft(
+        RendererViewState partialSuccessorView = RendererViewState.host(
                 61L,
                 frameState,
                 List.of(committedSection, pendingNextSection)
@@ -1676,7 +1676,7 @@ public final class RtPresentationBridgeSelfTest {
         SectionKey successorA = new SectionKey(2, 4, 0);
         SectionKey successorB = new SectionKey(3, 4, 0);
         Set<SectionKey> committed = Set.of(currentA, currentB);
-        RendererViewState committedView = RendererViewState.minecraft(70L, frameState, List.copyOf(committed));
+        RendererViewState committedView = RendererViewState.host(70L, frameState, List.copyOf(committed));
         RtCore.SharedFrameState committedFrame = new RtCore.SharedFrameState(70L, committed, committedView);
 
         require(epoch.evaluateForTest(frameState, committed, committed, streamingSceneReadiness(false)).accepted(),
@@ -1693,7 +1693,7 @@ public final class RtPresentationBridgeSelfTest {
         require(epoch.bootstrapPrioritySectionKeys(true).equals(committed),
                 "first-front warmup must retain its finite frozen target while the MC visible set keeps growing");
 
-        RendererViewState successorView = RendererViewState.minecraft(
+        RendererViewState successorView = RendererViewState.host(
                 71L,
                 frameState,
                 List.of(currentA, currentB, successorA, successorB)
@@ -1718,7 +1718,7 @@ public final class RtPresentationBridgeSelfTest {
         SectionKey farA = new SectionKey(8, 4, 0);
         SectionKey farB = new SectionKey(9, 4, 0);
         Set<SectionKey> initialCoverage = Set.of(committed);
-        RendererViewState initialView = RendererViewState.minecraft(80L, frameState, List.of(committed));
+        RendererViewState initialView = RendererViewState.host(80L, frameState, List.of(committed));
         RtCore.SharedFrameState initialFrame = new RtCore.SharedFrameState(80L, initialCoverage, initialView);
 
         require(epoch.evaluateForTest(
@@ -1728,7 +1728,7 @@ public final class RtPresentationBridgeSelfTest {
         require(!epoch.hasInFlightSuccessorGeneration(),
                 "the committed initial front must expose an idle successor boundary");
 
-        RendererViewState desired = RendererViewState.minecraft(
+        RendererViewState desired = RendererViewState.host(
                 81L, frameState, List.of(committed, nearA, nearB, farA, farB)
         );
         require(!epoch.successorAuthoritySettled(desired),
@@ -1749,7 +1749,7 @@ public final class RtPresentationBridgeSelfTest {
         require(epoch.retainedSourceSectionKeys(false) == retainedSourcePublication,
                 "a stable successor generation must reuse one immutable source-retention publication");
 
-        RendererViewState expandedWhilePending = RendererViewState.minecraft(
+        RendererViewState expandedWhilePending = RendererViewState.host(
                 82L, frameState, List.of(committed, nearA, nearB, farA, farB, new SectionKey(3, 4, 0))
         );
         require(!epoch.captureSuccessorGenerationForTest(expandedWhilePending, 2),
@@ -1763,7 +1763,7 @@ public final class RtPresentationBridgeSelfTest {
                         new SectionMeshCache.RenderableSectionsSnapshot(1L, firstBatch, firstBatch)
                 ),
                 "an entirely renderable workset must freeze its presentation membership");
-        RendererViewState firstBatchView = RendererViewState.minecraft(81L, frameState, List.copyOf(firstBatch));
+        RendererViewState firstBatchView = RendererViewState.host(81L, frameState, List.copyOf(firstBatch));
         RtCore.SharedFrameState firstBatchFrame = new RtCore.SharedFrameState(81L, firstBatch, firstBatchView);
         epoch.commitPresentedFrameGenerationForTest(frameState, firstBatch, firstBatchFrame);
         require(epoch.committedFrontSectionKeys().equals(firstBatch),
@@ -1791,7 +1791,7 @@ public final class RtPresentationBridgeSelfTest {
         SectionKey committedA = new SectionKey(0, 4, 0);
         SectionKey committedB = new SectionKey(1, 4, 0);
         Set<SectionKey> committed = Set.of(committedA, committedB);
-        RendererViewState committedView = RendererViewState.minecraft(
+        RendererViewState committedView = RendererViewState.host(
                 90L, frameState, List.copyOf(committed)
         );
         require(epoch.evaluateForTest(
@@ -1804,14 +1804,14 @@ public final class RtPresentationBridgeSelfTest {
         );
 
         SectionKey staleAddition = new SectionKey(2, 4, 0);
-        RendererViewState staleView = RendererViewState.minecraft(
+        RendererViewState staleView = RendererViewState.host(
                 91L, frameState, List.of(committedA, committedB, staleAddition)
         );
         require(epoch.captureSuccessorGenerationForTest(staleView, 1),
                 "the first authority must capture its bounded successor");
 
         SectionKey replacement = new SectionKey(-1, 4, 0);
-        RendererViewState replacementView = RendererViewState.minecraft(
+        RendererViewState replacementView = RendererViewState.host(
                 92L, frameState, List.of(committedA, committedB, replacement)
         );
         require(!epoch.captureSuccessorGenerationForTest(replacementView, 1),
@@ -1841,7 +1841,7 @@ public final class RtPresentationBridgeSelfTest {
                 72.0D,
                 8.0D
         );
-        RendererViewState initialView = RendererViewState.minecraft(
+        RendererViewState initialView = RendererViewState.host(
                 200L,
                 initialFrame,
                 initialFront.orderedKeys()
@@ -1879,7 +1879,7 @@ public final class RtPresentationBridgeSelfTest {
                     72.0D,
                     8.0D
             );
-            RendererViewState movedAuthority = RendererViewState.minecraft(
+            RendererViewState movedAuthority = RendererViewState.host(
                     authorityRevision,
                     movedFrame,
                     authority.orderedKeys()
@@ -1925,7 +1925,7 @@ public final class RtPresentationBridgeSelfTest {
                                     successor
                             )
                     ), "the complete bounded successor must freeze one renderable topology generation");
-            RendererViewState successorView = RendererViewState.minecraft(
+            RendererViewState successorView = RendererViewState.host(
                     authorityRevision,
                     movedFrame,
                     successor.orderedKeys()
@@ -1946,7 +1946,7 @@ public final class RtPresentationBridgeSelfTest {
         RendererFrameState frameState = foregroundFrameState(366L, 8.0D, 72.0D, 8.0D);
         SectionKey committed = new SectionKey(0, 4, 0);
         Set<SectionKey> committedCoverage = Set.of(committed);
-        RendererViewState committedView = RendererViewState.minecraft(
+        RendererViewState committedView = RendererViewState.host(
                 110L, frameState, List.of(committed)
         );
         require(epoch.evaluateForTest(
@@ -1964,7 +1964,7 @@ public final class RtPresentationBridgeSelfTest {
             desired.add(new SectionKey(index, 4, 0));
         }
         require(epoch.captureSuccessorGeneration(
-                RendererViewState.minecraft(111L, frameState, desired)
+                RendererViewState.host(111L, frameState, desired)
         ), "production successor must capture the nearest pending additions");
         require(epoch.bootstrapPrioritySectionKeys(false).size() == 129,
                 "a non-full resident window must admit the bounded 256-section growth lane");
@@ -1981,7 +1981,7 @@ public final class RtPresentationBridgeSelfTest {
         SectionKey retainedCommitted = new SectionKey(1, 4, 0);
         SectionKey pendingSuccessor = new SectionKey(2, 4, 0);
         Set<SectionKey> initialFront = Set.of(staleCommitted, retainedCommitted);
-        RendererViewState initialView = RendererViewState.minecraft(
+        RendererViewState initialView = RendererViewState.host(
                 100L, frameState, List.copyOf(initialFront)
         );
         RtCore.SharedFrameState initialShared = new RtCore.SharedFrameState(
@@ -1995,7 +1995,7 @@ public final class RtPresentationBridgeSelfTest {
                 frameState, initialFront, initialShared
         );
 
-        RendererViewState successorWithoutStaleSection = RendererViewState.minecraft(
+        RendererViewState successorWithoutStaleSection = RendererViewState.host(
                 101L, frameState, List.of(retainedCommitted, pendingSuccessor)
         );
         contractingEpoch.observeVisibleSections(
@@ -2035,7 +2035,7 @@ public final class RtPresentationBridgeSelfTest {
         visibleHoleEpoch.commitPresentedFrameGenerationForTest(
                 frameState, initialFront, initialShared
         );
-        RendererViewState successorStillReferencingStaleSection = RendererViewState.minecraft(
+        RendererViewState successorStillReferencingStaleSection = RendererViewState.host(
                 101L, frameState, List.of(staleCommitted, retainedCommitted, pendingSuccessor)
         );
         visibleHoleEpoch.observeVisibleSections(
@@ -2070,7 +2070,7 @@ public final class RtPresentationBridgeSelfTest {
         SectionKey committed = new SectionKey(0, 4, 0);
         SectionKey pendingSuccessor = new SectionKey(1, 4, 0);
         Set<SectionKey> initialSections = Set.of(committed);
-        RendererViewState initialView = RendererViewState.minecraft(
+        RendererViewState initialView = RendererViewState.host(
                 200L, frameState, List.of(committed)
         );
         require(epoch.evaluateForTest(
@@ -2083,7 +2083,7 @@ public final class RtPresentationBridgeSelfTest {
         );
 
         java.util.HashSet<SectionKey> stableRenderable = new java.util.HashSet<>(initialSections);
-        RendererViewState successorView = RendererViewState.minecraft(
+        RendererViewState successorView = RendererViewState.host(
                 201L, frameState, List.of(committed, pendingSuccessor)
         );
         SectionRevisionSnapshot stableSharedRevisions = SectionRevisionSnapshot.constant(
@@ -2141,7 +2141,7 @@ public final class RtPresentationBridgeSelfTest {
         PackedSectionMembership committedGeneration = PackedSectionMembership.canonicalDistinct(
                 List.of(committed)
         );
-        RendererViewState committedView = RendererViewState.minecraft(
+        RendererViewState committedView = RendererViewState.host(
                 300L,
                 frameState,
                 committedGeneration
@@ -2162,7 +2162,7 @@ public final class RtPresentationBridgeSelfTest {
         PackedSectionMembership successorGeneration = PackedSectionMembership.canonicalDistinct(
                 List.of(committed, successor)
         );
-        RendererViewState successorView = RendererViewState.minecraft(
+        RendererViewState successorView = RendererViewState.host(
                 301L,
                 frameState,
                 successorGeneration
@@ -2232,7 +2232,7 @@ public final class RtPresentationBridgeSelfTest {
         RendererFrameState frameState = foregroundFrameState(369L, 8.0D, 72.0D, 8.0D);
         SectionKey committed = new SectionKey(0, 4, 0);
         Set<SectionKey> committedCoverage = Set.of(committed);
-        RendererViewState committedView = RendererViewState.minecraft(
+        RendererViewState committedView = RendererViewState.host(
                 120L, frameState, List.of(committed)
         );
         require(epoch.evaluateForTest(
@@ -2250,7 +2250,7 @@ public final class RtPresentationBridgeSelfTest {
             desiredKeys.add(new SectionKey(index, 4, 0));
         }
         PackedSectionMembership desiredMembership = PackedSectionMembership.canonicalDistinct(desiredKeys);
-        RendererViewState desired = RendererViewState.minecraft(121L, frameState, desiredMembership);
+        RendererViewState desired = RendererViewState.host(121L, frameState, desiredMembership);
         require(epoch.captureSuccessorGeneration(desired),
                 "the production successor must capture its finite native transaction");
 
@@ -2266,7 +2266,7 @@ public final class RtPresentationBridgeSelfTest {
                 "source lookahead must extend the current successor in camera-distance order");
         require(epoch.sourcePreparationSectionKeys(desired, false) == sourcePreparation,
                 "an unchanged authority and generation must reuse the immutable source ticket by identity");
-        RendererViewState revisionOnly = RendererViewState.minecraft(
+        RendererViewState revisionOnly = RendererViewState.host(
                 122L,
                 frameState,
                 desiredMembership
@@ -2279,7 +2279,7 @@ public final class RtPresentationBridgeSelfTest {
         SectionKey enteredNearCamera = new SectionKey(-1, 4, 0);
         java.util.ArrayList<SectionKey> enteredDesiredKeys = new java.util.ArrayList<>(desiredKeys);
         enteredDesiredKeys.add(enteredNearCamera);
-        RendererViewState enteredDesired = RendererViewState.minecraft(123L, frameState, enteredDesiredKeys);
+        RendererViewState enteredDesired = RendererViewState.host(123L, frameState, enteredDesiredKeys);
         Set<SectionKey> enteredPreparation = epoch.sourcePreparationSectionKeys(enteredDesired, false);
         require(enteredPreparation != sourcePreparation
                         && enteredPreparation.contains(enteredNearCamera)
@@ -2288,7 +2288,7 @@ public final class RtPresentationBridgeSelfTest {
 
         java.util.ArrayList<SectionKey> changedDesiredKeys = new java.util.ArrayList<>(desiredKeys);
         changedDesiredKeys.remove(new SectionKey(512, 4, 0));
-        RendererViewState changedDesired = RendererViewState.minecraft(124L, frameState, changedDesiredKeys);
+        RendererViewState changedDesired = RendererViewState.host(124L, frameState, changedDesiredKeys);
         Set<SectionKey> changedPreparation = epoch.sourcePreparationSectionKeys(changedDesired, false);
         require(changedPreparation != enteredPreparation
                         && !changedPreparation.contains(enteredNearCamera)
@@ -2298,7 +2298,7 @@ public final class RtPresentationBridgeSelfTest {
 
         java.util.ArrayList<SectionKey> reverseDesiredKeys = new java.util.ArrayList<>(changedDesiredKeys);
         java.util.Collections.reverse(reverseDesiredKeys);
-        RendererViewState reorderedDesired = RendererViewState.minecraft(
+        RendererViewState reorderedDesired = RendererViewState.host(
                 125L,
                 frameState,
                 reverseDesiredKeys
@@ -2313,7 +2313,7 @@ public final class RtPresentationBridgeSelfTest {
                 8.0D
         );
         PackedSectionMembership changedMembership = reorderedDesired.visibleSectionMembership();
-        RendererViewState movedView = RendererViewState.minecraft(
+        RendererViewState movedView = RendererViewState.host(
                 126L,
                 movedFrameState,
                 changedMembership
@@ -2323,7 +2323,7 @@ public final class RtPresentationBridgeSelfTest {
                         && movedPreparation.contains(new SectionKey(800, 4, 0))
                         && !movedPreparation.contains(new SectionKey(257, 4, 0)),
                 "camera movement must reprioritize the exact near-field frontier without changing the transaction");
-        RendererViewState movedRevisionOnly = RendererViewState.minecraft(
+        RendererViewState movedRevisionOnly = RendererViewState.host(
                 127L,
                 movedFrameState,
                 changedMembership
@@ -2337,7 +2337,7 @@ public final class RtPresentationBridgeSelfTest {
         for (int index = 0; index < 300; index++) {
             disjointSparseKeys.add(new SectionKey(10_000 + index, 4, 10_000));
         }
-        RendererViewState disjointSparseView = RendererViewState.minecraft(
+        RendererViewState disjointSparseView = RendererViewState.host(
                 1271L,
                 frameState,
                 disjointSparseKeys
@@ -2358,7 +2358,7 @@ public final class RtPresentationBridgeSelfTest {
                         && !retiredPreparation.contains(retiredLookahead),
                 "an explicitly retired section must leave the source frontier immediately");
 
-        RendererViewState emptyAuthority = RendererViewState.minecraft(
+        RendererViewState emptyAuthority = RendererViewState.host(
                 128L,
                 movedFrameState,
                 PackedSectionMembership.empty()
@@ -2376,7 +2376,7 @@ public final class RtPresentationBridgeSelfTest {
         SectionKey renderableAddition = new SectionKey(1, 4, 0);
         SectionKey emptyAddition = new SectionKey(2, 4, 0);
         Set<SectionKey> committedCoverage = Set.of(committed);
-        RendererViewState committedView = RendererViewState.minecraft(
+        RendererViewState committedView = RendererViewState.host(
                 100L, frameState, List.of(committed)
         );
 
@@ -2389,7 +2389,7 @@ public final class RtPresentationBridgeSelfTest {
                 new RtCore.SharedFrameState(100L, committedCoverage, committedView)
         );
 
-        RendererViewState desired = RendererViewState.minecraft(
+        RendererViewState desired = RendererViewState.host(
                 101L, frameState, List.of(committed, renderableAddition, emptyAddition)
         );
         require(epoch.captureSuccessorGenerationForTest(desired, 2),
@@ -2446,7 +2446,7 @@ public final class RtPresentationBridgeSelfTest {
         SectionKey firstEmpty = new SectionKey(1, 4, 0);
         SectionKey secondEmpty = new SectionKey(2, 4, 0);
         Set<SectionKey> committedCoverage = Set.of(committed);
-        RendererViewState committedView = RendererViewState.minecraft(
+        RendererViewState committedView = RendererViewState.host(
                 200L, frameState, List.of(committed)
         );
         require(epoch.evaluateForTest(
@@ -2458,7 +2458,7 @@ public final class RtPresentationBridgeSelfTest {
                 new RtCore.SharedFrameState(200L, committedCoverage, committedView)
         );
 
-        RendererViewState desired = RendererViewState.minecraft(
+        RendererViewState desired = RendererViewState.host(
                 201L, frameState, List.of(committed, firstEmpty, secondEmpty)
         );
         require(epoch.captureSuccessorGenerationForTest(desired, 1),
@@ -2526,7 +2526,7 @@ public final class RtPresentationBridgeSelfTest {
         SectionKey committed = new SectionKey(0, 4, 0);
         SectionKey emptyAddition = new SectionKey(1, 4, 0);
         Set<SectionKey> committedCoverage = Set.of(committed);
-        RendererViewState committedView = RendererViewState.minecraft(
+        RendererViewState committedView = RendererViewState.host(
                 210L, frameState, List.of(committed)
         );
         require(epoch.evaluateForTest(
@@ -2538,7 +2538,7 @@ public final class RtPresentationBridgeSelfTest {
                 new RtCore.SharedFrameState(210L, committedCoverage, committedView)
         );
 
-        RendererViewState desired = RendererViewState.minecraft(
+        RendererViewState desired = RendererViewState.host(
                 211L, frameState, List.of(committed, emptyAddition)
         );
         require(epoch.captureSuccessorGenerationForTest(desired, 1),
@@ -2571,7 +2571,7 @@ public final class RtPresentationBridgeSelfTest {
         SectionKey successorA = new SectionKey(1, 4, 0);
         SectionKey successorB = new SectionKey(2, 4, 0);
         Set<SectionKey> committedCoverage = Set.of(committed);
-        RendererViewState committedView = RendererViewState.minecraft(
+        RendererViewState committedView = RendererViewState.host(
                 90L, initialFrame, List.of(committed)
         );
 
@@ -2584,7 +2584,7 @@ public final class RtPresentationBridgeSelfTest {
                 new RtCore.SharedFrameState(90L, committedCoverage, committedView)
         );
 
-        RendererViewState successorView = RendererViewState.minecraft(
+        RendererViewState successorView = RendererViewState.host(
                 91L, initialFrame, List.of(committed, successorA, successorB)
         );
         require(epoch.captureSuccessorGenerationForTest(successorView, 2),
@@ -2604,7 +2604,7 @@ public final class RtPresentationBridgeSelfTest {
         require(epoch.activeBuildGenerationViewRevision(false) == 91L,
                 "camera movement must retain the successor revision until that transaction commits");
 
-        RendererViewState movedAuthority = RendererViewState.minecraft(
+        RendererViewState movedAuthority = RendererViewState.host(
                 92L, movedFrame, List.of(committed, successorA, successorB)
         );
         require(!epoch.captureSuccessorGenerationForTest(movedAuthority, 2),
@@ -2616,7 +2616,7 @@ public final class RtPresentationBridgeSelfTest {
         require(epoch.refreshSuccessorTopologyForTest(
                         new SectionMeshCache.RenderableSectionsSnapshot(4L, inFlight, inFlight)
                 ), "the preserved successor must remain topology-completable after camera movement");
-        RendererViewState completedView = RendererViewState.minecraft(
+        RendererViewState completedView = RendererViewState.host(
                 91L, movedFrame, List.copyOf(inFlight)
         );
         epoch.commitPresentedFrameGenerationForTest(
@@ -2636,7 +2636,7 @@ public final class RtPresentationBridgeSelfTest {
         SectionKey firstAddition = new SectionKey(1, 4, 0);
         SectionKey secondAddition = new SectionKey(2, 4, 0);
         Set<SectionKey> committedCoverage = Set.of(committed);
-        RendererViewState committedView = RendererViewState.minecraft(
+        RendererViewState committedView = RendererViewState.host(
                 130L, initialFrame, List.of(committed)
         );
         epoch.observeBridgeTerrainBacklog(initialFrame, 32, Set.of(), Set.of());
@@ -2660,7 +2660,7 @@ public final class RtPresentationBridgeSelfTest {
                 desiredSections,
                 desiredSections
         );
-        RendererViewState initialAuthority = RendererViewState.minecraft(
+        RendererViewState initialAuthority = RendererViewState.host(
                 131L, initialFrame, desiredSections
         );
         require(epoch.captureSuccessorGenerationForTest(initialAuthority, 1),
@@ -2676,7 +2676,7 @@ public final class RtPresentationBridgeSelfTest {
                         new SectionMeshCache.RenderableSectionsSnapshot(3L, firstBatch, firstBatch)
                 ),
                 "the preserved successor must remain topology-completable after camera movement");
-        RendererViewState firstBatchView = RendererViewState.minecraft(
+        RendererViewState firstBatchView = RendererViewState.host(
                 131L, movedFrame, List.copyOf(firstBatch)
         );
         epoch.commitPresentedFrameGenerationForTest(
@@ -2685,7 +2685,7 @@ public final class RtPresentationBridgeSelfTest {
                 new RtCore.SharedFrameState(131L, firstBatch, firstBatchView)
         );
 
-        RendererViewState movedAuthority = RendererViewState.minecraft(
+        RendererViewState movedAuthority = RendererViewState.host(
                 131L, movedFrame, desiredSections
         );
         require(epoch.captureSuccessorGenerationForTest(movedAuthority, 1),
@@ -2702,7 +2702,7 @@ public final class RtPresentationBridgeSelfTest {
         SectionKey renderableAddition = new SectionKey(1, 4, 0);
         SectionKey emptyAddition = new SectionKey(2, 4, 0);
         Set<SectionKey> committedCoverage = Set.of(committed);
-        RendererViewState committedView = RendererViewState.minecraft(
+        RendererViewState committedView = RendererViewState.host(
                 140L, initialFrame, List.of(committed)
         );
         require(epoch.evaluateForTest(
@@ -2714,7 +2714,7 @@ public final class RtPresentationBridgeSelfTest {
                 new RtCore.SharedFrameState(140L, committedCoverage, committedView)
         );
 
-        RendererViewState successorView = RendererViewState.minecraft(
+        RendererViewState successorView = RendererViewState.host(
                 141L, initialFrame, List.of(committed, renderableAddition, emptyAddition)
         );
         require(epoch.captureSuccessorGenerationForTest(successorView, 2),
@@ -3032,7 +3032,7 @@ public final class RtPresentationBridgeSelfTest {
         RtCore.SharedFrameState prewarmFrame = new RtCore.SharedFrameState(
                 373L,
                 Set.of(first, second),
-                RendererViewState.minecraft(373L, frameState, List.of(first, second)),
+                RendererViewState.host(373L, frameState, List.of(first, second)),
                 Map.of(first, 1L, second, 1L)
         );
         RtScenePresentationGate.Decision beforeFrustum = epoch.evaluatePresentationFrame(
@@ -3133,7 +3133,7 @@ public final class RtPresentationBridgeSelfTest {
         RtCore.SharedFrameState partialPrewarmFrame = new RtCore.SharedFrameState(
                 3711L,
                 Set.of(prewarm),
-                RendererViewState.minecraft(3711L, frameState, List.of(prewarm)),
+                RendererViewState.host(3711L, frameState, List.of(prewarm)),
                 Map.of(prewarm, 1L)
         );
         RtScenePresentationGate.Decision partial = epoch.evaluatePresentationFrame(
@@ -3150,7 +3150,7 @@ public final class RtPresentationBridgeSelfTest {
         RtCore.SharedFrameState completeFrame = new RtCore.SharedFrameState(
                 3712L,
                 Set.of(prewarm, firstVisible, laterVisible),
-                RendererViewState.minecraft(3712L, frameState, List.of(prewarm, firstVisible, laterVisible)),
+                RendererViewState.host(3712L, frameState, List.of(prewarm, firstVisible, laterVisible)),
                 Map.of(prewarm, 1L, firstVisible, 1L, laterVisible, 1L)
         );
         require(epoch.evaluatePresentationFrame(
@@ -4314,7 +4314,6 @@ public final class RtPresentationBridgeSelfTest {
                 width,
                 height,
                 37,
-                0x8058,
                 image,
                 memory,
                 allocationSize,

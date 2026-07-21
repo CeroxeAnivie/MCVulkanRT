@@ -125,12 +125,12 @@ public final class SectionOracleRuntimeRecorderSelfTest {
         SectionOracleRuntimeRecorder.recordPresentation(frameSequence, true);
     }
 
-    private static SectionVoxelSnapshot snapshot(SectionKey key, int blockState, int fluidAmount, int skyLight) {
+    private static SectionVoxelSnapshot snapshot(SectionKey key, int blockState, int mediumAmount, int skyLight) {
         int count = SectionVoxelSnapshot.BLOCKS_PER_SECTION;
         int[] blockStates = new int[count];
         int[] fluidBlockStates = new int[count];
         int[] fluidTypes = new int[count];
-        byte[] fluidAmounts = new byte[count];
+        byte[] mediumAmounts = new byte[count];
         byte[] flowX = new byte[count];
         byte[] flowZ = new byte[count];
         int[] mapColors = new int[count];
@@ -147,15 +147,15 @@ public final class SectionOracleRuntimeRecorderSelfTest {
         java.util.Arrays.fill(tint2, SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR);
         java.util.Arrays.fill(tint3, SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR);
         blockStates[0] = blockState;
-        fluidBlockStates[0] = fluidAmount == 0 ? 0 : blockState;
-        fluidTypes[0] = fluidAmount == 0 ? 0 : 1;
-        fluidAmounts[0] = (byte) fluidAmount;
+        fluidBlockStates[0] = mediumAmount == 0 ? 0 : blockState;
+        fluidTypes[0] = mediumAmount == 0 ? 0 : 1;
+        mediumAmounts[0] = (byte) mediumAmount;
         mapColors[0] = SectionVoxelSnapshot.packMapColorAndLight(0x112233, skyLight, 0);
         flags[0] = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE;
         return new SectionVoxelSnapshot(
-                key, blockStates, fluidBlockStates, fluidTypes, fluidAmounts, flowX, flowZ,
+                key, blockStates, fluidBlockStates, fluidTypes, mediumAmounts, flowX, flowZ,
                 mapColors, tint0, tint1, tint2, tint3, fluidColors, emissions, flags, shades,
-                false, fluidAmount != 0, null
+                false, mediumAmount != 0, null
         );
     }
 

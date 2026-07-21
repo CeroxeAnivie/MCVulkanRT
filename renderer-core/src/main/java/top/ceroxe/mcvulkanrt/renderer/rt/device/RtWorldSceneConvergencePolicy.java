@@ -2,11 +2,16 @@ package top.ceroxe.mcvulkanrt.renderer.rt.device;
 
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameCommitPlan;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
+import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
 import top.ceroxe.mcvulkanrt.renderer.rt.RtSceneReadiness;
+import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtAccelerationStructure;
+import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtWorldTlasCache;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtSceneMaterialTable;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Pure scheduling policy for converging the published world scene with accepted updates.
@@ -155,6 +160,97 @@ final class RtWorldSceneConvergencePolicy {
                 readiness.builtSectionInstances(),
                 readiness.pendingRtSectionBuilds()
         );
+    }
+
+    static boolean isStreamingWorldSceneUpdate(
+            RtWorldTlasCache.WorldTlasUpdate update,
+            String bindReason,
+            long immediateStreamingBindMaxFaces
+    ) {
+        Objects.requireNonNull(update, "update");
+        return isStreamingWorldSceneUpdate(
+                update.submittedWithPendingBacklog(),
+                bindReason,
+                update.materialSnapshot().faceCount(),
+                immediateStreamingBindMaxFaces
+        );
+    }
+
+    static boolean isStreamingWorldSceneUpdate(
+            boolean submittedWithPendingBacklog,
+            String bindReason,
+            int materialFaceCount,
+            long immediateStreamingBindMaxFaces
+    ) {
+        Objects.requireNonNull(bindReason, "bindReason");
+        if (submittedWithPendingBacklog || !RtSceneReadiness.READY_REASON.equals(bindReason)) {
+            return true;
+        }
+        if (materialFaceCount < 0 || immediateStreamingBindMaxFaces < 0L) {
+            throw new IllegalArgumentException("streaming material limits must not be negative");
+        }
+        return materialFaceCount > immediateStreamingBindMaxFaces;
+    }
+
+    static boolean shouldDeferWorldSceneMaterialUpload(
+            boolean forceCurrentWorldTlas,
+            boolean streamingWorldSceneUpdate,
+            RendererUpdateLoop.BacklogSnapshot rendererBacklog,
+            boolean pendingWorldSceneBindPresent,
+            long nowNanos,
+            long nextStreamingSceneBindNanos,
+            long deferredPolls,
+            long maxDeferredPolls
+    ) {
+        Objects.requireNonNull(rendererBacklog, "rendererBacklog");
+        if (deferredPolls < 0L || maxDeferredPolls <= 0L) {
+            throw new IllegalArgumentException("deferred world-scene limits are invalid");
+        }
+        if (forceCurrentWorldTlas) {
+            return false;
+        }
+        if (pendingWorldSceneBindPresent) {
+            return true;
+        }
+        if (deferredPolls >= maxDeferredPolls) {
+            return false;
+        }
+        return streamingWorldSceneUpdate && nowNanos < nextStreamingSceneBindNanos
+                || rendererBacklog.hasPendingRendererWork();
+    }
+
+    static boolean shouldBindStreamingImmediately(
+            RtWorldTlasCache.WorldTlasUpdate update,
+            long immediateStreamingBindMaxFaces
+    ) {
+        Objects.requireNonNull(update, "update");
+        return update.submittedWithPendingBacklog()
+                && update.materialSnapshot().faceCount() <= immediateStreamingBindMaxFaces;
+    }
+
+    static boolean isTransformOnlyWorldTlasUpdate(
+            RtWorldTlasCache.WorldTlasUpdate update,
+            RtAccelerationStructure publishedWorldTlas,
+            Set<SectionKey> publishedSectionKeys,
+            RtSceneMaterialTable.Snapshot boundMaterialSnapshot
+    ) {
+        Objects.requireNonNull(update, "update");
+        Objects.requireNonNull(publishedSectionKeys, "publishedSectionKeys");
+        Objects.requireNonNull(boundMaterialSnapshot, "boundMaterialSnapshot");
+        return publishedWorldTlas != null
+                && update.previousTopLevelAccelerationStructure() == publishedWorldTlas
+                && update.sectionRevision() == update.previousSectionRevision()
+                && update.sectionResourceRevision() == update.previousSectionResourceRevision()
+                && update.dynamicRevision() > update.previousDynamicRevision()
+                && update.dynamicTopologyRevision() == update.previousDynamicTopologyRevision()
+                && update.dynamicGeometryRevision() == update.previousDynamicGeometryRevision()
+                && update.instanceTopologyHash() == update.previousInstanceTopologyHash()
+                && update.instanceCount() == update.previousInstanceCount()
+                && update.sectionInstanceCount() == update.previousSectionInstanceCount()
+                && update.dynamicInstanceCount() == update.previousDynamicInstanceCount()
+                && update.sectionKeys().equals(publishedSectionKeys)
+                && update.materialSnapshot().instanceLayoutHash() == boundMaterialSnapshot.instanceLayoutHash()
+                && update.materialSnapshot().signature().equals(boundMaterialSnapshot.signature());
     }
 
 }

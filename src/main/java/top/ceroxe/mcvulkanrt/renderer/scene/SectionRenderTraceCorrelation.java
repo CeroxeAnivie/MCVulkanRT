@@ -57,10 +57,10 @@ final class SectionRenderTraceCorrelation {
         hash = mix(hash, snapshot.key().x());
         hash = mix(hash, snapshot.key().y());
         hash = mix(hash, snapshot.key().z());
-        for (int value : snapshot.blockStateIds()) hash = mix(hash, value);
-        for (int value : snapshot.fluidBlockStateIds()) hash = mix(hash, value);
-        for (int value : snapshot.fluidTypeIds()) hash = mix(hash, value);
-        for (byte value : snapshot.fluidAmounts()) hash = mix(hash, Byte.toUnsignedInt(value));
+        for (int value : snapshot.voxelTypeIds()) hash = mix(hash, value);
+        for (int value : snapshot.mediumStateIds()) hash = mix(hash, value);
+        for (int value : snapshot.mediumTypeIds()) hash = mix(hash, value);
+        for (byte value : snapshot.mediumAmounts()) hash = mix(hash, Byte.toUnsignedInt(value));
         for (byte value : snapshot.fluidFlowX()) hash = mix(hash, Byte.toUnsignedInt(value));
         for (byte value : snapshot.fluidFlowZ()) hash = mix(hash, Byte.toUnsignedInt(value));
         for (int value : snapshot.mapColors()) hash = mix(hash, value);
@@ -86,10 +86,10 @@ final class SectionRenderTraceCorrelation {
                     if (!SectionBoundarySnapshot.containsGeometryCoordinate(x, y, z)) {
                         continue;
                     }
-                    hash = mix(hash, boundary.blockStateIdAt(x, y, z));
-                    hash = mix(hash, boundary.fluidBlockStateIdAt(x, y, z));
-                    hash = mix(hash, boundary.fluidTypeIdAt(x, y, z));
-                    hash = mix(hash, boundary.fluidAmountAt(x, y, z));
+                    hash = mix(hash, boundary.voxelTypeIdAt(x, y, z));
+                    hash = mix(hash, boundary.mediumStateIdAt(x, y, z));
+                    hash = mix(hash, boundary.mediumTypeIdAt(x, y, z));
+                    hash = mix(hash, boundary.mediumAmountAt(x, y, z));
                     hash = mix(hash, boundary.geometryMaterialFlagsAt(x, y, z));
                 }
             }

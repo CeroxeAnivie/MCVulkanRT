@@ -7,7 +7,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
  *
  * <p>The lane describes scheduling policy, not resource ownership. All lanes may share the same
  * bounded CPU/GPU workers, but background pressure is never allowed to consume the capacity or
- * ordering guarantees reserved for an interactive Minecraft mutation.</p>
+ * ordering guarantees reserved for an interactive host mutation.</p>
  */
 public enum SectionWorkLane {
     INTERACTIVE(0),

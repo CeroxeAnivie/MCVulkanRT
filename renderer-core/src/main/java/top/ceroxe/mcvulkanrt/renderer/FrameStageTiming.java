@@ -2,8 +2,8 @@ package top.ceroxe.mcvulkanrt.renderer;
 
 import top.ceroxe.mcvulkanrt.renderer.diagnostics.RtTakeoverTimeline;
 
-/** Low-overhead smoke ledger for Minecraft's LevelRenderer.render call chain. */
-public final class LevelRendererStageTiming {
+/** Low-overhead smoke ledger for host's host level renderer.render call chain. */
+public final class FrameStageTiming {
     public enum Stage {
         OBS_LEVEL_START,
         OBS_SKY,
@@ -47,14 +47,14 @@ public final class LevelRendererStageTiming {
     private static long lastFrames;
     private static long windowStartNanos;
 
-    private LevelRendererStageTiming() {
+    private FrameStageTiming() {
     }
 
-    public static void beginFrame(long minecraftFrameSequence) {
+    public static void beginFrame(long hostFrameSequence) {
         long now = System.nanoTime();
         frameStartNanos = now;
         stageStartNanos = now;
-        outerFrameSequence = minecraftFrameSequence;
+        outerFrameSequence = hostFrameSequence;
         java.util.Arrays.fill(FRAME_NANOS, 0L);
         currentStage = Stage.OBS_LEVEL_START;
     }
@@ -85,14 +85,14 @@ public final class LevelRendererStageTiming {
     }
 
     /**
-     * Formats a breakdown only for the matching outer Minecraft frame.
+     * Formats a breakdown only for the matching outer host frame.
      *
      * <p>This method is called exclusively from the rare JFR low-frame and
      * visible-stall paths. Normal rendering only updates primitive counters and
      * the preallocated completed array above.</p>
      */
-    public static String completedFrameAsLogFragment(long minecraftFrameSequence) {
-        if (minecraftFrameSequence == 0L || lastCompletedOuterFrameSequence != minecraftFrameSequence) {
+    public static String completedFrameAsLogFragment(long hostFrameSequence) {
+        if (hostFrameSequence == 0L || lastCompletedOuterFrameSequence != hostFrameSequence) {
             return "unavailable";
         }
         StringBuilder stages = new StringBuilder(256);
@@ -104,7 +104,7 @@ public final class LevelRendererStageTiming {
                     .append('=')
                     .append(LAST_COMPLETED_NANOS[stage.ordinal()] / 1_000L);
         }
-        return "levelFrame{outerSeq=" + minecraftFrameSequence + ", stages={" + stages + "}}";
+        return "levelFrame{outerSeq=" + hostFrameSequence + ", stages={" + stages + "}}";
     }
 
     private static void maybeLog(long now) {

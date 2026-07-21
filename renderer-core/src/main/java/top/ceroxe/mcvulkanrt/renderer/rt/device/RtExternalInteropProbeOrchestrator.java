@@ -2,8 +2,6 @@ package top.ceroxe.mcvulkanrt.renderer.rt.device;
 
 import org.lwjgl.vulkan.VkDevice;
 import org.lwjgl.vulkan.VkPhysicalDevice;
-import top.ceroxe.mcvulkanrt.renderer.presentation.interop.OpenGlVulkanExternalMemoryProbe;
-import top.ceroxe.mcvulkanrt.renderer.presentation.interop.OpenGlVulkanExternalSemaphoreProbe;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.interop.VulkanWin32ExternalMemoryProbe;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.interop.VulkanWin32ExternalSemaphoreProbe;
 import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtRayTracingPipeline;
@@ -11,12 +9,12 @@ import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
 
 import java.util.Objects;
 
-/** Owns cross-API probe resource lifetimes and converts native failures into stable diagnostics. */
+/** Owns Vulkan external-resource probe lifetimes and converts native failures into stable diagnostics. */
 final class RtExternalInteropProbeOrchestrator {
     private RtExternalInteropProbeOrchestrator() {
     }
 
-    static RtCore.OpenGlExternalMemoryInteropProbe probeMemory(
+    static RtCore.ExternalMemoryInteropProbe probeMemory(
             VkPhysicalDevice physicalDevice,
             VkDevice device,
             boolean gpuInteropCandidate,
@@ -28,10 +26,10 @@ final class RtExternalInteropProbeOrchestrator {
         Objects.requireNonNull(physicalDevice, "physicalDevice");
         Objects.requireNonNull(device, "device");
         if (!gpuInteropCandidate) {
-            return RtCore.OpenGlExternalMemoryInteropProbe.skipped(supportReason);
+            return RtCore.ExternalMemoryInteropProbe.skipped(supportReason);
         }
         if (!vulkanProbeSuccessful) {
-            return RtCore.OpenGlExternalMemoryInteropProbe.skipped(
+            return RtCore.ExternalMemoryInteropProbe.skipped(
                     "vulkanExternalMemoryProbeNotReady:" + vulkanProbeReason
             );
         }
@@ -43,23 +41,24 @@ final class RtExternalInteropProbeOrchestrator {
                     RtRayTracingPipeline.bootstrapOutputFormat(),
                     dedicatedOnly
             );
-            return OpenGlVulkanExternalMemoryProbe.importExternalImage(exportedImage);
+            return RtCore.ExternalMemoryInteropProbe.success(
+                    exportedImage.width(),
+                    exportedImage.height(),
+                    exportedImage.vulkanFormat(),
+                    exportedImage.allocationSize(),
+                    exportedImage.memoryTypeIndex(),
+                    dedicatedOnly
+            );
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
-            return RtCore.OpenGlExternalMemoryInteropProbe.failed(
+            return RtCore.ExternalMemoryInteropProbe.failed(
                     failureReason(ex),
                     VulkanWin32ExternalMemoryProbe.PROBE_WIDTH,
                     VulkanWin32ExternalMemoryProbe.PROBE_HEIGHT,
                     RtRayTracingPipeline.bootstrapOutputFormat(),
-                    VulkanWin32ExternalMemoryProbe.GL_RGBA8_INTERNAL_FORMAT,
                     exportedImage == null ? 0L : exportedImage.allocationSize(),
                     exportedImage == null ? -1 : exportedImage.memoryTypeIndex(),
                     dedicatedOnly,
-                    false,
-                    false,
-                    exportedImage != null && exportedImage.handleClosed(),
-                    false,
-                    false,
-                    0
+                    exportedImage != null && exportedImage.handleClosed()
             );
         } finally {
             if (exportedImage != null) {
@@ -68,7 +67,7 @@ final class RtExternalInteropProbeOrchestrator {
         }
     }
 
-    static RtCore.OpenGlExternalSemaphoreInteropProbe probeSemaphore(
+    static RtCore.ExternalSemaphoreInteropProbe probeSemaphore(
             VkDevice device,
             boolean gpuInteropCandidate,
             String supportReason,
@@ -77,25 +76,23 @@ final class RtExternalInteropProbeOrchestrator {
     ) {
         Objects.requireNonNull(device, "device");
         if (!gpuInteropCandidate) {
-            return RtCore.OpenGlExternalSemaphoreInteropProbe.skipped(supportReason);
+            return RtCore.ExternalSemaphoreInteropProbe.skipped(supportReason);
         }
         if (!vulkanProbeSuccessful) {
-            return RtCore.OpenGlExternalSemaphoreInteropProbe.skipped(
+            return RtCore.ExternalSemaphoreInteropProbe.skipped(
                     "vulkanExternalSemaphoreProbeNotReady:" + vulkanProbeReason
             );
         }
         VulkanWin32ExternalSemaphoreProbe.ExportedSemaphore exportedSemaphore = null;
         try {
             exportedSemaphore = VulkanWin32ExternalSemaphoreProbe.exportSemaphore(device);
-            return OpenGlVulkanExternalSemaphoreProbe.importExternalSemaphore(exportedSemaphore);
+            return RtCore.ExternalSemaphoreInteropProbe.success(exportedSemaphore.handleType());
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
-            return RtCore.OpenGlExternalSemaphoreInteropProbe.failed(
+            return RtCore.ExternalSemaphoreInteropProbe.failed(
                     failureReason(ex),
                     0,
                     false,
-                    false,
-                    exportedSemaphore != null && exportedSemaphore.handleClosed(),
-                    0
+                    exportedSemaphore != null && exportedSemaphore.handleClosed()
             );
         } finally {
             if (exportedSemaphore != null) {

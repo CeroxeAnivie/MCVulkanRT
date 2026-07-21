@@ -8,11 +8,11 @@ import java.util.Objects;
  * Immutable section-local neighborhood used while building renderer-owned RT
  * geometry.
  *
- * <p>Vanilla block and fluid renderers sample world neighbors, not only the
+ * <p>sourceEngine block and fluid renderers sample world neighbors, not only the
  * six face-adjacent sections. Fluid corner heights and AO/light repair can ask
  * for positions such as {@code x + 1, z + 1} while the source voxel is on a
  * section edge. Keeping the neighborhood keyed by {@link SectionKey} lets the
- * mesher resolve those diagonal samples without holding Minecraft world
+ * mesher resolve those diagonal samples without holding host world
  * objects on worker threads.</p>
  */
 public final class SectionNeighborhood {
@@ -126,36 +126,36 @@ public final class SectionNeighborhood {
                 || snapshotAtLocalCoordinate(x, y, z) != null;
     }
 
-    public int blockStateIdAtLocalCoordinate(int x, int y, int z) {
+    public int voxelTypeIdAtLocalCoordinate(int x, int y, int z) {
         if (capturedBoundary != null && SectionBoundarySnapshot.containsGeometryCoordinate(x, y, z)) {
-            return capturedBoundary.blockStateIdAt(x, y, z);
+            return capturedBoundary.voxelTypeIdAt(x, y, z);
         }
         SectionVoxelSnapshot snapshot = requiredSnapshotAtLocalCoordinate(x, y, z);
-        return snapshot.blockStateIdAt(wrapLocalX(x), wrapLocalY(y), wrapLocalZ(z));
+        return snapshot.voxelTypeIdAt(wrapLocalX(x), wrapLocalY(y), wrapLocalZ(z));
     }
 
-    public int fluidBlockStateIdAtLocalCoordinate(int x, int y, int z) {
+    public int mediumStateIdAtLocalCoordinate(int x, int y, int z) {
         if (capturedBoundary != null && SectionBoundarySnapshot.containsGeometryCoordinate(x, y, z)) {
-            return capturedBoundary.fluidBlockStateIdAt(x, y, z);
+            return capturedBoundary.mediumStateIdAt(x, y, z);
         }
         SectionVoxelSnapshot snapshot = requiredSnapshotAtLocalCoordinate(x, y, z);
-        return snapshot.fluidBlockStateIdAt(wrapLocalX(x), wrapLocalY(y), wrapLocalZ(z));
+        return snapshot.mediumStateIdAt(wrapLocalX(x), wrapLocalY(y), wrapLocalZ(z));
     }
 
-    public int fluidTypeIdAtLocalCoordinate(int x, int y, int z) {
+    public int mediumTypeIdAtLocalCoordinate(int x, int y, int z) {
         if (capturedBoundary != null && SectionBoundarySnapshot.containsGeometryCoordinate(x, y, z)) {
-            return capturedBoundary.fluidTypeIdAt(x, y, z);
+            return capturedBoundary.mediumTypeIdAt(x, y, z);
         }
         SectionVoxelSnapshot snapshot = requiredSnapshotAtLocalCoordinate(x, y, z);
-        return snapshot.fluidTypeIdAt(wrapLocalX(x), wrapLocalY(y), wrapLocalZ(z));
+        return snapshot.mediumTypeIdAt(wrapLocalX(x), wrapLocalY(y), wrapLocalZ(z));
     }
 
-    public int fluidAmountAtLocalCoordinate(int x, int y, int z) {
+    public int mediumAmountAtLocalCoordinate(int x, int y, int z) {
         if (capturedBoundary != null && SectionBoundarySnapshot.containsGeometryCoordinate(x, y, z)) {
-            return capturedBoundary.fluidAmountAt(x, y, z);
+            return capturedBoundary.mediumAmountAt(x, y, z);
         }
         SectionVoxelSnapshot snapshot = requiredSnapshotAtLocalCoordinate(x, y, z);
-        return snapshot.fluidAmountAt(wrapLocalX(x), wrapLocalY(y), wrapLocalZ(z));
+        return snapshot.mediumAmountAt(wrapLocalX(x), wrapLocalY(y), wrapLocalZ(z));
     }
 
     public int geometryMaterialFlagsAtLocalCoordinate(int x, int y, int z) {

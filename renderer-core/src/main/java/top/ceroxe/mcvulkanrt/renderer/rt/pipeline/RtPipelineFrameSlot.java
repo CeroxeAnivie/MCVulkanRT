@@ -3,11 +3,9 @@ package top.ceroxe.mcvulkanrt.renderer.rt.pipeline;
 import java.util.Objects;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtGpuBuffer;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtGpuImage;
-import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtRayTracingPipeline.FrameSlotEvent;
-import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtRayTracingPipeline.FrameSlotState;
 
 /** Owns one pipeline frame slot's native resources and lifecycle state. */
-class RtPipelineFrameSlot implements AutoCloseable {
+final class RtPipelineFrameSlot implements AutoCloseable {
     private final int index;
     private final int expectedDescriptorSetCount;
     private final int dynamicSceneBufferBytes;
@@ -29,7 +27,7 @@ class RtPipelineFrameSlot implements AutoCloseable {
     private int traceImageLayout;
     private long dynamicSceneRevision = Long.MIN_VALUE;
     private long dynamicSceneFrameSequence = Long.MIN_VALUE;
-    private FrameSlotState state = FrameSlotState.WRITABLE;
+    private RtFrameSlotStateMachine.State state = RtFrameSlotStateMachine.State.WRITABLE;
     private int inFlightDescriptorIndex = -1;
     private long inFlightDescriptorGeneration = -1L;
     private long completedFrameStateSequence = -1L;
@@ -230,7 +228,7 @@ class RtPipelineFrameSlot implements AutoCloseable {
     }
 
     int stageableDescriptorIndexOrMissing() {
-        return RtRayTracingPipeline.stageableDescriptorIndex(
+        return RtFrameDispatchPolicy.stageableDescriptorIndex(
                 descriptorGenerations,
                 inFlightDescriptorIndex
         );
@@ -256,7 +254,7 @@ class RtPipelineFrameSlot implements AutoCloseable {
     }
 
     boolean writable() {
-        return state == FrameSlotState.WRITABLE;
+        return state == RtFrameSlotStateMachine.State.WRITABLE;
     }
 
     void beginWrite(int descriptorIndex, long descriptorGeneration) {
@@ -267,14 +265,14 @@ class RtPipelineFrameSlot implements AutoCloseable {
         if (descriptorGenerations[descriptorIndex] != descriptorGeneration) {
             throw new IllegalStateException("frame dispatch descriptor generation is stale");
         }
-        state = RtRayTracingPipeline.transitionFrameSlotState(state, FrameSlotEvent.BEGIN_WRITE);
+        state = RtFrameSlotStateMachine.transition(state, RtFrameSlotStateMachine.Event.BEGIN_WRITE);
         inFlightDescriptorIndex = descriptorIndex;
         inFlightDescriptorGeneration = descriptorGeneration;
         completedFrameStateSequence = -1L;
     }
 
     void abortWrite() {
-        state = RtRayTracingPipeline.transitionFrameSlotState(state, FrameSlotEvent.ABORT_WRITE);
+        state = RtFrameSlotStateMachine.transition(state, RtFrameSlotStateMachine.Event.ABORT_WRITE);
         inFlightDescriptorIndex = -1;
         inFlightDescriptorGeneration = -1L;
         completedFrameStateSequence = -1L;
@@ -284,7 +282,7 @@ class RtPipelineFrameSlot implements AutoCloseable {
         if (frameStateSequence < 0L) {
             throw new IllegalArgumentException("frameStateSequence must not be negative");
         }
-        state = RtRayTracingPipeline.transitionFrameSlotState(state, FrameSlotEvent.COMPLETE_WRITE);
+        state = RtFrameSlotStateMachine.transition(state, RtFrameSlotStateMachine.Event.COMPLETE_WRITE);
         inFlightDescriptorIndex = -1;
         inFlightDescriptorGeneration = -1L;
         completedFrameStateSequence = frameStateSequence;
@@ -297,20 +295,20 @@ class RtPipelineFrameSlot implements AutoCloseable {
                             + completedFrameStateSequence + ", presented=" + frameStateSequence
             );
         }
-        state = RtRayTracingPipeline.transitionFrameSlotState(state, FrameSlotEvent.PRESENT);
+        state = RtFrameSlotStateMachine.transition(state, RtFrameSlotStateMachine.Event.PRESENT);
     }
 
     void releaseCompleted() {
-        state = RtRayTracingPipeline.transitionFrameSlotState(state, FrameSlotEvent.SUPERSEDE_COMPLETED);
+        state = RtFrameSlotStateMachine.transition(state, RtFrameSlotStateMachine.Event.SUPERSEDE_COMPLETED);
         completedFrameStateSequence = -1L;
     }
 
     void releasePresentation(boolean remainsLatestCompleted) {
-        state = RtRayTracingPipeline.transitionFrameSlotState(
+        state = RtFrameSlotStateMachine.transition(
                 state,
                 remainsLatestCompleted
-                        ? FrameSlotEvent.RELEASE_PRESENTED_TO_COMPLETED
-                        : FrameSlotEvent.RELEASE_PRESENTED_TO_WRITABLE
+                        ? RtFrameSlotStateMachine.Event.RELEASE_PRESENTED_TO_COMPLETED
+                        : RtFrameSlotStateMachine.Event.RELEASE_PRESENTED_TO_WRITABLE
         );
         if (!remainsLatestCompleted) {
             completedFrameStateSequence = -1L;
@@ -318,7 +316,7 @@ class RtPipelineFrameSlot implements AutoCloseable {
     }
 
     boolean matchesCompletedFrame(long frameStateSequence, long vulkanImage) {
-        return (state == FrameSlotState.COMPLETED || state == FrameSlotState.PRESENTED)
+        return (state == RtFrameSlotStateMachine.State.COMPLETED || state == RtFrameSlotStateMachine.State.PRESENTED)
                 && completedFrameStateSequence == frameStateSequence
                 && outputImage.image() == vulkanImage;
     }
@@ -331,9 +329,9 @@ class RtPipelineFrameSlot implements AutoCloseable {
         return "slot" + index
                 + "{descriptorSets=" + descriptorSetSummary()
                 + ", outputImage=0x" + Long.toHexString(outputImage.image())
-                + ", outputLayout=" + RtRayTracingPipeline.imageLayoutName(imageLayout)
+                + ", outputLayout=" + imageLayoutName(imageLayout)
                 + ", traceImage=0x" + Long.toHexString(traceImage.image())
-                + ", traceLayout=" + RtRayTracingPipeline.imageLayoutName(traceImageLayout)
+                + ", traceLayout=" + imageLayoutName(traceImageLayout)
                 + ", descriptorGenerations=" + java.util.Arrays.toString(descriptorGenerations)
                 + ", inFlightDescriptorIndex=" + inFlightDescriptorIndex
                 + ", inFlightDescriptorGeneration=" + inFlightDescriptorGeneration
@@ -359,6 +357,15 @@ class RtPipelineFrameSlot implements AutoCloseable {
             summary.append("0x").append(Long.toHexString(descriptorSets[descriptorIndex]));
         }
         return summary.append(']').toString();
+    }
+
+    private static String imageLayoutName(int layout) {
+        return switch (layout) {
+            case org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_UNDEFINED -> "UNDEFINED";
+            case org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL -> "GENERAL";
+            case org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL -> "TRANSFER_SRC_OPTIMAL";
+            default -> Integer.toString(layout);
+        };
     }
 
     @Override

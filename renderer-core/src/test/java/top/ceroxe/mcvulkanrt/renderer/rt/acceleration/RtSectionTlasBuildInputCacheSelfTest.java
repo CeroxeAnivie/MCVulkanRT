@@ -17,7 +17,7 @@ public final class RtSectionTlasBuildInputCacheSelfTest {
         require(!cold.hit() && cold.missMask() == RtSectionTlasBuildInputCache.MISS_COLD,
                 "first TLAS input probe must be a cold-only miss");
 
-        RtSectionBlasCache.TlasBuildInput input = emptyInput();
+        RtSectionTlasBuildInput input = emptyInput();
         cache.publish(cold, input);
         RtSectionTlasBuildInputCache.Lookup hit = cache.probe(initial);
         require(hit.hit() && hit.input() == input, "identical scalar key must reuse the cached input");
@@ -71,8 +71,8 @@ public final class RtSectionTlasBuildInputCacheSelfTest {
         );
     }
 
-    private static RtSectionBlasCache.TlasBuildInput emptyInput() {
-        return new RtSectionBlasCache.TlasBuildInput(
+    private static RtSectionTlasBuildInput emptyInput() {
+        return new RtSectionTlasBuildInput(
                 0L,
                 0L,
                 List.of(),

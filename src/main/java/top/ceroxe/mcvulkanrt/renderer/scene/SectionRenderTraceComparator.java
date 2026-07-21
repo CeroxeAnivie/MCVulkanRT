@@ -90,11 +90,11 @@ public final class SectionRenderTraceComparator {
             if (!result.matches()) {
                 return locate(result, expected, actual);
             }
-            result = compareScalar(index, "fluidTypeId", expected.fluidTypeId(), actual.fluidTypeId());
+            result = compareScalar(index, "mediumTypeId", expected.mediumTypeId(), actual.mediumTypeId());
             if (!result.matches()) {
                 return locate(result, expected, actual);
             }
-            result = compareScalar(index, "fluidAmount", expected.fluidAmount(), actual.fluidAmount());
+            result = compareScalar(index, "mediumAmount", expected.mediumAmount(), actual.mediumAmount());
             if (!result.matches()) {
                 return locate(result, expected, actual);
             }
@@ -132,7 +132,7 @@ public final class SectionRenderTraceComparator {
             if (!result.matches()) {
                 return locate(result, expected, actual);
             }
-            result = compareScalar(index, "blockStateId", expected.blockStateId(), actual.blockStateId());
+            result = compareScalar(index, "voxelTypeId", expected.voxelTypeId(), actual.voxelTypeId());
             if (!result.matches()) {
                 return locate(result, expected, actual);
             }
@@ -188,7 +188,7 @@ public final class SectionRenderTraceComparator {
                 .comparing(SectionRenderTrace.Quad::positions, SectionRenderTraceComparator::compareInts)
                 .thenComparing(SectionRenderTrace.Quad::uv0, SectionRenderTraceComparator::compareInts)
                 .thenComparingInt(SectionRenderTrace.Quad::layer)
-                .thenComparingInt(SectionRenderTrace.Quad::blockStateId)
+                .thenComparingInt(SectionRenderTrace.Quad::voxelTypeId)
                 .thenComparingInt(SectionRenderTrace.Quad::textureId);
         if (compareOwnership) {
             comparator = Comparator.comparingInt(SectionRenderTrace.Quad::sourceBlockIndex)
@@ -217,14 +217,14 @@ public final class SectionRenderTraceComparator {
             return quad;
         }
         return new SectionRenderTrace.Quad(
-                quad.layer(), quad.blockStateId(), quad.textureId(), quad.materialFlags(),
+                quad.layer(), quad.voxelTypeId(), quad.textureId(), quad.materialFlags(),
                 rotate(positions, bestRotation, 3), quad.normalOct16(),
                 rotate(quad.uv0(), bestRotation, 2),
                 rotate(quad.colors(), bestRotation, 1),
                 rotate(quad.lightmaps(), bestRotation, 1),
                 quad.sourceBlockIndex(), quad.faceDirection(), quad.tintIndex(),
                 rotate(quad.shadeFactors(), bestRotation, 1),
-                quad.fluidTypeId(), quad.fluidAmount(), quad.fluidFlowX(), quad.fluidFlowZ(),
+                quad.mediumTypeId(), quad.mediumAmount(), quad.fluidFlowX(), quad.fluidFlowZ(),
                 quad.fluidOverlay(), rotate(quad.fluidHeights(), bestRotation, 1)
         );
     }

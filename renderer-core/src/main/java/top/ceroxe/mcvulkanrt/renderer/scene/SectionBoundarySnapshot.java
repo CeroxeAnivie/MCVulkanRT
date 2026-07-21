@@ -5,12 +5,12 @@ import java.util.Arrays;
 /**
  * Renderer-owned samples outside one 16x16x16 section.
  *
- * <p>Minecraft freezes a complete 3x3x3 {@code RenderSectionRegion} before it
+ * <p>host freezes a complete 3x3x3 {@code RenderSectionRegion} before it
  * compiles the center section. Keeping only the center payload discards that
  * coherent generation and makes every later neighbor admission rebuild all
  * 4096 center voxels. This snapshot retains only the coordinates the RT mesher
  * can actually read: one layer for topology/fluid decisions and two layers for
- * vanilla AO lighting. It therefore preserves vanilla's source-generation
+ * sourceEngine AO lighting. It therefore preserves sourceEngine's source-generation
  * boundary without retaining 26 complete section copies.</p>
  */
 public final class SectionBoundarySnapshot {
@@ -25,10 +25,10 @@ public final class SectionBoundarySnapshot {
     private static final int GEOMETRY_SAMPLE_COUNT = shellSampleCount(GEOMETRY_INDICES);
     private static final int LIGHT_SAMPLE_COUNT = shellSampleCount(LIGHT_INDICES);
 
-    private final VoxelPaletteStorage.IntPage blockStateIds;
-    private final VoxelPaletteStorage.IntPage fluidBlockStateIds;
-    private final VoxelPaletteStorage.IntPage fluidTypeIds;
-    private final VoxelPaletteStorage.BytePage fluidAmounts;
+    private final VoxelPaletteStorage.IntPage voxelTypeIds;
+    private final VoxelPaletteStorage.IntPage mediumStateIds;
+    private final VoxelPaletteStorage.IntPage mediumTypeIds;
+    private final VoxelPaletteStorage.BytePage mediumAmounts;
     private final VoxelPaletteStorage.BytePage geometryMaterialFlags;
     private final VoxelPaletteStorage.IntPage packedMapColors;
     private final VoxelPaletteStorage.BytePage lightEmissions;
@@ -45,10 +45,10 @@ public final class SectionBoundarySnapshot {
     }
 
     public SectionBoundarySnapshot(
-            int[] blockStateIds,
-            int[] fluidBlockStateIds,
-            int[] fluidTypeIds,
-            byte[] fluidAmounts,
+            int[] voxelTypeIds,
+            int[] mediumStateIds,
+            int[] mediumTypeIds,
+            byte[] mediumAmounts,
             byte[] geometryMaterialFlags,
             int[] packedMapColors,
             byte[] lightEmissions,
@@ -56,10 +56,10 @@ public final class SectionBoundarySnapshot {
             byte[] shadeBrightnesses
     ) {
         this(
-                VoxelPaletteStorage.copyIntPage(blockStateIds, GEOMETRY_SAMPLE_COUNT, "blockStateIds"),
-                VoxelPaletteStorage.copyIntPage(fluidBlockStateIds, GEOMETRY_SAMPLE_COUNT, "fluidBlockStateIds"),
-                VoxelPaletteStorage.copyIntPage(fluidTypeIds, GEOMETRY_SAMPLE_COUNT, "fluidTypeIds"),
-                VoxelPaletteStorage.copyBytePage(fluidAmounts, GEOMETRY_SAMPLE_COUNT, "fluidAmounts"),
+                VoxelPaletteStorage.copyIntPage(voxelTypeIds, GEOMETRY_SAMPLE_COUNT, "voxelTypeIds"),
+                VoxelPaletteStorage.copyIntPage(mediumStateIds, GEOMETRY_SAMPLE_COUNT, "mediumStateIds"),
+                VoxelPaletteStorage.copyIntPage(mediumTypeIds, GEOMETRY_SAMPLE_COUNT, "mediumTypeIds"),
+                VoxelPaletteStorage.copyBytePage(mediumAmounts, GEOMETRY_SAMPLE_COUNT, "mediumAmounts"),
                 VoxelPaletteStorage.copyBytePage(
                         geometryMaterialFlags, GEOMETRY_SAMPLE_COUNT, "geometryMaterialFlags"
                 ),
@@ -71,13 +71,13 @@ public final class SectionBoundarySnapshot {
     }
 
     public static final class Builder {
-        private final VoxelPaletteStorage.IntPageBuilder blockStateIds =
+        private final VoxelPaletteStorage.IntPageBuilder voxelTypeIds =
                 new VoxelPaletteStorage.IntPageBuilder(GEOMETRY_SAMPLE_COUNT);
-        private final VoxelPaletteStorage.IntPageBuilder fluidBlockStateIds =
+        private final VoxelPaletteStorage.IntPageBuilder mediumStateIds =
                 new VoxelPaletteStorage.IntPageBuilder(GEOMETRY_SAMPLE_COUNT);
-        private final VoxelPaletteStorage.IntPageBuilder fluidTypeIds =
+        private final VoxelPaletteStorage.IntPageBuilder mediumTypeIds =
                 new VoxelPaletteStorage.IntPageBuilder(GEOMETRY_SAMPLE_COUNT);
-        private final VoxelPaletteStorage.BytePageBuilder fluidAmounts =
+        private final VoxelPaletteStorage.BytePageBuilder mediumAmounts =
                 new VoxelPaletteStorage.BytePageBuilder(GEOMETRY_SAMPLE_COUNT);
         private final VoxelPaletteStorage.BytePageBuilder geometryMaterialFlags =
                 new VoxelPaletteStorage.BytePageBuilder(GEOMETRY_SAMPLE_COUNT);
@@ -94,20 +94,20 @@ public final class SectionBoundarySnapshot {
         private Builder() {
         }
 
-        public void setBlockStateId(int index, int value) {
-            blockStateIds.set(index, value);
+        public void setVoxelStateId(int index, int value) {
+            voxelTypeIds.set(index, value);
         }
 
-        public void setFluidBlockStateId(int index, int value) {
-            fluidBlockStateIds.set(index, value);
+        public void setFluidVoxelStateId(int index, int value) {
+            mediumStateIds.set(index, value);
         }
 
         public void setFluidTypeId(int index, int value) {
-            fluidTypeIds.set(index, value);
+            mediumTypeIds.set(index, value);
         }
 
         public void setFluidAmount(int index, byte value) {
-            fluidAmounts.set(index, value);
+            mediumAmounts.set(index, value);
         }
 
         public void setGeometryMaterialFlags(int index, byte value) {
@@ -136,10 +136,10 @@ public final class SectionBoundarySnapshot {
             }
             built = true;
             return new SectionBoundarySnapshot(
-                    blockStateIds.build(),
-                    fluidBlockStateIds.build(),
-                    fluidTypeIds.build(),
-                    fluidAmounts.build(),
+                    voxelTypeIds.build(),
+                    mediumStateIds.build(),
+                    mediumTypeIds.build(),
+                    mediumAmounts.build(),
                     geometryMaterialFlags.build(),
                     packedMapColors.build(),
                     lightEmissions.build(),
@@ -153,10 +153,10 @@ public final class SectionBoundarySnapshot {
          * from this scratch, so repeated resets cannot mutate an earlier snapshot.
          */
         public void reset() {
-            blockStateIds.reset();
-            fluidBlockStateIds.reset();
-            fluidTypeIds.reset();
-            fluidAmounts.reset();
+            voxelTypeIds.reset();
+            mediumStateIds.reset();
+            mediumTypeIds.reset();
+            mediumAmounts.reset();
             geometryMaterialFlags.reset();
             packedMapColors.reset();
             lightEmissions.reset();
@@ -167,20 +167,20 @@ public final class SectionBoundarySnapshot {
     }
 
     private SectionBoundarySnapshot(
-            VoxelPaletteStorage.IntPage blockStateIds,
-            VoxelPaletteStorage.IntPage fluidBlockStateIds,
-            VoxelPaletteStorage.IntPage fluidTypeIds,
-            VoxelPaletteStorage.BytePage fluidAmounts,
+            VoxelPaletteStorage.IntPage voxelTypeIds,
+            VoxelPaletteStorage.IntPage mediumStateIds,
+            VoxelPaletteStorage.IntPage mediumTypeIds,
+            VoxelPaletteStorage.BytePage mediumAmounts,
             VoxelPaletteStorage.BytePage geometryMaterialFlags,
             VoxelPaletteStorage.IntPage packedMapColors,
             VoxelPaletteStorage.BytePage lightEmissions,
             VoxelPaletteStorage.BytePage lightMaterialFlags,
             VoxelPaletteStorage.BytePage shadeBrightnesses
     ) {
-        this.blockStateIds = blockStateIds;
-        this.fluidBlockStateIds = fluidBlockStateIds;
-        this.fluidTypeIds = fluidTypeIds;
-        this.fluidAmounts = fluidAmounts;
+        this.voxelTypeIds = voxelTypeIds;
+        this.mediumStateIds = mediumStateIds;
+        this.mediumTypeIds = mediumTypeIds;
+        this.mediumAmounts = mediumAmounts;
         this.geometryMaterialFlags = geometryMaterialFlags;
         this.packedMapColors = packedMapColors;
         this.lightEmissions = lightEmissions;
@@ -212,20 +212,20 @@ public final class SectionBoundarySnapshot {
         return requiredShellIndex(x, y, z, LIGHT_MIN, LIGHT_MAX, LIGHT_INDICES, "light");
     }
 
-    public int blockStateIdAt(int x, int y, int z) {
-        return blockStateIds.get(geometrySampleIndex(x, y, z));
+    public int voxelTypeIdAt(int x, int y, int z) {
+        return voxelTypeIds.get(geometrySampleIndex(x, y, z));
     }
 
-    public int fluidBlockStateIdAt(int x, int y, int z) {
-        return fluidBlockStateIds.get(geometrySampleIndex(x, y, z));
+    public int mediumStateIdAt(int x, int y, int z) {
+        return mediumStateIds.get(geometrySampleIndex(x, y, z));
     }
 
-    public int fluidTypeIdAt(int x, int y, int z) {
-        return fluidTypeIds.get(geometrySampleIndex(x, y, z));
+    public int mediumTypeIdAt(int x, int y, int z) {
+        return mediumTypeIds.get(geometrySampleIndex(x, y, z));
     }
 
-    public int fluidAmountAt(int x, int y, int z) {
-        return Byte.toUnsignedInt(fluidAmounts.get(geometrySampleIndex(x, y, z)));
+    public int mediumAmountAt(int x, int y, int z) {
+        return Byte.toUnsignedInt(mediumAmounts.get(geometrySampleIndex(x, y, z)));
     }
 
     public int geometryMaterialFlagsAt(int x, int y, int z) {
@@ -250,10 +250,10 @@ public final class SectionBoundarySnapshot {
 
     public boolean hasSameContent(SectionBoundarySnapshot other) {
         return other != null
-                && blockStateIds.hasSameContent(other.blockStateIds)
-                && fluidBlockStateIds.hasSameContent(other.fluidBlockStateIds)
-                && fluidTypeIds.hasSameContent(other.fluidTypeIds)
-                && fluidAmounts.hasSameContent(other.fluidAmounts)
+                && voxelTypeIds.hasSameContent(other.voxelTypeIds)
+                && mediumStateIds.hasSameContent(other.mediumStateIds)
+                && mediumTypeIds.hasSameContent(other.mediumTypeIds)
+                && mediumAmounts.hasSameContent(other.mediumAmounts)
                 && geometryMaterialFlags.hasSameContent(other.geometryMaterialFlags)
                 && packedMapColors.hasSameContent(other.packedMapColors)
                 && lightEmissions.hasSameContent(other.lightEmissions)
@@ -263,9 +263,9 @@ public final class SectionBoundarySnapshot {
 
     public long estimatedRetainedBytes() {
         return Integer.BYTES * (long) (
-                blockStateIds.retainedElements() + fluidBlockStateIds.retainedElements()
-                        + fluidTypeIds.retainedElements() + packedMapColors.retainedElements()
-        ) + fluidAmounts.retainedElements()
+                voxelTypeIds.retainedElements() + mediumStateIds.retainedElements()
+                        + mediumTypeIds.retainedElements() + packedMapColors.retainedElements()
+        ) + mediumAmounts.retainedElements()
                 + geometryMaterialFlags.retainedElements()
                 + lightEmissions.retainedElements()
                 + lightMaterialFlags.retainedElements()
@@ -276,10 +276,10 @@ public final class SectionBoundarySnapshot {
         if (other == null) {
             return 0;
         }
-        int shared = blockStateIds == other.blockStateIds ? 1 : 0;
-        shared += fluidBlockStateIds == other.fluidBlockStateIds ? 1 : 0;
-        shared += fluidTypeIds == other.fluidTypeIds ? 1 : 0;
-        shared += fluidAmounts == other.fluidAmounts ? 1 : 0;
+        int shared = voxelTypeIds == other.voxelTypeIds ? 1 : 0;
+        shared += mediumStateIds == other.mediumStateIds ? 1 : 0;
+        shared += mediumTypeIds == other.mediumTypeIds ? 1 : 0;
+        shared += mediumAmounts == other.mediumAmounts ? 1 : 0;
         shared += geometryMaterialFlags == other.geometryMaterialFlags ? 1 : 0;
         shared += packedMapColors == other.packedMapColors ? 1 : 0;
         shared += lightEmissions == other.lightEmissions ? 1 : 0;
@@ -334,7 +334,7 @@ public final class SectionBoundarySnapshot {
     /**
      * AO's second-normal probe reaches exactly one +/-2 axis and at most one
      * tangent halo axis. Coordinates with two second-normal axes or two tangent
-     * halo axes are never sampled by {@code VanillaQuadLighting}.
+     * halo axes are never sampled by {@code PackedVoxelLighting}.
      */
     private static boolean isSecondAoCoordinate(int x, int y, int z) {
         int secondNormalAxes = secondNormalAxis(x) + secondNormalAxis(y) + secondNormalAxis(z);

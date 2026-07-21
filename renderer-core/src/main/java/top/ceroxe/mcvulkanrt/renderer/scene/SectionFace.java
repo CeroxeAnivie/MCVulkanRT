@@ -14,8 +14,8 @@ public record SectionFace(
         int y,
         int z,
         FaceDirection direction,
-        int blockStateId,
-        int fluidAmount,
+        int voxelTypeId,
+        int mediumAmount,
         int mapColor,
         int blockTintLayer0Color,
         int blockTintLayer1Color,
@@ -35,7 +35,7 @@ public record SectionFace(
         int fluidFlowX,
         int fluidFlowZ,
         boolean fluidOverlay,
-        int fluidTypeId
+        int mediumTypeId
 ) {
     public static final int FLUID_HEIGHT_SCALE = 255;
     public static final int UNKNOWN_FLUID_TYPE_ID = -1;
@@ -43,8 +43,8 @@ public record SectionFace(
     public SectionFace {
         SectionVoxelSnapshot.localBlockIndex(x, y, z);
         direction = Objects.requireNonNull(direction, "direction");
-        if (fluidAmount < 0 || fluidAmount > 255) {
-            throw new IllegalArgumentException("fluidAmount must be unsigned byte compatible: " + fluidAmount);
+        if (mediumAmount < 0 || mediumAmount > 255) {
+            throw new IllegalArgumentException("mediumAmount must be unsigned byte compatible: " + mediumAmount);
         }
         if (lightEmission < 0 || lightEmission > 255) {
             throw new IllegalArgumentException("lightEmission must be unsigned byte compatible: " + lightEmission);
@@ -62,8 +62,8 @@ public record SectionFace(
         fluidHeight3 = validateFluidHeight(fluidHeight3);
         fluidFlowX = validateFluidFlow(fluidFlowX, "fluidFlowX");
         fluidFlowZ = validateFluidFlow(fluidFlowZ, "fluidFlowZ");
-        if (fluidTypeId < UNKNOWN_FLUID_TYPE_ID) {
-            throw new IllegalArgumentException("fluidTypeId must be non-negative or UNKNOWN: " + fluidTypeId);
+        if (mediumTypeId < UNKNOWN_FLUID_TYPE_ID) {
+            throw new IllegalArgumentException("mediumTypeId must be non-negative or UNKNOWN: " + mediumTypeId);
         }
     }
 
@@ -72,8 +72,8 @@ public record SectionFace(
             int y,
             int z,
             FaceDirection direction,
-            int blockStateId,
-            int fluidAmount,
+            int voxelTypeId,
+            int mediumAmount,
             int mapColor,
             int blockTintLayer0Color,
             int blockTintLayer1Color,
@@ -95,7 +95,7 @@ public record SectionFace(
             boolean fluidOverlay
     ) {
         this(
-                x, y, z, direction, blockStateId, fluidAmount, mapColor,
+                x, y, z, direction, voxelTypeId, mediumAmount, mapColor,
                 blockTintLayer0Color, blockTintLayer1Color, blockTintLayer2Color, blockTintLayer3Color,
                 lightEmission, materialFlags, faceVisible,
                 vertexLighting0, vertexLighting1, vertexLighting2, vertexLighting3,
@@ -109,8 +109,8 @@ public record SectionFace(
             int y,
             int z,
             FaceDirection direction,
-            int blockStateId,
-            int fluidAmount,
+            int voxelTypeId,
+            int mediumAmount,
             int mapColor,
             int lightEmission,
             int materialFlags,
@@ -125,8 +125,8 @@ public record SectionFace(
                 y,
                 z,
                 direction,
-                blockStateId,
-                fluidAmount,
+                voxelTypeId,
+                mediumAmount,
                 mapColor,
                 SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
                 SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
@@ -154,8 +154,8 @@ public record SectionFace(
             int y,
             int z,
             FaceDirection direction,
-            int blockStateId,
-            int fluidAmount,
+            int voxelTypeId,
+            int mediumAmount,
             int mapColor,
             int blockTintLayer0Color,
             int blockTintLayer1Color,
@@ -174,8 +174,8 @@ public record SectionFace(
                 y,
                 z,
                 direction,
-                blockStateId,
-                fluidAmount,
+                voxelTypeId,
+                mediumAmount,
                 mapColor,
                 blockTintLayer0Color,
                 blockTintLayer1Color,
@@ -203,8 +203,8 @@ public record SectionFace(
             int y,
             int z,
             FaceDirection direction,
-            int blockStateId,
-            int fluidAmount,
+            int voxelTypeId,
+            int mediumAmount,
             int mapColor,
             int lightEmission,
             int materialFlags,
@@ -218,8 +218,8 @@ public record SectionFace(
                 y,
                 z,
                 direction,
-                blockStateId,
-                fluidAmount,
+                voxelTypeId,
+                mediumAmount,
                 mapColor,
                 SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
                 SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
@@ -247,8 +247,8 @@ public record SectionFace(
             int y,
             int z,
             FaceDirection direction,
-            int blockStateId,
-            int fluidAmount,
+            int voxelTypeId,
+            int mediumAmount,
             int mapColor,
             int blockTintLayer0Color,
             int blockTintLayer1Color,
@@ -266,8 +266,8 @@ public record SectionFace(
                 y,
                 z,
                 direction,
-                blockStateId,
-                fluidAmount,
+                voxelTypeId,
+                mediumAmount,
                 mapColor,
                 blockTintLayer0Color,
                 blockTintLayer1Color,
@@ -288,8 +288,8 @@ public record SectionFace(
             int y,
             int z,
             FaceDirection direction,
-            int blockStateId,
-            int fluidAmount,
+            int voxelTypeId,
+            int mediumAmount,
             int mapColor,
             int lightEmission,
             int materialFlags
@@ -299,8 +299,8 @@ public record SectionFace(
                 y,
                 z,
                 direction,
-                blockStateId,
-                fluidAmount,
+                voxelTypeId,
+                mediumAmount,
                 mapColor,
                 SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
                 SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
@@ -309,10 +309,10 @@ public record SectionFace(
                 lightEmission,
                 materialFlags,
                 true,
-                VanillaQuadLighting.packFlatVertex(mapColor, direction),
-                VanillaQuadLighting.packFlatVertex(mapColor, direction),
-                VanillaQuadLighting.packFlatVertex(mapColor, direction),
-                VanillaQuadLighting.packFlatVertex(mapColor, direction),
+                PackedVoxelLighting.packFlatVertex(mapColor, direction),
+                PackedVoxelLighting.packFlatVertex(mapColor, direction),
+                PackedVoxelLighting.packFlatVertex(mapColor, direction),
+                PackedVoxelLighting.packFlatVertex(mapColor, direction),
                 FLUID_HEIGHT_SCALE,
                 FLUID_HEIGHT_SCALE,
                 FLUID_HEIGHT_SCALE,
@@ -328,19 +328,19 @@ public record SectionFace(
             int y,
             int z,
             FaceDirection direction,
-            int blockStateId,
-            int fluidAmount
+            int voxelTypeId,
+            int mediumAmount
     ) {
         this(
                 x,
                 y,
                 z,
                 direction,
-                blockStateId,
-                fluidAmount,
+                voxelTypeId,
+                mediumAmount,
                 SectionVoxelSnapshot.NO_MAP_COLOR,
                 0,
-                blockStateId != 0 || fluidAmount > 0
+                voxelTypeId != 0 || mediumAmount > 0
                         ? SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
                         : SectionVoxelSnapshot.FLAG_AIR
         );
@@ -352,8 +352,8 @@ public record SectionFace(
                 y,
                 z,
                 direction,
-                blockStateId,
-                fluidAmount,
+                voxelTypeId,
+                mediumAmount,
                 mapColor,
                 blockTintLayer0Color,
                 blockTintLayer1Color,
@@ -373,7 +373,7 @@ public record SectionFace(
                 fluidFlowX,
                 fluidFlowZ,
                 fluidOverlay,
-                fluidTypeId
+                mediumTypeId
         );
     }
 
@@ -383,8 +383,8 @@ public record SectionFace(
                 y,
                 z,
                 direction,
-                blockStateId,
-                fluidAmount,
+                voxelTypeId,
+                mediumAmount,
                 mapColor,
                 blockTintLayer0Color,
                 blockTintLayer1Color,
@@ -404,7 +404,7 @@ public record SectionFace(
                 flowX,
                 flowZ,
                 fluidOverlay,
-                fluidTypeId
+                mediumTypeId
         );
     }
 
@@ -414,8 +414,8 @@ public record SectionFace(
                 y,
                 z,
                 direction,
-                blockStateId,
-                fluidAmount,
+                voxelTypeId,
+                mediumAmount,
                 mapColor,
                 blockTintLayer0Color,
                 blockTintLayer1Color,
@@ -435,13 +435,13 @@ public record SectionFace(
                 fluidFlowX,
                 fluidFlowZ,
                 overlay,
-                fluidTypeId
+                mediumTypeId
         );
     }
 
     public SectionFace withFluidTypeId(int typeId) {
         return new SectionFace(
-                x, y, z, direction, blockStateId, fluidAmount, mapColor,
+                x, y, z, direction, voxelTypeId, mediumAmount, mapColor,
                 blockTintLayer0Color, blockTintLayer1Color, blockTintLayer2Color, blockTintLayer3Color,
                 lightEmission, materialFlags, faceVisible,
                 vertexLighting0, vertexLighting1, vertexLighting2, vertexLighting3,

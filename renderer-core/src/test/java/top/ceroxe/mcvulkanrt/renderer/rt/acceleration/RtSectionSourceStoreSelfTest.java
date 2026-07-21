@@ -66,7 +66,7 @@ public final class RtSectionSourceStoreSelfTest {
                 new SectionKey(10, 0, 0),
                 valid.vertexPositions(),
                 valid.indices(),
-                valid.faceBlockStateIds(),
+                valid.faceVoxelStateIds(),
                 valid.faceFluidAmounts(),
                 new byte[]{127}
         );
