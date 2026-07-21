@@ -1541,7 +1541,8 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                         gpuTiming.averageSecondSegmentNanos(),
                         gpuTiming.averageTotalNanos(),
                         gpuTiming.maxTotalNanos()
-                )
+                ),
+                RtCore.GpuWorkTiming.unavailable()
         );
     }
 

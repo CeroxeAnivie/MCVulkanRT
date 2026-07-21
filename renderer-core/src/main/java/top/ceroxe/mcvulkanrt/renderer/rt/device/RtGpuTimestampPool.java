@@ -14,7 +14,9 @@ import java.nio.LongBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -37,6 +39,7 @@ public final class RtGpuTimestampPool implements AutoCloseable {
     private final int timestampValidBits;
     private final Deque<Capture> freeCaptures = new ArrayDeque<>();
     private final List<Capture> captures = new ArrayList<>();
+    private final Map<String, StageStatistics> stageStatistics = new LinkedHashMap<>();
     private long acquiredCaptures;
     private long completedCaptures;
     private long droppedCaptures;
@@ -133,32 +136,46 @@ public final class RtGpuTimestampPool implements AutoCloseable {
         if (closed) {
             return null;
         }
+        StageStatistics statistics = stageStatistics.computeIfAbsent(label, StageStatistics::new);
         Capture capture = freeCaptures.pollFirst();
         if (capture == null) {
             droppedCaptures++;
+            statistics.recordDropped();
             return null;
         }
         capture.acquire(label, checkpoints);
         acquiredCaptures++;
+        statistics.recordAcquired();
         return capture;
     }
 
     public synchronized String summary() {
-        return "gpuTimestamps{enabled=true"
-                + ", queryPool=0x" + Long.toHexString(queryPool)
-                + ", timestampPeriodNanos=" + timestampPeriodNanos
-                + ", timestampValidBits=" + timestampValidBits
-                + ", capacity=" + captures.size()
-                + ", free=" + freeCaptures.size()
-                + ", acquired=" + acquiredCaptures
-                + ", completed=" + completedCaptures
-                + ", dropped=" + droppedCaptures
-                + ", failed=" + failedCaptures
-                + ", lastLabel=" + lastLabel
-                + ", lastTotalMicros=" + lastTotalNanos / 1_000L
-                + ", maxTotalMicros=" + maxTotalNanos / 1_000L
-                + ", avgTotalMicros=" + (completedCaptures == 0L ? 0L : totalNanos / completedCaptures / 1_000L)
-                + '}';
+        StringBuilder result = new StringBuilder(256)
+                .append("gpuTimestamps{enabled=true")
+                .append(", queryPool=0x").append(Long.toHexString(queryPool))
+                .append(", timestampPeriodNanos=").append(timestampPeriodNanos)
+                .append(", timestampValidBits=").append(timestampValidBits)
+                .append(", capacity=").append(captures.size())
+                .append(", free=").append(freeCaptures.size())
+                .append(", acquired=").append(acquiredCaptures)
+                .append(", completed=").append(completedCaptures)
+                .append(", dropped=").append(droppedCaptures)
+                .append(", failed=").append(failedCaptures)
+                .append(", lastLabel=").append(lastLabel)
+                .append(", lastTotalMicros=").append(lastTotalNanos / 1_000L)
+                .append(", maxTotalMicros=").append(maxTotalNanos / 1_000L)
+                .append(", avgTotalMicros=")
+                .append(completedCaptures == 0L ? 0L : totalNanos / completedCaptures / 1_000L);
+        result.append(", stages=[");
+        boolean first = true;
+        for (StageStatistics statistics : stageStatistics.values()) {
+            if (!first) {
+                result.append(',');
+            }
+            statistics.appendTo(result);
+            first = false;
+        }
+        return result.append("]}").toString();
     }
 
     public synchronized Snapshot snapshot() {
@@ -178,6 +195,12 @@ public final class RtGpuTimestampPool implements AutoCloseable {
         );
     }
 
+    public synchronized StageSnapshot stageSnapshot(String label) {
+        requireLabel(label);
+        StageStatistics statistics = stageStatistics.get(label);
+        return statistics == null ? StageSnapshot.empty(label) : statistics.snapshot();
+    }
+
     private synchronized void recordResolved(Capture capture, long totalCaptureNanos) {
         if (capture.owner != this || totalCaptureNanos < 0L) {
             throw new IllegalArgumentException("resolved timestamp capture does not belong to this pool");
@@ -191,6 +214,7 @@ public final class RtGpuTimestampPool implements AutoCloseable {
         totalNanos = saturatingAdd(totalNanos, totalCaptureNanos);
         totalFirstSegmentNanos = saturatingAdd(totalFirstSegmentNanos, lastFirstSegmentNanos);
         totalSecondSegmentNanos = saturatingAdd(totalSecondSegmentNanos, lastSecondSegmentNanos);
+        stageStatistics.get(capture.label).recordCompleted(totalCaptureNanos);
     }
 
     private synchronized void recordFailure(Capture capture) {
@@ -198,6 +222,10 @@ public final class RtGpuTimestampPool implements AutoCloseable {
             throw new IllegalArgumentException("failed timestamp capture does not belong to this pool");
         }
         failedCaptures++;
+        StageStatistics statistics = stageStatistics.get(capture.label);
+        if (statistics != null) {
+            statistics.recordFailed();
+        }
     }
 
     private synchronized void release(Capture capture) {
@@ -302,6 +330,96 @@ public final class RtGpuTimestampPool implements AutoCloseable {
 
         public static Snapshot disabled() {
             return DISABLED;
+        }
+    }
+
+    public record StageSnapshot(
+            String label,
+            boolean enabled,
+            long acquiredCaptures,
+            long completedCaptures,
+            long droppedCaptures,
+            long failedCaptures,
+            long lastNanos,
+            long averageNanos,
+            long maxNanos
+    ) {
+        public StageSnapshot {
+            requireLabel(label);
+            if (acquiredCaptures < 0L || completedCaptures < 0L || droppedCaptures < 0L
+                    || failedCaptures < 0L || lastNanos < 0L || averageNanos < 0L || maxNanos < 0L) {
+                throw new IllegalArgumentException("GPU timestamp stage values must not be negative");
+            }
+        }
+
+        public static StageSnapshot disabled(String label) {
+            return new StageSnapshot(label, false, 0L, 0L, 0L, 0L, 0L, 0L, 0L);
+        }
+
+        private static StageSnapshot empty(String label) {
+            return new StageSnapshot(label, true, 0L, 0L, 0L, 0L, 0L, 0L, 0L);
+        }
+    }
+
+    /** Per-label aggregation is created once, then updated without allocating on completion. */
+    private static final class StageStatistics {
+        private final String label;
+        private long completed;
+        private long lastNanos;
+        private long maxNanos;
+        private long totalNanos;
+
+        private StageStatistics(String label) {
+            this.label = label;
+        }
+
+        private long acquired;
+        private long dropped;
+        private long failed;
+
+        private void recordAcquired() {
+            acquired++;
+        }
+
+        private void recordDropped() {
+            dropped++;
+        }
+
+        private void recordFailed() {
+            failed++;
+        }
+
+        private void recordCompleted(long captureNanos) {
+            completed++;
+            lastNanos = captureNanos;
+            maxNanos = Math.max(maxNanos, captureNanos);
+            totalNanos = saturatingAdd(totalNanos, captureNanos);
+        }
+
+        private StageSnapshot snapshot() {
+            return new StageSnapshot(
+                    label,
+                    true,
+                    acquired,
+                    completed,
+                    dropped,
+                    failed,
+                    lastNanos,
+                    completed == 0L ? 0L : totalNanos / completed,
+                    maxNanos
+            );
+        }
+
+        private void appendTo(StringBuilder target) {
+            target.append("stage{label=").append(label)
+                    .append(", acquired=").append(acquired)
+                    .append(", completed=").append(completed)
+                    .append(", dropped=").append(dropped)
+                    .append(", failed=").append(failed)
+                    .append(", lastMicros=").append(lastNanos / 1_000L)
+                    .append(", averageMicros=").append(completed == 0L ? 0L : totalNanos / completed / 1_000L)
+                    .append(", maxMicros=").append(maxNanos / 1_000L)
+                    .append('}');
         }
     }
 

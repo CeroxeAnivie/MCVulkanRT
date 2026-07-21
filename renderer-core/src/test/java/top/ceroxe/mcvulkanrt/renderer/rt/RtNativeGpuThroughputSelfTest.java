@@ -332,6 +332,10 @@ public final class RtNativeGpuThroughputSelfTest {
                     "GPU-only throughput gate reported a total GPU duration shorter than ray tracing"
                             + ", activity=" + finalActivity.asLogFragment()
             );
+            RtCore.GpuWorkTiming gpuWorkTiming = finalActivity.gpuWorkTiming();
+            requireCompletedGpuStage(gpuWorkTiming.sectionBlas(), "sectionBlas", finalActivity);
+            requireCompletedGpuStage(gpuWorkTiming.worldTlas(), "worldTlas", finalActivity);
+            requireCompletedGpuStage(gpuWorkTiming.materialUpload(), "materialUpload", finalActivity);
             require(
                     terrainMutationSections > 0,
                     "MC pressure throughput did not inject any terrain/material/fluid mutations"
@@ -1054,6 +1058,23 @@ public final class RtNativeGpuThroughputSelfTest {
                         + ", activity=" + rtCore.runtimeActivity().asLogFragment()
                         + ", readiness=" + rtCore.sceneReadiness().asLogFragment()
                         + ", summary=" + rtCore.summary().asLogFragment()
+        );
+    }
+
+    private static void requireCompletedGpuStage(
+            RtCore.GpuStageTiming timing,
+            String label,
+            RtCore.RuntimeActivity activity
+    ) {
+        require(
+                timing.enabled() && timing.completedSamples() > 0L && timing.averageNanos() > 0L,
+                "GPU-only throughput gate did not resolve " + label + " timestamp evidence"
+                        + ", activity=" + activity.asLogFragment()
+        );
+        require(
+                timing.failedSamples() == 0L,
+                "GPU-only throughput gate observed invalid " + label + " timestamps"
+                        + ", activity=" + activity.asLogFragment()
         );
     }
 

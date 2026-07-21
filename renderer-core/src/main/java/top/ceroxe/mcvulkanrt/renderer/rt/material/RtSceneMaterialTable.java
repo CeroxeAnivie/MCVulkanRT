@@ -8,6 +8,7 @@ import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtFarFieldProxyMeshBuilder
 import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionSourcePublication;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtCommandContext;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtGpuBuffer;
+import top.ceroxe.mcvulkanrt.renderer.rt.device.RtGpuWorkLabels;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
 
@@ -266,7 +267,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                     previousSnapshot.textureSnapshot().texturePixelCount(), Integer.BYTES
             );
             long uploadStartNanos = System.nanoTime();
-            submission = commandContext.submitOneTimeAsync((commandBuffer, stack) -> {
+            submission = commandContext.submitTimedOneTimeAsync(RtGpuWorkLabels.MATERIAL_UPLOAD, (commandBuffer, stack) -> {
                 if (copyPreviousBuffers) {
                     RtMaterialUploadCommandRecorder.recordBufferCopy(
                             commandBuffer,

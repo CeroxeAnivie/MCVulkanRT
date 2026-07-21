@@ -581,7 +581,8 @@ public interface RtCore extends AutoCloseable {
             long pendingFrameObservedLag,
             long latestCompletedFrameDispatch,
             long latestCompletedFrameStateSequence,
-            GpuFrameTiming gpuFrameTiming
+            GpuFrameTiming gpuFrameTiming,
+            GpuWorkTiming gpuWorkTiming
     ) {
         private static final long UNAVAILABLE_SEQUENCE = -1L;
         private static final RuntimeActivity UNAVAILABLE = new RuntimeActivity(0L, 0L, UNAVAILABLE_SEQUENCE);
@@ -602,12 +603,14 @@ public interface RtCore extends AutoCloseable {
                     0L,
                     0L,
                     UNAVAILABLE_SEQUENCE,
-                    GpuFrameTiming.unavailable()
+                    GpuFrameTiming.unavailable(),
+                    GpuWorkTiming.unavailable()
             );
         }
 
         public RuntimeActivity {
             gpuFrameTiming = gpuFrameTiming == null ? GpuFrameTiming.unavailable() : gpuFrameTiming;
+            gpuWorkTiming = gpuWorkTiming == null ? GpuWorkTiming.unavailable() : gpuWorkTiming;
             if (frameDispatches < 0L) {
                 throw new IllegalArgumentException("frameDispatches must not be negative");
             }
@@ -654,6 +657,23 @@ public interface RtCore extends AutoCloseable {
             return frameDispatches > 0L;
         }
 
+        public RuntimeActivity withGpuWorkTiming(GpuWorkTiming timing) {
+            return new RuntimeActivity(
+                    frameDispatches,
+                    frameReadbacks,
+                    latestFrameReadbackSequence,
+                    pendingFrame,
+                    pendingFrameSequence,
+                    pendingFrameAgeMillis,
+                    pendingFramePolls,
+                    pendingFrameObservedLag,
+                    latestCompletedFrameDispatch,
+                    latestCompletedFrameStateSequence,
+                    gpuFrameTiming,
+                    Objects.requireNonNull(timing, "timing")
+            );
+        }
+
         public String asLogFragment() {
             return "rtRuntimeActivity{frameDispatches=" + frameDispatches
                     + ", frameReadbacks=" + frameReadbacks
@@ -666,6 +686,7 @@ public interface RtCore extends AutoCloseable {
                     + ", latestCompletedFrameDispatch=" + latestCompletedFrameDispatch
                     + ", latestCompletedFrameStateSequence=" + latestCompletedFrameStateSequence
                     + ", gpuFrameTiming=" + gpuFrameTiming.asLogFragment()
+                    + ", gpuWorkTiming=" + gpuWorkTiming.asLogFragment()
                     + "}";
         }
     }
@@ -714,6 +735,81 @@ public interface RtCore extends AutoCloseable {
                     + ", averagePostTraceMicros=" + averagePostTraceNanos / 1_000L
                     + ", averageTotalMicros=" + averageTotalNanos / 1_000L
                     + ", maxTotalMicros=" + maxTotalNanos / 1_000L
+                    + '}';
+        }
+    }
+
+    record GpuWorkTiming(
+            GpuStageTiming sectionBlas,
+            GpuStageTiming dynamicBlas,
+            GpuStageTiming dynamicTlas,
+            GpuStageTiming worldTlas,
+            GpuStageTiming materialUpload
+    ) {
+        private static final GpuWorkTiming UNAVAILABLE = new GpuWorkTiming(
+                GpuStageTiming.unavailable(),
+                GpuStageTiming.unavailable(),
+                GpuStageTiming.unavailable(),
+                GpuStageTiming.unavailable(),
+                GpuStageTiming.unavailable()
+        );
+
+        public GpuWorkTiming {
+            Objects.requireNonNull(sectionBlas, "sectionBlas");
+            Objects.requireNonNull(dynamicBlas, "dynamicBlas");
+            Objects.requireNonNull(dynamicTlas, "dynamicTlas");
+            Objects.requireNonNull(worldTlas, "worldTlas");
+            Objects.requireNonNull(materialUpload, "materialUpload");
+        }
+
+        public static GpuWorkTiming unavailable() {
+            return UNAVAILABLE;
+        }
+
+        public String asLogFragment() {
+            return "gpuWork{" + sectionBlas.asLogFragment("sectionBlas")
+                    + ", " + dynamicBlas.asLogFragment("dynamicBlas")
+                    + ", " + dynamicTlas.asLogFragment("dynamicTlas")
+                    + ", " + worldTlas.asLogFragment("worldTlas")
+                    + ", " + materialUpload.asLogFragment("materialUpload")
+                    + '}';
+        }
+    }
+
+    record GpuStageTiming(
+            boolean enabled,
+            long acquiredSamples,
+            long completedSamples,
+            long droppedSamples,
+            long failedSamples,
+            long lastNanos,
+            long averageNanos,
+            long maxNanos
+    ) {
+        private static final GpuStageTiming UNAVAILABLE = new GpuStageTiming(
+                false, 0L, 0L, 0L, 0L, 0L, 0L, 0L
+        );
+
+        public GpuStageTiming {
+            if (acquiredSamples < 0L || completedSamples < 0L || droppedSamples < 0L
+                    || failedSamples < 0L || lastNanos < 0L || averageNanos < 0L || maxNanos < 0L) {
+                throw new IllegalArgumentException("GPU work timing values must not be negative");
+            }
+        }
+
+        public static GpuStageTiming unavailable() {
+            return UNAVAILABLE;
+        }
+
+        private String asLogFragment(String label) {
+            return label + "{enabled=" + enabled
+                    + ", acquired=" + acquiredSamples
+                    + ", completed=" + completedSamples
+                    + ", dropped=" + droppedSamples
+                    + ", failed=" + failedSamples
+                    + ", lastMicros=" + lastNanos / 1_000L
+                    + ", averageMicros=" + averageNanos / 1_000L
+                    + ", maxMicros=" + maxNanos / 1_000L
                     + '}';
         }
     }
