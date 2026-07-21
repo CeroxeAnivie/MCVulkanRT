@@ -89,6 +89,15 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
                     + ", png=" + SNAPSHOT_PATH
                     + ", activity=" + result.activity().asLogFragment()
                     + ", readiness=" + result.readiness().asLogFragment());
+            System.out.println(RtNativeBenchmarkReport.pacedScene(
+                    "dynamicBlasTlas",
+                    OUTPUT_WIDTH,
+                    OUTPUT_HEIGHT,
+                    result.completedFrames(),
+                    result.averageCompletedFps(),
+                    result.activity(),
+                    result.readiness()
+            ));
         } finally {
             restoreProperties(previousProperties);
         }

@@ -178,6 +178,16 @@ public final class RtNativeGpuThroughputSelfTest {
                     + ", diagnosticPng=" + SNAPSHOT_PATH
                     + ", activity=" + result.activity().asLogFragment()
                     + ", readiness=" + result.readiness().asLogFragment());
+            System.out.println(RtNativeBenchmarkReport.throughputScene(
+                    "staticDense",
+                    OUTPUT_WIDTH,
+                    OUTPUT_HEIGHT,
+                    result.completedFrames(),
+                    result.averageCompletedFps(),
+                    result.lowCompletedFps(),
+                    result.activity(),
+                    result.readiness()
+            ));
         }
     }
 

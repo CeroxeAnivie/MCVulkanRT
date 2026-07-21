@@ -133,6 +133,15 @@ public final class RtNativeFluidSceneSelfTest {
                     + ", fluidNeighborhoodPreflight=" + fluidNeighborhoodStats.asLogFragment()
                     + ", readiness=" + result.readiness().asLogFragment()
                     + ", activity=" + result.activity().asLogFragment());
+            System.out.println(RtNativeBenchmarkReport.pacedScene(
+                    "fluidMedium",
+                    OUTPUT_WIDTH,
+                    OUTPUT_HEIGHT,
+                    result.completedFrames(),
+                    result.averageCompletedFps(),
+                    result.activity(),
+                    result.readiness()
+            ));
         } finally {
             restoreProperties(previousProperties);
         }

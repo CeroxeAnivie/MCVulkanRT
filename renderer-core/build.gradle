@@ -255,3 +255,74 @@ tasks.register('rendererCoreSceneLabGate') {
     dependsOn tasks.named('rendererCoreDynamicGeometrySceneLab')
     dependsOn tasks.named('rendererCoreDynamicMaterialMediumSceneLab')
 }
+
+/*
+ * A fixed-resolution benchmark matrix reuses the native correctness scenes
+ * instead of forking their scene construction.  Dedicated JavaExec tasks keep
+ * the 1080p contract local to this matrix; ordinary native gates retain their
+ * faster default extents.  The shared hardware service and explicit ordering
+ * make runs reproducible even when Gradle parallel execution is enabled.
+ */
+def native1080pMatrixScenarios = [
+        rtNative1080pStaticDenseBenchmark: [
+                mainClass: 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeGpuThroughputSelfTest',
+                widthProperty: 'mcvulkanrt.rt.gpuThroughput.width',
+                heightProperty: 'mcvulkanrt.rt.gpuThroughput.height'
+        ],
+        rtNative1080pMaskedMaterialBenchmark: [
+                mainClass: 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeMaskedMaterialStressSelfTest',
+                widthProperty: 'mcvulkanrt.rt.maskedStress.width',
+                heightProperty: 'mcvulkanrt.rt.maskedStress.height'
+        ],
+        rtNative1080pFluidMediumBenchmark: [
+                mainClass: 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeFluidSceneSelfTest',
+                widthProperty: 'mcvulkanrt.rt.fluidStress.width',
+                heightProperty: 'mcvulkanrt.rt.fluidStress.height'
+        ],
+        rtNative1080pDynamicSkyBenchmark: [
+                mainClass: 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeDynamicSkySceneSelfTest',
+                widthProperty: 'mcvulkanrt.rt.dynamicSky.width',
+                heightProperty: 'mcvulkanrt.rt.dynamicSky.height'
+        ],
+        rtNative1080pDynamicLightingBenchmark: [
+                mainClass: 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeVanillaDynamicLightingSceneSelfTest',
+                widthProperty: 'mcvulkanrt.rt.vanillaLighting.width',
+                heightProperty: 'mcvulkanrt.rt.vanillaLighting.height'
+        ],
+        rtNative1080pDynamicBlasTlasBenchmark: [
+                mainClass: 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeDynamicBlasTlasStressSelfTest',
+                widthProperty: 'mcvulkanrt.rt.dynamicBlasStress.width',
+                heightProperty: 'mcvulkanrt.rt.dynamicBlasStress.height'
+        ]
+]
+
+native1080pMatrixScenarios.each { taskName, scenario ->
+    registerCoreSelfTest(
+            taskName,
+            scenario.mainClass,
+            "Runs the fixed 1920x1080 Vulkan RT matrix lane ${scenario.mainClass}."
+    )
+    tasks.named(taskName).configure {
+        usesService(rendererCoreHardwareGateLock)
+        systemProperty scenario.widthProperty, '1920'
+        systemProperty scenario.heightProperty, '1080'
+    }
+}
+
+def previous1080pMatrixTask = null
+native1080pMatrixScenarios.keySet().each { taskName ->
+    def currentTask = tasks.named(taskName)
+    if (previous1080pMatrixTask != null) {
+        def predecessorTask = previous1080pMatrixTask
+        currentTask.configure {
+            mustRunAfter(predecessorTask)
+        }
+    }
+    previous1080pMatrixTask = currentTask
+}
+
+tasks.register('rendererCore1080pBenchmarkMatrix') {
+    group = 'verification'
+    description = 'Runs the ordered MC-independent 1080p Vulkan RT correctness and GPU-timing matrix.'
+    dependsOn native1080pMatrixScenarios.keySet()
+}
