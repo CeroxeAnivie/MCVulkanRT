@@ -115,6 +115,15 @@ public final class RtNativeMaskedMaterialStressSelfTest {
                     + ", png=" + SNAPSHOT_PATH
                     + ", readiness=" + result.readiness().asLogFragment()
                     + ", activity=" + result.activity().asLogFragment());
+            System.out.println(RtNativeBenchmarkReport.pacedScene(
+                    "maskedMaterial",
+                    OUTPUT_WIDTH,
+                    OUTPUT_HEIGHT,
+                    result.completedFrames(),
+                    result.averageCompletedFps(),
+                    result.activity(),
+                    result.readiness()
+            ));
         } finally {
             restoreProperties(previousProperties);
         }
