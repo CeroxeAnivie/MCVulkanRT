@@ -70,6 +70,7 @@ layout(set = 0, binding = 7, std430) readonly buffer DynamicSceneBuffer
 
 const uint MAX_CELESTIAL_BODIES = 8u;
 const uint DYNAMIC_SCENE_FLAG_ACTIVE = 1u;
+const uint RAY_QUERY_DIRECTIONAL_VISIBILITY = 1u;
 const uint ENVIRONMENT_FLAG_FOG_KNOWN = 1u;
 const uint ENVIRONMENT_FLAG_CLOUD_KNOWN = 2u;
 const uint ENVIRONMENT_FLAG_SKY_VISIBLE = 4u;
@@ -192,6 +193,15 @@ vec3 applySkyFog(vec3 color, vec3 rayDirection)
 
 void main()
 {
+    /*
+     * A visibility miss is already the complete answer. Running sky, cloud,
+     * and fog shading here would turn every unoccluded shadow ray into an
+     * accidental secondary shading invocation.
+     */
+    if (payload.reserved == RAY_QUERY_DIRECTIONAL_VISIBILITY) {
+        payload.hit = 0u;
+        return;
+    }
     vec3 rayDirection = normalize(gl_WorldRayDirectionEXT);
     vec3 color = dynamicSkyColor(rayDirection);
     color = applyCloudLayer(color, rayDirection);
