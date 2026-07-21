@@ -7,6 +7,9 @@ import java.util.Objects;
 
 /** Writes the fixed dynamic-scene header: scene identity, lighting, and lightmap payload. */
 final class RtDynamicSceneHeaderWriter {
+    static final int ACTIVE_FLAG = 1;
+    static final int TLAS_GEOMETRY_FLAG = 1 << 1;
+
     private RtDynamicSceneHeaderWriter() {
     }
 
@@ -28,7 +31,17 @@ final class RtDynamicSceneHeaderWriter {
         requireNonNegative(beamCount, "beamCount");
         requireNonNegative(localLightCount, "localLightCount");
 
-        putUvec4(target, (int) scene.revision(), (int) (scene.revision() >>> Integer.SIZE), celestialCount, active ? 1 : 0);
+        int sceneFlags = active ? ACTIVE_FLAG : 0;
+        if (active && scene.hasTlasGeometryContent()) {
+            sceneFlags |= TLAS_GEOMETRY_FLAG;
+        }
+        putUvec4(
+                target,
+                (int) scene.revision(),
+                (int) (scene.revision() >>> Integer.SIZE),
+                celestialCount,
+                sceneFlags
+        );
         putUvec4(target, primitiveCount, particleCount, beamCount, localLightCount);
 
         RtDynamicSceneLighting.SkyPalette sky = RtDynamicSceneLighting.skyPalette(scene, active);

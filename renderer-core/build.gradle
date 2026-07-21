@@ -132,6 +132,7 @@ def contractSelfTests = [
         coreRtFrameDispatchAdmissionSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtFrameDispatchAdmissionSelfTest',
         coreRtSharedFramePublicationLedgerSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtSharedFramePublicationLedgerSelfTest',
         coreRtDynamicSceneUploadPlannerSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtDynamicSceneUploadPlannerSelfTest',
+        coreRtDynamicSceneShaderAbiSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtDynamicSceneShaderAbiSelfTest',
         coreRtPipelineFrameLifecycleSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtPipelineFrameLifecycleSelfTest',
         coreRtShaderBindingTableSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtShaderBindingTableSelfTest',
         coreRtFrameDispatchFlightRecorderSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtFrameDispatchFlightRecorderSelfTest',

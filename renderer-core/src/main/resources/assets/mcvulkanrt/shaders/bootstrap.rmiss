@@ -69,6 +69,7 @@ layout(set = 0, binding = 7, std430) readonly buffer DynamicSceneBuffer
 } dynamicScene;
 
 const uint MAX_CELESTIAL_BODIES = 8u;
+const uint DYNAMIC_SCENE_FLAG_ACTIVE = 1u;
 const uint ENVIRONMENT_FLAG_FOG_KNOWN = 1u;
 const uint ENVIRONMENT_FLAG_CLOUD_KNOWN = 2u;
 const uint ENVIRONMENT_FLAG_SKY_VISIBLE = 4u;
@@ -118,7 +119,7 @@ float cloudCoverage(vec2 cloudPos)
 
 vec3 dynamicSkyColor(vec3 rayDirection)
 {
-    if (dynamicScene.info.w == 0u) {
+    if ((dynamicScene.info.w & DYNAMIC_SCENE_FLAG_ACTIVE) == 0u) {
         return DEFAULT_MISS_COLOR;
     }
     if ((dynamicScene.environmentInfo.z & ENVIRONMENT_FLAG_SKY_VISIBLE) == 0u) {
