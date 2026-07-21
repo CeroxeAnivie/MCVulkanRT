@@ -8,6 +8,9 @@ import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
+import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
+import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
+import top.ceroxe.mcvulkanrt.renderer.LightmapPayload;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
@@ -82,6 +85,7 @@ public final class RtNativeMicroSceneSelfTest {
                             + ", png=" + CAMERA_PROBE_SNAPSHOT_PATH
             );
             RtFrameSnapshot dynamicReplacementSnapshot = runDynamicReplacementScene(capability);
+            DirectionalShadowResult directionalShadow = runDirectionalShadowScene(capability);
             DynamicDeletionResult dynamicDeletion = runDynamicSectionDeletionScene(capability);
             DynamicDeletionResult dynamicBlockDeletion = runDynamicBlockDeletionWithinSectionScene(capability);
             RtFrameSnapshot alphaHighResolutionSnapshot = runAlphaMixedHighResolutionScene(capability);
@@ -91,6 +95,7 @@ public final class RtNativeMicroSceneSelfTest {
                     + ", cameraProbe=" + cameraProbeSnapshot.asLogFragment()
                     + ", cameraProbePng=" + CAMERA_PROBE_SNAPSHOT_PATH
                     + ", dynamicReplacement=" + dynamicReplacementSnapshot.asLogFragment()
+                    + ", directionalShadow=" + directionalShadow.asLogFragment()
                     + ", dynamicDeletion=" + dynamicDeletion.asLogFragment()
                     + ", dynamicBlockDeletion=" + dynamicBlockDeletion.asLogFragment()
                     + ", alphaHighResolution=" + alphaHighResolutionSnapshot.asLogFragment());
@@ -181,6 +186,69 @@ public final class RtNativeMicroSceneSelfTest {
                             + ", summary=" + rtCore.summary().asLogFragment()
             );
             return second;
+        }
+    }
+
+    private static DirectionalShadowResult runDirectionalShadowScene(
+            VulkanRtCapabilityProbe.Result capability
+    ) throws InterruptedException {
+        try (GuardedRtCore rtCore = GuardedRtCore.isolatedHardwareTest()) {
+            rtCore.acceptCapability(capability);
+            require(rtCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES,
+                    "RT core did not open native backend for directional shadow scene");
+
+            RendererFrameState initialFrame = frameState(1L);
+            rtCore.acceptFrameUpdate(buildPreparedMeshFrameUpdate(
+                    directionalShadowFixture(new SectionKey(0, 0, 0)),
+                    initialFrame,
+                    directionalShadowScene(1L, true)
+            ));
+            RtFrameSnapshot shadowed = pumpUntilFreshSnapshot(
+                    rtCore,
+                    frameState(2L),
+                    2L,
+                    "directional shadow enabled"
+            );
+
+            rtCore.acceptFrameUpdate(RendererFrameUpdate.dynamicOnly(
+                    emptyBatch(),
+                    frameState(100L),
+                    RendererUpdateLoop.BacklogSnapshot.empty(),
+                    directionalShadowScene(2L, false)
+            ));
+            RtFrameSnapshot unshadowed = pumpUntilFreshSnapshot(
+                    rtCore,
+                    frameState(101L),
+                    101L,
+                    "directional shadow disabled",
+                    snapshot -> snapshot.checksum() != shadowed.checksum()
+            );
+
+            int sampleY = OUTPUT_SIZE / 2;
+            int shadowSampleX = OUTPUT_SIZE * 7 / 16;
+            int litSampleX = OUTPUT_SIZE * 10 / 16;
+            int shadowedOccluded = pixelLuminance(shadowed, shadowSampleX, sampleY);
+            int unshadowedOccluded = pixelLuminance(unshadowed, shadowSampleX, sampleY);
+            int shadowedLit = pixelLuminance(shadowed, litSampleX, sampleY);
+            int unshadowedLit = pixelLuminance(unshadowed, litSampleX, sampleY);
+            require(unshadowedOccluded >= shadowedOccluded + 90,
+                    "directional visibility ray did not darken the occluded terrain sample"
+                            + ", shadowed=" + shadowedOccluded
+                            + ", unshadowed=" + unshadowedOccluded
+                            + ", shadowedFrame=" + shadowed.asLogFragment()
+                            + ", unshadowedFrame=" + unshadowed.asLogFragment());
+            require(Math.abs(unshadowedLit - shadowedLit) <= 24,
+                    "directional visibility ray changed the non-occluded control sample"
+                            + ", shadowed=" + shadowedLit
+                            + ", unshadowed=" + unshadowedLit);
+            return new DirectionalShadowResult(
+                    shadowed,
+                    unshadowed,
+                    shadowedOccluded,
+                    unshadowedOccluded,
+                    shadowedLit,
+                    unshadowedLit
+            );
         }
     }
 
@@ -497,6 +565,15 @@ public final class RtNativeMicroSceneSelfTest {
             SectionTriangleMesh mesh,
             RendererFrameState frameState
     ) {
+        return buildPreparedMeshFrameUpdate(mesh, frameState, DynamicRenderScene.empty());
+    }
+
+    private static RendererFrameUpdate buildPreparedMeshFrameUpdate(
+            SectionTriangleMesh mesh,
+            RendererFrameState frameState,
+            DynamicRenderScene dynamicScene
+    ) {
+        Objects.requireNonNull(dynamicScene, "dynamicScene");
         SectionKey key = mesh.key();
         SceneDatabase database = new SceneDatabase();
         SectionMaterialCache materialCache = new SectionMaterialCache();
@@ -517,7 +594,15 @@ public final class RtNativeMicroSceneSelfTest {
                 batch.fullResyncRequested()
         );
         require(meshResult.trianglesInBatch() > 0, "micro-scene must submit visible section triangles");
-        return new RendererFrameUpdate(batch, material, geometry, meshResult, frameState);
+        return new RendererFrameUpdate(
+                batch,
+                material,
+                geometry,
+                meshResult,
+                frameState,
+                RendererUpdateLoop.BacklogSnapshot.empty(),
+                dynamicScene
+        );
     }
 
     private static RendererFrameUpdate buildFrameUpdate(
@@ -624,6 +709,67 @@ public final class RtNativeMicroSceneSelfTest {
                 new int[]{top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog.packUv16(0.0F, 1.0F)},
                 new byte[]{1},
                 new byte[]{0}
+        );
+    }
+
+    /**
+     * A front-facing receiver and a perpendicular blocker make the expected
+     * visibility boundary independent of texture sampling. Rays travel toward
+     * +X/+Z: receiver points left of x=12 are occluded while points to its
+     * right retain an unobstructed control sample in the same material.
+     */
+    private static SectionTriangleMesh directionalShadowFixture(SectionKey key) {
+        return new SectionTriangleMesh(
+                key,
+                new short[]{
+                        fixed(0), fixed(0), fixed(8),
+                        fixed(16), fixed(0), fixed(8),
+                        fixed(16), fixed(16), fixed(8),
+                        fixed(0), fixed(16), fixed(8),
+                        fixed(12), fixed(0), fixed(8),
+                        fixed(12), fixed(16), fixed(8),
+                        fixed(12), fixed(16), fixed(16),
+                        fixed(12), fixed(0), fixed(16),
+                },
+                new int[]{0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7},
+                new int[]{BLOCK_STATE_ID, BLOCK_STATE_ID},
+                new byte[]{0, 0},
+                new byte[]{
+                        (byte) FaceDirection.POSITIVE_Z.ordinal(),
+                        (byte) FaceDirection.POSITIVE_X.ordinal()
+                },
+                new int[]{0xE0E0E0, 0xE0E0E0},
+                new byte[]{0, 0},
+                new byte[]{
+                        SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE,
+                        SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
+                }
+        );
+    }
+
+    private static DynamicRenderScene directionalShadowScene(long revision, boolean castsShadow) {
+        float diagonal = 0.70710677F;
+        return new DynamicRenderScene(
+                revision,
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(new DynamicRenderScene.SceneLight(
+                        1L,
+                        DynamicRenderScene.LightKind.SUN,
+                        0.0D,
+                        0.0D,
+                        0.0D,
+                        diagonal,
+                        0.0F,
+                        diagonal,
+                        1.0F,
+                        1.0F,
+                        0xFFFFFF,
+                        castsShadow
+                )),
+                LightmapPayload.unknown()
         );
     }
 
@@ -1000,6 +1146,17 @@ public final class RtNativeMicroSceneSelfTest {
                 | ((alpha & 0xFF) << 24);
     }
 
+    private static int pixelLuminance(RtFrameSnapshot snapshot, int x, int y) {
+        if (x < 0 || x >= snapshot.width() || y < 0 || y >= snapshot.height()) {
+            throw new IllegalArgumentException("pixel coordinate outside snapshot: (" + x + "," + y + ")");
+        }
+        int rgba8 = RtFrameSnapshot.pixel(snapshot.copyRgba8(), snapshot.width(), x, y);
+        int red = rgba8 & 0xFF;
+        int green = (rgba8 >>> 8) & 0xFF;
+        int blue = (rgba8 >>> 16) & 0xFF;
+        return (red * 54 + green * 183 + blue * 19 + 128) >>> 8;
+    }
+
     private static int shadedRgba8(int red, int green, int blue, FaceDirection direction) {
         double vanillaDirectional = switch (direction) {
             case NEGATIVE_Y -> 0.50D;
@@ -1117,6 +1274,23 @@ public final class RtNativeMicroSceneSelfTest {
                     + ", revealed=" + revealed.asLogFragment()
                     + ", frontCenter=" + RtFrameSnapshot.hex(front.center())
                     + ", revealedCenter=" + RtFrameSnapshot.hex(revealed.center())
+                    + "}";
+        }
+    }
+
+    private record DirectionalShadowResult(
+            RtFrameSnapshot shadowed,
+            RtFrameSnapshot unshadowed,
+            int shadowedOccludedLuminance,
+            int unshadowedOccludedLuminance,
+            int shadowedLitLuminance,
+            int unshadowedLitLuminance
+    ) {
+        private String asLogFragment() {
+            return "directionalShadow{shadowed=" + shadowed.asLogFragment()
+                    + ", unshadowed=" + unshadowed.asLogFragment()
+                    + ", occluded=" + shadowedOccludedLuminance + "->" + unshadowedOccludedLuminance
+                    + ", control=" + shadowedLitLuminance + "->" + unshadowedLitLuminance
                     + "}";
         }
     }

@@ -109,6 +109,7 @@ const uint TEXTURE_INFO_ALPHA_CUTOUT_BIT = 0x40000000u;
 const uint TEXTURE_INFO_TINT_BIT = 0x80000000u;
 const uint DYNAMIC_MATERIAL_INDEX_BIT = 0x00800000u;
 const uint DYNAMIC_MATERIAL_LOCAL_INDEX_MASK = 0x007fffffu;
+const uint RAY_QUERY_DIRECTIONAL_VISIBILITY = 1u;
 
 uint resolveMaterialIndex(uint customIndex)
 {
@@ -578,6 +579,11 @@ void main()
     bool decalEnabled = dynamicFace && (materialFlags & DYNAMIC_DECAL_ENABLED_BIT) != 0u;
 
     if (direction == BOOTSTRAP_SENTINEL_DIRECTION) {
+        // Empty-TLAS bootstrap geometry preserves a valid descriptor but must
+        // never become a physical shadow caster.
+        if (payload.reserved == RAY_QUERY_DIRECTIONAL_VISIBILITY) {
+            return;
+        }
         payload.colorAlpha = vec4(32.0 / 255.0, 128.0 / 255.0, 1.0, 1.0);
         payload.hitT = gl_HitTEXT;
         payload.blendMode = 0u;
@@ -588,6 +594,12 @@ void main()
         payload.albedoRgba8 = packRgba8(payload.colorAlpha.rgb, 1.0);
         payload.emissiveRgba8 = 0u;
 #endif
+        return;
+    }
+
+    if (payload.reserved == RAY_QUERY_DIRECTIONAL_VISIBILITY) {
+        payload.hitT = gl_HitTEXT;
+        payload.hit = 1u;
         return;
     }
 

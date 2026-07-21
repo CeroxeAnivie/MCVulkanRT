@@ -57,6 +57,13 @@ const uint TEXTURE_INFO_TEXTURE_ID_MASK = 0x3fffffffu;
 const uint TEXTURE_INFO_ALPHA_CUTOUT_BIT = 0x40000000u;
 const uint DYNAMIC_MATERIAL_INDEX_BIT = 0x00800000u;
 const uint DYNAMIC_MATERIAL_LOCAL_INDEX_MASK = 0x007fffffu;
+const uint FLAG_LIQUID = 4u;
+const uint FLAG_VERTEX_AO_TRANSLUCENT = 64u;
+const uint DYNAMIC_FACE_MARKER = 0x02000000u;
+const uint DYNAMIC_FACE_MARKER_MASK = 0x0f000000u;
+const uint DYNAMIC_BLEND_MODE_SHIFT = 28u;
+const uint BLEND_OPAQUE = 0u;
+const uint RAY_QUERY_DIRECTIONAL_VISIBILITY = 1u;
 
 uint resolveMaterialIndex(uint customIndex)
 {
@@ -151,7 +158,21 @@ void main()
         return;
     }
     uint textureInfo = face.w;
-    if ((textureInfo & TEXTURE_INFO_ALPHA_CUTOUT_BIT) == 0u) {
+    bool alphaCutout = (textureInfo & TEXTURE_INFO_ALPHA_CUTOUT_BIT) != 0u;
+    if (payload.reserved == RAY_QUERY_DIRECTIONAL_VISIBILITY) {
+        uint fluidAmount = face.y & 0xffu;
+        uint materialFlags = (face.y >> 24u) & 0xffu;
+        bool dynamicFace = (face.x & DYNAMIC_FACE_MARKER_MASK) == DYNAMIC_FACE_MARKER;
+        bool dynamicTranslucent = dynamicFace
+            && ((face.x >> DYNAMIC_BLEND_MODE_SHIFT) & 0x0fu) != BLEND_OPAQUE;
+        bool terrainTranslucent = !dynamicFace
+            && (((materialFlags & FLAG_LIQUID) != 0u && fluidAmount > 0u)
+                || ((materialFlags & FLAG_VERTEX_AO_TRANSLUCENT) != 0u && !alphaCutout));
+        if (dynamicTranslucent || terrainTranslucent) {
+            ignoreIntersectionEXT;
+        }
+    }
+    if (!alphaCutout) {
         return;
     }
     uint textureId = textureInfo & TEXTURE_INFO_TEXTURE_ID_MASK;
