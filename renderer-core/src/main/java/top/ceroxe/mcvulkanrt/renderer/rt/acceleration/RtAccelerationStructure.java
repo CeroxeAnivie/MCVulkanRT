@@ -19,6 +19,7 @@ import org.lwjgl.vulkan.VkMemoryBarrier;
 import org.lwjgl.vulkan.VkTransformMatrixKHR;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtCommandContext;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtGpuBuffer;
+import top.ceroxe.mcvulkanrt.renderer.rt.device.RtGpuWorkLabels;
 import top.ceroxe.mcvulkanrt.renderer.RtEdgeSink;
 import top.ceroxe.mcvulkanrt.renderer.RtStallTelemetrySink;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
@@ -177,7 +178,10 @@ public final class RtAccelerationStructure implements AutoCloseable {
                     commandContext.stallTelemetry()
             );
             PreparedTriangleBlasBuild submittedBuild = preparedBuild;
-            RtCommandContext.AsyncSubmission submission = commandContext.submitOneTimeAsync(submittedBuild::record);
+            RtCommandContext.AsyncSubmission submission = commandContext.submitTimedOneTimeAsync(
+                    RtGpuWorkLabels.DYNAMIC_BLAS,
+                    submittedBuild::record
+            );
             preparedBuild = null;
             return new DynamicBlasBuildSubmission(submission, submittedBuild, mesh, System.nanoTime());
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
@@ -213,7 +217,10 @@ public final class RtAccelerationStructure implements AutoCloseable {
                     commandContext.stallTelemetry()
             );
             PreparedTriangleBlasBuild submittedBuild = preparedBuild;
-            RtCommandContext.AsyncSubmission submission = commandContext.submitOneTimeAsync(submittedBuild::record);
+            RtCommandContext.AsyncSubmission submission = commandContext.submitTimedOneTimeAsync(
+                    RtGpuWorkLabels.FAR_FIELD_BLAS,
+                    submittedBuild::record
+            );
             preparedBuild = null;
             return new FarFieldBlasBuildSubmission(submission, submittedBuild, mesh, System.nanoTime());
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
@@ -270,8 +277,11 @@ public final class RtAccelerationStructure implements AutoCloseable {
         try {
             preparedBuilds.addAll(prepareSectionBlasBatch(
                     device, allocator, scratchAlignmentBytes, meshes, commandContext.stallTelemetry()));
-            RtCommandContext.AsyncSubmission submission = commandContext.submitOneTimeAsync((commandBuffer, commandStack) ->
-                    recordPreparedSectionBlasBatch(commandBuffer, commandStack, preparedBuilds));
+            RtCommandContext.AsyncSubmission submission = commandContext.submitTimedOneTimeAsync(
+                    RtGpuWorkLabels.SECTION_BLAS,
+                    (commandBuffer, commandStack) ->
+                            recordPreparedSectionBlasBatch(commandBuffer, commandStack, preparedBuilds)
+            );
             return new SectionBlasBuildSubmission(submission, preparedBuilds, System.nanoTime());
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             closePreparedBuildsSuppressing(ex, preparedBuilds);
@@ -319,7 +329,8 @@ public final class RtAccelerationStructure implements AutoCloseable {
                 meshBytes += mesh.estimatedBytes();
             }
             prepareCompleteNanos = System.nanoTime();
-            RtCommandContext.RecordedCommandBuffer recording = commandContext.recordOneTime(
+            RtCommandContext.RecordedCommandBuffer recording = commandContext.recordTimedOneTime(
+                    RtGpuWorkLabels.SECTION_BLAS,
                     (commandBuffer, commandStack) -> recordPreparedSectionBlasBatch(commandBuffer, commandStack, preparedBuilds)
             );
             long recordCompleteNanos = System.nanoTime();
@@ -386,7 +397,10 @@ public final class RtAccelerationStructure implements AutoCloseable {
                 commandContext.stallTelemetry()
         );
         try {
-            RtCommandContext.AsyncSubmission submission = commandContext.submitOneTimeAsync(preparedBuild::record);
+            RtCommandContext.AsyncSubmission submission = commandContext.submitTimedOneTimeAsync(
+                    RtGpuWorkLabels.WORLD_TLAS,
+                    preparedBuild::record
+            );
             return new WorldTlasBuildSubmission(submission, preparedBuild, System.nanoTime());
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             closeSuppressing(ex, preparedBuild);
@@ -442,7 +456,10 @@ public final class RtAccelerationStructure implements AutoCloseable {
                 commandContext.stallTelemetry()
         );
         try {
-            RtCommandContext.AsyncSubmission submission = commandContext.submitOneTimeAsync(preparedBuild::record);
+            RtCommandContext.AsyncSubmission submission = commandContext.submitTimedOneTimeAsync(
+                    RtGpuWorkLabels.WORLD_TLAS,
+                    preparedBuild::record
+            );
             return new WorldTlasBuildSubmission(submission, preparedBuild, System.nanoTime());
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             closeSuppressing(ex, preparedBuild);
@@ -526,7 +543,10 @@ public final class RtAccelerationStructure implements AutoCloseable {
                     dirtyInstanceSlots
             );
             PreparedTlasBuild recordedBuild = preparedBuild;
-            RtCommandContext.AsyncSubmission submission = commandContext.submitOneTimeAsync(recordedBuild::record);
+            RtCommandContext.AsyncSubmission submission = commandContext.submitTimedOneTimeAsync(
+                    RtGpuWorkLabels.DYNAMIC_TLAS,
+                    recordedBuild::record
+            );
             return new WorldTlasBuildSubmission(submission, recordedBuild, System.nanoTime());
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             if (preparedBuild != null) {

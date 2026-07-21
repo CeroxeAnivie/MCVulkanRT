@@ -2289,7 +2289,29 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
 
     @Override
     public RtCore.RuntimeActivity runtimeActivity() {
-        return rayTracingPipeline.runtimeActivity();
+        RtCommandContext buildCommands = queueContexts.buildCommands();
+        RtCommandContext sectionCommands = queueContexts.sectionBlasCommands();
+        return rayTracingPipeline.runtimeActivity().withGpuWorkTiming(new RtCore.GpuWorkTiming(
+                gpuStageTiming(sectionCommands, RtGpuWorkLabels.SECTION_BLAS),
+                gpuStageTiming(buildCommands, RtGpuWorkLabels.DYNAMIC_BLAS),
+                gpuStageTiming(buildCommands, RtGpuWorkLabels.DYNAMIC_TLAS),
+                gpuStageTiming(buildCommands, RtGpuWorkLabels.WORLD_TLAS),
+                gpuStageTiming(buildCommands, RtGpuWorkLabels.MATERIAL_UPLOAD)
+        ));
+    }
+
+    private static RtCore.GpuStageTiming gpuStageTiming(RtCommandContext context, String label) {
+        RtGpuTimestampPool.StageSnapshot snapshot = context.gpuStageTimestampSnapshot(label);
+        return new RtCore.GpuStageTiming(
+                snapshot.enabled(),
+                snapshot.acquiredCaptures(),
+                snapshot.completedCaptures(),
+                snapshot.droppedCaptures(),
+                snapshot.failedCaptures(),
+                snapshot.lastNanos(),
+                snapshot.averageNanos(),
+                snapshot.maxNanos()
+        );
     }
 
     @Override

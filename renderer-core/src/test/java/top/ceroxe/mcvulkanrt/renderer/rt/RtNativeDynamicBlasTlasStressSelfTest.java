@@ -244,11 +244,14 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
                             + ", replacementCycles=" + REPLACEMENT_CYCLES
                             + ", summary=" + summary
             );
+            RtCore.RuntimeActivity finalActivity = rtCore.runtimeActivity();
+            requireGpuStage(finalActivity.gpuWorkTiming().dynamicBlas(), "dynamicBlas", finalActivity);
+            requireGpuStage(finalActivity.gpuWorkTiming().dynamicTlas(), "dynamicTlas", finalActivity);
             RtNativeStressGuards.assertCommandAndFencePoolReused(rtCore, "native dynamic BLAS/TLAS stress");
             return new DynamicBlasStressResult(
                     lastSnapshot,
                     rtCore.sceneReadiness(),
-                    rtCore.runtimeActivity(),
+                    finalActivity,
                     dynamicUpdates,
                     completedFrames,
                     freshCycleSnapshots,
@@ -256,6 +259,23 @@ public final class RtNativeDynamicBlasTlasStressSelfTest {
                     checksums.size()
             );
         }
+    }
+
+    private static void requireGpuStage(
+            RtCore.GpuStageTiming timing,
+            String label,
+            RtCore.RuntimeActivity activity
+    ) {
+        require(
+                timing.enabled() && timing.completedSamples() > 0L && timing.averageNanos() > 0L,
+                "dynamic BLAS/TLAS stress did not resolve " + label + " GPU timing"
+                        + ", activity=" + activity.asLogFragment()
+        );
+        require(
+                timing.failedSamples() == 0L,
+                "dynamic BLAS/TLAS stress observed invalid " + label + " GPU timing"
+                        + ", activity=" + activity.asLogFragment()
+        );
     }
 
     private static RendererFrameUpdate initialUpdate(

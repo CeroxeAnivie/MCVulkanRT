@@ -31,6 +31,7 @@ import java.util.Objects;
  * 调用方只表达“录制一次提交”，资源生命周期由本类统一管理。</p>
  */
 public final class RtCommandContext implements AutoCloseable {
+    private static final String[] GPU_WORK_CHECKPOINTS = {"start", "end"};
     private static final long SLOW_HOST_STAGE_NANOS = 2_000_000L;
     private final VkDevice device;
     private final VkQueue queue;
@@ -259,10 +260,47 @@ public final class RtCommandContext implements AutoCloseable {
             CommandRecorder recorder,
             VulkanWin32ExternalSemaphoreProbe.ExportedSemaphore signalSemaphore
     ) {
+        return submitOneTimeAsync(recorder, signalSemaphore, null);
+    }
+
+    /**
+     * Submits one labelled GPU workload whose timestamp lifetime follows the submission fence.
+     * Query exhaustion degrades to an ordinary async submission and never delays GPU work.
+     */
+    public AsyncSubmission submitTimedOneTimeAsync(String timingLabel, CommandRecorder recorder) {
+        Objects.requireNonNull(recorder, "recorder");
+        if (timingLabel == null || timingLabel.isBlank()) {
+            throw new IllegalArgumentException("GPU timing label must not be blank");
+        }
+        RtGpuTimestampPool.Capture capture = acquireGpuTimestampCapture(timingLabel, GPU_WORK_CHECKPOINTS);
+        boolean transferred = false;
+        try {
+            CommandRecorder timedRecorder = capture == null
+                    ? recorder
+                    : (commandBuffer, stack) -> {
+                        capture.begin(commandBuffer, VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT);
+                        recorder.record(commandBuffer, stack);
+                        capture.write(commandBuffer, VK10.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+                    };
+            AsyncSubmission submission = submitOneTimeAsync(timedRecorder, null, capture);
+            transferred = true;
+            return submission;
+        } finally {
+            if (!transferred && capture != null) {
+                capture.close();
+            }
+        }
+    }
+
+    private AsyncSubmission submitOneTimeAsync(
+            CommandRecorder recorder,
+            VulkanWin32ExternalSemaphoreProbe.ExportedSemaphore signalSemaphore,
+            RtGpuTimestampPool.Capture gpuTimestamps
+    ) {
         Objects.requireNonNull(recorder, "recorder");
         RecordedCommandBuffer recording = recordOneTime(recorder);
         try {
-            return submitRecordedAsync(List.of(recording), signalSemaphore);
+            return submitRecordedAsync(List.of(recording), signalSemaphore, gpuTimestamps);
         } catch (RuntimeException | Error ex) {
             recording.close();
             throw ex;
@@ -270,6 +308,39 @@ public final class RtCommandContext implements AutoCloseable {
     }
 
     public RecordedCommandBuffer recordOneTime(CommandRecorder recorder) {
+        return recordOneTime(recorder, null);
+    }
+
+    /** Records a labelled GPU workload whose capture remains owned by the recorded buffer. */
+    public RecordedCommandBuffer recordTimedOneTime(String timingLabel, CommandRecorder recorder) {
+        Objects.requireNonNull(recorder, "recorder");
+        if (timingLabel == null || timingLabel.isBlank()) {
+            throw new IllegalArgumentException("GPU timing label must not be blank");
+        }
+        RtGpuTimestampPool.Capture capture = acquireGpuTimestampCapture(timingLabel, GPU_WORK_CHECKPOINTS);
+        boolean transferred = false;
+        try {
+            CommandRecorder timedRecorder = capture == null
+                    ? recorder
+                    : (commandBuffer, stack) -> {
+                        capture.begin(commandBuffer, VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT);
+                        recorder.record(commandBuffer, stack);
+                        capture.write(commandBuffer, VK10.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+                    };
+            RecordedCommandBuffer recording = recordOneTime(timedRecorder, capture);
+            transferred = true;
+            return recording;
+        } finally {
+            if (!transferred && capture != null) {
+                capture.close();
+            }
+        }
+    }
+
+    private RecordedCommandBuffer recordOneTime(
+            CommandRecorder recorder,
+            RtGpuTimestampPool.Capture gpuTimestamps
+    ) {
         Objects.requireNonNull(recorder, "recorder");
         try (MemoryStack stack = MemoryStack.stackPush()) {
             PooledCommandBuffer pooledCommandBuffer;
@@ -302,7 +373,12 @@ public final class RtCommandContext implements AutoCloseable {
                 long recordNanos = System.nanoTime() - recordStartNanos;
                 recordCommandHostTiming(acquireWaitNanos, recordNanos, "recordOneTime");
                 recorded = true;
-                return new RecordedCommandBuffer(pooledCommandBuffer, acquireWaitNanos, recordNanos);
+                return new RecordedCommandBuffer(
+                        pooledCommandBuffer,
+                        acquireWaitNanos,
+                        recordNanos,
+                        gpuTimestamps
+                );
             } finally {
                 if (!recorded) {
                     synchronized (this) {
@@ -325,26 +401,53 @@ public final class RtCommandContext implements AutoCloseable {
             List<RecordedCommandBuffer> recordings,
             VulkanWin32ExternalSemaphoreProbe.ExportedSemaphore signalSemaphore
     ) {
+        return submitRecordedAsync(recordings, signalSemaphore, null);
+    }
+
+    private AsyncSubmission submitRecordedAsync(
+            List<RecordedCommandBuffer> recordings,
+            VulkanWin32ExternalSemaphoreProbe.ExportedSemaphore signalSemaphore,
+            RtGpuTimestampPool.Capture gpuTimestamps
+    ) {
         Objects.requireNonNull(recordings, "recordings");
         if (recordings.isEmpty()) {
             throw new IllegalArgumentException("recorded command buffer batch must not be empty");
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             List<PooledCommandBuffer> commandBuffers = new ArrayList<>(recordings.size());
-            synchronized (this) {
-                if (closed) {
-                    throw new IllegalStateException("RT command context is already closed");
-                }
-                for (RecordedCommandBuffer recording : recordings) {
-                    commandBuffers.add(recording.takeForSubmission());
-                }
+            List<RtGpuTimestampPool.Capture> timestampCaptures = new ArrayList<>(recordings.size() + 1);
+            if (gpuTimestamps != null) {
+                timestampCaptures.add(gpuTimestamps);
             }
             PooledFence pooledFence = null;
             boolean submitted = false;
             try {
                 synchronized (this) {
+                    if (closed) {
+                        throw new IllegalStateException("RT command context is already closed");
+                    }
+                    for (RecordedCommandBuffer recording : recordings) {
+                        TakenRecording taken = recording.takeForSubmission();
+                        commandBuffers.add(taken.commandBuffer());
+                        if (taken.gpuTimestamps() != null) {
+                            timestampCaptures.add(taken.gpuTimestamps());
+                        }
+                    }
                     pooledFence = acquireFence(stack);
                 }
+                long totalAcquireWaitNanos = 0L;
+                long totalRecordNanos = 0L;
+                for (RecordedCommandBuffer recording : recordings) {
+                    totalAcquireWaitNanos = saturatingAdd(totalAcquireWaitNanos, recording.acquireWaitNanos());
+                    totalRecordNanos = saturatingAdd(totalRecordNanos, recording.recordNanos());
+                }
+                AsyncSubmission submission = new AsyncSubmission(
+                        List.copyOf(commandBuffers),
+                        pooledFence,
+                        totalAcquireWaitNanos,
+                        totalRecordNanos,
+                        List.copyOf(timestampCaptures)
+                );
                 PointerBuffer handles = stack.mallocPointer(commandBuffers.size());
                 for (PooledCommandBuffer commandBuffer : commandBuffers) {
                     handles.put(commandBuffer.commandBuffer().address());
@@ -365,6 +468,7 @@ public final class RtCommandContext implements AutoCloseable {
                     submitCompleteNanos = System.nanoTime();
                 }
                 submitted = true;
+                submission.markSubmitted(submitStart, queueLockAcquiredNanos, submitCompleteNanos);
                 synchronized (this) {
                     recordAsyncSubmit(
                             submitCompleteNanos - submitStart,
@@ -377,15 +481,7 @@ public final class RtCommandContext implements AutoCloseable {
                         queueLockAcquiredNanos - submitStart,
                         submitCompleteNanos - queueLockAcquiredNanos
                 );
-                return new AsyncSubmission(
-                        commandBuffers,
-                        pooledFence,
-                        submitStart,
-                        queueLockAcquiredNanos,
-                        submitCompleteNanos,
-                        recordings.stream().mapToLong(RecordedCommandBuffer::acquireWaitNanos).sum(),
-                        recordings.stream().mapToLong(RecordedCommandBuffer::recordNanos).sum()
-                );
+                return submission;
             } finally {
                 if (!submitted) {
                     synchronized (this) {
@@ -394,6 +490,9 @@ public final class RtCommandContext implements AutoCloseable {
                         }
                         for (PooledCommandBuffer commandBuffer : commandBuffers) {
                             releaseCommandBuffer(commandBuffer);
+                        }
+                        for (RtGpuTimestampPool.Capture capture : timestampCaptures) {
+                            closeGpuTimestampCapture(capture);
                         }
                     }
                 }
@@ -417,6 +516,13 @@ public final class RtCommandContext implements AutoCloseable {
     public RtGpuTimestampPool.Snapshot gpuTimestampSnapshot() {
         RtGpuTimestampPool timestamps = gpuTimestamps;
         return timestamps == null ? RtGpuTimestampPool.Snapshot.disabled() : timestamps.snapshot();
+    }
+
+    public RtGpuTimestampPool.StageSnapshot gpuStageTimestampSnapshot(String label) {
+        RtGpuTimestampPool timestamps = gpuTimestamps;
+        return timestamps == null
+                ? RtGpuTimestampPool.StageSnapshot.disabled(label)
+                : timestamps.stageSnapshot(label);
     }
 
     public String summary(String name) {
@@ -652,9 +758,24 @@ public final class RtCommandContext implements AutoCloseable {
         return nanos / 1_000_000L;
     }
 
+    private static long saturatingAdd(long left, long right) {
+        return right > 0L && left > Long.MAX_VALUE - right ? Long.MAX_VALUE : left + right;
+    }
+
     private static void checkVk(int result, String stage) {
         if (result != VK10.VK_SUCCESS) {
             throw new IllegalStateException(stage + " failed: " + vkResultName(result));
+        }
+    }
+
+    private static void closeGpuTimestampCapture(RtGpuTimestampPool.Capture capture) {
+        try {
+            capture.close();
+        } catch (RuntimeException ex) {
+            top.ceroxe.mcvulkanrt.renderer.RendererLog.warn(
+                    "Unable to release optional Vulkan GPU timestamp capture",
+                    ex
+            );
         }
     }
 
@@ -775,13 +896,15 @@ public final class RtCommandContext implements AutoCloseable {
 
     public final class RecordedCommandBuffer implements AutoCloseable {
         private PooledCommandBuffer commandBuffer;
+        private RtGpuTimestampPool.Capture gpuTimestamps;
         private final long acquireWaitNanos;
         private final long recordNanos;
 
         private RecordedCommandBuffer(
                 PooledCommandBuffer commandBuffer,
                 long acquireWaitNanos,
-                long recordNanos
+                long recordNanos,
+                RtGpuTimestampPool.Capture gpuTimestamps
         ) {
             this.commandBuffer = Objects.requireNonNull(commandBuffer, "commandBuffer");
             if (acquireWaitNanos < 0L || recordNanos < 0L) {
@@ -789,6 +912,7 @@ public final class RtCommandContext implements AutoCloseable {
             }
             this.acquireWaitNanos = acquireWaitNanos;
             this.recordNanos = recordNanos;
+            this.gpuTimestamps = gpuTimestamps;
         }
 
         private long acquireWaitNanos() {
@@ -799,12 +923,13 @@ public final class RtCommandContext implements AutoCloseable {
             return recordNanos;
         }
 
-        private synchronized PooledCommandBuffer takeForSubmission() {
+        private synchronized TakenRecording takeForSubmission() {
             if (commandBuffer == null) {
                 throw new IllegalStateException("recorded command buffer has already been submitted or released");
             }
-            PooledCommandBuffer result = commandBuffer;
+            TakenRecording result = new TakenRecording(commandBuffer, gpuTimestamps);
             commandBuffer = null;
+            gpuTimestamps = null;
             return result;
         }
 
@@ -814,69 +939,69 @@ public final class RtCommandContext implements AutoCloseable {
                 return;
             }
             PooledCommandBuffer result = commandBuffer;
+            RtGpuTimestampPool.Capture timestamps = gpuTimestamps;
             commandBuffer = null;
+            gpuTimestamps = null;
             synchronized (RtCommandContext.this) {
                 releaseCommandBuffer(result);
             }
+            if (timestamps != null) {
+                closeGpuTimestampCapture(timestamps);
+            }
+        }
+    }
+
+    private record TakenRecording(
+            PooledCommandBuffer commandBuffer,
+            RtGpuTimestampPool.Capture gpuTimestamps
+    ) {
+        private TakenRecording {
+            Objects.requireNonNull(commandBuffer, "commandBuffer");
         }
     }
 
     public final class AsyncSubmission implements AutoCloseable {
         private final List<PooledCommandBuffer> commandBuffers;
         private final PooledFence fence;
-        private final long submitStartNanos;
-        private final long queueLockAcquiredNanos;
-        private final long submitCompleteNanos;
+        private long submitStartNanos;
+        private long queueLockAcquiredNanos;
+        private long submitCompleteNanos;
         private final long commandPoolAcquireWaitNanos;
         private final long commandRecordNanos;
+        private final List<RtGpuTimestampPool.Capture> gpuTimestampCaptures;
         private long lastNotReadyPollNanos;
         private long completionObservedNanos;
         private long notReadyPolls;
         private boolean released;
 
         private AsyncSubmission(
-                PooledCommandBuffer commandBuffer,
-                PooledFence fence,
-                long submitStartNanos,
-                long queueLockAcquiredNanos,
-                long submitCompleteNanos
-        ) {
-            this(
-                    List.of(commandBuffer),
-                    fence,
-                    submitStartNanos,
-                    queueLockAcquiredNanos,
-                    submitCompleteNanos,
-                    0L,
-                    0L
-                );
-        }
-
-        private AsyncSubmission(
                 List<PooledCommandBuffer> commandBuffers,
                 PooledFence fence,
-                long submitStartNanos,
-                long queueLockAcquiredNanos,
-                long submitCompleteNanos,
                 long commandPoolAcquireWaitNanos,
-                long commandRecordNanos
+                long commandRecordNanos,
+                List<RtGpuTimestampPool.Capture> gpuTimestampCaptures
         ) {
-            this.commandBuffers = List.copyOf(Objects.requireNonNull(commandBuffers, "commandBuffers"));
+            this.commandBuffers = Objects.requireNonNull(commandBuffers, "commandBuffers");
             if (this.commandBuffers.isEmpty()) {
                 throw new IllegalArgumentException("async submission must own command buffers");
             }
             this.fence = Objects.requireNonNull(fence, "fence");
-            if (queueLockAcquiredNanos < submitStartNanos || submitCompleteNanos < queueLockAcquiredNanos) {
-                throw new IllegalArgumentException("async submission timestamps must be monotonic");
-            }
-            this.submitStartNanos = submitStartNanos;
-            this.queueLockAcquiredNanos = queueLockAcquiredNanos;
-            this.submitCompleteNanos = submitCompleteNanos;
             if (commandPoolAcquireWaitNanos < 0L || commandRecordNanos < 0L) {
                 throw new IllegalArgumentException("async submission record timings must not be negative");
             }
             this.commandPoolAcquireWaitNanos = commandPoolAcquireWaitNanos;
             this.commandRecordNanos = commandRecordNanos;
+            this.gpuTimestampCaptures = Objects.requireNonNull(gpuTimestampCaptures, "gpuTimestampCaptures");
+        }
+
+        private void markSubmitted(
+                long submitStartNanos,
+                long queueLockAcquiredNanos,
+                long submitCompleteNanos
+        ) {
+            this.submitStartNanos = submitStartNanos;
+            this.queueLockAcquiredNanos = queueLockAcquiredNanos;
+            this.submitCompleteNanos = submitCompleteNanos;
         }
 
         public long commandPoolAcquireWaitNanos() {
@@ -901,6 +1026,7 @@ public final class RtCommandContext implements AutoCloseable {
             }
             if (closed) {
                 released = true;
+                abandonGpuTimestamps();
                 return true;
             }
             int status = VK10.vkGetFenceStatus(device, fence.fence());
@@ -915,6 +1041,7 @@ public final class RtCommandContext implements AutoCloseable {
             synchronized (RtCommandContext.this) {
                 if (closed) {
                     released = true;
+                    abandonGpuTimestamps();
                     return true;
                 }
                 checkVk(status, "vkGetFenceStatus.async");
@@ -930,12 +1057,14 @@ public final class RtCommandContext implements AutoCloseable {
             }
             if (closed) {
                 released = true;
+                abandonGpuTimestamps();
                 return;
             }
             checkVk(VK10.vkWaitForFences(device, fence.fence(), true, -1L), "vkWaitForFences.asyncClose");
             synchronized (RtCommandContext.this) {
                 if (closed) {
                     released = true;
+                    abandonGpuTimestamps();
                     return;
                 }
                 releaseCompleted(System.nanoTime());
@@ -950,10 +1079,35 @@ public final class RtCommandContext implements AutoCloseable {
             completionObservedNanos = completionNanos;
             recordAsyncCompletionLatency(completionNanos - submitStartNanos);
             asyncCompletions++;
-            for (PooledCommandBuffer commandBuffer : commandBuffers) {
-                releaseCommandBuffer(commandBuffer);
+            try {
+                resolveGpuTimestamps();
+            } finally {
+                for (PooledCommandBuffer commandBuffer : commandBuffers) {
+                    releaseCommandBuffer(commandBuffer);
+                }
+                releaseFence(fence);
             }
-            releaseFence(fence);
+        }
+
+        private void resolveGpuTimestamps() {
+            for (RtGpuTimestampPool.Capture capture : gpuTimestampCaptures) {
+                try {
+                    capture.resolve();
+                } catch (RuntimeException | LinkageError ex) {
+                    top.ceroxe.mcvulkanrt.renderer.RendererLog.warn(
+                            "Unable to resolve optional Vulkan GPU timestamp evidence",
+                            ex
+                    );
+                } finally {
+                    closeGpuTimestampCapture(capture);
+                }
+            }
+        }
+
+        private void abandonGpuTimestamps() {
+            for (RtGpuTimestampPool.Capture capture : gpuTimestampCaptures) {
+                closeGpuTimestampCapture(capture);
+            }
         }
 
         public synchronized Timing timing() {
