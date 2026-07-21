@@ -36,6 +36,7 @@ public final class RtDynamicMeshContractsSelfTest {
     public static void main(String[] args) {
         deeplyOwnsDynamicMeshData();
         rejectsInvalidGeometryAndMaterialReferences();
+        admitsTriangleNativeMaterialRecordsWithoutQuadPadding();
         resolvesInstanceRenderLaneBeforeBlasScheduling();
         separatesAssetIdDomains();
         promotesLegacyModelsIntoStableInstances();
@@ -112,6 +113,49 @@ public final class RtDynamicMeshContractsSelfTest {
                 RtPersistentTlasInstanceTable.update(sparseGeneration, expanded, dirtySlots);
         require(resizedGeneration.size() == 4 && resizedGeneration.get(3).blasDeviceAddress() == 0x4000L,
                 "a physical TLAS capacity change must publish a complete new immutable generation");
+    }
+
+    private static void admitsTriangleNativeMaterialRecordsWithoutQuadPadding() {
+        float[] positions = {
+                0.0F, 0.0F, 0.0F,
+                1.0F, 0.0F, 0.0F,
+                0.0F, 1.0F, 0.0F,
+                -1.0F, 0.0F, 0.0F,
+                0.0F, -1.0F, 0.0F
+        };
+        int[] indices = {0, 1, 2, 0, 2, 3, 0, 3, 4};
+        int[] materialRecords = new int[3 * 12];
+        materialRecords[0] = 11;
+        materialRecords[12] = 22;
+        materialRecords[24] = 33;
+
+        RtDynamicTriangleMesh mesh = RtDynamicTriangleMesh.fromTriangleRecords(
+                91L,
+                1L,
+                positions,
+                indices,
+                materialRecords,
+                top.ceroxe.mcvulkanrt.renderer.RtMaterialTelemetrySink.NOOP
+        );
+        positions[0] = 99.0F;
+        indices[0] = 4;
+        materialRecords[0] = 99;
+
+        require(mesh.triangleCount() == 3 && mesh.faceCount() == 3,
+                "triangle-native payload must retain one material record per primitive");
+        require(mesh.primitivesPerMaterialRecord() == 1,
+                "triangle-native payload was silently reinterpreted as a quad lane");
+        require(mesh.vertexPositions()[0] == 0.0F && mesh.indices()[0] == 0
+                        && mesh.faceRecords()[0] == 11,
+                "triangle-native payload retained caller-owned mutable arrays");
+        expectFailure(() -> RtDynamicTriangleMesh.fromTriangleRecords(
+                92L,
+                1L,
+                new float[]{0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F},
+                new int[]{0, 1, 2},
+                new int[24],
+                top.ceroxe.mcvulkanrt.renderer.RtMaterialTelemetrySink.NOOP
+        ));
     }
 
     private static RtAccelerationStructure.TlasInstance tlasInstance(long address, float translateX) {

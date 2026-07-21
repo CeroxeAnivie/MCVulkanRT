@@ -57,7 +57,7 @@ readback-shaped presentation.
 The repository is now split deliberately:
 
 - `renderer-api` is the dependency-free host contract. It exposes
-  `RayTracingRenderer`, `RayTracingRendererFactory`, immutable scene transactions,
+  `RayTracingRenderer`, `RendererBootstrap`, immutable scene transactions,
   and explicit shared-GPU-frame leases without exposing Vulkan/core owners.
 - `renderer-core` is a Java library with no Minecraft/Fabric/Mojang/mixin/bridge
   dependency. It owns the Vulkan backend, persistent scene registry, scheduling,

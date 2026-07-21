@@ -30,8 +30,15 @@ public record SceneLight(
         requireNonNegative(blue, "blue");
         requireNonNegative(intensity, "intensity");
         requireNonNegative(range, "range");
+        requireFinite(directionX, "directionX");
+        requireFinite(directionY, "directionY");
+        requireFinite(directionZ, "directionZ");
+        requireFinite(innerConeCosine, "innerConeCosine");
+        requireFinite(outerConeCosine, "outerConeCosine");
         if (type != Type.POINT) {
             requireDirection(directionX, directionY, directionZ);
+        } else if (directionX != 0.0F || directionY != 0.0F || directionZ != 0.0F) {
+            throw new IllegalArgumentException("point light direction must use the canonical zero vector");
         }
         if (type == Type.SPOT) {
             if (!Float.isFinite(innerConeCosine) || !Float.isFinite(outerConeCosine)
@@ -43,6 +50,12 @@ public record SceneLight(
         }
         if (type != Type.DIRECTIONAL && range <= 0.0F) {
             throw new IllegalArgumentException("local lights require positive range");
+        }
+        if (type == Type.DIRECTIONAL && range != 0.0F) {
+            throw new IllegalArgumentException("directional light range must use canonical value 0");
+        }
+        if (type != Type.SPOT && (innerConeCosine != 0.0F || outerConeCosine != 0.0F)) {
+            throw new IllegalArgumentException("non-spot cone values must use canonical value 0");
         }
     }
 
@@ -65,6 +78,12 @@ public record SceneLight(
     private static void requireNonNegative(float value, String name) {
         if (!Float.isFinite(value) || value < 0.0F) {
             throw new IllegalArgumentException(name + " must be finite and non-negative");
+        }
+    }
+
+    private static void requireFinite(float value, String name) {
+        if (!Float.isFinite(value)) {
+            throw new IllegalArgumentException(name + " must be finite");
         }
     }
 

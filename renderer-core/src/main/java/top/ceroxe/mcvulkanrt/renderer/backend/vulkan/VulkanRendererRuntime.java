@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * Backend lifecycle owner for the renderer-owned Vulkan ray tracing engine.
  *
- * <p>The public backend provider supplies immutable scene/frame transactions and consumes exported
+ * <p>The backend provider supplies immutable scene/frame transactions and consumes exported
  * GPU images. This runtime owns the Vulkan instance, device, queues, allocator, acceleration
  * structures, pipelines, and frame resources for its entire lifetime. It deliberately exposes no
  * host callbacks and never borrows a host command encoder or presentation target.</p>
@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * embedding application. This avoids an implicit lock on the hot path while keeping ownership
  * unambiguous.</p>
  */
-public final class VulkanRendererRuntime implements AutoCloseable {
+final class VulkanRendererRuntime implements AutoCloseable {
     private final VulkanRtCapabilityProbe.Result capability;
     private final GuardedRtCore core;
     private final AtomicBoolean closed = new AtomicBoolean();

@@ -875,7 +875,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         if (faceCount == 1) {
             return singleFace;
         }
-        return new SectionMaterial(singleFace.faceRecords, 0, faceCount);
+        return new SectionMaterial(singleFace.faceRecords, 0, faceCount, SectionMaterial.RepeatedRecord.INSTANCE);
     }
 
     public static int bootstrapHitRgba8() {
@@ -1371,6 +1371,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         private final int[] sourceFaceOrder;
         private final boolean repeatedFaceRecord;
         private final int secondGeometryFaceOffset;
+        private final int primitivesPerMaterialRecord;
         private final int faceCount;
         private final int fallbackColorFaceCount;
         private final int fluidFaceCount;
@@ -1378,11 +1379,32 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         private final int hashCode;
 
         public SectionMaterial(int[] faceRecords) {
-            this(faceRecords, 0);
+            this(faceRecords, 0, 2);
         }
 
         public SectionMaterial(int[] faceRecords, int secondGeometryFaceOffset) {
-            this(copyRecords(faceRecords, "faceRecords", INTS_PER_FACE_RECORD), secondGeometryFaceOffset, true);
+            this(faceRecords, secondGeometryFaceOffset, 2);
+        }
+
+        /**
+         * Creates a material publication with an explicit primitive-to-record mapping.
+         *
+         * <p>Triangle-native geometry uses one material record per primitive, while the
+         * established quad lane uses one record for its two triangles. Keeping this mapping in
+         * the section record makes shader indexing a property of the submitted geometry instead
+         * of an implicit host-format assumption.</p>
+         */
+        public SectionMaterial(
+                int[] faceRecords,
+                int secondGeometryFaceOffset,
+                int primitivesPerMaterialRecord
+        ) {
+            this(
+                    copyRecords(faceRecords, "faceRecords", INTS_PER_FACE_RECORD),
+                    secondGeometryFaceOffset,
+                    primitivesPerMaterialRecord,
+                    true
+            );
         }
 
         /**
@@ -1391,6 +1413,15 @@ public final class RtSceneMaterialTable implements AutoCloseable {
          * copying at all public/external-array entry points.
          */
         private SectionMaterial(int[] records, int secondGeometryFaceOffset, boolean trustedOwnedRecords) {
+            this(records, secondGeometryFaceOffset, 2, trustedOwnedRecords);
+        }
+
+        private SectionMaterial(
+                int[] records,
+                int secondGeometryFaceOffset,
+                int primitivesPerMaterialRecord,
+                boolean trustedOwnedRecords
+        ) {
             validateRecords(records, "faceRecords", INTS_PER_FACE_RECORD);
             if (records.length == 0) {
                 throw new IllegalArgumentException("section material must contain at least one face record");
@@ -1399,20 +1430,28 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             if (secondGeometryFaceOffset < 0 || secondGeometryFaceOffset > faceCount) {
                 throw new IllegalArgumentException("secondGeometryFaceOffset outside section face range");
             }
+            validatePrimitivesPerMaterialRecord(primitivesPerMaterialRecord);
             this.faceRecords = records;
             this.sourceMesh = null;
             this.sourceFaceOrder = null;
             this.repeatedFaceRecord = false;
             this.secondGeometryFaceOffset = secondGeometryFaceOffset;
+            this.primitivesPerMaterialRecord = primitivesPerMaterialRecord;
             this.faceCount = faceCount;
             this.fallbackColorFaceCount = countFallbackColorFaces(records);
             this.fluidFaceCount = countFluidFaces(records);
             this.emissiveFaceCount = countEmissiveFaces(records);
-            this.hashCode = 31 * Arrays.hashCode(records) + secondGeometryFaceOffset;
+            this.hashCode = 31 * (31 * Arrays.hashCode(records) + secondGeometryFaceOffset)
+                    + primitivesPerMaterialRecord;
         }
 
         /** Retains one immutable tombstone record while exposing the original logical face count. */
-        private SectionMaterial(int[] repeatedRecord, int secondGeometryFaceOffset, int repeatedFaceCount) {
+        private SectionMaterial(
+                int[] repeatedRecord,
+                int secondGeometryFaceOffset,
+                int repeatedFaceCount,
+                RepeatedRecord ignored
+        ) {
             validateRecords(repeatedRecord, "repeatedRecord", INTS_PER_FACE_RECORD);
             if (repeatedRecord.length != INTS_PER_FACE_RECORD || repeatedFaceCount <= 0) {
                 throw new IllegalArgumentException("repeated material requires one face record and a positive count");
@@ -1425,6 +1464,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             this.sourceFaceOrder = null;
             this.repeatedFaceRecord = true;
             this.secondGeometryFaceOffset = secondGeometryFaceOffset;
+            this.primitivesPerMaterialRecord = 2;
             this.faceCount = repeatedFaceCount;
             this.fallbackColorFaceCount = Math.multiplyExact(
                     countFallbackColorFaces(repeatedRecord), repeatedFaceCount
@@ -1437,13 +1477,19 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                     repeatedHash = 31 * repeatedHash + value;
                 }
             }
-            this.hashCode = 31 * repeatedHash + secondGeometryFaceOffset;
+            this.hashCode = 31 * (31 * repeatedHash + secondGeometryFaceOffset)
+                    + primitivesPerMaterialRecord;
+        }
+
+        private enum RepeatedRecord {
+            INSTANCE
         }
 
         private SectionMaterial(SectionTriangleMesh mesh) {
             this.sourceMesh = Objects.requireNonNull(mesh, "mesh");
             this.faceRecords = null;
             this.repeatedFaceRecord = false;
+            this.primitivesPerMaterialRecord = 2;
             this.faceCount = mesh.faceCount();
             if (faceCount <= 0) {
                 throw new IllegalArgumentException("section material must contain at least one face record");
@@ -1567,7 +1613,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                     recordsHash = appendMeshFaceRecordHash(recordsHash, mesh, sourceFace);
                 }
             }
-            return 31 * recordsHash + secondGeometryFaceOffset;
+            return 31 * (31 * recordsHash + secondGeometryFaceOffset) + 2;
         }
 
         /**
@@ -1732,6 +1778,10 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             return secondGeometryFaceOffset;
         }
 
+        public int primitivesPerMaterialRecord() {
+            return primitivesPerMaterialRecord;
+        }
+
         int fallbackColorFaceCount() {
             return fallbackColorFaceCount;
         }
@@ -1770,7 +1820,12 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             }
             int[] detachedRecords = new int[intCount()];
             writeTo(IntBuffer.wrap(detachedRecords));
-            return new SectionMaterial(detachedRecords, secondGeometryFaceOffset, true);
+            return new SectionMaterial(
+                    detachedRecords,
+                    secondGeometryFaceOffset,
+                    primitivesPerMaterialRecord,
+                    true
+            );
         }
 
         public int[] faceRecords() {
@@ -1867,6 +1922,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             return other instanceof SectionMaterial that
                     && hashCode == that.hashCode
                     && secondGeometryFaceOffset == that.secondGeometryFaceOffset
+                    && primitivesPerMaterialRecord == that.primitivesPerMaterialRecord
                     && faceCount == that.faceCount
                     && recordsEqual(that);
         }
@@ -2760,7 +2816,11 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                 int intCount = checkedIntMultiply(faceCount, INTS_PER_FACE_RECORD);
                 int[] sectionFaceRecords = new int[intCount];
                 System.arraycopy(faceRecords, firstInt, sectionFaceRecords, 0, intCount);
-                materials.add(new SectionMaterial(sectionFaceRecords, sectionRecords[sectionOffset + 2]));
+                materials.add(new SectionMaterial(
+                        sectionFaceRecords,
+                        sectionRecords[sectionOffset + 2],
+                        sectionRecords[sectionOffset + 3]
+                ));
             }
             return List.copyOf(materials);
         }
@@ -2818,7 +2878,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                 materializedSectionRecords[sectionOffset] = sectionFirstFaces[section];
                 materializedSectionRecords[sectionOffset + 1] = material.faceCount();
                 materializedSectionRecords[sectionOffset + 2] = material.secondGeometryFaceOffset();
-                materializedSectionRecords[sectionOffset + 3] = 0;
+                materializedSectionRecords[sectionOffset + 3] = material.primitivesPerMaterialRecord();
             }
             return materializedSectionRecords;
         }
@@ -2837,7 +2897,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                     firstFace(section),
                     material.faceCount(),
                     material.secondGeometryFaceOffset(),
-                    0
+                    material.primitivesPerMaterialRecord()
             };
         }
 
@@ -2846,7 +2906,9 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             SectionMaterial previousMaterial = previousSnapshot.sectionMaterial(section);
             return firstFace(section) == previousSnapshot.firstFace(section)
                     && material.faceCount() == previousMaterial.faceCount()
-                    && material.secondGeometryFaceOffset() == previousMaterial.secondGeometryFaceOffset();
+                    && material.secondGeometryFaceOffset() == previousMaterial.secondGeometryFaceOffset()
+                    && material.primitivesPerMaterialRecord()
+                    == previousMaterial.primitivesPerMaterialRecord();
         }
 
         SectionMaterial sectionMaterial(int section) {
@@ -2864,7 +2926,11 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             int intCount = checkedIntMultiply(sectionFaceCount, INTS_PER_FACE_RECORD);
             int[] sectionFaceRecords = new int[intCount];
             System.arraycopy(faceRecords, firstInt, sectionFaceRecords, 0, intCount);
-            return new SectionMaterial(sectionFaceRecords, sectionRecords[sectionOffset + 2]);
+            return new SectionMaterial(
+                    sectionFaceRecords,
+                    sectionRecords[sectionOffset + 2],
+                    sectionRecords[sectionOffset + 3]
+            );
         }
 
         int firstFace(int section) {
@@ -2916,6 +2982,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                 result = 31 * result + index;
                 result = 31 * result + material.faceCount();
                 result = 31 * result + material.secondGeometryFaceOffset();
+                result = 31 * result + material.primitivesPerMaterialRecord();
                 result = 31 * result + material.faceRecordHash();
             }
             return result;
@@ -2928,7 +2995,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                 result = 31 * result + sectionFirstFaces[index];
                 result = 31 * result + material.faceCount();
                 result = 31 * result + material.secondGeometryFaceOffset();
-                result = 31 * result;
+                result = 31 * result + material.primitivesPerMaterialRecord();
             }
             return result;
         }
@@ -2947,7 +3014,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             int result = firstFace;
             result = 31 * result + material.faceCount();
             result = 31 * result + material.secondGeometryFaceOffset();
-            return 31 * result;
+            return 31 * result + material.primitivesPerMaterialRecord();
         }
 
         private static int faceRecordBlockHash(int firstFace, SectionMaterial material) {
@@ -3136,15 +3203,23 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             int faceOffset = sectionRecords[offset];
             int sectionFaceCount = sectionRecords[offset + 1];
             int secondGeometryFaceOffset = sectionRecords[offset + 2];
+            int primitivesPerMaterialRecord = sectionRecords[offset + 3];
             if (faceOffset < 0 || sectionFaceCount <= 0) {
                 throw new IllegalArgumentException("section material range must be non-empty");
             }
             if (secondGeometryFaceOffset < 0 || secondGeometryFaceOffset > sectionFaceCount) {
                 throw new IllegalArgumentException("section second geometry offset exceeds face range");
             }
+            validatePrimitivesPerMaterialRecord(primitivesPerMaterialRecord);
             if (faceOffset > faceCount || faceOffset + sectionFaceCount > faceCount) {
                 throw new IllegalArgumentException("section material range exceeds face table");
             }
+        }
+    }
+
+    private static void validatePrimitivesPerMaterialRecord(int primitivesPerMaterialRecord) {
+        if (primitivesPerMaterialRecord != 1 && primitivesPerMaterialRecord != 2) {
+            throw new IllegalArgumentException("primitivesPerMaterialRecord must be 1 or 2");
         }
     }
 

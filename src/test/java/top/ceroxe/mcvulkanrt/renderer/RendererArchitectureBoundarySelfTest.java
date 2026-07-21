@@ -35,7 +35,7 @@ public final class RendererArchitectureBoundarySelfTest {
         assertCoreHasNoHostImports(core);
         assertCoreHasNoHostPackages(core);
         assertPublicRendererContract(root);
-        assertVulkanRuntimeOwner(core);
+        assertInternalVulkanRuntimeOwner(core);
         assertIndependentDeviceOwnership(core);
         assertNoDirectHostPresentation(core);
         assertHostEmbedsCore(root);
@@ -74,20 +74,27 @@ public final class RendererArchitectureBoundarySelfTest {
                 "renderer-api/src/main/java/top/ceroxe/mcvulkanrt/renderer/api/RayTracingRenderer.java"
         );
         assertSourceContains(contract, "public interface RayTracingRenderer extends AutoCloseable");
-        assertSourceContains(contract, "FrameReceipt submit(RenderFrameRequest request)");
+        assertSourceContains(contract, "FrameSubmissionResult submit(RenderFrameRequest request)");
         assertSourceContains(contract, "GpuFrameLease acquireLatestFrame()");
         assertSourceOmits(contract, "RenderTarget");
         assertSourceOmits(contract, "CommandEncoder");
         assertSourceOmits(contract, "Minecraft");
     }
 
-    private static void assertVulkanRuntimeOwner(Path core) throws IOException {
+    private static void assertInternalVulkanRuntimeOwner(Path core) throws IOException {
         Path runtime = core.resolve(
                 "src/main/java/top/ceroxe/mcvulkanrt/renderer/backend/vulkan/VulkanRendererRuntime.java"
         );
-        assertSourceContains(runtime, "public final class VulkanRendererRuntime implements AutoCloseable");
-        assertSourceContains(runtime, "public static VulkanRendererRuntime open()");
+        assertSourceContains(runtime, "final class VulkanRendererRuntime implements AutoCloseable");
+        assertSourceOmits(runtime, "public final class VulkanRendererRuntime");
+        assertSourceContains(runtime, "static VulkanRendererRuntime open()");
         assertSourceContains(runtime, "public GpuFrame exportLatestGpuFrame()");
+
+        Path host = core.resolve(
+                "src/main/java/top/ceroxe/mcvulkanrt/renderer/backend/vulkan/VulkanRendererHost.java"
+        );
+        assertSourceContains(host, "final class VulkanRendererHost implements RayTracingRenderer");
+        assertSourceOmits(host, "public final class VulkanRendererHost");
     }
 
     private static void assertIndependentDeviceOwnership(Path core) throws IOException {

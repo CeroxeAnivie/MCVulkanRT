@@ -1,16 +1,16 @@
 package top.ceroxe.mcvulkanrt.renderer.api;
 
-/** One render request against an explicitly bounded persistent-scene revision. */
+/** One render request against a minimum accepted persistent-scene revision. */
 public record RenderFrameRequest(
         long sequence,
-        long requiredSceneRevision,
+        long minimumSceneRevision,
         int width,
         int height,
         CameraState camera,
         EnvironmentState environment
 ) {
     public RenderFrameRequest {
-        if (sequence < 0L || requiredSceneRevision < 0L) {
+        if (sequence < 0L || minimumSceneRevision < 0L) {
             throw new IllegalArgumentException("frame and scene revisions must not be negative");
         }
         if (width <= 0 || height <= 0) {

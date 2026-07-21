@@ -12,10 +12,10 @@ public interface RayTracingRenderer extends AutoCloseable {
     Status status();
 
     /** Atomically publishes one ordered set of persistent scene mutations. */
-    SceneReceipt apply(SceneTransaction transaction);
+    SceneUpdateResult apply(SceneTransaction transaction);
 
-    /** Requests one frame from the latest scene revision allowed by the request. */
-    FrameReceipt submit(RenderFrameRequest request);
+    /** Schedules one frame from an accepted scene revision satisfying the request minimum. */
+    FrameSubmissionResult submit(RenderFrameRequest request);
 
     /**
      * Acquires the newest completed external GPU image, or {@code null} when no
@@ -26,6 +26,10 @@ public interface RayTracingRenderer extends AutoCloseable {
     /** Typed, immutable diagnostics; implementations must not expose internal owners. */
     RendererDiagnostics diagnostics();
 
+    /**
+     * Stops accepting work and releases native resources after every acquired GPU frame lease is
+     * closed. Teardown may therefore be deferred when a consumer still owes GPU completion.
+     */
     @Override
     void close();
 
@@ -35,18 +39,20 @@ public interface RayTracingRenderer extends AutoCloseable {
         CLOSED
     }
 
-    record SceneReceipt(long acceptedRevision, boolean replacedPendingTransaction) {
-        public SceneReceipt {
-            if (acceptedRevision < 0L) {
-                throw new IllegalArgumentException("acceptedRevision must not be negative");
+    /** Logical scene publication result; GPU work coalescing is intentionally not observable. */
+    record SceneUpdateResult(long acceptedSceneRevision) {
+        public SceneUpdateResult {
+            if (acceptedSceneRevision < 0L) {
+                throw new IllegalArgumentException("acceptedSceneRevision must not be negative");
             }
         }
     }
 
-    record FrameReceipt(long frameSequence, long acceptedSceneRevision) {
-        public FrameReceipt {
-            if (frameSequence < 0L || acceptedSceneRevision < 0L) {
-                throw new IllegalArgumentException("frame receipt revisions must not be negative");
+    /** Evidence that a frame entered the backend dispatch lane against this exact scene revision. */
+    record FrameSubmissionResult(long frameSequence, long scheduledSceneRevision) {
+        public FrameSubmissionResult {
+            if (frameSequence < 0L || scheduledSceneRevision < 0L) {
+                throw new IllegalArgumentException("frame submission revisions must not be negative");
             }
         }
     }
