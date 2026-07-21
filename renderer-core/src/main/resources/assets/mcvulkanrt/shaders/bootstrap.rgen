@@ -116,6 +116,9 @@ const uint MAX_TRANSPARENCY_LAYERS = 12u;
 const float NEXT_LAYER_EPSILON = 0.0005;
 const uint WORLD_VISIBILITY_MASK = 0x7fu;
 const uint OVERLAY_VISIBILITY_MASK = 0x80u;
+const uint RAY_QUERY_DIRECTIONAL_VISIBILITY = 1u;
+const float DIRECTIONAL_SHADOW_AMBIENT_FLOOR = 0.35;
+const float SHADOW_ORIGIN_EPSILON = 0.002;
 
 vec3 unpackRgba8(uint packedRgba)
 {
@@ -578,6 +581,54 @@ void resetPayload()
 #endif
 }
 
+float directionalLightVisibility(vec3 worldPosition)
+{
+    vec3 lightDirection = dynamicScene.primaryLightDirectionIntensity.xyz;
+    float lightIntensity = dynamicScene.primaryLightDirectionIntensity.w;
+    bool castsShadow = dynamicScene.primaryLightColorFlags.w > 0.5;
+    if (!castsShadow || lightIntensity <= 0.0 || dot(lightDirection, lightDirection) < 0.5) {
+        return 1.0;
+    }
+
+    lightDirection = normalize(lightDirection);
+    vec3 shadowOrigin = worldPosition + lightDirection * SHADOW_ORIGIN_EPSILON;
+    resetPayload();
+    payload.reserved = RAY_QUERY_DIRECTIONAL_VISIBILITY;
+    traceRayEXT(
+        sceneTlas,
+        gl_RayFlagsTerminateOnFirstHitEXT,
+        WORLD_VISIBILITY_MASK,
+        0,
+        0,
+        0,
+        shadowOrigin,
+        SHADOW_ORIGIN_EPSILON,
+        lightDirection,
+        1024.0,
+        0
+    );
+    if (payload.hit != 0u) {
+        return DIRECTIONAL_SHADOW_AMBIENT_FLOOR;
+    }
+
+    resetPayload();
+    payload.reserved = RAY_QUERY_DIRECTIONAL_VISIBILITY;
+    traceRayEXT(
+        dynamicTlas,
+        gl_RayFlagsTerminateOnFirstHitEXT,
+        WORLD_VISIBILITY_MASK,
+        0,
+        0,
+        0,
+        shadowOrigin,
+        SHADOW_ORIGIN_EPSILON,
+        lightDirection,
+        1024.0,
+        0
+    );
+    return payload.hit != 0u ? DIRECTIONAL_SHADOW_AMBIENT_FLOOR : 1.0;
+}
+
 #ifdef MCVULKANRT_GBUFFER
 void storeDiagnosticGBuffer(ivec2 pixel, bool hasSurface, RtPayload surface)
 {
@@ -773,6 +824,10 @@ void main()
             firstSurfaceFound = true;
         }
 #endif
+        if (selectedRayPayload && selectedBlendMode == BLEND_OPAQUE) {
+            vec3 worldPosition = rayOrigin + rayDirection * selectedHitT;
+            selectedColorAlpha.rgb *= directionalLightVisibility(worldPosition);
+        }
         layerColorAlpha[layerCount] = selectedColorAlpha;
         layerBlendMode[layerCount] = selectedBlendMode;
         layerCount++;

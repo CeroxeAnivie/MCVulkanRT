@@ -6,6 +6,7 @@ import top.ceroxe.mcvulkanrt.renderer.rt.runtime.GuardedRtCore;
 import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
 
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
+import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
 import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
@@ -396,7 +397,7 @@ public final class RtNativeGpuThroughputSelfTest {
                             | SceneUpdateBatch.SOURCE_CHUNK_STREAMING
                             | SceneUpdateBatch.SOURCE_FULL_RESYNC
             );
-            return apply(batch, meshes, frameState);
+            return apply(batch, meshes, frameState, throughputLightingScene());
         }
 
         RendererFrameUpdate pressureUpdate(long sequence, int frame) {
@@ -442,13 +443,14 @@ public final class RtNativeGpuThroughputSelfTest {
                     sourceFlags,
                     sectionSourceFlags
             );
-            return apply(batch, meshes, frameState(sequence));
+            return apply(batch, meshes, frameState(sequence), DynamicRenderScene.empty());
         }
 
         private RendererFrameUpdate apply(
                 SceneUpdateBatch batch,
                 Map<SectionKey, SectionTriangleMesh> meshes,
-                RendererFrameState frameState
+                RendererFrameState frameState,
+                DynamicRenderScene dynamicScene
         ) {
             SectionMaterialCache.ApplyResult material = materialCache.apply(batch);
             SectionGeometryCache.ApplyResult geometry = geometryCache.applyProducedFaceCounts(
@@ -468,7 +470,8 @@ public final class RtNativeGpuThroughputSelfTest {
                     geometry,
                     mesh,
                     frameState,
-                    throughputBacklog()
+                    throughputBacklog(),
+                    dynamicScene
             );
         }
 
@@ -875,6 +878,31 @@ public final class RtNativeGpuThroughputSelfTest {
                 emptyBatch(),
                 RendererFrameState.unavailable(sequence),
                 throughputBacklog()
+        );
+    }
+
+    private static DynamicRenderScene throughputLightingScene() {
+        float diagonal = 0.70710677F;
+        return new DynamicRenderScene(
+                1L,
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(new DynamicRenderScene.SceneLight(
+                        1L,
+                        DynamicRenderScene.LightKind.SUN,
+                        0.0D,
+                        0.0D,
+                        0.0D,
+                        diagonal,
+                        0.0F,
+                        diagonal,
+                        1.0F,
+                        1.0F,
+                        0xFFFFFF,
+                        true
+                ))
         );
     }
 
