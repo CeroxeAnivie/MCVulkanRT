@@ -102,6 +102,8 @@ const uint MAX_DYNAMIC_BEAMS = 32u;
 const uint MAX_DYNAMIC_LIGHTS = 64u;
 const uint MAX_WEATHER_COLUMNS = 256u;
 const uint ENVIRONMENT_FLAG_FOG_KNOWN = 1u;
+const uint DYNAMIC_SCENE_FLAG_ACTIVE = 1u;
+const uint DYNAMIC_SCENE_FLAG_TLAS_GEOMETRY = 2u;
 const float DYNAMIC_ALPHA_CUTOFF = 1.0 / 255.0;
 const uint BLEND_OPAQUE = 0u;
 const uint BLEND_TRANSLUCENT = 1u;
@@ -417,7 +419,7 @@ vec4 shadeDynamicScene(
 {
     dynamicHitT = maxHitT;
     dynamicBlendMode = BLEND_OPAQUE;
-    if (dynamicScene.info.w == 0u) {
+    if ((dynamicScene.info.w & DYNAMIC_SCENE_FLAG_ACTIVE) == 0u) {
         return vec4(0.0);
     }
 
@@ -611,22 +613,27 @@ float directionalLightVisibility(vec3 worldPosition)
         return DIRECTIONAL_SHADOW_AMBIENT_FLOOR;
     }
 
-    resetPayload();
-    payload.reserved = RAY_QUERY_DIRECTIONAL_VISIBILITY;
-    traceRayEXT(
-        dynamicTlas,
-        gl_RayFlagsTerminateOnFirstHitEXT,
-        WORLD_VISIBILITY_MASK,
-        0,
-        0,
-        0,
-        shadowOrigin,
-        SHADOW_ORIGIN_EPSILON,
-        lightDirection,
-        1024.0,
-        0
-    );
-    return payload.hit != 0u ? DIRECTIONAL_SHADOW_AMBIENT_FLOOR : 1.0;
+    if ((dynamicScene.info.w & DYNAMIC_SCENE_FLAG_TLAS_GEOMETRY) != 0u) {
+        resetPayload();
+        payload.reserved = RAY_QUERY_DIRECTIONAL_VISIBILITY;
+        traceRayEXT(
+            dynamicTlas,
+            gl_RayFlagsTerminateOnFirstHitEXT,
+            WORLD_VISIBILITY_MASK,
+            0,
+            0,
+            0,
+            shadowOrigin,
+            SHADOW_ORIGIN_EPSILON,
+            lightDirection,
+            1024.0,
+            0
+        );
+        if (payload.hit != 0u) {
+            return DIRECTIONAL_SHADOW_AMBIENT_FLOOR;
+        }
+    }
+    return 1.0;
 }
 
 #ifdef MCVULKANRT_GBUFFER
@@ -729,6 +736,8 @@ void main()
     float nextHitT = 0.001;
     float firstHitT = rayTMax;
     vec3 background = vec3(0.0);
+    bool hasDynamicTlasGeometry =
+        (dynamicScene.info.w & DYNAMIC_SCENE_FLAG_TLAS_GEOMETRY) != 0u;
 #ifdef MCVULKANRT_GBUFFER
     RtPayload firstSurface;
     bool firstSurfaceFound = false;
@@ -752,19 +761,21 @@ void main()
         RtPayload terrainSample = payload;
 
         resetPayload();
-        traceRayEXT(
-            dynamicTlas,
-            gl_RayFlagsNoneEXT,
-            WORLD_VISIBILITY_MASK,
-            0,
-            0,
-            0,
-            rayOrigin,
-            nextHitT,
-            rayDirection,
-            rayTMax,
-            0
-        );
+        if (hasDynamicTlasGeometry) {
+            traceRayEXT(
+                dynamicTlas,
+                gl_RayFlagsNoneEXT,
+                WORLD_VISIBILITY_MASK,
+                0,
+                0,
+                0,
+                rayOrigin,
+                nextHitT,
+                rayDirection,
+                rayTMax,
+                0
+            );
+        }
         RtPayload dynamicSample = payload;
 
         bool selected = false;
@@ -789,7 +800,7 @@ void main()
             selectedBlendMode = dynamicSample.blendMode;
             selectedRayPayload = true;
             selectedSample = dynamicSample;
-        } else if (dynamicSample.hit == 0u && terrainSample.hit != 0u) {
+        } else if (hasDynamicTlasGeometry && dynamicSample.hit == 0u && terrainSample.hit != 0u) {
             background = dynamicSample.colorAlpha.rgb;
         }
 
@@ -852,34 +863,36 @@ void main()
     composedColor = applyCameraMediumFog(composedColor, firstHitT);
 
     uint overlayCount = 0u;
-    float nextOverlayHitT = 0.001;
-    for (uint layer = 0u; layer < MAX_TRANSPARENCY_LAYERS; layer++) {
-        resetPayload();
-        traceRayEXT(
-            dynamicTlas,
-            gl_RayFlagsNoneEXT,
-            OVERLAY_VISIBILITY_MASK,
-            0,
-            0,
-            0,
-            rayOrigin,
-            nextOverlayHitT,
-            rayDirection,
-            rayTMax,
-            0
-        );
-        if (payload.hit == 0u) {
-            break;
-        }
-        layerColorAlpha[overlayCount] = payload.colorAlpha;
-        layerBlendMode[overlayCount] = payload.blendMode;
-        overlayCount++;
-        nextOverlayHitT = max(
-            payload.hitT + NEXT_LAYER_EPSILON,
-            nextOverlayHitT + NEXT_LAYER_EPSILON
-        );
-        if (nextOverlayHitT >= rayTMax) {
-            break;
+    if (hasDynamicTlasGeometry) {
+        float nextOverlayHitT = 0.001;
+        for (uint layer = 0u; layer < MAX_TRANSPARENCY_LAYERS; layer++) {
+            resetPayload();
+            traceRayEXT(
+                dynamicTlas,
+                gl_RayFlagsNoneEXT,
+                OVERLAY_VISIBILITY_MASK,
+                0,
+                0,
+                0,
+                rayOrigin,
+                nextOverlayHitT,
+                rayDirection,
+                rayTMax,
+                0
+            );
+            if (payload.hit == 0u) {
+                break;
+            }
+            layerColorAlpha[overlayCount] = payload.colorAlpha;
+            layerBlendMode[overlayCount] = payload.blendMode;
+            overlayCount++;
+            nextOverlayHitT = max(
+                payload.hitT + NEXT_LAYER_EPSILON,
+                nextOverlayHitT + NEXT_LAYER_EPSILON
+            );
+            if (nextOverlayHitT >= rayTMax) {
+                break;
+            }
         }
     }
     for (int layer = int(overlayCount) - 1; layer >= 0; layer--) {
