@@ -80,8 +80,16 @@ public final class RtDynamicTriangleMesh {
         if (this.indices.length == 0 || this.indices.length % 3 != 0) {
             throw new IllegalArgumentException("dynamic indices must contain triangle triples");
         }
-        if (material.faceCount() * INDICES_PER_FACE != this.indices.length) {
-            throw new IllegalArgumentException("dynamic material faces must match index buffer faces");
+        int materialPrimitiveCount = Math.multiplyExact(
+                material.faceCount(), material.primitivesPerMaterialRecord()
+        );
+        if (materialPrimitiveCount != this.indices.length / 3) {
+            throw new IllegalArgumentException(
+                    "dynamic material records do not cover the indexed primitives: records="
+                            + material.faceCount()
+                            + ", primitivesPerRecord=" + material.primitivesPerMaterialRecord()
+                            + ", indexedPrimitives=" + this.indices.length / 3
+            );
         }
         int vertexCount = this.vertexPositions.length / COMPONENTS_PER_VERTEX;
         for (int index : this.indices) {
@@ -162,6 +170,38 @@ public final class RtDynamicTriangleMesh {
                 asset.vertexPositions(),
                 asset.indices(),
                 materialFor(asset, instance.faceMaterials(), 0x00F000F0, asset.id(), materialTelemetry),
+                1,
+                materialTelemetry
+        );
+    }
+
+    /**
+     * Creates a triangle-native payload without imposing the legacy two-triangle quad layout.
+     *
+     * <p>Each 12-int record belongs to exactly one indexed triangle. This factory is the native
+     * admission boundary used by the generic renderer API; keeping it separate from
+     * {@link DynamicMeshAsset} prevents host-oriented face direction and quad conventions from
+     * contaminating the standalone mesh contract.</p>
+     */
+    static RtDynamicTriangleMesh fromTriangleRecords(
+            long assetId,
+            long revision,
+            float[] vertexPositions,
+            int[] triangleIndices,
+            int[] triangleMaterialRecords,
+            RtMaterialTelemetrySink materialTelemetry
+    ) {
+        RtSceneMaterialTable.SectionMaterial material = new RtSceneMaterialTable.SectionMaterial(
+                triangleMaterialRecords,
+                0,
+                1
+        );
+        return new RtDynamicTriangleMesh(
+                assetId,
+                revision,
+                vertexPositions,
+                triangleIndices,
+                material,
                 1,
                 materialTelemetry
         );
@@ -334,6 +374,10 @@ public final class RtDynamicTriangleMesh {
 
     public int faceCount() {
         return material.faceCount();
+    }
+
+    public int primitivesPerMaterialRecord() {
+        return material.primitivesPerMaterialRecord();
     }
 
     /** Defensive diagnostic view; callers cannot mutate the mesh-owned material payload. */

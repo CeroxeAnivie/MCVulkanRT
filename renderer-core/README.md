@@ -14,23 +14,27 @@ contract.
 ## Public Contract
 
 ```java
-try (RayTracingRenderer renderer = RayTracingRendererFactory.open()) {
+try (RayTracingRenderer renderer = RendererBootstrap.open()) {
     renderer.apply(sceneTransaction);
     renderer.submit(frameRequest);
     GpuFrameLease frame = renderer.acquireLatestFrame();
     if (frame != null) {
         try (frame) {
-            // Import descriptor handles, wait, present, then acknowledge consumption.
-            frame.markPresented();
+            // Import exported handles and wait for the renderer's acquire signal.
+            frame.memoryHandle().markImported();
+            present(frame.descriptor());
+            // Release only after consumer GPU work has completed.
+            frame.release(new GpuFrameLease.CpuCompleted());
         }
     }
 }
 ```
 
-`RayTracingRendererFactory.open()` selects an installed compatible backend and never silently falls
+`RendererBootstrap.open()` selects an installed compatible backend and never silently falls
 back to a host renderer. Provider registration occurs only after the Vulkan provider implements the
 complete scene, frame, lease, diagnostics, and shutdown contract; no partial provider is published.
-`close()` deterministically releases all owned native resources in reverse ownership order.
+`close()` stops new work immediately and releases native resources in reverse ownership order after
+all acquired GPU frame leases have supplied consumer completion and closed.
 
 ## Gates
 

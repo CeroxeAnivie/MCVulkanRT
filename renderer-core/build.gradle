@@ -151,7 +151,8 @@ def contractSelfTests = [
         coreRtSectionActiveViewCacheSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionActiveViewCacheSelfTest',
         coreRtSectionAsyncBuildInventorySelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionAsyncBuildInventorySelfTest',
         coreRtSectionBlasBuildBatchSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionBlasBuildBatchSelfTest',
-        corePersistentSceneRegistrySelfTest: 'top.ceroxe.mcvulkanrt.renderer.host.PersistentSceneRegistrySelfTest'
+        corePersistentSceneRegistrySelfTest: 'top.ceroxe.mcvulkanrt.renderer.backend.vulkan.PersistentSceneRegistrySelfTest',
+        coreVulkanRendererHostSelfTest: 'top.ceroxe.mcvulkanrt.renderer.backend.vulkan.VulkanRendererHostSelfTest'
 ]
 
 contractSelfTests.each { taskName, mainClassName ->

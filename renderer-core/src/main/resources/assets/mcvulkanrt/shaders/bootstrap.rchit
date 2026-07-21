@@ -330,13 +330,16 @@ vec3 applyPackedEntityOverlay(vec3 color, uint packedOverlay)
     return mix(vec3(1.0), color, overlayAlpha);
 }
 
-vec2 primitiveUv(uint primitiveId, uvec4 faceUv)
+vec2 primitiveUv(uint primitiveId, uvec4 faceUv, uint primitivesPerMaterialRecord)
 {
     vec3 barycentric = primitiveBarycentric(primitiveId);
     vec2 uv0 = unpackUv16(faceUv.x);
     vec2 uv1 = unpackUv16(faceUv.y);
     vec2 uv2 = unpackUv16(faceUv.z);
     vec2 uv3 = unpackUv16(faceUv.w);
+    if (primitivesPerMaterialRecord == 1u) {
+        return uv0 * barycentric.x + uv1 * barycentric.y + uv2 * barycentric.z;
+    }
     if ((primitiveId & 1u) == 0u) {
         return uv0 * barycentric.x + uv1 * barycentric.y + uv2 * barycentric.z;
     }
@@ -463,7 +466,8 @@ vec3 shadeWithPackedVertexLighting(
     vec3 baseColor,
     float emissive,
     uint materialFlags,
-    uvec4 vertexLighting
+    uvec4 vertexLighting,
+    uint primitivesPerMaterialRecord
 )
 {
     if ((materialFlags & FLAG_VERTEX_LIGHT_KNOWN) == 0u) {
@@ -471,8 +475,9 @@ vec3 shadeWithPackedVertexLighting(
     }
     vec3 barycentric = primitiveBarycentric(gl_PrimitiveID);
     uint v0 = vertexLighting.x;
-    uint v1 = (gl_PrimitiveID & 1u) == 0u ? vertexLighting.y : vertexLighting.z;
-    uint v2 = (gl_PrimitiveID & 1u) == 0u ? vertexLighting.z : vertexLighting.w;
+    bool triangleNative = primitivesPerMaterialRecord == 1u;
+    uint v1 = triangleNative || (gl_PrimitiveID & 1u) == 0u ? vertexLighting.y : vertexLighting.z;
+    uint v2 = triangleNative || (gl_PrimitiveID & 1u) == 0u ? vertexLighting.z : vertexLighting.w;
     float smoothBlock = vertexSmoothBlock(v0) * barycentric.x
         + vertexSmoothBlock(v1) * barycentric.y
         + vertexSmoothBlock(v2) * barycentric.z;
@@ -487,9 +492,15 @@ vec3 shadeWithPackedVertexLighting(
     return clamp(baseColor * lightmapColor * shade, vec3(0.0), vec3(1.0));
 }
 
-uint sectionFaceIndex(uint geometryIndex, uint primitiveId, uint secondGeometryFaceOffset, uint totalFaceCount)
+uint sectionFaceIndex(
+    uint geometryIndex,
+    uint primitiveId,
+    uint secondGeometryFaceOffset,
+    uint totalFaceCount,
+    uint primitivesPerMaterialRecord
+)
 {
-    uint rawFaceIndex = primitiveId / 2u;
+    uint rawFaceIndex = primitiveId / primitivesPerMaterialRecord;
     if (geometryIndex == 0u || secondGeometryFaceOffset == 0u) {
         uint firstGeometryFaceCount = secondGeometryFaceOffset == 0u
             ? totalFaceCount
@@ -560,7 +571,14 @@ void main()
     uvec4 section = sectionRecords.sections[materialIndex];
     uint totalFaceCount = max(section.y, 1u);
     uint secondGeometryFaceOffset = min(section.z, totalFaceCount);
-    uint faceIndex = sectionFaceIndex(gl_GeometryIndexEXT, gl_PrimitiveID, secondGeometryFaceOffset, totalFaceCount);
+    uint primitivesPerMaterialRecord = clamp(section.w, 1u, 2u);
+    uint faceIndex = sectionFaceIndex(
+        gl_GeometryIndexEXT,
+        gl_PrimitiveID,
+        secondGeometryFaceOffset,
+        totalFaceCount,
+        primitivesPerMaterialRecord
+    );
     uint faceRecordIndex = (section.x + faceIndex) * 3u;
     uvec4 face = faceRecords.faces[faceRecordIndex];
     uvec4 faceUv = faceRecords.faces[faceRecordIndex + 1u];
@@ -615,7 +633,10 @@ void main()
     } else if (textureId == 0u) {
         baseColor = fallbackBlockColor(face.x, materialFlags);
     } else {
-        vec4 texel = sampleTextureNearest(textureId, primitiveUv(gl_PrimitiveID, faceUv));
+        vec4 texel = sampleTextureNearest(
+            textureId,
+            primitiveUv(gl_PrimitiveID, faceUv, primitivesPerMaterialRecord)
+        );
         textureAlpha = texel.a;
         baseColor = texel.rgb;
         if (tinted) {
@@ -677,7 +698,13 @@ void main()
         ? uvec4(flatDynamicLighting)
         : vertexLighting;
     payload.colorAlpha = vec4(
-        shadeWithPackedVertexLighting(baseColor, emissive, materialFlags, shadingLighting),
+        shadeWithPackedVertexLighting(
+            baseColor,
+            emissive,
+            materialFlags,
+            shadingLighting,
+            primitivesPerMaterialRecord
+        ),
         clamp(textureAlpha * (outlineOnly ? outlineAlpha : tintAlpha), 0.0, 1.0)
     );
     payload.hitT = gl_HitTEXT;

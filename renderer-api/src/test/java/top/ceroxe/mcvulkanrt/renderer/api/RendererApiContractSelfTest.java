@@ -3,6 +3,9 @@ package top.ceroxe.mcvulkanrt.renderer.api;
 import java.nio.ReadOnlyBufferException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import top.ceroxe.mcvulkanrt.renderer.spi.RayTracingBackendProvider;
 
 /** Dependency-free executable contract gate for the public renderer boundary. */
 public final class RendererApiContractSelfTest {
@@ -16,13 +19,15 @@ public final class RendererApiContractSelfTest {
         assertTransactionOwnershipAndConflicts();
         assertGpuTimingIdentity();
         assertGpuFrameDescriptorValidation();
+        assertExportedHandleLifecycle();
+        assertProviderSelection();
         System.out.println("RendererApiContractSelfTest passed");
     }
 
     private static void assertConfigurationBounds() {
-        require(RendererConfiguration.defaults().maxFramesInFlight() == 3, "default frame ring changed");
-        expect(IllegalArgumentException.class, () -> new RendererConfiguration(1, false, true));
-        expect(IllegalArgumentException.class, () -> new RendererConfiguration(17, false, true));
+        require(RayTracingRendererConfig.defaults().maxFramesInFlight() == 3, "default frame ring changed");
+        expect(IllegalArgumentException.class, () -> new RayTracingRendererConfig(1, false, true));
+        expect(IllegalArgumentException.class, () -> new RayTracingRendererConfig(17, false, true));
     }
 
     private static void assertCameraAndFrameValidation() {
@@ -133,25 +138,104 @@ public final class RendererApiContractSelfTest {
     }
 
     private static void assertGpuFrameDescriptorValidation() {
-        GpuFrameLease.Descriptor descriptor = new GpuFrameLease.Descriptor(
+        GpuFrameLease.FrameDescriptor descriptor = new GpuFrameLease.FrameDescriptor(
                 8L,
                 5L,
                 1920,
                 1080,
                 37,
-                100L,
-                101L,
-                8_294_400L,
                 1,
-                false,
-                new GpuFrameLease.NativeHandle(102L, 2, GpuFrameLease.Ownership.LEASE),
-                new GpuFrameLease.NativeHandle(103L, 2, GpuFrameLease.Ownership.IMPORTING_API)
+                1,
+                0x10,
+                0,
+                1,
+                1,
+                1,
+                1,
+                0,
+                0,
+                8_294_400L,
+                0L,
+                false
         );
         require(descriptor.frameSequence() == 8L, "GPU frame descriptor changed");
-        expect(IllegalArgumentException.class, () -> new GpuFrameLease.Descriptor(
-                8L, 5L, 0, 1080, 37, 100L, 101L, 1L, 1, false,
-                descriptor.memoryHandle(), descriptor.completionHandle()
+        expect(IllegalArgumentException.class, () -> new GpuFrameLease.FrameDescriptor(
+                8L, 5L, 0, 1080, 37, 1, 1, 0x10, 0, 1,
+                1, 1, 1, 0, 0, 1L, 0L, false
         ));
+        expect(IllegalArgumentException.class, () -> new GpuFrameLease.ExternalSemaphoreSignal(
+                1L, 2, GpuFrameLease.SemaphoreKind.BINARY, 1L,
+                GpuFrameLease.ImportDisposition.IMPORT_CONSUMES_HANDLE
+        ));
+    }
+
+    private static void assertExportedHandleLifecycle() {
+        TrackingHandle imported = new TrackingHandle(
+                GpuFrameLease.ImportDisposition.IMPORT_CONSUMES_HANDLE
+        );
+        require(imported.markImported(), "first successful import did not transition handle state");
+        require(!imported.markImported(), "native handle imported more than once");
+        imported.close();
+        require(imported.nativeCloses.get() == 0, "import-consumed handle was closed by exporter");
+
+        TrackingHandle abandoned = new TrackingHandle(
+                GpuFrameLease.ImportDisposition.CALLER_RETAINS_HANDLE
+        );
+        abandoned.close();
+        abandoned.close();
+        require(abandoned.nativeCloses.get() == 1, "abandoned exported handle did not close exactly once");
+
+        new GpuFrameLease.AcquireSignal(imported, GpuFrameLease.SemaphoreKind.BINARY, 0L);
+        expect(IllegalArgumentException.class, () -> new GpuFrameLease.AcquireSignal(
+                abandoned, GpuFrameLease.SemaphoreKind.TIMELINE, 0L
+        ));
+    }
+
+    private static void assertProviderSelection() {
+        TrackingProvider unsupported = new TrackingProvider(
+                "unsupported", 100, RayTracingBackendProvider.ProbeResult.unsupported("missing feature"), false
+        );
+        TrackingProvider compatible = new TrackingProvider(
+                "vulkan", 10, RayTracingBackendProvider.ProbeResult.compatible("ready"), false
+        );
+        RayTracingRenderer selected = RendererBootstrap.openProviders(
+                null, RayTracingRendererConfig.defaults(), List.of(compatible, unsupported)
+        );
+        require(selected == compatible.renderer, "bootstrap did not select the compatible provider");
+        require(unsupported.opens.get() == 0 && compatible.opens.get() == 1,
+                "bootstrap opened an incompatible provider or opened twice");
+
+        expect(RendererInitializationException.class, () -> RendererBootstrap.openProviders(
+                null,
+                RayTracingRendererConfig.defaults(),
+                List.of(
+                        compatible,
+                        new TrackingProvider(
+                                "vulkan", 1,
+                                RayTracingBackendProvider.ProbeResult.compatible("duplicate"), false
+                        )
+                )
+        ));
+
+        TrackingProvider broken = new TrackingProvider(
+                "broken", 200, RayTracingBackendProvider.ProbeResult.compatible("probe ready"), true
+        );
+        RendererInitializationException initialization = expect(
+                RendererInitializationException.class,
+                () -> RendererBootstrap.openProviders(
+                        null, RayTracingRendererConfig.defaults(), List.of(compatible, broken)
+                )
+        );
+        require(initialization.providerId().equals("broken"), "initialization failure lost provider identity");
+        require(compatible.opens.get() == 1, "bootstrap silently fell back after initialization failure");
+
+        RendererUnavailableException unavailable = expect(
+                RendererUnavailableException.class,
+                () -> RendererBootstrap.openProviders(
+                        "missing", RayTracingRendererConfig.defaults(), List.of(compatible)
+                )
+        );
+        require(unavailable.attempts().isEmpty(), "explicit missing provider fabricated probe attempts");
     }
 
     private static CameraState camera() {
@@ -205,5 +289,100 @@ public final class RendererApiContractSelfTest {
     @FunctionalInterface
     private interface ThrowingRunnable {
         void run() throws Throwable;
+    }
+
+    private static final class TrackingHandle implements GpuFrameLease.ExportedNativeHandle {
+        private final GpuFrameLease.ImportDisposition disposition;
+        private final AtomicInteger nativeCloses = new AtomicInteger();
+        private GpuFrameLease.HandleState state = GpuFrameLease.HandleState.EXPORTED;
+
+        private TrackingHandle(GpuFrameLease.ImportDisposition disposition) {
+            this.disposition = disposition;
+        }
+
+        @Override
+        public long value() {
+            return 1L;
+        }
+
+        @Override
+        public int vulkanHandleType() {
+            return 2;
+        }
+
+        @Override
+        public GpuFrameLease.ImportDisposition importDisposition() {
+            return disposition;
+        }
+
+        @Override
+        public GpuFrameLease.HandleState state() {
+            return state;
+        }
+
+        @Override
+        public boolean markImported() {
+            if (state != GpuFrameLease.HandleState.EXPORTED) {
+                return false;
+            }
+            state = GpuFrameLease.HandleState.IMPORTED;
+            if (disposition == GpuFrameLease.ImportDisposition.CALLER_RETAINS_HANDLE) {
+                nativeCloses.incrementAndGet();
+            }
+            return true;
+        }
+
+        @Override
+        public void close() {
+            if (state == GpuFrameLease.HandleState.CLOSED) {
+                return;
+            }
+            if (state == GpuFrameLease.HandleState.EXPORTED) {
+                nativeCloses.incrementAndGet();
+            }
+            state = GpuFrameLease.HandleState.CLOSED;
+        }
+    }
+
+    private static final class TrackingProvider implements RayTracingBackendProvider {
+        private final Descriptor descriptor;
+        private final ProbeResult probe;
+        private final boolean failOpen;
+        private final AtomicInteger opens = new AtomicInteger();
+        private final RayTracingRenderer renderer = new TrackingRenderer();
+
+        private TrackingProvider(String id, int priority, ProbeResult probe, boolean failOpen) {
+            this.descriptor = new Descriptor(id, priority, API_MAJOR, 0);
+            this.probe = probe;
+            this.failOpen = failOpen;
+        }
+
+        @Override
+        public Descriptor descriptor() {
+            return descriptor;
+        }
+
+        @Override
+        public ProbeResult probe(RayTracingRendererConfig configuration) {
+            return probe;
+        }
+
+        @Override
+        public RayTracingRenderer open(RayTracingRendererConfig configuration) {
+            opens.incrementAndGet();
+            if (failOpen) {
+                throw new IllegalStateException("synthetic initialization failure");
+            }
+            return renderer;
+        }
+    }
+
+    private static final class TrackingRenderer implements RayTracingRenderer {
+        @Override public Status status() { return Status.READY; }
+        @Override public SceneUpdateResult apply(SceneTransaction transaction) { throw new UnsupportedOperationException(); }
+        @Override public FrameSubmissionResult submit(RenderFrameRequest request) { throw new UnsupportedOperationException(); }
+        @Override public GpuFrameLease acquireLatestFrame() { return null; }
+        @Override public RendererDiagnostics diagnostics() { throw new UnsupportedOperationException(); }
+        @Override public void close() { }
     }
 }
