@@ -6,7 +6,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import java.util.List;
 import java.util.Objects;
 
-/** Immutable visibility publication captured from one Minecraft raster frame. */
+/** Immutable visibility publication captured from one host raster frame. */
 record RendererRasterSectionObservation(
         long revision,
         PackedSectionMembership visibleMembership,

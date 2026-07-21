@@ -299,9 +299,9 @@ final class RtMaterialFlightRecorder {
         String reason;
         String blendMode;
         long fingerprint;
-        int blockStateId;
+        int voxelTypeId;
         int direction;
-        int fluidAmount;
+        int mediumAmount;
         int textureId;
         int tintIndex;
         int tintRgba8;

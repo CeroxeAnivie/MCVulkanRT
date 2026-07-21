@@ -65,7 +65,7 @@ final class RenderFrameStateOwner {
                 basis.up().x(), basis.up().y(), basis.up().z(),
                 projection.m00(), projection.m11(), projection.m22(),
                 projection.m23(), projection.m32(), projection.m33(),
-                CameraFluidMediumResolver.resolve(cameraPos),
+                CameraMediumResolver.resolve(cameraPos),
                 environment,
                 renderBlockOutline,
                 renderBlockEntities

@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicLongArray;
 /**
  * Smoke-only, allocation-free recent-event recorder for the RT terrain path.
  *
- * <p>Minecraft owns frustum relevance and completed-section state, whereas the
+ * <p>host owns frustum relevance and completed-section state, whereas the
  * renderer owns the subsequent immutable snapshot, CPU build, BLAS, TLAS and
  * presentation lifetimes. A missing terrain section can only be diagnosed when
  * those independently-owned transitions share a stable section coordinate and
@@ -69,7 +69,7 @@ public final class RtSceneCausalityRecorder {
     private static final TraceSlot[] TRACE_SLOTS = ENABLED ? traceSlots(128) : new TraceSlot[0];
     private static int nextTraceSlot;
 
-    public static final int MC_VISIBLE = 1;
+    public static final int HOST_VISIBLE = 1;
     public static final int BRIDGE_EXTRACT_BEGIN = 2;
     public static final int BRIDGE_EXTRACT_COMPLETE = 3;
     public static final int SCENE_PUBLISHED = 4;
@@ -95,11 +95,11 @@ public final class RtSceneCausalityRecorder {
     public static final int FRAME_REJECTED = 24;
     public static final int SECTION_TLAS_BOUND = 25;
     public static final int CPU_SUPERSEDED = 26;
-    public static final int MINECRAFT_TAKEOVER_ACCEPTED = 27;
-    public static final int MINECRAFT_TAKEOVER_REJECTED = 28;
+    public static final int HOST_TAKEOVER_ACCEPTED = 27;
+    public static final int HOST_TAKEOVER_REJECTED = 28;
 
-    private static final AtomicLongArray STAGE_EVENTS = new AtomicLongArray(MINECRAFT_TAKEOVER_REJECTED + 1);
-    private static final AtomicLongArray SESSION_FIRST_STAGE_EVENTS = new AtomicLongArray(MINECRAFT_TAKEOVER_REJECTED + 1);
+    private static final AtomicLongArray STAGE_EVENTS = new AtomicLongArray(HOST_TAKEOVER_REJECTED + 1);
+    private static final AtomicLongArray SESSION_FIRST_STAGE_EVENTS = new AtomicLongArray(HOST_TAKEOVER_REJECTED + 1);
 
     public static final int REASON_NONE = 0;
     public static final int REASON_PRESENTATION_ELIGIBILITY = 1;
@@ -256,7 +256,7 @@ public final class RtSceneCausalityRecorder {
         SESSION_FIRST_JFR_ATTEMPTS.set(JFR_ATTEMPTS.get());
         SESSION_FIRST_JFR_COMMITTED.set(JFR_COMMITTED.get());
         SESSION_FIRST_JFR_DROPPED.set(JFR_DROPPED.get());
-        for (int stage = MC_VISIBLE; stage <= MINECRAFT_TAKEOVER_REJECTED; stage++) {
+        for (int stage = HOST_VISIBLE; stage <= HOST_TAKEOVER_REJECTED; stage++) {
             SESSION_FIRST_STAGE_EVENTS.set(stage, STAGE_EVENTS.get(stage));
         }
         DUMPED.set(false);
@@ -378,7 +378,7 @@ public final class RtSceneCausalityRecorder {
          * transitions are never sampled.
          */
         if (stage != FRAME_REJECTED
-                && stage != MINECRAFT_TAKEOVER_REJECTED
+                && stage != HOST_TAKEOVER_REJECTED
                 && (frameSequence & STABLE_FRAME_SAMPLE_MASK) != 0L) {
             return;
         }
@@ -449,7 +449,7 @@ public final class RtSceneCausalityRecorder {
         return REASON_NONE;
     }
 
-    /** Maps final Minecraft ownership outcomes without retaining arbitrary reason strings. */
+    /** Maps final host ownership outcomes without retaining arbitrary reason strings. */
     public static int takeoverReasonCode(String reason) {
         if ("missingSharedFrame".equals(reason) || "missingSnapshot".equals(reason)) return REASON_MISSING_SOURCE;
         if ("presentationFailed".equals(reason)) return REASON_PRESENTATION_FAILED;
@@ -530,7 +530,7 @@ public final class RtSceneCausalityRecorder {
     }
 
     static long stageEventCountForTesting(int stage) {
-        if (!ENABLED || stage < MC_VISIBLE || stage > MINECRAFT_TAKEOVER_REJECTED) {
+        if (!ENABLED || stage < HOST_VISIBLE || stage > HOST_TAKEOVER_REJECTED) {
             return 0L;
         }
         return Math.max(0L, STAGE_EVENTS.get(stage) - SESSION_FIRST_STAGE_EVENTS.get(stage));
@@ -547,7 +547,7 @@ public final class RtSceneCausalityRecorder {
             int flags
     ) {
         long sequence = NEXT_SEQUENCE.incrementAndGet();
-        if (stage >= MC_VISIBLE && stage <= MINECRAFT_TAKEOVER_REJECTED) {
+        if (stage >= HOST_VISIBLE && stage <= HOST_TAKEOVER_REJECTED) {
             STAGE_EVENTS.incrementAndGet(stage);
         }
         Entry entry = ENTRIES[(int) ((sequence - 1L) % ENTRIES.length)];
@@ -673,7 +673,7 @@ public final class RtSceneCausalityRecorder {
         boolean critical = stage == CPU_FAILED
                 || stage == FRAME_REJECTED
                 || stage == PENDING_REJECTED
-                || stage == MINECRAFT_TAKEOVER_REJECTED;
+                || stage == HOST_TAKEOVER_REJECTED;
         if (critical || sequence <= MAX_JFR_EVENTS
                 || ((sequence - MAX_JFR_EVENTS) & JFR_OVERFLOW_SAMPLE_MASK) == 0L) {
             return true;
@@ -748,8 +748,8 @@ public final class RtSceneCausalityRecorder {
     }
 
     private static long[] sessionStageEvents() {
-        long[] totals = new long[MINECRAFT_TAKEOVER_REJECTED + 1];
-        for (int stage = MC_VISIBLE; stage <= MINECRAFT_TAKEOVER_REJECTED; stage++) {
+        long[] totals = new long[HOST_TAKEOVER_REJECTED + 1];
+        for (int stage = HOST_VISIBLE; stage <= HOST_TAKEOVER_REJECTED; stage++) {
             totals[stage] = Math.max(0L, STAGE_EVENTS.get(stage) - SESSION_FIRST_STAGE_EVENTS.get(stage));
         }
         return totals;
@@ -806,7 +806,7 @@ public final class RtSceneCausalityRecorder {
 
     private static String stageName(int stage) {
         return switch (stage) {
-            case MC_VISIBLE -> "mcVisible";
+            case HOST_VISIBLE -> "hostVisible";
             case BRIDGE_EXTRACT_BEGIN -> "bridgeExtractBegin";
             case BRIDGE_EXTRACT_COMPLETE -> "bridgeExtractComplete";
             case SCENE_PUBLISHED -> "scenePublished";
@@ -832,8 +832,8 @@ public final class RtSceneCausalityRecorder {
             case FRAME_REJECTED -> "frameRejected";
             case SECTION_TLAS_BOUND -> "sectionTlasBound";
             case CPU_SUPERSEDED -> "cpuSuperseded";
-            case MINECRAFT_TAKEOVER_ACCEPTED -> "minecraftTakeoverAccepted";
-            case MINECRAFT_TAKEOVER_REJECTED -> "minecraftTakeoverRejected";
+            case HOST_TAKEOVER_ACCEPTED -> "hostTakeoverAccepted";
+            case HOST_TAKEOVER_REJECTED -> "hostTakeoverRejected";
             default -> "unknown(" + stage + ')';
         };
     }
@@ -853,14 +853,14 @@ public final class RtSceneCausalityRecorder {
 
     /**
      * Builds the terminal report only after smoke has stopped recording.  No
-     * collection is allocated by Minecraft, worker, or Vulkan producer paths.
+     * collection is allocated by host, worker, or Vulkan producer paths.
      * The report deliberately distinguishes empty CPU meshes from missing RT
      * work: an air section has no BLAS by design and must never be reported as
      * an invisible-geometry failure.
      */
     private static final class CoverageAccumulator {
         private static final int MAX_MISSING_SAMPLES = 16;
-        private static final int CPU_CHAIN = stageBit(MC_VISIBLE)
+        private static final int CPU_CHAIN = stageBit(HOST_VISIBLE)
                 | stageBit(BRIDGE_EXTRACT_BEGIN)
                 | stageBit(BRIDGE_EXTRACT_COMPLETE)
                 | stageBit(SCENE_PUBLISHED)
@@ -887,9 +887,9 @@ public final class RtSceneCausalityRecorder {
             }
             SectionCoordinate key = new SectionCoordinate(x, y, z);
             SectionLifecycle lifecycle = sections.computeIfAbsent(key, ignored -> new SectionLifecycle());
-            if (stage == MC_VISIBLE) {
+            if (stage == HOST_VISIBLE) {
                 lifecycle.visible = true;
-                lifecycle.stages = stageBit(MC_VISIBLE);
+                lifecycle.stages = stageBit(HOST_VISIBLE);
                 lifecycle.emptyCpuMesh = false;
                 return;
             }
@@ -962,7 +962,7 @@ public final class RtSceneCausalityRecorder {
 
         private String stageEventsFragment() {
             StringBuilder result = new StringBuilder();
-            for (int stage = MC_VISIBLE; stage < stageEvents.length; stage++) {
+            for (int stage = HOST_VISIBLE; stage < stageEvents.length; stage++) {
                 if (stageEvents[stage] == 0L) {
                     continue;
                 }
@@ -976,7 +976,7 @@ public final class RtSceneCausalityRecorder {
 
         private static String stagesFragment(int stageBits) {
             StringBuilder result = new StringBuilder();
-            for (int stage = MC_VISIBLE; stage <= MINECRAFT_TAKEOVER_REJECTED; stage++) {
+            for (int stage = HOST_VISIBLE; stage <= HOST_TAKEOVER_REJECTED; stage++) {
                 if ((stageBits & stageBit(stage)) == 0) {
                     continue;
                 }

@@ -15,7 +15,7 @@ import java.util.Set;
  * Stable section-material allocator for TLAS custom indices and sparse face records.
  *
  * <p>The important invariant is that section slot identity and face-buffer
- * capacity have different lifetimes. Minecraft can churn a section's mesh
+ * capacity have different lifetimes. host can churn a section's mesh
  * every frame through fluid spread, fire animation, block digging, or chunk
  * edge updates; turning that churn into slot reshuffles or face-buffer growth
  * makes the RT path stall even when the actual changed material bytes are tiny.</p>

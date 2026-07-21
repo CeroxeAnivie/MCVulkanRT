@@ -11,7 +11,7 @@
  * <p>Dependencies are intentionally one way. {@code scene} supplies immutable
  * meshes and view facts; {@code material} supplies immutable material
  * snapshots; {@code device} supplies Vulkan allocation and command services.
- * This package never imports Minecraft bridge state, owns no descriptor
+ * This package never imports host bridge state, owns no descriptor
  * generation, and never presents a frame. The runtime coordinator is the sole
  * consumer allowed to bind a completed TLAS into a frame generation.</p>
  */

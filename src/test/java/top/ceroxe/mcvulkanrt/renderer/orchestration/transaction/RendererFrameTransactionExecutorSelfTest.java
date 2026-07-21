@@ -1,6 +1,6 @@
 package top.ceroxe.mcvulkanrt.renderer.orchestration.transaction;
 
-import top.ceroxe.mcvulkanrt.renderer.CameraFluidMedium;
+import top.ceroxe.mcvulkanrt.renderer.CameraMedium;
 import top.ceroxe.mcvulkanrt.renderer.RendererChainIdentity;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameCausality;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
@@ -109,7 +109,7 @@ public final class RendererFrameTransactionExecutorSelfTest {
                 1.0F, 0.0F, 0.0F,
                 0.0F, 1.0F, 0.0F,
                 1.0F, 1.0F, 1.0F, 0.0F, -1.0F, 0.0F,
-                CameraFluidMedium.air(), false, false
+                CameraMedium.air(), false, false
         );
     }
 

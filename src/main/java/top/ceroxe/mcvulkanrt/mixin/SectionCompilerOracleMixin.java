@@ -87,8 +87,8 @@ public abstract class SectionCompilerOracleMixin {
         int localX = floorLocal(x);
         int localY = floorLocal(y);
         int localZ = floorLocal(z);
-        int blockStateId = Block.getId(state);
-        LiveVanillaSectionTraceCapture.bindBlockOwner(localX, localY, localZ, blockStateId);
+        int voxelTypeId = Block.getId(state);
+        LiveVanillaSectionTraceCapture.bindBlockOwner(localX, localY, localZ, voxelTypeId);
         try {
             original.call(renderer, output, x, y, z, level, position, state, model, seed);
         } finally {
@@ -121,7 +121,7 @@ public abstract class SectionCompilerOracleMixin {
         int localX = floorLocal(x);
         int localY = floorLocal(y);
         int localZ = floorLocal(z);
-        int blockStateId = Block.getId(state);
+        int voxelTypeId = Block.getId(state);
         ChunkSectionLayer forcedLayer = ModelBlockRenderer.forceOpaque(this.cutoutLeaves, state)
                 ? ChunkSectionLayer.SOLID
                 : null;
@@ -130,7 +130,7 @@ public abstract class SectionCompilerOracleMixin {
                     localX,
                     localY,
                     localZ,
-                    blockStateId,
+                    voxelTypeId,
                     forcedLayer != null ? forcedLayer : quad.materialInfo().layer(),
                     quad,
                     instance,
@@ -140,7 +140,7 @@ public abstract class SectionCompilerOracleMixin {
             );
             output.put(offsetX, offsetY, offsetZ, quad, instance);
         };
-        LiveVanillaSectionTraceCapture.bindBlockOwner(localX, localY, localZ, blockStateId);
+        LiveVanillaSectionTraceCapture.bindBlockOwner(localX, localY, localZ, voxelTypeId);
         try {
             original.call(renderer, capturing, x, y, z, level, position, state, model, seed);
         } finally {
@@ -178,7 +178,7 @@ public abstract class SectionCompilerOracleMixin {
                 layer,
                 requestedLayer -> LiveVanillaSectionTraceCapture.wrapFluid(
                         output.getBuilder(requestedLayer), position, Block.getId(state), requestedLayer, model,
-                        ChunkSectionExtractor.fluidTypeFamilyId(fluidState.getType()),
+                        ChunkSectionExtractor.mediumTypeFamilyId(fluidState.getType()),
                         fluidState.getAmount(),
                         ChunkSectionExtractor.quantizeFluidFlow(flow == null ? 0.0D : flow.x),
                         ChunkSectionExtractor.quantizeFluidFlow(flow == null ? 0.0D : flow.z),

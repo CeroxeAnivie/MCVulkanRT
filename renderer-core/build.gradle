@@ -12,12 +12,10 @@ dependencies {
     api 'org.lwjgl:lwjgl-vulkan:3.4.1'
     api 'org.lwjgl:lwjgl-vma:3.4.1'
     implementation 'org.lwjgl:lwjgl-shaderc:3.4.1'
-    implementation 'org.lwjgl:lwjgl-opengl:3.4.1'
 
     testRuntimeOnly 'org.lwjgl:lwjgl:3.4.1:natives-windows'
     testRuntimeOnly 'org.lwjgl:lwjgl-vma:3.4.1:natives-windows'
     testRuntimeOnly 'org.lwjgl:lwjgl-shaderc:3.4.1:natives-windows'
-    testRuntimeOnly 'org.lwjgl:lwjgl-opengl:3.4.1:natives-windows'
 }
 
 java {
@@ -68,17 +66,36 @@ def forbiddenCoreReferences = [
         'net.fabricmc.',
         'top.ceroxe.mcvulkanrt.MCVulkanRT',
         'top.ceroxe.mcvulkanrt.bridge.',
-        'top.ceroxe.mcvulkanrt.mixin.'
+        'top.ceroxe.mcvulkanrt.mixin.',
+        'Minecraft',
+        'minecraft',
+        'Vanilla',
+        'vanilla',
+        'OpenGL',
+        'OpenGl',
+        'opengl',
+        'BlockState',
+        'BakedModel',
+        'FluidRenderer',
+        'ModelBlockRenderer',
+        'LevelRenderer'
 ].asImmutable()
+
+def coreProductionSources = fileTree('src/main') {
+    include '**/*.java'
+    include '**/*.rgen'
+    include '**/*.rmiss'
+    include '**/*.rchit'
+}
 
 tasks.register('verifyNoMinecraftDependencies') {
     group = 'verification'
-    description = 'Rejects Minecraft, Mojang, Fabric, bridge, and mixin dependencies in renderer-core.'
-    inputs.files(fileTree('src') { include '**/*.java' })
+    description = 'Rejects host-game, Mojang, Fabric, bridge, mixin, and OpenGL dependencies in renderer-core production code.'
+    inputs.files(coreProductionSources)
 
     doLast {
         def violations = []
-        fileTree('src') { include '**/*.java' }.files.sort().each { file ->
+        coreProductionSources.files.sort().each { file ->
             file.readLines('UTF-8').eachWithIndex { line, index ->
                 forbiddenCoreReferences.each { forbidden ->
                     if (line.contains(forbidden)) {
@@ -112,13 +129,21 @@ def registerCoreSelfTest = { String taskName, String mainClassName, String taskD
 
 def contractSelfTests = [
         coreJavaRtRendererLifecycleSelfTest: 'top.ceroxe.mcvulkanrt.renderer.api.JavaRtRendererLifecycleSelfTest',
+        coreRtFrameDispatchAdmissionSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtFrameDispatchAdmissionSelfTest',
+        coreRtSharedFramePublicationLedgerSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtSharedFramePublicationLedgerSelfTest',
+        coreRtDynamicSceneUploadPlannerSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtDynamicSceneUploadPlannerSelfTest',
         coreRtPipelineFrameLifecycleSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtPipelineFrameLifecycleSelfTest',
         coreRtShaderBindingTableSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtShaderBindingTableSelfTest',
         coreRtFrameDispatchFlightRecorderSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtFrameDispatchFlightRecorderSelfTest',
         coreRtMaterialStateSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.material.RtMaterialStateSelfTest',
+        coreRtMaterialUploadStatisticsSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.material.RtMaterialUploadStatisticsSelfTest',
         coreMaterialSlotAllocatorSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.material.MaterialSlotAllocatorSelfTest',
         coreRtResourceScopeSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.device.RtResourceScopeSelfTest',
         coreRtVulkanDeviceCapabilitiesSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.device.RtVulkanDeviceCapabilitiesSelfTest',
+        coreRtDeferredWorldSceneBindSchedulerSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.device.RtDeferredWorldSceneBindSchedulerSelfTest',
+        coreRtDynamicSceneDispatchPolicySelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.device.RtDynamicSceneDispatchPolicySelfTest',
+        coreRtWorldSceneMaterialUploadLaneSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.device.RtWorldSceneMaterialUploadLaneSelfTest',
+        coreRtWorldSceneConvergencePolicySelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.device.RtWorldSceneConvergencePolicySelfTest',
         coreRtDynamicMeshContractsSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtDynamicMeshContractsSelfTest',
         coreRtSectionSourceStoreSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionSourceStoreSelfTest',
         coreRtSectionActiveViewCacheSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionActiveViewCacheSelfTest',
@@ -194,4 +219,38 @@ tasks.register('rendererCoreNativeGate') {
     group = 'verification'
     description = 'Runs the complete MC-independent hardware Vulkan RT correctness and throughput gate.'
     dependsOn nativeSelfTests.keySet()
+}
+
+/*
+ * Standalone renderer laboratories.  Each lane uses only renderer-core payloads
+ * and Vulkan hardware; no source-game runtime, bridge, or oracle participates.
+ * Keep them separate so a regression report names the resource lifetime under
+ * test instead of presenting one opaque native-gate failure.
+ */
+tasks.register('rendererCoreStaticDenseSceneLab') {
+    group = 'verification'
+    description = 'Runs the GPU-resident dense static scene laboratory.'
+    dependsOn tasks.named('rtNativeGpuThroughputSelfTest')
+}
+
+tasks.register('rendererCoreDynamicGeometrySceneLab') {
+    group = 'verification'
+    description = 'Runs dynamic BLAS/TLAS and persistent-instance scene laboratories.'
+    dependsOn tasks.named('rtNativeDynamicBlasTlasStressSelfTest')
+    dependsOn tasks.named('rtNativeDynamicMeshInstanceStressSelfTest')
+}
+
+tasks.register('rendererCoreDynamicMaterialMediumSceneLab') {
+    group = 'verification'
+    description = 'Runs incremental masked-material and dynamic-medium scene laboratories.'
+    dependsOn tasks.named('rtNativeMaskedMaterialStressSelfTest')
+    dependsOn tasks.named('rtNativeFluidSceneSelfTest')
+}
+
+tasks.register('rendererCoreSceneLabGate') {
+    group = 'verification'
+    description = 'Runs the standalone static, dynamic geometry, and dynamic material/medium renderer laboratories.'
+    dependsOn tasks.named('rendererCoreStaticDenseSceneLab')
+    dependsOn tasks.named('rendererCoreDynamicGeometrySceneLab')
+    dependsOn tasks.named('rendererCoreDynamicMaterialMediumSceneLab')
 }

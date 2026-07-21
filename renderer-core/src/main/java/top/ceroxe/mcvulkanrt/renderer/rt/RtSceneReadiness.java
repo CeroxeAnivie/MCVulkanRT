@@ -8,7 +8,7 @@ import java.util.Objects;
  * Structured readiness signal for presenting a world RT frame.
  *
  * <p>Renderer-side presentation must not scrape human log strings to decide
- * whether it is safe to hide vanilla world rendering. This immutable value
+ * whether it is safe to hide sourceEngine world rendering. This immutable value
  * captures the backend facts that matter for avoiding partial-TLAS frames with
  * invisible chunk gaps.</p>
  */

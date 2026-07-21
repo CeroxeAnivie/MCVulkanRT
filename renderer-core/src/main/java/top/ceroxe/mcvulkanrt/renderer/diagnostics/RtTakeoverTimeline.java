@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * <p>Wall-clock log prefixes are too coarse for queue causality and can move when
  * the system clock is adjusted. All takeover diagnostics use this origin so a
- * smoke parser can subtract Minecraft, bridge, native, and presentation events
+ * smoke parser can subtract host, bridge, native, and presentation events
  * without correlating independent clocks.</p>
  */
 public final class RtTakeoverTimeline {

@@ -29,12 +29,12 @@ final class ModelPrimitiveSelectionCache<P> {
         }
     }
 
-    SelectionKey resolve(int blockStateId, Object model, List<? extends P> selectedParts) {
-        return segmentFor(blockStateId).resolve(blockStateId, model, selectedParts);
+    SelectionKey resolve(int voxelTypeId, Object model, List<? extends P> selectedParts) {
+        return segmentFor(voxelTypeId).resolve(voxelTypeId, model, selectedParts);
     }
 
-    int modelToken(int blockStateId, Object model) {
-        return segmentFor(blockStateId).modelToken(model);
+    int modelToken(int voxelTypeId, Object model) {
+        return segmentFor(voxelTypeId).modelToken(model);
     }
 
     void clear() {
@@ -59,8 +59,8 @@ final class ModelPrimitiveSelectionCache<P> {
         return evictions;
     }
 
-    private Segment<P> segmentFor(int blockStateId) {
-        return segments[Math.floorMod(blockStateId, segments.length)];
+    private Segment<P> segmentFor(int voxelTypeId) {
+        return segments[Math.floorMod(voxelTypeId, segments.length)];
     }
 
     private static final class Segment<P> {
@@ -78,7 +78,7 @@ final class ModelPrimitiveSelectionCache<P> {
             this.selections = new LinkedHashMap<>(Math.min(capacity, 256), 0.75F, true);
         }
 
-        private synchronized SelectionKey resolve(int blockStateId, Object model, List<? extends P> selectedParts) {
+        private synchronized SelectionKey resolve(int voxelTypeId, Object model, List<? extends P> selectedParts) {
             Objects.requireNonNull(model, "model");
             Objects.requireNonNull(selectedParts, "selectedParts");
             int modelToken = identityToken(modelTokens, model);
@@ -88,14 +88,14 @@ final class ModelPrimitiveSelectionCache<P> {
                 tokenScratch[index] = identityToken(partTokens, part);
             }
 
-            probe.bind(blockStateId, modelToken, tokenScratch, selectedParts.size());
+            probe.bind(voxelTypeId, modelToken, tokenScratch, selectedParts.size());
             try {
                 SelectionKey existing = selections.get(probe);
                 if (existing != null) {
                     return existing;
                 }
 
-                SelectionKey resolved = new SelectionKey(blockStateId, modelToken, tokenScratch, selectedParts.size());
+                SelectionKey resolved = new SelectionKey(voxelTypeId, modelToken, tokenScratch, selectedParts.size());
                 if (selections.size() >= capacity) {
                     Iterator<SelectionKey> iterator = selections.keySet().iterator();
                     if (!iterator.hasNext()) {
@@ -156,21 +156,21 @@ final class ModelPrimitiveSelectionCache<P> {
     }
 
     static final class SelectionKey implements SelectionIdentity {
-        private final int blockStateId;
+        private final int voxelTypeId;
         private final int modelToken;
         private final int[] partTokens;
         private final int hashCode;
 
-        private SelectionKey(int blockStateId, int modelToken, int[] partTokens, int partCount) {
-            this.blockStateId = blockStateId;
+        private SelectionKey(int voxelTypeId, int modelToken, int[] partTokens, int partCount) {
+            this.voxelTypeId = voxelTypeId;
             this.modelToken = modelToken;
             this.partTokens = Arrays.copyOf(partTokens, partCount);
-            this.hashCode = selectionHash(blockStateId, modelToken, this.partTokens, partCount);
+            this.hashCode = selectionHash(voxelTypeId, modelToken, this.partTokens, partCount);
         }
 
         @Override
-        public int blockStateId() {
-            return blockStateId;
+        public int voxelTypeId() {
+            return voxelTypeId;
         }
 
         @Override
@@ -201,22 +201,22 @@ final class ModelPrimitiveSelectionCache<P> {
     }
 
     private static final class SelectionProbe implements SelectionIdentity {
-        private int blockStateId;
+        private int voxelTypeId;
         private int modelToken;
         private int[] partTokens = EMPTY_TOKENS;
         private int partCount;
         private int hashCode;
 
-        private void bind(int blockStateId, int modelToken, int[] partTokens, int partCount) {
-            this.blockStateId = blockStateId;
+        private void bind(int voxelTypeId, int modelToken, int[] partTokens, int partCount) {
+            this.voxelTypeId = voxelTypeId;
             this.modelToken = modelToken;
             this.partTokens = partTokens;
             this.partCount = partCount;
-            this.hashCode = selectionHash(blockStateId, modelToken, partTokens, partCount);
+            this.hashCode = selectionHash(voxelTypeId, modelToken, partTokens, partCount);
         }
 
         private void clear() {
-            blockStateId = 0;
+            voxelTypeId = 0;
             modelToken = 0;
             partTokens = EMPTY_TOKENS;
             partCount = 0;
@@ -224,8 +224,8 @@ final class ModelPrimitiveSelectionCache<P> {
         }
 
         @Override
-        public int blockStateId() {
-            return blockStateId;
+        public int voxelTypeId() {
+            return voxelTypeId;
         }
 
         @Override
@@ -255,7 +255,7 @@ final class ModelPrimitiveSelectionCache<P> {
     }
 
     private interface SelectionIdentity {
-        int blockStateId();
+        int voxelTypeId();
 
         int modelToken();
 
@@ -265,7 +265,7 @@ final class ModelPrimitiveSelectionCache<P> {
     }
 
     private static boolean sameSelection(SelectionIdentity left, SelectionIdentity right) {
-        if (left.blockStateId() != right.blockStateId()
+        if (left.voxelTypeId() != right.voxelTypeId()
                 || left.modelToken() != right.modelToken()
                 || left.partCount() != right.partCount()) {
             return false;
@@ -278,8 +278,8 @@ final class ModelPrimitiveSelectionCache<P> {
         return true;
     }
 
-    private static int selectionHash(int blockStateId, int modelToken, int[] partTokens, int partCount) {
-        int hash = 31 * Integer.hashCode(blockStateId) + Integer.hashCode(modelToken);
+    private static int selectionHash(int voxelTypeId, int modelToken, int[] partTokens, int partCount) {
+        int hash = 31 * Integer.hashCode(voxelTypeId) + Integer.hashCode(modelToken);
         for (int index = 0; index < partCount; index++) {
             hash = 31 * hash + Integer.hashCode(partTokens[index]);
         }

@@ -16,8 +16,8 @@ import java.util.Arrays;
 /**
  * Renderer-owned scene database 的第一块地基。
  *
- * <p>这里不保存 Minecraft 对象引用，只保存 renderer 后端真正需要的稳定坐标键。
- * 这能防止未来 Vulkan resource 生命周期被 Minecraft world/chunk 对象生命周期拖着走。</p>
+ * <p>这里不保存 host 对象引用，只保存 renderer 后端真正需要的稳定坐标键。
+ * 这能防止未来 Vulkan resource 生命周期被 host world/chunk 对象生命周期拖着走。</p>
  */
 public final class SceneDatabase {
     private static final Set<SectionKey> NO_RESOLVED_OUTPUT_SECTIONS = Set.of();
@@ -397,7 +397,7 @@ public final class SceneDatabase {
     /**
      * Merges an authoritative foreground subset without applying full-column stale removal.
      *
-     * <p>A Minecraft frustum publication names section coordinates, not whole vertical chunk columns.
+     * <p>A host frustum publication names section coordinates, not whole vertical chunk columns.
      * Treating that subset as a complete {@link ChunkSnapshot} would delete resident sections that were
      * simply outside the current foreground transaction. Requested keys omitted from the extracted payload
      * are genuine air/removal results and are removed explicitly.</p>
@@ -406,11 +406,11 @@ public final class SceneDatabase {
      * Applies one foreground extraction transaction and returns its exact ownership outcome.
      *
      * <p>The result deliberately distinguishes an omitted requested section from an
-     * unrequested resident section.  Minecraft publishes a frustum subset, while an
+     * unrequested resident section.  host publishes a frustum subset, while an
      * omitted member of that requested subset is affirmative extractor evidence that
      * the section no longer has source data.  Keeping that distinction at the database
      * boundary makes removal causality observable without teaching the RT backend about
-     * mutable Minecraft objects.</p>
+     * mutable host objects.</p>
      */
     public ForegroundReplacementResult replaceForegroundSectionSnapshots(
             Collection<ChunkSnapshot> snapshots,
@@ -821,7 +821,7 @@ public final class SceneDatabase {
     /**
      * Classifies a complete source request under one database generation.
      *
-     * <p>The Minecraft bridge evaluates thousands of visible sections at a
+     * <p>The host bridge evaluates thousands of visible sections at a
      * time. Acquiring this database's query lock once per section both obscures
      * the generation boundary and turns a read-only classification into a
      * main-thread lock/hash hot path. Returning the exact missing subset keeps
@@ -941,7 +941,7 @@ public final class SceneDatabase {
      * Returns the renderer-owned section sources that are still inside the
      * authoritative client-cache window.  A raster frustum is intentionally
      * not consulted here: it is direction dependent and may omit a resident
-     * section until Minecraft has compiled it for that particular view.
+     * section until host has compiled it for that particular view.
      */
     public Set<SectionKey> snapshotResidentSectionKeys(Set<ChunkKey> residentChunkKeys) {
         Objects.requireNonNull(residentChunkKeys, "residentChunkKeys");
@@ -1004,7 +1004,7 @@ public final class SceneDatabase {
 
     /**
      * Tests source reuse against the exact section ticket published by
-     * Minecraft. Chunk-column presence is deliberately insufficient: a source
+     * host. Chunk-column presence is deliberately insufficient: a source
      * at one Y coordinate must not authorize a different requested Y in the
      * same X/Z column.
      */
@@ -1222,7 +1222,7 @@ public final class SceneDatabase {
              * for the same center generation. Do not discard the stronger
              * coherent halo when the center payload is byte-for-byte identical.
              * A real center change still drops the old halo and returns to
-             * explicit SceneDatabase neighbor dependencies until Minecraft
+             * explicit SceneDatabase neighbor dependencies until host
              * publishes a new immutable region for that center.
              */
             snapshot = snapshot.withCapturedBoundary(previous.capturedBoundary());
@@ -1289,7 +1289,7 @@ public final class SceneDatabase {
                 dirtySections.remove(key);
                 sectionSourceFlags.remove(key);
                 /*
-                 * This is CPU-source cache pressure, not a Minecraft world
+                 * This is CPU-source cache pressure, not a host world
                  * lifecycle event. The committed mesh/BLAS/TLAS can still
                  * render this section and the bridge can re-extract its source
                  * later if a new build requires it. Publishing a removal here

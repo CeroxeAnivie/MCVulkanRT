@@ -18,12 +18,12 @@ public final class SectionMesher {
     private static final FaceDirection[] FACE_DIRECTIONS = FaceDirection.values();
     private static final int BLOCKS_PER_SECTION = SectionVoxelSnapshot.BLOCKS_PER_SECTION;
     private static final int SECTION_SIZE = SectionVoxelSnapshot.SECTION_SIZE;
-    private static final float VANILLA_MAX_FLUID_HEIGHT = 0.8888889F;
+    private static final float MAX_FLUID_HEIGHT = 0.8888889F;
     private static final ThreadLocal<BuildScratch> BUILD_SCRATCH =
             ThreadLocal.withInitial(BuildScratch::new);
     private final VoxelMaterialClassifier classifier;
     private final PositionedModelResolver modelResolver;
-    private final PositionedBakedModelResolver bakedModelResolver;
+    private final PositionedGeometryResolver geometryResolver;
     private final BlockSemantics blockSemantics;
 
     public SectionMesher() {
@@ -39,20 +39,20 @@ public final class SectionMesher {
         );
     }
 
-    SectionMesher(VoxelMaterialClassifier classifier, IntPredicate bakedModelResolver) {
-        this(classifier, bakedModelResolver, BlockSemantics.NONE);
+    SectionMesher(VoxelMaterialClassifier classifier, IntPredicate geometryResolver) {
+        this(classifier, geometryResolver, BlockSemantics.NONE);
     }
 
     SectionMesher(
             VoxelMaterialClassifier classifier,
-            IntPredicate bakedModelResolver,
+            IntPredicate geometryResolver,
             BlockSemantics blockSemantics
     ) {
         this(
                 classifier,
                 null,
-                (blockStateId, ignoredX, ignoredY, ignoredZ) ->
-                        Objects.requireNonNull(bakedModelResolver, "bakedModelResolver").test(blockStateId),
+                (voxelTypeId, ignoredX, ignoredY, ignoredZ) ->
+                        Objects.requireNonNull(geometryResolver, "geometryResolver").test(voxelTypeId),
                 blockSemantics
         );
     }
@@ -60,15 +60,15 @@ public final class SectionMesher {
     private SectionMesher(
             VoxelMaterialClassifier classifier,
             PositionedModelResolver modelResolver,
-            PositionedBakedModelResolver bakedModelResolver,
+            PositionedGeometryResolver geometryResolver,
             BlockSemantics blockSemantics
     ) {
         this.classifier = Objects.requireNonNull(classifier, "classifier");
-        if ((modelResolver == null) == (bakedModelResolver == null)) {
+        if ((modelResolver == null) == (geometryResolver == null)) {
             throw new IllegalArgumentException("exactly one model resolver must be supplied");
         }
         this.modelResolver = modelResolver;
-        this.bakedModelResolver = bakedModelResolver;
+        this.geometryResolver = geometryResolver;
         this.blockSemantics = Objects.requireNonNull(blockSemantics, "blockSemantics");
     }
 
@@ -93,10 +93,10 @@ public final class SectionMesher {
         Objects.requireNonNull(neighborhood, "neighborhood");
         return stageFromAccessors(
                 section.key(),
-                section::blockStateIdAt,
-                section::fluidBlockStateIdAt,
-                section::fluidTypeIdAt,
-                section::fluidAmountAt,
+                section::voxelTypeIdAt,
+                section::mediumStateIdAt,
+                section::mediumTypeIdAt,
+                section::mediumAmountAt,
                 section::fluidFlowXAt,
                 section::fluidFlowZAt,
                 section::mapColorAt,
@@ -142,10 +142,10 @@ public final class SectionMesher {
         Objects.requireNonNull(neighborhood, "neighborhood");
         return stageFromAccessors(
                 section.key(),
-                section::blockStateIdAt,
-                section::fluidBlockStateIdAt,
-                section::fluidTypeIdAt,
-                section::fluidAmountAt,
+                section::voxelTypeIdAt,
+                section::mediumStateIdAt,
+                section::mediumTypeIdAt,
+                section::mediumAmountAt,
                 section::fluidFlowXAt,
                 section::fluidFlowZAt,
                 section::mapColorAt,
@@ -171,10 +171,10 @@ public final class SectionMesher {
         Objects.requireNonNull(neighborhood, "neighborhood");
         return stageFromAccessors(
                 section.key(),
-                section::blockStateIdAt,
-                section::fluidBlockStateIdAt,
-                section::fluidTypeIdAt,
-                section::fluidAmountAt,
+                section::voxelTypeIdAt,
+                section::mediumStateIdAt,
+                section::mediumTypeIdAt,
+                section::mediumAmountAt,
                 section::fluidFlowXAt,
                 section::fluidFlowZAt,
                 section::mapColorAt,
@@ -190,9 +190,9 @@ public final class SectionMesher {
     private SectionFaceStaging stageFromAccessors(
             SectionKey key,
             VoxelIntAccessor blockStates,
-            VoxelIntAccessor fluidBlockStates,
-            VoxelIntAccessor fluidTypes,
-            VoxelIntAccessor fluidAmounts,
+            VoxelIntAccessor fluidVoxelStates,
+            VoxelIntAccessor mediumTypes,
+            VoxelIntAccessor mediumAmounts,
             VoxelIntAccessor fluidFlowXs,
             VoxelIntAccessor fluidFlowZs,
             VoxelIntAccessor mapColors,
@@ -218,8 +218,8 @@ public final class SectionMesher {
         boolean[] blockRenderable = scratch.blockRenderable;
         boolean[] fluidRenderable = scratch.fluidRenderable;
         int[] blockStateValues = scratch.blockStateValues;
-        int[] fluidBlockStateValues = scratch.fluidBlockStateValues;
-        int[] fluidTypeValues = scratch.fluidTypeValues;
+        int[] fluidVoxelStateValues = scratch.fluidVoxelStateValues;
+        int[] mediumTypeValues = scratch.mediumTypeValues;
         int[] fluidValues = scratch.fluidValues;
         int[] fluidFlowXValues = scratch.fluidFlowXValues;
         int[] fluidFlowZValues = scratch.fluidFlowZValues;
@@ -252,15 +252,15 @@ public final class SectionMesher {
             for (int z = 0; z < SECTION_SIZE; z++) {
                 for (int x = 0; x < SECTION_SIZE; x++) {
                     int index = linearIndex(x, y, z);
-                    int blockStateId = blockStates.at(x, y, z);
-                    int fluidBlockStateId = fluidBlockStates.at(x, y, z);
-                    int fluidTypeId = fluidTypes.at(x, y, z);
-                    int fluidAmount = fluidAmounts.at(x, y, z);
+                    int voxelTypeId = blockStates.at(x, y, z);
+                    int mediumStateId = fluidVoxelStates.at(x, y, z);
+                    int mediumTypeId = mediumTypes.at(x, y, z);
+                    int mediumAmount = mediumAmounts.at(x, y, z);
                     int flags = materialFlags.at(x, y, z);
-                    blockStateValues[index] = blockStateId;
-                    fluidBlockStateValues[index] = fluidBlockStateId;
-                    fluidTypeValues[index] = fluidTypeId;
-                    fluidValues[index] = fluidAmount;
+                    blockStateValues[index] = voxelTypeId;
+                    fluidVoxelStateValues[index] = mediumStateId;
+                    mediumTypeValues[index] = mediumTypeId;
+                    fluidValues[index] = mediumAmount;
                     fluidFlowXValues[index] = fluidFlowXs.at(x, y, z);
                     fluidFlowZValues[index] = fluidFlowZs.at(x, y, z);
                     mapColorValues[index] = mapColors.at(x, y, z);
@@ -272,11 +272,11 @@ public final class SectionMesher {
                     materialFlagValues[index] = flags;
                     fluidMapColorValues[index] = fluidMapColors.at(x, y, z);
                     shadeBrightnessValues[index] = shadeBrightnesses.at(x, y, z);
-                    boolean pureFluidBlock = isPureFluidBlock(blockStateId, fluidBlockStateId, fluidAmount, flags);
+                    boolean pureFluidBlock = isPureFluidBlock(voxelTypeId, mediumStateId, mediumAmount, flags);
                     boolean voxelBlockRenderable = !pureFluidBlock
-                            && classifier.isRenderable(blockStateId, 0, flags)
+                            && classifier.isRenderable(voxelTypeId, 0, flags)
                             && (flags & SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE) != 0;
-                    boolean voxelFluidRenderable = fluidAmount > 0 && fluidBlockStateId != 0;
+                    boolean voxelFluidRenderable = mediumAmount > 0 && mediumStateId != 0;
                     blockRenderable[index] = voxelBlockRenderable;
                     fluidRenderable[index] = voxelFluidRenderable;
                     if (voxelBlockRenderable) {
@@ -306,8 +306,8 @@ public final class SectionMesher {
             for (int z = 0; z < SECTION_SIZE; z++) {
                 for (int x = 0; x < SECTION_SIZE; x++) {
                     int index = linearIndex(x, y, z);
-                    int blockStateId = blockStateValues[index];
-                    int fluidAmount = fluidValues[index];
+                    int voxelTypeId = blockStateValues[index];
+                    int mediumAmount = fluidValues[index];
                     int flags = materialFlagValues[index];
                     if (blockRenderable[index]) {
                         int blockFaceStart = faces.faceCount();
@@ -315,19 +315,19 @@ public final class SectionMesher {
                                 ? null
                                 : Objects.requireNonNull(
                                         modelResolver.resolve(
-                                                blockStateId,
+                                                voxelTypeId,
                                                 (key.x() << 4) + x,
                                                 (key.y() << 4) + y,
                                                 (key.z() << 4) + z
                                         ),
                                         "resolved model"
                                 );
-                        boolean bakedModelBlock = resolvedModel == null
-                                ? isBakedModelBlock(blockStateId, key, x, y, z)
+                        boolean geometryBlock = resolvedModel == null
+                                ? isGeometryBlock(voxelTypeId, key, x, y, z)
                                 : resolvedModel.usesBakedGeometry();
                         for (FaceDirection direction : FACE_DIRECTIONS) {
                             boolean faceVisible = shouldRenderBlockFace(
-                                    blockStateId,
+                                    voxelTypeId,
                                     flags,
                                     blockStateValues,
                                     materialFlagValues,
@@ -337,7 +337,7 @@ public final class SectionMesher {
                                     y,
                                     z
                             );
-                            if (faceVisible || bakedModelBlock) {
+                            if (faceVisible || geometryBlock) {
                                 int faceMapColor = mapColorWithExteriorLight(
                                         mapColorValues[index],
                                         mapColorValues,
@@ -348,7 +348,7 @@ public final class SectionMesher {
                                         z
                                 );
                                 int[] vertexLighting = scratch.vertexLighting;
-                                vanillaVertexLighting(
+                                sourceEngineVertexLighting(
                                         scratch.lightSampler,
                                         direction,
                                         x,
@@ -363,7 +363,7 @@ public final class SectionMesher {
                                         y,
                                         z,
                                         direction,
-                                        blockStateId,
+                                        voxelTypeId,
                                         0,
                                         faceMapColor,
                                         blockTintLayer0Values[index],
@@ -399,35 +399,35 @@ public final class SectionMesher {
                         int[] fluidCornerHeights = scratch.fluidCornerHeights;
                         fluidCornerHeights(
                                 fluidValues,
-                                fluidBlockStateValues,
-                                fluidTypeValues,
+                                fluidVoxelStateValues,
+                                mediumTypeValues,
                                 blockStateValues,
                                 materialFlagValues,
                                 neighborhood,
-                                fluidBlockStateValues[index],
-                                fluidTypeValues[index],
+                                fluidVoxelStateValues[index],
+                                mediumTypeValues[index],
                                 x,
                                 y,
                                 z,
                                 fluidCornerHeights
                         );
-                        int fluidBlockStateId = fluidBlockStateValues[index];
+                        int mediumStateId = fluidVoxelStateValues[index];
                         int fluidFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
                                 | SectionVoxelSnapshot.FLAG_LIQUID
-                                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
-                                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                                | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN
+                                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
                         for (FaceDirection direction : FACE_DIRECTIONS) {
                             int[] fluidHeights = scratch.fluidFaceHeights;
                             fluidFaceHeights(direction, fluidCornerHeights, fluidHeights);
                             if (shouldRenderFluidFace(
                                     blockStateValues[index],
-                                    fluidBlockStateId,
-                                    fluidTypeValues[index],
-                                    fluidAmount,
+                                    mediumStateId,
+                                    mediumTypeValues[index],
+                                    mediumAmount,
                                     fluidHeights,
                                     blockStateValues,
-                                    fluidBlockStateValues,
-                                    fluidTypeValues,
+                                    fluidVoxelStateValues,
+                                    mediumTypeValues,
                                     fluidValues,
                                     materialFlagValues,
                                     neighborhood,
@@ -447,14 +447,14 @@ public final class SectionMesher {
                                         y,
                                         z
                                 );
-                                int packedVertexLighting = VanillaQuadLighting.packFlatVertex(faceMapColor, direction);
+                                int packedVertexLighting = PackedVoxelLighting.packFlatVertex(faceMapColor, direction);
                                 faces.append(
                                         x,
                                         y,
                                         z,
                                         direction,
-                                        fluidBlockStateId,
-                                        fluidAmount,
+                                        mediumStateId,
+                                        mediumAmount,
                                         faceMapColor,
                                         SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
                                         SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
@@ -481,7 +481,7 @@ public final class SectionMesher {
                                                 y,
                                                 z
                                         ),
-                                        fluidTypeValues[index]
+                                        mediumTypeValues[index]
                                 );
                             }
                         }
@@ -519,8 +519,8 @@ public final class SectionMesher {
         private final boolean[] blockRenderable = new boolean[BLOCKS_PER_SECTION];
         private final boolean[] fluidRenderable = new boolean[BLOCKS_PER_SECTION];
         private final int[] blockStateValues = new int[BLOCKS_PER_SECTION];
-        private final int[] fluidBlockStateValues = new int[BLOCKS_PER_SECTION];
-        private final int[] fluidTypeValues = new int[BLOCKS_PER_SECTION];
+        private final int[] fluidVoxelStateValues = new int[BLOCKS_PER_SECTION];
+        private final int[] mediumTypeValues = new int[BLOCKS_PER_SECTION];
         private final int[] fluidValues = new int[BLOCKS_PER_SECTION];
         private final int[] fluidFlowXValues = new int[BLOCKS_PER_SECTION];
         private final int[] fluidFlowZValues = new int[BLOCKS_PER_SECTION];
@@ -538,12 +538,12 @@ public final class SectionMesher {
                 new RtTextureCatalog.ModelQuads[BLOCKS_PER_SECTION];
         private final SectionFaceStaging faceStaging = new SectionFaceStaging();
         private final SectionLightSampler lightSampler = new SectionLightSampler();
-        private final int[] vertexLighting = new int[VanillaQuadLighting.VERTICES_PER_QUAD];
+        private final int[] vertexLighting = new int[PackedVoxelLighting.VERTICES_PER_QUAD];
         private final int[] fluidCornerHeights = new int[4];
         private final int[] fluidFaceHeights = new int[4];
     }
 
-    private static final class SectionLightSampler implements VanillaQuadLighting.PackedLightSampler {
+    private static final class SectionLightSampler implements PackedVoxelLighting.PackedLightSampler {
         private int[] packedMapColors;
         private int[] lightEmissions;
         private int[] materialFlags;
@@ -568,7 +568,7 @@ public final class SectionMesher {
         public long sample(int x, int y, int z) {
             if (insideSection(x, y, z)) {
                 int index = linearIndex(x, y, z);
-                return VanillaQuadLighting.packLightSample(
+                return PackedVoxelLighting.packLightSample(
                         SectionVoxelSnapshot.packedLight(packedMapColors[index]),
                         lightEmissions[index],
                         shadeBrightnesses[index],
@@ -578,7 +578,7 @@ public final class SectionMesher {
             if (!neighborhood.hasLightSampleAtLocalCoordinate(x, y, z)) {
                 return 0L;
             }
-            return VanillaQuadLighting.packLightSample(
+            return PackedVoxelLighting.packLightSample(
                     SectionVoxelSnapshot.packedLight(neighborhood.packedMapColorAtLocalCoordinate(x, y, z)),
                     neighborhood.lightEmissionAtLocalCoordinate(x, y, z),
                     neighborhood.shadeBrightnessAtLocalCoordinate(x, y, z),
@@ -587,18 +587,18 @@ public final class SectionMesher {
         }
     }
 
-    private boolean isBakedModelBlock(
-            int blockStateId,
+    private boolean isGeometryBlock(
+            int voxelTypeId,
             SectionKey sectionKey,
             int localX,
             int localY,
             int localZ
     ) {
-        if (blockStateId == 0) {
+        if (voxelTypeId == 0) {
             return false;
         }
-        return bakedModelResolver.test(
-                blockStateId,
+        return geometryResolver.test(
+                voxelTypeId,
                 (sectionKey.x() << 4) + localX,
                 (sectionKey.y() << 4) + localY,
                 (sectionKey.z() << 4) + localZ
@@ -607,16 +607,16 @@ public final class SectionMesher {
 
     @FunctionalInterface
     private interface PositionedModelResolver {
-        RtTextureCatalog.ModelQuads resolve(int blockStateId, int worldX, int worldY, int worldZ);
+        RtTextureCatalog.ModelQuads resolve(int voxelTypeId, int worldX, int worldY, int worldZ);
     }
 
     @FunctionalInterface
-    private interface PositionedBakedModelResolver {
-        boolean test(int blockStateId, int worldX, int worldY, int worldZ);
+    private interface PositionedGeometryResolver {
+        boolean test(int voxelTypeId, int worldX, int worldY, int worldZ);
     }
 
     private boolean shouldRenderBlockFace(
-            int currentBlockStateId,
+            int currentVoxelStateId,
             int currentMaterialFlags,
             int[] blockStateValues,
             int[] materialFlagValues,
@@ -632,7 +632,7 @@ public final class SectionMesher {
         if (insideSection(neighborX, neighborY, neighborZ)) {
             int neighborIndex = linearIndex(neighborX, neighborY, neighborZ);
             return shouldRenderFaceAgainstNeighbor(
-                    currentBlockStateId,
+                    currentVoxelStateId,
                     currentMaterialFlags,
                     blockStateValues[neighborIndex],
                     materialFlagValues[neighborIndex],
@@ -644,18 +644,18 @@ public final class SectionMesher {
             return true;
         }
         return shouldRenderFaceAgainstNeighbor(
-                currentBlockStateId,
+                currentVoxelStateId,
                 currentMaterialFlags,
-                neighborhood.blockStateIdAtLocalCoordinate(neighborX, neighborY, neighborZ),
+                neighborhood.voxelTypeIdAtLocalCoordinate(neighborX, neighborY, neighborZ),
                 neighborhood.geometryMaterialFlagsAtLocalCoordinate(neighborX, neighborY, neighborZ),
                 direction
         );
     }
 
     private boolean shouldRenderFaceAgainstNeighbor(
-            int currentBlockStateId,
+            int currentVoxelStateId,
             int currentMaterialFlags,
-            int neighborBlockStateId,
+            int neighborVoxelStateId,
             int neighborMaterialFlags,
             FaceDirection direction
     ) {
@@ -663,14 +663,14 @@ public final class SectionMesher {
             return true;
         }
 
-        if (((currentMaterialFlags | neighborMaterialFlags) & SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN) != 0) {
-            Boolean vanillaDecision = blockSemantics.shouldRenderFace(
-                    currentBlockStateId,
-                    neighborBlockStateId,
+        if (((currentMaterialFlags | neighborMaterialFlags) & SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN) != 0) {
+            Boolean sourceEngineDecision = blockSemantics.shouldRenderFace(
+                    currentVoxelStateId,
+                    neighborVoxelStateId,
                     direction
             );
-            if (vanillaDecision != null) {
-                return vanillaDecision;
+            if (sourceEngineDecision != null) {
+                return sourceEngineDecision;
             }
         }
 
@@ -681,26 +681,26 @@ public final class SectionMesher {
     }
 
     private static boolean isPureFluidBlock(
-            int blockStateId,
-            int fluidBlockStateId,
-            int fluidAmount,
+            int voxelTypeId,
+            int mediumStateId,
+            int mediumAmount,
             int materialFlags
     ) {
-        return fluidAmount > 0
-                && fluidBlockStateId != 0
-                && blockStateId == fluidBlockStateId
+        return mediumAmount > 0
+                && mediumStateId != 0
+                && voxelTypeId == mediumStateId
                 && (materialFlags & SectionVoxelSnapshot.FLAG_LIQUID) != 0;
     }
 
     private boolean shouldRenderFluidFace(
-            int currentBlockStateId,
-            int currentFluidBlockStateId,
+            int currentVoxelStateId,
+            int currentFluidVoxelStateId,
             int currentFluidTypeId,
             int currentFluidAmount,
             int[] currentFaceFluidHeights,
             int[] blockStateValues,
-            int[] fluidBlockStateValues,
-            int[] fluidTypeValues,
+            int[] fluidVoxelStateValues,
+            int[] mediumTypeValues,
             int[] fluidValues,
             int[] materialFlagValues,
             SectionNeighborhood neighborhood,
@@ -715,14 +715,14 @@ public final class SectionMesher {
         if (insideSection(neighborX, neighborY, neighborZ)) {
             int neighborIndex = linearIndex(neighborX, neighborY, neighborZ);
             return shouldRenderFluidFaceAgainstNeighbor(
-                    currentBlockStateId,
-                    currentFluidBlockStateId,
+                    currentVoxelStateId,
+                    currentFluidVoxelStateId,
                     currentFluidTypeId,
                     currentFluidAmount,
                     currentFaceFluidHeights,
                     blockStateValues[neighborIndex],
-                    fluidBlockStateValues[neighborIndex],
-                    fluidTypeValues[neighborIndex],
+                    fluidVoxelStateValues[neighborIndex],
+                    mediumTypeValues[neighborIndex],
                     fluidValues[neighborIndex],
                     materialFlagValues[neighborIndex],
                     direction
@@ -733,54 +733,54 @@ public final class SectionMesher {
             return true;
         }
         return shouldRenderFluidFaceAgainstNeighbor(
-                currentBlockStateId,
-                currentFluidBlockStateId,
+                currentVoxelStateId,
+                currentFluidVoxelStateId,
                 currentFluidTypeId,
                 currentFluidAmount,
                 currentFaceFluidHeights,
-                neighborhood.blockStateIdAtLocalCoordinate(neighborX, neighborY, neighborZ),
-                neighborhood.fluidBlockStateIdAtLocalCoordinate(neighborX, neighborY, neighborZ),
-                neighborhood.fluidTypeIdAtLocalCoordinate(neighborX, neighborY, neighborZ),
-                neighborhood.fluidAmountAtLocalCoordinate(neighborX, neighborY, neighborZ),
+                neighborhood.voxelTypeIdAtLocalCoordinate(neighborX, neighborY, neighborZ),
+                neighborhood.mediumStateIdAtLocalCoordinate(neighborX, neighborY, neighborZ),
+                neighborhood.mediumTypeIdAtLocalCoordinate(neighborX, neighborY, neighborZ),
+                neighborhood.mediumAmountAtLocalCoordinate(neighborX, neighborY, neighborZ),
                 neighborhood.geometryMaterialFlagsAtLocalCoordinate(neighborX, neighborY, neighborZ),
                 direction
         );
     }
 
     private boolean shouldRenderFluidFaceAgainstNeighbor(
-            int currentBlockStateId,
-            int currentFluidBlockStateId,
+            int currentVoxelStateId,
+            int currentFluidVoxelStateId,
             int currentFluidTypeId,
             int currentFluidAmount,
             int[] currentFaceFluidHeights,
-            int neighborBlockStateId,
-            int neighborFluidBlockStateId,
+            int neighborVoxelStateId,
+            int neighborFluidVoxelStateId,
             int neighborFluidTypeId,
             int neighborFluidAmount,
             int neighborMaterialFlags,
             FaceDirection direction
     ) {
         if (isSameFluidVolume(
-                currentFluidBlockStateId,
+                currentFluidVoxelStateId,
                 currentFluidTypeId,
                 currentFluidAmount,
-                neighborFluidBlockStateId,
+                neighborFluidVoxelStateId,
                 neighborFluidTypeId,
                 neighborFluidAmount
         )) {
             return false;
         }
         if (direction != FaceDirection.POSITIVE_Y) {
-            Boolean selfOccluded = vanillaFluidFaceOccludedBySelf(
-                    currentBlockStateId,
+            Boolean selfOccluded = sourceEngineFluidFaceOccludedBySelf(
+                    currentVoxelStateId,
                     direction
             );
             if (Boolean.TRUE.equals(selfOccluded)) {
                 return false;
             }
         }
-        Boolean neighborOccluded = vanillaFluidFaceOccludedByNeighbor(
-                neighborBlockStateId,
+        Boolean neighborOccluded = sourceEngineFluidFaceOccludedByNeighbor(
+                neighborVoxelStateId,
                 direction,
                 fluidOcclusionHeight(direction, currentFaceFluidHeights)
         );
@@ -793,30 +793,30 @@ public final class SectionMesher {
         if ((neighborMaterialFlags & SectionVoxelSnapshot.FLAG_OCCLUDES_NEIGHBORS) != 0) {
             return false;
         }
-        return neighborBlockStateId == 0 || (neighborMaterialFlags & SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE) == 0;
+        return neighborVoxelStateId == 0 || (neighborMaterialFlags & SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE) == 0;
     }
 
-    private Boolean vanillaFluidFaceOccludedBySelf(
-            int blockStateId,
+    private Boolean sourceEngineFluidFaceOccludedBySelf(
+            int voxelTypeId,
             FaceDirection direction
     ) {
-        return blockSemantics.fluidFaceOccluded(blockStateId, opposite(direction), 1.0F);
+        return blockSemantics.fluidFaceOccluded(voxelTypeId, opposite(direction), 1.0F);
     }
 
-    private Boolean vanillaFluidFaceOccludedByNeighbor(
-            int blockStateId,
+    private Boolean sourceEngineFluidFaceOccludedByNeighbor(
+            int voxelTypeId,
             FaceDirection direction,
             float height
     ) {
-        return blockSemantics.fluidFaceOccluded(blockStateId, direction, height);
+        return blockSemantics.fluidFaceOccluded(voxelTypeId, direction, height);
     }
 
     private static float fluidOcclusionHeight(FaceDirection direction, int[] faceHeights) {
         if (faceHeights == null || faceHeights.length != 4) {
-            return VANILLA_MAX_FLUID_HEIGHT;
+            return MAX_FLUID_HEIGHT;
         }
         return switch (direction) {
-            case NEGATIVE_Y -> VANILLA_MAX_FLUID_HEIGHT;
+            case NEGATIVE_Y -> MAX_FLUID_HEIGHT;
             case POSITIVE_Y -> packedFluidHeight(Math.min(
                     Math.min(faceHeights[0], faceHeights[1]),
                     Math.min(faceHeights[2], faceHeights[3])
@@ -831,10 +831,10 @@ public final class SectionMesher {
     }
 
     private static boolean isSameFluidVolume(
-            int currentFluidBlockStateId,
+            int currentFluidVoxelStateId,
             int currentFluidTypeId,
             int currentFluidAmount,
-            int neighborFluidBlockStateId,
+            int neighborFluidVoxelStateId,
             int neighborFluidTypeId,
             int neighborFluidAmount
     ) {
@@ -842,19 +842,19 @@ public final class SectionMesher {
                 && neighborFluidAmount > 0
                 && ((currentFluidTypeId > 0 && currentFluidTypeId == neighborFluidTypeId)
                 || (currentFluidTypeId == 0
-                && currentFluidBlockStateId != 0
-                && currentFluidBlockStateId == neighborFluidBlockStateId));
+                && currentFluidVoxelStateId != 0
+                && currentFluidVoxelStateId == neighborFluidVoxelStateId));
     }
 
     private static void fluidCornerHeights(
-            int[] fluidAmounts,
-            int[] fluidBlockStates,
-            int[] fluidTypes,
+            int[] mediumAmounts,
+            int[] fluidVoxelStates,
+            int[] mediumTypes,
             int[] blockStates,
             int[] materialFlags,
             SectionNeighborhood neighborhood,
-            int fluidBlockStateId,
-            int fluidTypeId,
+            int mediumStateId,
+            int mediumTypeId,
             int x,
             int y,
             int z,
@@ -863,10 +863,10 @@ public final class SectionMesher {
         if (out == null || out.length < 4) {
             throw new IllegalArgumentException("fluid corner height output must contain four entries");
         }
-        out[0] = fluidCornerHeight(fluidAmounts, fluidBlockStates, fluidTypes, blockStates, materialFlags, neighborhood, fluidBlockStateId, fluidTypeId, x, y, z, -1, -1);
-        out[1] = fluidCornerHeight(fluidAmounts, fluidBlockStates, fluidTypes, blockStates, materialFlags, neighborhood, fluidBlockStateId, fluidTypeId, x, y, z, 1, -1);
-        out[2] = fluidCornerHeight(fluidAmounts, fluidBlockStates, fluidTypes, blockStates, materialFlags, neighborhood, fluidBlockStateId, fluidTypeId, x, y, z, 1, 1);
-        out[3] = fluidCornerHeight(fluidAmounts, fluidBlockStates, fluidTypes, blockStates, materialFlags, neighborhood, fluidBlockStateId, fluidTypeId, x, y, z, -1, 1);
+        out[0] = fluidCornerHeight(mediumAmounts, fluidVoxelStates, mediumTypes, blockStates, materialFlags, neighborhood, mediumStateId, mediumTypeId, x, y, z, -1, -1);
+        out[1] = fluidCornerHeight(mediumAmounts, fluidVoxelStates, mediumTypes, blockStates, materialFlags, neighborhood, mediumStateId, mediumTypeId, x, y, z, 1, -1);
+        out[2] = fluidCornerHeight(mediumAmounts, fluidVoxelStates, mediumTypes, blockStates, materialFlags, neighborhood, mediumStateId, mediumTypeId, x, y, z, 1, 1);
+        out[3] = fluidCornerHeight(mediumAmounts, fluidVoxelStates, mediumTypes, blockStates, materialFlags, neighborhood, mediumStateId, mediumTypeId, x, y, z, -1, 1);
     }
 
     private static void fluidFaceHeights(FaceDirection direction, int[] cornerHeights, int[] out) {
@@ -898,43 +898,43 @@ public final class SectionMesher {
     }
 
     private static int fluidCornerHeight(
-            int[] fluidAmounts,
-            int[] fluidBlockStates,
-            int[] fluidTypes,
+            int[] mediumAmounts,
+            int[] fluidVoxelStates,
+            int[] mediumTypes,
             int[] blockStates,
             int[] materialFlags,
             SectionNeighborhood neighborhood,
-            int fluidBlockStateId,
-            int fluidTypeId,
+            int mediumStateId,
+            int mediumTypeId,
             int x,
             int y,
             int z,
             int xSign,
             int zSign
     ) {
-        float centerHeight = fluidSampleHeight(fluidAmounts, fluidBlockStates, fluidTypes, blockStates, materialFlags, neighborhood, fluidBlockStateId, fluidTypeId, x, y, z);
+        float centerHeight = fluidSampleHeight(mediumAmounts, fluidVoxelStates, mediumTypes, blockStates, materialFlags, neighborhood, mediumStateId, mediumTypeId, x, y, z);
         float xSideHeight = fluidSampleHeight(
-                fluidAmounts,
-                fluidBlockStates,
-                fluidTypes,
+                mediumAmounts,
+                fluidVoxelStates,
+                mediumTypes,
                 blockStates,
                 materialFlags,
                 neighborhood,
-                fluidBlockStateId,
-                fluidTypeId,
+                mediumStateId,
+                mediumTypeId,
                 x + xSign,
                 y,
                 z
         );
         float zSideHeight = fluidSampleHeight(
-                fluidAmounts,
-                fluidBlockStates,
-                fluidTypes,
+                mediumAmounts,
+                fluidVoxelStates,
+                mediumTypes,
                 blockStates,
                 materialFlags,
                 neighborhood,
-                fluidBlockStateId,
-                fluidTypeId,
+                mediumStateId,
+                mediumTypeId,
                 x,
                 y,
                 z + zSign
@@ -946,14 +946,14 @@ public final class SectionMesher {
         float[] weightedHeight = new float[2];
         if (xSideHeight > 0.0F || zSideHeight > 0.0F) {
             float diagonalHeight = fluidSampleHeight(
-                    fluidAmounts,
-                    fluidBlockStates,
-                    fluidTypes,
+                    mediumAmounts,
+                    fluidVoxelStates,
+                    mediumTypes,
                     blockStates,
                     materialFlags,
                     neighborhood,
-                    fluidBlockStateId,
-                    fluidTypeId,
+                    mediumStateId,
+                    mediumTypeId,
                     x + xSign,
                     y,
                     z + zSign
@@ -986,22 +986,22 @@ public final class SectionMesher {
     }
 
     private static float fluidSampleHeight(
-            int[] fluidAmounts,
-            int[] fluidBlockStates,
-            int[] fluidTypes,
+            int[] mediumAmounts,
+            int[] fluidVoxelStates,
+            int[] mediumTypes,
             int[] blockStates,
             int[] materialFlags,
             SectionNeighborhood neighborhood,
-            int fluidBlockStateId,
-            int fluidTypeId,
+            int mediumStateId,
+            int mediumTypeId,
             int x,
             int y,
             int z
     ) {
-        if (sameFluidAmountAt(fluidAmounts, fluidBlockStates, fluidTypes, neighborhood, fluidBlockStateId, fluidTypeId, x, y + 1, z) > 0) {
+        if (sameFluidAmountAt(mediumAmounts, fluidVoxelStates, mediumTypes, neighborhood, mediumStateId, mediumTypeId, x, y + 1, z) > 0) {
             return 1.0F;
         }
-        int amount = sameFluidAmountAt(fluidAmounts, fluidBlockStates, fluidTypes, neighborhood, fluidBlockStateId, fluidTypeId, x, y, z);
+        int amount = sameFluidAmountAt(mediumAmounts, fluidVoxelStates, mediumTypes, neighborhood, mediumStateId, mediumTypeId, x, y, z);
         if (amount > 0) {
             return Math.max(0.0F, Math.min(1.0F, amount / 9.0F));
         }
@@ -1013,32 +1013,32 @@ public final class SectionMesher {
     }
 
     private static int sameFluidAmountAt(
-            int[] fluidAmounts,
-            int[] fluidBlockStates,
-            int[] fluidTypes,
+            int[] mediumAmounts,
+            int[] fluidVoxelStates,
+            int[] mediumTypes,
             SectionNeighborhood neighborhood,
-            int fluidBlockStateId,
-            int fluidTypeId,
+            int mediumStateId,
+            int mediumTypeId,
             int x,
             int y,
             int z
     ) {
         if (insideSection(x, y, z)) {
             int index = linearIndex(x, y, z);
-            return sameFluidType(fluidBlockStates[index], fluidTypes[index], fluidBlockStateId, fluidTypeId)
-                    ? fluidAmounts[index]
+            return sameFluidType(fluidVoxelStates[index], mediumTypes[index], mediumStateId, mediumTypeId)
+                    ? mediumAmounts[index]
                     : 0;
         }
         if (!neighborhood.hasGeometrySampleAtLocalCoordinate(x, y, z)) {
             return 0;
         }
         return sameFluidType(
-                neighborhood.fluidBlockStateIdAtLocalCoordinate(x, y, z),
-                neighborhood.fluidTypeIdAtLocalCoordinate(x, y, z),
-                fluidBlockStateId,
-                fluidTypeId
+                neighborhood.mediumStateIdAtLocalCoordinate(x, y, z),
+                neighborhood.mediumTypeIdAtLocalCoordinate(x, y, z),
+                mediumStateId,
+                mediumTypeId
         )
-                ? neighborhood.fluidAmountAtLocalCoordinate(x, y, z)
+                ? neighborhood.mediumAmountAtLocalCoordinate(x, y, z)
                 : 0;
     }
 
@@ -1054,7 +1054,7 @@ public final class SectionMesher {
             int index = linearIndex(x, y, z);
             if (blockStates[index] == 0
                     || (materialFlags[index] & SectionVoxelSnapshot.FLAG_AIR) != 0) {
-                return SectionVoxelSnapshot.FLAG_AIR | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
+                return SectionVoxelSnapshot.FLAG_AIR | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN;
             }
             return materialFlags[index];
         }
@@ -1072,18 +1072,18 @@ public final class SectionMesher {
     }
 
     private static boolean sameFluidType(
-            int sampleFluidBlockStateId,
+            int sampleFluidVoxelStateId,
             int sampleFluidTypeId,
-            int targetFluidBlockStateId,
+            int targetFluidVoxelStateId,
             int targetFluidTypeId
     ) {
         if (targetFluidTypeId > 0) {
             return sampleFluidTypeId == targetFluidTypeId;
         }
-        return targetFluidBlockStateId != 0 && sampleFluidBlockStateId == targetFluidBlockStateId;
+        return targetFluidVoxelStateId != 0 && sampleFluidVoxelStateId == targetFluidVoxelStateId;
     }
 
-    private static void vanillaVertexLighting(
+    private static void sourceEngineVertexLighting(
             SectionLightSampler sampler,
             FaceDirection direction,
             int x,
@@ -1092,7 +1092,7 @@ public final class SectionMesher {
             boolean applyDirectionalShade,
             int[] out
     ) {
-        VanillaQuadLighting.fullCubeFacePacked(direction, x, y, z, sampler, applyDirectionalShade, out);
+        PackedVoxelLighting.fullCubeFacePacked(direction, x, y, z, sampler, applyDirectionalShade, out);
     }
 
     private static int mapColorWithExteriorLight(
@@ -1139,7 +1139,7 @@ public final class SectionMesher {
             int z
     ) {
         /*
-         * Vanilla FluidRenderer does not run block-model AO for liquid quads.
+         * sourceEngine medium surface renderer does not run block-model AO for liquid quads.
          * It samples LightCoordsUtil.max(pos, pos.above()) once and writes the
          * same packed light to every fluid vertex. Keeping that separate from
          * the block AO path prevents water/lava from inheriting stale exposed
@@ -1182,7 +1182,7 @@ public final class SectionMesher {
         }
 
         /*
-         * Minecraft's ModelBlockRenderer does not let one stale exterior voxel
+         * host's source model renderer does not let one stale exterior voxel
          * decide a whole face: flat lighting samples the face-adjacent position,
          * while AO also consults the four side/corner positions around that face.
          * Block mutations can momentarily expose an air voxel whose section
@@ -1248,10 +1248,10 @@ public final class SectionMesher {
         }
         for (int index = 0; index < vertexLighting.length; index++) {
             int packedVertex = vertexLighting[index];
-            vertexLighting[index] = VanillaQuadLighting.packVertex(
-                    Math.max(VanillaQuadLighting.smoothBlock(packedVertex), blockFloor),
-                    Math.max(VanillaQuadLighting.smoothSky(packedVertex), skyFloor),
-                    VanillaQuadLighting.shadeByte(packedVertex) / 255.0F
+            vertexLighting[index] = PackedVoxelLighting.packVertex(
+                    Math.max(PackedVoxelLighting.smoothBlock(packedVertex), blockFloor),
+                    Math.max(PackedVoxelLighting.smoothSky(packedVertex), skyFloor),
+                    PackedVoxelLighting.shadeByte(packedVertex) / 255.0F
             );
         }
     }
@@ -1270,16 +1270,16 @@ public final class SectionMesher {
         int neighborX = x + direction.stepX();
         int neighborY = y + direction.stepY();
         int neighborZ = z + direction.stepZ();
-        int neighborBlockStateId;
+        int neighborVoxelStateId;
         if (insideSection(neighborX, neighborY, neighborZ)) {
-            neighborBlockStateId = blockStateValues[linearIndex(neighborX, neighborY, neighborZ)];
+            neighborVoxelStateId = blockStateValues[linearIndex(neighborX, neighborY, neighborZ)];
         } else {
             if (!neighborhood.hasGeometrySampleAtLocalCoordinate(neighborX, neighborY, neighborZ)) {
                 return false;
             }
-            neighborBlockStateId = neighborhood.blockStateIdAtLocalCoordinate(neighborX, neighborY, neighborZ);
+            neighborVoxelStateId = neighborhood.voxelTypeIdAtLocalCoordinate(neighborX, neighborY, neighborZ);
         }
-        return blockSemantics.useFluidSideOverlay(neighborBlockStateId);
+        return blockSemantics.useFluidSideOverlay(neighborVoxelStateId);
     }
 
     private static FaceDirection opposite(FaceDirection direction) {
@@ -1316,18 +1316,18 @@ public final class SectionMesher {
         };
 
         default Boolean shouldRenderFace(
-                int currentBlockStateId,
-                int neighborBlockStateId,
+                int currentVoxelStateId,
+                int neighborVoxelStateId,
                 FaceDirection direction
         ) {
             return null;
         }
 
-        default Boolean fluidFaceOccluded(int blockStateId, FaceDirection direction, float fluidHeight) {
+        default Boolean fluidFaceOccluded(int voxelTypeId, FaceDirection direction, float fluidHeight) {
             return null;
         }
 
-        default boolean useFluidSideOverlay(int neighborBlockStateId) {
+        default boolean useFluidSideOverlay(int neighborVoxelStateId) {
             return false;
         }
     }

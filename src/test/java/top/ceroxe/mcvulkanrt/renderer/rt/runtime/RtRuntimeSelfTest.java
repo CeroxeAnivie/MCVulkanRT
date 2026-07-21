@@ -95,7 +95,7 @@ public final class RtRuntimeSelfTest {
                 return "nativeBackend=view-forwarding-test";
             }
         });
-        RendererViewState expected = RendererViewState.minecraft(9L, List.of(new SectionKey(8, 9, 10)));
+        RendererViewState expected = RendererViewState.host(9L, List.of(new SectionKey(8, 9, 10)));
 
         rtCore.acceptViewState(expected);
         rtCore.acceptCapability(capability(true));
@@ -250,9 +250,9 @@ public final class RtRuntimeSelfTest {
         require(rtCore.summary().acceptedFrameUpdates() == 0L, "empty backend pumps must not inflate accepted update telemetry");
     }
 
-    private static RendererFrameUpdate buildFrameUpdate(SectionKey key, int blockStateId) {
+    private static RendererFrameUpdate buildFrameUpdate(SectionKey key, int voxelTypeId) {
         SceneDatabase database = new SceneDatabase();
-        database.replaceChunkSnapshot(new ChunkSnapshot(key.chunkKey(), key.y(), List.of(filledSection(key, blockStateId))));
+        database.replaceChunkSnapshot(new ChunkSnapshot(key.chunkKey(), key.y(), List.of(filledSection(key, voxelTypeId))));
         SceneUpdateBatch batch = database.drainPendingUpdates();
         SectionMaterialCache materialCache = new SectionMaterialCache();
         SectionGeometryCache geometryCache = new SectionGeometryCache();
@@ -285,10 +285,10 @@ public final class RtRuntimeSelfTest {
         );
     }
 
-    private static SectionVoxelSnapshot filledSection(SectionKey key, int blockStateId) {
+    private static SectionVoxelSnapshot filledSection(SectionKey key, int voxelTypeId) {
         int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        java.util.Arrays.fill(ids, blockStateId);
+        java.util.Arrays.fill(ids, voxelTypeId);
         return new SectionVoxelSnapshot(key, ids, fluids, false, false);
     }
 

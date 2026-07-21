@@ -7,7 +7,7 @@ import java.util.Objects;
 /**
  * Immutable renderer-owned triangle asset shared by dynamic RT instances.
  *
- * <p>The asset is deliberately object-local and contains no Minecraft model,
+ * <p>The asset is deliberately object-local and contains no host model,
  * sprite, render-state, or GPU handle. This mirrors UE GPUScene/RT geometry
  * ownership: immutable geometry has a longer lifetime than frame-local
  * instances. Face materials are intentionally absent: texture, tint, blend,

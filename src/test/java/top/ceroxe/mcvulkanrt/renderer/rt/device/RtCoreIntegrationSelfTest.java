@@ -2,7 +2,7 @@ package top.ceroxe.mcvulkanrt.renderer.rt.device;
 
 import org.lwjgl.vulkan.VK10;
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
-import top.ceroxe.mcvulkanrt.renderer.CameraFluidMedium;
+import top.ceroxe.mcvulkanrt.renderer.CameraMedium;
 import top.ceroxe.mcvulkanrt.renderer.CameraRayMath;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.FastInverseSqrt;
@@ -36,7 +36,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
-import top.ceroxe.mcvulkanrt.renderer.scene.VanillaQuadLighting;
+import top.ceroxe.mcvulkanrt.renderer.scene.PackedVoxelLighting;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -130,11 +130,11 @@ public final class RtCoreIntegrationSelfTest {
         keepsMaskedEmittersOutOfFullWhiteEmissivePath();
         bakesVanillaLightmapLutFromOriginalShaderFormula();
         keepsClosestHitShaderOnVanillaLightmapOnly();
-        appliesCameraFluidMediumInRaygen();
+        appliesCameraMediumInRaygen();
         intersectsWeatherColumnsAsCameraFacingBillboards();
         boundsDynamicShaderLoopsByUploadedCounts();
         meetsThousandFpsVanillaLightmapParityStressGate();
-        meetsThousandFpsVanillaQuadLightingParityStressGate();
+        meetsThousandFpsPackedVoxelLightingParityStressGate();
         meetsThousandFpsRtClosestHitVanillaLightingParityStressGate();
         rejectsMismatchedTlasMaterialSnapshots();
         packsDynamicSceneWithStableLayout();
@@ -462,7 +462,7 @@ public final class RtCoreIntegrationSelfTest {
     private static void deduplicatesAuthoritativeRendererView() {
         SectionKey first = new SectionKey(1, 2, 3);
         SectionKey second = new SectionKey(4, 5, 6);
-        RendererViewState view = RendererViewState.minecraft(7L, List.of(second, first, second));
+        RendererViewState view = RendererViewState.host(7L, List.of(second, first, second));
 
         require(view.authoritative(), "Minecraft view must be authoritative");
         require(view.visibleSectionKeys().equals(List.of(first, second)),
@@ -1870,7 +1870,7 @@ public final class RtCoreIntegrationSelfTest {
                 "third vertex UV should be stored in the second material uvec4");
         require(snapshot.faceRecords()[7] == top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog.packUv16(0.0F, 1.0F),
                 "fourth vertex UV should be stored in the second material uvec4");
-        int expectedVertexLighting = VanillaQuadLighting.packVertex(4 * 16, 15 * 16, 1.0F);
+        int expectedVertexLighting = PackedVoxelLighting.packVertex(4 * 16, 15 * 16, 1.0F);
         require(snapshot.faceRecords()[8] == expectedVertexLighting,
                 "first vertex lighting should start the third material uvec4");
         require(snapshot.faceRecords()[9] == expectedVertexLighting,
@@ -2036,7 +2036,7 @@ public final class RtCoreIntegrationSelfTest {
             require(
                     faceRecords[tableFace * TEST_INTS_PER_FACE_RECORD] == expectedBlockStateId,
                     "geometry-local masked primitive " + localCutoutFace
-                            + " must map to material face blockStateId=" + expectedBlockStateId
+                            + " must map to material face voxelTypeId=" + expectedBlockStateId
             );
         }
 
@@ -2089,7 +2089,7 @@ public final class RtCoreIntegrationSelfTest {
             indices[indexBase + 5] = vertexBase + 3;
         }
 
-        int[] blockStateIds = new int[faceCount];
+        int[] voxelTypeIds = new int[faceCount];
         int[] mapColors = new int[faceCount];
         int[] textureIds = new int[faceCount];
         byte[] zeroBytes = new byte[faceCount];
@@ -2102,7 +2102,7 @@ public final class RtCoreIntegrationSelfTest {
                 (byte) top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
         );
         for (int face = 0; face < faceCount; face++) {
-            blockStateIds[face] = 200 + face;
+            voxelTypeIds[face] = 200 + face;
             mapColors[face] = 0x203040 + face;
             textureIds[face] = 100 + face;
             alphaCutoutFlags[face] = (byte) (face == 0 ? 0 : 1);
@@ -2116,7 +2116,7 @@ public final class RtCoreIntegrationSelfTest {
                 new SectionKey(54, 4, 55),
                 positions,
                 indices,
-                blockStateIds,
+                voxelTypeIds,
                 zeroBytes,
                 directions,
                 mapColors,
@@ -2192,7 +2192,7 @@ public final class RtCoreIntegrationSelfTest {
                     "closest-hit shader must only use fluid fallback color when material lookup has no texture or map color"
             );
             require(
-                    !source.contains("fluidAmount > 0u && lightEmission == 0u"),
+                    !source.contains("mediumAmount > 0u && lightEmission == 0u"),
                     "non-emissive fluid surfaces must not be hard-coded to water blue"
             );
             require(
@@ -2213,7 +2213,7 @@ public final class RtCoreIntegrationSelfTest {
         try {
             String source = Files.readString(Path.of(shaderPath));
             require(
-                    source.contains("bool liquid = (materialFlags & FLAG_LIQUID) != 0u && fluidAmount > 0u;"),
+                    source.contains("bool liquid = (materialFlags & FLAG_LIQUID) != 0u && mediumAmount > 0u;"),
                     "closest-hit shader must classify liquid faces from packed material flags and fluid amount"
             );
             require(
@@ -2590,7 +2590,7 @@ public final class RtCoreIntegrationSelfTest {
         }
     }
 
-    private static void appliesCameraFluidMediumInRaygen() {
+    private static void appliesCameraMediumInRaygen() {
         String shaderPath = "src/main/resources/assets/mcvulkanrt/shaders/bootstrap.rgen";
         try {
             String source = Files.readString(Path.of(shaderPath));
@@ -2756,7 +2756,7 @@ public final class RtCoreIntegrationSelfTest {
         );
     }
 
-    private static void meetsThousandFpsVanillaQuadLightingParityStressGate() {
+    private static void meetsThousandFpsPackedVoxelLightingParityStressGate() {
         final int frames = 4096;
         final int probesPerDirection = 24;
         final long minimumFps = 500L;
@@ -2771,9 +2771,9 @@ public final class RtCoreIntegrationSelfTest {
                     int centerX = 8 + (probe & 1);
                     int centerY = 8 + ((probe >>> 1) & 1);
                     int centerZ = 8 + ((probe >>> 2) & 1);
-                    VanillaQuadLighting.LightSampler sampler =
+                    PackedVoxelLighting.LightSampler sampler =
                             (x, y, z) -> stressVanillaLightSample(sampleSeed, x, y, z);
-                    int[] actual = VanillaQuadLighting.fullCubeFace(
+                    int[] actual = PackedVoxelLighting.fullCubeFace(
                             direction,
                             centerX,
                             centerY,
@@ -2791,7 +2791,7 @@ public final class RtCoreIntegrationSelfTest {
                     for (int vertex = 0; vertex < 4; vertex++) {
                         if (actual[vertex] != expected[vertex]) {
                             throw new AssertionError(
-                                    "VanillaQuadLightingParityStressGate mismatch frame=" + frame
+                                    "PackedVoxelLightingParityStressGate mismatch frame=" + frame
                                             + ", probe=" + probe
                                             + ", direction=" + direction
                                             + ", vertex=" + vertex
@@ -2811,7 +2811,7 @@ public final class RtCoreIntegrationSelfTest {
         long elapsedNanos = Math.max(System.nanoTime() - start, 1L);
         long simulatedFps = frames * 1_000_000_000L / elapsedNanos;
         System.out.println(
-                "VanillaQuadLightingParityStressGate fps=" + simulatedFps
+                "PackedVoxelLightingParityStressGate fps=" + simulatedFps
                         + ", frames=" + frames
                         + ", probesPerDirection=" + probesPerDirection
                         + ", comparisons=" + comparisons
@@ -2819,10 +2819,10 @@ public final class RtCoreIntegrationSelfTest {
                         + ", checksum=" + RtFrameSnapshot.hex(checksum)
         );
         require(variedFaces > frames,
-                "VanillaQuadLightingParityStressGate did not exercise non-constant vertex lighting");
+                "PackedVoxelLightingParityStressGate did not exercise non-constant vertex lighting");
         require(
                 simulatedFps >= minimumFps,
-                "VanillaQuadLightingParityStressGate below 500 FPS: fps="
+                "PackedVoxelLightingParityStressGate below 500 FPS: fps="
                         + simulatedFps
                         + ", frames=" + frames
                         + ", probesPerDirection=" + probesPerDirection
@@ -2840,7 +2840,7 @@ public final class RtCoreIntegrationSelfTest {
         for (int frame = 0; frame < frames; frame++) {
             VanillaLightmapState state = stressLightmapState(frame);
             byte[] packedDynamicScene = RtRayTracingPipeline.packDynamicScene(
-                    DynamicRenderScene.empty().withLightmapState(state)
+                    DynamicRenderScene.empty().withLightmapPayload(VanillaLightmapLut.bake(state).toPayload())
             );
             ByteBuffer dynamicSceneBuffer = ByteBuffer.wrap(packedDynamicScene).order(ByteOrder.LITTLE_ENDIAN);
             for (int surface = 0; surface < surfacesPerFrame; surface++) {
@@ -2849,7 +2849,7 @@ public final class RtCoreIntegrationSelfTest {
                 int block = (value >>> 7) & 0x0F;
                 int lightEmission = (value >>> 13) & 0x0F;
                 int direction = surface % 6;
-                int materialFlags = ((surface & 15) == 0 ? 0 : SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN)
+                int materialFlags = ((surface & 15) == 0 ? 0 : SectionVoxelSnapshot.FLAG_LIGHT_KNOWN)
                         | ((surface & 1) == 0 ? SectionVoxelSnapshot.FLAG_LIQUID : 0);
                 int packedMapColorAndLight = ((sky << 4) | block) << 24;
                 float[] baseColor = {
@@ -2944,7 +2944,7 @@ public final class RtCoreIntegrationSelfTest {
         require(buffer.getInt(24) == 1, "dynamic scene beam count mismatch");
         require(buffer.getInt(28) == 1, "dynamic scene local light count mismatch");
 
-        int headerBytes = (12 + VanillaLightmapLut.PACKED_UVEC4_RECORDS) * 16;
+        int headerBytes = (6 + VanillaLightmapLut.PACKED_UVEC4_RECORDS) * 16;
         int lightmapFactors0Bytes = 6 * 16;
         int lightmapFactors1Bytes = lightmapFactors0Bytes + 16;
         int lightmapPackedBytes = 12 * 16;
@@ -3104,7 +3104,7 @@ public final class RtCoreIntegrationSelfTest {
                 base.lights(),
                 base.weatherColumns(),
                 base.environmentState(),
-                base.lightmapState(),
+                base.lightmapPayload(),
                 base.modelInstances(),
                 List.of(new DynamicRenderScene.BlockDecal(
                         -17, 65, 42, 0.125F, 0.0F, -0.25F, 37, 6
@@ -3112,7 +3112,7 @@ public final class RtCoreIntegrationSelfTest {
         );
         byte[] packed = RtRayTracingPipeline.packDynamicScene(scene);
         ByteBuffer buffer = ByteBuffer.wrap(packed).order(ByteOrder.LITTLE_ENDIAN);
-        int headerBytes = (12 + VanillaLightmapLut.PACKED_UVEC4_RECORDS) * 16;
+        int headerBytes = (6 + VanillaLightmapLut.PACKED_UVEC4_RECORDS) * 16;
         int environmentBytes = headerBytes
                 + 8 * 2 * 16
                 + 64 * 2 * 16
@@ -3379,12 +3379,12 @@ public final class RtCoreIntegrationSelfTest {
                 "dynamic MODEL sky light must not be stored as material emission");
         require((fullLightFlags & SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE) != 0,
                 "dynamic MODEL faces must remain visible render-shape material records");
-        require((fullLightFlags & SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN) != 0,
+        require((fullLightFlags & SectionVoxelSnapshot.FLAG_LIGHT_KNOWN) != 0,
                 "dynamic MODEL faces must opt into closest-hit vanilla lightmap shading");
         int expectedFullLightMapColor = SectionVoxelSnapshot.packMapColorAndLight(0x3366CC, 15, 15);
         require(dynamicFaceRecords[2] == expectedFullLightMapColor,
                 "dynamic MODEL material color must preserve Minecraft sky/block light coords");
-        int expectedFullVertexLighting = VanillaQuadLighting.packFlatVertex(
+        int expectedFullVertexLighting = PackedVoxelLighting.packFlatVertex(
                 expectedFullLightMapColor,
                 FaceDirection.NEGATIVE_X
         );
@@ -3399,14 +3399,14 @@ public final class RtCoreIntegrationSelfTest {
         require(dynamicFaceRecords[darkFaceOffset + 2] == expectedDarkMapColor,
                 "dark dynamic MODEL material color must carry zero compact light");
         int darkVertexLighting = dynamicFaceRecords[darkFaceOffset + 8];
-        require(VanillaQuadLighting.smoothBlock(darkVertexLighting) == 0,
+        require(PackedVoxelLighting.smoothBlock(darkVertexLighting) == 0,
                 "dark dynamic MODEL block vertex light must not be promoted to fullbright");
-        require(VanillaQuadLighting.smoothSky(darkVertexLighting) == 0,
+        require(PackedVoxelLighting.smoothSky(darkVertexLighting) == 0,
                 "dark dynamic MODEL sky vertex light must not be promoted to fullbright");
 
         byte[] packed = RtRayTracingPipeline.packDynamicScene(scene);
         ByteBuffer buffer = ByteBuffer.wrap(packed).order(ByteOrder.LITTLE_ENDIAN);
-        int headerBytes = (12 + VanillaLightmapLut.PACKED_UVEC4_RECORDS) * 16;
+        int headerBytes = (6 + VanillaLightmapLut.PACKED_UVEC4_RECORDS) * 16;
         int celestialDirectionBytes = headerBytes;
         int celestialColorBytes = celestialDirectionBytes + 8 * 16;
         int primitivePositionBytes = celestialColorBytes + 8 * 16;
@@ -3458,7 +3458,7 @@ public final class RtCoreIntegrationSelfTest {
                 123L,
                 320,
                 180,
-                CameraFluidMedium.air(),
+                CameraMedium.air(),
                 RendererFrameEnvironment.from(environment)
         );
         byte[] timedUniforms = RtRayTracingPipeline.packFrameUniforms(
@@ -3481,9 +3481,9 @@ public final class RtCoreIntegrationSelfTest {
         requireNear(terrainBuffer.getFloat(108), terrainMaterialCount,
                 "environmentTime.w must carry the bound terrain-only material count");
 
-        int packedRgba = CameraFluidMedium.packRgba8(0xFF5A14, 255);
+        int packedRgba = CameraMedium.packRgba8(0xFF5A14, 255);
         byte[] fluidUniforms = RtRayTracingPipeline.packFrameUniforms(
-                frameState(124L, 320, 180, CameraFluidMedium.fluid(0xFF5A14, 255, 2.6F)),
+                frameState(124L, 320, 180, CameraMedium.fluid(0xFF5A14, 255, 2.6F)),
                 320,
                 180,
                 0
@@ -3965,7 +3965,7 @@ public final class RtCoreIntegrationSelfTest {
         RtCore.SharedFrameState sharedFrame = RtCore.SharedFrameState.trustedFrozen(
                 17L,
                 immutable.membership(),
-                RendererViewState.minecraft(3L, immutable.membership()),
+                RendererViewState.host(3L, immutable.membership()),
                 immutable
         );
         require(sharedFrame.sectionKeys() == immutable.membership()
@@ -4027,8 +4027,8 @@ public final class RtCoreIntegrationSelfTest {
         );
         require(normalized.equals(List.of(first, second)),
                 "non-canonical view sections must still be sorted and deduplicated");
-        RendererViewState firstView = RendererViewState.minecraft(1L, normalized);
-        RendererViewState successor = RendererViewState.minecraft(2L, firstView.visibleSectionKeys());
+        RendererViewState firstView = RendererViewState.host(1L, normalized);
+        RendererViewState successor = RendererViewState.host(2L, firstView.visibleSectionKeys());
         require(successor.visibleSectionMembership() == firstView.visibleSectionMembership(),
                 "an already-published canonical key view must retain its packed membership identity");
     }
@@ -5786,7 +5786,7 @@ public final class RtCoreIntegrationSelfTest {
         );
     }
 
-    private static VanillaQuadLighting.LightSample stressVanillaLightSample(int seed, int x, int y, int z) {
+    private static PackedVoxelLighting.LightSample stressVanillaLightSample(int seed, int x, int y, int z) {
         int value = seed
                 ^ (x * 0x45D9_F3B)
                 ^ (y * 0x119D_E1F3)
@@ -5796,11 +5796,11 @@ public final class RtCoreIntegrationSelfTest {
         int block = (value >>> 7) & 0x0F;
         int emission = (value >>> 12) & 0x03;
         int shadeByte = 48 + ((value >>> 1) & 0xCF);
-        int flags = SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+        int flags = SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
         if ((value & 0x05) != 0) {
-            flags |= SectionVoxelSnapshot.FLAG_VANILLA_AO_TRANSLUCENT;
+            flags |= SectionVoxelSnapshot.FLAG_AO_TRANSLUCENT;
         }
-        return new VanillaQuadLighting.LightSample((sky << 4) | block, emission, shadeByte, flags);
+        return new PackedVoxelLighting.LightSample((sky << 4) | block, emission, shadeByte, flags);
     }
 
     private static int[] expectedOriginalFullCubeFaceLighting(
@@ -5808,37 +5808,37 @@ public final class RtCoreIntegrationSelfTest {
             int x,
             int y,
             int z,
-            VanillaQuadLighting.LightSampler sampler
+            PackedVoxelLighting.LightSampler sampler
     ) {
-        VanillaQuadLighting.LightSample source = sampler.sample(x, y, z);
+        PackedVoxelLighting.LightSample source = sampler.sample(x, y, z);
         int baseX = x + direction.stepX();
         int baseY = y + direction.stepY();
         int baseZ = z + direction.stepZ();
-        VanillaQuadLighting.LightSample center = sampleOrDefault(sampler, baseX, baseY, baseZ, source);
+        PackedVoxelLighting.LightSample center = sampleOrDefault(sampler, baseX, baseY, baseZ, source);
 
         FaceDirection[] corners = referenceCorners(direction);
-        VanillaQuadLighting.LightSample side0 = sampleOrDefault(
+        PackedVoxelLighting.LightSample side0 = sampleOrDefault(
                 sampler,
                 baseX + corners[0].stepX(),
                 baseY + corners[0].stepY(),
                 baseZ + corners[0].stepZ(),
                 source
         );
-        VanillaQuadLighting.LightSample side1 = sampleOrDefault(
+        PackedVoxelLighting.LightSample side1 = sampleOrDefault(
                 sampler,
                 baseX + corners[1].stepX(),
                 baseY + corners[1].stepY(),
                 baseZ + corners[1].stepZ(),
                 source
         );
-        VanillaQuadLighting.LightSample side2 = sampleOrDefault(
+        PackedVoxelLighting.LightSample side2 = sampleOrDefault(
                 sampler,
                 baseX + corners[2].stepX(),
                 baseY + corners[2].stepY(),
                 baseZ + corners[2].stepZ(),
                 source
         );
-        VanillaQuadLighting.LightSample side3 = sampleOrDefault(
+        PackedVoxelLighting.LightSample side3 = sampleOrDefault(
                 sampler,
                 baseX + corners[3].stepX(),
                 baseY + corners[3].stepY(),
@@ -5851,31 +5851,31 @@ public final class RtCoreIntegrationSelfTest {
                 baseX + corners[0].stepX() + direction.stepX(),
                 baseY + corners[0].stepY() + direction.stepY(),
                 baseZ + corners[0].stepZ() + direction.stepZ(),
-                VanillaQuadLighting.LightSample.TRANSLUCENT_AIR
+                PackedVoxelLighting.LightSample.TRANSLUCENT_AIR
         ).aoTranslucent();
         boolean translucent1 = sampleOrDefault(
                 sampler,
                 baseX + corners[1].stepX() + direction.stepX(),
                 baseY + corners[1].stepY() + direction.stepY(),
                 baseZ + corners[1].stepZ() + direction.stepZ(),
-                VanillaQuadLighting.LightSample.TRANSLUCENT_AIR
+                PackedVoxelLighting.LightSample.TRANSLUCENT_AIR
         ).aoTranslucent();
         boolean translucent2 = sampleOrDefault(
                 sampler,
                 baseX + corners[2].stepX() + direction.stepX(),
                 baseY + corners[2].stepY() + direction.stepY(),
                 baseZ + corners[2].stepZ() + direction.stepZ(),
-                VanillaQuadLighting.LightSample.TRANSLUCENT_AIR
+                PackedVoxelLighting.LightSample.TRANSLUCENT_AIR
         ).aoTranslucent();
         boolean translucent3 = sampleOrDefault(
                 sampler,
                 baseX + corners[3].stepX() + direction.stepX(),
                 baseY + corners[3].stepY() + direction.stepY(),
                 baseZ + corners[3].stepZ() + direction.stepZ(),
-                VanillaQuadLighting.LightSample.TRANSLUCENT_AIR
+                PackedVoxelLighting.LightSample.TRANSLUCENT_AIR
         ).aoTranslucent();
 
-        VanillaQuadLighting.LightSample corner02 = (!translucent2 && !translucent0)
+        PackedVoxelLighting.LightSample corner02 = (!translucent2 && !translucent0)
                 ? side0
                 : sampleOrDefault(
                         sampler,
@@ -5884,7 +5884,7 @@ public final class RtCoreIntegrationSelfTest {
                         baseZ + corners[0].stepZ() + corners[2].stepZ(),
                         source
                 );
-        VanillaQuadLighting.LightSample corner03 = (!translucent3 && !translucent0)
+        PackedVoxelLighting.LightSample corner03 = (!translucent3 && !translucent0)
                 ? side0
                 : sampleOrDefault(
                         sampler,
@@ -5893,7 +5893,7 @@ public final class RtCoreIntegrationSelfTest {
                         baseZ + corners[0].stepZ() + corners[3].stepZ(),
                         source
                 );
-        VanillaQuadLighting.LightSample corner12 = (!translucent2 && !translucent1)
+        PackedVoxelLighting.LightSample corner12 = (!translucent2 && !translucent1)
                 ? side0
                 : sampleOrDefault(
                         sampler,
@@ -5902,7 +5902,7 @@ public final class RtCoreIntegrationSelfTest {
                         baseZ + corners[1].stepZ() + corners[2].stepZ(),
                         source
                 );
-        VanillaQuadLighting.LightSample corner13 = (!translucent3 && !translucent1)
+        PackedVoxelLighting.LightSample corner13 = (!translucent3 && !translucent1)
                 ? side0
                 : sampleOrDefault(
                         sampler,
@@ -5934,22 +5934,22 @@ public final class RtCoreIntegrationSelfTest {
         return expected;
     }
 
-    private static VanillaQuadLighting.LightSample sampleOrDefault(
-            VanillaQuadLighting.LightSampler sampler,
+    private static PackedVoxelLighting.LightSample sampleOrDefault(
+            PackedVoxelLighting.LightSampler sampler,
             int x,
             int y,
             int z,
-            VanillaQuadLighting.LightSample fallback
+            PackedVoxelLighting.LightSample fallback
     ) {
-        VanillaQuadLighting.LightSample sample = sampler.sample(x, y, z);
+        PackedVoxelLighting.LightSample sample = sampler.sample(x, y, z);
         return sample == null ? fallback : sample;
     }
 
     private static int referenceSmoothBlend(
-            VanillaQuadLighting.LightSample first,
-            VanillaQuadLighting.LightSample second,
-            VanillaQuadLighting.LightSample third,
-            VanillaQuadLighting.LightSample center
+            PackedVoxelLighting.LightSample first,
+            PackedVoxelLighting.LightSample second,
+            PackedVoxelLighting.LightSample third,
+            PackedVoxelLighting.LightSample center
     ) {
         int neighbor1 = referenceLightCoords(first);
         int neighbor2 = referenceLightCoords(second);
@@ -5973,7 +5973,7 @@ public final class RtCoreIntegrationSelfTest {
         return neighbor;
     }
 
-    private static int referenceLightCoords(VanillaQuadLighting.LightSample sample) {
+    private static int referenceLightCoords(PackedVoxelLighting.LightSample sample) {
         int compactLight = sample.compactLight();
         int sky = (compactLight >>> 4) & 0x0F;
         int block = Math.max(compactLight & 0x0F, sample.lightEmission());
@@ -5989,10 +5989,10 @@ public final class RtCoreIntegrationSelfTest {
     }
 
     private static float referenceAverageShade(
-            VanillaQuadLighting.LightSample first,
-            VanillaQuadLighting.LightSample second,
-            VanillaQuadLighting.LightSample third,
-            VanillaQuadLighting.LightSample center
+            PackedVoxelLighting.LightSample first,
+            PackedVoxelLighting.LightSample second,
+            PackedVoxelLighting.LightSample third,
+            PackedVoxelLighting.LightSample center
     ) {
         // Preserve the target path's float evaluation order. Summing integer
         // channels before one division is algebraically equivalent but can land
@@ -6150,7 +6150,7 @@ public final class RtCoreIntegrationSelfTest {
             int packedMapColorAndLight
     ) {
         int packedLightmapRgba = 0xffffffff;
-        if ((materialFlags & SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN) != 0) {
+        if ((materialFlags & SectionVoxelSnapshot.FLAG_LIGHT_KNOWN) != 0) {
             int packedLight = (packedMapColorAndLight >>> 24) & 0xff;
             int skyLight = (packedLight >>> 4) & 0x0f;
             int blockLight = packedLight & 0x0f;
@@ -6173,7 +6173,7 @@ public final class RtCoreIntegrationSelfTest {
             int packedMapColorAndLight
     ) {
         int packedLightmapRgba = 0xffffffff;
-        if ((materialFlags & SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN) != 0) {
+        if ((materialFlags & SectionVoxelSnapshot.FLAG_LIGHT_KNOWN) != 0) {
             int packedLight = (packedMapColorAndLight >>> 24) & 0xff;
             int skyLight = (packedLight >>> 4) & 0x0f;
             int blockLight = packedLight & 0x0f;
@@ -6392,9 +6392,9 @@ public final class RtCoreIntegrationSelfTest {
         );
     }
 
-    private static RendererFrameUpdate buildFrameUpdate(SectionKey key, int blockStateId) {
+    private static RendererFrameUpdate buildFrameUpdate(SectionKey key, int voxelTypeId) {
         SceneDatabase database = new SceneDatabase();
-        database.replaceChunkSnapshot(new ChunkSnapshot(key.chunkKey(), key.y(), List.of(filledSection(key, blockStateId))));
+        database.replaceChunkSnapshot(new ChunkSnapshot(key.chunkKey(), key.y(), List.of(filledSection(key, voxelTypeId))));
         return frameUpdateForBatch(
                 database.drainPendingUpdates(),
                 RendererFrameState.unavailable(),
@@ -6583,14 +6583,14 @@ public final class RtCoreIntegrationSelfTest {
         return (major << 22) | (minor << 12) | patch;
     }
 
-    private static SectionVoxelSnapshot filledSection(SectionKey key, int blockStateId) {
+    private static SectionVoxelSnapshot filledSection(SectionKey key, int voxelTypeId) {
         int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        java.util.Arrays.fill(ids, blockStateId);
+        java.util.Arrays.fill(ids, voxelTypeId);
         return new SectionVoxelSnapshot(key, ids, fluids, false, false);
     }
 
-    private static SectionTriangleMesh singleFaceMesh(SectionKey key, int blockStateId) {
+    private static SectionTriangleMesh singleFaceMesh(SectionKey key, int voxelTypeId) {
         return new SectionTriangleMesh(
                 key,
                 new short[]{
@@ -6600,7 +6600,7 @@ public final class RtCoreIntegrationSelfTest {
                         0, 1, 0,
                 },
                 new int[]{0, 1, 2, 0, 2, 3},
-                new int[]{blockStateId},
+                new int[]{voxelTypeId},
                 new byte[]{0},
                 new byte[]{0}
         );
@@ -6639,7 +6639,7 @@ public final class RtCoreIntegrationSelfTest {
                 mesh.key(),
                 mesh.vertexPositions(),
                 mesh.indices(),
-                mesh.faceBlockStateIds(),
+                mesh.faceVoxelStateIds(),
                 mesh.faceFluidAmounts(),
                 faceDirections,
                 mesh.faceMapColors(),
@@ -6661,13 +6661,13 @@ public final class RtCoreIntegrationSelfTest {
 
     private static SectionTriangleMesh copyMeshWithBlockStateIds(
             SectionTriangleMesh mesh,
-            int[] faceBlockStateIds
+            int[] faceVoxelStateIds
     ) {
         return new SectionTriangleMesh(
                 mesh.key(),
                 mesh.vertexPositions(),
                 mesh.indices(),
-                faceBlockStateIds,
+                faceVoxelStateIds,
                 mesh.faceFluidAmounts(),
                 mesh.faceDirections(),
                 mesh.faceMapColors(),
@@ -6692,14 +6692,14 @@ public final class RtCoreIntegrationSelfTest {
     }
 
     private static RendererFrameState frameState(long sequence, int targetWidth, int targetHeight) {
-        return frameState(sequence, targetWidth, targetHeight, CameraFluidMedium.air());
+        return frameState(sequence, targetWidth, targetHeight, CameraMedium.air());
     }
 
     private static RendererFrameState frameState(
             long sequence,
             int targetWidth,
             int targetHeight,
-            CameraFluidMedium cameraFluidMedium
+            CameraMedium cameraFluidMedium
     ) {
         return frameState(
                 sequence,
@@ -6714,7 +6714,7 @@ public final class RtCoreIntegrationSelfTest {
             long sequence,
             int targetWidth,
             int targetHeight,
-            CameraFluidMedium cameraFluidMedium,
+            CameraMedium cameraFluidMedium,
             RendererFrameEnvironment frameEnvironment
     ) {
         return new RendererFrameState(
@@ -7127,7 +7127,7 @@ public final class RtCoreIntegrationSelfTest {
     }
 
     private static RtSceneMaterialTable.SectionMaterial maskedSlotMaterial(
-            int blockStateId,
+            int voxelTypeId,
             int firstMaskedTexture,
             int secondMaskedTexture,
             int opaqueTexture
@@ -7139,17 +7139,17 @@ public final class RtCoreIntegrationSelfTest {
         int uv2 = RtTextureCatalog.packUv16(1.0F, 1.0F);
         int uv3 = RtTextureCatalog.packUv16(0.0F, 1.0F);
         int[] records = new int[3 * TEST_INTS_PER_FACE_RECORD];
-        System.arraycopy(singlePackedFaceRecord(blockStateId, metadata, 0, opaqueTexture, uv0, uv1, uv2, uv3),
+        System.arraycopy(singlePackedFaceRecord(voxelTypeId, metadata, 0, opaqueTexture, uv0, uv1, uv2, uv3),
                 0, records, 0, TEST_INTS_PER_FACE_RECORD);
-        System.arraycopy(singlePackedFaceRecord(blockStateId, metadata, 0, 0x4000_0000 | firstMaskedTexture, uv0, uv1, uv2, uv3),
+        System.arraycopy(singlePackedFaceRecord(voxelTypeId, metadata, 0, 0x4000_0000 | firstMaskedTexture, uv0, uv1, uv2, uv3),
                 0, records, TEST_INTS_PER_FACE_RECORD, TEST_INTS_PER_FACE_RECORD);
-        System.arraycopy(singlePackedFaceRecord(blockStateId, metadata, 0, 0x4000_0000 | secondMaskedTexture, uv0, uv1, uv2, uv3),
+        System.arraycopy(singlePackedFaceRecord(voxelTypeId, metadata, 0, 0x4000_0000 | secondMaskedTexture, uv0, uv1, uv2, uv3),
                 0, records, 2 * TEST_INTS_PER_FACE_RECORD, TEST_INTS_PER_FACE_RECORD);
         return new RtSceneMaterialTable.SectionMaterial(records, 1);
     }
 
     private static int[] singlePackedFaceRecord(
-            int blockStateId,
+            int voxelTypeId,
             int metadata,
             int mapColor,
             int textureInfo,
@@ -7159,7 +7159,7 @@ public final class RtCoreIntegrationSelfTest {
             int uv3
     ) {
         int[] record = new int[TEST_INTS_PER_FACE_RECORD];
-        record[0] = blockStateId;
+        record[0] = voxelTypeId;
         record[1] = metadata;
         record[2] = mapColor;
         record[3] = textureInfo;
@@ -7171,7 +7171,7 @@ public final class RtCoreIntegrationSelfTest {
         FaceDirection faceDirection = direction >= 0 && direction < FaceDirection.values().length
                 ? FaceDirection.values()[direction]
                 : FaceDirection.POSITIVE_Y;
-        int vertexLighting = VanillaQuadLighting.packFlatVertex(mapColor, faceDirection);
+        int vertexLighting = PackedVoxelLighting.packFlatVertex(mapColor, faceDirection);
         record[8] = vertexLighting;
         record[9] = vertexLighting;
         record[10] = vertexLighting;
@@ -7192,24 +7192,24 @@ public final class RtCoreIntegrationSelfTest {
         for (int face = 0; face < faces; face++) {
             int offset = face * TEST_INTS_PER_FACE_RECORD;
             int value = seed * 1_103_515_245 + face * 12_345;
-            int fluidAmount = (value >>> 3) & 7;
+            int mediumAmount = (value >>> 3) & 7;
             int direction = face % 6;
             int lightEmission = (value >>> 11) & 15;
             int flags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
-                    | (fluidAmount == 0 ? 0 : SectionVoxelSnapshot.FLAG_LIQUID)
-                    | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                    | (mediumAmount == 0 ? 0 : SectionVoxelSnapshot.FLAG_LIQUID)
+                    | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
             records[offset] = 10_000 + seed * 31 + face;
-            records[offset + 1] = fluidAmount | (direction << 8) | (lightEmission << 16) | (flags << 24);
+            records[offset + 1] = mediumAmount | (direction << 8) | (lightEmission << 16) | (flags << 24);
             records[offset + 2] = 0x303030 | ((value >>> 8) & 0x00C0C0C0);
             records[offset + 3] = textureIds.length == 0 ? 0 : textureIds[Math.floorMod(seed + face, textureIds.length)];
             records[offset + 4] = uv0;
             records[offset + 5] = uv1;
             records[offset + 6] = uv2;
             records[offset + 7] = uv3;
-            int vertexLighting = VanillaQuadLighting.packVertex(
-                    VanillaQuadLighting.SMOOTH_LIGHT_MAX,
-                    VanillaQuadLighting.SMOOTH_LIGHT_MAX,
-                    VanillaQuadLighting.cardinalShade(top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection.values()[direction])
+            int vertexLighting = PackedVoxelLighting.packVertex(
+                    PackedVoxelLighting.SMOOTH_LIGHT_MAX,
+                    PackedVoxelLighting.SMOOTH_LIGHT_MAX,
+                    PackedVoxelLighting.cardinalShade(top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection.values()[direction])
             );
             records[offset + 8] = vertexLighting;
             records[offset + 9] = vertexLighting;

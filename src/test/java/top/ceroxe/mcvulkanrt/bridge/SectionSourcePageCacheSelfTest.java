@@ -1,7 +1,7 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
 import net.minecraft.core.SectionPos;
-import top.ceroxe.mcvulkanrt.renderer.scene.CapturedSectionBlockStates;
+import top.ceroxe.mcvulkanrt.renderer.scene.CapturedSectionVoxelTypes;
 
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -24,20 +24,20 @@ public final class SectionSourcePageCacheSelfTest {
         AtomicInteger captures = new AtomicInteger();
         long coordinate = SectionPos.asLong(2, 3, 4);
 
-        CapturedSectionBlockStates.SourcePage first = cache.resolve(
+        CapturedSectionVoxelTypes.SourcePage first = cache.resolve(
                 world, coordinate, firstSection, 7L, () -> page(captures.incrementAndGet())
         );
-        CapturedSectionBlockStates.SourcePage reused = cache.resolve(
+        CapturedSectionVoxelTypes.SourcePage reused = cache.resolve(
                 world, coordinate, firstSection, 7L, () -> page(captures.incrementAndGet())
         );
         require(first == reused, "unchanged identity/revision must reuse the immutable page");
         require(captures.get() == 1, "cache hit must not invoke source capture");
 
-        CapturedSectionBlockStates.SourcePage revised = cache.resolve(
+        CapturedSectionVoxelTypes.SourcePage revised = cache.resolve(
                 world, coordinate, firstSection, 8L, () -> page(captures.incrementAndGet())
         );
         require(revised != first, "a content revision must publish a new source generation");
-        CapturedSectionBlockStates.SourcePage replaced = cache.resolve(
+        CapturedSectionVoxelTypes.SourcePage replaced = cache.resolve(
                 world, coordinate, new Object(), 8L, () -> page(captures.incrementAndGet())
         );
         require(replaced != revised, "a replacement section identity must invalidate the old generation");
@@ -62,25 +62,25 @@ public final class SectionSourcePageCacheSelfTest {
     }
 
     private static void targetPublicationRoutesSharedNeighborPages() {
-        CapturedSectionBlockStates.SourcePage[] pages = new CapturedSectionBlockStates.SourcePage[27];
+        CapturedSectionVoxelTypes.SourcePage[] pages = new CapturedSectionVoxelTypes.SourcePage[27];
         for (int index = 0; index < pages.length; index++) {
             pages[index] = page(100 + index);
         }
-        CapturedSectionBlockStates captured = CapturedSectionBlockStates.fromSourcePages(pages);
+        CapturedSectionVoxelTypes captured = CapturedSectionVoxelTypes.fromSourcePages(pages);
         pages[0] = page(-1);
 
-        require(captured.blockStateIdAt(-2, -2, -2) == 100,
+        require(captured.voxelTypeIdAt(-2, -2, -2) == 100,
                 "negative shell coordinates must route to the detached lower neighbor page");
-        require(captured.blockStateIdAt(0, 0, 0) == 113,
+        require(captured.voxelTypeIdAt(0, 0, 0) == 113,
                 "center coordinates must route to the center source page");
-        require(captured.blockStateIdAt(17, 17, 17) == 126,
+        require(captured.voxelTypeIdAt(17, 17, 17) == 126,
                 "positive shell coordinates must route to the upper neighbor page");
         require(captured.estimatedRetainedBytes() == 27L * Long.BYTES,
                 "target publication must own references rather than duplicate packed payloads");
     }
 
-    private static CapturedSectionBlockStates.SourcePage page(int stateId) {
-        return CapturedSectionBlockStates.SourcePage.uniform(stateId);
+    private static CapturedSectionVoxelTypes.SourcePage page(int stateId) {
+        return CapturedSectionVoxelTypes.SourcePage.uniform(stateId);
     }
 
     private static void require(boolean condition, String message) {

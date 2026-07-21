@@ -38,13 +38,7 @@ layout(set = 0, binding = 7, std430) readonly buffer DynamicSceneBuffer
     vec4 skyHorizon;
     vec4 primaryLightDirectionIntensity;
     vec4 primaryLightColorFlags;
-    vec4 lightmapFactors0;
-    vec4 lightmapFactors1;
-    vec4 lightmapBlockTint;
-    vec4 lightmapSkyColor;
-    vec4 lightmapAmbientColor;
-    vec4 lightmapNightVisionColor;
-    uvec4 lightmapPackedRgba[64];
+    uvec4 lightmapPayloadRgba[64];
     vec4 celestialDirectionRadius[8];
     uvec4 celestialColorKind[8];
     vec4 primitivePositionRadius[64];

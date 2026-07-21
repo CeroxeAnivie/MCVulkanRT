@@ -3,10 +3,10 @@ package top.ceroxe.mcvulkanrt.renderer.scene;
 /**
  * Renderer-owned section identity and packed representation.
  *
- * <p>The bit layout intentionally matches Minecraft's section-node wire/storage
+ * <p>The bit layout intentionally matches host's section-node wire/storage
  * representation (22 bits X, 20 bits Y, 22 bits Z).  Compatibility belongs at
  * the numeric contract, not at a dependency on {@code SectionPos}; the renderer
- * can therefore consume already-packed observations without loading Minecraft
+ * can therefore consume already-packed observations without loading host
  * classes.  Packing rejects out-of-range coordinates instead of silently
  * aliasing two renderer sections onto the same native ownership key.</p>
  */

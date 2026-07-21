@@ -321,72 +321,72 @@ public final class VanillaMaterialExtractor {
 
     private static final class MaterialFacts implements RtTextureCatalog.MaterialFactResolver {
         @Override
-        public RtTextureCatalog.FaceTexture resolveFaceTexture(int blockStateId, FaceDirection direction) {
-            return VanillaMaterialExtractor.resolveFaceTexture(blockStateId, direction);
+        public RtTextureCatalog.FaceTexture resolveFaceTexture(int voxelTypeId, FaceDirection direction) {
+            return VanillaMaterialExtractor.resolveFaceTexture(voxelTypeId, direction);
         }
 
         @Override
         public RtTextureCatalog.FaceTexture resolveFaceTexture(
-                int blockStateId,
+                int voxelTypeId,
                 FaceDirection direction,
                 int worldX,
                 int worldY,
                 int worldZ
         ) {
-            return VanillaMaterialExtractor.resolveFaceTexture(blockStateId, direction, worldX, worldY, worldZ);
+            return VanillaMaterialExtractor.resolveFaceTexture(voxelTypeId, direction, worldX, worldY, worldZ);
         }
 
         @Override
         public RtTextureCatalog.FaceTexture resolveFluidTexture(
-                int blockStateId,
+                int voxelTypeId,
                 FaceDirection direction,
-                int fluidAmount,
+                int mediumAmount,
                 boolean flowingSurface,
                 boolean overlaySide
         ) {
             return VanillaMaterialExtractor.resolveFluidTexture(
-                    blockStateId,
+                    voxelTypeId,
                     direction,
-                    fluidAmount,
+                    mediumAmount,
                     flowingSurface,
                     overlaySide
             );
         }
 
         @Override
-        public RtTextureCatalog.ModelQuads resolveModelQuads(int blockStateId) {
-            return VanillaMaterialExtractor.resolveModelQuads(blockStateId);
+        public RtTextureCatalog.ModelQuads resolveModelQuads(int voxelTypeId) {
+            return VanillaMaterialExtractor.resolveModelQuads(voxelTypeId);
         }
 
         @Override
         public RtTextureCatalog.ModelQuads resolveModelQuads(
-                int blockStateId,
+                int voxelTypeId,
                 int worldX,
                 int worldY,
                 int worldZ
         ) {
-            return VanillaMaterialExtractor.resolveModelQuads(blockStateId, worldX, worldY, worldZ);
+            return VanillaMaterialExtractor.resolveModelQuads(voxelTypeId, worldX, worldY, worldZ);
         }
     }
 
-    static FaceTexture resolveFaceTexture(int blockStateId, FaceDirection direction) {
-        return resolveFaceTexture(blockStateId, direction, blockStateId, 0, 0, 0, false);
+    static FaceTexture resolveFaceTexture(int voxelTypeId, FaceDirection direction) {
+        return resolveFaceTexture(voxelTypeId, direction, voxelTypeId, 0, 0, 0, false);
     }
 
     static FaceTexture resolveFaceTexture(
-            int blockStateId,
+            int voxelTypeId,
             FaceDirection direction,
             int worldX,
             int worldY,
             int worldZ
     ) {
-        BlockState state = Block.stateById(blockStateId);
-        long modelSeed = modelSeed(blockStateId, state, worldX, worldY, worldZ);
-        return resolveFaceTexture(blockStateId, direction, modelSeed, worldX, worldY, worldZ, true);
+        BlockState state = Block.stateById(voxelTypeId);
+        long modelSeed = modelSeed(voxelTypeId, state, worldX, worldY, worldZ);
+        return resolveFaceTexture(voxelTypeId, direction, modelSeed, worldX, worldY, worldZ, true);
     }
 
     private static FaceTexture resolveFaceTexture(
-            int blockStateId,
+            int voxelTypeId,
             FaceDirection direction,
             long modelSeed,
             int worldX,
@@ -395,18 +395,18 @@ public final class VanillaMaterialExtractor {
             boolean positioned
     ) {
         Objects.requireNonNull(direction, "direction");
-        if (blockStateId < 0) {
+        if (voxelTypeId < 0) {
             return observedBlockFaceTexture(
-                    blockStateId,
+                    voxelTypeId,
                     direction,
                     "invalidBlockStateId",
                     FaceTexture.missing()
             );
         }
-        BlockState state = Block.stateById(blockStateId);
+        BlockState state = Block.stateById(voxelTypeId);
         if (state == null) {
             return observedBlockFaceTexture(
-                    blockStateId,
+                    voxelTypeId,
                     direction,
                     "missing:blockStateUnavailable",
                     FaceTexture.missing()
@@ -421,7 +421,7 @@ public final class VanillaMaterialExtractor {
             BlockStateModel model = modelLookup.model();
             if (model == null) {
                 return observedBlockFaceTexture(
-                        blockStateId,
+                        voxelTypeId,
                         direction,
                         "missing:modelUnavailable",
                         FaceTexture.missing()
@@ -429,7 +429,7 @@ public final class VanillaMaterialExtractor {
             }
             SelectedModelPublication publication = positioned
                     ? selectModelPublication(
-                            blockStateId,
+                            voxelTypeId,
                             modelSeed,
                             worldX,
                             worldY,
@@ -440,7 +440,7 @@ public final class VanillaMaterialExtractor {
                             scratch
                     )
                     : resolveModelPublication(
-                            blockStateId,
+                            voxelTypeId,
                             modelSeed,
                             modelLookup.generationIdentity(),
                             model,
@@ -449,13 +449,13 @@ public final class VanillaMaterialExtractor {
             return publication.faceTexture(direction);
         } catch (RuntimeException | LinkageError ex) {
             MCVulkanRT.LOGGER.warn(
-                    "failed to select vanilla face model for blockStateId={}, face={}",
-                    blockStateId,
+                    "failed to select vanilla face model for voxelTypeId={}, face={}",
+                    voxelTypeId,
                     direction,
                     ex
             );
             return observedBlockFaceTexture(
-                    blockStateId,
+                    voxelTypeId,
                     direction,
                     "missing:" + ex.getClass().getSimpleName(),
                     FaceTexture.missing()
@@ -466,7 +466,7 @@ public final class VanillaMaterialExtractor {
     }
 
     private static FaceTexture resolveFaceTexture(
-            int blockStateId,
+            int voxelTypeId,
             FaceDirection direction,
             BlockStateModel model,
             List<BlockStateModelPart> selectedParts,
@@ -482,7 +482,7 @@ public final class VanillaMaterialExtractor {
         RtMaterialDiagnostics.textureResolutionCacheAccess(
                 "blockFace",
                 cached != null,
-                blockStateId,
+                voxelTypeId,
                 direction.ordinal(),
                 cacheEntries,
                 cached == null ? -1 : cached.textureId()
@@ -495,7 +495,7 @@ public final class VanillaMaterialExtractor {
                 key,
                 () -> resolveAndCacheFaceTexture(
                         key,
-                        blockStateId,
+                        voxelTypeId,
                         direction,
                         model,
                         selectedParts
@@ -504,30 +504,30 @@ public final class VanillaMaterialExtractor {
     }
 
     static FaceTexture resolveFluidTexture(
-            int blockStateId,
+            int voxelTypeId,
             FaceDirection direction,
-            int fluidAmount,
+            int mediumAmount,
             boolean flowingSurface,
             boolean overlaySide
     ) {
         Objects.requireNonNull(direction, "direction");
-        if (blockStateId < 0 || fluidAmount <= 0) {
+        if (voxelTypeId < 0 || mediumAmount <= 0) {
             return observedFluidTexture(
-                    blockStateId,
+                    voxelTypeId,
                     direction,
-                    fluidAmount,
+                    mediumAmount,
                     flowingSurface,
                     overlaySide,
                     "invalidFluidInput",
                     FaceTexture.missing()
             );
         }
-        BlockState state = Block.stateById(blockStateId);
+        BlockState state = Block.stateById(voxelTypeId);
         if (state == null) {
             return observedFluidTexture(
-                    blockStateId,
+                    voxelTypeId,
                     direction,
-                    fluidAmount,
+                    mediumAmount,
                     flowingSurface,
                     overlaySide,
                     "missing:blockStateUnavailable",
@@ -538,25 +538,25 @@ public final class VanillaMaterialExtractor {
             FluidState fluidState = state.getFluidState();
             if (fluidState == null || fluidState.isEmpty()) {
                 return observedFluidTexture(
-                        blockStateId,
+                        voxelTypeId,
                         direction,
-                        fluidAmount,
+                        mediumAmount,
                         flowingSurface,
                         overlaySide,
                         "blockFaceFallback:fluidStateEmpty",
-                        resolveFaceTexture(blockStateId, direction)
+                        resolveFaceTexture(voxelTypeId, direction)
                 );
             }
             FluidModel model = CACHES.materialModelSource.fluidModel(fluidState);
             if (model == null) {
                 return observedFluidTexture(
-                        blockStateId,
+                        voxelTypeId,
                         direction,
-                        fluidAmount,
+                        mediumAmount,
                         flowingSurface,
                         overlaySide,
                         "blockFaceFallback:fluidModelUnavailable",
-                        resolveFaceTexture(blockStateId, direction)
+                        resolveFaceTexture(voxelTypeId, direction)
                 );
             }
             TextureAtlasSprite sprite;
@@ -572,9 +572,9 @@ public final class VanillaMaterialExtractor {
                 materialSource = "flowing";
             }
             return observedFluidTexture(
-                    blockStateId,
+                    voxelTypeId,
                     direction,
-                    fluidAmount,
+                    mediumAmount,
                     flowingSurface,
                     overlaySide,
                     materialSource,
@@ -582,51 +582,51 @@ public final class VanillaMaterialExtractor {
             );
         } catch (RuntimeException | LinkageError ex) {
             MCVulkanRT.LOGGER.warn(
-                    "failed to resolve vanilla fluid texture for blockStateId={}, face={}",
-                    blockStateId,
+                    "failed to resolve vanilla fluid texture for voxelTypeId={}, face={}",
+                    voxelTypeId,
                     direction,
                     ex
             );
             return observedFluidTexture(
-                    blockStateId,
+                    voxelTypeId,
                     direction,
-                    fluidAmount,
+                    mediumAmount,
                     flowingSurface,
                     overlaySide,
                     "blockFaceFallback:" + ex.getClass().getSimpleName(),
-                    resolveFaceTexture(blockStateId, direction)
+                    resolveFaceTexture(voxelTypeId, direction)
             );
         }
     }
 
-    static ModelQuads resolveModelQuads(int blockStateId) {
-        return resolveModelQuads(blockStateId, blockStateId, 0, 0, 0, false);
+    static ModelQuads resolveModelQuads(int voxelTypeId) {
+        return resolveModelQuads(voxelTypeId, voxelTypeId, 0, 0, 0, false);
     }
 
-    static ModelQuads resolveModelQuads(int blockStateId, int worldX, int worldY, int worldZ) {
-        BlockState state = Block.stateById(blockStateId);
-        long modelSeed = modelSeed(blockStateId, state, worldX, worldY, worldZ);
-        return resolveModelQuads(blockStateId, modelSeed, worldX, worldY, worldZ, true);
+    static ModelQuads resolveModelQuads(int voxelTypeId, int worldX, int worldY, int worldZ) {
+        BlockState state = Block.stateById(voxelTypeId);
+        long modelSeed = modelSeed(voxelTypeId, state, worldX, worldY, worldZ);
+        return resolveModelQuads(voxelTypeId, modelSeed, worldX, worldY, worldZ, true);
     }
 
-    private static long modelSeed(int blockStateId, BlockState state, int worldX, int worldY, int worldZ) {
+    private static long modelSeed(int voxelTypeId, BlockState state, int worldX, int worldY, int worldZ) {
         if (state == null) {
-            return blockStateId;
+            return voxelTypeId;
         }
         return state.getSeed(MODEL_SEED_POS.get().set(worldX, worldY, worldZ));
     }
 
     private static ModelQuads resolveModelQuads(
-            int blockStateId,
+            int voxelTypeId,
             long modelSeed,
             int worldX,
             int worldY,
             int worldZ,
             boolean positioned
     ) {
-        if (blockStateId < 0) {
+        if (voxelTypeId < 0) {
             return observedModelQuads(
-                    blockStateId,
+                    voxelTypeId,
                     "invalidBlockStateId",
                     0,
                     0,
@@ -634,10 +634,10 @@ public final class VanillaMaterialExtractor {
                     ModelQuads.generatedFaceFallback()
             );
         }
-        BlockState state = Block.stateById(blockStateId);
+        BlockState state = Block.stateById(voxelTypeId);
         if (state == null) {
             return observedModelQuads(
-                    blockStateId,
+                    voxelTypeId,
                     "generatedFallback:blockStateUnavailable",
                     0,
                     0,
@@ -654,7 +654,7 @@ public final class VanillaMaterialExtractor {
             BlockStateModel model = modelLookup.model();
             if (model == null) {
                 return observedModelQuads(
-                        blockStateId,
+                        voxelTypeId,
                         "generatedFallback:modelUnavailable",
                         0,
                         0,
@@ -664,7 +664,7 @@ public final class VanillaMaterialExtractor {
             }
             SelectedModelPublication publication = positioned
                     ? selectModelPublication(
-                            blockStateId,
+                            voxelTypeId,
                             modelSeed,
                             worldX,
                             worldY,
@@ -675,7 +675,7 @@ public final class VanillaMaterialExtractor {
                             scratch
                     )
                     : resolveModelPublication(
-                            blockStateId,
+                            voxelTypeId,
                             modelSeed,
                             modelLookup.generationIdentity(),
                             model,
@@ -683,9 +683,9 @@ public final class VanillaMaterialExtractor {
                     );
             return publication.modelQuads();
         } catch (RuntimeException | LinkageError ex) {
-            MCVulkanRT.LOGGER.warn("failed to select vanilla model parts for blockStateId={}", blockStateId, ex);
+            MCVulkanRT.LOGGER.warn("failed to select vanilla model parts for voxelTypeId={}", voxelTypeId, ex);
             return observedModelQuads(
-                    blockStateId,
+                    voxelTypeId,
                     "generatedFallback:" + ex.getClass().getSimpleName(),
                     0,
                     0,
@@ -698,7 +698,7 @@ public final class VanillaMaterialExtractor {
     }
 
     private static ModelQuads resolveModelQuads(
-            int blockStateId,
+            int voxelTypeId,
             List<BlockStateModelPart> selectedParts,
             ModelPrimitiveSelectionCache.SelectionKey key
     ) {
@@ -711,7 +711,7 @@ public final class VanillaMaterialExtractor {
         RtMaterialDiagnostics.textureResolutionCacheAccess(
                 "modelQuads",
                 cached != null,
-                blockStateId,
+                voxelTypeId,
                 -1,
                 cacheEntries,
                 cached == null ? -1 : cached.quads().size()
@@ -722,7 +722,7 @@ public final class VanillaMaterialExtractor {
 
         return CACHES.modelQuadResolutions.run(
                 key,
-                () -> resolveAndCacheModelQuads(key, blockStateId, selectedParts)
+                () -> resolveAndCacheModelQuads(key, voxelTypeId, selectedParts)
         );
     }
 
@@ -736,7 +736,7 @@ public final class VanillaMaterialExtractor {
      * into an unbounded material asset namespace.</p>
      */
     private static SelectedModelPublication selectModelPublication(
-            int blockStateId,
+            int voxelTypeId,
             long modelSeed,
             int worldX,
             int worldY,
@@ -749,7 +749,7 @@ public final class VanillaMaterialExtractor {
         while (true) {
             SelectedModelPublication cached = CACHES.positionedModelSelections.find(
                     positionedGeneration,
-                    blockStateId,
+                    voxelTypeId,
                     worldX,
                     worldY,
                     worldZ
@@ -761,7 +761,7 @@ public final class VanillaMaterialExtractor {
                 // The worker captured its model before reload. Finish privately, but never let
                 // that old client generation acquire a slot in the new page publication.
                 return resolveModelPublication(
-                        blockStateId,
+                        voxelTypeId,
                         modelSeed,
                         generationIdentity,
                         model,
@@ -770,7 +770,7 @@ public final class VanillaMaterialExtractor {
             }
             boolean owner = CACHES.positionedModelSelections.beginMiss(
                     positionedGeneration,
-                    blockStateId,
+                    voxelTypeId,
                     worldX,
                     worldY,
                     worldZ
@@ -780,7 +780,7 @@ public final class VanillaMaterialExtractor {
             }
             try {
                 SelectedModelPublication resolved = resolveModelPublication(
-                        blockStateId,
+                        voxelTypeId,
                         modelSeed,
                         generationIdentity,
                         model,
@@ -788,7 +788,7 @@ public final class VanillaMaterialExtractor {
                 );
                 CACHES.positionedModelSelections.publishMiss(
                         positionedGeneration,
-                        blockStateId,
+                        voxelTypeId,
                         worldX,
                         worldY,
                         worldZ,
@@ -798,7 +798,7 @@ public final class VanillaMaterialExtractor {
             } catch (RuntimeException | Error failure) {
                 CACHES.positionedModelSelections.failMiss(
                         positionedGeneration,
-                        blockStateId,
+                        voxelTypeId,
                         worldX,
                         worldY,
                         worldZ
@@ -809,7 +809,7 @@ public final class VanillaMaterialExtractor {
     }
 
     private static SelectedModelPublication resolveModelPublication(
-            int blockStateId,
+            int voxelTypeId,
             long modelSeed,
             Object generationIdentity,
             BlockStateModel model,
@@ -819,7 +819,7 @@ public final class VanillaMaterialExtractor {
         scratch.random.setSeed(modelSeed);
         model.collectParts(scratch.random, scratch.parts);
         ModelPrimitiveSelectionCache.SelectionKey selectionKey =
-                CACHES.modelSelections.resolve(blockStateId, model, scratch.parts);
+                CACHES.modelSelections.resolve(voxelTypeId, model, scratch.parts);
         SelectedModelPublication cached;
         synchronized (LOCK) {
             cached = CACHES.modelPublications.get(selectionKey);
@@ -830,7 +830,7 @@ public final class VanillaMaterialExtractor {
         return CACHES.modelPublicationResolutions.run(
                 selectionKey,
                 () -> resolveAndCacheModelPublication(
-                        blockStateId,
+                        voxelTypeId,
                         generationIdentity,
                         model,
                         scratch.parts,
@@ -840,7 +840,7 @@ public final class VanillaMaterialExtractor {
     }
 
     private static SelectedModelPublication resolveAndCacheModelPublication(
-            int blockStateId,
+            int voxelTypeId,
             Object generationIdentity,
             BlockStateModel model,
             List<BlockStateModelPart> selectedParts,
@@ -852,7 +852,7 @@ public final class VanillaMaterialExtractor {
                 return existing;
             }
         }
-        ModelQuads modelQuads = resolveModelQuads(blockStateId, selectedParts, selectionKey);
+        ModelQuads modelQuads = resolveModelQuads(voxelTypeId, selectedParts, selectionKey);
         FaceTexture particleTexture = faceTextureFromSprite(model.particleMaterial().sprite(), false);
         SelectedModelPublication resolved = new SelectedModelPublication(
                 selectionKey,
@@ -930,7 +930,7 @@ public final class VanillaMaterialExtractor {
 
     private static FaceTexture resolveAndCacheFaceTexture(
             ModelFaceKey key,
-            int blockStateId,
+            int voxelTypeId,
             FaceDirection direction,
             BlockStateModel model,
             List<BlockStateModelPart> selectedParts
@@ -942,7 +942,7 @@ public final class VanillaMaterialExtractor {
             }
         }
         FaceTexture resolved = resolveFaceTextureUncached(
-                blockStateId,
+                voxelTypeId,
                 direction,
                 model,
                 selectedParts
@@ -968,7 +968,7 @@ public final class VanillaMaterialExtractor {
         }
         RtMaterialDiagnostics.textureResolutionCacheStored(
                 "blockFace",
-                blockStateId,
+                voxelTypeId,
                 direction.ordinal(),
                 cacheEntries,
                 resolved.textureId()
@@ -978,7 +978,7 @@ public final class VanillaMaterialExtractor {
 
     private static ModelQuads resolveAndCacheModelQuads(
             ModelPrimitiveSelectionCache.SelectionKey key,
-            int blockStateId,
+            int voxelTypeId,
             List<BlockStateModelPart> selectedParts
     ) {
         synchronized (LOCK) {
@@ -987,7 +987,7 @@ public final class VanillaMaterialExtractor {
                 return existing;
             }
         }
-        ModelQuads resolved = resolveModelQuadsUncached(blockStateId, selectedParts);
+        ModelQuads resolved = resolveModelQuadsUncached(voxelTypeId, selectedParts);
         int clearedEntries = 0;
         int cacheEntries;
         synchronized (LOCK) {
@@ -1009,7 +1009,7 @@ public final class VanillaMaterialExtractor {
         }
         RtMaterialDiagnostics.textureResolutionCacheStored(
                 "modelQuads",
-                blockStateId,
+                voxelTypeId,
                 -1,
                 cacheEntries,
                 resolved.quads().size()
@@ -1063,7 +1063,7 @@ public final class VanillaMaterialExtractor {
     }
 
     private static FaceTexture resolveFaceTextureUncached(
-            int blockStateId,
+            int voxelTypeId,
             FaceDirection direction,
             BlockStateModel model,
             List<BlockStateModelPart> selectedParts
@@ -1075,7 +1075,7 @@ public final class VanillaMaterialExtractor {
             }
             if (quad != null) {
                 return observedBlockFaceTexture(
-                        blockStateId,
+                        voxelTypeId,
                         direction,
                         quad.direction() == toMinecraftDirection(direction)
                                 ? "bakedDirectionalQuad"
@@ -1084,20 +1084,20 @@ public final class VanillaMaterialExtractor {
                 );
             }
             return observedBlockFaceTexture(
-                    blockStateId,
+                    voxelTypeId,
                     direction,
                     "particleFallback",
                     faceTextureFromSprite(model.particleMaterial().sprite(), false)
             );
         } catch (RuntimeException | LinkageError ex) {
             MCVulkanRT.LOGGER.warn(
-                    "failed to resolve vanilla texture for blockStateId={}, face={}",
-                    blockStateId,
+                    "failed to resolve vanilla texture for voxelTypeId={}, face={}",
+                    voxelTypeId,
                     direction,
                     ex
             );
             return observedBlockFaceTexture(
-                    blockStateId,
+                    voxelTypeId,
                     direction,
                     "missing:" + ex.getClass().getSimpleName(),
                     FaceTexture.missing()
@@ -1106,7 +1106,7 @@ public final class VanillaMaterialExtractor {
     }
 
     private static ModelQuads resolveModelQuadsUncached(
-            int blockStateId,
+            int voxelTypeId,
             List<BlockStateModelPart> selectedParts
     ) {
         try {
@@ -1137,7 +1137,7 @@ public final class VanillaMaterialExtractor {
                     quads
             );
             return observedModelQuads(
-                    blockStateId,
+                    voxelTypeId,
                     resolved.usesBakedGeometry() ? "bakedGeometry" : "generatedCubeCompatible",
                     selectedParts.size(),
                     directionalQuads,
@@ -1145,9 +1145,9 @@ public final class VanillaMaterialExtractor {
                     resolved
             );
         } catch (RuntimeException | LinkageError ex) {
-            MCVulkanRT.LOGGER.warn("failed to resolve vanilla model quads for blockStateId={}", blockStateId, ex);
+            MCVulkanRT.LOGGER.warn("failed to resolve vanilla model quads for voxelTypeId={}", voxelTypeId, ex);
             return observedModelQuads(
-                    blockStateId,
+                    voxelTypeId,
                     "generatedFallback:" + ex.getClass().getSimpleName(),
                     0,
                     0,
@@ -1158,13 +1158,13 @@ public final class VanillaMaterialExtractor {
     }
 
     private static FaceTexture observedBlockFaceTexture(
-            int blockStateId,
+            int voxelTypeId,
             FaceDirection direction,
             String source,
             FaceTexture texture
     ) {
         RtMaterialDiagnostics.blockFaceTextureResolved(
-                blockStateId,
+                voxelTypeId,
                 direction.ordinal(),
                 source,
                 texture.textureId(),
@@ -1177,18 +1177,18 @@ public final class VanillaMaterialExtractor {
     }
 
     private static FaceTexture observedFluidTexture(
-            int blockStateId,
+            int voxelTypeId,
             FaceDirection direction,
-            int fluidAmount,
+            int mediumAmount,
             boolean flowingSurface,
             boolean overlaySide,
             String source,
             FaceTexture texture
     ) {
         RtMaterialDiagnostics.fluidTextureResolved(
-                blockStateId,
+                voxelTypeId,
                 direction.ordinal(),
-                fluidAmount,
+                mediumAmount,
                 flowingSurface,
                 overlaySide,
                 source,
@@ -1200,7 +1200,7 @@ public final class VanillaMaterialExtractor {
     }
 
     private static ModelQuads observedModelQuads(
-            int blockStateId,
+            int voxelTypeId,
             String source,
             int partCount,
             int directionalQuads,
@@ -1208,7 +1208,7 @@ public final class VanillaMaterialExtractor {
             ModelQuads modelQuads
     ) {
         RtMaterialDiagnostics.modelQuadsResolved(
-                blockStateId,
+                voxelTypeId,
                 source,
                 partCount,
                 directionalQuads,

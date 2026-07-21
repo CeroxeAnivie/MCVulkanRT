@@ -113,16 +113,28 @@ public final class RtFrameDispatchFlightRecorderSelfTest {
     }
 
     private static void assertProductionWiring() throws Exception {
-        Path pipeline = Path.of(System.getProperty("user.dir"))
-                .resolve("src/main/java/top/ceroxe/mcvulkanrt/renderer/rt/pipeline/RtRayTracingPipeline.java");
-        String source = Files.readString(pipeline, StandardCharsets.UTF_8);
-        for (String requiredEdge : List.of(
-                "RtFrameDispatchFlightRecorder.recordSubmitted(",
-                "RtFrameDispatchFlightRecorder.recordCompleted(",
+        Path sources = Path.of(System.getProperty("user.dir"))
+                .resolve("src/main/java/top/ceroxe/mcvulkanrt/renderer/rt/pipeline");
+        assertProductionEdge(
+                sources.resolve("RtRayTracingPipeline.java"),
+                "RtFrameDispatchFlightRecorder.recordSubmitted("
+        );
+        assertProductionEdge(
+                sources.resolve("RtFrameCompletionPublisher.java"),
+                "RtFrameDispatchFlightRecorder.recordCompleted("
+        );
+        assertProductionEdge(
+                sources.resolve("RtRayTracingPipeline.java"),
                 "RtFrameDispatchFlightRecorder.recordRejected("
-        )) {
-            require(source.contains(requiredEdge), "pipeline is missing production JFR edge " + requiredEdge);
-        }
+        );
+    }
+
+    private static void assertProductionEdge(Path owner, String requiredEdge) throws Exception {
+        String source = Files.readString(owner, StandardCharsets.UTF_8);
+        require(
+                source.contains(requiredEdge),
+                owner.getFileName() + " is missing production JFR edge " + requiredEdge
+        );
     }
 
     private static RendererFrameCausality causality() {

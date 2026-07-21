@@ -299,16 +299,16 @@ public final class SectionOracleRuntimeRecorder {
     }
 
     private static boolean sameFluidFacts(SectionVoxelSnapshot left, SectionVoxelSnapshot right) {
-        return Arrays.equals(left.fluidBlockStateIds(), right.fluidBlockStateIds())
-                && Arrays.equals(left.fluidTypeIds(), right.fluidTypeIds())
-                && Arrays.equals(left.fluidAmounts(), right.fluidAmounts())
+        return Arrays.equals(left.mediumStateIds(), right.mediumStateIds())
+                && Arrays.equals(left.mediumTypeIds(), right.mediumTypeIds())
+                && Arrays.equals(left.mediumAmounts(), right.mediumAmounts())
                 && Arrays.equals(left.fluidFlowX(), right.fluidFlowX())
                 && Arrays.equals(left.fluidFlowZ(), right.fluidFlowZ())
                 && left.hasFluid() == right.hasFluid();
     }
 
     private static boolean sameNonFluidFacts(SectionVoxelSnapshot left, SectionVoxelSnapshot right) {
-        return Arrays.equals(left.blockStateIds(), right.blockStateIds())
+        return Arrays.equals(left.voxelTypeIds(), right.voxelTypeIds())
                 && Arrays.equals(left.mapColors(), right.mapColors())
                 && Arrays.equals(left.blockTintLayer0Colors(), right.blockTintLayer0Colors())
                 && Arrays.equals(left.blockTintLayer1Colors(), right.blockTintLayer1Colors())
@@ -332,7 +332,7 @@ public final class SectionOracleRuntimeRecorder {
     }
 
     private static boolean sameNonLightFacts(SectionVoxelSnapshot left, SectionVoxelSnapshot right) {
-        return Arrays.equals(left.blockStateIds(), right.blockStateIds())
+        return Arrays.equals(left.voxelTypeIds(), right.voxelTypeIds())
                 && sameFluidFacts(left, right)
                 && sameMapColorRgb(left.mapColors(), right.mapColors())
                 && Arrays.equals(left.blockTintLayer0Colors(), right.blockTintLayer0Colors())

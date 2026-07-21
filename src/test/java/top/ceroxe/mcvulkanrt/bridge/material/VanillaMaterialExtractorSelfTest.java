@@ -394,7 +394,7 @@ public final class VanillaMaterialExtractorSelfTest {
 
     private static <V> V resolvePosition(
             PositionedModelSelectionCache<V> cache,
-            int blockStateId,
+            int voxelTypeId,
             int worldX,
             int worldY,
             int worldZ,
@@ -403,7 +403,7 @@ public final class VanillaMaterialExtractorSelfTest {
         return resolvePosition(
                 cache,
                 cache.generation(),
-                blockStateId,
+                voxelTypeId,
                 worldX,
                 worldY,
                 worldZ,
@@ -414,14 +414,14 @@ public final class VanillaMaterialExtractorSelfTest {
     private static <V> V resolvePosition(
             PositionedModelSelectionCache<V> cache,
             long expectedGeneration,
-            int blockStateId,
+            int voxelTypeId,
             int worldX,
             int worldY,
             int worldZ,
             Supplier<? extends V> resolver
     ) {
         while (true) {
-            V cached = cache.find(expectedGeneration, blockStateId, worldX, worldY, worldZ);
+            V cached = cache.find(expectedGeneration, voxelTypeId, worldX, worldY, worldZ);
             if (cached != null) {
                 return cached;
             }
@@ -430,7 +430,7 @@ public final class VanillaMaterialExtractorSelfTest {
             }
             boolean owner = cache.beginMiss(
                     expectedGeneration,
-                    blockStateId,
+                    voxelTypeId,
                     worldX,
                     worldY,
                     worldZ
@@ -442,7 +442,7 @@ public final class VanillaMaterialExtractorSelfTest {
                 V resolved = resolver.get();
                 cache.publishMiss(
                         expectedGeneration,
-                        blockStateId,
+                        voxelTypeId,
                         worldX,
                         worldY,
                         worldZ,
@@ -450,7 +450,7 @@ public final class VanillaMaterialExtractorSelfTest {
                 );
                 return resolved;
             } catch (RuntimeException | Error failure) {
-                cache.failMiss(expectedGeneration, blockStateId, worldX, worldY, worldZ);
+                cache.failMiss(expectedGeneration, voxelTypeId, worldX, worldY, worldZ);
                 throw failure;
             }
         }

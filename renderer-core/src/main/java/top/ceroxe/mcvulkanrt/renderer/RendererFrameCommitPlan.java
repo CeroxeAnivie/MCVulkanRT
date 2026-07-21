@@ -17,7 +17,7 @@ import java.util.Set;
 /**
  * Explicit RT commit contract for one renderer frame.
  *
- * <p>Minecraft's vanilla renderer publishes compiled section meshes through a
+ * <p>host's sourceEngine renderer publishes compiled section meshes through a
  * clear RenderSection lifecycle; UE-style GPUScene/RDG paths similarly turn
  * dirty objects into a bounded upload plan before touching GPU resources. This
  * value object gives the RT backend the same boundary: it says which stable

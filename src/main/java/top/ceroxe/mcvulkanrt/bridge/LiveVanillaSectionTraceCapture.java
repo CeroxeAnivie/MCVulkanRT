@@ -155,7 +155,7 @@ public final class LiveVanillaSectionTraceCapture {
             int localX,
             int localY,
             int localZ,
-            int blockStateId,
+            int voxelTypeId,
             ChunkSectionLayer layer,
             BakedQuad quad,
             QuadInstance instance,
@@ -199,14 +199,14 @@ public final class LiveVanillaSectionTraceCapture {
                     ? SectionTraceSemantics.exactShadeFactors(canonicalColors, 0xffff_ffff)
                     : SectionTraceSemantics.unknownValues(4);
             SectionRenderTrace.Quad raw = new SectionRenderTrace.Quad(
-                    layer.ordinal(), blockStateId, SectionRenderTrace.UNKNOWN, quad.materialInfo().flags(),
+                    layer.ordinal(), voxelTypeId, SectionRenderTrace.UNKNOWN, quad.materialInfo().flags(),
                     positions, normal, atlasUv, rawColors, lightmaps, sourceBlockIndex, faceDirection,
                     tintIndex, shadeFactors, SectionRenderTrace.UNKNOWN, 0,
                     SectionRenderTrace.UNKNOWN, SectionRenderTrace.UNKNOWN, SectionRenderTrace.UNKNOWN,
                     SectionTraceSemantics.unknownValues(4)
             );
             SectionRenderTrace.Quad canonical = new SectionRenderTrace.Quad(
-                    layer.ordinal(), blockStateId, SectionRenderTrace.UNKNOWN, SectionRenderTrace.UNKNOWN,
+                    layer.ordinal(), voxelTypeId, SectionRenderTrace.UNKNOWN, SectionRenderTrace.UNKNOWN,
                     positions, normal, localSpriteUv16(atlasUv, sprite), canonicalColors, lightmaps,
                     sourceBlockIndex, faceDirection,
                     tintIndex, shadeFactors, SectionRenderTrace.UNKNOWN, 0,
@@ -219,13 +219,13 @@ public final class LiveVanillaSectionTraceCapture {
         }
     }
 
-    public static void bindBlockOwner(int localX, int localY, int localZ, int blockStateId) {
+    public static void bindBlockOwner(int localX, int localY, int localZ, int voxelTypeId) {
         Session session = ACTIVE.get();
         if (session == null || session.incompleteReason != null) {
             return;
         }
         session.currentSourceBlockIndex = SectionVoxelSnapshot.localBlockIndex(localX, localY, localZ);
-        session.currentBlockStateId = blockStateId;
+        session.currentBlockStateId = voxelTypeId;
         session.blockOwnerBound = true;
     }
 
@@ -351,11 +351,11 @@ public final class LiveVanillaSectionTraceCapture {
     public static VertexConsumer wrapFluid(
             VertexConsumer delegate,
             BlockPos position,
-            int blockStateId,
+            int voxelTypeId,
             ChunkSectionLayer layer,
             FluidModel model,
-            int fluidTypeId,
-            int fluidAmount,
+            int mediumTypeId,
+            int mediumAmount,
             int fluidFlowX,
             int fluidFlowZ,
             int tintArgb
@@ -371,11 +371,11 @@ public final class LiveVanillaSectionTraceCapture {
                 delegate,
                 session,
                 SectionVoxelSnapshot.localBlockIndex(localX, localY, localZ),
-                blockStateId,
+                voxelTypeId,
                 layer,
                 model,
-                fluidTypeId,
-                fluidAmount,
+                mediumTypeId,
+                mediumAmount,
                 fluidFlowX,
                 fluidFlowZ,
                 tintArgb
@@ -619,10 +619,10 @@ public final class LiveVanillaSectionTraceCapture {
                 QuadOwner owner = layerOwners.get(offset);
                 SectionRenderTrace.Quad semantic = owner.quad;
                 enriched.add(new SectionRenderTrace.Quad(
-                        quad.layer(), semantic.blockStateId(), quad.textureId(), quad.materialFlags(),
+                        quad.layer(), semantic.voxelTypeId(), quad.textureId(), quad.materialFlags(),
                         quad.positions(), quad.normalOct16(), quad.uv0(), quad.colors(), quad.lightmaps(),
                         semantic.sourceBlockIndex(), semantic.faceDirection(),
-                        semantic.tintIndex(), semantic.shadeFactors(), semantic.fluidTypeId(), semantic.fluidAmount(),
+                        semantic.tintIndex(), semantic.shadeFactors(), semantic.mediumTypeId(), semantic.mediumAmount(),
                         semantic.fluidFlowX(), semantic.fluidFlowZ(), semantic.fluidOverlay(), semantic.fluidHeights()
                 ));
             }
@@ -669,11 +669,11 @@ public final class LiveVanillaSectionTraceCapture {
         private final VertexConsumer delegate;
         private final Session session;
         private final int sourceBlockIndex;
-        private final int blockStateId;
+        private final int voxelTypeId;
         private final ChunkSectionLayer layer;
         private final FluidModel model;
-        private final int fluidTypeId;
-        private final int fluidAmount;
+        private final int mediumTypeId;
+        private final int mediumAmount;
         private final int fluidFlowX;
         private final int fluidFlowZ;
         private final int tintArgb;
@@ -687,11 +687,11 @@ public final class LiveVanillaSectionTraceCapture {
                 VertexConsumer delegate,
                 Session session,
                 int sourceBlockIndex,
-                int blockStateId,
+                int voxelTypeId,
                 ChunkSectionLayer layer,
                 FluidModel model,
-                int fluidTypeId,
-                int fluidAmount,
+                int mediumTypeId,
+                int mediumAmount,
                 int fluidFlowX,
                 int fluidFlowZ,
                 int tintArgb
@@ -699,11 +699,11 @@ public final class LiveVanillaSectionTraceCapture {
             this.delegate = Objects.requireNonNull(delegate, "delegate");
             this.session = session;
             this.sourceBlockIndex = sourceBlockIndex;
-            this.blockStateId = blockStateId;
+            this.voxelTypeId = voxelTypeId;
             this.layer = Objects.requireNonNull(layer, "layer");
             this.model = Objects.requireNonNull(model, "model");
-            this.fluidTypeId = fluidTypeId;
-            this.fluidAmount = fluidAmount;
+            this.mediumTypeId = mediumTypeId;
+            this.mediumAmount = mediumAmount;
             this.fluidFlowX = fluidFlowX;
             this.fluidFlowZ = fluidFlowZ;
             this.tintArgb = tintArgb;
@@ -763,17 +763,17 @@ public final class LiveVanillaSectionTraceCapture {
                         && sprite == model.overlayMaterial().sprite() ? 1 : 0;
                 int[] shadeFactors = SectionTraceSemantics.exactShadeFactors(colors, tintArgb);
                 SectionRenderTrace.Quad raw = new SectionRenderTrace.Quad(
-                        layer.ordinal(), blockStateId, SectionRenderTrace.UNKNOWN, SectionRenderTrace.UNKNOWN,
+                        layer.ordinal(), voxelTypeId, SectionRenderTrace.UNKNOWN, SectionRenderTrace.UNKNOWN,
                         fixedPositions, normal, atlasUv, rawColors, lightmaps,
                         sourceBlockIndex, SectionRenderTrace.UNKNOWN,
-                        SectionRenderTrace.UNKNOWN, shadeFactors, fluidTypeId, fluidAmount,
+                        SectionRenderTrace.UNKNOWN, shadeFactors, mediumTypeId, mediumAmount,
                         fluidFlowX, fluidFlowZ, overlay, heights
                 );
                 SectionRenderTrace.Quad canonical = new SectionRenderTrace.Quad(
-                        layer.ordinal(), blockStateId, SectionRenderTrace.UNKNOWN, SectionRenderTrace.UNKNOWN,
+                        layer.ordinal(), voxelTypeId, SectionRenderTrace.UNKNOWN, SectionRenderTrace.UNKNOWN,
                         fixedPositions, normal, localSpriteUv16(atlasUv, sprite), colors, lightmaps,
                         sourceBlockIndex, SectionRenderTrace.UNKNOWN,
-                        SectionRenderTrace.UNKNOWN, shadeFactors, fluidTypeId, fluidAmount,
+                        SectionRenderTrace.UNKNOWN, shadeFactors, mediumTypeId, mediumAmount,
                         fluidFlowX, fluidFlowZ, overlay, heights
                 );
                 session.add(new OwnedQuad(raw, canonical));

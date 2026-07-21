@@ -50,17 +50,17 @@ final class PositionedModelSelectionCache<V> {
     }
 
     V find(
-            int blockStateId,
+            int voxelTypeId,
             int worldX,
             int worldY,
             int worldZ
     ) {
-        return find(generation(), blockStateId, worldX, worldY, worldZ);
+        return find(generation(), voxelTypeId, worldX, worldY, worldZ);
     }
 
     V find(
             long expectedGeneration,
-            int blockStateId,
+            int voxelTypeId,
             int worldX,
             int worldY,
             int worldZ
@@ -72,12 +72,12 @@ final class PositionedModelSelectionCache<V> {
             return null;
         }
         Page<V> page = generation.findPage(packedSection(worldX, worldY, worldZ));
-        return page == null ? null : page.find(blockIndex(worldX, worldY, worldZ), blockStateId);
+        return page == null ? null : page.find(blockIndex(worldX, worldY, worldZ), voxelTypeId);
     }
 
     boolean beginMiss(
             long expectedGeneration,
-            int blockStateId,
+            int voxelTypeId,
             int worldX,
             int worldY,
             int worldZ
@@ -87,12 +87,12 @@ final class PositionedModelSelectionCache<V> {
             return false;
         }
         return generation.page(packedSection(worldX, worldY, worldZ))
-                .beginMiss(blockIndex(worldX, worldY, worldZ), blockStateId);
+                .beginMiss(blockIndex(worldX, worldY, worldZ), voxelTypeId);
     }
 
     void publishMiss(
             long expectedGeneration,
-            int blockStateId,
+            int voxelTypeId,
             int worldX,
             int worldY,
             int worldZ,
@@ -105,13 +105,13 @@ final class PositionedModelSelectionCache<V> {
         }
         Page<V> page = generation.findPage(packedSection(worldX, worldY, worldZ));
         if (page != null) {
-            page.publish(blockIndex(worldX, worldY, worldZ), blockStateId, publication);
+            page.publish(blockIndex(worldX, worldY, worldZ), voxelTypeId, publication);
         }
     }
 
     void failMiss(
             long expectedGeneration,
-            int blockStateId,
+            int voxelTypeId,
             int worldX,
             int worldY,
             int worldZ
@@ -122,7 +122,7 @@ final class PositionedModelSelectionCache<V> {
         }
         Page<V> page = generation.findPage(packedSection(worldX, worldY, worldZ));
         if (page != null) {
-            page.fail(blockIndex(worldX, worldY, worldZ), blockStateId);
+            page.fail(blockIndex(worldX, worldY, worldZ), voxelTypeId);
         }
     }
 
@@ -330,7 +330,7 @@ final class PositionedModelSelectionCache<V> {
             this.tiles = new Tile[TILES_PER_SECTION];
         }
 
-        private V find(int blockIndex, int blockStateId) {
+        private V find(int blockIndex, int voxelTypeId) {
             int tileIndex = blockIndex / SLOTS_PER_TILE;
             int slotIndex = blockIndex % SLOTS_PER_TILE;
             synchronized (this) {
@@ -339,13 +339,13 @@ final class PositionedModelSelectionCache<V> {
                     return null;
                 }
                 Object current = tile.values[slotIndex];
-                if (current != null && tile.blockStateIds[slotIndex] == blockStateId) {
+                if (current != null && tile.voxelTypeIds[slotIndex] == voxelTypeId) {
                     if (current == RESOLVING) {
                         generation.owner.sharedMisses.increment();
-                        awaitResolution(tile, slotIndex, blockStateId);
+                        awaitResolution(tile, slotIndex, voxelTypeId);
                         current = tile.values[slotIndex];
                         if (current == null || current == RESOLVING
-                                || tile.blockStateIds[slotIndex] != blockStateId) {
+                                || tile.voxelTypeIds[slotIndex] != voxelTypeId) {
                             return null;
                         }
                     } else {
@@ -360,7 +360,7 @@ final class PositionedModelSelectionCache<V> {
             }
         }
 
-        private synchronized boolean beginMiss(int blockIndex, int blockStateId) {
+        private synchronized boolean beginMiss(int blockIndex, int voxelTypeId) {
             int tileIndex = blockIndex / SLOTS_PER_TILE;
             int slotIndex = blockIndex % SLOTS_PER_TILE;
             Tile<V> tile = tiles[tileIndex];
@@ -369,10 +369,10 @@ final class PositionedModelSelectionCache<V> {
                 tiles[tileIndex] = tile;
             }
             Object current = tile.values[slotIndex];
-            if (current != null && tile.blockStateIds[slotIndex] == blockStateId) {
+            if (current != null && tile.voxelTypeIds[slotIndex] == voxelTypeId) {
                 if (current == RESOLVING) {
                     generation.owner.sharedMisses.increment();
-                    awaitResolution(tile, slotIndex, blockStateId);
+                    awaitResolution(tile, slotIndex, voxelTypeId);
                 }
                 return false;
             }
@@ -389,32 +389,32 @@ final class PositionedModelSelectionCache<V> {
                     notifyAll();
                 }
             }
-            tile.blockStateIds[slotIndex] = blockStateId;
+            tile.voxelTypeIds[slotIndex] = voxelTypeId;
             tile.values[slotIndex] = RESOLVING;
             return true;
         }
 
-        private synchronized void publish(int blockIndex, int blockStateId, V value) {
+        private synchronized void publish(int blockIndex, int voxelTypeId, V value) {
             int tileIndex = blockIndex / SLOTS_PER_TILE;
             int slotIndex = blockIndex % SLOTS_PER_TILE;
             Tile<V> tile = tiles[tileIndex];
             if (tile != null && tile.values[slotIndex] == RESOLVING
-                    && tile.blockStateIds[slotIndex] == blockStateId) {
+                    && tile.voxelTypeIds[slotIndex] == voxelTypeId) {
                 tile.values[slotIndex] = value;
                 notifyAll();
             }
         }
 
-        private synchronized void fail(int blockIndex, int blockStateId) {
+        private synchronized void fail(int blockIndex, int voxelTypeId) {
             int tileIndex = blockIndex / SLOTS_PER_TILE;
             int slotIndex = blockIndex % SLOTS_PER_TILE;
             Tile<V> tile = tiles[tileIndex];
             if (tile == null || tile.values[slotIndex] != RESOLVING
-                    || tile.blockStateIds[slotIndex] != blockStateId) {
+                    || tile.voxelTypeIds[slotIndex] != voxelTypeId) {
                 return;
             }
             tile.values[slotIndex] = null;
-            tile.blockStateIds[slotIndex] = 0;
+            tile.voxelTypeIds[slotIndex] = 0;
             occupancy--;
             if (resident) {
                 generation.positionCount.decrementAndGet();
@@ -422,10 +422,10 @@ final class PositionedModelSelectionCache<V> {
             notifyAll();
         }
 
-        private void awaitResolution(Tile<V> tile, int slotIndex, int blockStateId) {
+        private void awaitResolution(Tile<V> tile, int slotIndex, int voxelTypeId) {
             boolean interrupted = false;
             while (tile.values[slotIndex] == RESOLVING
-                    && tile.blockStateIds[slotIndex] == blockStateId) {
+                    && tile.voxelTypeIds[slotIndex] == voxelTypeId) {
                 try {
                     wait();
                 } catch (InterruptedException ex) {
@@ -452,7 +452,7 @@ final class PositionedModelSelectionCache<V> {
                         continue;
                     }
                     tile.values[slotIndex] = null;
-                    tile.blockStateIds[slotIndex] = 0;
+                    tile.voxelTypeIds[slotIndex] = 0;
                     occupancy--;
                     changed = true;
                 }
@@ -478,7 +478,7 @@ final class PositionedModelSelectionCache<V> {
     }
 
     private static final class Tile<V> {
-        private final int[] blockStateIds = new int[SLOTS_PER_TILE];
+        private final int[] voxelTypeIds = new int[SLOTS_PER_TILE];
         private final Object[] values = new Object[SLOTS_PER_TILE];
     }
 

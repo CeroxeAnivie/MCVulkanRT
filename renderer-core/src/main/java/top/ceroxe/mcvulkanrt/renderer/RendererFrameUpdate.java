@@ -17,7 +17,7 @@ import java.util.Set;
  * 帧末 renderer update loop 给 RTCore 的窄输入。
  *
  * <p>RTCore 只能消费这个不可变结果，不能回头读取 hook pending set，也不能持有
- * Minecraft chunk/block 对象。后续 BLAS/TLAS builder 会从这里拿本帧新增 mesh 和
+ * host chunk/block 对象。后续 BLAS/TLAS builder 会从这里拿本帧新增 mesh 和
  * removed section key。</p>
  */
 public record RendererFrameUpdate(

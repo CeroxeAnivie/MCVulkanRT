@@ -21,9 +21,25 @@ public final class RtSectionAsyncBuildInventorySelfTest {
 
     public static void main(String[] arguments) {
         boundsProductionRecordingParallelism();
+        protectsForegroundSubmissionBoundary();
         queuedRecordingLifecycleIsAtomic();
         rejectedRecordingNeverPublishesOwnership();
         System.out.println("RtSectionAsyncBuildInventorySelfTest passed");
+    }
+
+    private static void protectsForegroundSubmissionBoundary() {
+        require(!RtSectionAsyncSubmissionSelector.shouldSubmit(false, true, true, 0),
+                "background recording bypassed an incomplete first-front gate");
+        require(RtSectionAsyncSubmissionSelector.shouldSubmit(false, true, true, 1),
+                "foreground recording was blocked while the first front was incomplete");
+        require(RtSectionAsyncSubmissionSelector.shouldSubmit(true, false, false, 0),
+                "stable authoritative view did not admit background recording work");
+        try {
+            RtSectionAsyncSubmissionSelector.shouldSubmit(true, false, false, -1);
+            throw new AssertionError("negative foreground membership was accepted by submission policy");
+        } catch (IllegalArgumentException expected) {
+            // Invalid membership must fail before any recording state is inspected.
+        }
     }
 
     private static void boundsProductionRecordingParallelism() {

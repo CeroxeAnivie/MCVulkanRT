@@ -1154,10 +1154,10 @@ public final class RtNativeMaskedMaterialStressSelfTest {
         );
     }
 
-    private static SectionVoxelSnapshot filledSection(SectionKey key, int blockStateId) {
+    private static SectionVoxelSnapshot filledSection(SectionKey key, int voxelTypeId) {
         int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        Arrays.fill(ids, blockStateId);
+        Arrays.fill(ids, voxelTypeId);
         return new SectionVoxelSnapshot(key, ids, fluids, false, false);
     }
 
@@ -1533,8 +1533,8 @@ public final class RtNativeMaskedMaterialStressSelfTest {
         private final SectionKey key;
         private final List<Short> positions = new ArrayList<>();
         private final List<Integer> indices = new ArrayList<>();
-        private final List<Integer> blockStateIds = new ArrayList<>();
-        private final List<Byte> fluidAmounts = new ArrayList<>();
+        private final List<Integer> voxelTypeIds = new ArrayList<>();
+        private final List<Byte> mediumAmounts = new ArrayList<>();
         private final List<Byte> directions = new ArrayList<>();
         private final List<Integer> mapColors = new ArrayList<>();
         private final List<Byte> lightEmissions = new ArrayList<>();
@@ -1604,8 +1604,8 @@ public final class RtNativeMaskedMaterialStressSelfTest {
             indices.add(firstVertex);
             indices.add(firstVertex + 2);
             indices.add(firstVertex + 3);
-            blockStateIds.add(BLOCK_STATE_ID);
-            fluidAmounts.add((byte) 0);
+            voxelTypeIds.add(BLOCK_STATE_ID);
+            mediumAmounts.add((byte) 0);
             directions.add((byte) direction.ordinal());
             mapColors.add(mapColor);
             lightEmissions.add((byte) 0);
@@ -1626,15 +1626,15 @@ public final class RtNativeMaskedMaterialStressSelfTest {
         }
 
         private SectionTriangleMesh build() {
-            int faceCount = blockStateIds.size();
+            int faceCount = voxelTypeIds.size();
             require(positions.size() == faceCount * VERTICES_PER_FACE * 3, "masked mesh vertex count mismatch");
             require(indices.size() == faceCount * INDICES_PER_FACE, "masked mesh index count mismatch");
             return new SectionTriangleMesh(
                     key,
                     shorts(positions),
                     ints(indices),
-                    ints(blockStateIds),
-                    bytes(fluidAmounts),
+                    ints(voxelTypeIds),
+                    bytes(mediumAmounts),
                     bytes(directions),
                     ints(mapColors),
                     bytes(lightEmissions),

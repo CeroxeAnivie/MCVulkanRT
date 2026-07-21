@@ -63,7 +63,7 @@ public final class RtWorldSceneConvergencePolicySelfTest {
                 new RendererUpdateLoop.BacklogSnapshot(8, 0, 2, 0, 4, 4, 32, 16, 384, 64, 128, 0L);
 
         require(
-                VulkanRtDeviceContext.shouldForceWorldTlasForTerrainMutation(
+                RtInteractiveTerrainUpdatePolicy.shouldForceWorldTlasForTerrainMutation(
                         true,
                         true,
                         false,
@@ -73,7 +73,7 @@ public final class RtWorldSceneConvergencePolicySelfTest {
                 "an isolated nearby block edit must request an urgent terrain generation"
         );
         require(
-                VulkanRtDeviceContext.shouldForceWorldTlasForTerrainMutation(
+                RtInteractiveTerrainUpdatePolicy.shouldForceWorldTlasForTerrainMutation(
                         true,
                         false,
                         false,
@@ -83,7 +83,7 @@ public final class RtWorldSceneConvergencePolicySelfTest {
                 "an isolated section removal must urgently contract the terrain TLAS"
         );
         require(
-                VulkanRtDeviceContext.shouldForceWorldTlasForTerrainMutation(
+                RtInteractiveTerrainUpdatePolicy.shouldForceWorldTlasForTerrainMutation(
                         true,
                         true,
                         true,
@@ -93,7 +93,7 @@ public final class RtWorldSceneConvergencePolicySelfTest {
                 "an exact interactive mutation fence must retain urgency even when the batch also carries streaming"
         );
         require(
-                !VulkanRtDeviceContext.shouldForceWorldTlasForTerrainMutation(
+                !RtInteractiveTerrainUpdatePolicy.shouldForceWorldTlasForTerrainMutation(
                         true,
                         false,
                         false,

@@ -118,7 +118,7 @@ final class RendererObservationController {
         updateLoop.submitDynamicEnvironmentState(state);
     }
     void onDynamicSceneClear() { updateLoop.clearDynamicScene(); }
-    void onVanillaLightmapState(VanillaLightmapState state) { updateLoop.updateVanillaLightmapState(state); }
+    void onLightmapPayload(LightmapPayload payload) { updateLoop.updateLightmapPayload(payload); }
 
     void onLevelRendererEnd(RenderTarget target, boolean vanillaWorldFrameGraphExecuted) {
         diagnostics.observeLevelRendererTarget(target);

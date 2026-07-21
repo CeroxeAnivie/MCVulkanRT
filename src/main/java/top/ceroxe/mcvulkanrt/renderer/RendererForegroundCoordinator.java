@@ -200,7 +200,7 @@ final class RendererForegroundCoordinator {
 
         List<SectionKey> stableCoverageKeys = coverageDecision.coverage();
         RendererViewState previous = publicationState.latestRendererView();
-        RendererViewState candidate = RendererViewState.minecraft(
+        RendererViewState candidate = RendererViewState.host(
                 previous.revision(),
                 updateLoop.latestFrameState(),
                 coverageDecision.membership()
@@ -214,7 +214,7 @@ final class RendererForegroundCoordinator {
                 || previous.cameraSectionY() != candidate.cameraSectionY()
                 || previous.cameraSectionZ() != candidate.cameraSectionZ()
                 || !previous.visibleSectionKeys().equals(candidate.visibleSectionKeys())) {
-            publicationState.publishRendererView(RendererViewState.minecraft(
+            publicationState.publishRendererView(RendererViewState.host(
                     publicationState.nextRendererViewRevision(),
                     updateLoop.latestFrameState(),
                     candidate.visibleSectionMembership()

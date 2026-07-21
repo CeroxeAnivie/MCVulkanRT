@@ -13,7 +13,7 @@ import java.util.Objects;
  * <p>Unlike a generic object stream this protocol has no caller-controlled
  * allocation sizes: every array has the fixed section or boundary cardinality.
  * It is therefore suitable for a runtime capture process to hand an immutable
- * snapshot to the isolated vanilla Oracle JVM.</p>
+ * snapshot to the isolated sourceEngine Oracle JVM.</p>
  */
 public final class SectionVoxelSnapshotCodec {
     private static final int MAGIC = 0x4D435653; // MCVS
@@ -31,10 +31,10 @@ public final class SectionVoxelSnapshotCodec {
         data.writeInt(snapshot.key().x());
         data.writeInt(snapshot.key().y());
         data.writeInt(snapshot.key().z());
-        writeInts(data, snapshot.blockStateIds());
-        writeInts(data, snapshot.fluidBlockStateIds());
-        writeInts(data, snapshot.fluidTypeIds());
-        writeBytes(data, snapshot.fluidAmounts());
+        writeInts(data, snapshot.voxelTypeIds());
+        writeInts(data, snapshot.mediumStateIds());
+        writeInts(data, snapshot.mediumTypeIds());
+        writeBytes(data, snapshot.mediumAmounts());
         writeBytes(data, snapshot.fluidFlowX());
         writeBytes(data, snapshot.fluidFlowZ());
         writeInts(data, snapshot.mapColors());
@@ -64,9 +64,9 @@ public final class SectionVoxelSnapshotCodec {
         SectionKey key = new SectionKey(data.readInt(), data.readInt(), data.readInt());
         int count = SectionVoxelSnapshot.BLOCKS_PER_SECTION;
         int[] blockStates = readInts(data, count);
-        int[] fluidBlockStates = readInts(data, count);
-        int[] fluidTypes = readInts(data, count);
-        byte[] fluidAmounts = readBytes(data, count);
+        int[] fluidVoxelStates = readInts(data, count);
+        int[] mediumTypes = readInts(data, count);
+        byte[] mediumAmounts = readBytes(data, count);
         byte[] fluidFlowX = readBytes(data, count);
         byte[] fluidFlowZ = readBytes(data, count);
         int[] mapColors = readInts(data, count);
@@ -81,23 +81,23 @@ public final class SectionVoxelSnapshotCodec {
         boolean onlyAir = data.readBoolean();
         boolean hasFluid = data.readBoolean();
         SectionBoundarySnapshot boundary = data.readBoolean() ? readBoundary(data) : null;
-        return new SectionVoxelSnapshot(key, blockStates, fluidBlockStates, fluidTypes,
-                fluidAmounts, fluidFlowX, fluidFlowZ, mapColors, tint0, tint1, tint2, tint3,
+        return new SectionVoxelSnapshot(key, blockStates, fluidVoxelStates, mediumTypes,
+                mediumAmounts, fluidFlowX, fluidFlowZ, mapColors, tint0, tint1, tint2, tint3,
                 fluidMapColors, emissions, materialFlags, shades, onlyAir, hasFluid, boundary);
     }
 
     private static void writeBoundary(DataOutputStream data, SectionBoundarySnapshot boundary) throws IOException {
         int geometryCount = SectionBoundarySnapshot.geometrySampleCount();
         int[] blockStates = new int[geometryCount];
-        int[] fluidBlockStates = new int[geometryCount];
-        int[] fluidTypes = new int[geometryCount];
-        byte[] fluidAmounts = new byte[geometryCount];
+        int[] fluidVoxelStates = new int[geometryCount];
+        int[] mediumTypes = new int[geometryCount];
+        byte[] mediumAmounts = new byte[geometryCount];
         byte[] geometryFlags = new byte[geometryCount];
         forEachGeometry((x, y, z, index) -> {
-            blockStates[index] = boundary.blockStateIdAt(x, y, z);
-            fluidBlockStates[index] = boundary.fluidBlockStateIdAt(x, y, z);
-            fluidTypes[index] = boundary.fluidTypeIdAt(x, y, z);
-            fluidAmounts[index] = (byte) boundary.fluidAmountAt(x, y, z);
+            blockStates[index] = boundary.voxelTypeIdAt(x, y, z);
+            fluidVoxelStates[index] = boundary.mediumStateIdAt(x, y, z);
+            mediumTypes[index] = boundary.mediumTypeIdAt(x, y, z);
+            mediumAmounts[index] = (byte) boundary.mediumAmountAt(x, y, z);
             geometryFlags[index] = (byte) boundary.geometryMaterialFlagsAt(x, y, z);
         });
         int lightCount = SectionBoundarySnapshot.lightSampleCount();
@@ -111,24 +111,24 @@ public final class SectionVoxelSnapshotCodec {
             lightFlags[index] = (byte) boundary.lightMaterialFlagsAt(x, y, z);
             shades[index] = (byte) boundary.shadeBrightnessAt(x, y, z);
         });
-        writeInts(data, blockStates); writeInts(data, fluidBlockStates); writeInts(data, fluidTypes);
-        writeBytes(data, fluidAmounts); writeBytes(data, geometryFlags);
+        writeInts(data, blockStates); writeInts(data, fluidVoxelStates); writeInts(data, mediumTypes);
+        writeBytes(data, mediumAmounts); writeBytes(data, geometryFlags);
         writeInts(data, mapColors); writeBytes(data, emissions); writeBytes(data, lightFlags); writeBytes(data, shades);
     }
 
     private static SectionBoundarySnapshot readBoundary(DataInputStream data) throws IOException {
         int geometryCount = SectionBoundarySnapshot.geometrySampleCount();
         int[] blockStates = readInts(data, geometryCount);
-        int[] fluidBlockStates = readInts(data, geometryCount);
-        int[] fluidTypes = readInts(data, geometryCount);
-        byte[] fluidAmounts = readBytes(data, geometryCount);
+        int[] fluidVoxelStates = readInts(data, geometryCount);
+        int[] mediumTypes = readInts(data, geometryCount);
+        byte[] mediumAmounts = readBytes(data, geometryCount);
         byte[] geometryFlags = readBytes(data, geometryCount);
         int lightCount = SectionBoundarySnapshot.lightSampleCount();
         int[] mapColors = readInts(data, lightCount);
         byte[] emissions = readBytes(data, lightCount);
         byte[] lightFlags = readBytes(data, lightCount);
         byte[] shades = readBytes(data, lightCount);
-        return new SectionBoundarySnapshot(blockStates, fluidBlockStates, fluidTypes, fluidAmounts,
+        return new SectionBoundarySnapshot(blockStates, fluidVoxelStates, mediumTypes, mediumAmounts,
                 geometryFlags, mapColors, emissions, lightFlags, shades);
     }
 

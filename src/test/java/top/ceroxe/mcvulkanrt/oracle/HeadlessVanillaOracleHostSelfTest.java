@@ -228,11 +228,11 @@ public final class HeadlessVanillaOracleHostSelfTest {
         boolean fluid = !state.getFluidState().isEmpty();
         int[] fluidStates = new int[count];
         int[] fluidTypes = new int[count];
-        byte[] fluidAmounts = new byte[count];
+        byte[] mediumAmounts = new byte[count];
         if (fluid) {
             fluidStates[index] = Block.getId(state);
             fluidTypes[index] = Block.getId(state);
-            fluidAmounts[index] = 8;
+            mediumAmounts[index] = 8;
         }
         int[] mapColors = new int[count];
         mapColors[index] = SectionVoxelSnapshot.packMapColorAndLight(0, 15, 0);
@@ -249,7 +249,7 @@ public final class HeadlessVanillaOracleHostSelfTest {
                 states,
                 fluidStates,
                 fluidTypes,
-                fluidAmounts,
+                mediumAmounts,
                 new byte[count],
                 new byte[count],
                 mapColors,

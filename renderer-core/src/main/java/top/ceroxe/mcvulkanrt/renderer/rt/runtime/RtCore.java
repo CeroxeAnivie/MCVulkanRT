@@ -101,7 +101,7 @@ public interface RtCore extends AutoCloseable {
         return SectionGenerationState.unavailable(Objects.requireNonNull(key, "key"));
     }
 
-    /** On-demand aggregate for every model primitive currently owned by one vanilla entity. */
+    /** On-demand aggregate for every model primitive currently owned by one sourceEngine entity. */
     default DynamicEntityGenerationState dynamicEntityGenerationState(long entityId) {
         return DynamicEntityGenerationState.unavailable(entityId);
     }
@@ -122,9 +122,9 @@ public interface RtCore extends AutoCloseable {
 
     RtSceneReadiness sceneReadiness();
 
-    OpenGlExternalMemoryInteropProbe probeOpenGlExternalMemoryInterop();
+    ExternalMemoryInteropProbe probeExternalMemoryInterop();
 
-    OpenGlExternalSemaphoreInteropProbe probeOpenGlExternalSemaphoreInterop();
+    ExternalSemaphoreInteropProbe probeExternalSemaphoreInterop();
 
     State state();
 
@@ -502,7 +502,6 @@ public interface RtCore extends AutoCloseable {
             int width,
             int height,
             int vulkanFormat,
-            int glInternalFormat,
             long vulkanImage,
             long vulkanMemory,
             long allocationSize,
@@ -559,7 +558,6 @@ public interface RtCore extends AutoCloseable {
             return "sharedFrameImage{seq=" + frameStateSequence
                     + ", extent=" + width + "x" + height
                     + ", vulkanFormat=" + vulkanFormat
-                    + ", glInternalFormat=0x" + Integer.toHexString(glInternalFormat)
                     + ", vulkanImage=0x" + Long.toHexString(vulkanImage)
                     + ", vulkanMemory=0x" + Long.toHexString(vulkanMemory)
                     + ", allocationSize=" + allocationSize
@@ -1077,33 +1075,26 @@ public interface RtCore extends AutoCloseable {
         }
     }
 
-    record OpenGlExternalMemoryInteropProbe(
+    record ExternalMemoryInteropProbe(
             boolean attempted,
             boolean successful,
             int width,
             int height,
             int vulkanFormat,
-            int glInternalFormat,
             long allocationSize,
             int memoryTypeIndex,
             boolean dedicatedAllocation,
-            boolean memoryObjectCreated,
-            boolean memoryImported,
             boolean win32HandleClosed,
-            boolean textureCreated,
-            boolean textureStorageCreated,
-            int glError,
             String reason
     ) {
-        public OpenGlExternalMemoryInteropProbe {
+        public ExternalMemoryInteropProbe {
             reason = reason == null ? "" : reason;
         }
 
-        public static OpenGlExternalMemoryInteropProbe skipped(String reason) {
-            return new OpenGlExternalMemoryInteropProbe(
+        public static ExternalMemoryInteropProbe skipped(String reason) {
+            return new ExternalMemoryInteropProbe(
                     false,
                     false,
-                    0,
                     0,
                     0,
                     0,
@@ -1111,168 +1102,126 @@ public interface RtCore extends AutoCloseable {
                     -1,
                     false,
                     false,
-                    false,
-                    false,
-                    false,
-                    false,
-                    0,
                     reason
             );
         }
 
-        public static OpenGlExternalMemoryInteropProbe failed(
+        public static ExternalMemoryInteropProbe failed(
                 String reason,
                 int width,
                 int height,
                 int vulkanFormat,
-                int glInternalFormat,
                 long allocationSize,
                 int memoryTypeIndex,
                 boolean dedicatedAllocation,
-                boolean memoryObjectCreated,
-                boolean memoryImported,
-                boolean win32HandleClosed,
-                boolean textureCreated,
-                boolean textureStorageCreated,
-                int glError
+                boolean win32HandleClosed
         ) {
-            return new OpenGlExternalMemoryInteropProbe(
+            return new ExternalMemoryInteropProbe(
                     true,
                     false,
                     width,
                     height,
                     vulkanFormat,
-                    glInternalFormat,
                     allocationSize,
                     memoryTypeIndex,
                     dedicatedAllocation,
-                    memoryObjectCreated,
-                    memoryImported,
                     win32HandleClosed,
-                    textureCreated,
-                    textureStorageCreated,
-                    glError,
                     reason
             );
         }
 
-        public static OpenGlExternalMemoryInteropProbe success(
+        public static ExternalMemoryInteropProbe success(
                 int width,
                 int height,
                 int vulkanFormat,
-                int glInternalFormat,
                 long allocationSize,
                 int memoryTypeIndex,
                 boolean dedicatedAllocation
         ) {
-            return new OpenGlExternalMemoryInteropProbe(
+            return new ExternalMemoryInteropProbe(
                     true,
                     true,
                     width,
                     height,
                     vulkanFormat,
-                    glInternalFormat,
                     allocationSize,
                     memoryTypeIndex,
                     dedicatedAllocation,
                     true,
-                    true,
-                    true,
-                    true,
-                    true,
-                    0,
                     "ready"
             );
         }
 
         public String asLogFragment() {
-            return "openGlExternalMemoryInteropProbe{attempted=" + attempted
+            return "externalMemoryInteropProbe{attempted=" + attempted
                     + ", successful=" + successful
                     + ", extent=" + width + "x" + height
                     + ", vulkanFormat=" + vulkanFormat
-                    + ", glInternalFormat=0x" + Integer.toHexString(glInternalFormat)
                     + ", allocationSize=" + allocationSize
                     + ", memoryTypeIndex=" + memoryTypeIndex
                     + ", dedicatedAllocation=" + dedicatedAllocation
-                    + ", memoryObjectCreated=" + memoryObjectCreated
-                    + ", memoryImported=" + memoryImported
                     + ", win32HandleClosed=" + win32HandleClosed
-                    + ", textureCreated=" + textureCreated
-                    + ", textureStorageCreated=" + textureStorageCreated
-                    + ", glError=0x" + Integer.toHexString(glError)
                     + ", reason=" + reason
                     + "}";
         }
     }
 
-    record OpenGlExternalSemaphoreInteropProbe(
+    record ExternalSemaphoreInteropProbe(
             boolean attempted,
             boolean successful,
             int handleType,
             boolean semaphoreCreated,
-            boolean semaphoreImported,
             boolean win32HandleClosed,
-            int glError,
             String reason
     ) {
-        public OpenGlExternalSemaphoreInteropProbe {
+        public ExternalSemaphoreInteropProbe {
             reason = reason == null ? "" : reason;
         }
 
-        public static OpenGlExternalSemaphoreInteropProbe skipped(String reason) {
-            return new OpenGlExternalSemaphoreInteropProbe(
+        public static ExternalSemaphoreInteropProbe skipped(String reason) {
+            return new ExternalSemaphoreInteropProbe(
                     false,
                     false,
                     0,
                     false,
                     false,
-                    false,
-                    0,
                     reason
             );
         }
 
-        public static OpenGlExternalSemaphoreInteropProbe failed(
+        public static ExternalSemaphoreInteropProbe failed(
                 String reason,
                 int handleType,
                 boolean semaphoreCreated,
-                boolean semaphoreImported,
-                boolean win32HandleClosed,
-                int glError
+                boolean win32HandleClosed
         ) {
-            return new OpenGlExternalSemaphoreInteropProbe(
+            return new ExternalSemaphoreInteropProbe(
                     true,
                     false,
                     handleType,
                     semaphoreCreated,
-                    semaphoreImported,
                     win32HandleClosed,
-                    glError,
                     reason
             );
         }
 
-        public static OpenGlExternalSemaphoreInteropProbe success(int handleType) {
-            return new OpenGlExternalSemaphoreInteropProbe(
+        public static ExternalSemaphoreInteropProbe success(int handleType) {
+            return new ExternalSemaphoreInteropProbe(
                     true,
                     true,
                     handleType,
                     true,
                     true,
-                    true,
-                    0,
                     "ready"
             );
         }
 
         public String asLogFragment() {
-            return "openGlExternalSemaphoreInteropProbe{attempted=" + attempted
+            return "externalSemaphoreInteropProbe{attempted=" + attempted
                     + ", successful=" + successful
                     + ", handleType=0x" + Integer.toHexString(handleType)
                     + ", semaphoreCreated=" + semaphoreCreated
-                    + ", semaphoreImported=" + semaphoreImported
                     + ", win32HandleClosed=" + win32HandleClosed
-                    + ", glError=0x" + Integer.toHexString(glError)
                     + ", reason=" + reason
                     + "}";
         }

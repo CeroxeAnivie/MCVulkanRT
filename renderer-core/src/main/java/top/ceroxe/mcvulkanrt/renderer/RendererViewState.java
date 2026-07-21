@@ -9,7 +9,7 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * Immutable renderer view produced by Minecraft's completed section-visibility pass.
+ * Immutable renderer view produced by host's completed section-visibility pass.
  *
  * <p>The resident RT scene and the active RT view deliberately have different
  * lifetimes. Section BLASes and material slots remain persistent, while this
@@ -170,25 +170,25 @@ public final class RendererViewState {
         return ALL_RESIDENT;
     }
 
-    public static RendererViewState minecraft(long revision, List<SectionKey> visibleSectionKeys) {
+    public static RendererViewState host(long revision, List<SectionKey> visibleSectionKeys) {
         return new RendererViewState(revision, true, false, 0, 0, 0, visibleSectionKeys);
     }
 
-    public static RendererViewState minecraft(
+    public static RendererViewState host(
             long revision,
             PackedSectionMembership visibleSectionMembership
     ) {
         return new RendererViewState(revision, true, false, 0, 0, 0, visibleSectionMembership);
     }
 
-    public static RendererViewState minecraft(
+    public static RendererViewState host(
             long revision,
             RendererFrameState frameState,
             List<SectionKey> visibleSectionKeys
     ) {
         Objects.requireNonNull(frameState, "frameState");
         if (!frameState.valid()) {
-            return minecraft(revision, visibleSectionKeys);
+            return host(revision, visibleSectionKeys);
         }
         return new RendererViewState(
                 revision,
@@ -201,14 +201,14 @@ public final class RendererViewState {
         );
     }
 
-    public static RendererViewState minecraft(
+    public static RendererViewState host(
             long revision,
             RendererFrameState frameState,
             PackedSectionMembership visibleSectionMembership
     ) {
         Objects.requireNonNull(frameState, "frameState");
         if (!frameState.valid()) {
-            return minecraft(revision, visibleSectionMembership);
+            return host(revision, visibleSectionMembership);
         }
         return new RendererViewState(
                 revision,

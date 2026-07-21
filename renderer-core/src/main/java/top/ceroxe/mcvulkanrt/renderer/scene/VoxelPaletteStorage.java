@@ -7,7 +7,7 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
 /**
  * Immutable palette-packed storage for renderer-owned voxel attributes.
  *
- * <p>Minecraft freezes section state before asynchronous compilation. The RT
+ * <p>host freezes section state before asynchronous compilation. The RT
  * scene must retain the same immutable generation, but retaining one dense
  * 4096-element array for every material attribute scales source residency with
  * attribute count rather than information content. This storage keeps uniform

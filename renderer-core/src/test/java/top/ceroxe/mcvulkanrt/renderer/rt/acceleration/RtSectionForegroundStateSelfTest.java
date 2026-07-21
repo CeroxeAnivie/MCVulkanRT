@@ -68,7 +68,7 @@ public final class RtSectionForegroundStateSelfTest {
             Set<SectionKey> retained
     ) {
         return new RendererForegroundWork(
-                RendererViewState.minecraft(viewRevision, membership),
+                RendererViewState.host(viewRevision, membership),
                 successorGeneration,
                 retained
         );

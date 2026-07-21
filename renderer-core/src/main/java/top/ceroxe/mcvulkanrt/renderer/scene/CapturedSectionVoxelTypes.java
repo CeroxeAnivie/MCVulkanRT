@@ -4,14 +4,14 @@ package top.ceroxe.mcvulkanrt.renderer.scene;
  * Immutable block-state publication for one section and the exact boundary
  * samples consumed by the RT mesher.
  *
- * <p>The Minecraft compiler freezes a complete 3x3x3 region because its
+ * <p>The host compiler freezes a complete 3x3x3 region because its
  * general-purpose compile task may inspect any neighbor. RT extraction has a
  * narrower, explicit contract: the center section plus the topology/AO shell
  * described by {@link SectionBoundarySnapshot}. Publishing those two packed
  * pages keeps the worker generation immutable without retaining 27 copied
  * paletted containers.</p>
  */
-public final class CapturedSectionBlockStates {
+public final class CapturedSectionVoxelTypes {
     private static final int SOURCE_PAGE_AXIS = 3;
     private static final int SOURCE_PAGE_COUNT = SOURCE_PAGE_AXIS * SOURCE_PAGE_AXIS * SOURCE_PAGE_AXIS;
 
@@ -19,7 +19,7 @@ public final class CapturedSectionBlockStates {
     private final VoxelPaletteStorage.IntPage boundaryStateIds;
     private final SourcePage[] sourcePages;
 
-    private CapturedSectionBlockStates(
+    private CapturedSectionVoxelTypes(
             VoxelPaletteStorage.IntPage centerStateIds,
             VoxelPaletteStorage.IntPage boundaryStateIds
     ) {
@@ -28,7 +28,7 @@ public final class CapturedSectionBlockStates {
         sourcePages = null;
     }
 
-    private CapturedSectionBlockStates(SourcePage[] sourcePages) {
+    private CapturedSectionVoxelTypes(SourcePage[] sourcePages) {
         centerStateIds = null;
         boundaryStateIds = null;
         this.sourcePages = sourcePages;
@@ -43,7 +43,7 @@ public final class CapturedSectionBlockStates {
      * surrounding it. The caller's array is detached; page payloads are safe to
      * share across target sections and worker generations.
      */
-    public static CapturedSectionBlockStates fromSourcePages(SourcePage[] sourcePages) {
+    public static CapturedSectionVoxelTypes fromSourcePages(SourcePage[] sourcePages) {
         if (sourcePages == null || sourcePages.length != SOURCE_PAGE_COUNT) {
             throw new IllegalArgumentException("sourcePages length must be " + SOURCE_PAGE_COUNT);
         }
@@ -53,10 +53,10 @@ public final class CapturedSectionBlockStates {
                 throw new IllegalArgumentException("sourcePages[" + index + "] is null");
             }
         }
-        return new CapturedSectionBlockStates(detached);
+        return new CapturedSectionVoxelTypes(detached);
     }
 
-    public int blockStateIdAt(int x, int y, int z) {
+    public int voxelTypeIdAt(int x, int y, int z) {
         if (sourcePages != null) {
             int sourceX = Math.floorDiv(x, SectionVoxelSnapshot.SECTION_SIZE);
             int sourceY = Math.floorDiv(y, SectionVoxelSnapshot.SECTION_SIZE);
@@ -69,7 +69,7 @@ public final class CapturedSectionBlockStates {
             }
             int sourceIndex = ((sourceZ + 1) * SOURCE_PAGE_AXIS + sourceY + 1) * SOURCE_PAGE_AXIS
                     + sourceX + 1;
-            return sourcePages[sourceIndex].blockStateIdAt(
+            return sourcePages[sourceIndex].voxelTypeIdAt(
                     Math.floorMod(x, SectionVoxelSnapshot.SECTION_SIZE),
                     Math.floorMod(y, SectionVoxelSnapshot.SECTION_SIZE),
                     Math.floorMod(z, SectionVoxelSnapshot.SECTION_SIZE)
@@ -89,7 +89,7 @@ public final class CapturedSectionBlockStates {
         return Integer.BYTES * (long) (centerStateIds.retainedElements() + boundaryStateIds.retainedElements());
     }
 
-    int sharedPageCount(CapturedSectionBlockStates other) {
+    int sharedPageCount(CapturedSectionVoxelTypes other) {
         if (other == null || sourcePages != null || other.sourcePages != null) {
             return 0;
         }
@@ -111,9 +111,9 @@ public final class CapturedSectionBlockStates {
             this.stateIds = stateIds;
         }
 
-        public static SourcePage uniform(int blockStateId) {
+        public static SourcePage uniform(int voxelTypeId) {
             return new SourcePage(VoxelPaletteStorage.copyIntPage(
-                    new int[]{blockStateId}, SectionVoxelSnapshot.BLOCKS_PER_SECTION, "stateIds"
+                    new int[]{voxelTypeId}, SectionVoxelSnapshot.BLOCKS_PER_SECTION, "stateIds"
             ));
         }
 
@@ -121,7 +121,7 @@ public final class CapturedSectionBlockStates {
             return new SourcePageBuilder();
         }
 
-        public int blockStateIdAt(int x, int y, int z) {
+        public int voxelTypeIdAt(int x, int y, int z) {
             return stateIds.get(SectionVoxelSnapshot.localBlockIndex(x, y, z));
         }
 
@@ -139,11 +139,11 @@ public final class CapturedSectionBlockStates {
         private SourcePageBuilder() {
         }
 
-        public void setBlockStateId(int x, int y, int z, int blockStateId) {
+        public void setVoxelStateId(int x, int y, int z, int voxelTypeId) {
             if (built) {
                 throw new IllegalStateException("source-page builder already published");
             }
-            states.set(SectionVoxelSnapshot.localBlockIndex(x, y, z), blockStateId);
+            states.set(SectionVoxelSnapshot.localBlockIndex(x, y, z), voxelTypeId);
         }
 
         public SourcePage build() {
@@ -170,23 +170,23 @@ public final class CapturedSectionBlockStates {
         private Builder() {
         }
 
-        public void setBlockStateId(int x, int y, int z, int blockStateId) {
+        public void setVoxelStateId(int x, int y, int z, int voxelTypeId) {
             if (built) {
                 throw new IllegalStateException("captured block-state builder already published");
             }
             if (insideCenter(x, y, z)) {
-                center.set(SectionVoxelSnapshot.localBlockIndex(x, y, z), blockStateId);
+                center.set(SectionVoxelSnapshot.localBlockIndex(x, y, z), voxelTypeId);
                 return;
             }
-            boundary.set(SectionBoundarySnapshot.lightSampleIndex(x, y, z), blockStateId);
+            boundary.set(SectionBoundarySnapshot.lightSampleIndex(x, y, z), voxelTypeId);
         }
 
-        public CapturedSectionBlockStates build() {
+        public CapturedSectionVoxelTypes build() {
             if (built) {
                 throw new IllegalStateException("captured block-state builder already published");
             }
             built = true;
-            return new CapturedSectionBlockStates(center.build(), boundary.build());
+            return new CapturedSectionVoxelTypes(center.build(), boundary.build());
         }
 
         /** Rewinds render-thread staging after its immutable publication has detached. */

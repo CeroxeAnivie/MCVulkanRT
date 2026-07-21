@@ -10,7 +10,7 @@ import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameUpdate;
 import top.ceroxe.mcvulkanrt.renderer.RendererUpdateLoop;
-import top.ceroxe.mcvulkanrt.renderer.VanillaLightmapState;
+import top.ceroxe.mcvulkanrt.renderer.LightmapPayload;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
@@ -22,7 +22,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
-import top.ceroxe.mcvulkanrt.renderer.scene.VanillaQuadLighting;
+import top.ceroxe.mcvulkanrt.renderer.scene.PackedVoxelLighting;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -199,7 +199,7 @@ public final class RtNativeVanillaDynamicLightingSceneSelfTest {
                     List.of(),
                     List.of(),
                     List.of(),
-                    vanillaLightmapState(50_000L + dynamicUpdates)
+                    dynamicLightmapPayload(50_000L + dynamicUpdates)
             );
             rtCore.acceptFrameUpdate(RendererFrameUpdate.dynamicOnly(
                     emptyBatch(),
@@ -454,33 +454,31 @@ public final class RtNativeVanillaDynamicLightingSceneSelfTest {
                         0.25F
                 )),
                 lights,
-                vanillaLightmapState(revision)
+                dynamicLightmapPayload(revision)
         );
     }
 
-    private static VanillaLightmapState vanillaLightmapState(long revision) {
+    private static LightmapPayload dynamicLightmapPayload(long revision) {
         float phase = (revision & 31L) / 31.0F;
-        return new VanillaLightmapState(
-                revision,
-                0.92F + 0.16F * phase,
-                1.22F + 0.28F * (1.0F - phase),
-                0.0F,
-                0.0F,
-                0.0F,
-                0.04F + 0.12F * phase,
-                1.0F,
-                0.78F,
-                0.62F,
-                0.92F,
-                0.96F,
-                1.0F,
-                0.10F + 0.04F * phase,
-                0.10F + 0.04F * phase,
-                0.10F + 0.04F * phase,
-                1.0F,
-                1.0F,
-                1.0F
-        );
+        int[] entries = new int[LightmapPayload.ENTRY_COUNT];
+        for (int firstCoordinate = 0; firstCoordinate < LightmapPayload.AXIS_SIZE; firstCoordinate++) {
+            for (int secondCoordinate = 0; secondCoordinate < LightmapPayload.AXIS_SIZE; secondCoordinate++) {
+                float first = firstCoordinate / 15.0F;
+                float second = secondCoordinate / 15.0F;
+                /*
+                 * This is intentionally a renderer-lab palette, not a source-game lighting formula.
+                 * The first coordinate cools toward the sky-like end of the table while the second
+                 * coordinate warms toward the local-emission end. A non-zero neutral floor keeps
+                 * missing-light regressions observable without reducing the test to a white scene.
+                 */
+                float coordinatedIntensity = Math.max(first, second);
+                int red = Math.round(255.0F * Math.min(1.0F, 0.35F + second * (0.60F + 0.05F * phase)));
+                int green = Math.round(255.0F * Math.min(1.0F, 0.35F + coordinatedIntensity * 0.50F));
+                int blue = Math.round(255.0F * Math.min(1.0F, 0.35F + first * (0.60F + 0.05F * (1.0F - phase))));
+                entries[LightmapPayload.index(firstCoordinate, secondCoordinate)] = red | (green << 8) | (blue << 16) | 0xff00_0000;
+            }
+        }
+        return new LightmapPayload(revision, entries);
     }
 
     private static DynamicRenderScene.SceneLight localLight(
@@ -528,20 +526,20 @@ public final class RtNativeVanillaDynamicLightingSceneSelfTest {
         int lowLight = SectionVoxelSnapshot.packMapColorAndLight(0x606060, 0, 0);
         int skyLight = SectionVoxelSnapshot.packMapColorAndLight(0x606060, 15, 0);
         int blockLight = SectionVoxelSnapshot.packMapColorAndLight(0x606060, 0, 11);
-        int lowLightVertex = VanillaQuadLighting.packFlatVertex(lowLight, FaceDirection.POSITIVE_Z);
-        int skyLeftVertex = VanillaQuadLighting.packVertex(
+        int lowLightVertex = PackedVoxelLighting.packFlatVertex(lowLight, FaceDirection.POSITIVE_Z);
+        int skyLeftVertex = PackedVoxelLighting.packVertex(
                 0,
                 10 * 16,
-                VanillaQuadLighting.cardinalShade(FaceDirection.POSITIVE_Z)
+                PackedVoxelLighting.cardinalShade(FaceDirection.POSITIVE_Z)
         );
-        int skyRightVertex = VanillaQuadLighting.packVertex(
+        int skyRightVertex = PackedVoxelLighting.packVertex(
                 0,
-                VanillaQuadLighting.SMOOTH_LIGHT_MAX,
-                VanillaQuadLighting.cardinalShade(FaceDirection.POSITIVE_Z)
+                PackedVoxelLighting.SMOOTH_LIGHT_MAX,
+                PackedVoxelLighting.cardinalShade(FaceDirection.POSITIVE_Z)
         );
-        int blockLightVertex = VanillaQuadLighting.packFlatVertex(blockLight, FaceDirection.POSITIVE_Z);
+        int blockLightVertex = PackedVoxelLighting.packFlatVertex(blockLight, FaceDirection.POSITIVE_Z);
         byte knownLightMaterial = (byte) (SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN);
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN);
         return new SectionTriangleMesh(
                 key,
                 new short[]{

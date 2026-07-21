@@ -20,7 +20,6 @@ import top.ceroxe.mcvulkanrt.renderer.rt.device.RtCommandContext;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtSceneMaterialTable;
 
 import java.util.ArrayList;
-import java.util.AbstractList;
 import java.util.BitSet;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -29,7 +28,6 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.RandomAccess;
 import java.util.Set;
 
 /**
@@ -61,17 +59,17 @@ public final class RtDynamicBlasCache implements AutoCloseable {
     private final int scratchAlignmentBytes;
     private final long placeholderBlasDeviceAddress;
     private final RtAccelerationStructure.TlasInstance inactiveInstance;
-    private final List<RetiredDynamicBlas> retiredDynamicBlases = new ArrayList<>();
+    private final RtDynamicBlasRetirementQueue retirementQueue = new RtDynamicBlasRetirementQueue();
     private final Long2ObjectOpenHashMap<AssetBlasEntry> assetBlases = new Long2ObjectOpenHashMap<>();
     private final AssetBuildQueue queuedAssetBuilds = new AssetBuildQueue();
     private RtAccelerationStructure dynamicBlas;
     private RtSceneMaterialTable.SectionMaterial dynamicMaterial;
-    private PendingDynamicBlasBuild pendingBuild;
-    private final Long2ObjectLinkedOpenHashMap<PendingAssetBlasBuild> pendingAssetBuilds =
+    private RtPendingDynamicBlasBuild pendingBuild;
+    private final Long2ObjectLinkedOpenHashMap<RtPendingDynamicAssetBlasBuild> pendingAssetBuilds =
             new Long2ObjectLinkedOpenHashMap<>();
     /*
      * This is the CPU analogue of UE GPUScene's PersistentPrimitiveIndex table.
-     * Minecraft submits fresh value objects every render traversal, but a model
+     * host submits fresh value objects every render traversal, but a model
      * cube's encoded id is stable for its owner's lifetime.  Retaining the
      * renderer-owned order means transform-only frames neither sort nor clone
      * the whole dynamic scene before recording the Vulkan TLAS UPDATE input.
@@ -116,7 +114,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
      * <p>{@code revision} is the only dynamic revision consumed by the world
      * TLAS. It advances for topology, object-to-world transform, or BLAS-address
      * changes. {@code materialRevision} is consumed exclusively by the material
-     * table upload path. Minecraft light, tint, UV animation and face material
+     * table upload path. host light, tint, UV animation and face material
      * changes therefore cannot schedule a TLAS refit.</p>
      */
     private long revision;
@@ -144,8 +142,6 @@ public final class RtDynamicBlasCache implements AutoCloseable {
     private long legacyTriangleCount;
     private long totalTrianglesBuilt;
     private long dynamicBlasBytes;
-    private long retiredDynamicBlasBytes;
-    private long peakRetiredDynamicBlasBytes;
     private long lastBuildLatencyMillis;
     private long maxBuildLatencyMillis;
     /* Smoke-only counters: classifications are recorded before GPU ownership changes. */
@@ -265,7 +261,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
                         scratchAlignmentBytes,
                         mesh
                 );
-        pendingBuild = new PendingDynamicBlasBuild(submission, mesh, causality);
+        pendingBuild = new RtPendingDynamicBlasBuild(submission, mesh, causality);
         submittedBuilds++;
         submitNextAssetBuild();
         return true;
@@ -290,7 +286,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
         collectorOwnsPhysicalModelSlots = false;
         observedAssets.clear();
         observedMeshInstanceIds.clear();
-        SlotUpdateSummary updates = new SlotUpdateSummary();
+        RtDynamicSlotUpdateSummary updates = new RtDynamicSlotUpdateSummary();
         for (DynamicRenderScene.DynamicPrimitive primitive : scene.primitives()) {
             DynamicRenderScene.DynamicPrimitive instancedPrimitive =
                     RtDynamicTriangleMesh.promoteLegacyModelPrimitive(primitive);
@@ -362,7 +358,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
     ) {
         DynamicRenderScene.DynamicModelFrameDelta delta = scene.modelFrameDelta();
         observedAssets.clear();
-        SlotUpdateSummary updates = new SlotUpdateSummary();
+        RtDynamicSlotUpdateSummary updates = new RtDynamicSlotUpdateSummary();
         boolean rebase = !collectorOwnsPhysicalModelSlots || movesExistingIdentityToAnotherSlot(delta);
         rebase |= delta.physicalSlotCount() < activeMeshInstances.capacity();
         if (rebase) {
@@ -426,7 +422,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
     private void applyAuthoritativeDeltaUpdates(
             DynamicRenderScene scene,
             DynamicRenderScene.DynamicModelFrameDelta delta,
-            SlotUpdateSummary updates,
+            RtDynamicSlotUpdateSummary updates,
             RendererFrameCausality causality
     ) {
         for (int update = 0; update < delta.updateCount(); update++) {
@@ -567,7 +563,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
             int mask,
             DynamicRenderScene.DynamicModelFrameDelta delta,
             int update,
-            SlotUpdateSummary updates
+            RtDynamicSlotUpdateSummary updates
     ) {
         boolean topologyChanged = (mask & DynamicRenderScene.DynamicModelFrameDelta.TOPOLOGY) != 0;
         boolean transformChanged = (mask & DynamicRenderScene.DynamicModelFrameDelta.TRANSFORM) != 0;
@@ -636,7 +632,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
     private void acceptObservedMeshInstance(
             DynamicRenderScene.DynamicModelInstance instance,
             Long2ObjectMap<DynamicMeshAsset> observedAssets,
-            SlotUpdateSummary updates,
+            RtDynamicSlotUpdateSummary updates,
             long sceneRevision,
             RendererFrameCausality causality
     ) {
@@ -662,7 +658,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
     /** Updates a persistent slot in place; fresh capture objects never determine TLAS ordering. */
     private void acceptPersistentMeshInstance(
             DynamicRenderScene.DynamicModelInstance instance,
-            SlotUpdateSummary updates
+            RtDynamicSlotUpdateSummary updates
     ) {
         if (!observedMeshInstanceIds.add(instance.id())) {
             throw new IllegalArgumentException("dynamic scene submitted duplicate persistent instance id: "
@@ -725,7 +721,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
     }
 
     /** Removes absent owners without moving a surviving GPU-visible slot. */
-    private void removeUnobservedPersistentMeshInstances(SlotUpdateSummary updates) {
+    private void removeUnobservedPersistentMeshInstances(RtDynamicSlotUpdateSummary updates) {
         for (int slot = 0; slot < activeMeshInstances.capacity(); slot++) {
             DynamicRenderScene.DynamicModelInstance instance = activeMeshInstances.get(slot);
             if (instance == null) {
@@ -750,7 +746,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
             RendererFrameCausality causality
     ) {
         Objects.requireNonNull(causality, "causality");
-        PendingAssetBlasBuild pending = pendingAssetBuilds.get(asset.id());
+        RtPendingDynamicAssetBlasBuild pending = pendingAssetBuilds.get(asset.id());
         DynamicMeshAsset pendingAsset = pending == null ? null : pending.asset();
         DynamicMeshAsset cachedAsset = cached == null ? null : cached.asset();
         queuedAssetBuilds.offer(asset, causality, pendingAsset, cachedAsset);
@@ -783,14 +779,14 @@ public final class RtDynamicBlasCache implements AutoCloseable {
                     );
             pendingAssetBuilds.put(
                     asset.id(),
-                    new PendingAssetBlasBuild(asset, submission, queued.causality())
+                    new RtPendingDynamicAssetBlasBuild(asset, submission, queued.causality())
             );
             submittedBuilds++;
         }
     }
 
     private void processLegacyBuild() {
-        PendingDynamicBlasBuild pending = pendingBuild;
+        RtPendingDynamicBlasBuild pending = pendingBuild;
         if (pending == null) {
             return;
         }
@@ -828,10 +824,10 @@ public final class RtDynamicBlasCache implements AutoCloseable {
 
     private void processAssetBuild() {
         boolean residencyChanged = false;
-        ObjectIterator<Long2ObjectMap.Entry<PendingAssetBlasBuild>> iterator =
+        ObjectIterator<Long2ObjectMap.Entry<RtPendingDynamicAssetBlasBuild>> iterator =
                 pendingAssetBuilds.long2ObjectEntrySet().iterator();
         while (iterator.hasNext()) {
-            PendingAssetBlasBuild pending = iterator.next().getValue();
+            RtPendingDynamicAssetBlasBuild pending = iterator.next().getValue();
             RtAccelerationStructure.CompletedDynamicBlasBuild completed = pending.submission().completeIfReady();
             if (completed == null) {
                 buildPollsNotReady++;
@@ -1036,7 +1032,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
             cachedTlasInstanceSlots.set(Math.addExact(1, slot), tlasInstanceForSlot(slot));
             dirtyTableSlots.set(Math.addExact(1, slot));
         }
-        cachedTlasInstances = PersistentTlasInstances.update(
+        cachedTlasInstances = RtPersistentTlasInstanceTable.update(
                 cachedTlasInstances,
                 cachedTlasInstanceSlots,
                 dirtyTableSlots
@@ -1066,111 +1062,6 @@ public final class RtDynamicBlasCache implements AutoCloseable {
                     Objects.requireNonNull(dirtySlots, "dirtySlots"),
                     dirtySlots.length
             );
-        }
-    }
-
-    /**
-     * Immutable copy-on-write physical slot publication.
-     *
-     * <p>Transform animation commonly changes only a handful of model cubes. Copying one flat
-     * array for every transform revision turns that sparse fact into O(capacity) allocation before
-     * the TLAS update even starts. Fixed pages keep random access for Vulkan command recording while
-     * preserving prior generations retained by an in-flight submission.</p>
-     */
-    private static final class PersistentTlasInstances
-            extends AbstractList<RtAccelerationStructure.TlasInstance>
-            implements RandomAccess, RtImmutableTlasInstances {
-        private static final int PAGE_SHIFT = 6;
-        private static final int PAGE_SIZE = 1 << PAGE_SHIFT;
-        private static final int PAGE_MASK = PAGE_SIZE - 1;
-
-        private final RtAccelerationStructure.TlasInstance[][] pages;
-        private final int size;
-
-        private PersistentTlasInstances(
-                RtAccelerationStructure.TlasInstance[][] pages,
-                int size
-        ) {
-            this.pages = Objects.requireNonNull(pages, "pages");
-            if (size <= 0 || pages.length != pageCount(size)) {
-                throw new IllegalArgumentException("invalid persistent TLAS instance table size");
-            }
-            this.size = size;
-        }
-
-        static List<RtAccelerationStructure.TlasInstance> update(
-                List<RtAccelerationStructure.TlasInstance> previous,
-                List<RtAccelerationStructure.TlasInstance> slots,
-                BitSet dirtyTableSlots
-        ) {
-            Objects.requireNonNull(previous, "previous");
-            Objects.requireNonNull(slots, "slots");
-            Objects.requireNonNull(dirtyTableSlots, "dirtyTableSlots");
-            if (slots.isEmpty()) {
-                throw new IllegalArgumentException("dynamic TLAS slot table must retain its legacy slot");
-            }
-            if (!(previous instanceof PersistentTlasInstances persistent)
-                    || persistent.size != slots.size()) {
-                return copyOf(slots);
-            }
-
-            RtAccelerationStructure.TlasInstance[][] nextPages = persistent.pages.clone();
-            BitSet copiedPages = new BitSet(nextPages.length);
-            for (int tableSlot = dirtyTableSlots.nextSetBit(0);
-                 tableSlot >= 0;
-                 tableSlot = dirtyTableSlots.nextSetBit(tableSlot + 1)) {
-                if (tableSlot >= slots.size()) {
-                    break;
-                }
-                replace(nextPages, copiedPages, tableSlot, slots.get(tableSlot));
-            }
-            return copiedPages.isEmpty()
-                    ? persistent
-                    : new PersistentTlasInstances(nextPages, persistent.size);
-        }
-
-        private static PersistentTlasInstances copyOf(
-                List<RtAccelerationStructure.TlasInstance> slots
-        ) {
-            int size = slots.size();
-            RtAccelerationStructure.TlasInstance[][] pages =
-                    new RtAccelerationStructure.TlasInstance[pageCount(size)][PAGE_SIZE];
-            for (int index = 0; index < size; index++) {
-                pages[index >>> PAGE_SHIFT][index & PAGE_MASK] = Objects.requireNonNull(
-                        slots.get(index),
-                        "TLAS instance"
-                );
-            }
-            return new PersistentTlasInstances(pages, size);
-        }
-
-        private static void replace(
-                RtAccelerationStructure.TlasInstance[][] pages,
-                BitSet copiedPages,
-                int index,
-                RtAccelerationStructure.TlasInstance instance
-        ) {
-            int pageIndex = index >>> PAGE_SHIFT;
-            if (!copiedPages.get(pageIndex)) {
-                pages[pageIndex] = pages[pageIndex].clone();
-                copiedPages.set(pageIndex);
-            }
-            pages[pageIndex][index & PAGE_MASK] = Objects.requireNonNull(instance, "TLAS instance");
-        }
-
-        private static int pageCount(int size) {
-            return Math.addExact(size, PAGE_MASK) >>> PAGE_SHIFT;
-        }
-
-        @Override
-        public RtAccelerationStructure.TlasInstance get(int index) {
-            Objects.checkIndex(index, size);
-            return pages[index >>> PAGE_SHIFT][index & PAGE_MASK];
-        }
-
-        @Override
-        public int size() {
-            return size;
         }
     }
 
@@ -1402,7 +1293,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
                     queued.causality()
             ));
         }
-        for (PendingAssetBlasBuild pending : pendingAssetBuilds.values()) {
+        for (RtPendingDynamicAssetBlasBuild pending : pendingAssetBuilds.values()) {
             states.add(new RtDynamicAssetDebugState(
                     pending.asset().id(),
                     pending.asset().revision(),
@@ -1425,7 +1316,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
 
     /**
      * Joins the persistent primitive table to its asset admission owner for one
-     * vanilla entity.  This is computed only on an explicit diagnostic query;
+     * sourceEngine entity.  This is computed only on an explicit diagnostic query;
      * the hot path retains no parallel entity registry.
      */
     public synchronized RtDynamicEntityDebugState snapshotEntityDebugState(long entityId) {
@@ -1535,9 +1426,9 @@ public final class RtDynamicBlasCache implements AutoCloseable {
                 + ", triangleCount=" + triangleCount
                 + ", totalTrianglesBuilt=" + totalTrianglesBuilt
                 + ", dynamicBlasBytes=" + dynamicBlasBytes
-                + ", retiredDynamicBlases=" + retiredDynamicBlases.size()
-                + ", retiredDynamicBlasBytes=" + retiredDynamicBlasBytes
-                + ", peakRetiredDynamicBlasBytes=" + peakRetiredDynamicBlasBytes
+                + ", retiredDynamicBlases=" + retirementQueue.size()
+                + ", retiredDynamicBlasBytes=" + retirementQueue.retainedBytes()
+                + ", peakRetiredDynamicBlasBytes=" + retirementQueue.peakRetainedBytes()
                 + ", lastBuildLatencyMillis=" + lastBuildLatencyMillis
                 + ", maxBuildLatencyMillis=" + maxBuildLatencyMillis
                 + "}";
@@ -1717,13 +1608,13 @@ public final class RtDynamicBlasCache implements AutoCloseable {
      * Separates a shared camera-space delta from genuine model animation. The
      * result is only accumulated while smoke causality logging is enabled.
      */
-    private static TransformDelta classifyTransformDelta(
+    private static RtDynamicTransformDelta classifyTransformDelta(
             List<DynamicRenderScene.DynamicModelInstance> previous,
             List<DynamicRenderScene.DynamicModelInstance> current,
             boolean topologyChanged
     ) {
         if (topologyChanged) {
-            return TransformDelta.EMPTY;
+            return RtDynamicTransformDelta.EMPTY;
         }
         int changed = 0;
         int translationChanged = 0;
@@ -1763,11 +1654,11 @@ public final class RtDynamicBlasCache implements AutoCloseable {
                 linearChanged++;
             }
         }
-        return new TransformDelta(changed, translationChanged, linearChanged,
+        return new RtDynamicTransformDelta(changed, translationChanged, linearChanged,
                 translationChanged > 0 && uniformTranslation);
     }
 
-    private void recordSmokeTransformDelta(TransformDelta delta) {
+    private void recordSmokeTransformDelta(RtDynamicTransformDelta delta) {
         if (!diagnostics.builds().enabled()) {
             return;
         }
@@ -1781,7 +1672,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
         }
     }
 
-    private void recordSmokePersistentSlotUpdates(SlotUpdateSummary updates) {
+    private void recordSmokePersistentSlotUpdates(RtDynamicSlotUpdateSummary updates) {
         if (!diagnostics.builds().enabled()) {
             return;
         }
@@ -1794,7 +1685,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
 
     /**
      * This matches the material-table source exactly: complete face state plus
-     * Minecraft packed light. Primitive metadata that is not read by
+     * host packed light. Primitive metadata that is not read by
      * {@link RtDynamicTriangleMesh#materialFor(DynamicRenderScene.DynamicPrimitive)}
      * cannot create a GPU material upload.
      */
@@ -1926,223 +1817,6 @@ public final class RtDynamicBlasCache implements AutoCloseable {
 
         boolean anyChanged() {
             return tlasChanged() || materialChanged;
-        }
-    }
-
-    private record TransformDelta(
-            int changedInstances,
-            int translationChangedInstances,
-            int linearChangedInstances,
-            boolean uniformTranslation
-    ) {
-        private static final TransformDelta EMPTY = new TransformDelta(0, 0, 0, false);
-    }
-
-    /**
-     * Per-accept transient bookkeeping only.  It carries counts and a compact
-     * transform classification; it never owns an instance list or ordering.
-     */
-    private static final class SlotUpdateSummary {
-        private int reusedSlots;
-        private int addedSlots;
-        private int removedSlots;
-        private int replacedSlots;
-        private int transformDirtySlots;
-        private int tlasInstanceDirtySlots;
-        private int materialDirtySlots;
-        private int translationDirtySlots;
-        private int linearDirtySlots;
-        private boolean haveReferenceTranslation;
-        private boolean uniformTranslation = true;
-        private float referenceTranslationX;
-        private float referenceTranslationY;
-        private float referenceTranslationZ;
-
-        private void addedSlot() {
-            addedSlots++;
-        }
-
-        private void removedSlot() {
-            removedSlots++;
-        }
-
-        private void replacedSlot() {
-            replacedSlots++;
-        }
-
-        private void rebased(int previousActiveSlots, int authoritativeActiveSlots) {
-            if (previousActiveSlots < 0 || authoritativeActiveSlots < 0) {
-                throw new IllegalArgumentException("dynamic slot rebase counts must not be negative");
-            }
-            removedSlots = Math.addExact(removedSlots, previousActiveSlots);
-            addedSlots = Math.addExact(addedSlots, authoritativeActiveSlots);
-        }
-
-        private void reusedSlot(
-                boolean transformChanged,
-                boolean renderLaneChanged,
-                boolean materialChanged,
-                DynamicMeshInstance.AffineTransform before,
-                DynamicMeshInstance.AffineTransform after
-        ) {
-            beginReusedSlot(transformChanged, renderLaneChanged, materialChanged);
-            if (!transformChanged) {
-                return;
-            }
-            recordTransformDelta(
-                    after.translateX() - before.translateX(),
-                    after.translateY() - before.translateY(),
-                    after.translateZ() - before.translateZ(),
-                    before.m00() != after.m00() || before.m01() != after.m01() || before.m02() != after.m02()
-                            || before.m10() != after.m10() || before.m11() != after.m11()
-                            || before.m12() != after.m12() || before.m20() != after.m20()
-                            || before.m21() != after.m21() || before.m22() != after.m22()
-            );
-        }
-
-        private void reusedSlot(
-                boolean transformChanged,
-                boolean renderLaneChanged,
-                boolean materialChanged,
-                RtDynamicTransformSlots before,
-                int slot,
-                DynamicRenderScene.DynamicModelFrameDelta after,
-                int update
-        ) {
-            beginReusedSlot(transformChanged, renderLaneChanged, materialChanged);
-            if (!transformChanged) {
-                return;
-            }
-            recordTransformDelta(
-                    after.transformAt(update, 3) - before.value(slot, 3),
-                    after.transformAt(update, 7) - before.value(slot, 7),
-                    after.transformAt(update, 11) - before.value(slot, 11),
-                    linearChanged(before, slot, after, update)
-            );
-        }
-
-        private void reusedSlot(
-                boolean transformChanged,
-                boolean renderLaneChanged,
-                boolean materialChanged,
-                RtDynamicTransformSlots before,
-                int slot,
-                DynamicRenderScene.DynamicModelObservation after
-        ) {
-            beginReusedSlot(transformChanged, renderLaneChanged, materialChanged);
-            if (!transformChanged) {
-                return;
-            }
-            recordTransformDelta(
-                    after.transformValue(3) - before.value(slot, 3),
-                    after.transformValue(7) - before.value(slot, 7),
-                    after.transformValue(11) - before.value(slot, 11),
-                    linearChanged(before, slot, after)
-            );
-        }
-
-        private void beginReusedSlot(
-                boolean transformChanged,
-                boolean renderLaneChanged,
-                boolean materialChanged
-        ) {
-            reusedSlots++;
-            if (materialChanged) {
-                materialDirtySlots++;
-            }
-            if (transformChanged || renderLaneChanged) {
-                tlasInstanceDirtySlots++;
-            }
-        }
-
-        private void recordTransformDelta(float deltaX, float deltaY, float deltaZ, boolean linearChanged) {
-            transformDirtySlots++;
-            if (deltaX != 0.0F || deltaY != 0.0F || deltaZ != 0.0F) {
-                translationDirtySlots++;
-                if (!haveReferenceTranslation) {
-                    haveReferenceTranslation = true;
-                    referenceTranslationX = deltaX;
-                    referenceTranslationY = deltaY;
-                    referenceTranslationZ = deltaZ;
-                } else if (Float.compare(referenceTranslationX, deltaX) != 0
-                        || Float.compare(referenceTranslationY, deltaY) != 0
-                        || Float.compare(referenceTranslationZ, deltaZ) != 0) {
-                    uniformTranslation = false;
-                }
-            }
-            if (linearChanged) {
-                linearDirtySlots++;
-            }
-        }
-
-        private static boolean linearChanged(
-                RtDynamicTransformSlots before,
-                int slot,
-                DynamicRenderScene.DynamicModelFrameDelta after,
-                int update
-        ) {
-            return before.value(slot, 0) != after.transformAt(update, 0)
-                    || before.value(slot, 1) != after.transformAt(update, 1)
-                    || before.value(slot, 2) != after.transformAt(update, 2)
-                    || before.value(slot, 4) != after.transformAt(update, 4)
-                    || before.value(slot, 5) != after.transformAt(update, 5)
-                    || before.value(slot, 6) != after.transformAt(update, 6)
-                    || before.value(slot, 8) != after.transformAt(update, 8)
-                    || before.value(slot, 9) != after.transformAt(update, 9)
-                    || before.value(slot, 10) != after.transformAt(update, 10);
-        }
-
-        private static boolean linearChanged(
-                RtDynamicTransformSlots before,
-                int slot,
-                DynamicRenderScene.DynamicModelObservation after
-        ) {
-            return before.value(slot, 0) != after.transformValue(0)
-                    || before.value(slot, 1) != after.transformValue(1)
-                    || before.value(slot, 2) != after.transformValue(2)
-                    || before.value(slot, 4) != after.transformValue(4)
-                    || before.value(slot, 5) != after.transformValue(5)
-                    || before.value(slot, 6) != after.transformValue(6)
-                    || before.value(slot, 8) != after.transformValue(8)
-                    || before.value(slot, 9) != after.transformValue(9)
-                    || before.value(slot, 10) != after.transformValue(10);
-        }
-
-        private boolean topologyChanged() {
-            return addedSlots > 0 || removedSlots > 0 || replacedSlots > 0;
-        }
-
-        private int reusedSlots() {
-            return reusedSlots;
-        }
-
-        private int addedSlots() {
-            return addedSlots;
-        }
-
-        private int removedSlots() {
-            return removedSlots;
-        }
-
-        private int transformDirtySlots() {
-            return transformDirtySlots;
-        }
-
-        private int tlasInstanceDirtySlots() {
-            return tlasInstanceDirtySlots;
-        }
-
-        private int materialDirtySlots() {
-            return materialDirtySlots;
-        }
-
-        private TransformDelta transformDelta() {
-            return new TransformDelta(
-                    transformDirtySlots,
-                    translationDirtySlots,
-                    linearDirtySlots,
-                    translationDirtySlots > 0 && uniformTranslation
-            );
         }
     }
 
@@ -2280,8 +1954,8 @@ public final class RtDynamicBlasCache implements AutoCloseable {
         }
     }
 
-    private void replacePendingBuild(PendingDynamicBlasBuild replacement) {
-        PendingDynamicBlasBuild previous = pendingBuild;
+    private void replacePendingBuild(RtPendingDynamicBlasBuild replacement) {
+        RtPendingDynamicBlasBuild previous = pendingBuild;
         pendingBuild = replacement;
         if (previous == null) {
             return;
@@ -2291,29 +1965,15 @@ public final class RtDynamicBlasCache implements AutoCloseable {
     }
 
     private void retireDynamicBlas(long safeAfterRevision, RtAccelerationStructure blas) {
-        retiredDynamicBlases.add(new RetiredDynamicBlas(safeAfterRevision, blas));
-        retiredDynamicBlasBytes += blas.storageBytes();
-        peakRetiredDynamicBlasBytes = Math.max(peakRetiredDynamicBlasBytes, retiredDynamicBlasBytes);
+        retirementQueue.retire(safeAfterRevision, blas);
     }
 
     private void closeRetiredBlasesThrough(long protectedRevision) {
-        RuntimeException failure = null;
-        Iterator<RetiredDynamicBlas> iterator = retiredDynamicBlases.iterator();
-        while (iterator.hasNext()) {
-            RetiredDynamicBlas retired = iterator.next();
-            if (retired.safeAfterRevision() > protectedRevision) {
-                continue;
-            }
-            failure = closeRetiredBlasCollecting(failure, retired);
-            iterator.remove();
-        }
-        if (failure != null) {
-            throw failure;
-        }
+        retirementQueue.releaseThrough(protectedRevision);
     }
 
     private RuntimeException closePendingBuildCollecting(RuntimeException failure) {
-        PendingDynamicBlasBuild pending = pendingBuild;
+        RtPendingDynamicBlasBuild pending = pendingBuild;
         pendingBuild = null;
         if (pending == null) {
             return failure;
@@ -2332,7 +1992,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
     }
 
     private RuntimeException closePendingAssetBuildCollecting(RuntimeException failure) {
-        for (PendingAssetBlasBuild pending : pendingAssetBuilds.values()) {
+        for (RtPendingDynamicAssetBlasBuild pending : pendingAssetBuilds.values()) {
             closeWaits++;
             try {
                 pending.close();
@@ -2349,27 +2009,7 @@ public final class RtDynamicBlasCache implements AutoCloseable {
     }
 
     private RuntimeException closeAllRetiredBlasesCollecting(RuntimeException failure) {
-        for (RetiredDynamicBlas retired : retiredDynamicBlases) {
-            failure = closeRetiredBlasCollecting(failure, retired);
-        }
-        retiredDynamicBlases.clear();
-        return failure;
-    }
-
-    private RuntimeException closeRetiredBlasCollecting(RuntimeException failure, RetiredDynamicBlas retired) {
-        long storageBytes = retired.accelerationStructure().storageBytes();
-        try {
-            retired.accelerationStructure().close();
-            return failure;
-        } catch (RuntimeException ex) {
-            if (failure == null) {
-                return ex;
-            }
-            failure.addSuppressed(ex);
-            return failure;
-        } finally {
-            retiredDynamicBlasBytes = Math.max(0L, retiredDynamicBlasBytes - storageBytes);
-        }
+        return retirementQueue.closeAllCollecting(failure);
     }
 
     private static RuntimeException closeCollecting(RuntimeException failure, AutoCloseable closeable) {
@@ -2410,40 +2050,6 @@ public final class RtDynamicBlasCache implements AutoCloseable {
 
         private static DynamicMaterialSnapshot empty() {
             return EMPTY;
-        }
-    }
-
-    private record PendingDynamicBlasBuild(
-            RtAccelerationStructure.DynamicBlasBuildSubmission submission,
-            RtDynamicTriangleMesh mesh,
-            RendererFrameCausality causality
-    ) implements AutoCloseable {
-        private PendingDynamicBlasBuild {
-            submission = Objects.requireNonNull(submission, "submission");
-            mesh = Objects.requireNonNull(mesh, "mesh");
-            causality = Objects.requireNonNull(causality, "causality");
-        }
-
-        @Override
-        public void close() {
-            submission.close();
-        }
-    }
-
-    private record PendingAssetBlasBuild(
-            DynamicMeshAsset asset,
-            RtAccelerationStructure.DynamicBlasBuildSubmission submission,
-            RendererFrameCausality causality
-    ) implements AutoCloseable {
-        private PendingAssetBlasBuild {
-            asset = Objects.requireNonNull(asset, "asset");
-            submission = Objects.requireNonNull(submission, "submission");
-            causality = Objects.requireNonNull(causality, "causality");
-        }
-
-        @Override
-        public void close() {
-            submission.close();
         }
     }
 
@@ -2757,12 +2363,4 @@ public final class RtDynamicBlasCache implements AutoCloseable {
         }
     }
 
-    private record RetiredDynamicBlas(long safeAfterRevision, RtAccelerationStructure accelerationStructure) {
-        private RetiredDynamicBlas {
-            if (safeAfterRevision < 0L) {
-                throw new IllegalArgumentException("safeAfterRevision must not be negative");
-            }
-            accelerationStructure = Objects.requireNonNull(accelerationStructure, "accelerationStructure");
-        }
-    }
 }

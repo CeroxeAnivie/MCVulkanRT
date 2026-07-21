@@ -198,7 +198,7 @@ public final class NativeTerrainOwnership {
      *
      * <p>The source stage also retains compact FarField-only publications after its heavyweight
      * mesh payload is released. Such a publication is valid proxy ownership but cannot rebuild an
-     * exact BLAS. Callers deciding whether Minecraft must re-extract a full source must therefore
+     * exact BLAS. Callers deciding whether host must re-extract a full source must therefore
      * ignore source-only membership and require a queued, recording, GPU, active, or bound owner.</p>
      */
     public boolean ownsExactSection(SectionKey key) {

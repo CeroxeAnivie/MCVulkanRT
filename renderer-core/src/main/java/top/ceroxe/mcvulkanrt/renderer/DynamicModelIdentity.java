@@ -1,7 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
 /**
- * Stable identity encoding shared by the vanilla capture boundary and RT
+ * Stable identity encoding shared by the sourceEngine capture boundary and RT
  * diagnostics.  Keeping the namespace contract here prevents the RT owner
  * from copying bridge-private bit masks when it answers an entity query.
  */
@@ -25,7 +25,7 @@ public final class DynamicModelIdentity {
         return ENTITY_MODEL_NAMESPACE | (entityId << 24) | ((long) modelOrdinal << 16) | cubeOrdinal;
     }
 
-    /** Returns the vanilla entity id encoded in an entity model primitive, or -1 for other owners. */
+    /** Returns the sourceEngine entity id encoded in an entity model primitive, or -1 for other owners. */
     public static long entityIdFromPrimitiveId(long primitiveId) {
         if ((primitiveId & ENTITY_MODEL_NAMESPACE_MASK) != ENTITY_MODEL_NAMESPACE) {
             return -1L;

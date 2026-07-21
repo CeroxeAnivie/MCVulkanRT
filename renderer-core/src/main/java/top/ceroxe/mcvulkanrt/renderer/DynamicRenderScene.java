@@ -7,12 +7,12 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * Immutable non-terrain render state captured at the vanilla render boundary.
+ * Immutable non-terrain render state captured at the sourceEngine render boundary.
  *
- * <p>Chunk sections are only one input stream. Vanilla entities, dropped items,
+ * <p>Chunk sections are only one input stream. sourceEngine entities, dropped items,
  * particles, beams, celestial quads, and scene lighting follow separate
- * lifetimes in Minecraft and in UE-style renderers. This value object is the
- * renderer-owned handoff point for those streams: no Minecraft object, mutable
+ * lifetimes in host and in UE-style renderers. This value object is the
+ * renderer-owned handoff point for those streams: no host object, mutable
  * collection, PoseStack, BufferSource, or GL/Vulkan handle may cross this
  * boundary.</p>
  */
@@ -25,7 +25,7 @@ public record DynamicRenderScene(
         List<SceneLight> lights,
         List<WeatherColumn> weatherColumns,
         EnvironmentState environmentState,
-        VanillaLightmapState lightmapState,
+        LightmapPayload lightmapPayload,
         List<DynamicModelInstance> modelInstances,
         List<BlockDecal> blockDecals,
         DynamicModelFrameDelta modelFrameDelta
@@ -48,7 +48,7 @@ public record DynamicRenderScene(
             List.of(),
             List.of(),
             EnvironmentState.unknown(),
-            VanillaLightmapState.unknown(),
+            LightmapPayload.unknown(),
             List.of(),
             List.of()
     );
@@ -64,7 +64,7 @@ public record DynamicRenderScene(
         lights = List.copyOf(lights == null ? List.of() : lights);
         weatherColumns = List.copyOf(weatherColumns == null ? List.of() : weatherColumns);
         environmentState = environmentState == null ? EnvironmentState.unknown() : environmentState;
-        lightmapState = lightmapState == null ? VanillaLightmapState.unknown() : lightmapState;
+        lightmapPayload = lightmapPayload == null ? LightmapPayload.unknown() : lightmapPayload;
         modelInstances = List.copyOf(modelInstances == null ? List.of() : modelInstances);
         blockDecals = List.copyOf(blockDecals == null ? List.of() : blockDecals);
         modelFrameDelta = modelFrameDelta == null ? DynamicModelFrameDelta.none() : modelFrameDelta;
@@ -92,13 +92,13 @@ public record DynamicRenderScene(
             List<SceneLight> lights,
             List<WeatherColumn> weatherColumns,
             EnvironmentState environmentState,
-            VanillaLightmapState lightmapState,
+            LightmapPayload lightmapPayload,
             List<DynamicModelInstance> modelInstances,
             List<BlockDecal> blockDecals
     ) {
         this(
                 revision, primitives, particles, beams, celestialBodies, lights, weatherColumns,
-                environmentState, lightmapState, modelInstances, blockDecals, DynamicModelFrameDelta.none()
+                environmentState, lightmapPayload, modelInstances, blockDecals, DynamicModelFrameDelta.none()
         );
     }
 
@@ -111,7 +111,7 @@ public record DynamicRenderScene(
             List<SceneLight> lights,
             List<WeatherColumn> weatherColumns,
             EnvironmentState environmentState,
-            VanillaLightmapState lightmapState,
+            LightmapPayload lightmapPayload,
             List<DynamicModelInstance> modelInstances
     ) {
         this(
@@ -123,7 +123,7 @@ public record DynamicRenderScene(
                 lights,
                 weatherColumns,
                 environmentState,
-                lightmapState,
+                lightmapPayload,
                 modelInstances,
                 List.of()
         );
@@ -143,7 +143,7 @@ public record DynamicRenderScene(
             List<SceneLight> lights,
             List<WeatherColumn> weatherColumns,
             EnvironmentState environmentState,
-            VanillaLightmapState lightmapState
+            LightmapPayload lightmapPayload
     ) {
         this(
                 revision,
@@ -154,7 +154,7 @@ public record DynamicRenderScene(
                 lights,
                 weatherColumns,
                 environmentState,
-                lightmapState,
+                lightmapPayload,
                 List.of(),
                 List.of()
         );
@@ -177,7 +177,7 @@ public record DynamicRenderScene(
                 lights,
                 List.of(),
                 EnvironmentState.unknown(),
-                VanillaLightmapState.unknown(),
+                LightmapPayload.unknown(),
                 List.of(),
                 List.of()
         );
@@ -190,7 +190,7 @@ public record DynamicRenderScene(
             List<Beam> beams,
             List<CelestialBody> celestialBodies,
             List<SceneLight> lights,
-            VanillaLightmapState lightmapState
+            LightmapPayload lightmapPayload
     ) {
         this(
                 revision,
@@ -201,7 +201,7 @@ public record DynamicRenderScene(
                 lights,
                 List.of(),
                 EnvironmentState.unknown(),
-                lightmapState,
+                lightmapPayload,
                 List.of(),
                 List.of()
         );
@@ -226,7 +226,7 @@ public record DynamicRenderScene(
                 lights,
                 weatherColumns,
                 environmentState,
-                VanillaLightmapState.unknown(),
+                LightmapPayload.unknown(),
                 List.of(),
                 List.of()
         );
@@ -250,7 +250,7 @@ public record DynamicRenderScene(
     }
 
     public boolean hasSceneUpdate() {
-        return revision > 0L || hasRenderContent() || lightmapState.known();
+        return revision > 0L || hasRenderContent() || lightmapPayload.known();
     }
 
     public boolean hasSameRenderPayload(DynamicRenderScene other) {
@@ -264,7 +264,7 @@ public record DynamicRenderScene(
                 && lights.equals(other.lights)
                 && weatherColumns.equals(other.weatherColumns)
                 && environmentRenderPayloadEquals(environmentState, other.environmentState)
-                && lightmapRenderPayloadEquals(lightmapState, other.lightmapState)
+                && lightmapPayload.equals(other.lightmapPayload)
                 && modelInstances.equals(other.modelInstances)
                 && modelFrameDelta.equals(other.modelFrameDelta)
                 && blockDecals.equals(other.blockDecals);
@@ -299,7 +299,7 @@ public record DynamicRenderScene(
                 + ", blockDecals=" + blockDecals.size()
                 + ", environment=" + environmentState.asLogFragment()
                 + ", totalElements=" + totalElements()
-                + ", " + lightmapState.asLogFragment()
+                + ", " + lightmapPayload.asLogFragment()
                 + "}";
     }
 
@@ -313,10 +313,10 @@ public record DynamicRenderScene(
         return count;
     }
 
-    public DynamicRenderScene withLightmapState(VanillaLightmapState nextLightmapState) {
-        VanillaLightmapState effectiveLightmapState =
-                nextLightmapState == null ? VanillaLightmapState.unknown() : nextLightmapState;
-        if (lightmapState.equals(effectiveLightmapState)) {
+    public DynamicRenderScene withLightmapPayload(LightmapPayload nextLightmapPayload) {
+        LightmapPayload effectiveLightmapPayload =
+                nextLightmapPayload == null ? LightmapPayload.unknown() : nextLightmapPayload;
+        if (lightmapPayload.equals(effectiveLightmapPayload)) {
             return this;
         }
         return new DynamicRenderScene(
@@ -328,7 +328,7 @@ public record DynamicRenderScene(
                 lights,
                 weatherColumns,
                 environmentState,
-                effectiveLightmapState,
+                effectiveLightmapPayload,
                 modelInstances,
                 blockDecals,
                 modelFrameDelta
@@ -348,7 +348,7 @@ public record DynamicRenderScene(
                 lights,
                 weatherColumns,
                 environmentState,
-                lightmapState,
+                lightmapPayload,
                 modelInstances,
                 blockDecals,
                 modelFrameDelta
@@ -412,36 +412,6 @@ public record DynamicRenderScene(
                 && left.skyVisible() == right.skyVisible();
     }
 
-    private static boolean lightmapRenderPayloadEquals(
-            VanillaLightmapState left,
-            VanillaLightmapState right
-    ) {
-        if (left == right) {
-            return true;
-        }
-        if (left == null || right == null) {
-            return false;
-        }
-        return left.known() == right.known()
-                && Float.compare(left.skyFactor(), right.skyFactor()) == 0
-                && Float.compare(left.blockFactor(), right.blockFactor()) == 0
-                && Float.compare(left.nightVisionFactor(), right.nightVisionFactor()) == 0
-                && Float.compare(left.darknessScale(), right.darknessScale()) == 0
-                && Float.compare(left.bossOverlayWorldDarkeningFactor(), right.bossOverlayWorldDarkeningFactor()) == 0
-                && Float.compare(left.brightnessFactor(), right.brightnessFactor()) == 0
-                && Float.compare(left.blockLightTintRed(), right.blockLightTintRed()) == 0
-                && Float.compare(left.blockLightTintGreen(), right.blockLightTintGreen()) == 0
-                && Float.compare(left.blockLightTintBlue(), right.blockLightTintBlue()) == 0
-                && Float.compare(left.skyLightColorRed(), right.skyLightColorRed()) == 0
-                && Float.compare(left.skyLightColorGreen(), right.skyLightColorGreen()) == 0
-                && Float.compare(left.skyLightColorBlue(), right.skyLightColorBlue()) == 0
-                && Float.compare(left.ambientColorRed(), right.ambientColorRed()) == 0
-                && Float.compare(left.ambientColorGreen(), right.ambientColorGreen()) == 0
-                && Float.compare(left.ambientColorBlue(), right.ambientColorBlue()) == 0
-                && Float.compare(left.nightVisionColorRed(), right.nightVisionColorRed()) == 0
-                && Float.compare(left.nightVisionColorGreen(), right.nightVisionColorGreen()) == 0
-                && Float.compare(left.nightVisionColorBlue(), right.nightVisionColorBlue()) == 0;
-    }
 
     public enum PrimitiveKind {
         ENTITY,
@@ -1044,14 +1014,14 @@ public record DynamicRenderScene(
     }
 
     /**
-     * Persistent-slot payload for captured vanilla model cubes.
+     * Persistent-slot payload for captured sourceEngine model cubes.
      *
      * <p>This is intentionally separate from {@link DynamicPrimitive}: model
      * topology is identified by {@code id + asset.id}, transforms are TLAS
      * payload, and light/face materials are material-table payload. Keeping
      * those fields in one compact renderer-owned value lets the RT cache use
      * UE-style dirty lanes without rebuilding generic analytic primitive data
-     * for every Minecraft submit traversal.</p>
+     * for every host submit traversal.</p>
      */
     public static final class DynamicModelInstance implements DynamicModelObservation {
         private final long id;
@@ -1394,7 +1364,7 @@ public record DynamicRenderScene(
             requireFinite(u1, "u1");
             requireFinite(v0, "v0");
             requireFinite(v1, "v1");
-            /* Vanilla sprite animation and mirroring may intentionally reverse either UV axis. */
+            /* sourceEngine sprite animation and mirroring may intentionally reverse either UV axis. */
             lifecycleAlpha = clamp01Finite(lifecycleAlpha, "lifecycleAlpha");
             kind = kind == null ? ParticleKind.TRANSLUCENT_BILLBOARD : kind;
         }

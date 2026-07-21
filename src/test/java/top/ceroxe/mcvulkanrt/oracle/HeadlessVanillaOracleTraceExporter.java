@@ -144,7 +144,7 @@ public final class HeadlessVanillaOracleTraceExporter {
                 SectionRenderTrace.Quad left = expected.quads().get(index);
                 SectionRenderTrace.Quad right = actual.quads().get(index);
                 if (left.layer() != right.layer()
-                        || left.blockStateId() != right.blockStateId()
+                        || left.voxelTypeId() != right.voxelTypeId()
                         || left.textureId() != right.textureId()
                         || left.materialFlags() != right.materialFlags()
                         || left.normalOct16() != right.normalOct16()

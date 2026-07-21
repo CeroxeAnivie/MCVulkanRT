@@ -196,13 +196,13 @@ final class HeadlessVanillaSectionOracle {
                     BlockPos position = new BlockPos(originX + x, originY + y, originZ + z);
                     BlockState state = region.getBlockState(position);
                     if (state.isAir()) continue;
-                    int blockStateId = Block.getId(state);
+                    int voxelTypeId = Block.getId(state);
                     int sourceBlockIndex = SectionVoxelSnapshot.localBlockIndex(x, y, z);
                     int blockLightEmission = state.getLightEmission();
                     if (!state.getFluidState().isEmpty()) {
                         owned.addAll(decodeOwnedFluid(
                                 key,
-                                blockStateId,
+                                voxelTypeId,
                                 sourceBlockIndex,
                                 region,
                                 position,
@@ -214,7 +214,7 @@ final class HeadlessVanillaSectionOracle {
                     boolean forceOpaque = ModelBlockRenderer.forceOpaque(false, state);
                     renderer.tesselateBlock(
                             (offsetX, offsetY, offsetZ, quad, instance) -> owned.add(decodeOwnedQuad(
-                                    key, blockStateId, blockLightEmission, capturedTint,
+                                    key, voxelTypeId, blockLightEmission, capturedTint,
                                     sourceBlockIndex, forceOpaque, offsetX, offsetY, offsetZ, quad, instance)),
                             x, y, z, region, position, state,
                             models.blockStateModels().get(state), state.getSeed(position));
@@ -245,7 +245,7 @@ final class HeadlessVanillaSectionOracle {
 
     private static OwnedQuad decodeOwnedQuad(
             SectionKey key,
-            int blockStateId,
+            int voxelTypeId,
             int blockLightEmission,
             int capturedTint,
             int sourceBlockIndex,
@@ -277,7 +277,7 @@ final class HeadlessVanillaSectionOracle {
                         instance.getColor(2), instance.getColor(3)
                 };
                 SectionRenderTrace.Quad enriched = new SectionRenderTrace.Quad(
-                        raw.layer(), blockStateId, SectionRenderTrace.UNKNOWN, quad.materialInfo().flags(),
+                        raw.layer(), voxelTypeId, SectionRenderTrace.UNKNOWN, quad.materialInfo().flags(),
                         raw.positions(), raw.normalOct16(), raw.uv0(), raw.colors(), raw.lightmaps(),
                         sourceBlockIndex, faceDirection(quad.direction()),
                         tintIndex, SectionTraceSemantics.exactShadeFactors(canonicalColors, albedoTintArgb),
@@ -297,7 +297,7 @@ final class HeadlessVanillaSectionOracle {
 
     private static List<OwnedQuad> decodeOwnedFluid(
             SectionKey key,
-            int blockStateId,
+            int voxelTypeId,
             int sourceBlockIndex,
             HeadlessRenderSectionRegion region,
             BlockPos position,
@@ -331,12 +331,12 @@ final class HeadlessVanillaSectionOracle {
                         int overlay = model.overlayMaterial() != null
                                 && sprite == model.overlayMaterial().sprite() ? 1 : 0;
                         SectionRenderTrace.Quad enriched = new SectionRenderTrace.Quad(
-                                raw.layer(), blockStateId, SectionRenderTrace.UNKNOWN, 1,
+                                raw.layer(), voxelTypeId, SectionRenderTrace.UNKNOWN, 1,
                                 raw.positions(), raw.normalOct16(), raw.uv0(), raw.colors(), raw.lightmaps(),
                                 sourceBlockIndex, faceDirection,
                                 SectionRenderTrace.UNKNOWN,
                                 SectionTraceSemantics.exactShadeFactors(canonicalColors, tintArgb),
-                                ChunkSectionExtractor.fluidTypeFamilyId(fluidState.getType()),
+                                ChunkSectionExtractor.mediumTypeFamilyId(fluidState.getType()),
                                 fluidState.getAmount(),
                                 ChunkSectionExtractor.quantizeFluidFlow(flow == null ? 0.0D : flow.x),
                                 ChunkSectionExtractor.quantizeFluidFlow(flow == null ? 0.0D : flow.z),
@@ -390,10 +390,10 @@ final class HeadlessVanillaSectionOracle {
     private static SectionRenderTrace.Quad canonicalQuad(OwnedQuad owned) {
         SectionRenderTrace.Quad raw = owned.trace();
         return new SectionRenderTrace.Quad(
-                raw.layer(), raw.blockStateId(), SectionRenderTrace.UNKNOWN, raw.materialFlags(),
+                raw.layer(), raw.voxelTypeId(), SectionRenderTrace.UNKNOWN, raw.materialFlags(),
                 raw.positions(), raw.normalOct16(), owned.canonicalUv0(),
                 owned.canonicalVertexColors(), raw.lightmaps(), raw.sourceBlockIndex(), raw.faceDirection(),
-                raw.tintIndex(), raw.shadeFactors(), raw.fluidTypeId(), raw.fluidAmount(),
+                raw.tintIndex(), raw.shadeFactors(), raw.mediumTypeId(), raw.mediumAmount(),
                 raw.fluidFlowX(), raw.fluidFlowZ(), raw.fluidOverlay(), raw.fluidHeights()
         );
     }
@@ -524,7 +524,7 @@ final class HeadlessVanillaSectionOracle {
             int[] rgbaColors = new int[4];
             java.util.Arrays.fill(rgbaColors, argbToRgba8(quad.albedoTintArgb()));
             semantics.add(new HeadlessVanillaSemanticRasterizer.QuadSemantic(
-                    quad.trace().blockStateId(),
+                    quad.trace().voxelTypeId(),
                     quad.trace().layer(),
                     quad.trace().uv0(),
                     rgbaColors,
@@ -570,7 +570,7 @@ final class HeadlessVanillaSectionOracle {
                 finalColors[vertex] = argbToRgba8(finalColors[vertex]);
             }
             semantics.add(new HeadlessVanillaSemanticRasterizer.QuadSemantic(
-                    quad.trace().blockStateId(),
+                    quad.trace().voxelTypeId(),
                     quad.trace().layer(),
                     quad.trace().uv0(),
                     finalColors,
@@ -674,9 +674,9 @@ final class HeadlessVanillaSectionOracle {
                 for (int x = -1; x <= SectionVoxelSnapshot.SECTION_SIZE; x++) {
                     int stateId;
                     if (insideSection(x, y, z)) {
-                        stateId = snapshot.blockStateIdAt(x, y, z);
+                        stateId = snapshot.voxelTypeIdAt(x, y, z);
                     } else if (boundary != null && SectionBoundarySnapshot.containsGeometryCoordinate(x, y, z)) {
-                        stateId = boundary.blockStateIdAt(x, y, z);
+                        stateId = boundary.voxelTypeIdAt(x, y, z);
                     } else {
                         continue;
                     }

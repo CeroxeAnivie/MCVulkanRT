@@ -1,12 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer.rt.material;
 
-import org.lwjgl.system.MemoryStack;
-import org.lwjgl.vulkan.KHRRayTracingPipeline;
 import org.lwjgl.vulkan.VK10;
-import org.lwjgl.vulkan.VkBufferCopy;
-import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkDevice;
-import org.lwjgl.vulkan.VkMemoryBarrier;
 import top.ceroxe.mcvulkanrt.renderer.RtMaterialTelemetrySink;
 import top.ceroxe.mcvulkanrt.renderer.RtStallTelemetrySink;
 import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtFarFieldProxyMeshBuilder;
@@ -28,7 +23,7 @@ import java.util.Objects;
  * traversal has already resolved the section instance and primitive id.
  *
  * <p>The table deliberately stores compact, renderer-owned ids instead of
- * Minecraft objects. That keeps the Vulkan backend independent from client
+ * host objects. That keeps the Vulkan backend independent from client
  * object lifetimes and gives the later texture/atlas path a stable place to
  * replace this first non-textured material model.</p>
  */
@@ -42,12 +37,10 @@ import java.util.Objects;
  * buffers.</p>
  */
 public final class RtSceneMaterialTable implements AutoCloseable {
-    private static final int INTS_PER_SECTION_RECORD = 4;
-    private static final int INTS_PER_FACE_RECORD = 12;
-    private static final int MAX_COPY_REGIONS_PER_COMMAND = 256;
+    static final int INTS_PER_SECTION_RECORD = 4;
+    static final int INTS_PER_FACE_RECORD = 12;
     private static final int MAX_UPDATE_BUFFER_BYTES = 65_536;
     private static final long MAX_OVERALLOCATED_BUFFER_BYTES = 256L * 1024L * 1024L;
-    private static final int MAX_REUSABLE_MATERIAL_BUFFER_BATCHES = 3;
     private static final int BOOTSTRAP_SENTINEL_DIRECTION = 255;
     private static final int BOOTSTRAP_SENTINEL_BLOCK_STATE_ID = 0;
     private static final int BOOTSTRAP_SENTINEL_FLUID_AMOUNT = 0;
@@ -61,49 +54,14 @@ public final class RtSceneMaterialTable implements AutoCloseable {
     private final long allocator;
     private final RtMaterialTelemetrySink materialTelemetry;
     private final RtStallTelemetrySink stallTelemetry;
+    private final RtMaterialBufferPool bufferPool;
     private RtGpuBuffer sectionRecordBuffer;
     private RtGpuBuffer faceRecordBuffer;
     private RtGpuBuffer textureRecordBuffer;
     private RtGpuBuffer texturePixelBuffer;
-    private final List<RetiredMaterialBuffers> retiredMaterialBuffers = new ArrayList<>();
-    private final List<MaterialBuffers> reusableMaterialBuffers = new ArrayList<>();
     private SnapshotSignature uploadedSnapshot = SnapshotSignature.empty();
     private Snapshot uploadedMaterialSnapshot = Snapshot.empty();
-    private long uploads;
-    private long asyncUploadSubmissions;
-    private long asyncUploadCompletions;
-    private long asyncUploadPollsNotReady;
-    private long asyncUploadCloseWaits;
-    private long reallocations;
-    private long fullMaterialUploads;
-    private long incrementalMaterialUploads;
-    private long inPlaceMaterialUploads;
-    private long copiedPreviousMaterialBufferBatches;
-    private long dirtySectionRecordUploads;
-    private long dirtyFaceRecordUploads;
-    private long dirtyTextureRecordUploads;
-    private long dirtyTexturePixelUploads;
-    private long stagedMaterialUploadBytes;
-    private long uploadedSectionRecords;
-    private long uploadedFaceRecords;
-    private long peakSectionRecords;
-    private long peakFaceRecords;
-    private long uploadedFallbackColorFaces;
-    private long uploadedTextureRecords;
-    private long uploadedTexturePixels;
-    private long peakFallbackColorFaces;
-    private long peakTextureRecords;
-    private long peakTexturePixels;
-    private long uploadedFluidFaces;
-    private long uploadedEmissiveFaces;
-    private long retiredMaterialBufferBatches;
-    private long releasedRetiredMaterialBufferBatches;
-    private long pooledMaterialBufferBatches;
-    private long reusedMaterialBufferBatches;
-    private long closedReusableMaterialBufferBatches;
-    private long lastAsyncUploadLatencyMillis;
-    private long maxAsyncUploadLatencyMillis;
-    private long totalAsyncUploadLatencyMillis;
+    private final RtMaterialUploadStatistics uploadStatistics = new RtMaterialUploadStatistics();
     private boolean closed;
 
     public RtSceneMaterialTable(VkDevice device, long allocator) {
@@ -131,6 +89,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         this.allocator = allocator;
         this.materialTelemetry = Objects.requireNonNull(materialTelemetry, "materialTelemetry");
         this.stallTelemetry = Objects.requireNonNull(stallTelemetry, "stallTelemetry");
+        this.bufferPool = new RtMaterialBufferPool(materialTelemetry);
     }
 
     public synchronized boolean upload(RtCommandContext commandContext, Snapshot snapshot) {
@@ -187,14 +146,14 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                 Integer.BYTES
         );
         Snapshot previousSnapshot = uploadedMaterialSnapshot;
-        MaterialBuffers previousBuffers = currentMaterialBuffers();
+        RtMaterialBufferPool.Buffers previousBuffers = currentMaterialBuffers();
         boolean canCopyPreviousBuffers = previousBuffers != null && uploadedSnapshot.sectionCount() > 0;
         RtTextureCatalog.Snapshot textureSnapshot = snapshot.textureSnapshot();
         IntBuffer textureRecords = textureSnapshot.textureRecordBuffer();
         long requiredTextureRecordBytes = checkedMultiply(textureRecords.remaining(), Integer.BYTES);
         long requiredTexturePixelBytes = checkedMultiply(textureSnapshot.texturePixelCount(), Integer.BYTES);
-        MaterialBuffers nextBuffers = null;
-        MaterialBuffers targetBuffers = null;
+        RtMaterialBufferPool.Buffers nextBuffers = null;
+        RtMaterialBufferPool.Buffers targetBuffers = null;
         RtGpuBuffer sectionStagingBuffer = null;
         RtGpuBuffer faceStagingBuffer = null;
         RtGpuBuffer textureRecordStagingBuffer = null;
@@ -217,8 +176,8 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             if (canUpdateInPlace) {
                 targetBuffers = previousBuffers;
             } else {
-                int reusablePoolSize = reusableMaterialBuffers.size();
-                nextBuffers = acquireReusableMaterialBuffers(
+                int reusablePoolSize = bufferPool.reusableCount();
+                nextBuffers = bufferPool.acquire(
                         requiredSectionBytes,
                         requiredFaceBytes,
                         requiredTextureRecordBytes,
@@ -232,8 +191,6 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                             allocationBytes(requiredTexturePixelBytes)
                     );
                     allocatedBufferCount = 4;
-                } else {
-                    reusedMaterialBufferBatches++;
                 }
                 targetBuffers = nextBuffers;
                 recordMaterialBufferDecision(
@@ -256,7 +213,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                         requiredFaceBytes,
                         requiredTextureRecordBytes,
                         requiredTexturePixelBytes,
-                        reusableMaterialBuffers.size(),
+                        bufferPool.reusableCount(),
                         false,
                         false
                 );
@@ -271,13 +228,13 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                 textureRecordUploadPlan = RtMaterialDirtyUploadPlan.empty();
                 texturePixelUploadPlan = RtMaterialDirtyUploadPlan.empty();
             } else {
-                textureRecordUploadPlan = textureUploadPlan(
+                textureRecordUploadPlan = RtTextureUploadPlanner.planRecords(
                         textureRecords,
                         previousSnapshot.textureSnapshot().textureRecordBuffer(),
                         RtTextureCatalog.INTS_PER_TEXTURE_RECORD,
                         forceFullUpload
                 );
-                texturePixelUploadPlan = texturePixelUploadPlan(
+                texturePixelUploadPlan = RtTextureUploadPlanner.planPixels(
                         textureSnapshot,
                         previousSnapshot.textureSnapshot(),
                         forceFullUpload
@@ -289,12 +246,12 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             textureRecordStagingBuffer = createStagingUploadBuffer(textureRecordUploadPlan);
             texturePixelStagingBuffer = createStagingUploadBuffer(texturePixelUploadPlan);
 
-            MaterialBuffers sourceBuffers = previousBuffers;
+            RtMaterialBufferPool.Buffers sourceBuffers = previousBuffers;
             RtGpuBuffer sourceSectionBuffer = sectionStagingBuffer;
             RtGpuBuffer sourceFaceBuffer = faceStagingBuffer;
             RtGpuBuffer sourceTextureRecordBuffer = textureRecordStagingBuffer;
             RtGpuBuffer sourceTexturePixelBuffer = texturePixelStagingBuffer;
-            MaterialBuffers uploadTargetBuffers = targetBuffers;
+            RtMaterialBufferPool.Buffers uploadTargetBuffers = targetBuffers;
             List<RtMaterialDirtyUploadPlan.CopyRange> sectionCopyRanges = sectionUploadPlan.copyRanges();
             List<RtMaterialDirtyUploadPlan.CopyRange> faceCopyRanges = faceUploadPlan.copyRanges();
             List<RtMaterialDirtyUploadPlan.CopyRange> textureRecordCopyRanges = textureRecordUploadPlan.copyRanges();
@@ -311,7 +268,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             long uploadStartNanos = System.nanoTime();
             submission = commandContext.submitOneTimeAsync((commandBuffer, stack) -> {
                 if (copyPreviousBuffers) {
-                    recordBufferCopy(
+                    RtMaterialUploadCommandRecorder.recordBufferCopy(
                             commandBuffer,
                             sourceBuffers.sectionRecordBuffer().buffer(),
                             uploadTargetBuffers.sectionRecordBuffer().buffer(),
@@ -320,7 +277,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                             Math.min(previousSectionBytes, requiredSectionBytes),
                             stack
                     );
-                    recordBufferCopy(
+                    RtMaterialUploadCommandRecorder.recordBufferCopy(
                             commandBuffer,
                             sourceBuffers.faceRecordBuffer().buffer(),
                             uploadTargetBuffers.faceRecordBuffer().buffer(),
@@ -329,7 +286,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                             Math.min(previousFaceBytes, requiredFaceBytes),
                             stack
                     );
-                    recordBufferCopy(
+                    RtMaterialUploadCommandRecorder.recordBufferCopy(
                             commandBuffer,
                             sourceBuffers.textureRecordBuffer().buffer(),
                             uploadTargetBuffers.textureRecordBuffer().buffer(),
@@ -338,7 +295,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                             Math.min(previousTextureRecordBytes, requiredTextureRecordBytes),
                             stack
                     );
-                    recordBufferCopy(
+                    RtMaterialUploadCommandRecorder.recordBufferCopy(
                             commandBuffer,
                             sourceBuffers.texturePixelBuffer().buffer(),
                             uploadTargetBuffers.texturePixelBuffer().buffer(),
@@ -348,35 +305,31 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                             stack
                     );
                 }
-                recordBufferCopies(
+                RtMaterialUploadCommandRecorder.recordBufferCopies(
                         commandBuffer,
                         sourceSectionBuffer,
                         uploadTargetBuffers.sectionRecordBuffer().buffer(),
-                        sectionCopyRanges,
-                        stack
+                        sectionCopyRanges
                 );
-                recordBufferCopies(
+                RtMaterialUploadCommandRecorder.recordBufferCopies(
                         commandBuffer,
                         sourceFaceBuffer,
                         uploadTargetBuffers.faceRecordBuffer().buffer(),
-                        faceCopyRanges,
-                        stack
+                        faceCopyRanges
                 );
-                recordBufferCopies(
+                RtMaterialUploadCommandRecorder.recordBufferCopies(
                         commandBuffer,
                         sourceTextureRecordBuffer,
                         uploadTargetBuffers.textureRecordBuffer().buffer(),
-                        textureRecordCopyRanges,
-                        stack
+                        textureRecordCopyRanges
                 );
-                recordBufferCopies(
+                RtMaterialUploadCommandRecorder.recordBufferCopies(
                         commandBuffer,
                         sourceTexturePixelBuffer,
                         uploadTargetBuffers.texturePixelBuffer().buffer(),
-                        texturePixelCopyRanges,
-                        stack
+                        texturePixelCopyRanges
                 );
-                recordShaderReadBarrier(commandBuffer, stack);
+                RtMaterialUploadCommandRecorder.recordShaderReadBarrier(commandBuffer, stack);
             });
 
             PendingUpload pendingUpload = new PendingUpload(
@@ -410,7 +363,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             faceStagingBuffer = null;
             textureRecordStagingBuffer = null;
             texturePixelStagingBuffer = null;
-            asyncUploadSubmissions++;
+            uploadStatistics.submitted();
             materialTelemetry.materialUploadSubmitted(
                     snapshot.revision(),
                     textureSnapshot.revision(),
@@ -547,7 +500,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             throw new IllegalStateException("RT scene material table is already closed");
         }
         if (!pendingUpload.completeIfReady()) {
-            asyncUploadPollsNotReady++;
+            uploadStatistics.polledNotReady();
             return null;
         }
         return activateCompletedUpload(pendingUpload);
@@ -601,56 +554,21 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         if (completedDescriptorGeneration < 0L) {
             throw new IllegalArgumentException("completedDescriptorGeneration must not be negative");
         }
-        RuntimeException failure = closeRetiredMaterialBuffersThrough(null, completedDescriptorGeneration);
+        RuntimeException failure = bufferPool.releaseThrough(null, completedDescriptorGeneration);
         if (failure != null) {
             throw failure;
         }
     }
 
     public synchronized String summary(String name) {
-        return name
-                + "{sections=" + uploadedSectionRecords
-                + ", faces=" + uploadedFaceRecords
-                + ", uploads=" + uploads
-                + ", asyncUploadSubmissions=" + asyncUploadSubmissions
-                + ", asyncUploadCompletions=" + asyncUploadCompletions
-                + ", asyncUploadPollsNotReady=" + asyncUploadPollsNotReady
-                + ", asyncUploadCloseWaits=" + asyncUploadCloseWaits
-                + ", reallocations=" + reallocations
-                + ", fullMaterialUploads=" + fullMaterialUploads
-                + ", incrementalMaterialUploads=" + incrementalMaterialUploads
-                + ", inPlaceMaterialUploads=" + inPlaceMaterialUploads
-                + ", copiedPreviousMaterialBufferBatches=" + copiedPreviousMaterialBufferBatches
-                + ", dirtySectionRecordUploads=" + dirtySectionRecordUploads
-                + ", dirtyFaceRecordUploads=" + dirtyFaceRecordUploads
-                + ", dirtyTextureRecordUploads=" + dirtyTextureRecordUploads
-                + ", dirtyTexturePixelUploads=" + dirtyTexturePixelUploads
-                + ", stagedMaterialUploadBytes=" + stagedMaterialUploadBytes
-                + ", peakSections=" + peakSectionRecords
-                + ", peakFaces=" + peakFaceRecords
-                + ", fallbackColorFaces=" + uploadedFallbackColorFaces
-                + ", textureRecords=" + uploadedTextureRecords
-                + ", texturePixels=" + uploadedTexturePixels
-                + ", fluidFaces=" + uploadedFluidFaces
-                + ", emissiveFaces=" + uploadedEmissiveFaces
-                + ", retiredMaterialBufferBatches=" + retiredMaterialBufferBatches
-                + ", releasedRetiredMaterialBufferBatches=" + releasedRetiredMaterialBufferBatches
-                + ", pendingRetiredMaterialBufferBatches=" + retiredMaterialBuffers.size()
-                + ", reusableMaterialBufferBatches=" + reusableMaterialBuffers.size()
-                + ", pooledMaterialBufferBatches=" + pooledMaterialBufferBatches
-                + ", reusedMaterialBufferBatches=" + reusedMaterialBufferBatches
-                + ", closedReusableMaterialBufferBatches=" + closedReusableMaterialBufferBatches
-                + ", peakFallbackColorFaces=" + peakFallbackColorFaces
-                + ", peakTextureRecords=" + peakTextureRecords
-                + ", peakTexturePixels=" + peakTexturePixels
-                + ", lastAsyncUploadLatencyMillis=" + lastAsyncUploadLatencyMillis
-                + ", maxAsyncUploadLatencyMillis=" + maxAsyncUploadLatencyMillis
-                + ", totalAsyncUploadLatencyMillis=" + totalAsyncUploadLatencyMillis
-                + ", sectionBufferBytes=" + (sectionRecordBuffer == null ? 0L : sectionRecordBuffer.sizeBytes())
-                + ", faceBufferBytes=" + (faceRecordBuffer == null ? 0L : faceRecordBuffer.sizeBytes())
-                + ", textureRecordBufferBytes=" + (textureRecordBuffer == null ? 0L : textureRecordBuffer.sizeBytes())
-                + ", texturePixelBufferBytes=" + (texturePixelBuffer == null ? 0L : texturePixelBuffer.sizeBytes())
-                + "}";
+        return uploadStatistics.summary(
+                name,
+                bufferPool.summary(),
+                sectionRecordBuffer == null ? 0L : sectionRecordBuffer.sizeBytes(),
+                faceRecordBuffer == null ? 0L : faceRecordBuffer.sizeBytes(),
+                textureRecordBuffer == null ? 0L : textureRecordBuffer.sizeBytes(),
+                texturePixelBuffer == null ? 0L : texturePixelBuffer.sizeBytes()
+        );
     }
 
     @Override
@@ -664,8 +582,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         failure = closeCollecting(failure, textureRecordBuffer);
         failure = closeCollecting(failure, faceRecordBuffer);
         failure = closeCollecting(failure, sectionRecordBuffer);
-        failure = closeRetiredMaterialBuffersThrough(failure, Long.MAX_VALUE);
-        failure = closeReusableMaterialBuffers(failure);
+        failure = bufferPool.closeCollecting(failure);
         texturePixelBuffer = null;
         textureRecordBuffer = null;
         faceRecordBuffer = null;
@@ -697,7 +614,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                 | VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     }
 
-    private MaterialBuffers createMaterialBuffers(
+    private RtMaterialBufferPool.Buffers createMaterialBuffers(
             long sectionBytes,
             long faceBytes,
             long textureRecordBytes,
@@ -712,7 +629,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             nextFaceBuffer = createStorageUploadBuffer(faceBytes);
             nextTextureRecordBuffer = createStorageUploadBuffer(textureRecordBytes);
             nextTexturePixelBuffer = createStorageUploadBuffer(texturePixelBytes);
-            MaterialBuffers buffers = new MaterialBuffers(
+            RtMaterialBufferPool.Buffers buffers = new RtMaterialBufferPool.Buffers(
                     nextSectionBuffer,
                     nextFaceBuffer,
                     nextTextureRecordBuffer,
@@ -735,35 +652,9 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         }
     }
 
-    private MaterialBuffers acquireReusableMaterialBuffers(
-            long requiredSectionBytes,
-            long requiredFaceBytes,
-            long requiredTextureRecordBytes,
-            long requiredTexturePixelBytes
-    ) {
-        int bestIndex = -1;
-        long bestCapacityBytes = Long.MAX_VALUE;
-        for (int index = 0; index < reusableMaterialBuffers.size(); index++) {
-            MaterialBuffers candidate = reusableMaterialBuffers.get(index);
-            if (candidate.canStore(
-                    requiredSectionBytes,
-                    requiredFaceBytes,
-                    requiredTextureRecordBytes,
-                    requiredTexturePixelBytes
-            )) {
-                long capacityBytes = candidate.capacity().totalBytes();
-                if (capacityBytes < bestCapacityBytes) {
-                    bestIndex = index;
-                    bestCapacityBytes = capacityBytes;
-                }
-            }
-        }
-        return bestIndex < 0 ? null : reusableMaterialBuffers.remove(bestIndex);
-    }
-
     private void recordMaterialBufferDecision(
             boolean allowInPlaceUpdate,
-            MaterialBuffers currentBuffers,
+            RtMaterialBufferPool.Buffers currentBuffers,
             long requiredSectionBytes,
             long requiredFaceBytes,
             long requiredTextureRecordBytes,
@@ -814,101 +705,12 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         }
     }
 
-    private static RtMaterialDirtyUploadPlan textureUploadPlan(
-            IntBuffer records,
-            IntBuffer previousRecords,
-            int intsPerRecord,
-            boolean forceFullUpload
-    ) {
-        Objects.requireNonNull(records, "records");
-        Objects.requireNonNull(previousRecords, "previousRecords");
-        if (intsPerRecord <= 0) {
-            throw new IllegalArgumentException("intsPerRecord must be positive");
-        }
-        IntBuffer current = records.duplicate();
-        IntBuffer previous = previousRecords.duplicate();
-        if (current.remaining() % intsPerRecord != 0 || previous.remaining() % intsPerRecord != 0) {
-            throw new IllegalArgumentException("texture upload arrays must be aligned to logical records");
-        }
-        if (!forceFullUpload && current.equals(previous)) {
-            return RtMaterialDirtyUploadPlan.empty();
-        }
-        int recordCount = current.remaining() / intsPerRecord;
-        if (forceFullUpload || current.remaining() != previous.remaining()) {
-            return RtMaterialDirtyUploadPlan.single(current, 0L, recordCount);
-        }
-
-        RtMaterialDirtyUploadPlan.Builder builder = RtMaterialDirtyUploadPlan.builder();
-        int record = 0;
-        while (record < recordCount) {
-            int recordOffset = record * intsPerRecord;
-            if (recordEquals(current, previous, recordOffset, intsPerRecord)) {
-                record++;
-                continue;
-            }
-            int firstDirtyRecord = record;
-            record++;
-            while (record < recordCount) {
-                recordOffset = record * intsPerRecord;
-                if (recordEquals(current, previous, recordOffset, intsPerRecord)) {
-                    break;
-                }
-                record++;
-            }
-            int firstDirtyInt = firstDirtyRecord * intsPerRecord;
-            int dirtyIntCount = (record - firstDirtyRecord) * intsPerRecord;
-            builder.add(
-                    slice(current, firstDirtyInt, dirtyIntCount),
-                    checkedMultiply(firstDirtyInt, Integer.BYTES),
-                    record - firstDirtyRecord
-            );
-        }
-        return builder.build();
-    }
-
-    private static RtMaterialDirtyUploadPlan texturePixelUploadPlan(
-            RtTextureCatalog.Snapshot snapshot,
-            RtTextureCatalog.Snapshot previousSnapshot,
-            boolean forceFullUpload
-    ) {
-        Objects.requireNonNull(snapshot, "snapshot");
-        Objects.requireNonNull(previousSnapshot, "previousSnapshot");
-        List<RtTextureCatalog.Snapshot.PixelSegment> segments =
-                snapshot.pixelSegmentsForUpload(previousSnapshot, forceFullUpload);
-        if (segments.isEmpty()) {
-            return RtMaterialDirtyUploadPlan.empty();
-        }
-        RtMaterialDirtyUploadPlan.Builder builder = RtMaterialDirtyUploadPlan.builder();
-        for (RtTextureCatalog.Snapshot.PixelSegment segment : segments) {
-            IntBuffer pixels = segment.pixels();
-            builder.add(
-                    pixels,
-                    checkedMultiply(segment.targetOffsetInts(), Integer.BYTES),
-                    pixels.remaining()
-            );
-        }
-        return builder.build();
-    }
-
-    private static boolean recordEquals(IntBuffer left, IntBuffer right, int offset, int intsPerRecord) {
-        for (int index = 0; index < intsPerRecord; index++) {
-            if (left.get(offset + index) != right.get(offset + index)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static IntBuffer slice(IntBuffer source, int offset, int length) {
-        return source.slice(offset, length).asReadOnlyBuffer();
-    }
-
     private ActivatedUpload activateCompletedUpload(PendingUpload pendingUpload) {
         if (!pendingUpload.completed()) {
             throw new IllegalStateException("cannot activate an incomplete RT material upload");
         }
         pendingUpload.releaseStagingBuffers();
-        MaterialBuffers previousBuffers = currentMaterialBuffers();
+        RtMaterialBufferPool.Buffers previousBuffers = currentMaterialBuffers();
         SnapshotSignature previousSnapshot = uploadedSnapshot;
         Snapshot previousMaterialSnapshot = uploadedMaterialSnapshot;
         ActivatedUpload activatedUpload = new ActivatedUpload(
@@ -951,7 +753,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
     private void commitActivatedUpload(
             SnapshotSignature snapshot,
             Snapshot materialSnapshot,
-            MaterialBuffers previousBuffers,
+            RtMaterialBufferPool.Buffers previousBuffers,
             long retiredDescriptorGeneration,
             int allocatedBufferCount,
             boolean materialBuffersChanged,
@@ -965,38 +767,20 @@ public final class RtSceneMaterialTable implements AutoCloseable {
     ) {
         uploadedSnapshot = snapshot;
         uploadedMaterialSnapshot = materialSnapshot;
-        uploads++;
-        reallocations += allocatedBufferCount;
-        if (fullUpload) {
-            fullMaterialUploads++;
-        } else {
-            incrementalMaterialUploads++;
-        }
-        if (!materialBuffersChanged) {
-            inPlaceMaterialUploads++;
-        }
-        if (copiedPreviousBuffers) {
-            copiedPreviousMaterialBufferBatches++;
-        }
-        dirtySectionRecordUploads += dirtySectionRecords;
-        dirtyFaceRecordUploads += dirtyFaceRecords;
-        dirtyTextureRecordUploads += dirtyTextureRecords;
-        dirtyTexturePixelUploads += dirtyTexturePixels;
-        stagedMaterialUploadBytes += stagedBytes;
-        uploadedSectionRecords = snapshot.sectionCount();
-        uploadedFaceRecords = snapshot.faceCount();
-        uploadedFallbackColorFaces = snapshot.fallbackColorFaceCount();
-        uploadedTextureRecords = snapshot.textureRecords();
-        uploadedTexturePixels = snapshot.texturePixels();
-        uploadedFluidFaces = snapshot.fluidFaceCount();
-        uploadedEmissiveFaces = snapshot.emissiveFaceCount();
-        peakSectionRecords = Math.max(peakSectionRecords, uploadedSectionRecords);
-        peakFaceRecords = Math.max(peakFaceRecords, uploadedFaceRecords);
-        peakFallbackColorFaces = Math.max(peakFallbackColorFaces, uploadedFallbackColorFaces);
-        peakTextureRecords = Math.max(peakTextureRecords, uploadedTextureRecords);
-        peakTexturePixels = Math.max(peakTexturePixels, uploadedTexturePixels);
+        uploadStatistics.committed(
+                snapshot,
+                allocatedBufferCount,
+                materialBuffersChanged,
+                fullUpload,
+                dirtySectionRecords,
+                dirtyFaceRecords,
+                dirtyTextureRecords,
+                dirtyTexturePixels,
+                stagedBytes,
+                copiedPreviousBuffers
+        );
         if (materialBuffersChanged) {
-            retireMaterialBuffers(previousBuffers, retiredDescriptorGeneration);
+            bufferPool.retire(previousBuffers, retiredDescriptorGeneration);
         }
         materialTelemetry.materialUploadCommitted(
                 materialSnapshot.revision(),
@@ -1011,8 +795,8 @@ public final class RtSceneMaterialTable implements AutoCloseable {
     private void rollbackActivatedUpload(
             SnapshotSignature previousSnapshot,
             Snapshot previousMaterialSnapshot,
-            MaterialBuffers previousBuffers,
-            MaterialBuffers activatedBuffers,
+            RtMaterialBufferPool.Buffers previousBuffers,
+            RtMaterialBufferPool.Buffers activatedBuffers,
             boolean materialBuffersChanged
     ) {
         if (sectionRecordBuffer == activatedBuffers.sectionRecordBuffer()) {
@@ -1030,7 +814,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         uploadedSnapshot = previousSnapshot;
         uploadedMaterialSnapshot = previousMaterialSnapshot;
         if (materialBuffersChanged) {
-            recycleOrCloseReusableMaterialBuffers(activatedBuffers);
+            bufferPool.recycle(activatedBuffers);
         }
     }
 
@@ -1105,220 +889,15 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         return red | (green << 8) | (blue << 16) | (alpha << 24);
     }
 
-    private MaterialBuffers currentMaterialBuffers() {
+    private RtMaterialBufferPool.Buffers currentMaterialBuffers() {
         if (sectionRecordBuffer == null
                 && faceRecordBuffer == null
                 && textureRecordBuffer == null
                 && texturePixelBuffer == null) {
             return null;
         }
-        return new MaterialBuffers(sectionRecordBuffer, faceRecordBuffer, textureRecordBuffer, texturePixelBuffer);
-    }
-
-    private void retireMaterialBuffers(MaterialBuffers previousBuffers, long descriptorGeneration) {
-        if (previousBuffers == null) {
-            return;
-        }
-        if (descriptorGeneration < 0L) {
-            throw new IllegalArgumentException("descriptorGeneration must not be negative");
-        }
-        retiredMaterialBuffers.add(new RetiredMaterialBuffers(previousBuffers, descriptorGeneration));
-        retiredMaterialBufferBatches++;
-        materialTelemetry.materialBuffersRetired(descriptorGeneration, retiredMaterialBuffers.size());
-    }
-
-    private RuntimeException closeRetiredMaterialBuffersThrough(
-            RuntimeException failure,
-            long completedDescriptorGeneration
-    ) {
-        int releasedBatches = 0;
-        for (int index = retiredMaterialBuffers.size() - 1; index >= 0; index--) {
-            RetiredMaterialBuffers retired = retiredMaterialBuffers.get(index);
-            if (retired.descriptorGeneration() > completedDescriptorGeneration) {
-                continue;
-            }
-            failure = recycleOrCloseReusableMaterialBuffers(failure, retired.buffers());
-            retiredMaterialBuffers.remove(index);
-            releasedRetiredMaterialBufferBatches++;
-            releasedBatches++;
-        }
-        materialTelemetry.materialBuffersReleased(
-                completedDescriptorGeneration,
-                releasedBatches,
-                reusableMaterialBuffers.size(),
-                retiredMaterialBuffers.size()
-        );
-        return failure;
-    }
-
-    private RuntimeException closeReusableMaterialBuffers(RuntimeException failure) {
-        for (MaterialBuffers reusable : reusableMaterialBuffers) {
-            failure = reusable.closeCollecting(failure);
-            closedReusableMaterialBufferBatches++;
-        }
-        reusableMaterialBuffers.clear();
-        return failure;
-    }
-
-    private void recycleOrCloseReusableMaterialBuffers(MaterialBuffers buffers) {
-        RuntimeException failure = recycleOrCloseReusableMaterialBuffers(null, buffers);
-        if (failure != null) {
-            throw failure;
-        }
-    }
-
-    private RuntimeException recycleOrCloseReusableMaterialBuffers(RuntimeException failure, MaterialBuffers buffers) {
-        if (buffers == null) {
-            return failure;
-        }
-        if (!closed && reusableMaterialBuffers.size() < MAX_REUSABLE_MATERIAL_BUFFER_BATCHES) {
-            reusableMaterialBuffers.add(buffers);
-            pooledMaterialBufferBatches++;
-            return failure;
-        }
-        if (!closed) {
-            int replacementIndex = reusablePoolReplacementIndex(buffers.capacity());
-            if (replacementIndex >= 0) {
-                MaterialBuffers evicted = reusableMaterialBuffers.set(replacementIndex, buffers);
-                pooledMaterialBufferBatches++;
-                recordOverflowClose(evicted);
-                failure = evicted.closeCollecting(failure);
-                closedReusableMaterialBufferBatches++;
-                return failure;
-            }
-        }
-        recordOverflowClose(buffers);
-        failure = buffers.closeCollecting(failure);
-        closedReusableMaterialBufferBatches++;
-        return failure;
-    }
-
-    private int reusablePoolReplacementIndex(MaterialBufferCapacity incomingCapacity) {
-        int replacementIndex = -1;
-        long smallestCapacityBytes = Long.MAX_VALUE;
-        for (int index = 0; index < reusableMaterialBuffers.size(); index++) {
-            MaterialBufferCapacity pooled = reusableMaterialBuffers.get(index).capacity();
-            if (!incomingCapacity.strictlyDominates(pooled)) {
-                continue;
-            }
-            long capacityBytes = pooled.totalBytes();
-            if (capacityBytes < smallestCapacityBytes) {
-                replacementIndex = index;
-                smallestCapacityBytes = capacityBytes;
-            }
-        }
-        return replacementIndex;
-    }
-
-    private void recordOverflowClose(MaterialBuffers buffers) {
-        materialTelemetry.materialBufferOverflowClosed(
-                buffers.sectionRecordBuffer().sizeBytes(),
-                buffers.faceRecordBuffer().sizeBytes(),
-                buffers.textureRecordBuffer().sizeBytes(),
-                buffers.texturePixelBuffer().sizeBytes()
-        );
-    }
-
-    /**
-     * Chooses the least useful pool entry that is strictly dominated by the
-     * incoming safe generation. A component-wise comparison is required: total
-     * byte size alone could evict the only batch large enough for textures in
-     * favour of a face-heavy batch that can never satisfy the same workload.
-     */
-    public static int reusablePoolReplacementIndex(
-            List<MaterialBufferCapacity> pooledCapacities,
-            MaterialBufferCapacity incomingCapacity
-    ) {
-        Objects.requireNonNull(pooledCapacities, "pooledCapacities");
-        Objects.requireNonNull(incomingCapacity, "incomingCapacity");
-        int replacementIndex = -1;
-        long smallestCapacityBytes = Long.MAX_VALUE;
-        for (int index = 0; index < pooledCapacities.size(); index++) {
-            MaterialBufferCapacity pooled = Objects.requireNonNull(
-                    pooledCapacities.get(index),
-                    "pooledCapacities[" + index + "]"
-            );
-            if (!incomingCapacity.strictlyDominates(pooled)) {
-                continue;
-            }
-            long capacityBytes = pooled.totalBytes();
-            if (capacityBytes < smallestCapacityBytes) {
-                replacementIndex = index;
-                smallestCapacityBytes = capacityBytes;
-            }
-        }
-        return replacementIndex;
-    }
-
-    private static void recordBufferCopy(
-            VkCommandBuffer commandBuffer,
-            long sourceBuffer,
-            long targetBuffer,
-            long sourceOffset,
-            long targetOffset,
-            long bytes,
-            MemoryStack stack
-    ) {
-        if (bytes <= 0L) {
-            return;
-        }
-        VkBufferCopy.Buffer copyRegion = VkBufferCopy.calloc(1, stack);
-        copyRegion.get(0)
-                .srcOffset(sourceOffset)
-                .dstOffset(targetOffset)
-                .size(bytes);
-        VK10.vkCmdCopyBuffer(commandBuffer, sourceBuffer, targetBuffer, copyRegion);
-    }
-
-    private static void recordBufferCopies(
-            VkCommandBuffer commandBuffer,
-            RtGpuBuffer sourceBuffer,
-            long targetBuffer,
-            List<RtMaterialDirtyUploadPlan.CopyRange> ranges,
-            MemoryStack stack
-    ) {
-        Objects.requireNonNull(ranges, "ranges");
-        if (sourceBuffer == null || ranges.isEmpty()) {
-            return;
-        }
-        for (int first = 0; first < ranges.size(); first += MAX_COPY_REGIONS_PER_COMMAND) {
-            int count = Math.min(MAX_COPY_REGIONS_PER_COMMAND, ranges.size() - first);
-            /*
-             * Dynamic Minecraft materials can dirty thousands of sparse face or
-             * texture ranges in one frame. Vulkan permits batching copy regions,
-             * but LWJGL's MemoryStack is deliberately small; making one struct
-             * array per full dirty list turns an incremental upload into a native
-             * stack bomb. Keep command recording bounded and let the command
-             * buffer carry the long-lived copy work.
-             */
-            try (MemoryStack copyStack = MemoryStack.stackPush()) {
-                VkBufferCopy.Buffer copyRegions = VkBufferCopy.calloc(count, copyStack);
-                for (int offset = 0; offset < count; offset++) {
-                    RtMaterialDirtyUploadPlan.CopyRange range = ranges.get(first + offset);
-                    copyRegions.get(offset)
-                            .srcOffset(range.sourceOffsetBytes())
-                            .dstOffset(range.targetOffsetBytes())
-                            .size(range.byteCount());
-                }
-                VK10.vkCmdCopyBuffer(commandBuffer, sourceBuffer.buffer(), targetBuffer, copyRegions);
-            }
-        }
-    }
-
-    private static void recordShaderReadBarrier(VkCommandBuffer commandBuffer, MemoryStack stack) {
-        VkMemoryBarrier.Buffer barrier = VkMemoryBarrier.calloc(1, stack);
-        barrier.get(0)
-                .sType$Default()
-                .srcAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
-                .dstAccessMask(VK10.VK_ACCESS_SHADER_READ_BIT);
-        VK10.vkCmdPipelineBarrier(
-                commandBuffer,
-                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR,
-                0,
-                barrier,
-                null,
-                null
+        return new RtMaterialBufferPool.Buffers(
+                sectionRecordBuffer, faceRecordBuffer, textureRecordBuffer, texturePixelBuffer
         );
     }
 
@@ -1355,98 +934,9 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         }
     }
 
-    private record RetiredMaterialBuffers(MaterialBuffers buffers, long descriptorGeneration) {
-        private RetiredMaterialBuffers {
-            buffers = Objects.requireNonNull(buffers, "buffers");
-            if (descriptorGeneration < 0L) {
-                throw new IllegalArgumentException("descriptorGeneration must not be negative");
-            }
-        }
-    }
-
-    private record MaterialBuffers(
-            RtGpuBuffer sectionRecordBuffer,
-            RtGpuBuffer faceRecordBuffer,
-            RtGpuBuffer textureRecordBuffer,
-            RtGpuBuffer texturePixelBuffer
-    ) implements AutoCloseable {
-        private MaterialBuffers {
-            sectionRecordBuffer = Objects.requireNonNull(sectionRecordBuffer, "sectionRecordBuffer");
-            faceRecordBuffer = Objects.requireNonNull(faceRecordBuffer, "faceRecordBuffer");
-            textureRecordBuffer = Objects.requireNonNull(textureRecordBuffer, "textureRecordBuffer");
-            texturePixelBuffer = Objects.requireNonNull(texturePixelBuffer, "texturePixelBuffer");
-        }
-
-        private boolean canStore(
-                long requiredSectionBytes,
-                long requiredFaceBytes,
-                long requiredTextureRecordBytes,
-                long requiredTexturePixelBytes
-        ) {
-            return sectionRecordBuffer.sizeBytes() >= requiredSectionBytes
-                    && faceRecordBuffer.sizeBytes() >= requiredFaceBytes
-                    && textureRecordBuffer.sizeBytes() >= requiredTextureRecordBytes
-                    && texturePixelBuffer.sizeBytes() >= requiredTexturePixelBytes;
-        }
-
-        private MaterialBufferCapacity capacity() {
-            return new MaterialBufferCapacity(
-                    sectionRecordBuffer.sizeBytes(),
-                    faceRecordBuffer.sizeBytes(),
-                    textureRecordBuffer.sizeBytes(),
-                    texturePixelBuffer.sizeBytes()
-            );
-        }
-
-        private RuntimeException closeCollecting(RuntimeException failure) {
-            failure = RtSceneMaterialTable.closeCollecting(failure, texturePixelBuffer);
-            failure = RtSceneMaterialTable.closeCollecting(failure, textureRecordBuffer);
-            failure = RtSceneMaterialTable.closeCollecting(failure, faceRecordBuffer);
-            failure = RtSceneMaterialTable.closeCollecting(failure, sectionRecordBuffer);
-            return failure;
-        }
-
-        @Override
-        public void close() {
-            RuntimeException failure = closeCollecting(null);
-            if (failure != null) {
-                throw failure;
-            }
-        }
-    }
-
-    public record MaterialBufferCapacity(
-            long sectionBytes,
-            long faceBytes,
-            long textureRecordBytes,
-            long texturePixelBytes
-    ) {
-        public MaterialBufferCapacity {
-            if (sectionBytes <= 0L || faceBytes <= 0L || textureRecordBytes <= 0L || texturePixelBytes <= 0L) {
-                throw new IllegalArgumentException("material buffer capacities must be positive");
-            }
-        }
-
-        public long totalBytes() {
-            return Math.addExact(Math.addExact(sectionBytes, faceBytes), Math.addExact(textureRecordBytes, texturePixelBytes));
-        }
-
-        public boolean strictlyDominates(MaterialBufferCapacity other) {
-            Objects.requireNonNull(other, "other");
-            return sectionBytes >= other.sectionBytes
-                    && faceBytes >= other.faceBytes
-                    && textureRecordBytes >= other.textureRecordBytes
-                    && texturePixelBytes >= other.texturePixelBytes
-                    && (sectionBytes > other.sectionBytes
-                    || faceBytes > other.faceBytes
-                    || textureRecordBytes > other.textureRecordBytes
-                    || texturePixelBytes > other.texturePixelBytes);
-        }
-    }
-
     public final class PendingUpload implements AutoCloseable {
         private final RtCommandContext.AsyncSubmission submission;
-        private final MaterialBuffers materialBuffers;
+        private final RtMaterialBufferPool.Buffers materialBuffers;
         private RtGpuBuffer sectionStagingBuffer;
         private RtGpuBuffer faceStagingBuffer;
         private RtGpuBuffer textureRecordStagingBuffer;
@@ -1470,7 +960,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
 
         private PendingUpload(
                 RtCommandContext.AsyncSubmission submission,
-                MaterialBuffers materialBuffers,
+                RtMaterialBufferPool.Buffers materialBuffers,
                 RtGpuBuffer sectionStagingBuffer,
                 RtGpuBuffer faceStagingBuffer,
                 RtGpuBuffer textureRecordStagingBuffer,
@@ -1538,7 +1028,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             if (completed) {
                 return;
             }
-            asyncUploadCloseWaits++;
+            uploadStatistics.closeWaited();
             submission.close();
             recordCompletedUpload();
         }
@@ -1548,11 +1038,8 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                 return;
             }
             completed = true;
-            asyncUploadCompletions++;
             long elapsedMillis = (System.nanoTime() - uploadStartNanos) / 1_000_000L;
-            lastAsyncUploadLatencyMillis = elapsedMillis;
-            maxAsyncUploadLatencyMillis = Math.max(maxAsyncUploadLatencyMillis, elapsedMillis);
-            totalAsyncUploadLatencyMillis += elapsedMillis;
+            uploadStatistics.completed(elapsedMillis);
             RtCommandContext.Timing commandTiming = submission.timing();
             materialTelemetry.materialUploadCompleted(
                     snapshot.revision(),
@@ -1575,7 +1062,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             return completed;
         }
 
-        private MaterialBuffers materialBuffers() {
+        private RtMaterialBufferPool.Buffers materialBuffers() {
             return materialBuffers;
         }
 
@@ -1656,7 +1143,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             RuntimeException failure = null;
             try {
                 if (!completed) {
-                    asyncUploadCloseWaits++;
+                    uploadStatistics.closeWaited();
                     submission.close();
                     recordCompletedUpload();
                 }
@@ -1668,7 +1155,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             failure = closeCollecting(failure, faceStagingBuffer);
             failure = closeCollecting(failure, sectionStagingBuffer);
             if (!activated && materialBuffersChanged) {
-                failure = recycleOrCloseReusableMaterialBuffers(failure, materialBuffers);
+                failure = bufferPool.recycleCollecting(failure, materialBuffers);
             }
             if (!activated) {
                 materialTelemetry.materialUploadRolledBack(
@@ -1693,8 +1180,8 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         private final Snapshot materialSnapshot;
         private final SnapshotSignature previousSnapshot;
         private final Snapshot previousMaterialSnapshot;
-        private final MaterialBuffers previousBuffers;
-        private final MaterialBuffers activatedBuffers;
+        private final RtMaterialBufferPool.Buffers previousBuffers;
+        private final RtMaterialBufferPool.Buffers activatedBuffers;
         private final int allocatedBufferCount;
         private final boolean materialBuffersChanged;
         private final boolean fullUpload;
@@ -1711,8 +1198,8 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                 Snapshot materialSnapshot,
                 SnapshotSignature previousSnapshot,
                 Snapshot previousMaterialSnapshot,
-                MaterialBuffers previousBuffers,
-                MaterialBuffers activatedBuffers,
+                RtMaterialBufferPool.Buffers previousBuffers,
+                RtMaterialBufferPool.Buffers activatedBuffers,
                 int allocatedBufferCount,
                 boolean materialBuffersChanged,
                 boolean fullUpload,
@@ -1804,9 +1291,9 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         }
     }
 
-    private static int packFaceMetadata(int fluidAmount, int faceDirection, int lightEmission, int materialFlags) {
-        if (fluidAmount < 0 || fluidAmount > 255) {
-            throw new IllegalArgumentException("fluidAmount must be unsigned byte compatible: " + fluidAmount);
+    private static int packFaceMetadata(int mediumAmount, int faceDirection, int lightEmission, int materialFlags) {
+        if (mediumAmount < 0 || mediumAmount > 255) {
+            throw new IllegalArgumentException("mediumAmount must be unsigned byte compatible: " + mediumAmount);
         }
         if (faceDirection < 0 || faceDirection > 255) {
             throw new IllegalArgumentException("faceDirection must be unsigned byte compatible: " + faceDirection);
@@ -1817,7 +1304,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         if (materialFlags < 0 || materialFlags > 255) {
             throw new IllegalArgumentException("materialFlags must be unsigned byte compatible: " + materialFlags);
         }
-        return fluidAmount | (faceDirection << 8) | (lightEmission << 16) | (materialFlags << 24);
+        return mediumAmount | (faceDirection << 8) | (lightEmission << 16) | (materialFlags << 24);
     }
 
     private static int packTextureInfo(int textureId, boolean tinted, boolean alphaCutout) {
@@ -1837,7 +1324,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         return textureId | flags;
     }
 
-    private static long checkedMultiply(long left, long right) {
+    static long checkedMultiply(long left, long right) {
         long result = left * right;
         if (left != 0L && result / left != right) {
             throw new IllegalArgumentException("size overflow");
@@ -2167,7 +1654,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                 throw new IllegalArgumentException("target face lies outside the material record buffer");
             }
             int recordOffset = checkedIntMultiply(targetFace, INTS_PER_FACE_RECORD);
-            faceRecords[recordOffset] = mesh.faceBlockStateId(sourceFace);
+            faceRecords[recordOffset] = mesh.faceVoxelStateId(sourceFace);
             faceRecords[recordOffset + 1] = packedMeshFaceMetadata(mesh, sourceFace);
             faceRecords[recordOffset + 2] = mesh.faceMapColor(sourceFace);
             faceRecords[recordOffset + 3] = packedMeshFaceTextureInfo(mesh, sourceFace);
@@ -2186,7 +1673,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         }
 
         private static int appendMeshFaceRecordHash(int hash, SectionTriangleMesh mesh, int sourceFace) {
-            hash = 31 * hash + mesh.faceBlockStateId(sourceFace);
+            hash = 31 * hash + mesh.faceVoxelStateId(sourceFace);
             hash = 31 * hash + packedMeshFaceMetadata(mesh, sourceFace);
             hash = 31 * hash + mesh.faceMapColor(sourceFace);
             hash = 31 * hash + packedMeshFaceTextureInfo(mesh, sourceFace);
@@ -2201,7 +1688,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         }
 
         private boolean matchesMeshFaceRecord(SectionTriangleMesh mesh, int sourceFace, int targetFace) {
-            return recordInt(targetFace, 0) == mesh.faceBlockStateId(sourceFace)
+            return recordInt(targetFace, 0) == mesh.faceVoxelStateId(sourceFace)
                     && recordInt(targetFace, 1) == packedMeshFaceMetadata(mesh, sourceFace)
                     && recordInt(targetFace, 2) == mesh.faceMapColor(sourceFace)
                     && recordInt(targetFace, 3) == packedMeshFaceTextureInfo(mesh, sourceFace)
@@ -2301,7 +1788,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             writeFaceRangeTo(0, faceCount, target);
         }
 
-        private RtGpuBuffer.IntBufferWriter faceRange(int firstFace, int rangeFaceCount) {
+        RtGpuBuffer.IntBufferWriter faceRange(int firstFace, int rangeFaceCount) {
             if (firstFace < 0 || rangeFaceCount <= 0 || firstFace + rangeFaceCount > faceCount) {
                 throw new IllegalArgumentException("material face range is outside publication");
             }
@@ -2361,7 +1848,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             }
             int sourceFace = sourceFaceOrder == null ? targetFace : sourceFaceOrder[targetFace];
             return switch (component) {
-                case 0 -> sourceMesh.faceBlockStateId(sourceFace);
+                case 0 -> sourceMesh.faceVoxelStateId(sourceFace);
                 case 1 -> packedMeshFaceMetadata(sourceMesh, sourceFace);
                 case 2 -> sourceMesh.faceMapColor(sourceFace);
                 case 3 -> packedMeshFaceTextureInfo(sourceMesh, sourceFace);
@@ -2517,7 +2004,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             this.dirtyFaceRuns = EMPTY_INT_ARRAY;
         }
 
-        private Snapshot(
+        Snapshot(
                 List<SectionMaterial> sectionMaterials,
                 int[] sectionFirstFaces,
                 int faceCapacity,
@@ -2589,7 +2076,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             this.dirtyFaceRuns = EMPTY_INT_ARRAY;
         }
 
-        private Snapshot(
+        Snapshot(
                 Snapshot previousSnapshot,
                 List<SectionMaterial> sectionMaterials,
                 int[] sectionFirstFaces,
@@ -3158,127 +2645,14 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                 long revision,
                 int instanceLayoutHash
         ) {
-            Objects.requireNonNull(previousComposite, "previousComposite");
-            Objects.requireNonNull(previousBase, "previousBase");
-            Objects.requireNonNull(nextBase, "nextBase");
-            Objects.requireNonNull(previousAppended, "previousAppended");
-            Objects.requireNonNull(nextAppended, "nextAppended");
-
-            int previousSectionCount = checkedIntAdd(previousBase.sectionCount, previousAppended.sectionCount);
-            int nextSectionCount = checkedIntAdd(nextBase.sectionCount, nextAppended.sectionCount);
-            int previousFaceCount = checkedIntAdd(previousBase.faceCount, previousAppended.faceCount);
-            int nextFaceCount = checkedIntAdd(nextBase.faceCount, nextAppended.faceCount);
-            /*
-             * A split publication often advances only the dynamic suffix.  In
-             * that case the terrain base is the exact same immutable object,
-             * not an "incremental successor" with a back-reference.  Treating
-             * identity reuse as a valid successor keeps the composer on its
-             * dirty-slot path instead of rebuilding the complete world table
-             * for every animated entity update.
-             */
-            boolean baseUnchanged = nextBase == previousBase
-                    || nextBase.isIncrementalSuccessorOf(previousBase);
-            boolean appendedUnchanged = nextAppended == previousAppended
-                    || nextAppended.isIncrementalSuccessorOf(previousAppended);
-            if (!baseUnchanged
-                    || !appendedUnchanged
-                    || previousComposite.sectionCount != previousSectionCount
-                    || previousComposite.faceCount != previousFaceCount
-                    || previousSectionCount != nextSectionCount
-                    || previousFaceCount != nextFaceCount) {
-                return compose(nextBase, nextAppended, revision, instanceLayoutHash);
-            }
-
-            int[] dirtySlots = new int[checkedIntAdd(
-                    nextBase.dirtySectionSlots.length,
-                    nextAppended.dirtySectionSlots.length
-            )];
-            System.arraycopy(nextBase.dirtySectionSlots, 0, dirtySlots, 0, nextBase.dirtySectionSlots.length);
-            for (int index = 0; index < nextAppended.dirtySectionSlots.length; index++) {
-                dirtySlots[nextBase.dirtySectionSlots.length + index] = checkedIntAdd(
-                        nextBase.sectionCount,
-                        nextAppended.dirtySectionSlots[index]
-                );
-            }
-
-            List<SectionMaterial> nextMaterials = previousComposite.sectionMaterials;
-            int[] nextFirstFaces = previousComposite.sectionFirstFaces;
-            int fallbackColorFaces = previousComposite.signature.fallbackColorFaceCount();
-            int fluidFaces = previousComposite.signature.fluidFaceCount();
-            int emissiveFaces = previousComposite.signature.emissiveFaceCount();
-            int sectionRecordHash = previousComposite.signature.sectionRecordHash();
-            int faceRecordHash = previousComposite.signature.faceRecordHash();
-
-            for (int compositeSlot : dirtySlots) {
-                if (compositeSlot < 0 || compositeSlot >= nextSectionCount) {
-                    return compose(nextBase, nextAppended, revision, instanceLayoutHash);
-                }
-                SectionMaterial nextMaterial;
-                int nextFirstFace;
-                if (compositeSlot < nextBase.sectionCount) {
-                    nextMaterial = nextBase.sectionMaterials.get(compositeSlot);
-                    nextFirstFace = nextBase.sectionFirstFaces[compositeSlot];
-                } else {
-                    int appendedSlot = compositeSlot - nextBase.sectionCount;
-                    nextMaterial = nextAppended.sectionMaterials.get(appendedSlot);
-                    nextFirstFace = checkedIntAdd(nextBase.faceCount, nextAppended.sectionFirstFaces[appendedSlot]);
-                }
-                SectionMaterial previousMaterial = previousComposite.sectionMaterials.get(compositeSlot);
-                int previousFirstFace = previousComposite.sectionFirstFaces[compositeSlot];
-                if (previousMaterial.equals(nextMaterial) && previousFirstFace == nextFirstFace) {
-                    continue;
-                }
-                if (nextMaterials == previousComposite.sectionMaterials) {
-                    nextMaterials = new ArrayList<>(previousComposite.sectionMaterials);
-                }
-                nextMaterials.set(compositeSlot, nextMaterial);
-                if (nextFirstFaces == previousComposite.sectionFirstFaces) {
-                    nextFirstFaces = Arrays.copyOf(
-                            previousComposite.sectionFirstFaces,
-                            previousComposite.sectionFirstFaces.length
-                    );
-                }
-                nextFirstFaces[compositeSlot] = nextFirstFace;
-
-                fallbackColorFaces = checkedIntAdd(
-                        fallbackColorFaces - previousMaterial.fallbackColorFaceCount(),
-                        nextMaterial.fallbackColorFaceCount()
-                );
-                fluidFaces = checkedIntAdd(
-                        fluidFaces - previousMaterial.fluidFaceCount(),
-                        nextMaterial.fluidFaceCount()
-                );
-                emissiveFaces = checkedIntAdd(
-                        emissiveFaces - previousMaterial.emissiveFaceCount(),
-                        nextMaterial.emissiveFaceCount()
-                );
-                int sectionExponent = checkedIntMultiply(
-                        previousComposite.sectionCount - compositeSlot - 1,
-                        INTS_PER_SECTION_RECORD
-                );
-                sectionRecordHash += (sectionRecordBlockHash(nextFirstFace, nextMaterial)
-                        - sectionRecordBlockHash(previousFirstFace, previousMaterial))
-                        * powerOf31(sectionExponent);
-                int faceExponent = checkedIntMultiply(previousComposite.sectionCount - compositeSlot - 1, 2);
-                faceRecordHash += (faceRecordBlockHash(nextFirstFace, nextMaterial)
-                        - faceRecordBlockHash(previousFirstFace, previousMaterial))
-                        * powerOf31(faceExponent);
-            }
-
-            return new Snapshot(
+            return RtMaterialSnapshotComposer.composeIncremental(
                     previousComposite,
-                    nextMaterials,
-                    nextFirstFaces,
-                    nextFaceCount,
-                    RtTextureCatalog.snapshot(),
+                    previousBase,
+                    nextBase,
+                    previousAppended,
+                    nextAppended,
                     revision,
-                    instanceLayoutHash,
-                    dirtySlots,
-                    fallbackColorFaces,
-                    fluidFaces,
-                    emissiveFaces,
-                    sectionRecordHash,
-                    faceRecordHash
+                    instanceLayoutHash
             );
         }
 
@@ -3288,35 +2662,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                 long revision,
                 int instanceLayoutHash
         ) {
-            Objects.requireNonNull(base, "base");
-            Objects.requireNonNull(appendedMaterials, "appendedMaterials");
-            if (appendedMaterials.isEmpty()) {
-                return fromMaterialSlots(
-                        base.sectionMaterials(),
-                        base.sectionFirstFaces(),
-                        base.faceCount(),
-                        revision,
-                        instanceLayoutHash
-                );
-            }
-            List<SectionMaterial> materials = new ArrayList<>(base.sectionCount() + appendedMaterials.size());
-            materials.addAll(base.sectionMaterials());
-            int[] firstFaces = Arrays.copyOf(base.sectionFirstFaces(), materials.size() + appendedMaterials.size());
-            int faceCursor = base.faceCount();
-            for (SectionMaterial material : appendedMaterials) {
-                SectionMaterial checked = Objects.requireNonNull(material, "appended material");
-                firstFaces[materials.size()] = faceCursor;
-                materials.add(checked);
-                faceCursor = checkedIntAdd(faceCursor, checked.faceCount());
-            }
-            return new Snapshot(
-                    materials,
-                    firstFaces,
-                    faceCursor,
-                    RtTextureCatalog.snapshot(),
-                    revision,
-                    instanceLayoutHash
-            );
+            return RtMaterialSnapshotComposer.compose(base, appendedMaterials, revision, instanceLayoutHash);
         }
 
         public static Snapshot compose(
@@ -3325,37 +2671,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                 long revision,
                 int instanceLayoutHash
         ) {
-            Objects.requireNonNull(base, "base");
-            Objects.requireNonNull(appended, "appended");
-            if (appended.sectionCount() == 0) {
-                return compose(base, List.of(), revision, instanceLayoutHash);
-            }
-            if (base.sectionCount() == 0) {
-                return fromMaterialSlots(
-                        appended.sectionMaterials(),
-                        appended.sectionFirstFaces(),
-                        appended.faceCount(),
-                        revision,
-                        instanceLayoutHash
-                );
-            }
-
-            List<SectionMaterial> materials = new ArrayList<>(base.sectionCount() + appended.sectionCount());
-            materials.addAll(base.sectionMaterials());
-            materials.addAll(appended.sectionMaterials());
-            int[] firstFaces = Arrays.copyOf(base.sectionFirstFaces(), materials.size());
-            int[] appendedFirstFaces = appended.sectionFirstFaces();
-            for (int index = 0; index < appendedFirstFaces.length; index++) {
-                firstFaces[base.sectionCount() + index] = checkedIntAdd(base.faceCount(), appendedFirstFaces[index]);
-            }
-            return new Snapshot(
-                    materials,
-                    firstFaces,
-                    checkedIntAdd(base.faceCount(), appended.faceCount()),
-                    RtTextureCatalog.snapshot(),
-                    revision,
-                    instanceLayoutHash
-            );
+            return RtMaterialSnapshotComposer.compose(base, appended, revision, instanceLayoutHash);
         }
 
         /**
@@ -3364,31 +2680,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
          * replacing only the independently updated dynamic suffix.
          */
         public Snapshot prefix(int prefixSections, long revision, int instanceLayoutHash) {
-            if (prefixSections < 0 || prefixSections > sectionCount) {
-                throw new IllegalArgumentException("material prefix must fit the snapshot section count");
-            }
-            if (revision < 0L) {
-                throw new IllegalArgumentException("material prefix revision must not be negative");
-            }
-            if (prefixSections == 0) {
-                return Snapshot.empty();
-            }
-            List<SectionMaterial> materials = sectionMaterials().subList(0, prefixSections);
-            int[] firstFaces = Arrays.copyOf(sectionFirstFaces, prefixSections);
-            int prefixFaceCount = 0;
-            for (int index = 0; index < prefixSections; index++) {
-                prefixFaceCount = Math.max(
-                        prefixFaceCount,
-                        checkedIntAdd(firstFaces[index], materials.get(index).faceCount())
-                );
-            }
-            return Snapshot.fromMaterialSlots(
-                    materials,
-                    firstFaces,
-                    prefixFaceCount,
-                    revision,
-                    instanceLayoutHash
-            );
+            return RtMaterialSnapshotComposer.prefix(this, prefixSections, revision, instanceLayoutHash);
         }
 
         /**
@@ -3398,37 +2690,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
          * superseded terrain records.
          */
         public Snapshot suffix(int prefixSections, long revision, int instanceLayoutHash) {
-            if (prefixSections < 0 || prefixSections > sectionCount) {
-                throw new IllegalArgumentException("material suffix prefix must fit the snapshot section count");
-            }
-            if (revision < 0L) {
-                throw new IllegalArgumentException("material suffix revision must not be negative");
-            }
-            if (prefixSections == sectionCount) {
-                return Snapshot.empty();
-            }
-            List<SectionMaterial> materials = sectionMaterials().subList(prefixSections, sectionCount);
-            int sourceFirstFace = sectionFirstFaces[prefixSections];
-            int[] firstFaces = new int[materials.size()];
-            int suffixFaceCount = 0;
-            for (int index = 0; index < materials.size(); index++) {
-                int firstFace = sectionFirstFaces[prefixSections + index] - sourceFirstFace;
-                if (firstFace < 0) {
-                    throw new IllegalStateException("material suffix face ranges are not monotonic");
-                }
-                firstFaces[index] = firstFace;
-                suffixFaceCount = Math.max(
-                        suffixFaceCount,
-                        checkedIntAdd(firstFace, materials.get(index).faceCount())
-                );
-            }
-            return Snapshot.fromMaterialSlots(
-                    materials,
-                    firstFaces,
-                    suffixFaceCount,
-                    revision,
-                    instanceLayoutHash
-            );
+            return RtMaterialSnapshotComposer.suffix(this, prefixSections, revision, instanceLayoutHash);
         }
 
         public int sectionCount() {
@@ -3480,43 +2742,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         }
 
         public MaterialUploadDiff uploadDiffFrom(Snapshot previousSnapshot, boolean forceFullUpload) {
-            Objects.requireNonNull(previousSnapshot, "previousSnapshot");
-            RtMaterialDirtyUploadPlan sectionPlan = sectionUploadPlan(previousSnapshot, forceFullUpload);
-            RtMaterialDirtyUploadPlan facePlan = faceUploadPlan(previousSnapshot, forceFullUpload);
-            RtMaterialDirtyUploadPlan textureRecordPlan;
-            RtMaterialDirtyUploadPlan texturePixelPlan;
-            if (!forceFullUpload && textureSnapshot.revision() == previousSnapshot.textureSnapshot().revision()) {
-                textureRecordPlan = RtMaterialDirtyUploadPlan.empty();
-                texturePixelPlan = RtMaterialDirtyUploadPlan.empty();
-            } else {
-                IntBuffer textureRecords = textureSnapshot.textureRecordBuffer();
-                textureRecordPlan = textureUploadPlan(
-                        textureRecords,
-                        previousSnapshot.textureSnapshot().textureRecordBuffer(),
-                        RtTextureCatalog.INTS_PER_TEXTURE_RECORD,
-                        forceFullUpload
-                );
-                texturePixelPlan = texturePixelUploadPlan(
-                        textureSnapshot,
-                        previousSnapshot.textureSnapshot(),
-                        forceFullUpload
-                );
-            }
-            return new MaterialUploadDiff(
-                    sectionPlan.recordCount(),
-                    facePlan.recordCount(),
-                    textureRecordPlan.recordCount(),
-                    texturePixelPlan.recordCount(),
-                    sectionPlan.byteCount(),
-                    facePlan.byteCount(),
-                    textureRecordPlan.byteCount(),
-                    texturePixelPlan.byteCount(),
-                    sectionPlan.byteCount()
-                            + facePlan.byteCount()
-                            + textureRecordPlan.byteCount()
-                            + texturePixelPlan.byteCount(),
-                    forceFullUpload
-            );
+            return RtMaterialSnapshotUploadPlanner.diff(this, previousSnapshot, forceFullUpload);
         }
 
         public List<SectionMaterial> sectionMaterials() {
@@ -3564,6 +2790,14 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             return Arrays.copyOf(sectionFirstFaces, sectionFirstFaces.length);
         }
 
+        List<SectionMaterial> sectionMaterialsUnsafe() {
+            return sectionMaterials;
+        }
+
+        int[] sectionFirstFacesUnsafe() {
+            return sectionFirstFaces;
+        }
+
         void writeSectionRecordsTo(RtGpuBuffer target) {
             Objects.requireNonNull(target, "target").writeInts(
                     sectionRecords == null ? buildSectionRecords() : sectionRecords
@@ -3589,114 +2823,14 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         }
 
         RtMaterialDirtyUploadPlan sectionUploadPlan(Snapshot previousSnapshot, boolean forceFullUpload) {
-            Objects.requireNonNull(previousSnapshot, "previousSnapshot");
-            RtMaterialDirtyUploadPlan.Builder builder = RtMaterialDirtyUploadPlan.builder();
-            if (!forceFullUpload && incrementalBaseIdentity == previousSnapshot.snapshotIdentity) {
-                for (int section : dirtySectionSlots) {
-                    if (section < sectionCount && !sectionRecordEquals(previousSnapshot, section)) {
-                        builder.add(
-                                sectionRecord(section),
-                                checkedMultiply(checkedMultiply(section, INTS_PER_SECTION_RECORD), Integer.BYTES),
-                                1L
-                        );
-                    }
-                }
-                return builder.build();
-            }
-            for (int section = 0; section < sectionCount; section++) {
-                if (forceFullUpload || section >= previousSnapshot.sectionCount()
-                        || !sectionRecordEquals(previousSnapshot, section)) {
-                    builder.add(
-                            sectionRecord(section),
-                            checkedMultiply(checkedMultiply(section, INTS_PER_SECTION_RECORD), Integer.BYTES),
-                            1L
-                    );
-                }
-            }
-            return builder.build();
+            return RtMaterialSnapshotUploadPlanner.planSections(this, previousSnapshot, forceFullUpload);
         }
 
         RtMaterialDirtyUploadPlan faceUploadPlan(Snapshot previousSnapshot, boolean forceFullUpload) {
-            Objects.requireNonNull(previousSnapshot, "previousSnapshot");
-            RtMaterialDirtyUploadPlan.Builder builder = RtMaterialDirtyUploadPlan.builder();
-            if (!forceFullUpload && incrementalBaseIdentity == previousSnapshot.snapshotIdentity) {
-                for (int offset = 0; offset < dirtyFaceRuns.length; offset += 3) {
-                    int section = dirtyFaceRuns[offset];
-                    int firstDirtyFace = dirtyFaceRuns[offset + 1];
-                    int dirtyFaceCount = dirtyFaceRuns[offset + 2];
-                    addDirtyFaceRun(
-                            builder,
-                            sectionMaterial(section),
-                            sectionFirstFaces[section],
-                            firstDirtyFace,
-                            dirtyFaceCount
-                    );
-                }
-                return builder.build();
-            }
-            for (int section = 0; section < sectionCount; section++) {
-                SectionMaterial material = sectionMaterial(section);
-                addFaceUpload(builder, material, previousSnapshot, section, forceFullUpload);
-            }
-            return builder.build();
+            return RtMaterialSnapshotUploadPlanner.planFaces(this, previousSnapshot, forceFullUpload);
         }
 
-        private void addFaceUpload(
-                RtMaterialDirtyUploadPlan.Builder builder,
-                SectionMaterial material,
-                Snapshot previousSnapshot,
-                int section,
-                boolean forceFullUpload
-        ) {
-            int firstFace = sectionFirstFaces[section];
-            long sectionByteOffset = checkedMultiply(
-                    checkedMultiply(firstFace, INTS_PER_FACE_RECORD),
-                    Integer.BYTES
-            );
-            if (forceFullUpload || section >= previousSnapshot.sectionCount()
-                    || firstFace != previousSnapshot.firstFace(section)) {
-                builder.add(material, sectionByteOffset, material.faceCount());
-                return;
-            }
-            SectionMaterial previousMaterial = previousSnapshot.sectionMaterial(section);
-            if (material.faceCount() != previousMaterial.faceCount()) {
-                builder.add(material, sectionByteOffset, material.faceCount());
-                return;
-            }
-            if (material != previousMaterial) {
-                /*
-                 * The requested base may lag behind this snapshot's immediate predecessor while
-                 * an asynchronous bind is in flight. Publication identity is sufficient here:
-                 * equivalent mesh generations reuse the same SectionMaterial, while a distinct
-                 * immutable generation is conservatively scattered as one section. Never recover
-                 * provenance by decoding the complete mesh payload on the render thread.
-                 */
-                builder.add(material, sectionByteOffset, material.faceCount());
-            }
-        }
-
-        private static void addDirtyFaceRun(
-                RtMaterialDirtyUploadPlan.Builder builder,
-                SectionMaterial material,
-                int sectionFirstFace,
-                int firstDirtyFace,
-                int dirtyFaceCount
-        ) {
-            long targetOffsetBytes = checkedMultiply(
-                    checkedMultiply(
-                            checkedIntAdd(sectionFirstFace, firstDirtyFace),
-                            INTS_PER_FACE_RECORD
-                    ),
-                    Integer.BYTES
-            );
-            builder.add(
-                    material.faceRange(firstDirtyFace, dirtyFaceCount),
-                    targetOffsetBytes,
-                    dirtyFaceCount
-            );
-        }
-
-        private int[] sectionRecord(int section) {
+        int[] sectionRecord(int section) {
             SectionMaterial material = sectionMaterial(section);
             return new int[]{
                     firstFace(section),
@@ -3706,7 +2840,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             };
         }
 
-        private boolean sectionRecordEquals(Snapshot previousSnapshot, int section) {
+        boolean sectionRecordEquals(Snapshot previousSnapshot, int section) {
             SectionMaterial material = sectionMaterial(section);
             SectionMaterial previousMaterial = previousSnapshot.sectionMaterial(section);
             return firstFace(section) == previousSnapshot.firstFace(section)
@@ -3714,7 +2848,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
                     && material.secondGeometryFaceOffset() == previousMaterial.secondGeometryFaceOffset();
         }
 
-        private SectionMaterial sectionMaterial(int section) {
+        SectionMaterial sectionMaterial(int section) {
             if (section < 0 || section >= sectionCount) {
                 throw new IllegalArgumentException("section index outside material snapshot: " + section);
             }
@@ -3732,7 +2866,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             return new SectionMaterial(sectionFaceRecords, sectionRecords[sectionOffset + 2]);
         }
 
-        private int firstFace(int section) {
+        int firstFace(int section) {
             if (section < 0 || section >= sectionCount) {
                 throw new IllegalArgumentException("section index outside material snapshot: " + section);
             }
@@ -3846,8 +2980,16 @@ public final class RtSceneMaterialTable implements AutoCloseable {
             return firstFaces;
         }
 
-        private boolean isIncrementalSuccessorOf(Snapshot previousSnapshot) {
+        boolean isIncrementalSuccessorOf(Snapshot previousSnapshot) {
             return incrementalBaseIdentity == previousSnapshot.snapshotIdentity;
+        }
+
+        int[] dirtySectionSlotsUnsafe() {
+            return dirtySectionSlots;
+        }
+
+        int[] dirtyFaceRunsUnsafe() {
+            return dirtyFaceRuns;
         }
 
         private static int faceCapacity(List<SectionMaterial> sectionMaterials, int[] sectionFirstFaces) {
@@ -4005,7 +3147,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         }
     }
 
-    private static int checkedIntAdd(int left, int right) {
+    static int checkedIntAdd(int left, int right) {
         int result = left + right;
         if (((left ^ result) & (right ^ result)) < 0) {
             throw new IllegalArgumentException("size overflow");
@@ -4013,7 +3155,7 @@ public final class RtSceneMaterialTable implements AutoCloseable {
         return result;
     }
 
-    private static int checkedIntMultiply(int left, int right) {
+    static int checkedIntMultiply(int left, int right) {
         int result = left * right;
         if (left != 0 && result / left != right) {
             throw new IllegalArgumentException("size overflow");

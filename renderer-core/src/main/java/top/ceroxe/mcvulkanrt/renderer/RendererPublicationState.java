@@ -4,7 +4,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Owns the coherent Minecraft-to-renderer publication slots.
+ * Owns the coherent host-to-renderer publication slots.
  *
  * <p>Revision counters and their immutable payloads must advance together.
  * Keeping both pairs here prevents the orchestration facade from becoming the

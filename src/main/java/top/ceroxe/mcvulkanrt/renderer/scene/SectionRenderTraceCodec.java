@@ -33,7 +33,7 @@ public final class SectionRenderTraceCodec {
         data.writeInt(trace.quads().size());
         for (SectionRenderTrace.Quad quad : trace.quads()) {
             data.writeInt(quad.layer());
-            data.writeInt(quad.blockStateId());
+            data.writeInt(quad.voxelTypeId());
             data.writeInt(quad.textureId());
             data.writeInt(quad.materialFlags());
             writeInts(data, quad.positions());
@@ -45,8 +45,8 @@ public final class SectionRenderTraceCodec {
             data.writeInt(quad.faceDirection());
             data.writeInt(quad.tintIndex());
             writeInts(data, quad.shadeFactors());
-            data.writeInt(quad.fluidTypeId());
-            data.writeInt(quad.fluidAmount());
+            data.writeInt(quad.mediumTypeId());
+            data.writeInt(quad.mediumAmount());
             data.writeInt(quad.fluidFlowX());
             data.writeInt(quad.fluidFlowZ());
             data.writeInt(quad.fluidOverlay());
@@ -81,7 +81,7 @@ public final class SectionRenderTraceCodec {
         List<SectionRenderTrace.Quad> quads = new ArrayList<>(count);
         for (int index = 0; index < count; index++) {
             int layer = data.readInt();
-            int blockStateId = data.readInt();
+            int voxelTypeId = data.readInt();
             int textureId = data.readInt();
             int materialFlags = data.readInt();
             int[] positions = readInts(data, 12);
@@ -93,16 +93,16 @@ public final class SectionRenderTraceCodec {
             int faceDirection = formatVersion >= 3 ? data.readInt() : SectionRenderTrace.UNKNOWN;
             int tintIndex = formatVersion >= 4 ? data.readInt() : SectionRenderTrace.UNKNOWN;
             int[] shadeFactors = formatVersion >= 4 ? readInts(data, 4) : unknown(4);
-            int fluidTypeId = formatVersion >= 4 ? data.readInt() : SectionRenderTrace.UNKNOWN;
-            int fluidAmount = formatVersion >= 4 ? data.readInt() : SectionRenderTrace.UNKNOWN;
+            int mediumTypeId = formatVersion >= 4 ? data.readInt() : SectionRenderTrace.UNKNOWN;
+            int mediumAmount = formatVersion >= 4 ? data.readInt() : SectionRenderTrace.UNKNOWN;
             int fluidFlowX = formatVersion >= 4 ? data.readInt() : SectionRenderTrace.UNKNOWN;
             int fluidFlowZ = formatVersion >= 4 ? data.readInt() : SectionRenderTrace.UNKNOWN;
             int fluidOverlay = formatVersion >= 4 ? data.readInt() : SectionRenderTrace.UNKNOWN;
             int[] fluidHeights = formatVersion >= 4 ? readInts(data, 4) : unknown(4);
             quads.add(new SectionRenderTrace.Quad(
-                    layer, blockStateId, textureId, materialFlags, positions, normalOct16,
+                    layer, voxelTypeId, textureId, materialFlags, positions, normalOct16,
                     uv0, colors, lightmaps, sourceBlockIndex, faceDirection,
-                    tintIndex, shadeFactors, fluidTypeId, fluidAmount, fluidFlowX, fluidFlowZ,
+                    tintIndex, shadeFactors, mediumTypeId, mediumAmount, fluidFlowX, fluidFlowZ,
                     fluidOverlay, fluidHeights
             ));
         }

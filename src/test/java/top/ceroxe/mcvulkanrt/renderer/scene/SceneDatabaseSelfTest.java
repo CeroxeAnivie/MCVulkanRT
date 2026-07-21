@@ -333,7 +333,7 @@ public final class SceneDatabaseSelfTest {
         SceneUpdateBatch batch = database.drainPendingUpdates();
         require(batch.dirtySections().contains(sectionKey), "chunk snapshot should dirty its section");
         require(batch.dirtyChunks().contains(new ChunkKey(8, 9)), "chunk snapshot should dirty its chunk");
-        require(batch.sectionSnapshots().get(sectionKey).blockStateIdAt(15, 15, 15) == 42,
+        require(batch.sectionSnapshots().get(sectionKey).voxelTypeIdAt(15, 15, 15) == 42,
                 "chunk snapshot block state id missing from batch");
         require(batch.totalChunkSnapshotReplacements() == 1L, "chunk snapshot total mismatch");
     }
@@ -355,7 +355,7 @@ public final class SceneDatabaseSelfTest {
         database.replaceChunkSnapshot(new ChunkSnapshot(chunkKey, -4, List.of(filledSection(sectionKey, 43))));
         SceneUpdateBatch changed = database.drainPendingUpdates();
         require(changed.dirtySections().contains(sectionKey), "changed chunk snapshot should dirty its section");
-        require(changed.sectionSnapshots().get(sectionKey).blockStateIdAt(0, 0, 0) == 43,
+        require(changed.sectionSnapshots().get(sectionKey).voxelTypeIdAt(0, 0, 0) == 43,
                 "changed chunk snapshot should emit latest section payload");
     }
 
@@ -397,7 +397,7 @@ public final class SceneDatabaseSelfTest {
         SceneUpdateBatch batch = database.drainPendingUpdates();
         require(batch.removedSections().contains(stale), "replacement should emit stale section removal");
         require(!batch.removedSections().contains(retained), "replacement must not remove incoming section");
-        require(batch.sectionSnapshots().get(retained).blockStateIdAt(0, 0, 0) == 13,
+        require(batch.sectionSnapshots().get(retained).voxelTypeIdAt(0, 0, 0) == 13,
                 "replacement should keep latest incoming section snapshot");
         require(batch.totalSectionSnapshotRemovals() == 1L, "stale replacement removal total mismatch");
     }
@@ -416,7 +416,7 @@ public final class SceneDatabaseSelfTest {
         SceneUpdateBatch batch = database.drainPendingUpdates();
         require(batch.removedSections().contains(stale), "streaming replacement should emit stale section removal");
         require(!batch.removedSections().contains(retained), "streaming replacement must not remove incoming section");
-        require(batch.sectionSnapshots().get(retained).blockStateIdAt(0, 0, 0) == 13,
+        require(batch.sectionSnapshots().get(retained).voxelTypeIdAt(0, 0, 0) == 13,
                 "streaming replacement should keep latest incoming section snapshot");
         require(batch.totalSectionSnapshotRemovals() == 1L, "streaming stale replacement removal total mismatch");
     }
@@ -450,7 +450,7 @@ public final class SceneDatabaseSelfTest {
                 "partial foreground merge must preserve an unrequested section in the same column");
         require(!batch.removedSections().contains(retainedBackground),
                 "partial foreground merge must not publish a false full-column removal");
-        require(batch.sectionSnapshots().get(requestedForeground).blockStateIdAt(0, 0, 0) == 63,
+        require(batch.sectionSnapshots().get(requestedForeground).voxelTypeIdAt(0, 0, 0) == 63,
                 "partial foreground merge must publish the requested section generation");
     }
 
@@ -817,7 +817,7 @@ public final class SceneDatabaseSelfTest {
                 "single block mutation snapshot should dirty its section");
         require(batch.dirtyChunks().contains(key.chunkKey()),
                 "single block mutation snapshot should dirty its chunk");
-        require(batch.sectionSnapshots().get(key).blockStateIdAt(0, 0, 0) == 71,
+        require(batch.sectionSnapshots().get(key).voxelTypeIdAt(0, 0, 0) == 71,
                 "single block mutation snapshot should be emitted as payload");
         require(batch.totalBlockMutationMarks() == 1L,
                 "single block mutation snapshot total mismatch");
@@ -849,7 +849,7 @@ public final class SceneDatabaseSelfTest {
         ids[0] = 7;
         SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(key, ids, fluids, false, false);
         ids[0] = 99;
-        require(snapshot.blockStateIdAt(0, 0, 0) == 7, "section snapshot must copy input block state ids");
+        require(snapshot.voxelTypeIdAt(0, 0, 0) == 7, "section snapshot must copy input block state ids");
     }
 
     private static void protectsSectionSnapshotAccessorImmutability() {
@@ -859,27 +859,27 @@ public final class SceneDatabaseSelfTest {
         ids[0] = 13;
         SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(key, ids, fluids, false, false);
 
-        int[] exported = snapshot.blockStateIds();
+        int[] exported = snapshot.voxelTypeIds();
         exported[0] = 21;
-        require(snapshot.blockStateIdAt(0, 0, 0) == 13, "section snapshot accessor must not expose internal array");
+        require(snapshot.voxelTypeIdAt(0, 0, 0) == 13, "section snapshot accessor must not expose internal array");
     }
 
     private static void compressesUniformSectionSnapshotStorage() {
-        int[] blockStateIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        Arrays.fill(blockStateIds, 12);
-        byte[] fluidAmounts = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        int[] voxelTypeIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
+        Arrays.fill(voxelTypeIds, 12);
+        byte[] mediumAmounts = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         SectionVoxelSnapshot uniform = new SectionVoxelSnapshot(
                 new SectionKey(4, 5, 6),
-                blockStateIds,
-                fluidAmounts,
+                voxelTypeIds,
+                mediumAmounts,
                 false,
                 false
         );
         require(uniform.estimatedRetainedBytes() < 256L,
                 "uniform voxel facts must retain compact scalar storage instead of full 4096-entry arrays");
-        require(uniform.blockStateIds().length == SectionVoxelSnapshot.BLOCKS_PER_SECTION,
+        require(uniform.voxelTypeIds().length == SectionVoxelSnapshot.BLOCKS_PER_SECTION,
                 "public snapshot accessors must preserve the full logical section shape");
-        require(uniform.blockStateIdAtLinearIndex(SectionVoxelSnapshot.BLOCKS_PER_SECTION - 1) == 12,
+        require(uniform.voxelTypeIdAtLinearIndex(SectionVoxelSnapshot.BLOCKS_PER_SECTION - 1) == 12,
                 "compact uniform storage must preserve random-access block state values");
         require(uniform.blockTintLayerColorAtLinearIndex(2048, 3)
                         == SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
@@ -891,10 +891,10 @@ public final class SceneDatabaseSelfTest {
         Arrays.fill(shadeBrightnesses, (byte) 255);
         SectionVoxelSnapshot variedTint = new SectionVoxelSnapshot(
                 new SectionKey(4, 5, 7),
-                blockStateIds,
+                voxelTypeIds,
                 new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION],
                 new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION],
-                fluidAmounts,
+                mediumAmounts,
                 new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION],
                 new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION],
                 new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION],
@@ -959,7 +959,7 @@ public final class SceneDatabaseSelfTest {
                 false,
                 false
         );
-        require(snapshot.blockStateIdAtLinearIndex(255) == (255 & 7),
+        require(snapshot.voxelTypeIdAtLinearIndex(255) == (255 & 7),
                 "section snapshot must use O(1) packed random access");
         require(snapshot.estimatedRetainedBytes() < 8L * 1024L,
                 "one varied low-cardinality field must not retain a dense 4096-int payload");
@@ -1044,10 +1044,10 @@ public final class SceneDatabaseSelfTest {
 
         int geometryIndex = SectionBoundarySnapshot.geometrySampleIndex(-1, 5, 7);
         SectionBoundarySnapshot.Builder baselineBuilder = SectionBoundarySnapshot.builder();
-        baselineBuilder.setBlockStateId(geometryIndex, 44);
+        baselineBuilder.setVoxelStateId(geometryIndex, 44);
         SectionBoundarySnapshot baseline = baselineBuilder.build();
         SectionBoundarySnapshot.Builder changedBuilder = SectionBoundarySnapshot.builder();
-        changedBuilder.setBlockStateId(geometryIndex, 44);
+        changedBuilder.setVoxelStateId(geometryIndex, 44);
         changedBuilder.setFluidAmount(geometryIndex, (byte) 7);
         SectionBoundarySnapshot changed = changedBuilder.build();
         require(baseline.sharedPageCount(changed) == 8,
@@ -1121,9 +1121,9 @@ public final class SceneDatabaseSelfTest {
         SectionEncodedSnapshot encoded = SectionEncodedSnapshot.encode(new SectionVoxelSnapshot(key, ids, fluids, false, true));
         require(encoded.paletteSize() == 3, "palette should distinguish block/fluid material combinations");
         require(encoded.runCount() == 3, "RLE should preserve linear material runs");
-        require(encoded.blockStateIdAt(0, 0, 0) == 11, "encoded first block mismatch");
-        require(encoded.blockStateIdAt(0, 8, 0) == 12, "encoded second half block mismatch");
-        require(encoded.fluidAmountAt(15, 15, 15) == 8, "encoded fluid amount mismatch");
+        require(encoded.voxelTypeIdAt(0, 0, 0) == 11, "encoded first block mismatch");
+        require(encoded.voxelTypeIdAt(0, 8, 0) == 12, "encoded second half block mismatch");
+        require(encoded.mediumAmountAt(15, 15, 15) == 8, "encoded fluid amount mismatch");
     }
 
     private static void protectsEncodedSnapshotAccessorImmutability() {
@@ -1133,7 +1133,7 @@ public final class SceneDatabaseSelfTest {
         palette[0] = 99;
         runs[0] = 1;
 
-        require(encoded.blockStateIdAt(0, 0, 0) == 31, "encoded palette accessor must not expose internal array");
+        require(encoded.voxelTypeIdAt(0, 0, 0) == 31, "encoded palette accessor must not expose internal array");
         require(encoded.runLengths()[0] == SectionVoxelSnapshot.BLOCKS_PER_SECTION,
                 "encoded run accessor must not expose internal array");
     }
@@ -1245,7 +1245,7 @@ public final class SceneDatabaseSelfTest {
         SectionMaterialCache.ApplyResult result = cache.apply(batch);
         require(result.updatedInBatch() == 1, "material cache should update one section");
         require(result.cachedSections() == 1, "material cache should contain one section");
-        require(cache.snapshot(key).blockStateIdAt(15, 15, 15) == 77, "cached encoded section mismatch");
+        require(cache.snapshot(key).voxelTypeIdAt(15, 15, 15) == 77, "cached encoded section mismatch");
 
         database.requestFullResync();
         cache.apply(database.drainPendingUpdates());
@@ -1364,8 +1364,8 @@ public final class SceneDatabaseSelfTest {
         ids[second] = 91;
         fluids[first] = 8;
         fluids[second] = 8;
-        flags[first] = SectionVoxelSnapshot.FLAG_LIQUID | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
-        flags[second] = SectionVoxelSnapshot.FLAG_LIQUID | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
+        flags[first] = SectionVoxelSnapshot.FLAG_LIQUID | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN;
+        flags[second] = SectionVoxelSnapshot.FLAG_LIQUID | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN;
 
         SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(
                 key,
@@ -1411,7 +1411,7 @@ public final class SceneDatabaseSelfTest {
         fluidTypes[second] = waterFamily;
         fluids[first] = 8;
         fluids[second] = 2;
-        flags[first] = SectionVoxelSnapshot.FLAG_LIQUID | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
+        flags[first] = SectionVoxelSnapshot.FLAG_LIQUID | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN;
         flags[second] = flags[first];
 
         SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(
@@ -1429,9 +1429,9 @@ public final class SceneDatabaseSelfTest {
                 true
         );
         SectionEncodedSnapshot encoded = SectionEncodedSnapshot.encode(snapshot);
-        require(encoded.fluidTypeIdAt(1, 1, 1) == waterFamily,
+        require(encoded.mediumTypeIdAt(1, 1, 1) == waterFamily,
                 "encoded section must preserve renderer-owned fluid type family id");
-        require(encoded.fluidTypeIdAt(2, 1, 1) == waterFamily,
+        require(encoded.mediumTypeIdAt(2, 1, 1) == waterFamily,
                 "encoded flowing-level state must keep the same fluid family id");
 
         SectionGeometrySnapshot geometry = new SectionMesher().build(snapshot, encoded.paletteSize(), encoded.runCount());
@@ -1504,7 +1504,7 @@ public final class SceneDatabaseSelfTest {
         fluidIds[index] = waterBlockStateId;
         fluids[index] = 8;
         flags[index] = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
-                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
+                | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN;
 
         SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(
                 key,
@@ -1519,36 +1519,36 @@ public final class SceneDatabaseSelfTest {
         );
         SectionGeometrySnapshot geometry = new SectionMesher().build(snapshot, 3, 3);
 
-        require(geometry.faces().stream().anyMatch(face -> face.blockStateId() == plantBlockStateId),
+        require(geometry.faces().stream().anyMatch(face -> face.voxelTypeId() == plantBlockStateId),
                 "waterlogged plant block model faces should still be emitted");
         require(geometry.faces().stream().noneMatch(face ->
-                        face.blockStateId() == plantBlockStateId
-                                && (face.fluidAmount() > 0
+                        face.voxelTypeId() == plantBlockStateId
+                                && (face.mediumAmount() > 0
                                 || (face.materialFlags() & SectionVoxelSnapshot.FLAG_LIQUID) != 0)),
                 "waterlogged plant block faces must not inherit fluid material state");
         require(geometry.faces().stream().anyMatch(face ->
-                        face.blockStateId() == waterBlockStateId
-                                && face.fluidAmount() == 8
+                        face.voxelTypeId() == waterBlockStateId
+                                && face.mediumAmount() == 8
                                 && face.direction() == FaceDirection.POSITIVE_Y
                                 && (face.materialFlags() & SectionVoxelSnapshot.FLAG_LIQUID) != 0),
                 "waterlogged plant voxels must still emit an independent fluid top face");
 
         SectionTriangleMesh mesh = new SectionMeshBuilder().build(geometry);
-        int[] meshBlockIds = mesh.faceBlockStateIds();
+        int[] meshBlockIds = mesh.faceVoxelStateIds();
         byte[] meshFluidAmounts = mesh.faceFluidAmounts();
         byte[] meshMaterialFlags = mesh.faceMaterialFlags();
         boolean sawPlantMeshFace = false;
         boolean sawFluidMeshFace = false;
         for (int face = 0; face < mesh.faceCount(); face++) {
-            int fluidAmount = Byte.toUnsignedInt(meshFluidAmounts[face]);
+            int mediumAmount = Byte.toUnsignedInt(meshFluidAmounts[face]);
             int materialFlags = Byte.toUnsignedInt(meshMaterialFlags[face]);
             if (meshBlockIds[face] == plantBlockStateId) {
                 sawPlantMeshFace = true;
-                require(fluidAmount == 0, "plant mesh face must not carry fluid amount");
+                require(mediumAmount == 0, "plant mesh face must not carry fluid amount");
                 require((materialFlags & SectionVoxelSnapshot.FLAG_LIQUID) == 0,
                         "plant mesh face must not carry liquid flag");
             }
-            if (meshBlockIds[face] == waterBlockStateId && fluidAmount == 8) {
+            if (meshBlockIds[face] == waterBlockStateId && mediumAmount == 8) {
                 sawFluidMeshFace = true;
                 require((materialFlags & SectionVoxelSnapshot.FLAG_LIQUID) != 0,
                         "fluid mesh face must carry liquid flag");
@@ -1577,8 +1577,8 @@ public final class SceneDatabaseSelfTest {
         mapColors[index] = SectionVoxelSnapshot.packMapColorAndLight(0x44AA33, 15, 0);
         fluidMapColors[index] = SectionVoxelSnapshot.packMapColorAndLight(0x2F69D9, 15, 0);
         flags[index] = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
-                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
 
         SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(
                 key,
@@ -1595,7 +1595,7 @@ public final class SceneDatabaseSelfTest {
         );
         SectionGeometrySnapshot geometry = new SectionMesher().build(snapshot, 3, 3);
         SectionFace fluidFace = geometry.faces().stream()
-                .filter(face -> face.blockStateId() == waterBlockStateId && face.fluidAmount() == 8)
+                .filter(face -> face.voxelTypeId() == waterBlockStateId && face.mediumAmount() == 8)
                 .filter(face -> face.direction() == FaceDirection.POSITIVE_Y)
                 .findFirst()
                 .orElseThrow(() -> new AssertionError("waterlogged fluid top face missing"));
@@ -1627,15 +1627,15 @@ public final class SceneDatabaseSelfTest {
         mapColors[source] = SectionVoxelSnapshot.packMapColorAndLight(0x111111, 0, 0);
         fluidMapColors[source] = SectionVoxelSnapshot.packMapColorAndLight(0x2F69D9, 0, 0);
         flags[source] = (byte) (SectionVoxelSnapshot.FLAG_LIQUID
-                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN);
+                | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN);
         mapColors[above] = SectionVoxelSnapshot.packMapColorAndLight(
                 SectionVoxelSnapshot.NO_MAP_COLOR,
                 15,
                 3
         );
         flags[above] = SectionVoxelSnapshot.FLAG_AIR
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
 
         SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(
                 key,
@@ -1659,7 +1659,7 @@ public final class SceneDatabaseSelfTest {
                 .orElseThrow(() -> new AssertionError("fluid top face missing"));
 
         int expectedLight = 0xF3;
-        int expectedVertex = VanillaQuadLighting.packVertex(3 * 16, 15 * 16, 1.0F);
+        int expectedVertex = PackedVoxelLighting.packVertex(3 * 16, 15 * 16, 1.0F);
         require(SectionVoxelSnapshot.mapColorRgb(topFace.mapColor()) == 0x2F69D9,
                 "fluid light repair must preserve the dedicated fluid tint");
         require(SectionVoxelSnapshot.packedLight(topFace.mapColor()) == expectedLight,
@@ -1692,15 +1692,15 @@ public final class SceneDatabaseSelfTest {
         fluids[water] = 8;
         fluidMapColors[water] = SectionVoxelSnapshot.packMapColorAndLight(0x2F69D9, 15, 0);
         flags[water] = SectionVoxelSnapshot.FLAG_LIQUID
-                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
         ids[above] = stoneBlockStateId;
         ids[below] = stoneBlockStateId;
         flags[above] = (byte) (SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
                 | SectionVoxelSnapshot.FLAG_OCCLUDES_NEIGHBORS
                 | SectionVoxelSnapshot.FLAG_FLUID_HEIGHT_SOLID
-                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN);
+                | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN);
         flags[below] = flags[above];
 
         SectionGeometrySnapshot geometry = new SectionMesher(
@@ -1708,8 +1708,8 @@ public final class SceneDatabaseSelfTest {
                 ignored -> false,
                 new SectionMesher.BlockSemantics() {
                     @Override
-                    public Boolean fluidFaceOccluded(int blockStateId, FaceDirection direction, float fluidHeight) {
-                        if (blockStateId != stoneBlockStateId) {
+                    public Boolean fluidFaceOccluded(int voxelTypeId, FaceDirection direction, float fluidHeight) {
+                        if (voxelTypeId != stoneBlockStateId) {
                             return null;
                         }
                         return direction == FaceDirection.NEGATIVE_Y || fluidHeight >= 1.0F;
@@ -1734,14 +1734,14 @@ public final class SceneDatabaseSelfTest {
                                 && face.y() == 7
                                 && face.z() == 8
                                 && face.direction() == FaceDirection.POSITIVE_Y
-                                && face.fluidAmount() == 8),
+                                && face.mediumAmount() == 8),
                 "vanilla FluidRenderer keeps partial-height water top faces under a full solid block");
         require(geometry.faces().stream().noneMatch(face ->
                         face.x() == 8
                                 && face.y() == 7
                                 && face.z() == 8
                                 && face.direction() == FaceDirection.NEGATIVE_Y
-                                && face.fluidAmount() == 8),
+                                && face.mediumAmount() == 8),
                 "vanilla FluidRenderer culls liquid bottom faces against a full solid block");
     }
 
@@ -1765,20 +1765,20 @@ public final class SceneDatabaseSelfTest {
         fluids[water] = 8;
         fluidMapColors[water] = SectionVoxelSnapshot.packMapColorAndLight(0x2F69D9, 15, 0);
         flags[water] = SectionVoxelSnapshot.FLAG_LIQUID
-                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
         ids[glass] = glassBlockStateId;
         flags[glass] = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
-                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
 
         SectionGeometrySnapshot geometry = new SectionMesher(
                 VoxelMaterialClassifier.DEFAULT_CONSERVATIVE,
                 ignored -> false,
                 new SectionMesher.BlockSemantics() {
                     @Override
-                    public Boolean fluidFaceOccluded(int blockStateId, FaceDirection direction, float fluidHeight) {
-                        return blockStateId == glassBlockStateId ? false : null;
+                    public Boolean fluidFaceOccluded(int voxelTypeId, FaceDirection direction, float fluidHeight) {
+                        return voxelTypeId == glassBlockStateId ? false : null;
                     }
                 }
         ).build(new SectionVoxelSnapshot(
@@ -1798,7 +1798,7 @@ public final class SceneDatabaseSelfTest {
         geometry.faces().stream()
                 .filter(face -> face.x() == 8 && face.y() == 7 && face.z() == 8)
                 .filter(face -> face.direction() == FaceDirection.POSITIVE_X)
-                .filter(face -> face.fluidAmount() == 8)
+                .filter(face -> face.mediumAmount() == 8)
                 .findFirst()
                 .orElseThrow(() -> new AssertionError("water side face against glass neighbor missing"));
     }
@@ -1821,8 +1821,8 @@ public final class SceneDatabaseSelfTest {
         fluids[source] = 8;
         fluidMapColors[source] = SectionVoxelSnapshot.packMapColorAndLight(0x2F69D9, 15, 0);
         flags[source] = SectionVoxelSnapshot.FLAG_LIQUID
-                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
         ids[eastFlow] = waterBlockStateId;
         fluidIds[eastFlow] = waterBlockStateId;
         fluids[eastFlow] = 2;
@@ -1856,9 +1856,9 @@ public final class SceneDatabaseSelfTest {
         SectionTriangleMesh mesh = new SectionMeshBuilder().build(geometry);
         float[] positions = mesh.vertexPositionsAsFloats();
         boolean sawNonIntegerFluidY = false;
-        byte[] fluidAmounts = mesh.faceFluidAmounts();
+        byte[] mediumAmounts = mesh.faceFluidAmounts();
         for (int face = 0; face < mesh.faceCount(); face++) {
-            if (Byte.toUnsignedInt(fluidAmounts[face]) == 0) {
+            if (Byte.toUnsignedInt(mediumAmounts[face]) == 0) {
                 continue;
             }
             int vertexBase = face * 4 * 3;
@@ -1891,11 +1891,11 @@ public final class SceneDatabaseSelfTest {
         fluids[source] = 8;
         fluidMapColors[source] = SectionVoxelSnapshot.packMapColorAndLight(0x2F69D9, 15, 0);
         flags[source] = SectionVoxelSnapshot.FLAG_LIQUID
-                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
         ids[transparentNeighbor] = transparentNonSolidBlockStateId;
         flags[transparentNeighbor] = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
-                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
+                | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN;
 
         SectionFace topFace = new SectionMesher().build(new SectionVoxelSnapshot(
                         key,
@@ -1946,13 +1946,13 @@ public final class SceneDatabaseSelfTest {
         fluids[source] = 8;
         fluidMapColors[source] = SectionVoxelSnapshot.packMapColorAndLight(0x2F69D9, 15, 0);
         flags[source] = SectionVoxelSnapshot.FLAG_LIQUID
-                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
         ids[eastSolid] = solidBlockStateId;
         ids[southSolid] = solidBlockStateId;
         flags[eastSolid] = (byte) (SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
                 | SectionVoxelSnapshot.FLAG_FLUID_HEIGHT_SOLID
-                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN);
+                | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN);
         flags[southSolid] = flags[eastSolid];
 
         SectionEncodedSnapshot encoded = SectionEncodedSnapshot.encode(new SectionVoxelSnapshot(
@@ -2009,8 +2009,8 @@ public final class SceneDatabaseSelfTest {
         fluids[source] = 8;
         fluidMapColors[source] = SectionVoxelSnapshot.packMapColorAndLight(0x2F69D9, 15, 0);
         flags[source] = SectionVoxelSnapshot.FLAG_LIQUID
-                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
         ids[diagonalOnly] = waterBlockStateId;
         fluidIds[diagonalOnly] = waterBlockStateId;
         fluids[diagonalOnly] = 2;
@@ -2158,7 +2158,7 @@ public final class SceneDatabaseSelfTest {
                 91,
                 SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
                         | SectionVoxelSnapshot.FLAG_OCCLUDES_NEIGHBORS
-                        | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
+                        | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN
         );
         SceneDatabase database = new SceneDatabase();
         database.replaceRenderDirtySectionSnapshot(center.withCapturedBoundary(solidBoundary));
@@ -2200,8 +2200,8 @@ public final class SceneDatabaseSelfTest {
                 4,
                 0,
                 SectionVoxelSnapshot.FLAG_AIR
-                        | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
-                        | SectionVoxelSnapshot.FLAG_VANILLA_AO_TRANSLUCENT
+                        | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN
+                        | SectionVoxelSnapshot.FLAG_AO_TRANSLUCENT
         );
         database.replaceRenderDirtySectionSnapshot(center.withCapturedBoundary(airBoundary));
         SceneDatabase.SectionBuildInput refreshed = database.snapshotSectionBuildInput(centerKey);
@@ -2239,7 +2239,7 @@ public final class SceneDatabaseSelfTest {
     }
 
     private static void packedLightingMatchesReferenceLighting() {
-        VanillaQuadLighting.LightSampler referenceSampler = (x, y, z) -> {
+        PackedVoxelLighting.LightSampler referenceSampler = (x, y, z) -> {
             if (Math.abs(x) > 3 || Math.abs(y) > 3 || Math.abs(z) > 3) {
                 return null;
             }
@@ -2248,13 +2248,13 @@ public final class SceneDatabaseSelfTest {
             int emission = Math.floorMod(seed, 16);
             int shade = Math.floorMod(seed * 17, 256);
             int flags = (seed & 1) == 0
-                    ? SectionVoxelSnapshot.FLAG_VANILLA_AO_TRANSLUCENT
+                    ? SectionVoxelSnapshot.FLAG_AO_TRANSLUCENT
                     : 0;
-            return new VanillaQuadLighting.LightSample(compactLight, emission, shade, flags);
+            return new PackedVoxelLighting.LightSample(compactLight, emission, shade, flags);
         };
-        VanillaQuadLighting.PackedLightSampler packedSampler = (x, y, z) -> {
-            VanillaQuadLighting.LightSample sample = referenceSampler.sample(x, y, z);
-            return sample == null ? 0L : VanillaQuadLighting.packLightSample(
+        PackedVoxelLighting.PackedLightSampler packedSampler = (x, y, z) -> {
+            PackedVoxelLighting.LightSample sample = referenceSampler.sample(x, y, z);
+            return sample == null ? 0L : PackedVoxelLighting.packLightSample(
                     sample.compactLight(), sample.lightEmission(), sample.shadeByte(), sample.materialFlags());
         };
         int[] actual = new int[4];
@@ -2262,9 +2262,9 @@ public final class SceneDatabaseSelfTest {
             for (int x = -1; x <= 1; x++) {
                 for (int y = -1; y <= 1; y++) {
                     for (int z = -1; z <= 1; z++) {
-                        int[] expected = VanillaQuadLighting.fullCubeFace(
+                        int[] expected = PackedVoxelLighting.fullCubeFace(
                                 direction, x, y, z, referenceSampler, true);
-                        VanillaQuadLighting.fullCubeFacePacked(
+                        PackedVoxelLighting.fullCubeFacePacked(
                                 direction, x, y, z, packedSampler, true, actual);
                         require(Arrays.equals(expected, actual),
                                 "packed lighting must exactly match reference lighting for "
@@ -2350,9 +2350,9 @@ public final class SceneDatabaseSelfTest {
         );
         flags[blockIndex] = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
                 | SectionVoxelSnapshot.FLAG_OCCLUDES_NEIGHBORS
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
         flags[exteriorLightIndex] = SectionVoxelSnapshot.FLAG_AIR
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
 
         SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(
                 key,
@@ -2406,11 +2406,11 @@ public final class SceneDatabaseSelfTest {
         );
         flags[blockIndex] = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
                 | SectionVoxelSnapshot.FLAG_OCCLUDES_NEIGHBORS
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
         flags[staleExteriorIndex] = SectionVoxelSnapshot.FLAG_AIR
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
         flags[adjacentExteriorIndex] = SectionVoxelSnapshot.FLAG_AIR
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
 
         SectionVoxelSnapshot snapshot = new SectionVoxelSnapshot(
                 key,
@@ -2438,14 +2438,14 @@ public final class SceneDatabaseSelfTest {
                 "dug face must borrow valid light from the exterior face neighborhood when the direct air sample is stale"
         );
         require(
-                VanillaQuadLighting.smoothSky(topFace.vertexLighting0()) >= 14 * 16
-                        && VanillaQuadLighting.smoothBlock(topFace.vertexLighting0()) >= 2 * 16
-                        && VanillaQuadLighting.smoothSky(topFace.vertexLighting1()) >= 14 * 16
-                        && VanillaQuadLighting.smoothBlock(topFace.vertexLighting1()) >= 2 * 16
-                        && VanillaQuadLighting.smoothSky(topFace.vertexLighting2()) >= 14 * 16
-                        && VanillaQuadLighting.smoothBlock(topFace.vertexLighting2()) >= 2 * 16
-                        && VanillaQuadLighting.smoothSky(topFace.vertexLighting3()) >= 14 * 16
-                        && VanillaQuadLighting.smoothBlock(topFace.vertexLighting3()) >= 2 * 16,
+                PackedVoxelLighting.smoothSky(topFace.vertexLighting0()) >= 14 * 16
+                        && PackedVoxelLighting.smoothBlock(topFace.vertexLighting0()) >= 2 * 16
+                        && PackedVoxelLighting.smoothSky(topFace.vertexLighting1()) >= 14 * 16
+                        && PackedVoxelLighting.smoothBlock(topFace.vertexLighting1()) >= 2 * 16
+                        && PackedVoxelLighting.smoothSky(topFace.vertexLighting2()) >= 14 * 16
+                        && PackedVoxelLighting.smoothBlock(topFace.vertexLighting2()) >= 2 * 16
+                        && PackedVoxelLighting.smoothSky(topFace.vertexLighting3()) >= 14 * 16
+                        && PackedVoxelLighting.smoothBlock(topFace.vertexLighting3()) >= 2 * 16,
                 "dug face vertex lighting must receive the same stale-air repair as the face light"
         );
     }
@@ -2601,7 +2601,7 @@ public final class SceneDatabaseSelfTest {
                 "primitive staging must preserve packed cube vertex positions");
         require(Arrays.equals(workerMesh.indices(), diagnosticMesh.indices()),
                 "primitive staging must preserve triangle topology");
-        require(Arrays.equals(workerMesh.faceBlockStateIds(), diagnosticMesh.faceBlockStateIds()),
+        require(Arrays.equals(workerMesh.faceVoxelStateIds(), diagnosticMesh.faceVoxelStateIds()),
                 "primitive staging must preserve block material identities");
         require(Arrays.equals(workerMesh.faceMapColors(), diagnosticMesh.faceMapColors()),
                 "primitive staging must preserve map-color lighting");
@@ -2619,11 +2619,11 @@ public final class SceneDatabaseSelfTest {
     }
 
     private static void workerMeshPublishesOneCompactMaterialIdentity() {
-        int opaqueLighting = VanillaQuadLighting.packVertex(32, 48, 0.75F);
-        int cutoutLighting = VanillaQuadLighting.packVertex(64, 80, 1.0F);
-        int fluidLighting = VanillaQuadLighting.packVertex(96, 112, 1.0F);
+        int opaqueLighting = PackedVoxelLighting.packVertex(32, 48, 0.75F);
+        int cutoutLighting = PackedVoxelLighting.packVertex(64, 80, 1.0F);
+        int fluidLighting = PackedVoxelLighting.packVertex(96, 112, 1.0F);
         int visibleFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
         SectionFace opaqueFace = new SectionFace(
                 1, 1, 1, FaceDirection.POSITIVE_Z, 101, 0,
                 SectionVoxelSnapshot.packMapColorAndLight(0x224466, 3, 2), 4, visibleFlags, true,
@@ -2654,7 +2654,7 @@ public final class SceneDatabaseSelfTest {
         );
         SectionTriangleMesh mesh = new SectionMeshBuilder(
                 ignored -> RtTextureCatalog.ModelQuads.generatedFaceFallback(),
-                (blockStateId, ignoredDirection) -> blockStateId == 102 ? cutoutTexture : opaqueTexture,
+                (voxelTypeId, ignoredDirection) -> voxelTypeId == 102 ? cutoutTexture : opaqueTexture,
                 (ignoredBlockStateId, ignoredDirection, ignoredAmount, ignoredFlowing, overlay) ->
                         overlay ? overlayTexture : fluidTexture
         ).build(new SectionGeometrySnapshot(
@@ -2698,8 +2698,8 @@ public final class SceneDatabaseSelfTest {
         int center = SectionVoxelSnapshot.localBlockIndex(1, 1, 1);
         ids[center] = 77;
         flags[center] = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN
-                | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN
+                | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN;
 
         for (FaceDirection direction : FaceDirection.values()) {
             int neighborIndex = SectionVoxelSnapshot.localBlockIndex(
@@ -2723,20 +2723,20 @@ public final class SceneDatabaseSelfTest {
         );
         SectionGeometrySnapshot cubeGeometry = new SectionMesher(
                 VoxelMaterialClassifier.DEFAULT_CONSERVATIVE,
-                blockStateId -> false
+                voxelTypeId -> false
         ).build(snapshot, 2, 7);
         require(cubeGeometry.faceCount() == 0,
                 "fully occluded generated cube should not emit visible faces");
 
         SectionGeometrySnapshot bakedGeometry = new SectionMesher(
                 VoxelMaterialClassifier.DEFAULT_CONSERVATIVE,
-                blockStateId -> blockStateId == 77
+                voxelTypeId -> voxelTypeId == 77
         ).build(snapshot, 2, 7);
         long bakedSourceFaces = bakedGeometry.faces().stream()
-                .filter(face -> face.blockStateId() == 77)
+                .filter(face -> face.voxelTypeId() == 77)
                 .count();
         long visibleBakedFaces = bakedGeometry.faces().stream()
-                .filter(face -> face.blockStateId() == 77)
+                .filter(face -> face.voxelTypeId() == 77)
                 .filter(SectionFace::faceVisible)
                 .count();
         require(bakedSourceFaces == FaceDirection.values().length,
@@ -2746,7 +2746,7 @@ public final class SceneDatabaseSelfTest {
     }
 
     private static void emitsBakedModelQuadsWithPerDirectionLightingAndVanillaCull() {
-        int blockStateId = 77;
+        int voxelTypeId = 77;
         RtTextureCatalog.FaceTexture texture = RtTextureCatalog.FaceTexture.missing();
         RtTextureCatalog.ModelQuads model = new RtTextureCatalog.ModelQuads(
                 false,
@@ -2772,13 +2772,13 @@ public final class SceneDatabaseSelfTest {
                 )
         );
 
-        int hiddenNegativeXLight = VanillaQuadLighting.packVertex(16, 16, 0.25F);
-        int positiveXLight = VanillaQuadLighting.packVertex(80, 96, 0.75F);
-        int positiveYLight = VanillaQuadLighting.packVertex(144, 160, 1.0F);
+        int hiddenNegativeXLight = PackedVoxelLighting.packVertex(16, 16, 0.25F);
+        int positiveXLight = PackedVoxelLighting.packVertex(80, 96, 0.75F);
+        int positiveYLight = PackedVoxelLighting.packVertex(144, 160, 1.0F);
         List<SectionFace> faces = List.of(
-                litFace(FaceDirection.NEGATIVE_X, blockStateId, false, hiddenNegativeXLight),
-                litFace(FaceDirection.POSITIVE_X, blockStateId, true, positiveXLight),
-                litFace(FaceDirection.POSITIVE_Y, blockStateId, false, positiveYLight)
+                litFace(FaceDirection.NEGATIVE_X, voxelTypeId, false, hiddenNegativeXLight),
+                litFace(FaceDirection.POSITIVE_X, voxelTypeId, true, positiveXLight),
+                litFace(FaceDirection.POSITIVE_Y, voxelTypeId, false, positiveYLight)
         );
 
         SectionTriangleMesh mesh = new SectionMeshBuilder(
@@ -2799,14 +2799,14 @@ public final class SceneDatabaseSelfTest {
     }
 
     private static void reusesCompleteSectionModelFactsDuringMeshBuild() {
-        int blockStateId = 77;
+        int voxelTypeId = 77;
         int blockIndex = SectionVoxelSnapshot.localBlockIndex(1, 1, 1);
         RtTextureCatalog.FaceTexture texture = RtTextureCatalog.FaceTexture.missing();
         List<RtTextureCatalog.ModelQuad> quads = new ArrayList<>(FaceDirection.values().length);
         List<SectionFace> faces = new ArrayList<>(FaceDirection.values().length);
         for (FaceDirection direction : FaceDirection.values()) {
             quads.add(new RtTextureCatalog.ModelQuad(testQuadPositions(), direction, texture, true));
-            faces.add(litFace(direction, blockStateId, true, VanillaQuadLighting.packVertex(64, 80, 1.0F)));
+            faces.add(litFace(direction, voxelTypeId, true, PackedVoxelLighting.packVertex(64, 80, 1.0F)));
         }
         RtTextureCatalog.ModelQuads model = new RtTextureCatalog.ModelQuads(true, quads);
         SectionModelFacts modelFacts = SectionModelFacts.complete(
@@ -2843,7 +2843,7 @@ public final class SceneDatabaseSelfTest {
     }
 
     private static void emitsBakedModelQuadsWithVanillaPerQuadTintLayers() {
-        int blockStateId = 78;
+        int voxelTypeId = 78;
         RtTextureCatalog.FaceTexture blankLayerTexture = new RtTextureCatalog.FaceTexture(
                 11,
                 RtTextureCatalog.packUv16(0.0F, 0.0F),
@@ -2886,13 +2886,13 @@ public final class SceneDatabaseSelfTest {
                 )
         );
         int baseMapColor = SectionVoxelSnapshot.packMapColorAndLight(0xAA8844, 15, 2);
-        int vertexLighting = VanillaQuadLighting.packFlatVertex(baseMapColor, FaceDirection.POSITIVE_Y);
+        int vertexLighting = PackedVoxelLighting.packFlatVertex(baseMapColor, FaceDirection.POSITIVE_Y);
         SectionFace sourceFace = new SectionFace(
                 1,
                 1,
                 1,
                 FaceDirection.POSITIVE_Y,
-                blockStateId,
+                voxelTypeId,
                 0,
                 baseMapColor,
                 SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
@@ -2900,7 +2900,7 @@ public final class SceneDatabaseSelfTest {
                 0x000000,
                 SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
                 0,
-                SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN,
+                SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN,
                 true,
                 vertexLighting,
                 vertexLighting,
@@ -2934,7 +2934,7 @@ public final class SceneDatabaseSelfTest {
     }
 
     private static void emitsBakedFlatCutoutQuadsAsMaskedGeometry() {
-        int blockStateId = 79;
+        int voxelTypeId = 79;
         RtTextureCatalog.FaceTexture cutoutTexture = new RtTextureCatalog.FaceTexture(
                 14,
                 RtTextureCatalog.packUv16(0.0F, 0.0F),
@@ -2961,13 +2961,13 @@ public final class SceneDatabaseSelfTest {
                 ))
         );
         int baseMapColor = SectionVoxelSnapshot.packMapColorAndLight(0x6B4A22, 15, 0);
-        int vertexLighting = VanillaQuadLighting.packFlatVertex(baseMapColor, FaceDirection.POSITIVE_Y);
+        int vertexLighting = PackedVoxelLighting.packFlatVertex(baseMapColor, FaceDirection.POSITIVE_Y);
         SectionFace sourceFace = new SectionFace(
                 4,
                 5,
                 6,
                 FaceDirection.POSITIVE_Y,
-                blockStateId,
+                voxelTypeId,
                 0,
                 baseMapColor,
                 0x8A5A2B,
@@ -2975,7 +2975,7 @@ public final class SceneDatabaseSelfTest {
                 SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
                 SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR,
                 0,
-                SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN,
+                SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN,
                 true,
                 vertexLighting,
                 vertexLighting,
@@ -3006,7 +3006,7 @@ public final class SceneDatabaseSelfTest {
     }
 
     private static void preservesBakedTranslucentLayerWithoutCutoutClassification() {
-        int blockStateId = 80;
+        int voxelTypeId = 80;
         RtTextureCatalog.FaceTexture translucentTexture = new RtTextureCatalog.FaceTexture(
                 15,
                 RtTextureCatalog.packUv16(0.0F, 0.0F),
@@ -3034,10 +3034,10 @@ public final class SceneDatabaseSelfTest {
                 ))
         );
         int mapColor = SectionVoxelSnapshot.packMapColorAndLight(0xffffff, 15, 0);
-        int lighting = VanillaQuadLighting.packFlatVertex(mapColor, FaceDirection.POSITIVE_Z);
+        int lighting = PackedVoxelLighting.packFlatVertex(mapColor, FaceDirection.POSITIVE_Z);
         SectionFace face = new SectionFace(
-                0, 0, 0, FaceDirection.POSITIVE_Z, blockStateId, 0, mapColor, 0,
-                SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN,
+                0, 0, 0, FaceDirection.POSITIVE_Z, voxelTypeId, 0, mapColor, 0,
+                SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN,
                 true, lighting, lighting, lighting, lighting
         );
         SectionTriangleMesh mesh = new SectionMeshBuilder(
@@ -3070,7 +3070,7 @@ public final class SceneDatabaseSelfTest {
         );
         int liquidFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
                 | SectionVoxelSnapshot.FLAG_LIQUID
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
         SectionFace waterLikeFace = new SectionFace(
                 1,
                 1,
@@ -3136,7 +3136,7 @@ public final class SceneDatabaseSelfTest {
         );
         int liquidFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
                 | SectionVoxelSnapshot.FLAG_LIQUID
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
         SectionFace waterFace = new SectionFace(
                 1,
                 1,
@@ -3189,7 +3189,7 @@ public final class SceneDatabaseSelfTest {
         );
         int liquidFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
                 | SectionVoxelSnapshot.FLAG_LIQUID
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
         SectionFace flowingTopFace = new SectionFace(
                 1,
                 1,
@@ -3244,7 +3244,7 @@ public final class SceneDatabaseSelfTest {
         );
         int liquidFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
                 | SectionVoxelSnapshot.FLAG_LIQUID
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
         SectionFace stillTopFace = new SectionFace(
                 1,
                 1,
@@ -3288,7 +3288,7 @@ public final class SceneDatabaseSelfTest {
         );
         int liquidFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
                 | SectionVoxelSnapshot.FLAG_LIQUID
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
         SectionFace sideFace = new SectionFace(
                 1,
                 1,
@@ -3343,7 +3343,7 @@ public final class SceneDatabaseSelfTest {
         );
         int liquidFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
                 | SectionVoxelSnapshot.FLAG_LIQUID
-                | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN;
+                | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
         SectionFace overlaySideFace = new SectionFace(
                 1,
                 1,
@@ -3374,7 +3374,7 @@ public final class SceneDatabaseSelfTest {
 
     private static SectionFace litFace(
             FaceDirection direction,
-            int blockStateId,
+            int voxelTypeId,
             boolean faceVisible,
             int vertexLighting
     ) {
@@ -3383,13 +3383,13 @@ public final class SceneDatabaseSelfTest {
                 1,
                 1,
                 direction,
-                blockStateId,
+                voxelTypeId,
                 0,
                 SectionVoxelSnapshot.packMapColorAndLight(0x2255AA, 0, 0),
                 0,
                 SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
-                        | SectionVoxelSnapshot.FLAG_VANILLA_LIGHT_KNOWN
-                        | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN,
+                        | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN
+                        | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN,
                 faceVisible,
                 vertexLighting,
                 vertexLighting,
@@ -3805,10 +3805,10 @@ public final class SceneDatabaseSelfTest {
                 "async CPU section build did not complete before the test deadline");
     }
 
-    private static SectionVoxelSnapshot filledSection(SectionKey key, int blockStateId) {
+    private static SectionVoxelSnapshot filledSection(SectionKey key, int voxelTypeId) {
         int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        Arrays.fill(ids, blockStateId);
+        Arrays.fill(ids, voxelTypeId);
         return new SectionVoxelSnapshot(key, ids, fluids, false, false);
     }
 
@@ -3823,11 +3823,11 @@ public final class SceneDatabaseSelfTest {
             int x,
             int y,
             int z,
-            int blockStateId
+            int voxelTypeId
     ) {
         int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
-        ids[SectionVoxelSnapshot.localBlockIndex(x, y, z)] = blockStateId;
+        ids[SectionVoxelSnapshot.localBlockIndex(x, y, z)] = voxelTypeId;
         return new SectionVoxelSnapshot(key, ids, fluids, false, false);
     }
 
@@ -3836,8 +3836,8 @@ public final class SceneDatabaseSelfTest {
             int x,
             int y,
             int z,
-            int blockStateId,
-            int fluidAmount
+            int voxelTypeId,
+            int mediumAmount
     ) {
         int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] fluids = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
@@ -3845,9 +3845,9 @@ public final class SceneDatabaseSelfTest {
         byte[] lightEmissions = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         byte[] flags = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         int index = SectionVoxelSnapshot.localBlockIndex(x, y, z);
-        ids[index] = blockStateId;
-        fluids[index] = (byte) fluidAmount;
-        flags[index] = SectionVoxelSnapshot.FLAG_LIQUID | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
+        ids[index] = voxelTypeId;
+        fluids[index] = (byte) mediumAmount;
+        flags[index] = SectionVoxelSnapshot.FLAG_LIQUID | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN;
         return new SectionVoxelSnapshot(key, ids, fluids, mapColors, lightEmissions, flags, false, true);
     }
 
@@ -3857,8 +3857,8 @@ public final class SceneDatabaseSelfTest {
             int y,
             int z,
             int fluidBlockStateId,
-            int fluidTypeId,
-            int fluidAmount
+            int mediumTypeId,
+            int mediumAmount
     ) {
         int[] ids = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         int[] fluidIds = new int[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
@@ -3872,9 +3872,9 @@ public final class SceneDatabaseSelfTest {
         int index = SectionVoxelSnapshot.localBlockIndex(x, y, z);
         ids[index] = fluidBlockStateId;
         fluidIds[index] = fluidBlockStateId;
-        fluidTypes[index] = fluidTypeId;
-        fluids[index] = (byte) fluidAmount;
-        flags[index] = SectionVoxelSnapshot.FLAG_LIQUID | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN;
+        fluidTypes[index] = mediumTypeId;
+        fluids[index] = (byte) mediumAmount;
+        flags[index] = SectionVoxelSnapshot.FLAG_LIQUID | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN;
         return new SectionVoxelSnapshot(
                 key,
                 ids,
@@ -3895,24 +3895,24 @@ public final class SceneDatabaseSelfTest {
             int x,
             int y,
             int z,
-            int blockStateId,
+            int voxelTypeId,
             int materialFlags
     ) {
         int geometrySamples = SectionBoundarySnapshot.geometrySampleCount();
         int lightSamples = SectionBoundarySnapshot.lightSampleCount();
-        int[] blockStateIds = new int[geometrySamples];
+        int[] voxelTypeIds = new int[geometrySamples];
         int[] fluidBlockStateIds = new int[geometrySamples];
-        int[] fluidTypeIds = new int[geometrySamples];
-        byte[] fluidAmounts = new byte[geometrySamples];
+        int[] mediumTypeIds = new int[geometrySamples];
+        byte[] mediumAmounts = new byte[geometrySamples];
         byte[] geometryMaterialFlags = new byte[geometrySamples];
         Arrays.fill(
                 geometryMaterialFlags,
                 (byte) (SectionVoxelSnapshot.FLAG_AIR
-                        | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
-                        | SectionVoxelSnapshot.FLAG_VANILLA_AO_TRANSLUCENT)
+                        | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN
+                        | SectionVoxelSnapshot.FLAG_AO_TRANSLUCENT)
         );
         int geometryIndex = SectionBoundarySnapshot.geometrySampleIndex(x, y, z);
-        blockStateIds[geometryIndex] = blockStateId;
+        voxelTypeIds[geometryIndex] = voxelTypeId;
         geometryMaterialFlags[geometryIndex] = (byte) materialFlags;
 
         int[] packedMapColors = new int[lightSamples];
@@ -3922,17 +3922,17 @@ public final class SceneDatabaseSelfTest {
         Arrays.fill(
                 lightMaterialFlags,
                 (byte) (SectionVoxelSnapshot.FLAG_AIR
-                        | SectionVoxelSnapshot.FLAG_VANILLA_OCCLUSION_KNOWN
-                        | SectionVoxelSnapshot.FLAG_VANILLA_AO_TRANSLUCENT)
+                        | SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN
+                        | SectionVoxelSnapshot.FLAG_AO_TRANSLUCENT)
         );
         Arrays.fill(shadeBrightnesses, (byte) 255);
         int lightIndex = SectionBoundarySnapshot.lightSampleIndex(x, y, z);
         lightMaterialFlags[lightIndex] = (byte) materialFlags;
         return new SectionBoundarySnapshot(
-                blockStateIds,
+                voxelTypeIds,
                 fluidBlockStateIds,
-                fluidTypeIds,
-                fluidAmounts,
+                mediumTypeIds,
+                mediumAmounts,
                 geometryMaterialFlags,
                 packedMapColors,
                 lightEmissions,
@@ -3941,7 +3941,7 @@ public final class SceneDatabaseSelfTest {
         );
     }
 
-    private static SectionTriangleMesh singleFaceMesh(SectionKey key, int blockStateId) {
+    private static SectionTriangleMesh singleFaceMesh(SectionKey key, int voxelTypeId) {
         return new SectionTriangleMesh(
                 key,
                 new short[]{
@@ -3951,7 +3951,7 @@ public final class SceneDatabaseSelfTest {
                         0, 1, 0,
                 },
                 new int[]{0, 1, 2, 0, 2, 3},
-                new int[]{blockStateId},
+                new int[]{voxelTypeId},
                 new byte[]{0},
                 new byte[]{0}
         );

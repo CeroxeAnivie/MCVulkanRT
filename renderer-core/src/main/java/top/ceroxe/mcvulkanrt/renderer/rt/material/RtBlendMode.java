@@ -1,6 +1,6 @@
 package top.ceroxe.mcvulkanrt.renderer.rt.material;
 
-/** Renderer-owned equivalents of Minecraft's distinct color-target blend equations. */
+/** Renderer-owned equivalents of host's distinct color-target blend equations. */
 public enum RtBlendMode {
     OPAQUE(0, false),
     TRANSLUCENT(1, true),

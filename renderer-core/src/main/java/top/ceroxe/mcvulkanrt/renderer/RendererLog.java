@@ -8,7 +8,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * Renderer-owned logging boundary.
  *
  * <p>The core must not inherit a mod loader's logger or lifecycle.  A standalone
- * renderer uses the JDK system logger by default, while an embedding host may
+ * renderer uses the JDK system logger by default, while an host may
  * install a sink during bootstrap.  Formatting is deliberately deferred until
  * after the level check so disabled debug and telemetry paths allocate nothing.</p>
  */

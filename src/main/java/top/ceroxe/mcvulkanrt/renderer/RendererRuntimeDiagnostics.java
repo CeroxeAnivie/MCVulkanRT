@@ -260,7 +260,7 @@ final class RendererRuntimeDiagnostics implements RendererDiagnosticsPort {
         maybeLogRtRuntimeActivity(frameEnds);
         takeoverTelemetry.observeTrace(rtCore.runtimeActivity().frameDispatches());
         maybeLogRtFrameSnapshot();
-        maybeRunOpenGlExternalMemoryInteropProbe();
+        maybeRunExternalMemoryInteropProbe();
         maybeLogMinecraftGpuInteropFallbackProbe(frameEnds);
         capabilityLifecycle.maybeStart(frameEnds);
     }
@@ -357,23 +357,23 @@ final class RendererRuntimeDiagnostics implements RendererDiagnosticsPort {
     private void observeOpenGlExternalMemoryCandidate(MinecraftGpuInteropProbe.Result result) {
         if (result != null && result.presentationPath().openGlExternalMemoryCandidate()) {
             openGlExternalMemoryInteropCandidate.set(true);
-            maybeRunOpenGlExternalMemoryInteropProbe();
+            maybeRunExternalMemoryInteropProbe();
         }
     }
 
-    private void maybeRunOpenGlExternalMemoryInteropProbe() {
+    private void maybeRunExternalMemoryInteropProbe() {
         if (!openGlExternalMemoryInteropCandidate.get()
                 || rtCore.state() != RtCore.State.READY_FOR_SCENE_UPDATES) {
             return;
         }
         if (openGlExternalMemoryInteropProbeStarted.compareAndSet(false, true)) {
-            RtCore.OpenGlExternalMemoryInteropProbe result = rtCore.probeOpenGlExternalMemoryInterop();
+            RtCore.ExternalMemoryInteropProbe result = rtCore.probeExternalMemoryInterop();
             if (openGlExternalMemoryInteropProbeLogged.compareAndSet(false, true)) {
                 MCVulkanRT.LOGGER.info("opengl external memory interop probe: {}", result.asLogFragment());
             }
         }
         if (openGlExternalSemaphoreInteropProbeStarted.compareAndSet(false, true)) {
-            RtCore.OpenGlExternalSemaphoreInteropProbe result = rtCore.probeOpenGlExternalSemaphoreInterop();
+            RtCore.ExternalSemaphoreInteropProbe result = rtCore.probeExternalSemaphoreInterop();
             if (openGlExternalSemaphoreInteropProbeLogged.compareAndSet(false, true)) {
                 MCVulkanRT.LOGGER.info("opengl external semaphore interop probe: {}", result.asLogFragment());
             }

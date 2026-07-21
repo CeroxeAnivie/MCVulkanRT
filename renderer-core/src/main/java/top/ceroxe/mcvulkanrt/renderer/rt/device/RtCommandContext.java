@@ -606,7 +606,7 @@ public final class RtCommandContext implements AutoCloseable {
             }
             this.queueAddress = queueAddress;
             // This token never owns a private lock. Every token for the same
-            // native queue resolves the process-wide Minecraft/RT monitor.
+            // native queue resolves the process-wide host/RT monitor.
             this.monitor = VulkanQueueHostSync.monitor(queueAddress);
         }
 

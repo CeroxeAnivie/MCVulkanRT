@@ -10,17 +10,17 @@ import java.util.Objects;
  * one world/material/dynamic bind transaction may own descriptor commit. Every replacement or
  * clear remains explicit, keeping ownership inspectable from one debugger object.</p>
  */
-final class RtSceneBindState {
+final class RtSceneBindState implements RtSceneBindView {
     private PendingWorldSceneBind pendingWorld;
     private PendingMaterialOnlyBind pendingMaterial;
     private PendingDynamicTlasBind pendingDynamic;
     private DeferredWorldSceneBind deferredWorld;
 
-    PendingWorldSceneBind pendingWorld() {
+    public PendingWorldSceneBind pendingWorld() {
         return pendingWorld;
     }
 
-    boolean hasPendingWorld() {
+    public boolean hasPendingWorld() {
         return pendingWorld != null;
     }
 
@@ -43,11 +43,11 @@ final class RtSceneBindState {
         return current;
     }
 
-    PendingMaterialOnlyBind pendingMaterial() {
+    public PendingMaterialOnlyBind pendingMaterial() {
         return pendingMaterial;
     }
 
-    boolean hasPendingMaterial() {
+    public boolean hasPendingMaterial() {
         return pendingMaterial != null;
     }
 
@@ -71,11 +71,11 @@ final class RtSceneBindState {
         return current;
     }
 
-    PendingDynamicTlasBind pendingDynamic() {
+    public PendingDynamicTlasBind pendingDynamic() {
         return pendingDynamic;
     }
 
-    boolean hasPendingDynamic() {
+    public boolean hasPendingDynamic() {
         return pendingDynamic != null;
     }
 
@@ -93,11 +93,11 @@ final class RtSceneBindState {
         return expected;
     }
 
-    DeferredWorldSceneBind deferredWorld() {
+    public DeferredWorldSceneBind deferredWorld() {
         return deferredWorld;
     }
 
-    boolean hasDeferredWorld() {
+    public boolean hasDeferredWorld() {
         return deferredWorld != null;
     }
 
@@ -114,13 +114,19 @@ final class RtSceneBindState {
         return expected;
     }
 
+    DeferredWorldSceneBind clearDeferredWorld(DeferredWorldSceneBind expected) {
+        requireOwner(deferredWorld, expected, "deferred world scene bind");
+        deferredWorld = null;
+        return expected;
+    }
+
     DeferredWorldSceneBind takeDeferredWorld() {
         DeferredWorldSceneBind current = deferredWorld;
         deferredWorld = null;
         return current;
     }
 
-    boolean hasDescriptorTransaction() {
+    public boolean hasDescriptorTransaction() {
         return pendingWorld != null || pendingMaterial != null || pendingDynamic != null;
     }
 

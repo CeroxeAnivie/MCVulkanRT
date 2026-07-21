@@ -23,7 +23,7 @@ final class RtSectionTlasBuildInputCache {
     static final int MISS_ACTIVE_CONTENT = 1 << 9;
 
     private Key cachedKey;
-    private RtSectionBlasCache.TlasBuildInput cachedInput;
+    private RtSectionTlasBuildInput cachedInput;
     /**
      * Identity token for the only miss which may publish next.
      *
@@ -60,7 +60,7 @@ final class RtSectionTlasBuildInputCache {
         return lookup;
     }
 
-    void publish(Lookup lookup, RtSectionBlasCache.TlasBuildInput input) {
+    void publish(Lookup lookup, RtSectionTlasBuildInput input) {
         Objects.requireNonNull(lookup, "lookup");
         Objects.requireNonNull(input, "input");
         if (lookup.hit()) {
@@ -100,7 +100,7 @@ final class RtSectionTlasBuildInputCache {
     }
 
     static boolean current(
-            RtSectionBlasCache.TlasBuildInput cachedInput,
+            RtSectionTlasBuildInput cachedInput,
             Object cachedView,
             Object currentView,
             long cachedSceneRevision,
@@ -140,7 +140,7 @@ final class RtSectionTlasBuildInputCache {
     }
 
     static int compatibilityMissMask(
-            RtSectionBlasCache.TlasBuildInput cachedInput,
+            RtSectionTlasBuildInput cachedInput,
             Object cachedView,
             Object currentView,
             long cachedSceneRevision,
@@ -275,7 +275,7 @@ final class RtSectionTlasBuildInputCache {
         }
     }
 
-    record Lookup(Key key, RtSectionBlasCache.TlasBuildInput input, int missMask) {
+    record Lookup(Key key, RtSectionTlasBuildInput input, int missMask) {
         Lookup {
             Objects.requireNonNull(key, "key");
             if (missMask < 0) {

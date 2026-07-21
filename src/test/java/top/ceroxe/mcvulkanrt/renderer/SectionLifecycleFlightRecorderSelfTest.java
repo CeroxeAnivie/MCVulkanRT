@@ -37,7 +37,7 @@ public final class SectionLifecycleFlightRecorderSelfTest {
             );
             SectionLifecycleFlightRecorder.record(
                     SectionLifecycleFlightRecorder.STAGE_TLAS_BOUND,
-                    SectionLifecycleFlightRecorder.SOURCE_VANILLA_COMPILE,
+                    SectionLifecycleFlightRecorder.SOURCE_HOST_COMPILE,
                     SectionLifecycleFlightRecorder.OUTCOME_STALE,
                     new SectionKey(-4, 5, -6),
                     201,

@@ -115,8 +115,8 @@ public final class RendererUpdateLoop implements AutoCloseable {
             new AtomicReference<>(Set.of());
     private final AtomicReference<DynamicRenderScene> pendingDynamicScene =
             new AtomicReference<>(DynamicRenderScene.empty());
-    private final AtomicReference<VanillaLightmapState> latestVanillaLightmapState =
-            new AtomicReference<>(VanillaLightmapState.unknown());
+    private final AtomicReference<LightmapPayload> latestLightmapPayload =
+            new AtomicReference<>(LightmapPayload.unknown());
     private final DynamicRenderSceneCollector dynamicSceneCollector = new DynamicRenderSceneCollector();
     private final DynamicScenePublicationState dynamicScenePublicationState = new DynamicScenePublicationState();
     private final AtomicLong submittedDynamicScenes = new AtomicLong();
@@ -266,7 +266,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
     }
 
     /**
-     * Drains a bounded, larger bootstrap batch while Minecraft still owns its loading UI.
+     * Drains a bounded, larger bootstrap batch while host still owns its loading UI.
      * The steady-state adaptive limits remain untouched after handoff, avoiding a permanent
      * frame-time regression from terrain streaming.
      */
@@ -592,25 +592,25 @@ public final class RendererUpdateLoop implements AutoCloseable {
         dynamicSceneCollector.reset();
         dynamicScenePublicationState.reset();
         latestFrameState.set(RendererFrameState.unavailable());
-        latestVanillaLightmapState.set(VanillaLightmapState.unknown());
+        latestLightmapPayload.set(LightmapPayload.unknown());
     }
 
     private DynamicRenderScene drainDynamicScene(RendererFrameState frameState) {
-        VanillaLightmapState lightmapState = latestVanillaLightmapState.get();
+        LightmapPayload lightmapPayload = latestLightmapPayload.get();
         DynamicRenderScene directScene = pendingDynamicScene.getAndSet(DynamicRenderScene.empty());
         if (directScene.hasSceneUpdate()) {
             dynamicSceneCollector.discardPending();
-            DynamicRenderScene merged = dynamicScenePublicationState.publishSnapshot(directScene, lightmapState);
+            DynamicRenderScene merged = dynamicScenePublicationState.publishSnapshot(directScene, lightmapPayload);
             dynamicSceneCollector.rememberRetainedRenderContent(merged.hasRenderContent());
             return merged;
         }
         DynamicRenderScene collectedScene = dynamicSceneCollector.drain(frameState);
         if (collectedScene.hasSceneUpdate()) {
-            DynamicRenderScene merged = dynamicScenePublicationState.publishSnapshot(collectedScene, lightmapState);
+            DynamicRenderScene merged = dynamicScenePublicationState.publishSnapshot(collectedScene, lightmapPayload);
             dynamicSceneCollector.rememberRetainedRenderContent(merged.hasRenderContent());
             return merged;
         }
-        return dynamicScenePublicationState.publishLightmapUpdate(lightmapState);
+        return dynamicScenePublicationState.publishLightmapUpdate(lightmapPayload);
     }
 
     public void updateFrameState(RendererFrameState frameState) {
@@ -628,8 +628,8 @@ public final class RendererUpdateLoop implements AutoCloseable {
         sectionBuildPipeline.prioritize(immutableKeys);
     }
 
-    public void updateVanillaLightmapState(VanillaLightmapState lightmapState) {
-        latestVanillaLightmapState.set(Objects.requireNonNull(lightmapState, "lightmapState"));
+    public void updateLightmapPayload(LightmapPayload lightmapPayload) {
+        latestLightmapPayload.set(Objects.requireNonNull(lightmapPayload, "lightmapPayload"));
     }
 
     public String summary() {
@@ -649,7 +649,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 + ", pendingDynamicElements=" + (pendingDynamicScene.get().totalElements()
                 + dynamicSceneCollector.pendingElements())
                 + ", " + dynamicSceneCollector.lastDrainSummary().asLogFragment()
-                + ", " + latestVanillaLightmapState.get().asLogFragment()
+                + ", " + latestLightmapPayload.get().asLogFragment()
                 + ", pendingSceneSections=" + pendingSceneWork.pendingSectionSnapshots()
                 + ", pendingSceneRemovals=" + pendingSceneWork.pendingRemovedSections()
                 + ", " + latestFrameState.get().asLogFragment()

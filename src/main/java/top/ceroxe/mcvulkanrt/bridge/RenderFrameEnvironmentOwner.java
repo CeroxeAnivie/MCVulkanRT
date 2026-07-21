@@ -13,6 +13,7 @@ import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftEnvironmentSceneAdapter;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftSkySceneAdapter;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameEnvironment;
+import top.ceroxe.mcvulkanrt.renderer.VanillaLightmapLut;
 import top.ceroxe.mcvulkanrt.renderer.VanillaLightmapState;
 
 import java.util.List;
@@ -51,7 +52,10 @@ final class RenderFrameEnvironmentOwner {
                 state.ambientColor.x(), state.ambientColor.y(), state.ambientColor.z(),
                 state.nightVisionColor.x(), state.nightVisionColor.y(), state.nightVisionColor.z()
         );
-        dispatch.observeFrame("lightmapRenderState", renderer -> renderer.onObservedVanillaLightmapState(snapshot));
+        dispatch.observeFrame(
+                "lightmapRenderState",
+                renderer -> renderer.onObservedLightmapPayload(VanillaLightmapLut.bake(snapshot).toPayload())
+        );
     }
 
     void sky(SkyRenderState state) {

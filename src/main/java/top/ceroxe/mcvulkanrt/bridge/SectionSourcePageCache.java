@@ -4,7 +4,7 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.core.SectionPos;
-import top.ceroxe.mcvulkanrt.renderer.scene.CapturedSectionBlockStates;
+import top.ceroxe.mcvulkanrt.renderer.scene.CapturedSectionVoxelTypes;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 
 import java.util.Objects;
@@ -23,12 +23,12 @@ final class SectionSourcePageCache {
     private final Long2ObjectOpenHashMap<LongOpenHashSet> sectionKeysByChunk = new Long2ObjectOpenHashMap<>();
     private Object worldIdentity;
 
-    public synchronized CapturedSectionBlockStates.SourcePage resolve(
+    public synchronized CapturedSectionVoxelTypes.SourcePage resolve(
             Object requestedWorldIdentity,
             long packedSection,
             Object sectionIdentity,
             long contentRevision,
-            Supplier<CapturedSectionBlockStates.SourcePage> capture
+            Supplier<CapturedSectionVoxelTypes.SourcePage> capture
     ) {
         Objects.requireNonNull(requestedWorldIdentity, "requestedWorldIdentity");
         Objects.requireNonNull(sectionIdentity, "sectionIdentity");
@@ -41,7 +41,7 @@ final class SectionSourcePageCache {
                 && current.contentRevision == contentRevision) {
             return current.page;
         }
-        CapturedSectionBlockStates.SourcePage page = Objects.requireNonNull(capture.get(), "captured page");
+        CapturedSectionVoxelTypes.SourcePage page = Objects.requireNonNull(capture.get(), "captured page");
         Entry previous = entries.put(packedSection, new Entry(sectionIdentity, contentRevision, page));
         if (previous == null) {
             sectionKeysByChunk.computeIfAbsent(
@@ -91,12 +91,12 @@ final class SectionSourcePageCache {
     private static final class Entry {
         private final Object sectionIdentity;
         private final long contentRevision;
-        private final CapturedSectionBlockStates.SourcePage page;
+        private final CapturedSectionVoxelTypes.SourcePage page;
 
         private Entry(
                 Object sectionIdentity,
                 long contentRevision,
-                CapturedSectionBlockStates.SourcePage page
+                CapturedSectionVoxelTypes.SourcePage page
         ) {
             this.sectionIdentity = sectionIdentity;
             this.contentRevision = contentRevision;

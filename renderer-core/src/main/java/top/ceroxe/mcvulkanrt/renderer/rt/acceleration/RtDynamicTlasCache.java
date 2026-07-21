@@ -15,14 +15,14 @@ import java.util.RandomAccess;
 /**
  * Owns the high-churn animated-instance TLAS separately from terrain.
  *
- * <p>Minecraft ModelPart animation changes many cube transforms every rendered
+ * <p>host ModelPart animation changes many cube transforms every rendered
  * frame.  Terrain instance slots are persistent and must not be copied into
  * that update stream.  This cache therefore has its own bounded physical slot
  * table and descriptor-generation retirement queue.</p>
  */
 public final class RtDynamicTlasCache implements AutoCloseable {
     /*
-     * Transform-only Minecraft animation can advance far faster than a human
+     * Transform-only host animation can advance far faster than a human
      * can observe a new acceleration structure.  UE keeps primitive data
      * dirty independently and coalesces BLAS/TLAS work to a bounded cadence;
      * retain that split here while topology and geometry changes remain

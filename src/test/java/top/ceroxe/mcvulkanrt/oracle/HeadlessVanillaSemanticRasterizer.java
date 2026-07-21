@@ -59,7 +59,7 @@ final class HeadlessVanillaSemanticRasterizer {
                     }
                     depth[pixel] = candidateDepth;
                     normals[pixel] = quad.normalOct16();
-                    materials[pixel] = semantic.blockStateId();
+                    materials[pixel] = semantic.voxelTypeId();
                     albedo[pixel] = sampledAlbedo;
                     emissive[pixel] = semantic.emissiveRgba8();
                 });
@@ -377,7 +377,7 @@ final class HeadlessVanillaSemanticRasterizer {
     }
 
     record QuadSemantic(
-            int blockStateId,
+            int voxelTypeId,
             int layer,
             int[] uv16,
             int[] vertexTintRgba8,
@@ -387,8 +387,8 @@ final class HeadlessVanillaSemanticRasterizer {
             int emissiveRgba8
     ) {
         QuadSemantic {
-            if (blockStateId < 0) {
-                throw new IllegalArgumentException("blockStateId must be a known vanilla state");
+            if (voxelTypeId < 0) {
+                throw new IllegalArgumentException("voxelTypeId must be a known vanilla state");
             }
             if (layer < 0 || layer > 2) {
                 throw new IllegalArgumentException("layer must identify solid, cutout, or translucent terrain");

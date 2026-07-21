@@ -4,7 +4,7 @@ package top.ceroxe.mcvulkanrt.renderer.scene;
  * Central policy for Java-heap-backed renderer staging budgets.
  *
  * <p>Native BLAS/TLAS storage is deliberately outside this policy. CPU meshes, materials, source
- * payloads and asynchronous inputs compete directly with Minecraft chunk generation and lighting.
+ * payloads and asynchronous inputs compete directly with host chunk generation and lighting.
  * Scaling every owner from the same heap baseline prevents individually reasonable limits from
  * composing into a renderer retention budget larger than the client heap.</p>
  */

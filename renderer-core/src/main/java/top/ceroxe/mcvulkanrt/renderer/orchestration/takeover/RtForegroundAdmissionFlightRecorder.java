@@ -19,7 +19,7 @@ import java.util.StringJoiner;
 import java.util.TreeMap;
 
 /**
- * Bounded, smoke-only causality recorder for the gap between Minecraft visibility and a CPU build ticket.
+ * Bounded, smoke-only causality recorder for the gap between host visibility and a CPU build ticket.
  *
  * <p>The hot path performs no logging. Events are retained in a fixed ring and emitted once, after the
  * authoritative first front has reached the committed CPU generation. This provides per-section evidence

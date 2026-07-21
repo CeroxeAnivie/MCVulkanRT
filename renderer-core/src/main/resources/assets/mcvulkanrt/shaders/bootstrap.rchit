@@ -59,13 +59,7 @@ layout(set = 0, binding = 7, std430) readonly buffer DynamicSceneBuffer
     vec4 skyHorizon;
     vec4 primaryLightDirectionIntensity;
     vec4 primaryLightColorFlags;
-    vec4 lightmapFactors0;
-    vec4 lightmapFactors1;
-    vec4 lightmapBlockTint;
-    vec4 lightmapSkyColor;
-    vec4 lightmapAmbientColor;
-    vec4 lightmapNightVisionColor;
-    uvec4 lightmapPackedRgba[64];
+    uvec4 lightmapPayloadRgba[64];
     vec4 celestialDirectionRadius[8];
     uvec4 celestialColorKind[8];
     vec4 primitivePositionRadius[64];
@@ -97,8 +91,8 @@ layout(set = 0, binding = 7, std430) readonly buffer DynamicSceneBuffer
 
 const uint BOOTSTRAP_SENTINEL_DIRECTION = 255u;
 const uint FLAG_LIQUID = 4u;
-const uint FLAG_VANILLA_LIGHT_KNOWN = 32u;
-const uint FLAG_VANILLA_AO_TRANSLUCENT = 64u;
+const uint FLAG_VERTEX_LIGHT_KNOWN = 32u;
+const uint FLAG_VERTEX_AO_TRANSLUCENT = 64u;
 const uint DYNAMIC_OUTLINE_ENABLED_BIT = 2u;
 const uint DYNAMIC_OUTLINE_ONLY_BIT = 4u;
 const uint DYNAMIC_DECAL_ENABLED_BIT = 128u;
@@ -125,9 +119,9 @@ uint resolveMaterialIndex(uint customIndex)
     return terrainMaterialCount + (customIndex & DYNAMIC_MATERIAL_LOCAL_INDEX_MASK);
 }
 
-vec3 fallbackBlockColor(uint blockStateId, uint materialFlags)
+vec3 fallbackBlockColor(uint voxelTypeId, uint materialFlags)
 {
-    uint value = blockStateId * 747796405u + 2891336453u;
+    uint value = voxelTypeId * 747796405u + 2891336453u;
     value = ((value >> ((value >> 28u) + 4u)) ^ value) * 277803737u;
     value = (value >> 22u) ^ value;
     /*
@@ -218,10 +212,10 @@ vec3 unpackMapColor(uint packedRgb)
     );
 }
 
-uint vanillaLightmapPackedRgba(uint skyLight, uint blockLight)
+uint lightmapPayloadRgba(uint firstCoordinate, uint secondCoordinate)
 {
-    uint tableIndex = min(skyLight, 15u) * 16u + min(blockLight, 15u);
-    uvec4 packed = dynamicScene.lightmapPackedRgba[tableIndex >> 2u];
+    uint tableIndex = min(firstCoordinate, 15u) * 16u + min(secondCoordinate, 15u);
+    uvec4 packed = dynamicScene.lightmapPayloadRgba[tableIndex >> 2u];
     uint lane = tableIndex & 3u;
     if (lane == 0u) {
         return packed.x;
@@ -244,33 +238,33 @@ vec3 unpackLightmapRgba8(uint packedRgba)
     );
 }
 
-vec3 vanillaLightmapColorSmooth(float skyLight, float blockLight)
+vec3 lightmapPayloadColorSmooth(float firstCoordinate, float secondCoordinate)
 {
-    float sky = clamp(skyLight, 0.0, 15.0);
-    float block = clamp(blockLight, 0.0, 15.0);
-    uint sky0 = uint(floor(sky));
-    uint block0 = uint(floor(block));
-    uint sky1 = min(sky0 + 1u, 15u);
-    uint block1 = min(block0 + 1u, 15u);
-    float skyT = sky - float(sky0);
-    float blockT = block - float(block0);
-    vec3 c00 = unpackLightmapRgba8(vanillaLightmapPackedRgba(sky0, block0));
-    vec3 c10 = unpackLightmapRgba8(vanillaLightmapPackedRgba(sky1, block0));
-    vec3 c01 = unpackLightmapRgba8(vanillaLightmapPackedRgba(sky0, block1));
-    vec3 c11 = unpackLightmapRgba8(vanillaLightmapPackedRgba(sky1, block1));
-    return mix(mix(c00, c10, skyT), mix(c01, c11, skyT), blockT);
+    float first = clamp(firstCoordinate, 0.0, 15.0);
+    float second = clamp(secondCoordinate, 0.0, 15.0);
+    uint first0 = uint(floor(first));
+    uint second0 = uint(floor(second));
+    uint first1 = min(first0 + 1u, 15u);
+    uint second1 = min(second0 + 1u, 15u);
+    float firstT = first - float(first0);
+    float secondT = second - float(second0);
+    vec3 c00 = unpackLightmapRgba8(lightmapPayloadRgba(first0, second0));
+    vec3 c10 = unpackLightmapRgba8(lightmapPayloadRgba(first1, second0));
+    vec3 c01 = unpackLightmapRgba8(lightmapPayloadRgba(first0, second1));
+    vec3 c11 = unpackLightmapRgba8(lightmapPayloadRgba(first1, second1));
+    return mix(mix(c00, c10, firstT), mix(c01, c11, firstT), secondT);
 }
 
-vec3 vanillaLightmapColor(uint packedMapColorAndLight, uint materialFlags, float emissive)
+vec3 lightmapPayloadColor(uint packedMapColorAndLight, uint materialFlags, float emissive)
 {
-    if ((materialFlags & FLAG_VANILLA_LIGHT_KNOWN) == 0u) {
+    if ((materialFlags & FLAG_VERTEX_LIGHT_KNOWN) == 0u) {
         return vec3(1.0);
     }
     uint packedLight = (packedMapColorAndLight >> 24u) & 0xffu;
-    uint skyLight = (packedLight >> 4u) & 0x0fu;
-    uint blockLight = packedLight & 0x0fu;
-    blockLight = max(blockLight, uint(round(clamp(emissive, 0.0, 1.0) * 15.0)));
-    uint packedRgba = vanillaLightmapPackedRgba(skyLight, blockLight);
+    uint firstCoordinate = (packedLight >> 4u) & 0x0fu;
+    uint secondCoordinate = packedLight & 0x0fu;
+    secondCoordinate = max(secondCoordinate, uint(round(clamp(emissive, 0.0, 1.0) * 15.0)));
+    uint packedRgba = lightmapPayloadRgba(firstCoordinate, secondCoordinate);
     return vec3(
         float(packedRgba & 0xffu) / 255.0,
         float((packedRgba >> 8u) & 0xffu) / 255.0,
@@ -324,7 +318,7 @@ float unpackAlpha8(uint packedRgba)
     return float((packedRgba >> 24u) & 0xffu) / 255.0;
 }
 
-vec3 applyVanillaEntityOverlay(vec3 color, uint packedOverlay)
+vec3 applyPackedEntityOverlay(vec3 color, uint packedOverlay)
 {
     uint overlayU = packedOverlay & 0x0fu;
     uint overlayV = (packedOverlay >> 4u) & 0x0fu;
@@ -391,7 +385,7 @@ vec4 sampleTextureNearestRepeat(uint textureId, vec2 uv)
     return sampleTextureNearest(textureId, fract(uv));
 }
 
-vec2 vanillaSheetedDecalUv(vec3 worldPosition, uint direction)
+vec2 sheetedDecalUv(vec3 worldPosition, uint direction)
 {
     if (direction == 0u) {
         return vec2(worldPosition.x, -worldPosition.z);
@@ -451,7 +445,7 @@ vec3 applyTerrainBlockDecal(vec3 baseColor, vec3 worldPosition, uint direction)
                     vec3 localPosition = worldPosition - vec3(decal.xyz) - modelOffset;
                     vec4 texel = sampleTextureNearestRepeat(
                         uint(decal.w),
-                        vanillaSheetedDecalUv(localPosition, direction)
+                        sheetedDecalUv(localPosition, direction)
                     );
                     if (texel.a >= 0.1) {
                         return clamp(2.0 * baseColor * texel.rgb, vec3(0.0), vec3(1.0));
@@ -464,14 +458,14 @@ vec3 applyTerrainBlockDecal(vec3 baseColor, vec3 worldPosition, uint direction)
     return baseColor;
 }
 
-vec3 shadeWithVanillaVertexLighting(
+vec3 shadeWithPackedVertexLighting(
     vec3 baseColor,
     float emissive,
     uint materialFlags,
     uvec4 vertexLighting
 )
 {
-    if ((materialFlags & FLAG_VANILLA_LIGHT_KNOWN) == 0u) {
+    if ((materialFlags & FLAG_VERTEX_LIGHT_KNOWN) == 0u) {
         return baseColor;
     }
     vec3 barycentric = primitiveBarycentric(gl_PrimitiveID);
@@ -488,7 +482,7 @@ vec3 shadeWithVanillaVertexLighting(
         + vertexShade(v1) * barycentric.y
         + vertexShade(v2) * barycentric.z;
     smoothBlock = max(smoothBlock, round(clamp(emissive, 0.0, 1.0) * 240.0));
-    vec3 lightmapColor = vanillaLightmapColorSmooth(smoothSky / 16.0, smoothBlock / 16.0);
+    vec3 lightmapColor = lightmapPayloadColorSmooth(smoothSky / 16.0, smoothBlock / 16.0);
     return clamp(baseColor * lightmapColor * shade, vec3(0.0), vec3(1.0));
 }
 
@@ -521,10 +515,10 @@ vec4 sampleTextureNearest(uint textureId, vec2 uv)
     uint height = max(textureRecord.z, 1u);
     /*
      * Face records store sprite-local UVs in the same half-open [0, 1) domain
-     * Minecraft's atlas sampler effectively uses for texel centers. Pulling an
+     * The source atlas sampler effectively uses for texel centers. Pulling an
      * exact 1.0 edge back by one ulp keeps full-quad water/leaf UVs from
      * collapsing onto the final texel column while preserving wrapped sprite
-     * endpoints authored by vanilla model baking.
+     * endpoints authored by the source model baker.
      */
     vec2 clampedUv = clamp(uv, vec2(0.0), vec2(0.99999994));
     uint x = min(uint(floor(clampedUv.x * float(width))), width - 1u);
@@ -536,17 +530,17 @@ vec4 sampleTextureNearest(uint textureId, vec2 uv)
 float liquidTextureDetail(vec3 textureColor)
 {
     /*
-     * Vanilla fluid geometry submits the resolved fluid tint as vertex color and
+     * Source fluid geometry submits the resolved fluid tint as vertex color and
      * lets still/flowing sprites provide surface detail. Water sprites in modern
      * resource packs are often neutral gray-blue, so multiplying tint by raw RGB
-     * can visibly desaturate the biome color. Keep the captured Minecraft tint as
+     * can visibly desaturate the biome color. Keep the captured source tint as
      * the material chroma and use texture luminance only as a bounded ripple term.
      */
     float luminance = dot(textureColor, vec3(0.2126, 0.7152, 0.0722));
     return clamp(mix(0.75, 1.25, luminance), 0.65, 1.35);
 }
 
-vec3 shadeWithVanillaLightmap(
+vec3 shadeWithLightmapPayload(
     vec3 baseColor,
     uint direction,
     float emissive,
@@ -554,7 +548,7 @@ vec3 shadeWithVanillaLightmap(
     uint packedMapColorAndLight
 )
 {
-    vec3 lightmapColor = vanillaLightmapColor(packedMapColorAndLight, materialFlags, emissive);
+    vec3 lightmapColor = lightmapPayloadColor(packedMapColorAndLight, materialFlags, emissive);
     float directionalShade = faceShade(direction);
     return clamp(baseColor * lightmapColor * directionalShade, vec3(0.0), vec3(1.0));
 }
@@ -625,7 +619,7 @@ void main()
         baseColor = applyTerrainBlockDecal(baseColor, worldPosition, direction);
     }
     uint packedOverlay = dynamicFace ? ((vertexLighting.x >> 24u) & 0xffu) : DYNAMIC_NO_OVERLAY;
-    baseColor = applyVanillaEntityOverlay(baseColor, packedOverlay);
+    baseColor = applyPackedEntityOverlay(baseColor, packedOverlay);
     if (decalEnabled) {
         vec4 decalTexel = sampleTextureNearestRepeat(
             dynamicDecalTextureId(vertexLighting),
@@ -652,10 +646,10 @@ void main()
         float facing = clamp(dot(worldFaceNormal(direction), normalize(-gl_WorldRayDirectionEXT)), 0.0, 1.0);
         float sheen = pow(1.0 - facing, 4.0);
         vec3 foilColor = vec3(0.62, 0.30, 0.95);
-        /* Continuous RT shading approximates Vanilla's sparse glint texture by its mean energy. */
+        /* Continuous RT shading approximates the source sparse glint texture by its mean energy. */
         float foilStrength = (foilMode == 2u ? 0.85 : 1.0) * (0.015 + 0.045 * sheen);
         /*
-         * Vanilla renders glint as a depth-equal overlay with GLINT's
+         * The source renderer emits glint as a depth-equal overlay with GLINT's
          * SRC_COLOR/ONE blend. Preserve the material albedo and approximate
          * that additive source-color-squared contribution in closest-hit;
          * replacing albedo with a purple mix destroys tint identity.
@@ -671,13 +665,13 @@ void main()
         ? uvec4(flatDynamicLighting)
         : vertexLighting;
     payload.colorAlpha = vec4(
-        shadeWithVanillaVertexLighting(baseColor, emissive, materialFlags, shadingLighting),
+        shadeWithPackedVertexLighting(baseColor, emissive, materialFlags, shadingLighting),
         clamp(textureAlpha * (outlineOnly ? outlineAlpha : tintAlpha), 0.0, 1.0)
     );
     payload.hitT = gl_HitTEXT;
     payload.blendMode = dynamicFace
         ? (face.x >> DYNAMIC_BLEND_MODE_SHIFT) & 0x0fu
-        : (liquid || ((materialFlags & FLAG_VANILLA_AO_TRANSLUCENT) != 0u && !alphaCutout) ? 1u : 0u);
+        : (liquid || ((materialFlags & FLAG_VERTEX_AO_TRANSLUCENT) != 0u && !alphaCutout) ? 1u : 0u);
     payload.hit = 1u;
 #ifdef MCVULKANRT_GBUFFER
     payload.materialId = dynamicFace

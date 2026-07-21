@@ -4,10 +4,10 @@ import java.util.Arrays;
 import java.util.Objects;
 
 /**
- * CPU-side bake of Minecraft's 16x16 lightmap shader.
+ * CPU-side bake of host's 16x16 lightmap shader.
  *
- * <p>Minecraft 26.2 builds the lightmap by rendering
- * {@code assets/minecraft/shaders/core/lightmap.fsh} into an RGBA8 texture. The
+ * <p>host 26.2 builds the lightmap by rendering
+ * {@code assets/host/shaders/core/lightmap.fsh} into an RGBA8 texture. The
  * RT shader consumes this baked table instead of re-deriving lighting with its
  * own approximations, so Java validation and GPU shading share one contract.</p>
  */
@@ -45,6 +45,15 @@ public final class VanillaLightmapLut {
 
     public int[] packedRgba8() {
         return Arrays.copyOf(packedRgba8, packedRgba8.length);
+    }
+
+    /**
+     * Publishes the already baked source-game table through the renderer-core
+     * contract. The core receives pixels and revision only; it never receives
+     * source lighting policy or mutable game render state.
+     */
+    public LightmapPayload toPayload() {
+        return new LightmapPayload(state.revision(), packedRgba8);
     }
 
     public void writePackedUvec4Records(IntQuadSink sink) {
@@ -140,7 +149,7 @@ public final class VanillaLightmapLut {
     }
 
     /*
-     * The frame path bakes this table frequently while Minecraft updates its
+     * The frame path bakes this table frequently while host updates its
      * lightmap state. Keep the parity-friendly array API above for tests, but
      * calculate the production entry directly: allocating two float[3] values
      * per texel caused a GC-driven low-FPS stall even though the final payload
