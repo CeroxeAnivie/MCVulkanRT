@@ -56,9 +56,12 @@ readback-shaped presentation.
 
 The repository is now split deliberately:
 
+- `renderer-api` is the dependency-free host contract. It exposes
+  `RayTracingRenderer`, `RayTracingRendererFactory`, immutable scene transactions,
+  and explicit shared-GPU-frame leases without exposing Vulkan/core owners.
 - `renderer-core` is a Java library with no Minecraft/Fabric/Mojang/mixin/bridge
-  dependency. It owns the Vulkan renderer and exposes `JavaRtRenderer` plus
-  renderer-owned immutable scene transactions and shared GPU frames.
+  dependency. It owns the Vulkan backend, persistent scene registry, scheduling,
+  acceleration structures, and shared GPU resources.
 - The root Fabric project is a deferred compatibility host. It may observe and
   translate Minecraft facts, but it must not make `renderer-core` borrow a
   Minecraft device, `RenderTarget`, command encoder, or presentation lifetime.
@@ -146,7 +149,8 @@ silently pretending that RT is active.
 ```text
 Minecraft 26.2 host (deferred compatibility layer)
   -> immutable renderer-owned scene/frame transactions
-  -> renderer-core Java API
+  -> renderer-api RayTracingRenderer contract
+  -> renderer-core RayTracingBackendProvider
   -> independent Vulkan instance/device/allocator
   -> renderer-owned SceneDatabase
   -> SectionVoxelSnapshot
@@ -156,7 +160,7 @@ Minecraft 26.2 host (deferred compatibility layer)
   -> SectionMeshCache
   -> RendererFrameUpdate
   -> RendererFrameTransactionExecutor (trace + resource epoch)
-  -> GuardedRtCore / JavaRtRenderer
+  -> VulkanRendererRuntime / GuardedRtCore
   -> VulkanRtDeviceContext
   -> Section BLAS cache
   -> World TLAS cache

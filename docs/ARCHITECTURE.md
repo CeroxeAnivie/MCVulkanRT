@@ -22,8 +22,9 @@ host 的 `RenderTarget`、command encoder 或 swapchain。
 
 ```text
 任意宿主事实
-  -> immutable RendererFrameUpdate / RendererFrameSubmission
-  -> renderer-core JavaRtRenderer
+  -> immutable SceneTransaction / RenderFrameRequest
+  -> renderer-api RayTracingRenderer
+  -> renderer-core RayTracingBackendProvider
   -> renderer-owned GPU scene / BLAS / TLAS / RT dispatch
   -> exported GPU image + explicit sync ownership
   -> 宿主兼容层 import/composite/present

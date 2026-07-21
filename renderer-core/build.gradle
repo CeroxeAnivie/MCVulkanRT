@@ -6,6 +6,7 @@ group = rootProject.group
 version = rootProject.version
 
 dependencies {
+    api project(':renderer-api')
     implementation 'it.unimi.dsi:fastutil:8.5.18'
     api 'org.joml:joml:1.10.8'
     api 'org.lwjgl:lwjgl:3.4.1'
@@ -128,7 +129,7 @@ def registerCoreSelfTest = { String taskName, String mainClassName, String taskD
 }
 
 def contractSelfTests = [
-        coreJavaRtRendererLifecycleSelfTest: 'top.ceroxe.mcvulkanrt.renderer.api.JavaRtRendererLifecycleSelfTest',
+        coreVulkanRendererRuntimeLifecycleSelfTest: 'top.ceroxe.mcvulkanrt.renderer.backend.vulkan.VulkanRendererRuntimeLifecycleSelfTest',
         coreRtFrameDispatchAdmissionSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtFrameDispatchAdmissionSelfTest',
         coreRtSharedFramePublicationLedgerSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtSharedFramePublicationLedgerSelfTest',
         coreRtDynamicSceneUploadPlannerSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtDynamicSceneUploadPlannerSelfTest',
@@ -149,7 +150,8 @@ def contractSelfTests = [
         coreRtSectionSourceStoreSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionSourceStoreSelfTest',
         coreRtSectionActiveViewCacheSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionActiveViewCacheSelfTest',
         coreRtSectionAsyncBuildInventorySelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionAsyncBuildInventorySelfTest',
-        coreRtSectionBlasBuildBatchSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionBlasBuildBatchSelfTest'
+        coreRtSectionBlasBuildBatchSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionBlasBuildBatchSelfTest',
+        corePersistentSceneRegistrySelfTest: 'top.ceroxe.mcvulkanrt.renderer.host.PersistentSceneRegistrySelfTest'
 ]
 
 contractSelfTests.each { taskName, mainClassName ->
@@ -160,6 +162,7 @@ tasks.register('rendererCoreContractGate') {
     group = 'verification'
     description = 'Runs renderer-core ownership, lifecycle, material, pipeline, and acceleration contracts.'
     dependsOn contractSelfTests.keySet()
+    dependsOn ':renderer-api:check'
 }
 
 def nativeSelfTests = [

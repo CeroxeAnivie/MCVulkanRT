@@ -30,4 +30,5 @@ rootProject.name = 'MCVulkanRT'
  * it as a separate Gradle project makes Minecraft/Fabric leakage fail during
  * compilation instead of remaining a naming convention that can silently rot.
  */
+include 'renderer-api'
 include 'renderer-core'
