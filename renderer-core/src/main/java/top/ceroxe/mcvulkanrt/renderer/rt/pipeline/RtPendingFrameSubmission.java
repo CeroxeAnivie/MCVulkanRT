@@ -5,6 +5,7 @@ import top.ceroxe.mcvulkanrt.renderer.RendererViewState;
 import top.ceroxe.mcvulkanrt.renderer.SectionRevisionSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtCommandContext;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtGpuImage;
+import top.ceroxe.mcvulkanrt.renderer.rt.device.RtGpuTimestampPool;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.interop.VulkanWin32ExternalSemaphoreProbe;
 import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
 import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
@@ -20,6 +21,7 @@ import java.util.Objects;
  */
 final class RtPendingFrameSubmission {
     private final RtCommandContext.AsyncSubmission submission;
+    private final RtGpuTimestampPool.Capture gpuTimestamps;
     private final RtPipelineFrameSlot frameSlot;
     private final long frameStateSequence;
     private final RendererFrameCausality causality;
@@ -42,6 +44,7 @@ final class RtPendingFrameSubmission {
 
     RtPendingFrameSubmission(
             RtCommandContext.AsyncSubmission submission,
+            RtGpuTimestampPool.Capture gpuTimestamps,
             RtPipelineFrameSlot frameSlot,
             long frameStateSequence,
             RendererFrameCausality causality,
@@ -62,6 +65,7 @@ final class RtPendingFrameSubmission {
             long boundTlasDynamicSceneRevision
     ) {
         this.submission = Objects.requireNonNull(submission, "submission");
+        this.gpuTimestamps = gpuTimestamps;
         this.frameSlot = Objects.requireNonNull(frameSlot, "frameSlot");
         if (frameStateSequence < 0L) {
             throw new IllegalArgumentException("pending frame sequence must not be negative");
@@ -114,6 +118,7 @@ final class RtPendingFrameSubmission {
     }
 
     RtCommandContext.AsyncSubmission submission() { return submission; }
+    RtGpuTimestampPool.Capture gpuTimestamps() { return gpuTimestamps; }
     RtPipelineFrameSlot frameSlot() { return frameSlot; }
     long frameStateSequence() { return frameStateSequence; }
     RendererFrameCausality causality() { return causality; }

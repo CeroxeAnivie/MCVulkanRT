@@ -46,6 +46,7 @@ import top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtDynamicBlasCache;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtCommandContext;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtGpuBuffer;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtGpuImage;
+import top.ceroxe.mcvulkanrt.renderer.rt.device.RtGpuTimestampPool;
 
 import java.util.Set;
 
@@ -242,6 +243,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     );
     private final VkDevice device;
     private final VkPhysicalDevice physicalDevice;
+    private final RtCommandContext frameCommandContext;
     private final long allocator;
     private final boolean externalOutputExportEnabled;
     private final boolean externalOutputDedicatedAllocation;
@@ -307,6 +309,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     private RtRayTracingPipeline(
             VkDevice device,
             VkPhysicalDevice physicalDevice,
+            RtCommandContext frameCommandContext,
             long allocator,
             boolean externalOutputExportEnabled,
             boolean externalOutputDedicatedAllocation,
@@ -338,6 +341,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     ) {
         this.device = Objects.requireNonNull(device, "device");
         this.physicalDevice = Objects.requireNonNull(physicalDevice, "physicalDevice");
+        this.frameCommandContext = Objects.requireNonNull(frameCommandContext, "frameCommandContext");
         if (allocator == 0L) {
             throw new IllegalArgumentException("allocator must not be null");
         }
@@ -642,6 +646,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 RtRayTracingPipeline result = new RtRayTracingPipeline(
                         device,
                         physicalDevice,
+                        commandContext,
                         allocator,
                         externalOutputExportEnabled,
                         externalOutputDedicatedAllocation,
@@ -1104,6 +1109,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         long dispatchStart = System.nanoTime();
         dispatchFrameSlot.beginWrite(dispatchDescriptorIndex, activeDescriptorGeneration);
         RtCommandContext.AsyncSubmission submission;
+        RtGpuTimestampPool.Capture gpuTimestamps;
         try {
             RtAsyncFrameDispatchRecorder.Result dispatchResult = RtAsyncFrameDispatchRecorder.submit(
                     new RtAsyncFrameDispatchRecorder.Request(
@@ -1150,6 +1156,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                     )
             );
             submission = dispatchResult.submission();
+            gpuTimestamps = dispatchResult.gpuTimestamps();
             dispatchOutputImageLayout = dispatchResult.outputImageLayout();
             dispatchTraceImageLayout = dispatchResult.traceImageLayout();
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
@@ -1180,32 +1187,36 @@ public final class RtRayTracingPipeline implements AutoCloseable {
         dispatchFrameSlot.traceImageLayout(dispatchTraceImageLayout);
 
         long dispatchOrdinal = frameDispatches + 1L;
-        RtPendingFrameSubmission pendingFrame = new RtPendingFrameSubmission(
-                submission,
-                dispatchFrameSlot,
-                frameState.sequence(),
-                causality,
-                scenePublicationState,
-                boundSectionKeys,
-                boundSectionContentRevisions,
-                boundViewState,
-                dispatchOrdinal,
-                dispatchOutputImage,
-                captureReadback,
-                captureGBuffer,
-                gBufferCaptureReason,
-                signalSemaphore,
-                dispatchStart,
-                observedFrameStates,
-                activeDescriptorGeneration,
-                dispatchDynamicScene.revision(),
-                boundTlasDynamicSceneRevision
-        );
         try {
+            RtPendingFrameSubmission pendingFrame = new RtPendingFrameSubmission(
+                    submission,
+                    gpuTimestamps,
+                    dispatchFrameSlot,
+                    frameState.sequence(),
+                    causality,
+                    scenePublicationState,
+                    boundSectionKeys,
+                    boundSectionContentRevisions,
+                    boundViewState,
+                    dispatchOrdinal,
+                    dispatchOutputImage,
+                    captureReadback,
+                    captureGBuffer,
+                    gBufferCaptureReason,
+                    signalSemaphore,
+                    dispatchStart,
+                    observedFrameStates,
+                    activeDescriptorGeneration,
+                    dispatchDynamicScene.revision(),
+                    boundTlasDynamicSceneRevision
+            );
             frameCompletionPoller.enqueue(pendingFrame);
             asyncFrameSubmissions++;
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             submission.close();
+            if (gpuTimestamps != null) {
+                gpuTimestamps.close();
+            }
             dispatchFrameSlot.abortWrite();
             closeSuppressing(ex, signalSemaphore);
             throw ex;
@@ -1505,6 +1516,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
     public synchronized RtCore.RuntimeActivity runtimeActivity() {
         pollPendingFrameSubmissionsForActiveFrame();
         RtPendingFrameSubmission oldestPendingFrame = oldestPendingFrameWork();
+        RtGpuTimestampPool.Snapshot gpuTiming = frameCommandContext.gpuTimestampSnapshot();
         return new RtCore.RuntimeActivity(
                 frameDispatches,
                 completedFrames.frameReadbacks(),
@@ -1515,7 +1527,21 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 oldestPendingFrame == null ? 0L : oldestPendingFrame.polls(),
                 oldestPendingFrame == null ? 0L : observedFrameStates - oldestPendingFrame.observedFrameStatesAtSubmit(),
                 completedFrames.dispatchOrdinal(),
-                completedFrames.frameStateSequence()
+                completedFrames.frameStateSequence(),
+                new RtCore.GpuFrameTiming(
+                        gpuTiming.enabled(),
+                        gpuTiming.acquiredCaptures(),
+                        gpuTiming.completedCaptures(),
+                        gpuTiming.droppedCaptures(),
+                        gpuTiming.failedCaptures(),
+                        gpuTiming.lastFirstSegmentNanos(),
+                        gpuTiming.lastSecondSegmentNanos(),
+                        gpuTiming.lastTotalNanos(),
+                        gpuTiming.averageFirstSegmentNanos(),
+                        gpuTiming.averageSecondSegmentNanos(),
+                        gpuTiming.averageTotalNanos(),
+                        gpuTiming.maxTotalNanos()
+                )
         );
     }
 

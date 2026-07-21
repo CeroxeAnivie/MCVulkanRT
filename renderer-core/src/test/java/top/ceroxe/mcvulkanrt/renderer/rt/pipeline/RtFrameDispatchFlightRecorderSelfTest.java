@@ -40,7 +40,8 @@ public final class RtFrameDispatchFlightRecorderSelfTest {
                     causality, 41L, 7L, 52L, 61L, 53L, 100L, cpu
             );
             RtFrameDispatchFlightRecorder.recordCompleted(
-                    causality, 41L, 7L, 52L, 61L, 53L, 4L, 200L
+                    causality, 41L, 7L, 52L, 61L, 53L, 4L, 200L,
+                    120L, 30L, 150L
             );
             RtFrameDispatchFlightRecorder.recordRejected(
                     causality, 41L, 52L, 61L, 53L, "frameSlotRingBusy"
@@ -89,6 +90,12 @@ public final class RtFrameDispatchFlightRecorderSelfTest {
             require(completed.getLong("pollCount") == 4L, "completion poll count was not preserved");
             require(completed.getLong("elapsedNanos") == 200L,
                     "GPU completion elapsed time was not preserved");
+            require(completed.getLong("traceGpuNanos") == 120L,
+                    "ray-trace GPU time was not preserved");
+            require(completed.getLong("postTraceGpuNanos") == 30L,
+                    "post-trace GPU time was not preserved");
+            require(completed.getLong("totalGpuNanos") == 150L,
+                    "total GPU time was not preserved");
 
             RecordedEvent rejected = dispatchEvents.get(2);
             require(rejected.getInt("outcome") == RtFrameDispatchFlightRecorder.OUTCOME_REJECTED,

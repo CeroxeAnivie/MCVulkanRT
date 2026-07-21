@@ -4,6 +4,7 @@ import top.ceroxe.mcvulkanrt.renderer.RendererCausalityEvidence;
 import top.ceroxe.mcvulkanrt.renderer.RendererRtDiagnostics;
 import top.ceroxe.mcvulkanrt.renderer.RtCausalitySink;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtSceneMaterialTable;
+import top.ceroxe.mcvulkanrt.renderer.rt.device.RtGpuTimestampPool;
 import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
 
 import java.util.Objects;
@@ -31,6 +32,21 @@ final class RtFrameCompletionPublisher {
         Objects.requireNonNull(pending, "pending");
         long completionNanos = System.nanoTime();
         long gpuElapsedNanos = Math.max(0L, completionNanos - pending.submittedNanos());
+        long traceGpuNanos = 0L;
+        long postTraceGpuNanos = 0L;
+        long totalGpuNanos = 0L;
+        RtGpuTimestampPool.Capture gpuTimestamps = pending.gpuTimestamps();
+        if (gpuTimestamps != null) {
+            try {
+                if (gpuTimestamps.resolve() && gpuTimestamps.segmentCount() == 2) {
+                    traceGpuNanos = gpuTimestamps.segmentNanos(0);
+                    postTraceGpuNanos = gpuTimestamps.segmentNanos(1);
+                    totalGpuNanos = gpuTimestamps.totalNanos();
+                }
+            } finally {
+                gpuTimestamps.close();
+            }
+        }
         RtFrameDispatchFlightRecorder.recordCompleted(
                 pending.causality(),
                 pending.frameStateSequence(),
@@ -39,13 +55,19 @@ final class RtFrameCompletionPublisher {
                 pending.descriptorGeneration(),
                 pending.boundTlasDynamicSceneRevision(),
                 pending.polls(),
-                gpuElapsedNanos
+                gpuElapsedNanos,
+                traceGpuNanos,
+                postTraceGpuNanos,
+                totalGpuNanos
         );
         diagnostics.edges().edge(
                 "frameCompleted",
                 "dispatchOrdinal=" + pending.dispatchOrdinal()
                         + ", frameSequence=" + pending.frameStateSequence()
                         + ", gpuLatencyMs=" + ageMillis(pending, completionNanos)
+                        + ", traceGpuMicros=" + traceGpuNanos / 1_000L
+                        + ", postTraceGpuMicros=" + postTraceGpuNanos / 1_000L
+                        + ", totalGpuMicros=" + totalGpuNanos / 1_000L
                         + ", polls=" + pending.polls()
         );
 

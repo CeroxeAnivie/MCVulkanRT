@@ -7,6 +7,7 @@ import org.lwjgl.vulkan.VkCommandBuffer;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtCommandContext;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtGpuBuffer;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.RtGpuImage;
+import top.ceroxe.mcvulkanrt.renderer.rt.device.RtGpuTimestampPool;
 import top.ceroxe.mcvulkanrt.renderer.rt.device.interop.VulkanWin32ExternalSemaphoreProbe;
 
 import java.util.Objects;
@@ -20,6 +21,8 @@ import java.util.Objects;
  * pipeline owns the validity of the resources being recorded.</p>
  */
 final class RtAsyncFrameDispatchRecorder {
+    private static final String[] GPU_TIMESTAMP_CHECKPOINTS = {"start", "traceEnd", "frameEnd"};
+
     @FunctionalInterface
     interface FrameUniformRecorder {
         void record(VkCommandBuffer commandBuffer, MemoryStack stack);
@@ -117,7 +120,12 @@ final class RtAsyncFrameDispatchRecorder {
     }
 
     /** The recorder result deliberately exposes only command submission facts and final image layouts. */
-    record Result(RtCommandContext.AsyncSubmission submission, int outputImageLayout, int traceImageLayout) {
+    record Result(
+            RtCommandContext.AsyncSubmission submission,
+            RtGpuTimestampPool.Capture gpuTimestamps,
+            int outputImageLayout,
+            int traceImageLayout
+    ) {
         Result {
             Objects.requireNonNull(submission, "submission");
         }
@@ -128,19 +136,41 @@ final class RtAsyncFrameDispatchRecorder {
 
     static Result submit(Request request) {
         Objects.requireNonNull(request, "request");
-        RtCommandContext.AsyncSubmission submission = request.commandContext.submitOneTimeAsync(
-                (commandBuffer, stack) -> recordCommands(request, commandBuffer, stack),
-                request.signalSemaphore
+        RtGpuTimestampPool.Capture gpuTimestamps = request.commandContext.acquireGpuTimestampCapture(
+                "frame",
+                GPU_TIMESTAMP_CHECKPOINTS
         );
-        request.timing.recordSubmission(submission, request.dispatchStartNanos);
-        return new Result(
-                submission,
-                request.captureReadback ? VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK10.VK_IMAGE_LAYOUT_GENERAL,
-                VK10.VK_IMAGE_LAYOUT_GENERAL
-        );
+        boolean transferred = false;
+        try {
+            RtCommandContext.AsyncSubmission submission = request.commandContext.submitOneTimeAsync(
+                    (commandBuffer, stack) -> recordCommands(request, gpuTimestamps, commandBuffer, stack),
+                    request.signalSemaphore
+            );
+            request.timing.recordSubmission(submission, request.dispatchStartNanos);
+            Result result = new Result(
+                    submission,
+                    gpuTimestamps,
+                    request.captureReadback ? VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK10.VK_IMAGE_LAYOUT_GENERAL,
+                    VK10.VK_IMAGE_LAYOUT_GENERAL
+            );
+            transferred = true;
+            return result;
+        } finally {
+            if (!transferred && gpuTimestamps != null) {
+                gpuTimestamps.close();
+            }
+        }
     }
 
-    private static void recordCommands(Request request, VkCommandBuffer commandBuffer, MemoryStack stack) {
+    private static void recordCommands(
+            Request request,
+            RtGpuTimestampPool.Capture gpuTimestamps,
+            VkCommandBuffer commandBuffer,
+            MemoryStack stack
+    ) {
+        if (gpuTimestamps != null) {
+            gpuTimestamps.begin(commandBuffer, VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT);
+        }
         long stageStartNanos = stageStart(request);
         request.frameUniformRecorder.record(commandBuffer, stack);
         request.timing.record(RtFrameDispatchTiming.Stage.FRAME_UNIFORM, stageStartNanos);
@@ -180,6 +210,12 @@ final class RtAsyncFrameDispatchRecorder {
                 request.traceImage.width(),
                 request.traceImage.height()
         );
+        if (gpuTimestamps != null) {
+            gpuTimestamps.write(
+                    commandBuffer,
+                    KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR
+            );
+        }
         request.timing.record(RtFrameDispatchTiming.Stage.TRACE_COMMAND, stageStartNanos);
 
         stageStartNanos = stageStart(request);
@@ -232,6 +268,9 @@ final class RtAsyncFrameDispatchRecorder {
                     request.frameSlot.diagnosticGBuffer(),
                     request.frameSlot.diagnosticGBufferReadback()
             );
+        }
+        if (gpuTimestamps != null) {
+            gpuTimestamps.write(commandBuffer, VK10.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
         }
     }
 

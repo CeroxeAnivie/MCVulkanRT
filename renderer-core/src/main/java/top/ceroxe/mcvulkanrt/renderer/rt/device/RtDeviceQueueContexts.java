@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.renderer.rt.device;
 
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VkDevice;
+import org.lwjgl.vulkan.VkPhysicalDevice;
 import org.lwjgl.vulkan.VkQueue;
 import top.ceroxe.mcvulkanrt.renderer.RtStallTelemetrySink;
 
@@ -46,12 +47,14 @@ final class RtDeviceQueueContexts implements AutoCloseable {
 
     static RtDeviceQueueContexts create(
             MemoryStack stack,
+            VkPhysicalDevice physicalDevice,
             VkDevice device,
             int queueFamilyIndex,
             int requestedQueueCount,
             RtStallTelemetrySink stallTelemetry
     ) {
         Objects.requireNonNull(stack, "stack");
+        Objects.requireNonNull(physicalDevice, "physicalDevice");
         Objects.requireNonNull(device, "device");
         Objects.requireNonNull(stallTelemetry, "stallTelemetry");
         if (queueFamilyIndex < 0 || requestedQueueCount <= 0) {
@@ -69,9 +72,12 @@ final class RtDeviceQueueContexts implements AutoCloseable {
         RtCommandContext buildCommands = null;
         RtCommandContext sectionBlasCommands = null;
         try {
-            frameCommands = RtCommandContext.create(device, frameQueue, frameLock, queueFamilyIndex, stallTelemetry);
-            buildCommands = RtCommandContext.create(device, buildQueue, buildLock, queueFamilyIndex, stallTelemetry);
+            frameCommands = RtCommandContext.create(
+                    physicalDevice, device, frameQueue, frameLock, queueFamilyIndex, stallTelemetry);
+            buildCommands = RtCommandContext.create(
+                    physicalDevice, device, buildQueue, buildLock, queueFamilyIndex, stallTelemetry);
             sectionBlasCommands = RtCommandContext.create(
+                    physicalDevice,
                     device,
                     buildQueue,
                     buildLock,

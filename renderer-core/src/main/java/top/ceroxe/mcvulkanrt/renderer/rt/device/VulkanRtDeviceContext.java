@@ -320,6 +320,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
 
             RtDeviceQueueContexts queueContexts = RtDeviceQueueContexts.create(
                     stack,
+                    physicalDevice,
                     device,
                     bootstrap.queueFamilyIndex(),
                     bootstrap.requestedQueueCount(),

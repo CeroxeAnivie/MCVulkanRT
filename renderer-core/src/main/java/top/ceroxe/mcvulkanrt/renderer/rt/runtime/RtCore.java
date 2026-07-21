@@ -580,7 +580,8 @@ public interface RtCore extends AutoCloseable {
             long pendingFramePolls,
             long pendingFrameObservedLag,
             long latestCompletedFrameDispatch,
-            long latestCompletedFrameStateSequence
+            long latestCompletedFrameStateSequence,
+            GpuFrameTiming gpuFrameTiming
     ) {
         private static final long UNAVAILABLE_SEQUENCE = -1L;
         private static final RuntimeActivity UNAVAILABLE = new RuntimeActivity(0L, 0L, UNAVAILABLE_SEQUENCE);
@@ -600,11 +601,13 @@ public interface RtCore extends AutoCloseable {
                     0L,
                     0L,
                     0L,
-                    UNAVAILABLE_SEQUENCE
+                    UNAVAILABLE_SEQUENCE,
+                    GpuFrameTiming.unavailable()
             );
         }
 
         public RuntimeActivity {
+            gpuFrameTiming = gpuFrameTiming == null ? GpuFrameTiming.unavailable() : gpuFrameTiming;
             if (frameDispatches < 0L) {
                 throw new IllegalArgumentException("frameDispatches must not be negative");
             }
@@ -662,7 +665,56 @@ public interface RtCore extends AutoCloseable {
                     + ", pendingFrameObservedLag=" + pendingFrameObservedLag
                     + ", latestCompletedFrameDispatch=" + latestCompletedFrameDispatch
                     + ", latestCompletedFrameStateSequence=" + latestCompletedFrameStateSequence
+                    + ", gpuFrameTiming=" + gpuFrameTiming.asLogFragment()
                     + "}";
+        }
+    }
+
+    record GpuFrameTiming(
+            boolean enabled,
+            long acquiredSamples,
+            long completedSamples,
+            long droppedSamples,
+            long failedSamples,
+            long lastTraceNanos,
+            long lastPostTraceNanos,
+            long lastTotalNanos,
+            long averageTraceNanos,
+            long averagePostTraceNanos,
+            long averageTotalNanos,
+            long maxTotalNanos
+    ) {
+        private static final GpuFrameTiming UNAVAILABLE = new GpuFrameTiming(
+                false, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L
+        );
+
+        public GpuFrameTiming {
+            if (acquiredSamples < 0L || completedSamples < 0L || droppedSamples < 0L
+                    || failedSamples < 0L || lastTraceNanos < 0L || lastPostTraceNanos < 0L
+                    || lastTotalNanos < 0L || averageTraceNanos < 0L || averagePostTraceNanos < 0L
+                    || averageTotalNanos < 0L || maxTotalNanos < 0L) {
+                throw new IllegalArgumentException("GPU frame timing values must not be negative");
+            }
+        }
+
+        public static GpuFrameTiming unavailable() {
+            return UNAVAILABLE;
+        }
+
+        public String asLogFragment() {
+            return "gpuFrame{enabled=" + enabled
+                    + ", acquired=" + acquiredSamples
+                    + ", completed=" + completedSamples
+                    + ", dropped=" + droppedSamples
+                    + ", failed=" + failedSamples
+                    + ", lastTraceMicros=" + lastTraceNanos / 1_000L
+                    + ", lastPostTraceMicros=" + lastPostTraceNanos / 1_000L
+                    + ", lastTotalMicros=" + lastTotalNanos / 1_000L
+                    + ", averageTraceMicros=" + averageTraceNanos / 1_000L
+                    + ", averagePostTraceMicros=" + averagePostTraceNanos / 1_000L
+                    + ", averageTotalMicros=" + averageTotalNanos / 1_000L
+                    + ", maxTotalMicros=" + maxTotalNanos / 1_000L
+                    + '}';
         }
     }
 
