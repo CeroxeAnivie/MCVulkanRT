@@ -1,6 +1,7 @@
 /.gradle/
 /build/
 /renderer-core/build/
+**/build/
 /out/
 /run/
 /logs/

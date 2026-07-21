@@ -34,7 +34,8 @@ public final class RendererArchitectureBoundarySelfTest {
         assertExists(core.resolve("src/main/java"));
         assertCoreHasNoHostImports(core);
         assertCoreHasNoHostPackages(core);
-        assertStandaloneFacade(core);
+        assertPublicRendererContract(root);
+        assertVulkanRuntimeOwner(core);
         assertIndependentDeviceOwnership(core);
         assertNoDirectHostPresentation(core);
         assertHostEmbedsCore(root);
@@ -68,16 +69,25 @@ public final class RendererArchitectureBoundarySelfTest {
         }
     }
 
-    private static void assertStandaloneFacade(Path core) throws IOException {
-        Path facade = core.resolve(
-                "src/main/java/top/ceroxe/mcvulkanrt/renderer/api/JavaRtRenderer.java"
+    private static void assertPublicRendererContract(Path root) throws IOException {
+        Path contract = root.resolve(
+                "renderer-api/src/main/java/top/ceroxe/mcvulkanrt/renderer/api/RayTracingRenderer.java"
         );
-        assertSourceContains(facade, "public final class JavaRtRenderer implements AutoCloseable");
-        assertSourceContains(facade, "public static JavaRtRenderer open()");
-        assertSourceContains(facade, "public GpuFrame exportLatestGpuFrame()");
-        assertSourceOmits(facade, "RenderTarget");
-        assertSourceOmits(facade, "CommandEncoder");
-        assertSourceOmits(facade, "Minecraft");
+        assertSourceContains(contract, "public interface RayTracingRenderer extends AutoCloseable");
+        assertSourceContains(contract, "FrameReceipt submit(RenderFrameRequest request)");
+        assertSourceContains(contract, "GpuFrameLease acquireLatestFrame()");
+        assertSourceOmits(contract, "RenderTarget");
+        assertSourceOmits(contract, "CommandEncoder");
+        assertSourceOmits(contract, "Minecraft");
+    }
+
+    private static void assertVulkanRuntimeOwner(Path core) throws IOException {
+        Path runtime = core.resolve(
+                "src/main/java/top/ceroxe/mcvulkanrt/renderer/backend/vulkan/VulkanRendererRuntime.java"
+        );
+        assertSourceContains(runtime, "public final class VulkanRendererRuntime implements AutoCloseable");
+        assertSourceContains(runtime, "public static VulkanRendererRuntime open()");
+        assertSourceContains(runtime, "public GpuFrame exportLatestGpuFrame()");
     }
 
     private static void assertIndependentDeviceOwnership(Path core) throws IOException {

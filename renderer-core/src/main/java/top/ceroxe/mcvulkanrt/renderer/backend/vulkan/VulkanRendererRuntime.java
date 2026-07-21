@@ -1,4 +1,4 @@
-package top.ceroxe.mcvulkanrt.renderer.api;
+package top.ceroxe.mcvulkanrt.renderer.backend.vulkan;
 
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.RendererForegroundWork;
@@ -16,10 +16,10 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Standalone lifecycle boundary for the renderer-owned Vulkan ray tracing engine.
+ * Backend lifecycle owner for the renderer-owned Vulkan ray tracing engine.
  *
- * <p>The embedding application supplies immutable scene/frame transactions and consumes exported
- * GPU images. This facade owns the Vulkan instance, device, queues, allocator, acceleration
+ * <p>The public backend provider supplies immutable scene/frame transactions and consumes exported
+ * GPU images. This runtime owns the Vulkan instance, device, queues, allocator, acceleration
  * structures, pipelines, and frame resources for its entire lifetime. It deliberately exposes no
  * host callbacks and never borrows a host command encoder or presentation target.</p>
  *
@@ -28,23 +28,23 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * embedding application. This avoids an implicit lock on the hot path while keeping ownership
  * unambiguous.</p>
  */
-public final class JavaRtRenderer implements AutoCloseable {
+public final class VulkanRendererRuntime implements AutoCloseable {
     private final VulkanRtCapabilityProbe.Result capability;
     private final GuardedRtCore core;
     private final AtomicBoolean closed = new AtomicBoolean();
 
-    private JavaRtRenderer(VulkanRtCapabilityProbe.Result capability, GuardedRtCore core) {
+    private VulkanRendererRuntime(VulkanRtCapabilityProbe.Result capability, GuardedRtCore core) {
         this.capability = Objects.requireNonNull(capability, "capability");
         this.core = Objects.requireNonNull(core, "core");
     }
 
     /** Probes the machine and opens an independently owned production renderer. */
-    public static JavaRtRenderer open() {
+    public static VulkanRendererRuntime open() {
         return open(RendererRtDiagnostics.noop());
     }
 
     /** Probes the machine and opens a renderer with immutable diagnostic sinks. */
-    public static JavaRtRenderer open(RendererRtDiagnostics diagnostics) {
+    public static VulkanRendererRuntime open(RendererRtDiagnostics diagnostics) {
         return open(VulkanRtCapabilityProbe.capture(), diagnostics);
     }
 
@@ -53,12 +53,12 @@ public final class JavaRtRenderer implements AutoCloseable {
      *
      * @throws InitializationException when no compatible device exists or native initialization fails
      */
-    public static JavaRtRenderer open(VulkanRtCapabilityProbe.Result capability) {
+    public static VulkanRendererRuntime open(VulkanRtCapabilityProbe.Result capability) {
         return open(capability, RendererRtDiagnostics.noop());
     }
 
     /** Opens from a previously captured probe result with explicit diagnostic sinks. */
-    public static JavaRtRenderer open(
+    public static VulkanRendererRuntime open(
             VulkanRtCapabilityProbe.Result capability,
             RendererRtDiagnostics diagnostics
     ) {
@@ -70,7 +70,7 @@ public final class JavaRtRenderer implements AutoCloseable {
                 ));
     }
 
-    static JavaRtRenderer open(
+    static VulkanRendererRuntime open(
             VulkanRtCapabilityProbe.Result capability,
             RendererRtDiagnostics diagnostics,
             GuardedRtCore.NativeBackendFactory backendFactory
@@ -91,7 +91,7 @@ public final class JavaRtRenderer implements AutoCloseable {
         GuardedRtCore openedCore = new GuardedRtCore(backendFactory);
         openedCore.acceptCapability(immutableCapability);
         if (openedCore.state() == RtCore.State.READY_FOR_SCENE_UPDATES) {
-            return new JavaRtRenderer(immutableCapability, openedCore);
+            return new VulkanRendererRuntime(immutableCapability, openedCore);
         }
 
         RtCore.State failedState = openedCore.state();

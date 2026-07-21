@@ -1,4 +1,4 @@
-package top.ceroxe.mcvulkanrt.renderer.api;
+package top.ceroxe.mcvulkanrt.renderer.backend.vulkan;
 
 import org.lwjgl.vulkan.VK10;
 import org.lwjgl.vulkan.VK13;
@@ -17,8 +17,8 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /** Deterministic ownership and failure-state contract for the public standalone facade. */
-public final class JavaRtRendererLifecycleSelfTest {
-    private JavaRtRendererLifecycleSelfTest() {
+public final class VulkanRendererRuntimeLifecycleSelfTest {
+    private VulkanRendererRuntimeLifecycleSelfTest() {
     }
 
     public static void main(String[] arguments) {
@@ -37,7 +37,7 @@ public final class JavaRtRendererLifecycleSelfTest {
             delegatesAndClosesExactlyOnce();
             closesPartialInitializationInReverseOwnershipScope();
             surfacesRuntimeBackendFailure();
-            System.out.println("JavaRtRendererLifecycleSelfTest passed");
+            System.out.println("VulkanRendererRuntimeLifecycleSelfTest passed");
         } finally {
             RendererLog.restoreSystemSink();
         }
@@ -52,9 +52,9 @@ public final class JavaRtRendererLifecycleSelfTest {
                 "missing RT features"
         );
 
-        JavaRtRenderer.InitializationException failure = expect(
-                JavaRtRenderer.InitializationException.class,
-                () -> JavaRtRenderer.open(
+        VulkanRendererRuntime.InitializationException failure = expect(
+                VulkanRendererRuntime.InitializationException.class,
+                () -> VulkanRendererRuntime.open(
                         unsupported,
                         RendererRtDiagnostics.noop(),
                         (capability, scope) -> {
@@ -74,7 +74,7 @@ public final class JavaRtRendererLifecycleSelfTest {
     private static void delegatesAndClosesExactlyOnce() {
         AtomicInteger closes = new AtomicInteger();
         TrackingBackend backend = new TrackingBackend(false);
-        JavaRtRenderer renderer = JavaRtRenderer.open(
+        VulkanRendererRuntime renderer = VulkanRendererRuntime.open(
                 supportedCapability(),
                 RendererRtDiagnostics.noop(),
                 (capability, scope) -> {
@@ -83,7 +83,7 @@ public final class JavaRtRendererLifecycleSelfTest {
                 }
         );
 
-        require(renderer.status() == JavaRtRenderer.Status.READY, "successful open must publish READY");
+        require(renderer.status() == VulkanRendererRuntime.Status.READY, "successful open must publish READY");
         require(backend.foregroundUpdates.get() == 1, "open must seed the backend's initial view admission");
         renderer.updateView(RendererViewState.allResident());
         require(backend.foregroundUpdates.get() == 2, "view update was not delegated exactly once");
@@ -92,16 +92,16 @@ public final class JavaRtRendererLifecycleSelfTest {
 
         renderer.close();
         renderer.close();
-        require(renderer.status() == JavaRtRenderer.Status.CLOSED, "close must publish CLOSED");
+        require(renderer.status() == VulkanRendererRuntime.Status.CLOSED, "close must publish CLOSED");
         require(closes.get() == 1, "renderer-owned resources must close exactly once");
         expect(IllegalStateException.class, () -> renderer.submit(emptyFrameUpdate()));
     }
 
     private static void closesPartialInitializationInReverseOwnershipScope() {
         AtomicInteger closes = new AtomicInteger();
-        JavaRtRenderer.InitializationException failure = expect(
-                JavaRtRenderer.InitializationException.class,
-                () -> JavaRtRenderer.open(
+        VulkanRendererRuntime.InitializationException failure = expect(
+                VulkanRendererRuntime.InitializationException.class,
+                () -> VulkanRendererRuntime.open(
                         supportedCapability(),
                         RendererRtDiagnostics.noop(),
                         (capability, scope) -> {
@@ -122,7 +122,7 @@ public final class JavaRtRendererLifecycleSelfTest {
     private static void surfacesRuntimeBackendFailure() {
         AtomicInteger closes = new AtomicInteger();
         TrackingBackend backend = new TrackingBackend(true);
-        JavaRtRenderer renderer = JavaRtRenderer.open(
+        VulkanRendererRuntime renderer = VulkanRendererRuntime.open(
                 supportedCapability(),
                 RendererRtDiagnostics.noop(),
                 (capability, scope) -> {
@@ -139,7 +139,7 @@ public final class JavaRtRendererLifecycleSelfTest {
                 failure.getMessage().contains("DISABLED_BACKEND_FAILURE"),
                 "runtime failure must expose the guarded terminal state"
         );
-        require(renderer.status() == JavaRtRenderer.Status.FAILED, "runtime backend failure must publish FAILED");
+        require(renderer.status() == VulkanRendererRuntime.Status.FAILED, "runtime backend failure must publish FAILED");
         require(closes.get() == 1, "runtime backend failure must close renderer-owned resources immediately");
         renderer.close();
         require(closes.get() == 1, "close after failure must remain idempotent");

@@ -6,29 +6,31 @@ discipline, BLAS/TLAS lifecycle, SBT, bounded frame-slot ring, diagnostic readba
 GPU output images.
 
 It has no compile-time dependency on Minecraft, Mojang classes, Fabric, mixins, host bridges, or a
-host render target. A host translates its world into immutable renderer-owned inputs such as
-`RendererFrameUpdate`, then consumes `JavaRtRenderer.GpuFrame` through an explicit external-memory
-and synchronization contract.
+host render target. Hosts compile against the separate `renderer-api` module and submit
+`SceneTransaction` plus `RenderFrameRequest` through `RayTracingRenderer`. The backend consumes
+those facts and returns `GpuFrameLease` through an explicit external-memory and synchronization
+contract.
 
-## Public Entry
+## Public Contract
 
 ```java
-try (JavaRtRenderer renderer = JavaRtRenderer.open()) {
-    renderer.updateView(viewState);
-    renderer.submit(frameUpdate);
-    JavaRtRenderer.GpuFrame frame = renderer.exportLatestGpuFrame();
+try (RayTracingRenderer renderer = RayTracingRendererFactory.open()) {
+    renderer.apply(sceneTransaction);
+    renderer.submit(frameRequest);
+    GpuFrameLease frame = renderer.acquireLatestFrame();
     if (frame != null) {
         try (frame) {
-            // Import frame.win32MemoryHandle() and wait on its optional sync handle.
-            renderer.acknowledgePresented(frame);
+            // Import descriptor handles, wait, present, then acknowledge consumption.
+            frame.markPresented();
         }
     }
 }
 ```
 
-`JavaRtRenderer.open()` fails with `InitializationException` when no compatible RT device exists or
-native initialization fails. It never silently falls back to a host renderer. `close()` deterministically
-releases all owned native resources in reverse ownership order.
+`RayTracingRendererFactory.open()` selects an installed compatible backend and never silently falls
+back to a host renderer. Provider registration occurs only after the Vulkan provider implements the
+complete scene, frame, lease, diagnostics, and shutdown contract; no partial provider is published.
+`close()` deterministically releases all owned native resources in reverse ownership order.
 
 ## Gates
 

@@ -46,6 +46,8 @@ loom {
 }
 
 dependencies {
+    implementation project(':renderer-api')
+    include project(':renderer-api')
     implementation project(':renderer-core')
     include project(':renderer-core')
 
