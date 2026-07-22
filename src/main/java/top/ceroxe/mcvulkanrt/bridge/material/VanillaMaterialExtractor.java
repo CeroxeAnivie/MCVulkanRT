@@ -282,6 +282,13 @@ public final class VanillaMaterialExtractor {
         }
     }
 
+    /** Invalidates values derived from the resource manager after a successful reload commit. */
+    public static void resourcesReloaded() {
+        synchronized (LOCK) {
+            clearModelCachesLocked();
+        }
+    }
+
     private static long ensureModelGeneration(Object generationIdentity) {
         Objects.requireNonNull(generationIdentity, "generationIdentity");
         if (CACHES.activeModelGeneration == generationIdentity) {

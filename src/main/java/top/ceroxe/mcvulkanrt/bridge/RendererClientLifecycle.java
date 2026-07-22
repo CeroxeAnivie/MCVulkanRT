@@ -4,17 +4,20 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractor;
 import top.ceroxe.mcvulkanrt.bridge.runtime.CompiledSectionTracker;
+import top.ceroxe.mcvulkanrt.bridge.runtime.ResourceReloadTracker;
 import top.ceroxe.mcvulkanrt.renderer.presentation.wsi.VulkanSurfaceFrameTransaction;
 import top.ceroxe.mcvulkanrt.renderer.api.SubmissionRejectedException;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionRenderTrace;
 
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
 
 /** Single client/world lifecycle boundary for bridge-owned renderer staging state. */
 public final class RendererClientLifecycle {
     private static MinecraftBridge installedBridge;
     private static final AtomicLong INCOMPLETE_SECTION_GENERATIONS = new AtomicLong();
+    private static final ResourceReloadTracker RESOURCE_RELOADS = new ResourceReloadTracker();
 
     private RendererClientLifecycle() {
     }
@@ -44,6 +47,7 @@ public final class RendererClientLifecycle {
         CompactSectionRenderRegion.clientLevelCleared();
         VanillaMaterialExtractor.resetClientCaches();
         VulkanSurfaceFrameTransaction.resetClientLifecycle();
+        RESOURCE_RELOADS.resetClient();
         MinecraftBridge bridge;
         synchronized (RendererClientLifecycle.class) {
             bridge = installedBridge;
@@ -109,6 +113,30 @@ public final class RendererClientLifecycle {
             bridge = installedBridge;
         }
         return bridge == null ? 0 : bridge.observeChunkRemoved(chunkX, chunkZ);
+    }
+
+    /** Observes Minecraft's returned future without running renderer work on its completion thread. */
+    public static void observeResourceReload(CompletableFuture<Void> reload) {
+        RESOURCE_RELOADS.observe(Objects.requireNonNull(reload, "reload"));
+    }
+
+    /**
+     * Applies successful resource generations at the sole scene-publication boundary.
+     * Several reloads completed between frames collapse into one authoritative scene reset.
+     */
+    public static boolean applyCompletedResourceReloads() {
+        if (RESOURCE_RELOADS.drainSuccessfulGenerations() == 0L) {
+            return false;
+        }
+        VanillaMaterialExtractor.resourcesReloaded();
+        MinecraftBridge bridge;
+        synchronized (RendererClientLifecycle.class) {
+            bridge = installedBridge;
+        }
+        if (bridge != null) {
+            bridge.stageRendererSceneReset();
+        }
+        return true;
     }
 
     /**

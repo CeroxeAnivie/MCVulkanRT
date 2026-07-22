@@ -24,6 +24,7 @@ public final class MinecraftRendererBridgeSelfTest {
         retainsMutationsArrivingDuringAcknowledgement();
         suppressesRepeatedStableAssetGenerations();
         neutralizesRemovalOfUnpublishedAssets();
+        tracksOnlyUniqueSuccessfulResourceReloads();
         convertsOnlyCompleteSectionFacts();
         rejectsLateCompiledSectionGenerations();
         publishesOnlyAfterExplicitDrain();
@@ -169,6 +170,40 @@ public final class MinecraftRendererBridgeSelfTest {
         accumulator.merge(removal, residency);
         require(accumulator.snapshot().removals().lightIds().remaining() == 1,
                 "an accepted resident identity must produce a real renderer removal");
+    }
+
+    private static void tracksOnlyUniqueSuccessfulResourceReloads() {
+        ResourceReloadTracker tracker = new ResourceReloadTracker();
+        java.util.concurrent.CompletableFuture<Void> shared = new java.util.concurrent.CompletableFuture<>();
+        tracker.observe(shared);
+        tracker.observe(shared);
+        shared.complete(null);
+        require(tracker.drainSuccessfulGenerations() == 1L,
+                "one Minecraft pending future must publish exactly one successful generation");
+        require(tracker.drainSuccessfulGenerations() == 0L,
+                "consumed resource generations must not replay on later render boundaries");
+
+        java.util.concurrent.CompletableFuture<Void> failed = new java.util.concurrent.CompletableFuture<>();
+        tracker.observe(failed);
+        failed.completeExceptionally(new IllegalStateException("expected test failure"));
+        require(tracker.drainSuccessfulGenerations() == 0L,
+                "failed resource reloads must preserve the currently rendered generation");
+
+        java.util.concurrent.CompletableFuture<Void> oldClient = new java.util.concurrent.CompletableFuture<>();
+        tracker.observe(oldClient);
+        tracker.resetClient();
+        oldClient.complete(null);
+        require(tracker.drainSuccessfulGenerations() == 0L,
+                "late completion from a closed client must not reset the successor scene");
+
+        java.util.concurrent.CompletableFuture<Void> first = new java.util.concurrent.CompletableFuture<>();
+        java.util.concurrent.CompletableFuture<Void> second = new java.util.concurrent.CompletableFuture<>();
+        tracker.observe(first);
+        tracker.observe(second);
+        first.complete(null);
+        second.complete(null);
+        require(tracker.drainSuccessfulGenerations() == 2L,
+                "distinct successful reload futures must retain distinct source generations");
     }
 
     private static SceneDelta textureDelta(
