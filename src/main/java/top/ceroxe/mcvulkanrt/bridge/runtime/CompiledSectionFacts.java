@@ -8,7 +8,6 @@ import java.util.Objects;
 import java.util.List;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Objects;
 
 /**
  * Renderer-neutral result of one Minecraft section compilation.
@@ -59,17 +58,17 @@ public record CompiledSectionFacts(
             throw new IllegalArgumentException("section geometry must be entirely empty or contain vertices and triangles");
         }
         int vertexCount = positions.length / 3;
-        if (normals.length != 0 && normals.length != positions.length) {
-            throw new IllegalArgumentException("normals must be empty or contain xyz per vertex");
+        if (positions.length != 0 && normals.length != positions.length) {
+            throw new IllegalArgumentException("complete geometry requires xyz normals per vertex");
         }
         if (tangents.length != 0 && tangents.length != vertexCount * 4) {
             throw new IllegalArgumentException("tangents must be empty or contain xyzw per vertex");
         }
-        if (textureCoordinates.length != 0 && textureCoordinates.length != vertexCount * 2) {
-            throw new IllegalArgumentException("texture coordinates must be empty or contain uv per vertex");
+        if (positions.length != 0 && textureCoordinates.length != vertexCount * 2) {
+            throw new IllegalArgumentException("complete geometry requires uv coordinates per vertex");
         }
-        if (vertexColorsRgba8.length != 0 && vertexColorsRgba8.length != vertexCount) {
-            throw new IllegalArgumentException("vertex colors must be empty or contain one value per vertex");
+        if (positions.length != 0 && vertexColorsRgba8.length != vertexCount) {
+            throw new IllegalArgumentException("complete geometry requires one color per vertex");
         }
         for (float position : positions) {
             if (!Float.isFinite(position)) {
