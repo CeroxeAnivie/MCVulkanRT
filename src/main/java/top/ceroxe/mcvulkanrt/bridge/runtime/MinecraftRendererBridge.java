@@ -79,6 +79,16 @@ public final class MinecraftRendererBridge implements AutoCloseable {
         return acceptedSceneRevision;
     }
 
+    /** Assigns the next revision only after this immutable Minecraft fact batch reaches the API. */
+    public synchronized long apply(SceneDelta delta) {
+        Objects.requireNonNull(delta, "delta");
+        requireReady("apply scene delta");
+        if (!delta.hasChanges()) {
+            return acceptedSceneRevision;
+        }
+        return apply(delta.withRevision(next(acceptedSceneRevision, "scene revision")));
+    }
+
     /** Publishes an empty new-world generation without resetting the global revision clock. */
     public synchronized long resetScene() {
         requireReady("reset scene");

@@ -3,6 +3,7 @@ package top.ceroxe.mcvulkanrt.bridge;
 import net.minecraft.client.multiplayer.ClientLevel;
 import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractor;
 import top.ceroxe.mcvulkanrt.renderer.presentation.wsi.VulkanSurfaceFrameTransaction;
+import top.ceroxe.mcvulkanrt.renderer.api.SubmissionRejectedException;
 
 import java.util.Objects;
 
@@ -45,6 +46,23 @@ public final class RendererClientLifecycle {
         }
         if (bridge != null) {
             bridge.closeRenderer();
+        }
+    }
+
+    /**
+     * Publishes the immutable scene facts collected for the current render-thread boundary.
+     * Capacity backpressure is deliberately non-fatal: the accumulator retains the exact batch,
+     * so the next LevelRenderer frame can retry without losing a section or material update.
+     */
+    public static synchronized boolean publishPendingScene() {
+        if (installedBridge == null) {
+            return false;
+        }
+        try {
+            installedBridge.publishPendingScene();
+            return true;
+        } catch (SubmissionRejectedException backpressure) {
+            return false;
         }
     }
 }

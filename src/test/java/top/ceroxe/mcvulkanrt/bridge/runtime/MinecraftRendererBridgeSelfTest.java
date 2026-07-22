@@ -20,7 +20,10 @@ public final class MinecraftRendererBridgeSelfTest {
     public static void main(String[] args) {
         publishesOnlyAcceptedDenseGenerations();
         resetsWorldWithoutReusingRevision();
+        coalescesFactBatchesDeterministically();
+        publishesOnlyAfterExplicitDrain();
         preservesStateAcrossRecoverableBackpressure();
+        preservesPendingFactBatchAcrossBackpressure();
         tracksExactFrameAndLeaseLifetime();
         makesBackendContractFailureTerminal();
         System.out.println("MinecraftRendererBridgeSelfTest passed");
@@ -69,6 +72,38 @@ public final class MinecraftRendererBridgeSelfTest {
         }
     }
 
+    private static void coalescesFactBatchesDeterministically() {
+        SceneDeltaAccumulator accumulator = new SceneDeltaAccumulator();
+        accumulator.upsert(new top.ceroxe.mcvulkanrt.renderer.api.SceneLight(
+                7L, top.ceroxe.mcvulkanrt.renderer.api.SceneLight.Type.POINT,
+                1.0, 2.0, 3.0, 0.0F, 0.0F, 0.0F,
+                1.0F, 0.5F, 0.25F, 4.0F, 8.0F, 0.0F, 0.0F, true
+        ));
+        accumulator.removeLight(7L);
+        accumulator.upsert(new top.ceroxe.mcvulkanrt.renderer.api.SceneLight(
+                7L, top.ceroxe.mcvulkanrt.renderer.api.SceneLight.Type.POINT,
+                9.0, 2.0, 3.0, 0.0F, 0.0F, 0.0F,
+                1.0F, 0.5F, 0.25F, 4.0F, 8.0F, 0.0F, 0.0F, true
+        ));
+        SceneDelta delta = accumulator.drain();
+        require(delta.upserts().lights().size() == 1 && delta.removals().lightIds().remaining() == 0,
+                "last upsert must cancel a pending removal");
+        require(delta.upserts().lights().get(0).x() == 9.0,
+                "last upsert must win deterministically");
+        require(!accumulator.hasPendingChanges(), "drain must clear exactly the published batch");
+    }
+
+    private static void publishesOnlyAfterExplicitDrain() {
+        FakeRenderer renderer = new FakeRenderer();
+        SceneDeltaAccumulator accumulator = new SceneDeltaAccumulator();
+        accumulator.merge(SceneDelta.resetBatch());
+        SceneDelta batch = accumulator.drain();
+        try (MinecraftRendererBridge bridge = new MinecraftRendererBridge(renderer)) {
+            require(bridge.apply(batch) == 0L, "reset batch must publish as the first generation");
+            require(renderer.lastTransaction.reset(), "drained reset batch must preserve reset semantics");
+        }
+    }
+
     private static void tracksExactFrameAndLeaseLifetime() {
         FakeRenderer renderer = new FakeRenderer();
         MinecraftRendererBridge bridge = new MinecraftRendererBridge(renderer);
@@ -88,6 +123,23 @@ public final class MinecraftRendererBridgeSelfTest {
         require(bridge.snapshot().outstandingLeases() == 0,
                 "closed frame must retire bridge lease ownership");
         bridge.close();
+    }
+
+    private static void preservesPendingFactBatchAcrossBackpressure() {
+        SceneDeltaAccumulator accumulator = new SceneDeltaAccumulator();
+        accumulator.merge(SceneDelta.resetBatch());
+        SceneDeltaAccumulator.PendingBatch first = accumulator.snapshotPending();
+        FakeRenderer renderer = new FakeRenderer();
+        renderer.rejectNextScene = true;
+        try (MinecraftRendererBridge bridge = new MinecraftRendererBridge(renderer)) {
+            expectFailure(() -> bridge.apply(first.delta()), SubmissionRejectedException.class);
+            require(accumulator.snapshot().equals(first.delta()),
+                    "caller-owned batch must remain unchanged after renderer backpressure");
+            require(bridge.apply(accumulator.snapshot()) == 0L,
+                    "the same immutable batch must be retryable after backpressure");
+            accumulator.acknowledge(first);
+            require(!accumulator.hasPendingChanges(), "acknowledgement must retire exactly the accepted batch");
+        }
     }
 
     private static void makesBackendContractFailureTerminal() {
