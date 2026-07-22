@@ -22,6 +22,7 @@ public final class MinecraftRendererBridgeSelfTest {
         resetsWorldWithoutReusingRevision();
         coalescesFactBatchesDeterministically();
         retainsMutationsArrivingDuringAcknowledgement();
+        convertsOnlyCompleteSectionFacts();
         publishesOnlyAfterExplicitDrain();
         preservesStateAcrossRecoverableBackpressure();
         preservesPendingFactBatchAcrossBackpressure();
@@ -119,6 +120,29 @@ public final class MinecraftRendererBridgeSelfTest {
         require(pending.upserts().lights().size() == 1, "replacement arriving during submit was lost");
         require(pending.upserts().lights().get(0).x() == 2.0,
                 "acknowledgement retired a newer value for the same stable identity");
+    }
+
+    private static void convertsOnlyCompleteSectionFacts() {
+        CompiledSectionFacts facts = new CompiledSectionFacts(
+                4, 8, -2, 1L,
+                new float[]{0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F},
+                new int[]{0, 1, 2},
+                new long[]{9L}
+        );
+        require(SectionAssetConversion.mesh(facts, 12L).triangleCount() == 1,
+                "complete section facts must convert to one renderer mesh");
+        top.ceroxe.mcvulkanrt.renderer.api.SceneInstance instance =
+                SectionAssetConversion.instance(facts, 13L, 12L);
+        require(instance.meshAssetId() == 12L,
+                "converted section instance must reference the converted mesh");
+        require(instance.transform().element(3) == 64.0F
+                        && instance.transform().element(7) == 128.0F
+                        && instance.transform().element(11) == -32.0F,
+                "section-local geometry must be translated to the section world origin");
+        CompiledSectionFacts empty = new CompiledSectionFacts(4, 8, -2, 2L,
+                new float[0], new int[0], new long[0]);
+        require(!empty.hasGeometry(), "empty compiled section must remain explicit");
+        expectFailure(() -> SectionAssetConversion.mesh(empty, 14L), IllegalArgumentException.class);
     }
 
     private static top.ceroxe.mcvulkanrt.renderer.api.SceneLight light(double x) {
