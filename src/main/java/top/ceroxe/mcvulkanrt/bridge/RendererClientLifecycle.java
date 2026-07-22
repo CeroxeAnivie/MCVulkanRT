@@ -59,8 +59,9 @@ public final class RendererClientLifecycle {
             return false;
         }
         try {
-            installedBridge.publishPendingScene();
-            return true;
+            // -1 is the explicit no-provider/no-publication sentinel. Do not report a successful
+            // frame publication when the client has not produced any scene facts yet.
+            return installedBridge.publishPendingScene() >= 0L;
         } catch (SubmissionRejectedException backpressure) {
             return false;
         }
