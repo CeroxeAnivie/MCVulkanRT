@@ -23,6 +23,7 @@ public final class MinecraftRendererBridgeSelfTest {
         coalescesFactBatchesDeterministically();
         retainsMutationsArrivingDuringAcknowledgement();
         suppressesRepeatedStableAssetGenerations();
+        neutralizesRemovalOfUnpublishedAssets();
         convertsOnlyCompleteSectionFacts();
         rejectsLateCompiledSectionGenerations();
         publishesOnlyAfterExplicitDrain();
@@ -140,6 +141,36 @@ public final class MinecraftRendererBridgeSelfTest {
                 "scene reset must require dependencies to be restaged");
     }
 
+    private static void neutralizesRemovalOfUnpublishedAssets() {
+        SceneAssetResidencyLedger residency = new SceneAssetResidencyLedger();
+        SceneDeltaAccumulator accumulator = new SceneDeltaAccumulator();
+        SceneDelta upsert = new SceneDelta(
+                false,
+                new SceneTransaction.Upserts(
+                        java.util.List.of(), java.util.List.of(), java.util.List.of(), java.util.List.of(),
+                        java.util.List.of(light(4.0))
+                ),
+                SceneTransaction.Removals.empty()
+        );
+        SceneDelta removal = new SceneDelta(
+                false,
+                SceneTransaction.Upserts.empty(),
+                new SceneTransaction.Removals(
+                        new long[0], new long[0], new long[0], new long[0], new long[]{17L}
+                )
+        );
+
+        accumulator.merge(upsert, residency);
+        accumulator.merge(removal, residency);
+        require(!accumulator.hasPendingChanges(),
+                "removal must neutralize an unpublished upsert without deleting a missing backend id");
+
+        residency.accept(upsert);
+        accumulator.merge(removal, residency);
+        require(accumulator.snapshot().removals().lightIds().remaining() == 1,
+                "an accepted resident identity must produce a real renderer removal");
+    }
+
     private static SceneDelta textureDelta(
             top.ceroxe.mcvulkanrt.renderer.api.TextureAsset texture,
             boolean reset
@@ -230,6 +261,18 @@ public final class MinecraftRendererBridgeSelfTest {
                 new int[0], new long[0], java.util.List.of(), java.util.List.of()
         )).outcome() == CompiledSectionTracker.Outcome.STALE,
                 "worker completion from the previous world epoch must be rejected");
+
+        CompiledSectionTracker chunkTracker = new CompiledSectionTracker(new SceneAssetIdAllocator());
+        CompiledSectionTracker.Ticket retiring = chunkTracker.request(11, 4, -3);
+        chunkTracker.complete(retiring, new CompiledSectionFacts(
+                11, 4, -3, retiring.generation(),
+                new float[0], new float[0], new float[0], new float[0], new int[0],
+                new int[0], new long[0], java.util.List.of(), java.util.List.of()
+        ));
+        require(chunkTracker.retireChunk(11, -3).size() == 1,
+                "authoritative chunk unload must retire every accepted section identity in the column");
+        require(!chunkTracker.isCurrent(retiring),
+                "chunk retirement must invalidate old async compiler tickets");
     }
 
 

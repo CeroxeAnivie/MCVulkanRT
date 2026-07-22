@@ -88,6 +88,28 @@ public final class SectionAssetConversion {
         };
     }
 
+    public static SceneDelta retirements(List<CompiledSectionTracker.Retirement> retirements) {
+        List<CompiledSectionTracker.Retirement> checked = List.copyOf(
+                Objects.requireNonNull(retirements, "retirements")
+        );
+        long[] meshIds = new long[checked.size()];
+        long[] instanceIds = new long[checked.size()];
+        for (int index = 0; index < checked.size(); index++) {
+            CompiledSectionTracker.Retirement retirement = Objects.requireNonNull(
+                    checked.get(index), "retirement"
+            );
+            meshIds[index] = retirement.meshId();
+            instanceIds[index] = retirement.instanceId();
+        }
+        return new SceneDelta(
+                false,
+                SceneTransaction.Upserts.empty(),
+                new SceneTransaction.Removals(
+                        new long[0], new long[0], meshIds, instanceIds, new long[0]
+                )
+        );
+    }
+
     private static float sectionOrigin(int sectionCoordinate, String name) {
         float value = (float) Math.multiplyExact((long) sectionCoordinate, 16L);
         if (!Float.isFinite(value)) {

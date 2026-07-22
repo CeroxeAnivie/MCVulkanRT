@@ -50,6 +50,14 @@ public final class SceneDeltaAccumulator {
 
     /** Merges one immutable worker batch without assigning a renderer revision. */
     public synchronized void merge(SceneDelta delta) {
+        merge(delta, null);
+    }
+
+    /**
+     * Merges against accepted renderer residency. A removal of an identity that exists only as a
+     * pending upsert cancels that upsert without emitting an invalid backend removal.
+     */
+    public synchronized void merge(SceneDelta delta, SceneAssetResidencyLedger residency) {
         Objects.requireNonNull(delta, "delta");
         if (delta.reset()) {
             reset();
@@ -59,11 +67,16 @@ public final class SceneDeltaAccumulator {
         delta.upserts().meshes().forEach(value -> upsert(value, meshes, removedMeshes));
         delta.upserts().instances().forEach(value -> upsert(value, instances, removedInstances));
         delta.upserts().lights().forEach(value -> upsert(value, lights, removedLights));
-        mergeRemovals(delta.removals().textureIds(), textures, removedTextures);
-        mergeRemovals(delta.removals().materialIds(), materials, removedMaterials);
-        mergeRemovals(delta.removals().meshIds(), meshes, removedMeshes);
-        mergeRemovals(delta.removals().instanceIds(), instances, removedInstances);
-        mergeRemovals(delta.removals().lightIds(), lights, removedLights);
+        mergeRemovals(delta.removals().textureIds(), textures, removedTextures,
+                id -> residency == null || (!reset && residency.textureResident(id)));
+        mergeRemovals(delta.removals().materialIds(), materials, removedMaterials,
+                id -> residency == null || (!reset && residency.materialResident(id)));
+        mergeRemovals(delta.removals().meshIds(), meshes, removedMeshes,
+                id -> residency == null || (!reset && residency.meshResident(id)));
+        mergeRemovals(delta.removals().instanceIds(), instances, removedInstances,
+                id -> residency == null || (!reset && residency.instanceResident(id)));
+        mergeRemovals(delta.removals().lightIds(), lights, removedLights,
+                id -> residency == null || (!reset && residency.lightResident(id)));
         mutationGeneration = nextGeneration(mutationGeneration);
     }
 
@@ -210,10 +223,17 @@ public final class SceneDeltaAccumulator {
     private static <T> void mergeRemovals(
             java.nio.LongBuffer ids,
             Map<Long, T> values,
-            Set<Long> removals
+            Set<Long> removals,
+            java.util.function.LongPredicate resident
     ) {
         while (ids.hasRemaining()) {
-            remove(ids.get(), values, removals);
+            long id = ids.get();
+            values.remove(id);
+            if (resident.test(id)) {
+                removals.add(id);
+            } else {
+                removals.remove(id);
+            }
         }
     }
 

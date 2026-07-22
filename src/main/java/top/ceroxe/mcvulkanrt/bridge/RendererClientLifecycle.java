@@ -103,6 +103,14 @@ public final class RendererClientLifecycle {
         return bridge == null ? 0 : bridge.observeTextureGenerations(vanillaTextureIds);
     }
 
+    public static int removeChunk(int chunkX, int chunkZ) {
+        MinecraftBridge bridge;
+        synchronized (RendererClientLifecycle.class) {
+            bridge = installedBridge;
+        }
+        return bridge == null ? 0 : bridge.observeChunkRemoved(chunkX, chunkZ);
+    }
+
     /**
      * Publishes the immutable scene facts collected for the current render-thread boundary.
      * Capacity backpressure is deliberately non-fatal: the accumulator retains the exact batch,
