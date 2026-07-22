@@ -43,6 +43,9 @@ public final class VulkanGpuSceneShaderSelfTest {
                 "terrain texture sampling must expose one shared footprint/LOD path");
         require(common.contains("GPU_SCENE_FRAME_TEXTURE_MINIFICATION_MODE_WORD"),
                 "frame texture filtering policy is not visible to the shader");
+        require(common.contains("GPU_SCENE_FRAME_MAX_ANISOTROPY_WORD")
+                        && common.contains("major UV derivative"),
+                "anisotropic filtering must use the bounded major-axis gather path");
         require(common.contains("gsSampleLightmap(gsLightmapCoordinate(meshBase, indices.x))")
                         && common.contains("gsSampleLightmap(gsLightmapCoordinate(meshBase, indices.y))")
                         && common.contains("gsSampleLightmap(gsLightmapCoordinate(meshBase, indices.z))"),

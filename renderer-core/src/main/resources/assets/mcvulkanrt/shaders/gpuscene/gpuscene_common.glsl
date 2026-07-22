@@ -463,10 +463,28 @@ vec4 gsSampleTextureFootprint(uint textureSlot, vec2 uv, vec2 du, vec2 dv)
             blendFactor
         );
     }
-    // Vulkan's hardware sampler is intentionally not used here: texture storage is a byte arena.
-    // The anisotropic mode uses the same stable nearest footprint until the explicit anisotropic
-    // gather path is added; it never silently changes the pixel-stable contract.
-    return gsSamplePixelStable(textureSlot, uv, du, dv);
+    // Texture storage is a byte arena, so Vulkan's fixed-function anisotropy cannot be attached to
+    // it. Reconstruct the same contract with a bounded gather along the major UV derivative;
+    // the minor derivative determines the mip level and the frame ABI caps the sample count.
+    float duLength = length(du);
+    float dvLength = length(dv);
+    vec2 major = duLength >= dvLength ? du : dv;
+    vec2 minor = duLength >= dvLength ? dv : du;
+    float majorLength = max(length(major), 1.0e-8);
+    float minorLength = max(length(minor), 1.0e-8);
+    float anisotropy = clamp(majorLength / minorLength, 1.0, 16.0);
+    uint sampleCount = uint(clamp(
+        float(gsFrame.words[GPU_SCENE_FRAME_MAX_ANISOTROPY_WORD]), 1.0, 16.0
+    ));
+    sampleCount = min(sampleCount, uint(ceil(anisotropy)));
+    float lod = max(0.0, log2(minorLength * max(width, height)));
+    vec4 accumulated = vec4(0.0);
+    for (uint index = 0u; index < 16u; ++index) {
+        if (index >= sampleCount) break;
+        float center = (float(index) + 0.5) / float(sampleCount) - 0.5;
+        accumulated += gsSampleTextureLod(textureSlot, uv + major * center, lod);
+    }
+    return accumulated / float(sampleCount);
 }
 
 vec3 gsBarycentrics(vec2 hitAttributes)
