@@ -114,6 +114,7 @@ public final class VulkanGpuSceneUploadPlannerSelfTest {
                 new float[]{0, 0, 1, 0, 0, 1, 0, 0, 1},
                 new float[]{1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1},
                 new float[]{0, 0, 1, 0, 0, 1},
+                new float[]{0, 0, 1, 0, 0, 1},
                 new int[]{0xffffffff, 0xff00ffff, 0xffff00ff},
                 new int[]{0, 1, 2}, new long[]{20L}
         );

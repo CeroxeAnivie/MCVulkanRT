@@ -13,7 +13,7 @@ import org.lwjgl.vulkan.VkDevice;
 import java.nio.LongBuffer;
 import java.util.Objects;
 
-/** Owns the immutable 16-binding GPUScene descriptor layout, pool, and set bank. */
+/** Owns the immutable GPUScene descriptor layout, pool, and set bank. */
 final class GpuSceneDescriptorLayout implements AutoCloseable {
     private static final int RAYGEN = KHRRayTracingPipeline.VK_SHADER_STAGE_RAYGEN_BIT_KHR;
     private static final int MISS = KHRRayTracingPipeline.VK_SHADER_STAGE_MISS_BIT_KHR;
@@ -93,6 +93,8 @@ final class GpuSceneDescriptorLayout implements AutoCloseable {
         bind(bindings, GpuSceneShaderBindings.TANGENTS, VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, CLOSEST_HIT);
         bind(bindings, GpuSceneShaderBindings.TEXTURE_COORDINATES, VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, SURFACE_STAGES);
         bind(bindings, GpuSceneShaderBindings.COLORS, VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, SURFACE_STAGES);
+        bind(bindings, GpuSceneShaderBindings.LIGHTMAP_COORDINATES,
+                VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, SURFACE_STAGES);
         bind(bindings, GpuSceneShaderBindings.INDICES, VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, SURFACE_STAGES);
         bind(bindings, GpuSceneShaderBindings.TRIANGLE_MATERIAL_SLOTS,
                 VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, SURFACE_STAGES);

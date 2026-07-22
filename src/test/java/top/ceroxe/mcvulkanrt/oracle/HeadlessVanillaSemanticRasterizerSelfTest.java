@@ -23,6 +23,7 @@ public final class HeadlessVanillaSemanticRasterizerSelfTest {
         rejectsTranslucencyBehindOpaqueDepth();
         appliesTranslucentAlphaCutoffBeforeBlending();
         appliesLightmapBeforePerspectiveColorInterpolation();
+        samplesSmoothLightmapCoordinatesBetweenTexels();
         appliesVanillaFogFromInterpolatedVertexDistances();
         projectsNonzeroSectionKeyInWorldSpace();
         rejectsInvalidCameraBasis();
@@ -137,6 +138,19 @@ public final class HeadlessVanillaSemanticRasterizerSelfTest {
         );
         require(samplePixel(frame) == 0xff00_00ff,
                 "forward shading must multiply Vanilla UV2 lightmap before fragment interpolation");
+    }
+
+    private static void samplesSmoothLightmapCoordinatesBetweenTexels() {
+        int[] lightmap = filledLightmap(0xff00_0000);
+        lightmap[VanillaLightmapLut.index(1, 0)] = 0xff00_0040;
+        lightmap[VanillaLightmapLut.index(2, 0)] = 0xff00_0080;
+        lightmap[VanillaLightmapLut.index(1, 1)] = 0xff00_00c0;
+        lightmap[VanillaLightmapLut.index(2, 1)] = 0xff00_00ff;
+        var shading = shading(lightmap, 1.0, 0.0, 100.0, 0.0, 100.0);
+        int sampled = shading.lightmap(0x0018_0008); // sky=24 and block=8: half way on both axes.
+        require(Math.abs((sampled & 0xff) - 144) <= 1,
+                "smooth UV2 must bilinearly sample the four neighboring lightmap texels: 0x"
+                        + Integer.toHexString(sampled));
     }
 
     private static void appliesVanillaFogFromInterpolatedVertexDistances() {

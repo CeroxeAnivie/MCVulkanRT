@@ -38,11 +38,15 @@ void main()
     }
     if (dot(worldNormal, gl_WorldRayDirectionEXT) > 0.0) worldNormal = -worldNormal;
 
-    vec2 uv = gsTriangleTexcoord(meshBase, indices, barycentrics);
-    vec4 vertexColor = gsTriangleColor(meshBase, indices, barycentrics);
     uint materialSlot = gsTriangleMaterialSlot(meshBase, gl_PrimitiveID);
     uint materialBase = materialSlot * GPU_SCENE_MATERIAL_RECORD_WORDS;
     uint materialFlags = gsMaterials.words[materialBase + GPU_SCENE_MATERIAL_FLAGS_WORD];
+    uint shadingModel = (materialFlags >> GPU_SCENE_SHADING_MODEL_SHIFT)
+        & GPU_SCENE_SHADING_MODEL_MASK;
+    vec2 uv = gsTriangleTexcoord(meshBase, indices, barycentrics);
+    vec4 vertexColor = shadingModel == GPU_SCENE_SHADING_LIGHTMAP_MODULATED
+        ? gsTriangleLightmapModulatedColor(meshBase, indices, barycentrics)
+        : gsTriangleColor(meshBase, indices, barycentrics);
     vec4 baseColor = gsUnpackRgba8(gsMaterials.words[
         materialBase + GPU_SCENE_MATERIAL_BASE_COLOR_WORD
     ]) * vertexColor;

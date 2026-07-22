@@ -88,7 +88,8 @@ public final class MinecraftMaterialAssetRegistry {
                     0.0F,
                     0.0F,
                     1.0F,
-                    doubleSided
+                    doubleSided,
+                    MaterialAsset.ShadingModel.LIGHTMAP_MODULATED
             ));
         return new MaterialGeneration(texture, material);
     }

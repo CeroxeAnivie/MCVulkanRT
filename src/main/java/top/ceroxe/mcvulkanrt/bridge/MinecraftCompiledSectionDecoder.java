@@ -49,6 +49,7 @@ public final class MinecraftCompiledSectionDecoder {
         float[] positions = new float[Math.multiplyExact(vertexCount, 3)];
         float[] normals = new float[positions.length];
         float[] textureCoordinates = new float[Math.multiplyExact(vertexCount, 2)];
+        float[] lightmapCoordinates = new float[Math.multiplyExact(vertexCount, 2)];
         int[] vertexColors = new int[vertexCount];
         int[] indices = new int[Math.multiplyExact(triangleCount, 3)];
         long[] triangleMaterials = new long[triangleCount];
@@ -60,11 +61,12 @@ public final class MinecraftCompiledSectionDecoder {
             int[] fixedPositions = quad.positions();
             int[] uv16 = quad.uv0();
             int[] argbColors = quad.colors();
+            int[] packedLightmaps = quad.lightmaps();
             requireKnown(quad.textureId(), "texture id", quadIndex);
             requireKnown(quad.normalOct16(), "normal", quadIndex);
             requireKnown(uv16, "texture coordinate", quadIndex);
             requireKnown(argbColors, "vertex color", quadIndex);
-            requireKnown(quad.lightmaps(), "lightmap", quadIndex);
+            requireKnown(packedLightmaps, "lightmap", quadIndex);
 
             MaterialAsset.BlendMode blendMode = blendMode(quad.layer(), quadIndex);
             MinecraftMaterialAssetRegistry.MaterialGeneration material = materials.resolve(
@@ -89,6 +91,11 @@ public final class MinecraftCompiledSectionDecoder {
                 int destinationUv = (vertexBase + vertex) * 2;
                 textureCoordinates[destinationUv] = uv16[sourceUv] / 65535.0F;
                 textureCoordinates[destinationUv + 1] = uv16[sourceUv + 1] / 65535.0F;
+                int packedLightmap = packedLightmaps[vertex];
+                // AO emits LightCoordsUtil.smoothPack values in [0, 240]. Keeping all eight
+                // bits is required because Vanilla samples between adjacent 16x16 LUT texels.
+                lightmapCoordinates[destinationUv] = (packedLightmap >>> 16 & 0xff) / 240.0F;
+                lightmapCoordinates[destinationUv + 1] = (packedLightmap & 0xff) / 240.0F;
                 vertexColors[vertexBase + vertex] = argbToRgba8(argbColors[vertex]);
             }
 
@@ -113,6 +120,7 @@ public final class MinecraftCompiledSectionDecoder {
                 normals,
                 new float[0],
                 textureCoordinates,
+                lightmapCoordinates,
                 vertexColors,
                 indices,
                 triangleMaterials,

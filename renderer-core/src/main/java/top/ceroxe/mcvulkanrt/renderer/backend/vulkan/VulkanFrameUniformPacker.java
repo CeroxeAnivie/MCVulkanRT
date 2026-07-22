@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.renderer.backend.vulkan;
 
 import top.ceroxe.mcvulkanrt.renderer.api.CameraState;
 import top.ceroxe.mcvulkanrt.renderer.api.EnvironmentState;
+import top.ceroxe.mcvulkanrt.renderer.api.LightmapState;
 import top.ceroxe.mcvulkanrt.renderer.api.RenderFrameRequest;
 
 import java.nio.ByteBuffer;
@@ -64,6 +65,13 @@ final class VulkanFrameUniformPacker {
         putFloat(words, VulkanGpuSceneAbi.FRAME_MEDIUM_IOR_WORD, medium.indexOfRefraction());
         putInt(words, VulkanGpuSceneAbi.FRAME_LIGHT_SLOT_UPPER_BOUND_WORD, lightSlotUpperBound);
         putLong(words, VulkanGpuSceneAbi.FRAME_SCENE_REVISION_WORD, activeSceneRevision);
+        java.nio.IntBuffer lightmap = frame.lightmap().texelsRgba8();
+        if (lightmap.remaining() != LightmapState.ENTRY_COUNT) {
+            throw new IllegalStateException("validated frame lightmap changed entry count");
+        }
+        for (int index = 0; lightmap.hasRemaining(); index++) {
+            putInt(words, VulkanGpuSceneAbi.FRAME_LIGHTMAP_WORD + index, lightmap.get());
+        }
         return words.array();
     }
 

@@ -27,6 +27,7 @@ public final class SectionAssetConversion {
                 checked.normals(),
                 checked.tangents(),
                 checked.textureCoordinates(),
+                checked.lightmapCoordinates(),
                 checked.vertexColorsRgba8(),
                 checked.indices(),
                 checked.triangleMaterialIds()

@@ -67,6 +67,13 @@ final class VulkanGpuSceneUploadPlanner {
             if (placement.colorBytes() >= 0L) {
                 builder.add(Target.COLORS, placement.colorBytes(), ints(mesh.vertexColorsRgba8()), mesh.vertexCount());
             }
+            addOptional(
+                    builder,
+                    Target.LIGHTMAP_COORDINATES,
+                    placement.lightmapCoordinateBytes(),
+                    mesh.lightmapCoordinates(),
+                    mesh.vertexCount()
+            );
             builder.add(Target.INDICES, placement.indexBytes(), ints(mesh.triangleIndices()), mesh.triangleCount());
             builder.add(Target.TRIANGLE_MATERIAL_SLOTS, placement.triangleMaterialSlotBytes(),
                     resolvedSlots(mesh.triangleMaterialIds(), slots::materialSlot), mesh.triangleCount());
@@ -177,6 +184,7 @@ final class VulkanGpuSceneUploadPlanner {
         TANGENTS,
         TEXTURE_COORDINATES,
         COLORS,
+        LIGHTMAP_COORDINATES,
         INDICES,
         TRIANGLE_MATERIAL_SLOTS,
         INSTANCE_RECORDS,

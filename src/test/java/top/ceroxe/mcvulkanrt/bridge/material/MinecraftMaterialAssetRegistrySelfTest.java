@@ -47,6 +47,8 @@ public final class MinecraftMaterialAssetRegistrySelfTest {
         require(first.material().id() != masked.material().id(), "blend mode must participate in material identity");
         require(first.texture().id() == masked.texture().id(), "blend variants must share one texture identity");
         require(masked.material().alphaCutoff() == 0.5F, "masked terrain must retain an explicit alpha cutoff");
+        require(masked.material().shadingModel() == MaterialAsset.ShadingModel.LIGHTMAP_MODULATED,
+                "Minecraft terrain must opt into source-compatible lightmap shading");
         require(translucent.material().transmission() == 0.0F
                         && translucent.material().indexOfRefraction() == 1.0F,
                 "generic translucent terrain must not be fabricated as refractive water");

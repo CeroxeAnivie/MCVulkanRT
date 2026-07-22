@@ -156,6 +156,15 @@ vec3 gsToneMap(vec3 color)
     return pow(clamp(mapped, vec3(0.0), vec3(1.0)), vec3(1.0 / 2.2));
 }
 
+vec3 gsLinearToSrgb(vec3 color)
+{
+    vec3 clamped = clamp(color, vec3(0.0), vec3(1.0));
+    bvec3 low = lessThanEqual(clamped, vec3(0.0031308));
+    vec3 linear = clamped * 12.92;
+    vec3 curved = 1.055 * pow(clamped, vec3(1.0 / 2.4)) - 0.055;
+    return mix(curved, linear, low);
+}
+
 void main()
 {
     ivec2 extent = imageSize(outputImage);
@@ -178,7 +187,14 @@ void main()
         origin, 1.0e-3, rayDirection, 1.0e20, 0);
 
     vec3 radiance;
+    bool lightmapModulated = payload.state.x != 0u
+        && ((payload.state.z >> GPU_SCENE_SHADING_MODEL_SHIFT) & GPU_SCENE_SHADING_MODEL_MASK)
+            == GPU_SCENE_SHADING_LIGHTMAP_MODULATED;
     if (payload.state.x == 0u) {
+        radiance = payload.baseColorAndOpacity.rgb;
+    } else if (lightmapModulated) {
+        // Source-compatible materials already contain texture, vertex tint, AO and lightmap.
+        // Running them through the PBR light loop or ACES would light and curve them twice.
         radiance = payload.baseColorAndOpacity.rgb;
     } else {
         vec3 position = payload.worldPositionAndDistance.xyz;
@@ -214,5 +230,8 @@ void main()
         vec3 scattering = gsFrameVec3(GPU_SCENE_FRAME_MEDIUM_SCATTERING_WORD) * mediumDensity;
         radiance = radiance * transmittance + scattering * (vec3(1.0) - transmittance);
     }
-    imageStore(outputImage, pixel, vec4(gsToneMap(radiance), 1.0));
+    imageStore(outputImage, pixel, vec4(
+        lightmapModulated ? gsLinearToSrgb(radiance) : gsToneMap(radiance),
+        1.0
+    ));
 }

@@ -35,6 +35,7 @@ final class VulkanGpuSceneAbi {
     static final int TANGENTS_BINDING = GpuSceneShaderBindings.TANGENTS;
     static final int TEXTURE_COORDINATES_BINDING = GpuSceneShaderBindings.TEXTURE_COORDINATES;
     static final int COLORS_BINDING = GpuSceneShaderBindings.COLORS;
+    static final int LIGHTMAP_COORDINATES_BINDING = GpuSceneShaderBindings.LIGHTMAP_COORDINATES;
     static final int INDICES_BINDING = GpuSceneShaderBindings.INDICES;
     static final int TRIANGLE_MATERIAL_SLOTS_BINDING = GpuSceneShaderBindings.TRIANGLE_MATERIAL_SLOTS;
     static final int INSTANCE_RECORDS_BINDING = GpuSceneShaderBindings.INSTANCE_RECORDS;
@@ -43,11 +44,13 @@ final class VulkanGpuSceneAbi {
 
     static final int TEXTURE_RECORD_WORDS = 12;
     static final int MATERIAL_RECORD_WORDS = 16;
-    static final int MESH_RECORD_WORDS = 16;
+    static final int MESH_RECORD_WORDS = 18;
     static final int INSTANCE_RECORD_WORDS = 16;
     static final int LIGHT_RECORD_WORDS = 24;
 
-    static final int FRAME_UNIFORM_WORDS = 48;
+    static final int FRAME_LIGHTMAP_WORD = 48;
+    static final int FRAME_UNIFORM_WORDS = FRAME_LIGHTMAP_WORD
+            + top.ceroxe.mcvulkanrt.renderer.api.LightmapState.ENTRY_COUNT;
 
     static final int TEXTURE_FLAGS_WORD = 0;
     static final int TEXTURE_PIXEL_OFFSET_WORD = 1;
@@ -79,10 +82,11 @@ final class VulkanGpuSceneAbi {
     static final int MESH_TANGENT_OFFSET_WORD = 4;
     static final int MESH_TEXCOORD_OFFSET_WORD = 6;
     static final int MESH_COLOR_OFFSET_WORD = 8;
-    static final int MESH_INDEX_OFFSET_WORD = 10;
-    static final int MESH_TRIANGLE_MATERIAL_OFFSET_WORD = 12;
-    static final int MESH_VERTEX_COUNT_WORD = 14;
-    static final int MESH_TRIANGLE_COUNT_WORD = 15;
+    static final int MESH_LIGHTMAP_COORDINATE_OFFSET_WORD = 10;
+    static final int MESH_INDEX_OFFSET_WORD = 12;
+    static final int MESH_TRIANGLE_MATERIAL_OFFSET_WORD = 14;
+    static final int MESH_VERTEX_COUNT_WORD = 16;
+    static final int MESH_TRIANGLE_COUNT_WORD = 17;
 
     static final int INSTANCE_MESH_SLOT_WORD = 0;
     static final int INSTANCE_FLAGS_WORD = 1;
@@ -123,10 +127,14 @@ final class VulkanGpuSceneAbi {
     static final int FLAG_DOUBLE_SIDED = 1 << 4;
     static final int FLAG_CASTS_SHADOW = 1 << 5;
     static final int FLAG_DYNAMIC = 1 << 6;
+    static final int SHADING_MODEL_SHIFT = 7;
+    static final int SHADING_MODEL_MASK = 0x3;
 
     static final int BLEND_OPAQUE = MaterialAsset.BlendMode.OPAQUE.ordinal();
     static final int BLEND_MASKED = MaterialAsset.BlendMode.MASKED.ordinal();
     static final int BLEND_TRANSLUCENT = MaterialAsset.BlendMode.TRANSLUCENT.ordinal();
+    static final int SHADING_PHYSICALLY_BASED = MaterialAsset.ShadingModel.PHYSICALLY_BASED.ordinal();
+    static final int SHADING_LIGHTMAP_MODULATED = MaterialAsset.ShadingModel.LIGHTMAP_MODULATED.ordinal();
     static final int COLOR_SPACE_LINEAR = TextureAsset.ColorSpace.LINEAR.ordinal();
     static final int COLOR_SPACE_SRGB = TextureAsset.ColorSpace.SRGB.ordinal();
     static final int ADDRESS_REPEAT = TextureAsset.AddressMode.REPEAT.ordinal();
@@ -157,6 +165,7 @@ final class VulkanGpuSceneAbi {
             case TANGENTS -> TANGENTS_BINDING;
             case TEXTURE_COORDINATES -> TEXTURE_COORDINATES_BINDING;
             case COLORS -> COLORS_BINDING;
+            case LIGHTMAP_COORDINATES -> LIGHTMAP_COORDINATES_BINDING;
             case INDICES -> INDICES_BINDING;
             case TRIANGLE_MATERIAL_SLOTS -> TRIANGLE_MATERIAL_SLOTS_BINDING;
             case INSTANCE_RECORDS -> INSTANCE_RECORDS_BINDING;
@@ -179,6 +188,7 @@ final class VulkanGpuSceneAbi {
         values.put("GPU_SCENE_BINDING_TANGENTS", TANGENTS_BINDING);
         values.put("GPU_SCENE_BINDING_TEXCOORDS", TEXTURE_COORDINATES_BINDING);
         values.put("GPU_SCENE_BINDING_COLORS", COLORS_BINDING);
+        values.put("GPU_SCENE_BINDING_LIGHTMAP_COORDINATES", LIGHTMAP_COORDINATES_BINDING);
         values.put("GPU_SCENE_BINDING_INDICES", INDICES_BINDING);
         values.put("GPU_SCENE_BINDING_TRIANGLE_MATERIAL_SLOTS", TRIANGLE_MATERIAL_SLOTS_BINDING);
         values.put("GPU_SCENE_BINDING_INSTANCE_RECORDS", INSTANCE_RECORDS_BINDING);
@@ -217,6 +227,7 @@ final class VulkanGpuSceneAbi {
         values.put("GPU_SCENE_MESH_TANGENT_OFFSET_WORD", MESH_TANGENT_OFFSET_WORD);
         values.put("GPU_SCENE_MESH_TEXCOORD_OFFSET_WORD", MESH_TEXCOORD_OFFSET_WORD);
         values.put("GPU_SCENE_MESH_COLOR_OFFSET_WORD", MESH_COLOR_OFFSET_WORD);
+        values.put("GPU_SCENE_MESH_LIGHTMAP_COORDINATE_OFFSET_WORD", MESH_LIGHTMAP_COORDINATE_OFFSET_WORD);
         values.put("GPU_SCENE_MESH_INDEX_OFFSET_WORD", MESH_INDEX_OFFSET_WORD);
         values.put("GPU_SCENE_MESH_TRIANGLE_MATERIAL_OFFSET_WORD", MESH_TRIANGLE_MATERIAL_OFFSET_WORD);
         values.put("GPU_SCENE_MESH_VERTEX_COUNT_WORD", MESH_VERTEX_COUNT_WORD);
@@ -253,13 +264,18 @@ final class VulkanGpuSceneAbi {
         values.put("GPU_SCENE_FRAME_MEDIUM_IOR_WORD", FRAME_MEDIUM_IOR_WORD);
         values.put("GPU_SCENE_FRAME_LIGHT_SLOT_UPPER_BOUND_WORD", FRAME_LIGHT_SLOT_UPPER_BOUND_WORD);
         values.put("GPU_SCENE_FRAME_SCENE_REVISION_WORD", FRAME_SCENE_REVISION_WORD);
+        values.put("GPU_SCENE_FRAME_LIGHTMAP_WORD", FRAME_LIGHTMAP_WORD);
         values.put("GPU_SCENE_FLAG_ACTIVE", FLAG_ACTIVE);
         values.put("GPU_SCENE_FLAG_DOUBLE_SIDED", FLAG_DOUBLE_SIDED);
         values.put("GPU_SCENE_FLAG_CASTS_SHADOW", FLAG_CASTS_SHADOW);
         values.put("GPU_SCENE_FLAG_DYNAMIC", FLAG_DYNAMIC);
+        values.put("GPU_SCENE_SHADING_MODEL_SHIFT", SHADING_MODEL_SHIFT);
+        values.put("GPU_SCENE_SHADING_MODEL_MASK", SHADING_MODEL_MASK);
         values.put("GPU_SCENE_BLEND_OPAQUE", BLEND_OPAQUE);
         values.put("GPU_SCENE_BLEND_MASKED", BLEND_MASKED);
         values.put("GPU_SCENE_BLEND_TRANSLUCENT", BLEND_TRANSLUCENT);
+        values.put("GPU_SCENE_SHADING_PHYSICALLY_BASED", SHADING_PHYSICALLY_BASED);
+        values.put("GPU_SCENE_SHADING_LIGHTMAP_MODULATED", SHADING_LIGHTMAP_MODULATED);
         values.put("GPU_SCENE_COLOR_SPACE_LINEAR", COLOR_SPACE_LINEAR);
         values.put("GPU_SCENE_COLOR_SPACE_SRGB", COLOR_SPACE_SRGB);
         values.put("GPU_SCENE_ADDRESS_REPEAT", ADDRESS_REPEAT);
@@ -298,7 +314,8 @@ final class VulkanGpuSceneAbi {
         SlotResolver slots = Objects.requireNonNull(textureSlots, "textureSlots");
         int[] words = new int[MATERIAL_RECORD_WORDS];
         words[0] = FLAG_ACTIVE | asset.blendMode().ordinal() << 1
-                | (asset.doubleSided() ? FLAG_DOUBLE_SIDED : 0);
+                | (asset.doubleSided() ? FLAG_DOUBLE_SIDED : 0)
+                | asset.shadingModel().ordinal() << SHADING_MODEL_SHIFT;
         words[1] = asset.baseColorRgba8();
         words[2] = optionalSlot(asset.baseColorTextureId(), slots, "baseColorTexture");
         words[3] = optionalSlot(asset.normalTextureId(), slots, "normalTexture");
@@ -321,16 +338,22 @@ final class VulkanGpuSceneAbi {
         requireStreamPresence(asset.tangents().hasRemaining(), streams.tangentBytes(), "tangent");
         requireStreamPresence(asset.textureCoordinates().hasRemaining(), streams.textureCoordinateBytes(), "UV");
         requireStreamPresence(asset.vertexColorsRgba8().hasRemaining(), streams.colorBytes(), "vertex color");
+        requireStreamPresence(
+                asset.lightmapCoordinates().hasRemaining(),
+                streams.lightmapCoordinateBytes(),
+                "lightmap coordinate"
+        );
         int[] words = new int[MESH_RECORD_WORDS];
         putLong(words, 0, streams.positionBytes());
         putLong(words, 2, streams.normalBytes());
         putLong(words, 4, streams.tangentBytes());
         putLong(words, 6, streams.textureCoordinateBytes());
         putLong(words, 8, streams.colorBytes());
-        putLong(words, 10, streams.indexBytes());
-        putLong(words, 12, streams.triangleMaterialSlotBytes());
-        words[14] = asset.vertexCount();
-        words[15] = asset.triangleCount();
+        putLong(words, 10, streams.lightmapCoordinateBytes());
+        putLong(words, 12, streams.indexBytes());
+        putLong(words, 14, streams.triangleMaterialSlotBytes());
+        words[16] = asset.vertexCount();
+        words[17] = asset.triangleCount();
         return words;
     }
 
@@ -425,6 +448,7 @@ final class VulkanGpuSceneAbi {
             long tangentBytes,
             long textureCoordinateBytes,
             long colorBytes,
+            long lightmapCoordinateBytes,
             long indexBytes,
             long triangleMaterialSlotBytes
     ) {
@@ -435,7 +459,9 @@ final class VulkanGpuSceneAbi {
                     throw new IllegalArgumentException("required geometry stream offset must be four-byte aligned");
                 }
             }
-            long[] optional = {normalBytes, tangentBytes, textureCoordinateBytes, colorBytes};
+            long[] optional = {
+                    normalBytes, tangentBytes, textureCoordinateBytes, colorBytes, lightmapCoordinateBytes
+            };
             if (Arrays.stream(optional).anyMatch(offset -> offset < -1L || offset >= 0L && (offset & 3L) != 0L)) {
                 throw new IllegalArgumentException("optional geometry stream offset must be -1 or four-byte aligned");
             }

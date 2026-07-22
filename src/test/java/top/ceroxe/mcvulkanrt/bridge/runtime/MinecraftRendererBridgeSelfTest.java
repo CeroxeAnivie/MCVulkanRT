@@ -237,6 +237,7 @@ public final class MinecraftRendererBridgeSelfTest {
                 new float[]{0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F},
                 new float[]{0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 1.0F},
                 new float[0], new float[]{0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 1.0F},
+                new float[]{1.0F, 1.0F, 1.0F, 1.0F, 1.0F, 1.0F},
                 new int[]{0xffff_ffff, 0xffff_ffff, 0xffff_ffff},
                 new int[]{0, 1, 2},
                 new long[]{9L},
@@ -254,7 +255,7 @@ public final class MinecraftRendererBridgeSelfTest {
                         && instance.transform().element(11) == -32.0F,
                 "section-local geometry must be translated to the section world origin");
         CompiledSectionFacts empty = new CompiledSectionFacts(4, 8, -2, 2L,
-                new float[0], new float[0], new float[0], new float[0], new int[0],
+                new float[0], new float[0], new float[0], new float[0], new float[0], new int[0],
                 new int[0], new long[0], java.util.List.of(), java.util.List.of());
         require(!empty.hasGeometry(), "empty compiled section must remain explicit");
         expectFailure(() -> SectionAssetConversion.mesh(empty, 14L), IllegalArgumentException.class);
@@ -278,7 +279,7 @@ public final class MinecraftRendererBridgeSelfTest {
         CompiledSectionTracker.Admission removed = tracker.complete(emptyTicket,
                 new CompiledSectionFacts(
                         1, 2, 3, 3L,
-                        new float[0], new float[0], new float[0], new float[0], new int[0],
+                        new float[0], new float[0], new float[0], new float[0], new float[0], new int[0],
                         new int[0], new long[0], java.util.List.of(), java.util.List.of()
                 ));
         require(removed.outcome() == CompiledSectionTracker.Outcome.REMOVE && removed.meshId() == meshId,
@@ -292,7 +293,7 @@ public final class MinecraftRendererBridgeSelfTest {
         tracker.resetWorld();
         require(tracker.complete(oldWorld, new CompiledSectionFacts(
                 9, 8, 7, oldWorld.generation(),
-                new float[0], new float[0], new float[0], new float[0], new int[0],
+                new float[0], new float[0], new float[0], new float[0], new float[0], new int[0],
                 new int[0], new long[0], java.util.List.of(), java.util.List.of()
         )).outcome() == CompiledSectionTracker.Outcome.STALE,
                 "worker completion from the previous world epoch must be rejected");
@@ -301,7 +302,7 @@ public final class MinecraftRendererBridgeSelfTest {
         CompiledSectionTracker.Ticket retiring = chunkTracker.request(11, 4, -3);
         chunkTracker.complete(retiring, new CompiledSectionFacts(
                 11, 4, -3, retiring.generation(),
-                new float[0], new float[0], new float[0], new float[0], new int[0],
+                new float[0], new float[0], new float[0], new float[0], new float[0], new int[0],
                 new int[0], new long[0], java.util.List.of(), java.util.List.of()
         ));
         require(chunkTracker.retireChunk(11, -3).size() == 1,
@@ -317,6 +318,7 @@ public final class MinecraftRendererBridgeSelfTest {
                 new float[]{0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 1.0F, 1.0F, 0.0F},
                 new float[]{0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 1.0F},
                 new float[0], new float[]{0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 1.0F},
+                new float[]{1.0F, 1.0F, 1.0F, 1.0F, 1.0F, 1.0F},
                 new int[]{0xffff_ffff, 0xffff_ffff, 0xffff_ffff},
                 new int[]{0, 1, 2},
                 new long[]{9L},

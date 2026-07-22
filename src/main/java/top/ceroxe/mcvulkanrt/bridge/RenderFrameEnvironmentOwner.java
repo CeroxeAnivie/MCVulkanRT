@@ -15,16 +15,19 @@ import top.ceroxe.mcvulkanrt.renderer.MinecraftSkySceneAdapter;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameEnvironment;
 import top.ceroxe.mcvulkanrt.renderer.VanillaLightmapLut;
 import top.ceroxe.mcvulkanrt.renderer.VanillaLightmapState;
+import top.ceroxe.mcvulkanrt.renderer.api.LightmapState;
 
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Owns conversion of vanilla lightmap, sky, fog and weather state into renderer facts. */
 final class RenderFrameEnvironmentOwner {
     private final RenderObservationDispatch dispatch;
     private final RenderDynamicObservationOwner dynamic;
     private final AtomicLong lightmapRevisions = new AtomicLong();
+    private final AtomicReference<LightmapState> latestLightmap = new AtomicReference<>();
 
     RenderFrameEnvironmentOwner(RenderObservationDispatch dispatch, RenderDynamicObservationOwner dynamic) {
         this.dispatch = Objects.requireNonNull(dispatch, "dispatch");
@@ -52,10 +55,19 @@ final class RenderFrameEnvironmentOwner {
                 state.ambientColor.x(), state.ambientColor.y(), state.ambientColor.z(),
                 state.nightVisionColor.x(), state.nightVisionColor.y(), state.nightVisionColor.z()
         );
-        dispatch.observeFrame(
-                "lightmapRenderState",
-                renderer -> renderer.onObservedLightmapPayload(VanillaLightmapLut.bake(snapshot).toPayload())
-        );
+        VanillaLightmapLut baked = VanillaLightmapLut.bake(snapshot);
+        latestLightmap.set(baked.toFrameLightmap());
+        dispatch.observeFrame("lightmapRenderState", renderer -> renderer.onObservedLightmapPayload(baked.toPayload()));
+    }
+
+    LightmapState latestLightmap() {
+        return latestLightmap.get();
+    }
+
+    void reset() {
+        // A previous world's LUT is structurally valid but semantically stale. Withholding a frame
+        // until Lightmap.render publishes the new table is safer than displaying false brightness.
+        latestLightmap.set(null);
     }
 
     void sky(SkyRenderState state) {

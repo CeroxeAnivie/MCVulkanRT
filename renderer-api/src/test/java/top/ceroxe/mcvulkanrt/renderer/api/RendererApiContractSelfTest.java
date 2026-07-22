@@ -36,6 +36,17 @@ public final class RendererApiContractSelfTest {
                 7L, 3L, 1920, 1080, camera, EnvironmentState.neutral()
         );
         require(request.width() == 1920 && request.height() == 1080, "frame extent changed");
+        require(request.lightmap() == LightmapState.fullIntensity(),
+                "legacy frame construction must select the neutral lightmap");
+        int[] lightmapTexels = new int[LightmapState.ENTRY_COUNT];
+        lightmapTexels[0] = 0xff33_2211;
+        LightmapState lightmap = new LightmapState(4L, lightmapTexels);
+        lightmapTexels[0] = 0;
+        require(lightmap.texelsRgba8().get(0) == 0xff33_2211,
+                "lightmap retained caller-owned texels");
+        expect(ReadOnlyBufferException.class, () -> lightmap.texelsRgba8().put(0, 0));
+        expect(IllegalArgumentException.class, () -> new LightmapState(-1L, new int[256]));
+        expect(IllegalArgumentException.class, () -> new LightmapState(0L, new int[255]));
         expect(IllegalArgumentException.class, () -> new CameraState(
                 0.0D, 0.0D, 0.0D,
                 0.0F, 0.0F, -2.0F,
@@ -93,6 +104,8 @@ public final class RendererApiContractSelfTest {
 
     private static void assertTransactionOwnershipAndConflicts() {
         MaterialAsset material = material(2L);
+        require(material.shadingModel() == MaterialAsset.ShadingModel.PHYSICALLY_BASED,
+                "legacy material construction must retain PBR shading");
         List<MaterialAsset> callerList = new ArrayList<>();
         callerList.add(material);
         long[] removals = {9L};

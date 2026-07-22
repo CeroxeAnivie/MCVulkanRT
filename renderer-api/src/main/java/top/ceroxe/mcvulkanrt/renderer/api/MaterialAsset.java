@@ -1,6 +1,6 @@
 package top.ceroxe.mcvulkanrt.renderer.api;
 
-/** Immutable physically based surface material; texture id {@code -1} means no texture. */
+/** Immutable surface material; texture id {@code -1} means no texture. */
 public record MaterialAsset(
         long id,
         BlendMode blendMode,
@@ -16,11 +16,43 @@ public record MaterialAsset(
         float metallic,
         float transmission,
         float indexOfRefraction,
-        boolean doubleSided
+        boolean doubleSided,
+        ShadingModel shadingModel
 ) {
+    /**
+     * Compatibility constructor for renderer clients authored before shading models were explicit.
+     * Their existing materials retain the physically based path; source-engine bridges must opt in
+     * to a source-compatible model instead of being inferred from texture or blend metadata.
+     */
+    public MaterialAsset(
+            long id,
+            BlendMode blendMode,
+            int baseColorRgba8,
+            long baseColorTextureId,
+            long normalTextureId,
+            long metallicRoughnessTextureId,
+            long emissiveTextureId,
+            int emissiveColorRgba8,
+            float emissiveStrength,
+            float alphaCutoff,
+            float roughness,
+            float metallic,
+            float transmission,
+            float indexOfRefraction,
+            boolean doubleSided
+    ) {
+        this(
+                id, blendMode, baseColorRgba8, baseColorTextureId, normalTextureId,
+                metallicRoughnessTextureId, emissiveTextureId, emissiveColorRgba8,
+                emissiveStrength, alphaCutoff, roughness, metallic, transmission,
+                indexOfRefraction, doubleSided, ShadingModel.PHYSICALLY_BASED
+        );
+    }
+
     public MaterialAsset {
         requireId(id, "id");
         blendMode = java.util.Objects.requireNonNull(blendMode, "blendMode");
+        shadingModel = java.util.Objects.requireNonNull(shadingModel, "shadingModel");
         requireOptionalId(baseColorTextureId, "baseColorTextureId");
         requireOptionalId(normalTextureId, "normalTextureId");
         requireOptionalId(metallicRoughnessTextureId, "metallicRoughnessTextureId");
@@ -40,6 +72,13 @@ public record MaterialAsset(
         OPAQUE,
         MASKED,
         TRANSLUCENT
+    }
+
+    /** Selects a renderer-owned lighting equation without importing source-engine types. */
+    public enum ShadingModel {
+        PHYSICALLY_BASED,
+        /** Texture color multiplied by interpolated per-vertex color and frame lightmap. */
+        LIGHTMAP_MODULATED
     }
 
     static void requireId(long id, String name) {

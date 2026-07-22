@@ -533,10 +533,42 @@ final class HeadlessVanillaSemanticRasterizer {
             return lightmapRgba8.clone();
         }
 
-        private int lightmap(int lightCoords) {
-            int block = clamp((lightCoords & 0xffff) / 16, 0, 15);
-            int sky = clamp((lightCoords >>> 16 & 0xffff) / 16, 0, 15);
-            return lightmapRgba8[VanillaLightmapLut.index(sky, block)];
+        int lightmap(int lightCoords) {
+            // sample_lightmap.glsl addresses texel centers with UV2 / 256 + 0.5 / 16.
+            // Smooth AO coordinates therefore land between LUT texels and require linear filtering.
+            double block = clamp(lightCoords & 0xff, 0, 240) / 16.0;
+            double sky = clamp(lightCoords >>> 16 & 0xff, 0, 240) / 16.0;
+            int block0 = (int) Math.floor(block);
+            int sky0 = (int) Math.floor(sky);
+            int block1 = Math.min(block0 + 1, 15);
+            int sky1 = Math.min(sky0 + 1, 15);
+            double blockFraction = block - block0;
+            double skyFraction = sky - sky0;
+            int c00 = lightmapRgba8[VanillaLightmapLut.index(sky0, block0)];
+            int c10 = lightmapRgba8[VanillaLightmapLut.index(sky1, block0)];
+            int c01 = lightmapRgba8[VanillaLightmapLut.index(sky0, block1)];
+            int c11 = lightmapRgba8[VanillaLightmapLut.index(sky1, block1)];
+            return bilinearRgba8(c00, c10, c01, c11, skyFraction, blockFraction);
+        }
+
+        private static int bilinearRgba8(
+                int c00,
+                int c10,
+                int c01,
+                int c11,
+                double x,
+                double y
+        ) {
+            int result = 0;
+            for (int shift = 0; shift < 32; shift += 8) {
+                double lower = ((c00 >>> shift) & 0xff) * (1.0 - x)
+                        + ((c10 >>> shift) & 0xff) * x;
+                double upper = ((c01 >>> shift) & 0xff) * (1.0 - x)
+                        + ((c11 >>> shift) & 0xff) * x;
+                int component = clamp((int) Math.round(lower * (1.0 - y) + upper * y), 0, 255);
+                result |= component << shift;
+            }
+            return result;
         }
 
         private int applyChunkVisibility(int rgba8) {

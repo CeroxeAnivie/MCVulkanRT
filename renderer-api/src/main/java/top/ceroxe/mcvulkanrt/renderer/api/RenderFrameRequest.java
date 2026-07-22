@@ -7,8 +7,23 @@ public record RenderFrameRequest(
         int width,
         int height,
         CameraState camera,
-        EnvironmentState environment
+        EnvironmentState environment,
+        LightmapState lightmap
 ) {
+    public RenderFrameRequest(
+            long sequence,
+            long minimumSceneRevision,
+            int width,
+            int height,
+            CameraState camera,
+            EnvironmentState environment
+    ) {
+        this(
+                sequence, minimumSceneRevision, width, height, camera, environment,
+                LightmapState.fullIntensity()
+        );
+    }
+
     public RenderFrameRequest {
         if (sequence < 0L || minimumSceneRevision < 0L) {
             throw new IllegalArgumentException("frame and scene revisions must not be negative");
@@ -22,5 +37,6 @@ public record RenderFrameRequest(
         }
         camera = java.util.Objects.requireNonNull(camera, "camera");
         environment = java.util.Objects.requireNonNull(environment, "environment");
+        lightmap = java.util.Objects.requireNonNull(lightmap, "lightmap");
     }
 }

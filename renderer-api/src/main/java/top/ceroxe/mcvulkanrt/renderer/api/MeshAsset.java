@@ -12,6 +12,7 @@ public final class MeshAsset {
     private final float[] normals;
     private final float[] tangents;
     private final float[] textureCoordinates;
+    private final float[] lightmapCoordinates;
     private final int[] vertexColorsRgba8;
     private final int[] triangleIndices;
     private final long[] triangleMaterialIds;
@@ -26,11 +27,29 @@ public final class MeshAsset {
             int[] triangleIndices,
             long[] triangleMaterialIds
     ) {
+        this(
+                id, positions, normals, tangents, textureCoordinates, new float[0],
+                vertexColorsRgba8, triangleIndices, triangleMaterialIds
+        );
+    }
+
+    public MeshAsset(
+            long id,
+            float[] positions,
+            float[] normals,
+            float[] tangents,
+            float[] textureCoordinates,
+            float[] lightmapCoordinates,
+            int[] vertexColorsRgba8,
+            int[] triangleIndices,
+            long[] triangleMaterialIds
+    ) {
         MaterialAsset.requireId(id, "id");
         this.positions = cloneRequired(positions, "positions");
         this.normals = cloneRequired(normals, "normals");
         this.tangents = cloneRequired(tangents, "tangents");
         this.textureCoordinates = cloneRequired(textureCoordinates, "textureCoordinates");
+        this.lightmapCoordinates = cloneRequired(lightmapCoordinates, "lightmapCoordinates");
         this.vertexColorsRgba8 = cloneRequired(vertexColorsRgba8, "vertexColorsRgba8");
         this.triangleIndices = cloneRequired(triangleIndices, "triangleIndices");
         this.triangleMaterialIds = cloneRequired(triangleMaterialIds, "triangleMaterialIds");
@@ -49,6 +68,9 @@ public final class MeshAsset {
         if (this.textureCoordinates.length != 0 && this.textureCoordinates.length != vertexCount * 2) {
             throw new IllegalArgumentException("texture coordinates must be empty or contain one uv value per vertex");
         }
+        if (this.lightmapCoordinates.length != 0 && this.lightmapCoordinates.length != vertexCount * 2) {
+            throw new IllegalArgumentException("lightmap coordinates must be empty or contain one uv value per vertex");
+        }
         if (this.vertexColorsRgba8.length != 0 && this.vertexColorsRgba8.length != vertexCount) {
             throw new IllegalArgumentException("vertex colors must be empty or contain one value per vertex");
         }
@@ -62,6 +84,7 @@ public final class MeshAsset {
         requireFinite(this.normals, "normals");
         requireFinite(this.tangents, "tangents");
         requireFinite(this.textureCoordinates, "textureCoordinates");
+        requireFinite(this.lightmapCoordinates, "lightmapCoordinates");
         for (int index : this.triangleIndices) {
             if (index < 0 || index >= vertexCount) {
                 throw new IllegalArgumentException("triangle index is outside the vertex array: " + index);
@@ -79,6 +102,7 @@ public final class MeshAsset {
     public FloatBuffer normals() { return FloatBuffer.wrap(normals).asReadOnlyBuffer(); }
     public FloatBuffer tangents() { return FloatBuffer.wrap(tangents).asReadOnlyBuffer(); }
     public FloatBuffer textureCoordinates() { return FloatBuffer.wrap(textureCoordinates).asReadOnlyBuffer(); }
+    public FloatBuffer lightmapCoordinates() { return FloatBuffer.wrap(lightmapCoordinates).asReadOnlyBuffer(); }
     public IntBuffer vertexColorsRgba8() { return IntBuffer.wrap(vertexColorsRgba8).asReadOnlyBuffer(); }
     public IntBuffer triangleIndices() { return IntBuffer.wrap(triangleIndices).asReadOnlyBuffer(); }
     public LongBuffer triangleMaterialIds() { return LongBuffer.wrap(triangleMaterialIds).asReadOnlyBuffer(); }
