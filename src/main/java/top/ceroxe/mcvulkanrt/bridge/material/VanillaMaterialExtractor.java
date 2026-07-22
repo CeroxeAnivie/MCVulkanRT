@@ -30,6 +30,7 @@ import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog.FaceTexture;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog.ModelQuad;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog.ModelQuads;
 import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
+import top.ceroxe.mcvulkanrt.mixin.accessor.SpriteContentsAccessor;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -1048,17 +1049,17 @@ public final class VanillaMaterialExtractor {
                     continue;
                 }
                 animatedTextures++;
-                int[] nextPixels = animation.advanceFramePixels();
-                if (nextPixels == null) {
+                int[][] nextMipPixels = animation.advanceFrameMipPixels();
+                if (nextMipPixels == null) {
                     continue;
                 }
                 // The bridge retains animation source data; the material store
                 // owns the GPU-visible copy and must observe the same stable id.
-                CACHES.textures.set(textureId, texture.withPixels(nextPixels));
-                RtTextureCatalog.replaceTexturePixelsSharedImmutable(textureId, nextPixels);
+                CACHES.textures.set(textureId, texture.withMipPixels(nextMipPixels));
+                RtTextureCatalog.replaceTexturePixelsSharedImmutable(textureId, nextMipPixels[0]);
                 changedTextureIds[changedTextures] = textureId;
                 changedTextures++;
-                changedPixels = Math.addExact(changedPixels, nextPixels.length);
+                changedPixels = Math.addExact(changedPixels, nextMipPixels[0].length);
             }
             if (changedTextures > 0) {
                 revision++;
@@ -1636,15 +1637,18 @@ public final class VanillaMaterialExtractor {
             }
             texture = CACHES.textures.get(textureId);
         }
-        int[] pixels = texture.pixels();
-        byte[] rgba8 = new byte[Math.multiplyExact(pixels.length, 4)];
-        for (int index = 0; index < pixels.length; index++) {
-            int packed = pixels[index];
-            int offset = index * 4;
-            rgba8[offset] = (byte) packed;
-            rgba8[offset + 1] = (byte) (packed >>> 8);
-            rgba8[offset + 2] = (byte) (packed >>> 16);
-            rgba8[offset + 3] = (byte) (packed >>> 24);
+        int[][] mipPixels = texture.mipPixels();
+        int byteCount = 0;
+        for (int[] level : mipPixels) byteCount = Math.addExact(byteCount, Math.multiplyExact(level.length, 4));
+        byte[] rgba8 = new byte[byteCount];
+        int byteOffset = 0;
+        for (int[] level : mipPixels) {
+            for (int packed : level) {
+                rgba8[byteOffset++] = (byte) packed;
+                rgba8[byteOffset++] = (byte) (packed >>> 8);
+                rgba8[byteOffset++] = (byte) (packed >>> 16);
+                rgba8[byteOffset++] = (byte) (packed >>> 24);
+            }
         }
         TextureAsset asset = new TextureAsset(
                 rendererTextureId,
@@ -1654,6 +1658,7 @@ public final class VanillaMaterialExtractor {
                 TextureAsset.AddressMode.CLAMP_TO_EDGE,
                 TextureAsset.AddressMode.CLAMP_TO_EDGE,
                 TextureAsset.Filter.NEAREST,
+                mipPixels.length,
                 rgba8
         );
         return new ExportedTexture(texture.generation(), asset);
@@ -1844,20 +1849,21 @@ public final class VanillaMaterialExtractor {
                         + ", image=" + image.getWidth() + "x" + image.getHeight());
             }
 
-            int[] sourceArgb = image.getPixels();
             Optional<AnimationMetadataSection> animationMetadata = animationMetadata(resource.get(), textureResource);
+            NativeImage[] sourceMipImages = ((SpriteContentsAccessor) (Object) contents).mcvulkanrt$byMipLevel();
+            int[][] sourceMipArgb = copyMipImagePixels(sourceMipImages);
             TextureAnimation animation = createTextureAnimation(
                     textureName,
                     contents,
-                    image.getWidth(),
-                    image.getHeight(),
-                    sourceArgb,
+                    sourceMipImages,
+                    sourceMipArgb,
                     animationMetadata
             );
             int frameRowSize = Math.max(1, image.getWidth() / frameWidth);
-            int[] pixels = animation == null
-                    ? copyFramePixels(sourceArgb, image.getWidth(), image.getHeight(), frameWidth, frameHeight, 0, frameRowSize)
-                    : animation.currentFramePixels();
+            int[][] mipPixels = animation == null
+                    ? copyFrameMipPixels(sourceMipImages, sourceMipArgb, frameWidth, frameHeight, 0, frameRowSize)
+                    : animation.currentFrameMipPixels();
+            int[] pixels = mipPixels[0];
             boolean hasTransparentTexels = animation == null
                     ? hasTransparentTexels(pixels)
                     : animation.hasTransparentTexels();
@@ -1865,7 +1871,7 @@ public final class VanillaMaterialExtractor {
                     textureName,
                     frameWidth,
                     frameHeight,
-                    pixels,
+                    mipPixels,
                     hasTransparentTexels,
                     animation
             );
@@ -2118,18 +2124,19 @@ public final class VanillaMaterialExtractor {
     private static TextureAnimation createTextureAnimation(
             String textureName,
             SpriteContents contents,
-            int imageWidth,
-            int imageHeight,
-            int[] sourceArgb,
+            NativeImage[] sourceMipImages,
+            int[][] sourceMipArgb,
             Optional<AnimationMetadataSection> metadata
     ) {
+        if (sourceMipImages.length == 0 || sourceMipArgb.length != sourceMipImages.length) return null;
         return createTextureAnimation(
                 textureName,
                 contents.width(),
                 contents.height(),
-                imageWidth,
-                imageHeight,
-                sourceArgb,
+                sourceMipImages[0].getWidth(),
+                sourceMipImages[0].getHeight(),
+                sourceMipImages,
+                sourceMipArgb,
                 metadata,
                 contents.isAnimated() || metadata.isPresent()
         );
@@ -2142,6 +2149,24 @@ public final class VanillaMaterialExtractor {
             int imageWidth,
             int imageHeight,
             int[] sourceArgb,
+            Optional<AnimationMetadataSection> metadata,
+            boolean animationDeclared
+    ) {
+        NativeImage[] noMipImages = new NativeImage[0];
+        return createTextureAnimation(
+                textureName, frameWidth, frameHeight, imageWidth, imageHeight,
+                noMipImages, new int[][]{sourceArgb}, metadata, animationDeclared
+        );
+    }
+
+    private static TextureAnimation createTextureAnimation(
+            String textureName,
+            int frameWidth,
+            int frameHeight,
+            int imageWidth,
+            int imageHeight,
+            NativeImage[] sourceMipImages,
+            int[][] sourceMipArgb,
             Optional<AnimationMetadataSection> metadata,
             boolean animationDeclared
     ) {
@@ -2163,24 +2188,23 @@ public final class VanillaMaterialExtractor {
             return null;
         }
 
-        int[][] framePixels = new int[frameCapacity][];
+        int[][][] frameMipPixels = new int[frameCapacity][][];
         boolean hasTransparentTexels = false;
         for (TextureAnimation.FrameTiming frame : frames) {
-            if (framePixels[frame.index()] == null) {
-                int[] pixels = copyFramePixels(
-                        sourceArgb,
-                        imageWidth,
-                        imageHeight,
-                        frameWidth,
-                        frameHeight,
-                        frame.index(),
-                        frameRowSize
-                );
-                hasTransparentTexels |= hasTransparentTexels(pixels);
-                framePixels[frame.index()] = pixels;
+            if (frameMipPixels[frame.index()] == null) {
+                int[][] mipPixels = sourceMipImages.length == 0
+                        ? new int[][]{copyFramePixels(
+                                sourceMipArgb[0], imageWidth, imageHeight,
+                                frameWidth, frameHeight, frame.index(), frameRowSize)}
+                        : copyFrameMipPixels(
+                                sourceMipImages, sourceMipArgb,
+                                frameWidth, frameHeight, frame.index(), frameRowSize);
+                hasTransparentTexels |= hasTransparentTexels(mipPixels[0]);
+                frameMipPixels[frame.index()] = mipPixels;
             }
         }
-        return new TextureAnimation(textureName, frameWidth, frameHeight, framePixels, frames, hasTransparentTexels);
+        return new TextureAnimation(
+                textureName, frameWidth, frameHeight, frameMipPixels, frames, hasTransparentTexels);
     }
 
     private static List<TextureAnimation.FrameTiming> animationFrames(
@@ -2236,6 +2260,92 @@ public final class VanillaMaterialExtractor {
             int sourceRow = (frameY + y) * imageWidth + frameX;
             int targetRow = y * frameWidth;
             for (int x = 0; x < frameWidth; x++) {
+                pixels[targetRow + x] = argbToRgba8(sourceArgb[sourceRow + x]);
+            }
+        }
+        return pixels;
+    }
+
+    private static int[][] copyMipImagePixels(NativeImage[] sourceMipImages) {
+        Objects.requireNonNull(sourceMipImages, "sourceMipImages");
+        if (sourceMipImages.length == 0) throw new IllegalArgumentException("sprite mip chain must not be empty");
+        int[][] sourceMipArgb = new int[sourceMipImages.length][];
+        for (int level = 0; level < sourceMipImages.length; level++) {
+            NativeImage image = Objects.requireNonNull(sourceMipImages[level], "source mip image");
+            sourceMipArgb[level] = image.getPixels();
+        }
+        return sourceMipArgb;
+    }
+
+    private static int[][] copyFrameMipPixels(
+            NativeImage[] sourceMipImages,
+            int[][] sourceMipArgb,
+            int frameWidth,
+            int frameHeight,
+            int frameIndex,
+            int frameRowSize
+    ) {
+        if (sourceMipImages.length == 0 || sourceMipArgb.length != sourceMipImages.length) {
+            throw new IllegalArgumentException("sprite mip images and pixels must describe one chain");
+        }
+        int[] imageWidths = new int[sourceMipImages.length];
+        int[] imageHeights = new int[sourceMipImages.length];
+        for (int level = 0; level < sourceMipImages.length; level++) {
+            imageWidths[level] = sourceMipImages[level].getWidth();
+            imageHeights[level] = sourceMipImages[level].getHeight();
+        }
+        return copyFrameMipPixels(
+                imageWidths, imageHeights, sourceMipArgb,
+                frameWidth, frameHeight, frameIndex, frameRowSize
+        );
+    }
+
+    static int[][] copyFrameMipPixels(
+            int[] imageWidths,
+            int[] imageHeights,
+            int[][] sourceMipArgb,
+            int frameWidth,
+            int frameHeight,
+            int frameIndex,
+            int frameRowSize
+    ) {
+        if (imageWidths.length == 0 || imageHeights.length != imageWidths.length
+                || sourceMipArgb.length != imageWidths.length) {
+            throw new IllegalArgumentException("sprite mip dimensions and pixels must describe one chain");
+        }
+        int[][] frameMipPixels = new int[imageWidths.length][];
+        for (int level = 0; level < imageWidths.length; level++) {
+            int levelWidth = Math.max(1, frameWidth >> level);
+            int levelHeight = Math.max(1, frameHeight >> level);
+            int frameX = Math.multiplyExact(frameIndex % frameRowSize, frameWidth) >> level;
+            int frameY = Math.multiplyExact(frameIndex / frameRowSize, frameHeight) >> level;
+            frameMipPixels[level] = copyPixelRegion(
+                    sourceMipArgb[level], imageWidths[level], imageHeights[level],
+                    frameX, frameY, levelWidth, levelHeight
+            );
+        }
+        return frameMipPixels;
+    }
+
+    private static int[] copyPixelRegion(
+            int[] sourceArgb,
+            int imageWidth,
+            int imageHeight,
+            int x0,
+            int y0,
+            int width,
+            int height
+    ) {
+        if (sourceArgb.length != Math.multiplyExact(imageWidth, imageHeight)
+                || x0 < 0 || y0 < 0 || width <= 0 || height <= 0
+                || x0 + width > imageWidth || y0 + height > imageHeight) {
+            throw new IllegalArgumentException("sprite mip frame exceeds source image bounds");
+        }
+        int[] pixels = new int[Math.multiplyExact(width, height)];
+        for (int y = 0; y < height; y++) {
+            int sourceRow = (y0 + y) * imageWidth + x0;
+            int targetRow = y * width;
+            for (int x = 0; x < width; x++) {
                 pixels[targetRow + x] = argbToRgba8(sourceArgb[sourceRow + x]);
             }
         }
@@ -2424,20 +2534,17 @@ public final class VanillaMaterialExtractor {
             String name,
             int width,
             int height,
-            int[] pixels,
+            int[][] mipPixels,
             boolean hasTransparentTexels,
             TextureAnimation animation,
-            long generation
+        long generation
     ) {
         private TextureEntry {
             name = Objects.requireNonNull(name, "name");
-            pixels = Arrays.copyOf(Objects.requireNonNull(pixels, "pixels"), pixels.length);
             if (width <= 0 || height <= 0) {
                 throw new IllegalArgumentException("texture dimensions must be positive");
             }
-            if (pixels.length != Math.multiplyExact(width, height)) {
-                throw new IllegalArgumentException("texture pixel count does not match dimensions");
-            }
+            mipPixels = deepCopyMipPixels(mipPixels, width, height);
             if (generation <= 0L) {
                 throw new IllegalArgumentException("texture generation must be positive");
             }
@@ -2451,7 +2558,18 @@ public final class VanillaMaterialExtractor {
                 boolean hasTransparentTexels,
                 TextureAnimation animation
         ) {
-            this(name, width, height, pixels, hasTransparentTexels, animation, 1L);
+            this(name, width, height, new int[][]{pixels}, hasTransparentTexels, animation, 1L);
+        }
+
+        private TextureEntry(
+                String name,
+                int width,
+                int height,
+                int[][] mipPixels,
+                boolean hasTransparentTexels,
+                TextureAnimation animation
+        ) {
+            this(name, width, height, mipPixels, hasTransparentTexels, animation, 1L);
         }
 
         private TextureEntry(String name, int width, int height, int[] pixels, TextureAnimation animation) {
@@ -2459,26 +2577,32 @@ public final class VanillaMaterialExtractor {
                     name,
                     width,
                     height,
-                    pixels,
+                    new int[][]{pixels},
                     animation == null ? VanillaMaterialExtractor.hasTransparentTexels(pixels) : animation.hasTransparentTexels(),
                     animation,
                     1L
             );
         }
 
-        @Override
         public int[] pixels() {
-            return Arrays.copyOf(pixels, pixels.length);
+            return Arrays.copyOf(mipPixels[0], mipPixels[0].length);
         }
 
-        private TextureEntry withPixels(int[] replacementPixels) {
+        @Override
+        public int[][] mipPixels() {
+            return deepCopyMipPixels(mipPixels, width, height);
+        }
+
+        private TextureEntry withMipPixels(int[][] replacementMipPixels) {
             boolean replacementHasTransparentTexels =
-                    animation == null ? VanillaMaterialExtractor.hasTransparentTexels(replacementPixels) : hasTransparentTexels;
+                    animation == null
+                            ? VanillaMaterialExtractor.hasTransparentTexels(replacementMipPixels[0])
+                            : hasTransparentTexels;
             if (generation == Long.MAX_VALUE) {
                 throw new IllegalStateException("texture generation exhausted: " + name);
             }
             return new TextureEntry(
-                    name, width, height, replacementPixels,
+                    name, width, height, replacementMipPixels,
                     replacementHasTransparentTexels, animation, generation + 1L
             );
         }
@@ -2491,7 +2615,7 @@ public final class VanillaMaterialExtractor {
                     name,
                     width,
                     height,
-                    pixels,
+                    mipPixels,
                     hasTransparentTexels,
                     animation,
                     previousGeneration + 1L
@@ -2499,7 +2623,7 @@ public final class VanillaMaterialExtractor {
         }
 
         private int pixelCount() {
-            return pixels.length;
+            return mipPixels[0].length;
         }
 
         private boolean regionHasAlphaCutoutTexels(int uv0, int uv1, int uv2, int uv3) {
@@ -2510,7 +2634,23 @@ public final class VanillaMaterialExtractor {
             if (animation != null) {
                 return animation.regionHasAlphaCutoutTexels(region);
             }
-            return VanillaMaterialExtractor.regionHasAlphaCutoutTexels(pixels, width, region);
+            return VanillaMaterialExtractor.regionHasAlphaCutoutTexels(mipPixels[0], width, region);
+        }
+
+        private static int[][] deepCopyMipPixels(int[][] levels, int width, int height) {
+            Objects.requireNonNull(levels, "mipPixels");
+            if (levels.length == 0 || levels.length > TextureAsset.maximumMipLevelCount(width, height)) {
+                throw new IllegalArgumentException("texture mip count does not match dimensions");
+            }
+            int[][] copy = new int[levels.length][];
+            for (int level = 0; level < levels.length; level++) {
+                int expected = Math.multiplyExact(Math.max(1, width >> level), Math.max(1, height >> level));
+                copy[level] = Arrays.copyOf(Objects.requireNonNull(levels[level], "mip level"), levels[level].length);
+                if (copy[level].length != expected) {
+                    throw new IllegalArgumentException("texture mip pixel count does not match level extent");
+                }
+            }
+            return copy;
         }
     }
 
@@ -2553,7 +2693,7 @@ public final class VanillaMaterialExtractor {
         private final String textureName;
         private final int frameWidth;
         private final int frameHeight;
-        private final int[][] framePixels;
+        private final int[][][] frameMipPixels;
         private final List<FrameTiming> frames;
         private final boolean hasTransparentTexels;
         private int frameCursor;
@@ -2563,7 +2703,7 @@ public final class VanillaMaterialExtractor {
                 String textureName,
                 int frameWidth,
                 int frameHeight,
-                int[][] framePixels,
+                int[][][] frameMipPixels,
                 List<FrameTiming> frames,
                 boolean hasTransparentTexels
         ) {
@@ -2573,13 +2713,14 @@ public final class VanillaMaterialExtractor {
             }
             this.frameWidth = frameWidth;
             this.frameHeight = frameHeight;
-            this.framePixels = Arrays.copyOf(Objects.requireNonNull(framePixels, "framePixels"), framePixels.length);
+            this.frameMipPixels = Arrays.copyOf(
+                    Objects.requireNonNull(frameMipPixels, "frameMipPixels"), frameMipPixels.length);
             this.frames = List.copyOf(Objects.requireNonNull(frames, "frames"));
             if (this.frames.size() <= 1) {
                 throw new IllegalArgumentException("animated texture requires at least two frames");
             }
             for (FrameTiming frame : this.frames) {
-                if (frame.index() >= this.framePixels.length || this.framePixels[frame.index()] == null) {
+                if (frame.index() >= this.frameMipPixels.length || this.frameMipPixels[frame.index()] == null) {
                     throw new IllegalArgumentException("animated texture frame is missing pixels: " + textureName);
                 }
             }
@@ -2595,10 +2736,14 @@ public final class VanillaMaterialExtractor {
         }
 
         private int[] currentFramePixels() {
-            return framePixels[frames.get(frameCursor).index()];
+            return currentFrameMipPixels()[0];
         }
 
-        private int[] advanceFramePixels() {
+        private int[][] currentFrameMipPixels() {
+            return frameMipPixels[frames.get(frameCursor).index()];
+        }
+
+        private int[][] advanceFrameMipPixels() {
             FrameTiming current = frames.get(frameCursor);
             subFrameTicks++;
             if (subFrameTicks < current.durationTicks()) {
@@ -2606,7 +2751,7 @@ public final class VanillaMaterialExtractor {
             }
             subFrameTicks = 0;
             frameCursor = (frameCursor + 1) % frames.size();
-            return currentFramePixels();
+            return currentFrameMipPixels();
         }
 
         private boolean regionHasAlphaCutoutTexels(TextureRegion region) {
@@ -2614,7 +2759,8 @@ public final class VanillaMaterialExtractor {
                 return false;
             }
             for (FrameTiming frame : frames) {
-                if (VanillaMaterialExtractor.regionHasAlphaCutoutTexels(framePixels[frame.index()], frameWidth, region)) {
+                if (VanillaMaterialExtractor.regionHasAlphaCutoutTexels(
+                        frameMipPixels[frame.index()][0], frameWidth, region)) {
                     return true;
                 }
             }

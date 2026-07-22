@@ -16,6 +16,7 @@ public final class RendererApiContractSelfTest {
         assertConfigurationBounds();
         assertCameraAndFrameValidation();
         assertAssetOwnership();
+        assertMipChainContract();
         assertTransactionOwnershipAndConflicts();
         assertGpuTimingIdentity();
         assertGpuFrameDescriptorValidation();
@@ -76,6 +77,8 @@ public final class RendererApiContractSelfTest {
         );
         pixels[0] = 99;
         require(texture.rgba8().get(0) == 1, "texture retained caller-owned pixel array");
+        require(texture.mipLevelCount() == 1 && texture.mipWidth(0) == 1 && texture.mipByteOffset(0) == 0,
+                "legacy texture construction must retain a single mip level");
         expect(ReadOnlyBufferException.class, () -> texture.rgba8().put(0, (byte) 8));
 
         float[] positions = {0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F};
@@ -118,6 +121,28 @@ public final class RendererApiContractSelfTest {
         expect(IllegalArgumentException.class, () -> new SceneInstance(
                 6L, 3L, AffineTransform.identity(), SceneInstance.Mobility.STATIC,
                 0xff, true, 1.01F
+        ));
+    }
+
+    private static void assertMipChainContract() {
+        byte[] mipBytes = new byte[Math.toIntExact(TextureAsset.requiredByteCount(4, 2, 3))];
+        TextureAsset texture = new TextureAsset(
+                8L, 4, 2, TextureAsset.ColorSpace.SRGB,
+                TextureAsset.AddressMode.CLAMP_TO_EDGE, TextureAsset.AddressMode.CLAMP_TO_EDGE,
+                TextureAsset.Filter.LINEAR, 3, mipBytes
+        );
+        require(texture.mipLevelCount() == 3
+                        && texture.mipWidth(0) == 4 && texture.mipHeight(0) == 2
+                        && texture.mipWidth(1) == 2 && texture.mipHeight(1) == 1
+                        && texture.mipWidth(2) == 1 && texture.mipHeight(2) == 1
+                        && texture.mipByteOffset(0) == 0
+                        && texture.mipByteOffset(1) == 32
+                        && texture.mipByteOffset(2) == 40,
+                "mip chain dimensions and tightly packed offsets changed");
+        expect(IllegalArgumentException.class, () -> new TextureAsset(
+                9L, 4, 2, TextureAsset.ColorSpace.SRGB,
+                TextureAsset.AddressMode.CLAMP_TO_EDGE, TextureAsset.AddressMode.CLAMP_TO_EDGE,
+                TextureAsset.Filter.LINEAR, 4, mipBytes
         ));
     }
 

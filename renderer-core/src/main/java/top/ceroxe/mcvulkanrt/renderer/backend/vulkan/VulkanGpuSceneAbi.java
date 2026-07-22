@@ -42,7 +42,7 @@ final class VulkanGpuSceneAbi {
     static final int LIGHT_RECORDS_BINDING = GpuSceneShaderBindings.LIGHT_RECORDS;
     static final int DESCRIPTOR_BINDING_COUNT = GpuSceneShaderBindings.COUNT;
 
-    static final int TEXTURE_RECORD_WORDS = 12;
+    static final int TEXTURE_RECORD_WORDS = 14;
     static final int MATERIAL_RECORD_WORDS = 16;
     static final int MESH_RECORD_WORDS = 18;
     static final int INSTANCE_RECORD_WORDS = 16;
@@ -67,6 +67,7 @@ final class VulkanGpuSceneAbi {
     static final int TEXTURE_ADDRESS_V_WORD = 8;
     static final int TEXTURE_FILTER_WORD = 9;
     static final int TEXTURE_BYTE_COUNT_WORD = 10;
+    static final int TEXTURE_MIP_LEVEL_COUNT_WORD = 12;
 
     static final int MATERIAL_FLAGS_WORD = 0;
     static final int MATERIAL_BASE_COLOR_WORD = 1;
@@ -215,6 +216,7 @@ final class VulkanGpuSceneAbi {
         values.put("GPU_SCENE_TEXTURE_ADDRESS_V_WORD", TEXTURE_ADDRESS_V_WORD);
         values.put("GPU_SCENE_TEXTURE_FILTER_WORD", TEXTURE_FILTER_WORD);
         values.put("GPU_SCENE_TEXTURE_BYTE_COUNT_WORD", TEXTURE_BYTE_COUNT_WORD);
+        values.put("GPU_SCENE_TEXTURE_MIP_LEVEL_COUNT_WORD", TEXTURE_MIP_LEVEL_COUNT_WORD);
         values.put("GPU_SCENE_MATERIAL_FLAGS_WORD", MATERIAL_FLAGS_WORD);
         values.put("GPU_SCENE_MATERIAL_BASE_COLOR_WORD", MATERIAL_BASE_COLOR_WORD);
         values.put("GPU_SCENE_MATERIAL_BASE_COLOR_TEXTURE_WORD", MATERIAL_BASE_COLOR_TEXTURE_WORD);
@@ -303,7 +305,7 @@ final class VulkanGpuSceneAbi {
     static int[] packTexture(TextureAsset texture, TexturePlacement placement) {
         TextureAsset asset = Objects.requireNonNull(texture, "texture");
         TexturePlacement pixels = Objects.requireNonNull(placement, "placement");
-        long requiredBytes = Math.multiplyExact(Math.multiplyExact((long) asset.width(), asset.height()), 4L);
+        long requiredBytes = asset.rgba8().remaining();
         if (pixels.byteCount() != requiredBytes) {
             throw new IllegalArgumentException("texture placement byte count does not match RGBA8 extent");
         }
@@ -318,6 +320,7 @@ final class VulkanGpuSceneAbi {
         words[8] = asset.addressV().ordinal();
         words[9] = asset.filter().ordinal();
         putLong(words, 10, pixels.byteCount());
+        words[TEXTURE_MIP_LEVEL_COUNT_WORD] = asset.mipLevelCount();
         return words;
     }
 

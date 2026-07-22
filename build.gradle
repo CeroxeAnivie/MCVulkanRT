@@ -440,11 +440,29 @@ tasks.register('rtTextureCatalogSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalogSelfTest'
 }
 
+def compileVanillaMaterialExtractorContract = tasks.register('compileVanillaMaterialExtractorContract', JavaCompile) {
+    group = 'build'
+    description = 'Compiles the Minecraft material extractor cache and mip-crop contract in isolation.'
+    dependsOn tasks.named('compileJava')
+    source = files(
+            'src/main/java/top/ceroxe/mcvulkanrt/bridge/material/ModelPrimitiveSelectionCache.java',
+            'src/main/java/top/ceroxe/mcvulkanrt/bridge/material/PositionedModelSelectionCache.java',
+            'src/test/java/top/ceroxe/mcvulkanrt/bridge/material/VanillaMaterialExtractorSelfTest.java'
+    )
+    classpath = sourceSets.test.compileClasspath
+    destinationDirectory = layout.buildDirectory.dir('classes/java/vanillaMaterialExtractorContract')
+    options.encoding = 'UTF-8'
+    options.release = project.java_version as int
+}
+
 tasks.register('vanillaMaterialExtractorSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs Minecraft model UV extraction and generated-face vertex-order checks.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
+    dependsOn compileVanillaMaterialExtractorContract
+    classpath = files(
+            compileVanillaMaterialExtractorContract.flatMap { it.destinationDirectory },
+            sourceSets.main.runtimeClasspath
+    )
     mainClass = 'top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractorSelfTest'
 }
 

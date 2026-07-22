@@ -21,7 +21,32 @@ public final class VulkanGpuSceneUploadPlannerSelfTest {
     public static void main(String[] arguments) {
         completeScenePacksEveryGpuDomainAndResolvesReferences();
         instanceOnlyGenerationDoesNotRewriteUnchangedGpuDomains();
+        uploadsCompleteMipChainAsOneTextureGeneration();
         System.out.println("VulkanGpuSceneUploadPlannerSelfTest passed");
+    }
+
+    private static void uploadsCompleteMipChainAsOneTextureGeneration() {
+        byte[] mipBytes = new byte[Math.toIntExact(TextureAsset.requiredByteCount(4, 2, 3))];
+        for (int index = 0; index < mipBytes.length; index++) mipBytes[index] = (byte) index;
+        TextureAsset texture = new TextureAsset(
+                10L, 4, 2, TextureAsset.ColorSpace.SRGB,
+                TextureAsset.AddressMode.REPEAT, TextureAsset.AddressMode.REPEAT,
+                TextureAsset.Filter.LINEAR, 3, mipBytes
+        );
+        Fixture fixture = new Fixture();
+        PreparedGeneration generation = fixture.prepare(new SceneTransaction(
+                0L, true,
+                new SceneTransaction.Upserts(List.of(texture), List.of(), List.of(), List.of(), List.of()),
+                SceneTransaction.Removals.empty()
+        ));
+        VulkanGpuSceneUploadPlanner.Chunk pixels = only(
+                generation.plan, VulkanGpuSceneUploadPlanner.Target.TEXTURE_PIXELS);
+        VulkanGpuSceneUploadPlanner.Chunk record = only(
+                generation.plan, VulkanGpuSceneUploadPlanner.Target.TEXTURE_RECORDS);
+        ByteBuffer words = ByteBuffer.wrap(record.payload()).order(ByteOrder.LITTLE_ENDIAN);
+        require(java.util.Arrays.equals(pixels.payload(), mipBytes)
+                        && words.getInt(VulkanGpuSceneAbi.TEXTURE_MIP_LEVEL_COUNT_WORD * Integer.BYTES) == 3,
+                "one texture generation must upload all mip bytes and publish their level count atomically");
     }
 
     private static void completeScenePacksEveryGpuDomainAndResolvesReferences() {

@@ -249,7 +249,7 @@ final class VulkanGpuSceneMemory {
     }
 
     private static long textureBytes(TextureAsset texture) {
-        return Math.multiplyExact(Math.multiplyExact((long) texture.width(), texture.height()), 4L);
+        return texture.rgba8().remaining();
     }
 
     private static long floatBytes(int count) {

@@ -15,7 +15,23 @@ public final class VulkanGpuSceneMemorySelfTest {
         preparesAllStreamsWithoutPublishingAndCommitsOneGeneration();
         removingOptionalAttributesRetiresOnlyTheirRanges();
         resetRetiresTheCompletePreviousMemoryGeneration();
+        allocatesCompleteMipChain();
         System.out.println("VulkanGpuSceneMemorySelfTest passed");
+    }
+
+    private static void allocatesCompleteMipChain() {
+        TextureAsset texture = new TextureAsset(
+                10L, 4, 2, TextureAsset.ColorSpace.SRGB,
+                TextureAsset.AddressMode.REPEAT, TextureAsset.AddressMode.REPEAT,
+                TextureAsset.Filter.NEAREST, 3,
+                new byte[Math.toIntExact(TextureAsset.requiredByteCount(4, 2, 3))]
+        );
+        VulkanSceneResidency residency = new VulkanSceneResidency();
+        VulkanSceneResidency.PreparedUpdate resident = residency.prepare(scene(0L, true, null, texture));
+        VulkanGpuSceneMemory.Prepared prepared = new VulkanGpuSceneMemory().prepare(resident.changeSet());
+        VulkanGpuSceneMemory.TextureUpload upload = prepared.textureUploads().getFirst();
+        require(upload.placement().byteCount() == 44L && upload.texture().mipLevelCount() == 3,
+                "GPUScene arena must allocate every tightly packed mip level");
     }
 
     private static void preparesAllStreamsWithoutPublishingAndCommitsOneGeneration() {
