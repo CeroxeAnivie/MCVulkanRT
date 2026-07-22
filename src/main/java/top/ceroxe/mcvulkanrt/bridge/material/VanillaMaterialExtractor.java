@@ -5,6 +5,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.metadata.animation.AnimationFrame;
 import net.minecraft.client.resources.metadata.animation.AnimationMetadataSection;
 import net.minecraft.client.resources.metadata.animation.FrameSize;
+import net.minecraft.client.resources.metadata.texture.TextureMetadataSection;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
 import net.minecraft.client.renderer.block.BlockStateModelSet;
@@ -1655,9 +1656,9 @@ public final class VanillaMaterialExtractor {
                 texture.width(),
                 texture.height(),
                 TextureAsset.ColorSpace.SRGB,
-                TextureAsset.AddressMode.CLAMP_TO_EDGE,
-                TextureAsset.AddressMode.CLAMP_TO_EDGE,
-                TextureAsset.Filter.NEAREST,
+                texture.addressU(),
+                texture.addressV(),
+                texture.filter(),
                 mipPixels.length,
                 rgba8
         );
@@ -1873,7 +1874,10 @@ public final class VanillaMaterialExtractor {
                     frameHeight,
                     mipPixels,
                     hasTransparentTexels,
-                    animation
+                    animation,
+                    TextureAsset.AddressMode.CLAMP_TO_EDGE,
+                    TextureAsset.AddressMode.CLAMP_TO_EDGE,
+                    TextureAsset.Filter.NEAREST
             );
             RtMaterialDiagnostics.textureDecoded(
                     "sprite",
@@ -1926,6 +1930,11 @@ public final class VanillaMaterialExtractor {
 
         try (InputStream stream = resource.get().open(); NativeImage image = NativeImage.read(stream)) {
             Optional<AnimationMetadataSection> metadata = animationMetadata(resource.get(), textureResource);
+            Optional<TextureMetadataSection> textureMetadata = textureMetadata(resource.get(), textureResource);
+            TextureSampling sampling = textureSampling(
+                    textureMetadata.map(TextureMetadataSection::clamp).orElse(false),
+                    textureMetadata.map(TextureMetadataSection::blur).orElse(false)
+            );
             FrameSize frameSize = metadata
                     .map(value -> value.calculateFrameSize(image.getWidth(), image.getHeight()))
                     .orElseGet(() -> new FrameSize(image.getWidth(), image.getHeight()));
@@ -1968,9 +1977,12 @@ public final class VanillaMaterialExtractor {
                     textureName,
                     frameWidth,
                     frameHeight,
-                    pixels,
+                    new int[][]{pixels},
                     hasTransparentTexels,
-                    animation
+                    animation,
+                    sampling.addressU(),
+                    sampling.addressV(),
+                    sampling.filter()
             );
             RtMaterialDiagnostics.textureDecoded(
                     "resource",
@@ -2037,7 +2049,10 @@ public final class VanillaMaterialExtractor {
                 missing.height(),
                 missing.pixels(),
                 missing.hasTransparentTexels(),
-                null
+                null,
+                missing.addressU(),
+                missing.addressV(),
+                missing.filter()
         );
     }
 
@@ -2119,6 +2134,30 @@ public final class VanillaMaterialExtractor {
             MCVulkanRT.LOGGER.warn("failed to read vanilla animation metadata for RT material: {}", textureResource, ex);
             return Optional.empty();
         }
+    }
+
+    private static Optional<TextureMetadataSection> textureMetadata(Resource resource, Identifier textureResource) {
+        try {
+            return resource.metadata().getSection(TextureMetadataSection.TYPE);
+        } catch (IOException | RuntimeException | LinkageError ex) {
+            MCVulkanRT.LOGGER.warn("failed to read vanilla texture sampler metadata for RT material: {}",
+                    textureResource, ex);
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Converts Minecraft's two texture metadata facts into the renderer-owned sampler contract.
+     * ReloadableTexture applies one address mode and one min/mag filter to both axes; keeping the
+     * conversion here prevents resource decoding and GPU publication from inventing independent
+     * defaults that only happen to agree for the missing texture.
+     */
+    static TextureSampling textureSampling(boolean clamp, boolean blur) {
+        TextureAsset.AddressMode addressMode = clamp
+                ? TextureAsset.AddressMode.CLAMP_TO_EDGE
+                : TextureAsset.AddressMode.REPEAT;
+        TextureAsset.Filter filter = blur ? TextureAsset.Filter.LINEAR : TextureAsset.Filter.NEAREST;
+        return new TextureSampling(addressMode, addressMode, filter);
     }
 
     private static TextureAnimation createTextureAnimation(
@@ -2530,6 +2569,18 @@ public final class VanillaMaterialExtractor {
         }
     }
 
+    record TextureSampling(
+            TextureAsset.AddressMode addressU,
+            TextureAsset.AddressMode addressV,
+            TextureAsset.Filter filter
+    ) {
+        TextureSampling {
+            addressU = Objects.requireNonNull(addressU, "addressU");
+            addressV = Objects.requireNonNull(addressV, "addressV");
+            filter = Objects.requireNonNull(filter, "filter");
+        }
+    }
+
     private record TextureEntry(
             String name,
             int width,
@@ -2537,7 +2588,10 @@ public final class VanillaMaterialExtractor {
             int[][] mipPixels,
             boolean hasTransparentTexels,
             TextureAnimation animation,
-        long generation
+            TextureAsset.AddressMode addressU,
+            TextureAsset.AddressMode addressV,
+            TextureAsset.Filter filter,
+            long generation
     ) {
         private TextureEntry {
             name = Objects.requireNonNull(name, "name");
@@ -2545,6 +2599,9 @@ public final class VanillaMaterialExtractor {
                 throw new IllegalArgumentException("texture dimensions must be positive");
             }
             mipPixels = deepCopyMipPixels(mipPixels, width, height);
+            addressU = Objects.requireNonNull(addressU, "addressU");
+            addressV = Objects.requireNonNull(addressV, "addressV");
+            filter = Objects.requireNonNull(filter, "filter");
             if (generation <= 0L) {
                 throw new IllegalArgumentException("texture generation must be positive");
             }
@@ -2556,9 +2613,13 @@ public final class VanillaMaterialExtractor {
                 int height,
                 int[] pixels,
                 boolean hasTransparentTexels,
-                TextureAnimation animation
+                TextureAnimation animation,
+                TextureAsset.AddressMode addressU,
+                TextureAsset.AddressMode addressV,
+                TextureAsset.Filter filter
         ) {
-            this(name, width, height, new int[][]{pixels}, hasTransparentTexels, animation, 1L);
+            this(name, width, height, new int[][]{pixels}, hasTransparentTexels, animation,
+                    addressU, addressV, filter, 1L);
         }
 
         private TextureEntry(
@@ -2567,9 +2628,13 @@ public final class VanillaMaterialExtractor {
                 int height,
                 int[][] mipPixels,
                 boolean hasTransparentTexels,
-                TextureAnimation animation
+                TextureAnimation animation,
+                TextureAsset.AddressMode addressU,
+                TextureAsset.AddressMode addressV,
+                TextureAsset.Filter filter
         ) {
-            this(name, width, height, mipPixels, hasTransparentTexels, animation, 1L);
+            this(name, width, height, mipPixels, hasTransparentTexels, animation,
+                    addressU, addressV, filter, 1L);
         }
 
         private TextureEntry(String name, int width, int height, int[] pixels, TextureAnimation animation) {
@@ -2580,6 +2645,9 @@ public final class VanillaMaterialExtractor {
                     new int[][]{pixels},
                     animation == null ? VanillaMaterialExtractor.hasTransparentTexels(pixels) : animation.hasTransparentTexels(),
                     animation,
+                    TextureAsset.AddressMode.CLAMP_TO_EDGE,
+                    TextureAsset.AddressMode.CLAMP_TO_EDGE,
+                    TextureAsset.Filter.NEAREST,
                     1L
             );
         }
@@ -2603,7 +2671,8 @@ public final class VanillaMaterialExtractor {
             }
             return new TextureEntry(
                     name, width, height, replacementMipPixels,
-                    replacementHasTransparentTexels, animation, generation + 1L
+                    replacementHasTransparentTexels, animation, addressU, addressV, filter,
+                    generation + 1L
             );
         }
 
@@ -2618,6 +2687,9 @@ public final class VanillaMaterialExtractor {
                     mipPixels,
                     hasTransparentTexels,
                     animation,
+                    addressU,
+                    addressV,
+                    filter,
                     previousGeneration + 1L
             );
         }

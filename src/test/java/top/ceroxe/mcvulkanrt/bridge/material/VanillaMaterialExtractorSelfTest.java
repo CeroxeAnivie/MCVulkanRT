@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.bridge.material;
 
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
+import top.ceroxe.mcvulkanrt.renderer.api.TextureAsset;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
 import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
 
@@ -28,6 +29,7 @@ public final class VanillaMaterialExtractorSelfTest {
         rejectsMalformedUvReorderInputs();
         preservesThreeStateChunkRenderLayers();
         cropsEveryAnimatedMipFromTheSameFrame();
+        mapsVanillaTextureMetadataToSamplerContract();
         keysModelSelectionsByOrderedPartIdentity();
         boundsVariantCacheWithEntryEviction();
         resolvesConcurrentVariantMissOnce();
@@ -62,6 +64,27 @@ public final class VanillaMaterialExtractorSelfTest {
                         && java.util.Arrays.equals(frame[1], new int[]{0xff14_0000})
                         && java.util.Arrays.equals(frame[2], new int[]{0xff15_0000}),
                 "animated sprite mip crop must apply Minecraft's shifted frame origin at every level");
+    }
+
+    private static void mapsVanillaTextureMetadataToSamplerContract() {
+        requireSampling(false, false, TextureAsset.AddressMode.REPEAT, TextureAsset.Filter.NEAREST);
+        requireSampling(true, false, TextureAsset.AddressMode.CLAMP_TO_EDGE, TextureAsset.Filter.NEAREST);
+        requireSampling(false, true, TextureAsset.AddressMode.REPEAT, TextureAsset.Filter.LINEAR);
+        requireSampling(true, true, TextureAsset.AddressMode.CLAMP_TO_EDGE, TextureAsset.Filter.LINEAR);
+    }
+
+    private static void requireSampling(
+            boolean clamp,
+            boolean blur,
+            TextureAsset.AddressMode expectedAddress,
+            TextureAsset.Filter expectedFilter
+    ) {
+        VanillaMaterialExtractor.TextureSampling sampling =
+                VanillaMaterialExtractor.textureSampling(clamp, blur);
+        require(sampling.addressU() == expectedAddress && sampling.addressV() == expectedAddress,
+                "vanilla clamp metadata must control both sampler address axes");
+        require(sampling.filter() == expectedFilter,
+                "vanilla blur metadata must control both sampler min/mag filtering");
     }
 
     private static void reusesStablePositionSelection() {
