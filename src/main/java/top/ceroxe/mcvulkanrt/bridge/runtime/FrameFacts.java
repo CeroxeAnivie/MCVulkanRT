@@ -5,6 +5,7 @@ import top.ceroxe.mcvulkanrt.renderer.api.EnvironmentState;
 import top.ceroxe.mcvulkanrt.renderer.api.DistanceFogState;
 import top.ceroxe.mcvulkanrt.renderer.api.LightmapState;
 import top.ceroxe.mcvulkanrt.renderer.api.RenderFrameRequest;
+import top.ceroxe.mcvulkanrt.renderer.api.TextureSamplingState;
 
 import java.util.Objects;
 
@@ -15,12 +16,14 @@ public record FrameFacts(
         CameraState camera,
         EnvironmentState environment,
         LightmapState lightmap,
-        DistanceFogState fog
+        DistanceFogState fog,
+        TextureSamplingState textureSampling
 ) {
     public FrameFacts(int width, int height, CameraState camera, EnvironmentState environment) {
         this(
                 width, height, camera, environment,
-                LightmapState.fullIntensity(), DistanceFogState.disabled()
+                LightmapState.fullIntensity(), DistanceFogState.disabled(),
+                TextureSamplingState.pixelStable()
         );
     }
 
@@ -31,7 +34,21 @@ public record FrameFacts(
             EnvironmentState environment,
             LightmapState lightmap
     ) {
-        this(width, height, camera, environment, lightmap, DistanceFogState.disabled());
+        this(
+                width, height, camera, environment, lightmap, DistanceFogState.disabled(),
+                TextureSamplingState.pixelStable()
+        );
+    }
+
+    public FrameFacts(
+            int width,
+            int height,
+            CameraState camera,
+            EnvironmentState environment,
+            LightmapState lightmap,
+            DistanceFogState fog
+    ) {
+        this(width, height, camera, environment, lightmap, fog, TextureSamplingState.pixelStable());
     }
 
     public FrameFacts {
@@ -42,11 +59,13 @@ public record FrameFacts(
         environment = Objects.requireNonNull(environment, "environment");
         lightmap = Objects.requireNonNull(lightmap, "lightmap");
         fog = Objects.requireNonNull(fog, "fog");
+        textureSampling = Objects.requireNonNull(textureSampling, "textureSampling");
     }
 
     RenderFrameRequest toRequest(long sequence, long sceneRevision) {
         return new RenderFrameRequest(
-                sequence, sceneRevision, width, height, camera, environment, lightmap, fog
+                sequence, sceneRevision, width, height, camera, environment, lightmap, fog,
+                textureSampling
         );
     }
 }

@@ -5,6 +5,7 @@ import top.ceroxe.mcvulkanrt.renderer.api.EnvironmentState;
 import top.ceroxe.mcvulkanrt.renderer.api.DistanceFogState;
 import top.ceroxe.mcvulkanrt.renderer.api.LightmapState;
 import top.ceroxe.mcvulkanrt.renderer.api.RenderFrameRequest;
+import top.ceroxe.mcvulkanrt.renderer.api.TextureSamplingState;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -47,7 +48,11 @@ public final class VulkanFrameUniformPackerSelfTest {
                         && real32(words, VulkanGpuSceneAbi.FRAME_FOG_SPHERICAL_START_WORD) == -8.0F
                         && real32(words, VulkanGpuSceneAbi.FRAME_FOG_CYLINDRICAL_END_WORD) == 96.0F,
                 "distance fog changed during frame packing");
-        for (int word = VulkanGpuSceneAbi.FRAME_FOG_CYLINDRICAL_END_WORD + 1;
+        require(integer(words, VulkanGpuSceneAbi.FRAME_TEXTURE_MINIFICATION_MODE_WORD)
+                        == TextureSamplingState.MinificationMode.ROTATED_GRID_SUPERSAMPLING.ordinal()
+                        && integer(words, VulkanGpuSceneAbi.FRAME_MAX_ANISOTROPY_WORD) == 1,
+                "texture minification policy changed during frame packing");
+        for (int word = VulkanGpuSceneAbi.FRAME_MAX_ANISOTROPY_WORD + 1;
              word < VulkanGpuSceneAbi.FRAME_LIGHTMAP_WORD;
              word++) {
             require(integer(words, word) == 0, "reserved frame word was not deterministically zero: " + word);
@@ -84,7 +89,8 @@ public final class VulkanFrameUniformPackerSelfTest {
         return new RenderFrameRequest(
                 0x2_0000_0003L, 7L, 1920, 1080, camera, environment,
                 LightmapState.fullIntensity(),
-                new DistanceFogState(0.2F, 0.3F, 0.4F, 0.75F, -8.0F, 16.0F, 64.0F, 96.0F)
+                new DistanceFogState(0.2F, 0.3F, 0.4F, 0.75F, -8.0F, 16.0F, 64.0F, 96.0F),
+                TextureSamplingState.rotatedGridSupersampling()
         );
     }
 

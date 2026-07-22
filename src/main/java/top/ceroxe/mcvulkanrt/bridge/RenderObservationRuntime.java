@@ -53,6 +53,7 @@ import top.ceroxe.mcvulkanrt.renderer.MinecraftFramePacingPolicy;
 import top.ceroxe.mcvulkanrt.renderer.MinecraftSkySceneAdapter;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameEnvironment;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
+import top.ceroxe.mcvulkanrt.renderer.api.TextureSamplingState;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameObservationPort;
 import top.ceroxe.mcvulkanrt.renderer.RendererQueryPort;
 import top.ceroxe.mcvulkanrt.renderer.RendererQueryPort.ForegroundReuseCoverage;
@@ -728,7 +729,8 @@ class RenderObservationRuntime {
             int targetHeight,
             RendererFrameEnvironment frameEnvironment,
             boolean renderBlockOutline,
-            boolean renderBlockEntities
+            boolean renderBlockEntities,
+            TextureSamplingState textureSampling
     ) {
         FRAME_STATE.observe(
                 cameraRenderState,
@@ -737,21 +739,24 @@ class RenderObservationRuntime {
                 targetHeight,
                 frameEnvironment,
                 renderBlockOutline,
-                renderBlockEntities
+                renderBlockEntities,
+                textureSampling
         );
     }
 
     private static void onFrameStateAccepted(
             RendererFrameState frameState,
             CameraRenderState cameraRenderState,
-            Matrix4fc levelModelViewMatrix
+            Matrix4fc levelModelViewMatrix,
+            TextureSamplingState textureSampling
     ) {
         refreshResidentChunkWindow(frameState);
         logCameraProbe(frameState, cameraRenderState, levelModelViewMatrix);
         var frameFacts = RendererApiFrameAdapter.adapt(
                 frameState,
                 FRAME_ENVIRONMENT.latestLightmap(),
-                FRAME_ENVIRONMENT.latestFog()
+                FRAME_ENVIRONMENT.latestFog(),
+                textureSampling
         );
         if (frameFacts != null) {
             RendererClientLifecycle.observeFrame(frameFacts);

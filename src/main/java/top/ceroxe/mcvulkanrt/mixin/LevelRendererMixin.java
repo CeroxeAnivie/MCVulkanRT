@@ -27,6 +27,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.LocalCapture;
 import net.minecraft.util.profiling.ProfilerFiller;
 import top.ceroxe.mcvulkanrt.bridge.RenderObservationHooks;
+import top.ceroxe.mcvulkanrt.bridge.MinecraftTextureSamplingAdapter;
 import top.ceroxe.mcvulkanrt.bridge.RendererClientLifecycle;
 import top.ceroxe.mcvulkanrt.bridge.VanillaFeatureSubmissionBoundary;
 import top.ceroxe.mcvulkanrt.bridge.VanillaSubmitCaptureContext;
@@ -96,7 +97,11 @@ public abstract class LevelRendererMixin {
                 target == null ? 0 : target.height,
                 frameEnvironment,
                 renderBlockOutline,
-                shouldRenderSky
+                shouldRenderSky,
+                MinecraftTextureSamplingAdapter.adapt(
+                        optionsRenderState.textureFiltering,
+                        optionsRenderState.maxAnisotropyValue
+                )
         );
         LevelRendererStageTiming.transition(LevelRendererStageTiming.Stage.OBS_VISIBLE_SECTIONS);
         var visibleSections = ((LevelRenderer) (Object) this).visibleSections();

@@ -7,6 +7,7 @@ import top.ceroxe.mcvulkanrt.diagnostics.SmokeCameraRaycastProbe;
 import top.ceroxe.mcvulkanrt.diagnostics.SmokeRtRayCoverageProbe;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameEnvironment;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
+import top.ceroxe.mcvulkanrt.renderer.api.TextureSamplingState;
 
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
@@ -16,7 +17,12 @@ import java.util.concurrent.atomic.AtomicReference;
 final class RenderFrameStateOwner {
     @FunctionalInterface
     interface AcceptedFrameObserver {
-        void accept(RendererFrameState frameState, CameraRenderState cameraState, Matrix4fc levelModelViewMatrix);
+        void accept(
+                RendererFrameState frameState,
+                CameraRenderState cameraState,
+                Matrix4fc levelModelViewMatrix,
+                TextureSamplingState textureSampling
+        );
     }
 
     private final RenderObservationDispatch dispatch;
@@ -37,8 +43,10 @@ final class RenderFrameStateOwner {
             int targetHeight,
             RendererFrameEnvironment environment,
             boolean renderBlockOutline,
-            boolean renderBlockEntities
+            boolean renderBlockEntities,
+            TextureSamplingState textureSampling
     ) {
+        Objects.requireNonNull(textureSampling, "textureSampling");
         long sequence = nextSequence.incrementAndGet();
         if (cameraState == null || targetWidth <= 0 || targetHeight <= 0) {
             publishUnavailable(sequence, "levelRendererFrameState.unavailable");
@@ -71,7 +79,7 @@ final class RenderFrameStateOwner {
                 renderBlockEntities
         );
         latest.set(frameState);
-        acceptedFrameObserver.accept(frameState, cameraState, levelModelViewMatrix);
+        acceptedFrameObserver.accept(frameState, cameraState, levelModelViewMatrix, textureSampling);
         SmokeCameraRaycastProbe.afterFrameState(frameState);
         SmokeRtRayCoverageProbe.recordFrameState(frameState);
         dispatch.observeFrame("levelRendererFrameState", renderer -> renderer.onObservedLevelFrameState(frameState));
