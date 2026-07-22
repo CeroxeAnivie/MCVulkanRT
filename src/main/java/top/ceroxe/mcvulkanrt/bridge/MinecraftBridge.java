@@ -2,6 +2,8 @@ package top.ceroxe.mcvulkanrt.bridge;
 
 import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractor;
 import top.ceroxe.mcvulkanrt.bridge.runtime.MinecraftRendererBridge;
+import top.ceroxe.mcvulkanrt.bridge.runtime.SceneDelta;
+import top.ceroxe.mcvulkanrt.bridge.runtime.SceneDeltaAccumulator;
 import top.ceroxe.mcvulkanrt.diagnostics.RuntimeProbe;
 import top.ceroxe.mcvulkanrt.renderer.api.RayTracingRenderer;
 import top.ceroxe.mcvulkanrt.renderer.api.RayTracingRendererConfig;
@@ -21,6 +23,7 @@ import java.util.Objects;
 public final class MinecraftBridge {
     private final Path configDir;
     private final RuntimeProbe runtimeProbe;
+    private final SceneDeltaAccumulator pendingScene = new SceneDeltaAccumulator();
     private MinecraftRendererBridge rendererBridge;
 
     public MinecraftBridge(Path configDir, RuntimeProbe runtimeProbe) {
@@ -59,21 +62,54 @@ public final class MinecraftBridge {
         return rendererBridge != null;
     }
 
+    /** Queues immutable Minecraft facts; no renderer revision is consumed by this call. */
+    public synchronized void observeSceneDelta(SceneDelta delta) {
+        pendingScene.merge(Objects.requireNonNull(delta, "delta"));
+    }
+
+    /**
+     * Publishes the currently coalesced facts on the render-thread transaction boundary.
+     *
+     * @return the accepted revision, or {@code -1} when no provider has been opened and no facts
+     *         were present
+     */
+    public synchronized long publishPendingScene() {
+        if (!pendingScene.hasPendingChanges()) {
+            return rendererBridge == null ? -1L : rendererBridge.snapshot().acceptedSceneRevision();
+        }
+        if (rendererBridge == null) {
+            rendererBridge();
+        }
+        SceneDeltaAccumulator.PendingBatch pending = pendingScene.snapshotPending();
+        long accepted = rendererBridge.apply(pending.delta());
+        pendingScene.acknowledge(pending);
+        return accepted;
+    }
+
     /**
      * Publishes an empty reset generation for a new ClientLevel while preserving monotonic bridge
      * clocks. A world switch is not allowed to reuse revision zero: doing so would let an old async
      * section result masquerade as a new world's geometry.
      */
     public synchronized long resetRendererSceneIfOpened() {
-        return rendererBridge == null
-                ? -1L
-                : rendererBridge.resetScene();
+        pendingScene.reset();
+        if (rendererBridge == null) {
+            return -1L;
+        }
+        // Reset is a real scene transaction, not a local bookkeeping operation. Keep the
+        // immutable batch resident until the renderer accepts it; a rejected submission must be
+        // retryable or an old world's asynchronous work can survive into the next world.
+        SceneDeltaAccumulator.PendingBatch pending = pendingScene.snapshotPending();
+        long accepted = rendererBridge.apply(pending.delta());
+        pendingScene.acknowledge(pending);
+        return accepted;
     }
 
     public synchronized void closeRenderer() {
         if (rendererBridge == null) {
             return;
         }
+        pendingScene.drain();
         rendererBridge.close();
         rendererBridge = null;
     }

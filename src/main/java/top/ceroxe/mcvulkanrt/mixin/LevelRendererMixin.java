@@ -27,6 +27,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.LocalCapture;
 import net.minecraft.util.profiling.ProfilerFiller;
 import top.ceroxe.mcvulkanrt.bridge.RenderObservationHooks;
+import top.ceroxe.mcvulkanrt.bridge.RendererClientLifecycle;
 import top.ceroxe.mcvulkanrt.bridge.VanillaFeatureSubmissionBoundary;
 import top.ceroxe.mcvulkanrt.bridge.VanillaSubmitCaptureContext;
 import top.ceroxe.mcvulkanrt.mixin.accessor.LevelRendererCompileAccessor;
@@ -208,6 +209,9 @@ public abstract class LevelRendererMixin {
         RenderObservationHooks.dynamicFrameCollectionEnd();
         LevelRendererStageTiming.transition(LevelRendererStageTiming.Stage.PREPARE_RT_TERRAIN);
         RenderObservationHooks.prepareRtTerrainFrame(optionsRenderState.renderDistance);
+        // CFR's submitFeatures/prepare terrain boundary is the sole scene publication point.
+        // Hooks only accumulate immutable facts; this call assigns the next renderer revision.
+        RendererClientLifecycle.publishPendingScene();
         LevelRendererStageTiming.transition(LevelRendererStageTiming.Stage.TRY_RT_REPLACEMENT);
         RenderObservationHooks.WorldPassDecision worldPassDecision =
                 RenderObservationHooks.decideWorldPassBeforeVanillaFrameGraph(gameRenderer.mainRenderTarget());
