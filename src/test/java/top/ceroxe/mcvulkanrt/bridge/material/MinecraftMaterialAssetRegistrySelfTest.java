@@ -68,6 +68,10 @@ public final class MinecraftMaterialAssetRegistrySelfTest {
         require(first != replacement, "a changed source generation must publish a new immutable texture value");
         require(Byte.toUnsignedInt(replacement.rgba8().get(0)) == 2,
                 "replacement pixels must come from the new source generation");
+        require(replacement.addressU() == first.addressU()
+                        && replacement.addressV() == first.addressV()
+                        && replacement.filter() == first.filter(),
+                "a source generation replacement must preserve its sampler contract");
         require(registry.refreshTextures(new int[]{4}).isEmpty(),
                 "an already refreshed generation must not be published twice");
     }
@@ -140,9 +144,9 @@ public final class MinecraftMaterialAssetRegistrySelfTest {
                             new TextureAsset(
                                     rendererId, 1, 1,
                                     TextureAsset.ColorSpace.SRGB,
+                                    TextureAsset.AddressMode.REPEAT,
                                     TextureAsset.AddressMode.CLAMP_TO_EDGE,
-                                    TextureAsset.AddressMode.CLAMP_TO_EDGE,
-                                    TextureAsset.Filter.NEAREST,
+                                    TextureAsset.Filter.LINEAR,
                                     new byte[]{value, 0, 0, (byte) 255}
                             )
                     );
