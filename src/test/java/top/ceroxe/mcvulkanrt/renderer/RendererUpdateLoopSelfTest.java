@@ -1694,7 +1694,7 @@ public final class RendererUpdateLoopSelfTest {
                 List.of(),
                 List.of(),
                 DynamicRenderScene.EnvironmentState.unknown(),
-                VanillaLightmapLut.bake(VanillaLightmapState.unknown()).toPayload(),
+                LightmapPayload.unknown(),
                 List.of(instance)
         );
     }

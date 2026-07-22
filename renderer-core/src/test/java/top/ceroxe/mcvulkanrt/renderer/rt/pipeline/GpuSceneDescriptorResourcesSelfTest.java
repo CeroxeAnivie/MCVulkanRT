@@ -16,7 +16,8 @@ public final class GpuSceneDescriptorResourcesSelfTest {
         require(resources.topLevelAccelerationStructure() == 1L
                         && resources.outputImageView() == 2L,
                 "descriptor publication changed native handles");
-        require(resources.sceneBuffer(GpuSceneShaderBindings.LIGHT_RECORDS).buffer() == 115L,
+        require(resources.sceneBuffer(GpuSceneShaderBindings.LIGHT_RECORDS).buffer()
+                        == 100L + GpuSceneShaderBindings.LIGHT_RECORDS,
                 "descriptor publication changed canonical binding identity");
 
         expect(IllegalArgumentException.class, () -> new GpuSceneDescriptorResources(

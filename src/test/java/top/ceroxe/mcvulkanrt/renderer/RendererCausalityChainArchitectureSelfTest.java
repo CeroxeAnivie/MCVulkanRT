@@ -90,11 +90,11 @@ public final class RendererCausalityChainArchitectureSelfTest {
 
     private static void assertCausalityRecordComponents() throws Exception {
         assertRecordHas(
-                "top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionBlasCache$TlasBuildInput",
+                "top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionTlasBuildInput",
                 "sectionMembership", "sectionContentRevisions", "sectionCausalities"
         );
         assertFields(
-                "top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtRayTracingPipeline$PendingFrameSubmission",
+                "top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtPendingFrameSubmission",
                 "causality"
         );
         assertAnyMethodParameter(
@@ -110,8 +110,8 @@ public final class RendererCausalityChainArchitectureSelfTest {
                 "top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore$SharedFrameImage",
                 "causality"
         );
-        assertRecordHas(
-                "top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtWorldTlasCache$SceneTlasBuildInput",
+        assertFields(
+                "top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtWorldTlasBuildInput",
                 "sectionMembership", "sectionContentRevisions", "sectionCausalities"
         );
         assertRecordHas(
@@ -135,7 +135,7 @@ public final class RendererCausalityChainArchitectureSelfTest {
                 "causality"
         );
         assertFields(
-                "top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtDynamicBlasCache$PendingAssetBlasBuild",
+                "top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtPendingDynamicAssetBlasBuild",
                 "causality"
         );
         assertFields(
@@ -163,11 +163,11 @@ public final class RendererCausalityChainArchitectureSelfTest {
 
     private static void assertMembershipIdentityContracts() throws Exception {
         assertRecordIdentity(
-                "top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionBlasCache$TlasBuildInput",
+                "top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionTlasBuildInput",
                 "sectionMembership", "sectionContentRevisions", "sectionCausalities"
         );
-        assertRecordIdentity(
-                "top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtWorldTlasCache$SceneTlasBuildInput",
+        assertFieldIdentity(
+                "top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtWorldTlasBuildInput",
                 "sectionMembership", "sectionContentRevisions", "sectionCausalities"
         );
         assertRecordIdentity(
@@ -287,6 +287,17 @@ public final class RendererCausalityChainArchitectureSelfTest {
         require(revisionsType.getName().endsWith("SectionRevisionSnapshot"),
                 className + " revisions must be SectionRevisionSnapshot");
         require(causalitiesType.getName().endsWith("SectionCausalitySnapshot"),
+                className + " causalities must be SectionCausalitySnapshot");
+    }
+
+    private static void assertFieldIdentity(String className, String membership, String revisions, String causalities)
+            throws Exception {
+        Class<?> type = Class.forName(className);
+        require(type.getDeclaredField(membership).getType().getName().endsWith("PackedSectionMembership"),
+                className + " membership must be PackedSectionMembership");
+        require(type.getDeclaredField(revisions).getType().getName().endsWith("SectionRevisionSnapshot"),
+                className + " revisions must be SectionRevisionSnapshot");
+        require(type.getDeclaredField(causalities).getType().getName().endsWith("SectionCausalitySnapshot"),
                 className + " causalities must be SectionCausalitySnapshot");
     }
 
