@@ -67,6 +67,11 @@ public final class HeadlessVanillaSectionCompilerSelfTest {
                     || waterOwned.quads().stream().anyMatch(quad -> quad.trace().voxelTypeId() != waterStateId)) {
                 throw new AssertionError("owned trace must retain every water quad owner");
             }
+            if (waterOwned.authoritative().quads().size() != 11
+                    || waterOwned.enriched().quads().size() != 11
+                    || waterOwned.canonical().quads().size() != 6) {
+                throw new AssertionError("fluid Oracle must retain 11 raster quads but canonicalize them to six RT surfaces");
+            }
             if (waterOwned.canonical().quads().stream().anyMatch(quad ->
                     quad.mediumTypeId() == SectionRenderTrace.UNKNOWN
                             || quad.mediumAmount() <= 0
@@ -122,8 +127,17 @@ public final class HeadlessVanillaSectionCompilerSelfTest {
     }
 
     private static void assertCanonicalUv(HeadlessVanillaSectionOracle.OwnedTrace owned, String scenario) {
-        if (owned.canonical().quads().size() != owned.enriched().quads().size()) {
-            throw new AssertionError(scenario + " canonical trace changed quad ownership");
+        if (owned.canonical().quads().isEmpty()
+                || owned.canonical().quads().size() > owned.enriched().quads().size()) {
+            throw new AssertionError(scenario + " canonical trace invented or removed every owned surface");
+        }
+        java.util.Set<Integer> enrichedOwners = owned.enriched().quads().stream()
+                .map(SectionRenderTrace.Quad::sourceBlockIndex)
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+        if (owned.canonical().quads().stream()
+                .map(SectionRenderTrace.Quad::sourceBlockIndex)
+                .anyMatch(owner -> !enrichedOwners.contains(owner))) {
+            throw new AssertionError(scenario + " canonical trace invented a quad owner");
         }
         boolean spansSprite = false;
         for (SectionRenderTrace.Quad quad : owned.canonical().quads()) {

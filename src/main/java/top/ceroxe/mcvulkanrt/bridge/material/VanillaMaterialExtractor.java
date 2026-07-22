@@ -30,6 +30,7 @@ import top.ceroxe.mcvulkanrt.renderer.api.TextureAsset;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog.FaceTexture;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog.ModelQuad;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog.ModelQuads;
+import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog.TextureCoordinateMapping;
 import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
 import top.ceroxe.mcvulkanrt.mixin.accessor.SpriteContentsAccessor;
 
@@ -590,7 +591,7 @@ public final class VanillaMaterialExtractor {
                     flowingSurface,
                     overlaySide,
                     materialSource,
-                    faceTextureFromSprite(sprite, model.tintSource() != null, model.layer())
+                    fluidFaceTextureFromSprite(sprite, model.tintSource() != null, model.layer())
             );
         } catch (RuntimeException | LinkageError ex) {
             MCVulkanRT.LOGGER.warn(
@@ -1154,9 +1155,10 @@ public final class VanillaMaterialExtractor {
                 }
             }
 
+            boolean simpleCube = isSimpleCubeModel(quads, directionalQuadCounts);
             ModelQuads resolved = new ModelQuads(
-                    isSimpleCubeModel(quads, directionalQuadCounts),
-                    quads
+                    simpleCube,
+                    simpleCube ? normalizeSimpleCubeQuads(quads) : quads
             );
             return observedModelQuads(
                     voxelTypeId,
@@ -1403,6 +1405,31 @@ public final class VanillaMaterialExtractor {
         return true;
     }
 
+    /**
+     * Publishes a simple cube in the same vertex order as the renderer-owned generated geometry.
+     *
+     * <p>The simple-cube classification deliberately allows a baked quad to start at any corner.
+     * Once that classification selects the generated-geometry fast path, however, retaining the
+     * baked vertex order would detach UVs from their positions: {@code SectionMeshBuilder} emits
+     * its canonical face vertices and consumes these four UVs verbatim. Normalize both members of
+     * the vertex tuple here, at the Minecraft adaptation boundary, so renderer-core never needs a
+     * Minecraft-specific face rotation table.</p>
+     */
+    static List<ModelQuad> normalizeSimpleCubeQuads(List<ModelQuad> quads) {
+        Objects.requireNonNull(quads, "quads");
+        List<ModelQuad> normalized = new ArrayList<>(quads.size());
+        for (ModelQuad quad : quads) {
+            Objects.requireNonNull(quad, "quad");
+            normalized.add(new ModelQuad(
+                    GENERATED_FACE_VERTICES[quad.direction().ordinal()],
+                    quad.direction(),
+                    generatedFaceTexture(quad, quad.direction()),
+                    quad.directionalCull()
+            ));
+        }
+        return List.copyOf(normalized);
+    }
+
     private static boolean matchesGeneratedFaceVertices(FaceDirection direction, float[] quadPositions) {
         float[] generatedVertices = GENERATED_FACE_VERTICES[direction.ordinal()];
         boolean[] usedQuadVertices = new boolean[QUAD_VERTEX_COUNT];
@@ -1549,6 +1576,38 @@ public final class VanillaMaterialExtractor {
                 materialAlphaCutout(layer, textureRegionHasAlphaCutoutTexels(textureId, uv0, uv1, uv2, uv3)),
                 true,
                 renderLayer(layer)
+        );
+    }
+
+    /**
+     * FluidRenderer samples sprite coordinates through {@code getU/getV}, not
+     * the raw sprite bounds.  Those helpers include the atlas' texel-safe
+     * interpolation and therefore must survive the bridge as local UVs.
+     */
+    private static FaceTexture fluidFaceTextureFromSprite(
+            TextureAtlasSprite sprite,
+            boolean tinted,
+            ChunkSectionLayer layer
+    ) {
+        int textureId = registerSprite(sprite);
+        TextureCoordinateMapping mapping = TextureCoordinateMapping.atlasRoundTrip(
+                sprite.getU0(), sprite.getU1(), sprite.getV0(), sprite.getV1());
+        int uv0 = mapping.packLocalUv(0.0F, 0.0F);
+        int uv1 = mapping.packLocalUv(1.0F, 0.0F);
+        int uv2 = mapping.packLocalUv(1.0F, 1.0F);
+        int uv3 = mapping.packLocalUv(0.0F, 1.0F);
+        return new FaceTexture(
+                textureId,
+                uv0,
+                uv1,
+                uv2,
+                uv3,
+                tinted,
+                tinted ? 0 : -1,
+                materialAlphaCutout(layer, textureRegionHasAlphaCutoutTexels(textureId, uv0, uv1, uv2, uv3)),
+                true,
+                renderLayer(layer),
+                mapping
         );
     }
 

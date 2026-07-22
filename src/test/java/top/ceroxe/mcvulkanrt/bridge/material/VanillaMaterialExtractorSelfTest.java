@@ -25,6 +25,7 @@ public final class VanillaMaterialExtractorSelfTest {
     public static void main(String[] args) {
         reordersQuadUvsToGeneratedFaceVertexOrder();
         preservesGeneratedFaceUvOrderInModelPublication();
+        normalizesEverySimpleCubeFacePublication();
         acceptsSixteenUnitModelCoordinates();
         rejectsMalformedUvReorderInputs();
         preservesThreeStateChunkRenderLayers();
@@ -372,6 +373,60 @@ public final class VanillaMaterialExtractorSelfTest {
         require(generated.uv0() == uv0 && generated.uv1() == uv1
                         && generated.uv2() == uv2 && generated.uv3() == uv3,
                 "selected model publication must retain generated-face UV order, not baked vertex order");
+    }
+
+    private static void normalizesEverySimpleCubeFacePublication() {
+        int uv0 = RtTextureCatalog.packUv16(0.0F, 0.0F);
+        int uv1 = RtTextureCatalog.packUv16(1.0F, 0.0F);
+        int uv2 = RtTextureCatalog.packUv16(1.0F, 1.0F);
+        int uv3 = RtTextureCatalog.packUv16(0.0F, 1.0F);
+        int[] canonicalUvs = {uv0, uv1, uv2, uv3};
+        List<RtTextureCatalog.ModelQuad> rotated = new java.util.ArrayList<>();
+        for (FaceDirection direction : FaceDirection.values()) {
+            float[] canonicalPositions = generatedFacePositions(direction);
+            float[] rotatedPositions = rotateVertices(canonicalPositions, 1, 3);
+            RtTextureCatalog.FaceTexture texture = new RtTextureCatalog.FaceTexture(
+                    7,
+                    canonicalUvs[1], canonicalUvs[2], canonicalUvs[3], canonicalUvs[0],
+                    false, -1, false, true, RtTextureCatalog.RENDER_LAYER_SOLID
+            );
+            rotated.add(new RtTextureCatalog.ModelQuad(rotatedPositions, direction, texture, true));
+        }
+
+        List<RtTextureCatalog.ModelQuad> normalized =
+                VanillaMaterialExtractor.normalizeSimpleCubeQuads(rotated);
+        require(normalized.size() == FaceDirection.values().length,
+                "simple cube normalization must retain every face");
+        for (RtTextureCatalog.ModelQuad quad : normalized) {
+            int[] actualUvs = {
+                    quad.texture().uv0(), quad.texture().uv1(),
+                    quad.texture().uv2(), quad.texture().uv3()
+            };
+            require(java.util.Arrays.equals(actualUvs, canonicalUvs),
+                    "simple cube UVs must follow generated vertex order for " + quad.direction());
+            require(java.util.Arrays.equals(quad.positions(), generatedFacePositions(quad.direction())),
+                    "simple cube positions must use generated vertex order for " + quad.direction());
+        }
+    }
+
+    private static float[] generatedFacePositions(FaceDirection direction) {
+        return switch (direction) {
+            case NEGATIVE_X -> new float[]{0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 1, 0};
+            case POSITIVE_X -> new float[]{1, 0, 1, 1, 0, 0, 1, 1, 0, 1, 1, 1};
+            case NEGATIVE_Y -> new float[]{0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1};
+            case POSITIVE_Y -> new float[]{0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 0};
+            case NEGATIVE_Z -> new float[]{1, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0};
+            case POSITIVE_Z -> new float[]{0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1};
+        };
+    }
+
+    private static float[] rotateVertices(float[] values, int rotation, int stride) {
+        float[] rotated = new float[values.length];
+        for (int vertex = 0; vertex < 4; vertex++) {
+            int sourceVertex = (vertex + rotation) & 3;
+            System.arraycopy(values, sourceVertex * stride, rotated, vertex * stride, stride);
+        }
+        return rotated;
     }
 
     private static void acceptsSixteenUnitModelCoordinates() {

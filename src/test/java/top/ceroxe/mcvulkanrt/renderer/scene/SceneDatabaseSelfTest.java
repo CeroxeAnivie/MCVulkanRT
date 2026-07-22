@@ -3289,6 +3289,7 @@ public final class SceneDatabaseSelfTest {
         int liquidFlags = SectionVoxelSnapshot.FLAG_RENDER_SHAPE_VISIBLE
                 | SectionVoxelSnapshot.FLAG_LIQUID
                 | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN;
+        int halfHeight = SectionFace.FLUID_HEIGHT_SCALE / 2;
         SectionFace sideFace = new SectionFace(
                 1,
                 1,
@@ -3299,7 +3300,7 @@ public final class SceneDatabaseSelfTest {
                 SectionVoxelSnapshot.packMapColorAndLight(0x3366CC, 15, 0),
                 0,
                 liquidFlags
-        ).withFluidHeights(0, 0, 128, 255);
+        ).withFluidHeights(0, 0, halfHeight, SectionFace.FLUID_HEIGHT_SCALE);
 
         SectionTriangleMesh mesh = new SectionMeshBuilder(
                 ignored -> RtTextureCatalog.ModelQuads.generatedFaceFallback(),
@@ -3312,7 +3313,10 @@ public final class SceneDatabaseSelfTest {
                 1
         ));
 
-        int expectedTopV2 = RtTextureCatalog.packUv16(0.0F, (1.0F - 128 / 255.0F) * 0.5F);
+        int expectedTopV2 = RtTextureCatalog.packUv16(
+                0.0F,
+                (1.0F - halfHeight / (float) SectionFace.FLUID_HEIGHT_SCALE) * 0.5F
+        );
         require(mesh.faceUv0()[0] == RtTextureCatalog.packUv16(0.5F, 0.5F)
                         && mesh.faceUv1()[0] == RtTextureCatalog.packUv16(0.0F, 0.5F)
                         && mesh.faceUv2()[0] == expectedTopV2

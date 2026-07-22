@@ -42,6 +42,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionRenderTrace;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionRenderTraceComparator;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionTraceSemantics;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
+import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
 import top.ceroxe.mcvulkanrt.renderer.rt.pipeline.RtGBufferSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.oracle.ForwardColorSnapshot;
 
@@ -90,6 +91,15 @@ final class HeadlessVanillaSectionOracle {
             SectionVoxelSnapshot snapshot,
             boolean ambientOcclusion
     ) {
+        return compileOwnedSnapshot(models, snapshot, ambientOcclusion, false);
+    }
+
+    static OwnedTrace compileOwnedSnapshot(
+            HeadlessVanillaModelOracle.BakedModels models,
+            SectionVoxelSnapshot snapshot,
+            boolean ambientOcclusion,
+            boolean cutoutLeaves
+    ) {
         Objects.requireNonNull(snapshot, "snapshot");
         return compileOwnedBlocks(
                 models,
@@ -97,6 +107,7 @@ final class HeadlessVanillaSectionOracle {
                 snapshotStates(snapshot),
                 (layer, position) -> snapshotBrightness(snapshot, layer, position),
                 ambientOcclusion,
+                cutoutLeaves,
                 position -> snapshotTintLayerZero(snapshot, position)
         );
     }
@@ -147,13 +158,25 @@ final class HeadlessVanillaSectionOracle {
             boolean ambientOcclusion,
             ToIntFunction<BlockPos> blockTint
     ) {
+        return compile(models, key, blocks, brightness, ambientOcclusion, false, blockTint);
+    }
+
+    private static SectionRenderTrace compile(
+            HeadlessVanillaModelOracle.BakedModels models,
+            SectionKey key,
+            Map<BlockPos, BlockState> blocks,
+            BrightnessQuery brightness,
+            boolean ambientOcclusion,
+            boolean cutoutLeaves,
+            ToIntFunction<BlockPos> blockTint
+    ) {
         Objects.requireNonNull(models, "models");
         Objects.requireNonNull(key, "key");
         HeadlessRenderSectionRegion region = HeadlessRenderSectionRegion.create(
                 key, blocks, brightness, blockTint);
         SectionCompiler compiler = new SectionCompiler(
                 ambientOcclusion,
-                false,
+                cutoutLeaves,
                 models.blockStateModels(),
                 models.fluidStateModels(),
                 BlockColors.createDefault());
@@ -183,7 +206,20 @@ final class HeadlessVanillaSectionOracle {
             boolean ambientOcclusion,
             ToIntFunction<BlockPos> blockTint
     ) {
-        SectionRenderTrace authoritative = compile(models, key, blocks, brightness, ambientOcclusion, blockTint);
+        return compileOwnedBlocks(models, key, blocks, brightness, ambientOcclusion, false, blockTint);
+    }
+
+    private static OwnedTrace compileOwnedBlocks(
+            HeadlessVanillaModelOracle.BakedModels models,
+            SectionKey key,
+            Map<BlockPos, BlockState> blocks,
+            BrightnessQuery brightness,
+            boolean ambientOcclusion,
+            boolean cutoutLeaves,
+            ToIntFunction<BlockPos> blockTint
+    ) {
+        SectionRenderTrace authoritative = compile(
+                models, key, blocks, brightness, ambientOcclusion, cutoutLeaves, blockTint);
         HeadlessRenderSectionRegion region = HeadlessRenderSectionRegion.create(key, blocks, brightness, blockTint);
         ModelBlockRenderer renderer = new ModelBlockRenderer(ambientOcclusion, true, BlockColors.createDefault());
         java.util.ArrayList<OwnedQuad> owned = new java.util.ArrayList<>();
@@ -211,7 +247,7 @@ final class HeadlessVanillaSectionOracle {
                     }
                     if (state.getRenderShape() != RenderShape.MODEL) continue;
                     int capturedTint = blockTint.applyAsInt(position);
-                    boolean forceOpaque = ModelBlockRenderer.forceOpaque(false, state);
+                    boolean forceOpaque = ModelBlockRenderer.forceOpaque(cutoutLeaves, state);
                     renderer.tesselateBlock(
                             (offsetX, offsetY, offsetZ, quad, instance) -> owned.add(decodeOwnedQuad(
                                     key, voxelTypeId, blockLightEmission, capturedTint,
@@ -238,9 +274,80 @@ final class HeadlessVanillaSectionOracle {
                 SectionRenderTrace.Source.VANILLA_COMPILED,
                 key,
                 -1L,
-                owned.stream().map(HeadlessVanillaSectionOracle::canonicalQuad).toList()
+                canonicalQuads(owned)
         );
         return new OwnedTrace(authoritative, enriched, canonical, List.copyOf(owned));
+    }
+
+    /**
+     * Converts Vanilla's raster-specific fluid back-face duplication into one two-sided surface.
+     *
+     * <p>{@code FluidRenderer.addFace} writes a second quad with reversed winding for every
+     * double-sided fluid face. Vulkan RT disables triangle-facing culling for section instances
+     * and flips the hit normal toward the incoming ray, so retaining both primitives would add
+     * identical intersections and overdraw without adding visibility. The authoritative and
+     * enriched traces above remain untouched; only the renderer-neutral canonical trace folds a
+     * pair after proving that every position-bound attribute is the exact reverse of its front
+     * face. A malformed or merely coincident pair is therefore never discarded.</p>
+     */
+    private static List<SectionRenderTrace.Quad> canonicalQuads(List<OwnedQuad> owned) {
+        java.util.ArrayList<SectionRenderTrace.Quad> canonical = new java.util.ArrayList<>(owned.size());
+        for (int index = 0; index < owned.size(); index++) {
+            SectionRenderTrace.Quad front = canonicalQuad(owned.get(index));
+            canonical.add(front);
+            if (index + 1 >= owned.size()) {
+                continue;
+            }
+            SectionRenderTrace.Quad back = canonicalQuad(owned.get(index + 1));
+            if (isExactFluidBackFace(front, back)) {
+                index++;
+            }
+        }
+        return List.copyOf(canonical);
+    }
+
+    private static boolean isExactFluidBackFace(
+            SectionRenderTrace.Quad front,
+            SectionRenderTrace.Quad back
+    ) {
+        if (front.mediumAmount() <= 0 || back.mediumAmount() <= 0
+                || front.layer() != back.layer()
+                || front.voxelTypeId() != back.voxelTypeId()
+                || front.textureId() != back.textureId()
+                || front.materialFlags() != back.materialFlags()
+                || front.sourceBlockIndex() != back.sourceBlockIndex()
+                || front.tintIndex() != back.tintIndex()
+                || front.mediumTypeId() != back.mediumTypeId()
+                || front.mediumAmount() != back.mediumAmount()
+                || front.fluidFlowX() != back.fluidFlowX()
+                || front.fluidFlowZ() != back.fluidFlowZ()
+                || front.fluidOverlay() != back.fluidOverlay()) {
+            return false;
+        }
+        return reverseVertexEquals(front.positions(), back.positions(), 3)
+                && reverseVertexEquals(front.uv0(), back.uv0(), 2)
+                && reverseVertexEquals(front.colors(), back.colors(), 1)
+                && reverseVertexEquals(front.lightmaps(), back.lightmaps(), 1)
+                && reverseVertexEquals(front.shadeFactors(), back.shadeFactors(), 1)
+                && reverseVertexEquals(front.fluidHeights(), back.fluidHeights(), 1);
+    }
+
+    /** Vanilla emits a back face as [v0, v3, v2, v1], retaining v0 as the cyclic anchor. */
+    private static boolean reverseVertexEquals(int[] front, int[] back, int stride) {
+        if (front.length != back.length || front.length != 4 * stride) {
+            return false;
+        }
+        int[] reverseOrder = {0, 3, 2, 1};
+        for (int vertex = 0; vertex < 4; vertex++) {
+            int sourceOffset = reverseOrder[vertex] * stride;
+            int targetOffset = vertex * stride;
+            for (int component = 0; component < stride; component++) {
+                if (front[sourceOffset + component] != back[targetOffset + component]) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private static OwnedQuad decodeOwnedQuad(
@@ -326,12 +433,15 @@ final class HeadlessVanillaSectionOracle {
                                 : opaqueArgb(model.tintSource().colorInWorld(state, region, position));
                         FluidState fluidState = state.getFluidState();
                         net.minecraft.world.phys.Vec3 flow = fluidState.getFlow(region, position);
-                        int[] canonicalColors = canonicalArgbColors(raw.colors());
+                        int[] canonicalColors = allBlack(raw.colors())
+                                ? SectionTraceSemantics.unknownValues(4)
+                                : canonicalArgbColors(raw.colors());
                         int faceDirection = SectionTraceSemantics.faceDirection(raw.positions());
                         int overlay = model.overlayMaterial() != null
                                 && sprite == model.overlayMaterial().sprite() ? 1 : 0;
                         SectionRenderTrace.Quad enriched = new SectionRenderTrace.Quad(
-                                raw.layer(), voxelTypeId, SectionRenderTrace.UNKNOWN, 1,
+                                raw.layer(), voxelTypeId, SectionRenderTrace.UNKNOWN,
+                                raw.layer() == RtTextureCatalog.RENDER_LAYER_TRANSLUCENT ? 1 : 0,
                                 raw.positions(), raw.normalOct16(), raw.uv0(), raw.colors(), raw.lightmaps(),
                                 sourceBlockIndex, faceDirection,
                                 SectionRenderTrace.UNKNOWN,
@@ -407,6 +517,16 @@ final class HeadlessVanillaSectionOracle {
                     | (color & 0x0000_00ff) << 16;
         }
         return argb;
+    }
+
+    /** Fluid vertex formats in the target jar may expose a zero-filled color slot. */
+    private static boolean allBlack(int[] values) {
+        for (int value : values) {
+            if ((value & 0x00ff_ffff) != 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static int faceDirection(net.minecraft.core.Direction direction) {
@@ -802,7 +922,16 @@ final class HeadlessVanillaSectionOracle {
 
         @Override
         public int getBlockTint(BlockPos pos, ColorResolver colorResolver) {
-            return this.blockTint.applyAsInt(pos);
+            int tint = this.blockTint.applyAsInt(pos);
+            /*
+             * SectionVoxelSnapshot intentionally stores tint as renderer-neutral RGB24. Vanilla's
+             * BlockTintSource contract is ARGB32 and QuadInstance.multiplyColor multiplies alpha as
+             * well as RGB; replaying RGB24 verbatim would therefore fabricate fully transparent
+             * vertices in the Oracle. Restore the implicit opaque alpha only at this host boundary.
+             */
+            return tint == SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR
+                    ? tint
+                    : tint | 0xff00_0000;
         }
 
         @Override
