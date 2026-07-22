@@ -23,6 +23,7 @@ public final class HeadlessVanillaSemanticRasterizerSelfTest {
         rejectsTranslucencyBehindOpaqueDepth();
         appliesTranslucentAlphaCutoffBeforeBlending();
         appliesLightmapBeforePerspectiveColorInterpolation();
+        distinguishesVertexLightmapProductsFromInterpolatedLightmap();
         samplesSmoothLightmapCoordinatesBetweenTexels();
         appliesFogAlphaDuringChunkVisibilityMix();
         appliesVanillaFogFromInterpolatedVertexDistances();
@@ -152,6 +153,35 @@ public final class HeadlessVanillaSemanticRasterizerSelfTest {
         require(Math.abs((sampled & 0xff) - 160) <= 1,
                 "smooth UV2 must bilinearly sample the four neighboring lightmap texels: 0x"
                         + Integer.toHexString(sampled));
+    }
+
+    private static void distinguishesVertexLightmapProductsFromInterpolatedLightmap() {
+        int[] lightmap = filledLightmap(0xff00_0000);
+        // Only the three triangle corners are bright. An implementation that first
+        // interpolates UV2 would sample the dark interior instead of averaging these
+        // three already-sampled vertex products.
+        lightmap[VanillaLightmapLut.index(0, 15)] = 0xff00_00ff;
+        lightmap[VanillaLightmapLut.index(15, 0)] = 0xff00_ff00;
+        HeadlessVanillaSemanticRasterizer.QuadSemantic semantic =
+                new HeadlessVanillaSemanticRasterizer.QuadSemantic(
+                        MATERIAL_ID,
+                        0,
+                        new int[8],
+                        new int[]{0xffff_ffff, 0xffff_ffff, 0xffff_ffff, 0xffff_ffff},
+                        new int[]{0x0000_0000, 0x0000_00f0, 0x00f0_0000, 0x0000_0000},
+                        (u, v) -> 0xffff_ffff,
+                        0,
+                        0
+                );
+        int color = semantic.sampleForwardColor(
+                0, 1, 2,
+                1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0,
+                2.0, 2.0,
+                shading(lightmap, 1.0, 0.0, 100.0, 100.0, 100.0)
+        );
+        require((color & 0xff) == 85 && (color >>> 8 & 0xff) == 85,
+                "Vanilla parity must interpolate three sampled lightmap products, not one interpolated UV2 sample: 0x"
+                        + Integer.toHexString(color));
     }
 
     private static void appliesVanillaFogFromInterpolatedVertexDistances() {
