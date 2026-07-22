@@ -16,6 +16,7 @@ import top.ceroxe.mcvulkanrt.renderer.RendererFrameEnvironment;
 import top.ceroxe.mcvulkanrt.renderer.VanillaLightmapLut;
 import top.ceroxe.mcvulkanrt.renderer.VanillaLightmapState;
 import top.ceroxe.mcvulkanrt.renderer.api.LightmapState;
+import top.ceroxe.mcvulkanrt.renderer.api.DistanceFogState;
 
 import java.util.List;
 import java.util.Objects;
@@ -28,6 +29,7 @@ final class RenderFrameEnvironmentOwner {
     private final RenderDynamicObservationOwner dynamic;
     private final AtomicLong lightmapRevisions = new AtomicLong();
     private final AtomicReference<LightmapState> latestLightmap = new AtomicReference<>();
+    private final AtomicReference<DistanceFogState> latestFog = new AtomicReference<>();
 
     RenderFrameEnvironmentOwner(RenderObservationDispatch dispatch, RenderDynamicObservationOwner dynamic) {
         this.dispatch = Objects.requireNonNull(dispatch, "dispatch");
@@ -64,10 +66,15 @@ final class RenderFrameEnvironmentOwner {
         return latestLightmap.get();
     }
 
+    DistanceFogState latestFog() {
+        return latestFog.get();
+    }
+
     void reset() {
         // A previous world's LUT is structurally valid but semantically stale. Withholding a frame
         // until Lightmap.render publishes the new table is safer than displaying false brightness.
         latestLightmap.set(null);
+        latestFog.set(null);
     }
 
     void sky(SkyRenderState state) {
@@ -108,11 +115,21 @@ final class RenderFrameEnvironmentOwner {
             boolean skyVisible
     ) {
         if (cameraState == null) {
+            latestFog.set(null);
             return RendererFrameEnvironment.unknown();
         }
 
         FogData fogData = cameraState.fogData;
         Vector4fc fogColor = fogData != null && fogData.color != null ? fogData.color : fallbackFogColor;
+        if (fogData == null || fogColor == null) {
+            latestFog.set(null);
+        } else {
+            latestFog.set(new DistanceFogState(
+                    fogColor.x(), fogColor.y(), fogColor.z(), fogColor.w(),
+                    fogData.environmentalStart, fogData.environmentalEnd,
+                    fogData.renderDistanceStart, fogData.renderDistanceEnd
+            ));
+        }
         if (fogColor != null) {
             dynamic.environment(MinecraftEnvironmentSceneAdapter.environmentState(
                     fogColor.x(), fogColor.y(), fogColor.z(), fogColor.w(),

@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.bridge.runtime;
 
 import top.ceroxe.mcvulkanrt.renderer.api.CameraState;
 import top.ceroxe.mcvulkanrt.renderer.api.EnvironmentState;
+import top.ceroxe.mcvulkanrt.renderer.api.DistanceFogState;
 import top.ceroxe.mcvulkanrt.renderer.api.LightmapState;
 import top.ceroxe.mcvulkanrt.renderer.api.RenderFrameRequest;
 
@@ -13,10 +14,24 @@ public record FrameFacts(
         int height,
         CameraState camera,
         EnvironmentState environment,
-        LightmapState lightmap
+        LightmapState lightmap,
+        DistanceFogState fog
 ) {
     public FrameFacts(int width, int height, CameraState camera, EnvironmentState environment) {
-        this(width, height, camera, environment, LightmapState.fullIntensity());
+        this(
+                width, height, camera, environment,
+                LightmapState.fullIntensity(), DistanceFogState.disabled()
+        );
+    }
+
+    public FrameFacts(
+            int width,
+            int height,
+            CameraState camera,
+            EnvironmentState environment,
+            LightmapState lightmap
+    ) {
+        this(width, height, camera, environment, lightmap, DistanceFogState.disabled());
     }
 
     public FrameFacts {
@@ -26,9 +41,12 @@ public record FrameFacts(
         camera = Objects.requireNonNull(camera, "camera");
         environment = Objects.requireNonNull(environment, "environment");
         lightmap = Objects.requireNonNull(lightmap, "lightmap");
+        fog = Objects.requireNonNull(fog, "fog");
     }
 
     RenderFrameRequest toRequest(long sequence, long sceneRevision) {
-        return new RenderFrameRequest(sequence, sceneRevision, width, height, camera, environment, lightmap);
+        return new RenderFrameRequest(
+                sequence, sceneRevision, width, height, camera, environment, lightmap, fog
+        );
     }
 }

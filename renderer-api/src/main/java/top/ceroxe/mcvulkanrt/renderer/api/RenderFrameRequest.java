@@ -8,7 +8,8 @@ public record RenderFrameRequest(
         int height,
         CameraState camera,
         EnvironmentState environment,
-        LightmapState lightmap
+        LightmapState lightmap,
+        DistanceFogState fog
 ) {
     public RenderFrameRequest(
             long sequence,
@@ -20,7 +21,22 @@ public record RenderFrameRequest(
     ) {
         this(
                 sequence, minimumSceneRevision, width, height, camera, environment,
-                LightmapState.fullIntensity()
+                LightmapState.fullIntensity(), DistanceFogState.disabled()
+        );
+    }
+
+    public RenderFrameRequest(
+            long sequence,
+            long minimumSceneRevision,
+            int width,
+            int height,
+            CameraState camera,
+            EnvironmentState environment,
+            LightmapState lightmap
+    ) {
+        this(
+                sequence, minimumSceneRevision, width, height, camera, environment,
+                lightmap, DistanceFogState.disabled()
         );
     }
 
@@ -38,5 +54,6 @@ public record RenderFrameRequest(
         camera = java.util.Objects.requireNonNull(camera, "camera");
         environment = java.util.Objects.requireNonNull(environment, "environment");
         lightmap = java.util.Objects.requireNonNull(lightmap, "lightmap");
+        fog = java.util.Objects.requireNonNull(fog, "fog");
     }
 }

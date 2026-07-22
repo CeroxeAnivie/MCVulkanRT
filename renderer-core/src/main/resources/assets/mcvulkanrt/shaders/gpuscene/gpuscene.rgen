@@ -165,6 +165,34 @@ vec3 gsLinearToSrgb(vec3 color)
     return mix(curved, linear, low);
 }
 
+float gsLinearFogValue(float distance, float start, float end)
+{
+    if (distance <= start) return 0.0;
+    if (distance >= end) return 1.0;
+    return (distance - start) / (end - start);
+}
+
+vec3 gsApplyDistanceFog(vec3 color, float sphericalDistance, float cylindricalDistance)
+{
+    float spherical = gsLinearFogValue(
+        sphericalDistance,
+        uintBitsToFloat(gsFrame.words[GPU_SCENE_FRAME_FOG_SPHERICAL_START_WORD]),
+        uintBitsToFloat(gsFrame.words[GPU_SCENE_FRAME_FOG_SPHERICAL_END_WORD])
+    );
+    float cylindrical = gsLinearFogValue(
+        cylindricalDistance,
+        uintBitsToFloat(gsFrame.words[GPU_SCENE_FRAME_FOG_CYLINDRICAL_START_WORD]),
+        uintBitsToFloat(gsFrame.words[GPU_SCENE_FRAME_FOG_CYLINDRICAL_END_WORD])
+    );
+    vec4 fog = vec4(
+        uintBitsToFloat(gsFrame.words[GPU_SCENE_FRAME_FOG_COLOR_WORD]),
+        uintBitsToFloat(gsFrame.words[GPU_SCENE_FRAME_FOG_COLOR_WORD + 1u]),
+        uintBitsToFloat(gsFrame.words[GPU_SCENE_FRAME_FOG_COLOR_WORD + 2u]),
+        uintBitsToFloat(gsFrame.words[GPU_SCENE_FRAME_FOG_COLOR_WORD + 3u])
+    );
+    return mix(color, fog.rgb, max(spherical, cylindrical) * fog.a);
+}
+
 void main()
 {
     ivec2 extent = imageSize(outputImage);
@@ -195,7 +223,11 @@ void main()
     } else if (lightmapModulated) {
         // Source-compatible materials already contain texture, vertex tint, AO and lightmap.
         // Running them through the PBR light loop or ACES would light and curve them twice.
-        radiance = payload.baseColorAndOpacity.rgb;
+        radiance = gsApplyDistanceFog(
+            payload.baseColorAndOpacity.rgb,
+            payload.transmissionIor.z,
+            payload.transmissionIor.w
+        );
     } else {
         vec3 position = payload.worldPositionAndDistance.xyz;
         float distance = payload.worldPositionAndDistance.w;

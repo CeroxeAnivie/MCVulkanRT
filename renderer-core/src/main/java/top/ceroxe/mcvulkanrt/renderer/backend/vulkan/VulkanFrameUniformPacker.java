@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.renderer.backend.vulkan;
 
 import top.ceroxe.mcvulkanrt.renderer.api.CameraState;
 import top.ceroxe.mcvulkanrt.renderer.api.EnvironmentState;
+import top.ceroxe.mcvulkanrt.renderer.api.DistanceFogState;
 import top.ceroxe.mcvulkanrt.renderer.api.LightmapState;
 import top.ceroxe.mcvulkanrt.renderer.api.RenderFrameRequest;
 
@@ -65,6 +66,15 @@ final class VulkanFrameUniformPacker {
         putFloat(words, VulkanGpuSceneAbi.FRAME_MEDIUM_IOR_WORD, medium.indexOfRefraction());
         putInt(words, VulkanGpuSceneAbi.FRAME_LIGHT_SLOT_UPPER_BOUND_WORD, lightSlotUpperBound);
         putLong(words, VulkanGpuSceneAbi.FRAME_SCENE_REVISION_WORD, activeSceneRevision);
+        DistanceFogState fog = frame.fog();
+        putFloat(words, VulkanGpuSceneAbi.FRAME_FOG_COLOR_WORD, fog.red());
+        putFloat(words, VulkanGpuSceneAbi.FRAME_FOG_COLOR_WORD + 1, fog.green());
+        putFloat(words, VulkanGpuSceneAbi.FRAME_FOG_COLOR_WORD + 2, fog.blue());
+        putFloat(words, VulkanGpuSceneAbi.FRAME_FOG_COLOR_WORD + 3, fog.opacity());
+        putFloat(words, VulkanGpuSceneAbi.FRAME_FOG_SPHERICAL_START_WORD, fog.sphericalStart());
+        putFloat(words, VulkanGpuSceneAbi.FRAME_FOG_SPHERICAL_END_WORD, fog.sphericalEnd());
+        putFloat(words, VulkanGpuSceneAbi.FRAME_FOG_CYLINDRICAL_START_WORD, fog.cylindricalStart());
+        putFloat(words, VulkanGpuSceneAbi.FRAME_FOG_CYLINDRICAL_END_WORD, fog.cylindricalEnd());
         java.nio.IntBuffer lightmap = frame.lightmap().texelsRgba8();
         if (lightmap.remaining() != LightmapState.ENTRY_COUNT) {
             throw new IllegalStateException("validated frame lightmap changed entry count");

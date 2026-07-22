@@ -5,6 +5,7 @@ import top.ceroxe.mcvulkanrt.renderer.CameraRayMath;
 import top.ceroxe.mcvulkanrt.renderer.RendererFrameState;
 import top.ceroxe.mcvulkanrt.renderer.api.CameraState;
 import top.ceroxe.mcvulkanrt.renderer.api.EnvironmentState;
+import top.ceroxe.mcvulkanrt.renderer.api.DistanceFogState;
 import top.ceroxe.mcvulkanrt.renderer.api.LightmapState;
 
 import java.util.Objects;
@@ -21,8 +22,12 @@ final class RendererApiFrameAdapter {
      * absent. A replacement renderer cannot: a guessed projection produces a stable but spatially
      * wrong image that later shading fixes cannot repair.</p>
      */
-    static FrameFacts adapt(RendererFrameState frame, LightmapState lightmap) {
-        if (frame == null || !frame.valid() || lightmap == null) {
+    static FrameFacts adapt(
+            RendererFrameState frame,
+            LightmapState lightmap,
+            DistanceFogState fog
+    ) {
+        if (frame == null || !frame.valid() || lightmap == null || fog == null) {
             return null;
         }
         CameraRayMath.RayScale rayScale;
@@ -45,7 +50,7 @@ final class RendererApiFrameAdapter {
         // facts are explicit here until the separate Vanilla fog/medium contract is complete.
         return new FrameFacts(
                 frame.targetWidth(), frame.targetHeight(), camera, EnvironmentState.neutral(),
-                Objects.requireNonNull(lightmap, "lightmap")
+                Objects.requireNonNull(lightmap, "lightmap"), Objects.requireNonNull(fog, "fog")
         );
     }
 }

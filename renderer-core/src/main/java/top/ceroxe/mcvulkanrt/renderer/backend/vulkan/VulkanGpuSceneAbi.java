@@ -48,7 +48,12 @@ final class VulkanGpuSceneAbi {
     static final int INSTANCE_RECORD_WORDS = 16;
     static final int LIGHT_RECORD_WORDS = 24;
 
-    static final int FRAME_LIGHTMAP_WORD = 48;
+    static final int FRAME_FOG_COLOR_WORD = 44;
+    static final int FRAME_FOG_SPHERICAL_START_WORD = 48;
+    static final int FRAME_FOG_SPHERICAL_END_WORD = 49;
+    static final int FRAME_FOG_CYLINDRICAL_START_WORD = 50;
+    static final int FRAME_FOG_CYLINDRICAL_END_WORD = 51;
+    static final int FRAME_LIGHTMAP_WORD = 56;
     static final int FRAME_UNIFORM_WORDS = FRAME_LIGHTMAP_WORD
             + top.ceroxe.mcvulkanrt.renderer.api.LightmapState.ENTRY_COUNT;
 
@@ -264,6 +269,11 @@ final class VulkanGpuSceneAbi {
         values.put("GPU_SCENE_FRAME_MEDIUM_IOR_WORD", FRAME_MEDIUM_IOR_WORD);
         values.put("GPU_SCENE_FRAME_LIGHT_SLOT_UPPER_BOUND_WORD", FRAME_LIGHT_SLOT_UPPER_BOUND_WORD);
         values.put("GPU_SCENE_FRAME_SCENE_REVISION_WORD", FRAME_SCENE_REVISION_WORD);
+        values.put("GPU_SCENE_FRAME_FOG_COLOR_WORD", FRAME_FOG_COLOR_WORD);
+        values.put("GPU_SCENE_FRAME_FOG_SPHERICAL_START_WORD", FRAME_FOG_SPHERICAL_START_WORD);
+        values.put("GPU_SCENE_FRAME_FOG_SPHERICAL_END_WORD", FRAME_FOG_SPHERICAL_END_WORD);
+        values.put("GPU_SCENE_FRAME_FOG_CYLINDRICAL_START_WORD", FRAME_FOG_CYLINDRICAL_START_WORD);
+        values.put("GPU_SCENE_FRAME_FOG_CYLINDRICAL_END_WORD", FRAME_FOG_CYLINDRICAL_END_WORD);
         values.put("GPU_SCENE_FRAME_LIGHTMAP_WORD", FRAME_LIGHTMAP_WORD);
         values.put("GPU_SCENE_FLAG_ACTIVE", FLAG_ACTIVE);
         values.put("GPU_SCENE_FLAG_DOUBLE_SIDED", FLAG_DOUBLE_SIDED);

@@ -38,6 +38,8 @@ public final class RendererApiContractSelfTest {
         require(request.width() == 1920 && request.height() == 1080, "frame extent changed");
         require(request.lightmap() == LightmapState.fullIntensity(),
                 "legacy frame construction must select the neutral lightmap");
+        require(request.fog() == DistanceFogState.disabled(),
+                "legacy frame construction must select disabled distance fog");
         int[] lightmapTexels = new int[LightmapState.ENTRY_COUNT];
         lightmapTexels[0] = 0xff33_2211;
         LightmapState lightmap = new LightmapState(4L, lightmapTexels);
@@ -47,6 +49,9 @@ public final class RendererApiContractSelfTest {
         expect(ReadOnlyBufferException.class, () -> lightmap.texelsRgba8().put(0, 0));
         expect(IllegalArgumentException.class, () -> new LightmapState(-1L, new int[256]));
         expect(IllegalArgumentException.class, () -> new LightmapState(0L, new int[255]));
+        expect(IllegalArgumentException.class, () -> new DistanceFogState(
+                1.1F, 0.0F, 0.0F, 1.0F, 0.0F, 1.0F, 0.0F, 1.0F
+        ));
         expect(IllegalArgumentException.class, () -> new CameraState(
                 0.0D, 0.0D, 0.0D,
                 0.0F, 0.0F, -2.0F,
