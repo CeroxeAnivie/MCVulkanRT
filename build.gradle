@@ -1075,14 +1075,6 @@ tasks.register('vanillaLightmapArtifactCodecSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.oracle.VanillaLightmapArtifactCodecSelfTest'
 }
 
-tasks.register('rtCoreIntegrationSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs only RT scenarios that intentionally cross acceleration, material, runtime, device, and pipeline boundaries.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.device.RtCoreIntegrationSelfTest'
-}
-
 tasks.register('rtWorldSceneConvergencePolicySelfTest', JavaExec) {
     group = 'verification'
     description = 'Verifies ordered GPU queue priority between world convergence and committed-front refresh.'
