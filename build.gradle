@@ -152,6 +152,31 @@ tasks.register('minecraftRendererBridgeSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.bridge.runtime.MinecraftRendererBridgeSelfTest'
 }
 
+def compileMinecraftSectionAssetContract = tasks.register('compileMinecraftSectionAssetContract', JavaCompile) {
+    group = 'build'
+    description = 'Compiles Minecraft section decoder and material asset contract tests in isolation.'
+    dependsOn tasks.named('compileJava')
+    source = files(
+            'src/test/java/top/ceroxe/mcvulkanrt/bridge/MinecraftCompiledSectionDecoderSelfTest.java',
+            'src/test/java/top/ceroxe/mcvulkanrt/bridge/material/MinecraftMaterialAssetRegistrySelfTest.java'
+    )
+    classpath = sourceSets.test.compileClasspath
+    destinationDirectory = layout.buildDirectory.dir('classes/java/minecraftSectionAssetContract')
+    options.encoding = 'UTF-8'
+    options.release = project.java_version as int
+}
+
+tasks.register('minecraftCompiledSectionDecoderSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies strict complete vanilla quad conversion into public renderer assets.'
+    dependsOn compileMinecraftSectionAssetContract
+    classpath = files(
+            compileMinecraftSectionAssetContract.flatMap { it.destinationDirectory },
+            sourceSets.main.runtimeClasspath
+    )
+    mainClass = 'top.ceroxe.mcvulkanrt.bridge.MinecraftCompiledSectionDecoderSelfTest'
+}
+
 tasks.register('sectionRenderTraceSelfTest', JavaExec) {
     group = 'verification'
     description = 'Verifies immutable vanilla/RT section trace comparison contracts.'
@@ -388,6 +413,17 @@ tasks.register('vanillaMaterialExtractorSelfTest', JavaExec) {
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractorSelfTest'
+}
+
+tasks.register('minecraftMaterialAssetRegistrySelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies stable Minecraft material identity, texture generations, and RGBA export.'
+    dependsOn compileMinecraftSectionAssetContract
+    classpath = files(
+            compileMinecraftSectionAssetContract.flatMap { it.destinationDirectory },
+            sourceSets.main.runtimeClasspath
+    )
+    mainClass = 'top.ceroxe.mcvulkanrt.bridge.material.MinecraftMaterialAssetRegistrySelfTest'
 }
 
 tasks.register('materialSlotAllocatorSelfTest', JavaExec) {
@@ -1215,6 +1251,8 @@ tasks.named('check') {
     dependsOn tasks.named('chunkSectionExtractorSelfTest')
     dependsOn tasks.named('sectionSourcePageCacheSelfTest')
     dependsOn tasks.named('minecraftRendererBridgeSelfTest')
+    dependsOn tasks.named('minecraftCompiledSectionDecoderSelfTest')
+    dependsOn tasks.named('minecraftMaterialAssetRegistrySelfTest')
     dependsOn tasks.named('compiledSectionSnapshotInboxSelfTest')
     dependsOn tasks.named('rtStableSceneCoverageSelfTest')
     dependsOn tasks.named('renderObservationHooksSelfTest')

@@ -331,7 +331,10 @@ class RenderObservationRuntime {
 
     public static void textureAnimationsTick() {
         try {
-            VanillaMaterialExtractor.advanceAnimations();
+            VanillaMaterialExtractor.AnimationUpdate update = VanillaMaterialExtractor.advanceAnimations();
+            if (update.changedTextures() > 0) {
+                RendererClientLifecycle.observeTextureGenerations(update.changedTextureIds());
+            }
         } catch (RuntimeException | LinkageError throwable) {
             long count = HOOK_FAILURES.record();
             if (HOOK_FAILURES.shouldLog(count)) {
@@ -1312,6 +1315,20 @@ class RenderObservationRuntime {
         SectionRenderTrace liveTrace = SectionRenderTraceRecorder.enabled()
                 ? LiveVanillaSectionTraceCapture.consume(key, results)
                 : null;
+        compiledSectionMeshProduced(sectionPos, region, results, liveTrace);
+    }
+
+    /** Same observation path when the production bridge already consumed the live trace. */
+    public static void compiledSectionMeshProduced(
+            SectionPos sectionPos,
+            RenderSectionRegion region,
+            SectionCompiler.Results results,
+            SectionRenderTrace liveTrace
+    ) {
+        if (sectionPos == null || region == null || results == null) {
+            return;
+        }
+        SectionKey key = new SectionKey(sectionPos.x(), sectionPos.y(), sectionPos.z());
         /*
          * Minecraft compiles sections outside the RT build generation as part of
          * its own streaming and invalidation work.  Its immutable region is

@@ -9,6 +9,7 @@ import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.BlockPos;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
+import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractor;
 import top.ceroxe.mcvulkanrt.renderer.scene.FaceDirection;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionRenderTrace;
@@ -174,6 +175,7 @@ public final class LiveVanillaSectionTraceCapture {
             int[] canonicalColors = new int[4];
             int[] lightmaps = new int[4];
             TextureAtlasSprite sprite = quad.materialInfo().sprite();
+            int textureId = VanillaMaterialExtractor.registerDynamicTexture(sprite).textureId();
             int lightEmission = quad.materialInfo().lightEmission();
             for (int vertex = 0; vertex < 4; vertex++) {
                 var position = quad.position(vertex);
@@ -206,7 +208,7 @@ public final class LiveVanillaSectionTraceCapture {
                     SectionTraceSemantics.unknownValues(4)
             );
             SectionRenderTrace.Quad canonical = new SectionRenderTrace.Quad(
-                    layer.ordinal(), voxelTypeId, SectionRenderTrace.UNKNOWN, SectionRenderTrace.UNKNOWN,
+                    layer.ordinal(), voxelTypeId, textureId, SectionRenderTrace.UNKNOWN,
                     positions, normal, localSpriteUv16(atlasUv, sprite), canonicalColors, lightmaps,
                     sourceBlockIndex, faceDirection,
                     tintIndex, shadeFactors, SectionRenderTrace.UNKNOWN, 0,
@@ -757,6 +759,7 @@ public final class LiveVanillaSectionTraceCapture {
                     rawColors[vertex] = argbToAbgr(colors[vertex]);
                 }
                 TextureAtlasSprite sprite = resolveFluidSprite(uv, model);
+                int textureId = VanillaMaterialExtractor.registerDynamicTexture(sprite).textureId();
                 int normal = SectionTraceNormal.fromFixedPositions(fixedPositions);
                 int[] heights = SectionTraceSemantics.fluidHeights(fixedPositions, sourceBlockIndex);
                 int overlay = model.overlayMaterial() != null
@@ -770,7 +773,7 @@ public final class LiveVanillaSectionTraceCapture {
                         fluidFlowX, fluidFlowZ, overlay, heights
                 );
                 SectionRenderTrace.Quad canonical = new SectionRenderTrace.Quad(
-                        layer.ordinal(), voxelTypeId, SectionRenderTrace.UNKNOWN, SectionRenderTrace.UNKNOWN,
+                        layer.ordinal(), voxelTypeId, textureId, SectionRenderTrace.UNKNOWN,
                         fixedPositions, normal, localSpriteUv16(atlasUv, sprite), colors, lightmaps,
                         sourceBlockIndex, SectionRenderTrace.UNKNOWN,
                         SectionRenderTrace.UNKNOWN, shadeFactors, mediumTypeId, mediumAmount,
