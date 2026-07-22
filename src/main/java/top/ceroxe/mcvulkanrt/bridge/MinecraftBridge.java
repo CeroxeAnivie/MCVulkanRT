@@ -9,6 +9,7 @@ import top.ceroxe.mcvulkanrt.bridge.runtime.SceneAssetIdAllocator;
 import top.ceroxe.mcvulkanrt.bridge.runtime.SceneDelta;
 import top.ceroxe.mcvulkanrt.bridge.runtime.SceneDeltaAccumulator;
 import top.ceroxe.mcvulkanrt.bridge.runtime.SceneAssetStagingLedger;
+import top.ceroxe.mcvulkanrt.bridge.runtime.SceneAssetResidencyLedger;
 import top.ceroxe.mcvulkanrt.bridge.runtime.SectionAssetConversion;
 import top.ceroxe.mcvulkanrt.diagnostics.RuntimeProbe;
 import top.ceroxe.mcvulkanrt.renderer.api.RayTracingRenderer;
@@ -32,6 +33,7 @@ public final class MinecraftBridge {
     private final RuntimeProbe runtimeProbe;
     private final SceneDeltaAccumulator pendingScene = new SceneDeltaAccumulator();
     private final SceneAssetStagingLedger stagedAssets = new SceneAssetStagingLedger();
+    private final SceneAssetResidencyLedger residentAssets = new SceneAssetResidencyLedger();
     private final SceneAssetIdAllocator assetIds = new SceneAssetIdAllocator();
     private final CompiledSectionTracker compiledSections = new CompiledSectionTracker(assetIds);
     private final MinecraftMaterialAssetRegistry materialAssets =
@@ -80,7 +82,7 @@ public final class MinecraftBridge {
     public synchronized void observeSceneDelta(SceneDelta delta) {
         SceneDelta filtered = stagedAssets.filter(Objects.requireNonNull(delta, "delta"));
         if (filtered.hasChanges()) {
-            pendingScene.merge(filtered);
+            pendingScene.merge(filtered, residentAssets);
         }
     }
 
@@ -148,6 +150,15 @@ public final class MinecraftBridge {
         return replacements;
     }
 
+    /** Retires exactly the section identities owned by one authoritatively unloaded chunk. */
+    public synchronized int observeChunkRemoved(int chunkX, int chunkZ) {
+        var retirements = compiledSections.retireChunk(chunkX, chunkZ);
+        if (!retirements.isEmpty()) {
+            observeSceneDelta(SectionAssetConversion.retirements(retirements));
+        }
+        return retirements.size();
+    }
+
     /**
      * Publishes the currently coalesced facts on the render-thread transaction boundary.
      *
@@ -163,6 +174,7 @@ public final class MinecraftBridge {
         }
         SceneDeltaAccumulator.PendingBatch pending = pendingScene.snapshotPending();
         long accepted = rendererBridge.apply(pending.delta());
+        residentAssets.accept(pending.delta());
         pendingScene.acknowledge(pending);
         return accepted;
     }
@@ -184,6 +196,7 @@ public final class MinecraftBridge {
         // retryable or an old world's asynchronous work can survive into the next world.
         SceneDeltaAccumulator.PendingBatch pending = pendingScene.snapshotPending();
         long accepted = rendererBridge.apply(pending.delta());
+        residentAssets.accept(pending.delta());
         pendingScene.acknowledge(pending);
         return accepted;
     }
@@ -191,6 +204,7 @@ public final class MinecraftBridge {
     public synchronized void closeRenderer() {
         compiledSections.resetWorld();
         stagedAssets.clear();
+        residentAssets.clear();
         if (rendererBridge == null) {
             pendingScene.drain();
             return;

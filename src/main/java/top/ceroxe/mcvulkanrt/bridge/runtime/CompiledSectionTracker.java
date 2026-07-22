@@ -3,6 +3,8 @@ package top.ceroxe.mcvulkanrt.bridge.runtime;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Owns stable section asset identities and rejects late asynchronous compiler generations.
@@ -73,6 +75,25 @@ public final class CompiledSectionTracker {
         epoch = next(epoch, "world epoch");
     }
 
+    /** Retires every generation owned by one authoritatively unloaded Minecraft chunk column. */
+    public synchronized List<Retirement> retireChunk(int chunkX, int chunkZ) {
+        ArrayList<Retirement> retired = new ArrayList<>();
+        var iterator = entries.entrySet().iterator();
+        while (iterator.hasNext()) {
+            var entry = iterator.next();
+            SectionCoordinate coordinate = entry.getKey();
+            if (coordinate.x != chunkX || coordinate.z != chunkZ) {
+                continue;
+            }
+            Entry value = entry.getValue();
+            iterator.remove();
+            if (value.acceptedGeneration > 0L) {
+                retired.add(new Retirement(coordinate, value.meshId, value.instanceId));
+            }
+        }
+        return List.copyOf(retired);
+    }
+
     public synchronized int trackedSections() {
         return entries.size();
     }
@@ -118,6 +139,15 @@ public final class CompiledSectionTracker {
 
         static Admission stale(SectionCoordinate coordinate) {
             return new Admission(Outcome.STALE, coordinate, -1L, -1L, null);
+        }
+    }
+
+    public record Retirement(SectionCoordinate coordinate, long meshId, long instanceId) {
+        public Retirement {
+            coordinate = Objects.requireNonNull(coordinate, "coordinate");
+            if (meshId < 0L || instanceId < 0L) {
+                throw new IllegalArgumentException("retired asset ids must not be negative");
+            }
         }
     }
 

@@ -2319,6 +2319,7 @@ class RenderObservationRuntime {
         }
         CompactSectionRenderRegion.forgetChunk(pos);
         ChunkKey chunkKey = new ChunkKey(pos.x(), pos.z());
+        RendererClientLifecycle.removeChunk(pos.x(), pos.z());
         PENDING_CHUNK_REPLACEMENTS.discard(chunkKey);
         PENDING_RESIDENT_CHUNK_REPLACEMENTS.discard(chunkKey);
         PENDING_UNCLASSIFIED_CHUNK_REPLACEMENTS.discard(chunkKey);
