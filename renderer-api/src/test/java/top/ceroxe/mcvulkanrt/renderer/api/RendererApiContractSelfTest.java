@@ -41,6 +41,14 @@ public final class RendererApiContractSelfTest {
                 "legacy frame construction must select the neutral lightmap");
         require(request.fog() == DistanceFogState.disabled(),
                 "legacy frame construction must select disabled distance fog");
+        require(request.textureSampling().equals(TextureSamplingState.pixelStable()),
+                "legacy frame construction must select pixel-stable texture minification");
+        require(TextureSamplingState.anisotropic(16).maxAnisotropy() == 16,
+                "supported anisotropic sampling level changed");
+        expect(IllegalArgumentException.class, () -> TextureSamplingState.anisotropic(17));
+        expect(IllegalArgumentException.class, () -> new TextureSamplingState(
+                TextureSamplingState.MinificationMode.PIXEL_STABLE, 2
+        ));
         int[] lightmapTexels = new int[LightmapState.ENTRY_COUNT];
         lightmapTexels[0] = 0xff33_2211;
         LightmapState lightmap = new LightmapState(4L, lightmapTexels);

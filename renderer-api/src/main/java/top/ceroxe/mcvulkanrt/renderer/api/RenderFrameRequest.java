@@ -9,7 +9,8 @@ public record RenderFrameRequest(
         CameraState camera,
         EnvironmentState environment,
         LightmapState lightmap,
-        DistanceFogState fog
+        DistanceFogState fog,
+        TextureSamplingState textureSampling
 ) {
     public RenderFrameRequest(
             long sequence,
@@ -21,7 +22,8 @@ public record RenderFrameRequest(
     ) {
         this(
                 sequence, minimumSceneRevision, width, height, camera, environment,
-                LightmapState.fullIntensity(), DistanceFogState.disabled()
+                LightmapState.fullIntensity(), DistanceFogState.disabled(),
+                TextureSamplingState.pixelStable()
         );
     }
 
@@ -36,7 +38,23 @@ public record RenderFrameRequest(
     ) {
         this(
                 sequence, minimumSceneRevision, width, height, camera, environment,
-                lightmap, DistanceFogState.disabled()
+                lightmap, DistanceFogState.disabled(), TextureSamplingState.pixelStable()
+        );
+    }
+
+    public RenderFrameRequest(
+            long sequence,
+            long minimumSceneRevision,
+            int width,
+            int height,
+            CameraState camera,
+            EnvironmentState environment,
+            LightmapState lightmap,
+            DistanceFogState fog
+    ) {
+        this(
+                sequence, minimumSceneRevision, width, height, camera, environment,
+                lightmap, fog, TextureSamplingState.pixelStable()
         );
     }
 
@@ -55,5 +73,6 @@ public record RenderFrameRequest(
         environment = java.util.Objects.requireNonNull(environment, "environment");
         lightmap = java.util.Objects.requireNonNull(lightmap, "lightmap");
         fog = java.util.Objects.requireNonNull(fog, "fog");
+        textureSampling = java.util.Objects.requireNonNull(textureSampling, "textureSampling");
     }
 }

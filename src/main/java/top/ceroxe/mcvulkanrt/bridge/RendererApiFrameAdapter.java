@@ -7,6 +7,7 @@ import top.ceroxe.mcvulkanrt.renderer.api.CameraState;
 import top.ceroxe.mcvulkanrt.renderer.api.EnvironmentState;
 import top.ceroxe.mcvulkanrt.renderer.api.DistanceFogState;
 import top.ceroxe.mcvulkanrt.renderer.api.LightmapState;
+import top.ceroxe.mcvulkanrt.renderer.api.TextureSamplingState;
 
 import java.util.Objects;
 
@@ -27,7 +28,16 @@ final class RendererApiFrameAdapter {
             LightmapState lightmap,
             DistanceFogState fog
     ) {
-        if (frame == null || !frame.valid() || lightmap == null || fog == null) {
+        return adapt(frame, lightmap, fog, TextureSamplingState.pixelStable());
+    }
+
+    static FrameFacts adapt(
+            RendererFrameState frame,
+            LightmapState lightmap,
+            DistanceFogState fog,
+            TextureSamplingState textureSampling
+    ) {
+        if (frame == null || !frame.valid() || lightmap == null || fog == null || textureSampling == null) {
             return null;
         }
         CameraRayMath.RayScale rayScale;
@@ -50,7 +60,8 @@ final class RendererApiFrameAdapter {
         // facts are explicit here until the separate Vanilla fog/medium contract is complete.
         return new FrameFacts(
                 frame.targetWidth(), frame.targetHeight(), camera, EnvironmentState.neutral(),
-                Objects.requireNonNull(lightmap, "lightmap"), Objects.requireNonNull(fog, "fog")
+                Objects.requireNonNull(lightmap, "lightmap"), Objects.requireNonNull(fog, "fog"),
+                Objects.requireNonNull(textureSampling, "textureSampling")
         );
     }
 }

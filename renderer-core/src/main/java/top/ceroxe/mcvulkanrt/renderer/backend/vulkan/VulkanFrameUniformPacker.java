@@ -75,6 +75,10 @@ final class VulkanFrameUniformPacker {
         putFloat(words, VulkanGpuSceneAbi.FRAME_FOG_SPHERICAL_END_WORD, fog.sphericalEnd());
         putFloat(words, VulkanGpuSceneAbi.FRAME_FOG_CYLINDRICAL_START_WORD, fog.cylindricalStart());
         putFloat(words, VulkanGpuSceneAbi.FRAME_FOG_CYLINDRICAL_END_WORD, fog.cylindricalEnd());
+        putInt(words, VulkanGpuSceneAbi.FRAME_TEXTURE_MINIFICATION_MODE_WORD,
+                frame.textureSampling().minificationMode().ordinal());
+        putInt(words, VulkanGpuSceneAbi.FRAME_MAX_ANISOTROPY_WORD,
+                frame.textureSampling().maxAnisotropy());
         java.nio.IntBuffer lightmap = frame.lightmap().texelsRgba8();
         if (lightmap.remaining() != LightmapState.ENTRY_COUNT) {
             throw new IllegalStateException("validated frame lightmap changed entry count");
