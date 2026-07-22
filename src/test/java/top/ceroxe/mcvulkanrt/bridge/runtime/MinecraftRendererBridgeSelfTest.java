@@ -21,6 +21,7 @@ public final class MinecraftRendererBridgeSelfTest {
         publishesOnlyAcceptedDenseGenerations();
         resetsWorldWithoutReusingRevision();
         coalescesFactBatchesDeterministically();
+        retainsMutationsArrivingDuringAcknowledgement();
         publishesOnlyAfterExplicitDrain();
         preservesStateAcrossRecoverableBackpressure();
         preservesPendingFactBatchAcrossBackpressure();
@@ -102,6 +103,30 @@ public final class MinecraftRendererBridgeSelfTest {
             require(bridge.apply(batch) == 0L, "reset batch must publish as the first generation");
             require(renderer.lastTransaction.reset(), "drained reset batch must preserve reset semantics");
         }
+    }
+
+    private static void retainsMutationsArrivingDuringAcknowledgement() {
+        SceneDeltaAccumulator accumulator = new SceneDeltaAccumulator();
+        accumulator.upsert(light(1.0));
+        SceneDeltaAccumulator.PendingBatch first = accumulator.snapshotPending();
+
+        // This models a worker replacing the same section/entity while the render thread is
+        // submitting the earlier snapshot. Selective acknowledgement must retire only the value
+        // that was actually accepted, never the newer replacement.
+        accumulator.upsert(light(2.0));
+        accumulator.acknowledge(first);
+        SceneDelta pending = accumulator.snapshot();
+        require(pending.upserts().lights().size() == 1, "replacement arriving during submit was lost");
+        require(pending.upserts().lights().get(0).x() == 2.0,
+                "acknowledgement retired a newer value for the same stable identity");
+    }
+
+    private static top.ceroxe.mcvulkanrt.renderer.api.SceneLight light(double x) {
+        return new top.ceroxe.mcvulkanrt.renderer.api.SceneLight(
+                17L, top.ceroxe.mcvulkanrt.renderer.api.SceneLight.Type.POINT,
+                x, 2.0, 3.0, 0.0F, 0.0F, 0.0F,
+                1.0F, 0.5F, 0.25F, 4.0F, 8.0F, 0.0F, 0.0F, true
+        );
     }
 
     private static void tracksExactFrameAndLeaseLifetime() {

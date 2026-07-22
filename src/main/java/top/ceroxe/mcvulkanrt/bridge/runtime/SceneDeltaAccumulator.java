@@ -37,7 +37,8 @@ public final class SceneDeltaAccumulator {
     private final Set<Long> removedInstances = new HashSet<>();
     private final Set<Long> removedLights = new HashSet<>();
     private boolean reset;
-    private long mutationGeneration;
+    /* Generation zero is reserved for the never-mutated state; every snapshot is valid. */
+    private long mutationGeneration = 1L;
     private long resetGeneration;
 
     public synchronized void reset() {
