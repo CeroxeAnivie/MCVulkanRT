@@ -5,6 +5,7 @@ import top.ceroxe.mcvulkanrt.bridge.material.MinecraftMaterialAssetRegistry;
 import top.ceroxe.mcvulkanrt.bridge.runtime.MinecraftRendererBridge;
 import top.ceroxe.mcvulkanrt.bridge.runtime.CompiledSectionFacts;
 import top.ceroxe.mcvulkanrt.bridge.runtime.CompiledSectionTracker;
+import top.ceroxe.mcvulkanrt.bridge.runtime.FrameFacts;
 import top.ceroxe.mcvulkanrt.bridge.runtime.SceneAssetIdAllocator;
 import top.ceroxe.mcvulkanrt.bridge.runtime.SceneDelta;
 import top.ceroxe.mcvulkanrt.bridge.runtime.SceneDeltaAccumulator;
@@ -41,6 +42,7 @@ public final class MinecraftBridge {
     private final MinecraftCompiledSectionDecoder sectionDecoder =
             new MinecraftCompiledSectionDecoder(materialAssets);
     private MinecraftRendererBridge rendererBridge;
+    private FrameFacts pendingFrame;
 
     public MinecraftBridge(Path configDir, RuntimeProbe runtimeProbe) {
         this.configDir = Objects.requireNonNull(configDir, "configDir");
@@ -84,6 +86,11 @@ public final class MinecraftBridge {
         if (filtered.hasChanges()) {
             pendingScene.merge(filtered, residentAssets);
         }
+    }
+
+    /** Replaces an unsubmitted camera frame without consuming renderer ordering. */
+    public synchronized void observeFrame(FrameFacts frame) {
+        pendingFrame = Objects.requireNonNull(frame, "frame");
     }
 
     /** Reserves the only generation that a scheduled Minecraft section compiler may publish. */
@@ -167,6 +174,7 @@ public final class MinecraftBridge {
         compiledSections.resetWorld();
         stagedAssets.clear();
         pendingScene.reset();
+        pendingFrame = null;
     }
 
     /**
@@ -187,6 +195,23 @@ public final class MinecraftBridge {
         residentAssets.accept(pending.delta());
         pendingScene.acknowledge(pending);
         return accepted;
+    }
+
+    /**
+     * Submits the newest complete frame only after a scene generation has been accepted.
+     * Backpressure leaves the exact immutable value pending for the next render boundary.
+     */
+    public synchronized long publishPendingFrame() {
+        if (pendingFrame == null || rendererBridge == null
+                || rendererBridge.snapshot().acceptedSceneRevision() < 0L) {
+            return -1L;
+        }
+        FrameFacts submitted = pendingFrame;
+        long sequence = rendererBridge.submit(submitted);
+        if (pendingFrame == submitted) {
+            pendingFrame = null;
+        }
+        return sequence;
     }
 
     /**
@@ -213,6 +238,7 @@ public final class MinecraftBridge {
         compiledSections.resetWorld();
         stagedAssets.clear();
         residentAssets.clear();
+        pendingFrame = null;
         if (rendererBridge == null) {
             pendingScene.drain();
             return;

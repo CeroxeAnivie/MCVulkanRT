@@ -31,6 +31,7 @@ final class VulkanGpuSceneMemory {
     private final VulkanRangeArena<MeshAsset> tangents = new VulkanRangeArena<>(MeshAsset::id);
     private final VulkanRangeArena<MeshAsset> textureCoordinates = new VulkanRangeArena<>(MeshAsset::id);
     private final VulkanRangeArena<MeshAsset> colors = new VulkanRangeArena<>(MeshAsset::id);
+    private final VulkanRangeArena<MeshAsset> lightmapCoordinates = new VulkanRangeArena<>(MeshAsset::id);
     private final VulkanRangeArena<MeshAsset> indices = new VulkanRangeArena<>(MeshAsset::id);
     private final VulkanRangeArena<MeshAsset> triangleMaterialSlots = new VulkanRangeArena<>(MeshAsset::id);
 
@@ -69,6 +70,11 @@ final class VulkanGpuSceneMemory {
                 mesh -> mesh.vertexColorsRgba8().hasRemaining(),
                 mesh -> intBytes(mesh.vertexColorsRgba8().remaining())
         );
+        VulkanRangeArena.Prepared<MeshAsset> preparedLightmapCoordinates = optionalMeshArena(
+                lightmapCoordinates, changes, meshWrites, removedMeshes,
+                mesh -> mesh.lightmapCoordinates().hasRemaining(),
+                mesh -> floatBytes(mesh.lightmapCoordinates().remaining())
+        );
         VulkanRangeArena.Prepared<MeshAsset> preparedIndices = indices.prepare(
                 changes.revision(), changes.reset(),
                 requests(meshWrites, mesh -> intBytes(mesh.triangleIndices().remaining()), GEOMETRY_ALIGNMENT),
@@ -95,6 +101,7 @@ final class VulkanGpuSceneMemory {
                     optionalOffset(preparedTangents, mesh.id()),
                     optionalOffset(preparedTextureCoordinates, mesh.id()),
                     optionalOffset(preparedColors, mesh.id()),
+                    optionalOffset(preparedLightmapCoordinates, mesh.id()),
                     offset(preparedIndices, mesh.id()),
                     offset(preparedMaterialSlots, mesh.id())
             )));
@@ -102,7 +109,8 @@ final class VulkanGpuSceneMemory {
         return new Prepared(
                 this, changes.revision(),
                 preparedTexturePixels, preparedPositions, preparedNormals, preparedTangents,
-                preparedTextureCoordinates, preparedColors, preparedIndices, preparedMaterialSlots,
+                preparedTextureCoordinates, preparedColors, preparedLightmapCoordinates,
+                preparedIndices, preparedMaterialSlots,
                 List.copyOf(textureUploads), List.copyOf(meshUploads)
         );
     }
@@ -115,6 +123,7 @@ final class VulkanGpuSceneMemory {
         tangents.validate(checked.tangents, retireAfterEpoch);
         textureCoordinates.validate(checked.textureCoordinates, retireAfterEpoch);
         colors.validate(checked.colors, retireAfterEpoch);
+        lightmapCoordinates.validate(checked.lightmapCoordinates, retireAfterEpoch);
         indices.validate(checked.indices, retireAfterEpoch);
         triangleMaterialSlots.validate(checked.triangleMaterialSlots, retireAfterEpoch);
     }
@@ -133,6 +142,7 @@ final class VulkanGpuSceneMemory {
         tangents.commitValidated(checked.tangents, retireAfterEpoch);
         textureCoordinates.commitValidated(checked.textureCoordinates, retireAfterEpoch);
         colors.commitValidated(checked.colors, retireAfterEpoch);
+        lightmapCoordinates.commitValidated(checked.lightmapCoordinates, retireAfterEpoch);
         indices.commitValidated(checked.indices, retireAfterEpoch);
         triangleMaterialSlots.commitValidated(checked.triangleMaterialSlots, retireAfterEpoch);
         checked.committed = true;
@@ -146,6 +156,7 @@ final class VulkanGpuSceneMemory {
         tangents.releaseThrough(completedEpoch);
         textureCoordinates.releaseThrough(completedEpoch);
         colors.releaseThrough(completedEpoch);
+        lightmapCoordinates.releaseThrough(completedEpoch);
         indices.releaseThrough(completedEpoch);
         triangleMaterialSlots.releaseThrough(completedEpoch);
         return state();
@@ -154,7 +165,8 @@ final class VulkanGpuSceneMemory {
     synchronized State state() {
         return new State(
                 texturePixels.state(), positions.state(), normals.state(), tangents.state(),
-                textureCoordinates.state(), colors.state(), indices.state(), triangleMaterialSlots.state()
+                textureCoordinates.state(), colors.state(), lightmapCoordinates.state(),
+                indices.state(), triangleMaterialSlots.state()
         );
     }
 
@@ -172,6 +184,7 @@ final class VulkanGpuSceneMemory {
                 currentOptionalOffset(tangents, meshIdentity),
                 currentOptionalOffset(textureCoordinates, meshIdentity),
                 currentOptionalOffset(colors, meshIdentity),
+                currentOptionalOffset(lightmapCoordinates, meshIdentity),
                 index.offsetBytes(),
                 materialSlots.offsetBytes()
         );
@@ -290,6 +303,7 @@ final class VulkanGpuSceneMemory {
             VulkanRangeArena.State tangents,
             VulkanRangeArena.State textureCoordinates,
             VulkanRangeArena.State colors,
+            VulkanRangeArena.State lightmapCoordinates,
             VulkanRangeArena.State indices,
             VulkanRangeArena.State triangleMaterialSlots
     ) {
@@ -300,6 +314,7 @@ final class VulkanGpuSceneMemory {
             tangents = Objects.requireNonNull(tangents, "tangents");
             textureCoordinates = Objects.requireNonNull(textureCoordinates, "textureCoordinates");
             colors = Objects.requireNonNull(colors, "colors");
+            lightmapCoordinates = Objects.requireNonNull(lightmapCoordinates, "lightmapCoordinates");
             indices = Objects.requireNonNull(indices, "indices");
             triangleMaterialSlots = Objects.requireNonNull(triangleMaterialSlots, "triangleMaterialSlots");
         }
@@ -314,6 +329,7 @@ final class VulkanGpuSceneMemory {
         private final VulkanRangeArena.Prepared<MeshAsset> tangents;
         private final VulkanRangeArena.Prepared<MeshAsset> textureCoordinates;
         private final VulkanRangeArena.Prepared<MeshAsset> colors;
+        private final VulkanRangeArena.Prepared<MeshAsset> lightmapCoordinates;
         private final VulkanRangeArena.Prepared<MeshAsset> indices;
         private final VulkanRangeArena.Prepared<MeshAsset> triangleMaterialSlots;
         private final List<TextureUpload> textureUploads;
@@ -328,6 +344,7 @@ final class VulkanGpuSceneMemory {
                 VulkanRangeArena.Prepared<MeshAsset> tangents,
                 VulkanRangeArena.Prepared<MeshAsset> textureCoordinates,
                 VulkanRangeArena.Prepared<MeshAsset> colors,
+                VulkanRangeArena.Prepared<MeshAsset> lightmapCoordinates,
                 VulkanRangeArena.Prepared<MeshAsset> indices,
                 VulkanRangeArena.Prepared<MeshAsset> triangleMaterialSlots,
                 List<TextureUpload> textureUploads,
@@ -341,6 +358,7 @@ final class VulkanGpuSceneMemory {
             this.tangents = tangents;
             this.textureCoordinates = textureCoordinates;
             this.colors = colors;
+            this.lightmapCoordinates = lightmapCoordinates;
             this.indices = indices;
             this.triangleMaterialSlots = triangleMaterialSlots;
             this.textureUploads = textureUploads;

@@ -26,6 +26,8 @@ layout(set = 0, binding = GPU_SCENE_BINDING_TEXCOORDS, std430)
 readonly buffer GsTexcoordWords { uint words[]; } gsTexcoords;
 layout(set = 0, binding = GPU_SCENE_BINDING_COLORS, std430)
 readonly buffer GsColorWords { uint words[]; } gsColors;
+layout(set = 0, binding = GPU_SCENE_BINDING_LIGHTMAP_COORDINATES, std430)
+readonly buffer GsLightmapCoordinateWords { uint words[]; } gsLightmapCoordinates;
 layout(set = 0, binding = GPU_SCENE_BINDING_INDICES, std430)
 readonly buffer GsIndexWords { uint words[]; } gsIndices;
 layout(set = 0, binding = GPU_SCENE_BINDING_TRIANGLE_MATERIAL_SLOTS, std430)
@@ -187,6 +189,18 @@ vec4 gsVertexColor(uint meshBase, uint vertex)
     return gsUnpackRgba8(gsColors.words[base]);
 }
 
+vec2 gsLightmapCoordinate(uint meshBase, uint vertex)
+{
+    uint base = gsWordIndex(gsRecordOffset(
+        meshBase,
+        GPU_SCENE_MESH_LIGHTMAP_COORDINATE_OFFSET_WORD
+    )) + vertex * 2u;
+    return vec2(
+        uintBitsToFloat(gsLightmapCoordinates.words[base]),
+        uintBitsToFloat(gsLightmapCoordinates.words[base + 1u])
+    );
+}
+
 int gsAddressIndex(int index, int extent, uint addressMode)
 {
     if (addressMode == GPU_SCENE_ADDRESS_REPEAT) {
@@ -257,6 +271,40 @@ vec4 gsTriangleColor(uint meshBase, uvec3 indices, vec3 barycentrics)
     return gsVertexColor(meshBase, indices.x) * barycentrics.x
         + gsVertexColor(meshBase, indices.y) * barycentrics.y
         + gsVertexColor(meshBase, indices.z) * barycentrics.z;
+}
+
+vec4 gsSampleLightmap(vec2 uv)
+{
+    vec2 position = clamp(uv, vec2(0.0), vec2(1.0)) * 15.0;
+    uvec2 lower = uvec2(floor(position));
+    uvec2 upper = min(lower + uvec2(1u), uvec2(15u));
+    vec2 fraction = fract(position);
+    uint i00 = GPU_SCENE_FRAME_LIGHTMAP_WORD + lower.x * 16u + lower.y;
+    uint i10 = GPU_SCENE_FRAME_LIGHTMAP_WORD + upper.x * 16u + lower.y;
+    uint i01 = GPU_SCENE_FRAME_LIGHTMAP_WORD + lower.x * 16u + upper.y;
+    uint i11 = GPU_SCENE_FRAME_LIGHTMAP_WORD + upper.x * 16u + upper.y;
+    vec4 c00 = gsUnpackRgba8(gsFrame.words[i00]);
+    vec4 c10 = gsUnpackRgba8(gsFrame.words[i10]);
+    vec4 c01 = gsUnpackRgba8(gsFrame.words[i01]);
+    vec4 c11 = gsUnpackRgba8(gsFrame.words[i11]);
+    return mix(mix(c00, c10, fraction.x), mix(c01, c11, fraction.x), fraction.y);
+}
+
+vec4 gsTriangleLightmapModulatedColor(uint meshBase, uvec3 indices, vec3 barycentrics)
+{
+    if (!gsOptionalOffsetPresent(
+            meshBase,
+            GPU_SCENE_MESH_LIGHTMAP_COORDINATE_OFFSET_WORD
+    )) return gsTriangleColor(meshBase, indices, barycentrics);
+    // Match terrain.vsh: each vertex samples UV2 and multiplies Color before the rasterizer
+    // interpolates the product. Interpolating UV2 first changes smooth-AO gradients.
+    vec4 c0 = gsVertexColor(meshBase, indices.x)
+        * gsSampleLightmap(gsLightmapCoordinate(meshBase, indices.x));
+    vec4 c1 = gsVertexColor(meshBase, indices.y)
+        * gsSampleLightmap(gsLightmapCoordinate(meshBase, indices.y));
+    vec4 c2 = gsVertexColor(meshBase, indices.z)
+        * gsSampleLightmap(gsLightmapCoordinate(meshBase, indices.z));
+    return c0 * barycentrics.x + c1 * barycentrics.y + c2 * barycentrics.z;
 }
 
 #endif

@@ -290,6 +290,7 @@ class RenderObservationRuntime {
 
     private static void resetObservedWorld(String lifecycleEdge) {
         FRAME_STATE.reset();
+        FRAME_ENVIRONMENT.reset();
         VISIBLE_SECTION_TARGET.set(ExtractionTarget.empty());
         VISIBLE_RAY_GEOMETRY_BUILDER.reset(16);
         VISIBLE_DRAWABLE_MEMBERSHIP.clear();
@@ -747,6 +748,10 @@ class RenderObservationRuntime {
     ) {
         refreshResidentChunkWindow(frameState);
         logCameraProbe(frameState, cameraRenderState, levelModelViewMatrix);
+        var frameFacts = RendererApiFrameAdapter.adapt(frameState, FRAME_ENVIRONMENT.latestLightmap());
+        if (frameFacts != null) {
+            RendererClientLifecycle.observeFrame(frameFacts);
+        }
     }
 
     public static String visibleSections(Iterable<SectionRenderDispatcher.RenderSection> visibleSections) {

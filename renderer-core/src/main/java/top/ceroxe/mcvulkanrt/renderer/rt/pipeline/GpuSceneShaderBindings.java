@@ -20,12 +20,13 @@ public final class GpuSceneShaderBindings {
     public static final int TANGENTS = 9;
     public static final int TEXTURE_COORDINATES = 10;
     public static final int COLORS = 11;
-    public static final int INDICES = 12;
-    public static final int TRIANGLE_MATERIAL_SLOTS = 13;
-    public static final int INSTANCE_RECORDS = 14;
-    public static final int LIGHT_RECORDS = 15;
-    public static final int COUNT = 16;
-    public static final int STORAGE_BUFFER_COUNT = 14;
+    public static final int LIGHTMAP_COORDINATES = 12;
+    public static final int INDICES = 13;
+    public static final int TRIANGLE_MATERIAL_SLOTS = 14;
+    public static final int INSTANCE_RECORDS = 15;
+    public static final int LIGHT_RECORDS = 16;
+    public static final int COUNT = 17;
+    public static final int STORAGE_BUFFER_COUNT = 15;
 
     private GpuSceneShaderBindings() {
     }

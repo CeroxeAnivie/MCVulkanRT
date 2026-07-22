@@ -36,9 +36,15 @@ public final class VulkanFrameUniformPackerSelfTest {
         require(longInteger(words, VulkanGpuSceneAbi.FRAME_SCENE_REVISION_WORD) == 0x1_0000_0005L,
                 "64-bit scene revision was truncated");
         for (int word = VulkanGpuSceneAbi.FRAME_SCENE_REVISION_WORD + 2;
-             word < VulkanGpuSceneAbi.FRAME_UNIFORM_WORDS;
+             word < VulkanGpuSceneAbi.FRAME_LIGHTMAP_WORD;
              word++) {
             require(integer(words, word) == 0, "reserved frame word was not deterministically zero: " + word);
+        }
+        for (int word = VulkanGpuSceneAbi.FRAME_LIGHTMAP_WORD;
+             word < VulkanGpuSceneAbi.FRAME_UNIFORM_WORDS;
+             word++) {
+            require(integer(words, word) == 0xffff_ffff,
+                    "default frame lightmap must remain full intensity: " + word);
         }
         expect(IllegalArgumentException.class, () -> VulkanFrameUniformPacker.pack(frame, -1, 9L));
         expect(IllegalArgumentException.class, () -> VulkanFrameUniformPacker.pack(frame, 0, 6L));

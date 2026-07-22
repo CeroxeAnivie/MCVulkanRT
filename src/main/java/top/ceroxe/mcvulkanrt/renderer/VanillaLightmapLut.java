@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
+import top.ceroxe.mcvulkanrt.renderer.api.LightmapState;
+
 import java.util.Arrays;
 import java.util.Objects;
 
@@ -54,6 +56,11 @@ public final class VanillaLightmapLut {
      */
     public LightmapPayload toPayload() {
         return new LightmapPayload(state.revision(), packedRgba8);
+    }
+
+    /** Publishes the baked table through the renderer-neutral frame contract. */
+    public LightmapState toFrameLightmap() {
+        return new LightmapState(state.revision(), packedRgba8);
     }
 
     public void writePackedUvec4Records(IntQuadSink sink) {

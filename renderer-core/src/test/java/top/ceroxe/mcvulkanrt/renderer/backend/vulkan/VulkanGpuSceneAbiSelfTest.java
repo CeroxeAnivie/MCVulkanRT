@@ -53,7 +53,8 @@ public final class VulkanGpuSceneAbiSelfTest {
         MaterialAsset material = new MaterialAsset(
                 20L, MaterialAsset.BlendMode.MASKED, 0xff443322,
                 10L, -1L, 11L, -1L, 0xff010203,
-                2.0F, 0.25F, 0.75F, 0.5F, 0.0F, 1.45F, true
+                2.0F, 0.25F, 0.75F, 0.5F, 0.0F, 1.45F, true,
+                MaterialAsset.ShadingModel.LIGHTMAP_MODULATED
         );
         int[] materialRecord = VulkanGpuSceneAbi.packMaterial(material, id -> switch ((int) id) {
             case 10 -> 3;
@@ -68,16 +69,20 @@ public final class VulkanGpuSceneAbiSelfTest {
         require(Float.intBitsToFloat(materialRecord[9]) == 0.75F
                         && Float.intBitsToFloat(materialRecord[12]) == 1.45F,
                 "material PBR scalars changed during packing");
+        require(((materialRecord[0] >> VulkanGpuSceneAbi.SHADING_MODEL_SHIFT)
+                        & VulkanGpuSceneAbi.SHADING_MODEL_MASK)
+                        == MaterialAsset.ShadingModel.LIGHTMAP_MODULATED.ordinal(),
+                "material shading model was not encoded into GPU flags");
     }
 
     private static void packsGeometryAndInstanceReferences() {
         MeshAsset mesh = triangle();
         VulkanGpuSceneAbi.GeometryPlacement placement = new VulkanGpuSceneAbi.GeometryPlacement(
-                0L, -1L, -1L, -1L, -1L, 36L, 48L
+                0L, -1L, -1L, -1L, -1L, -1L, 36L, 48L
         );
         int[] meshRecord = VulkanGpuSceneAbi.packMesh(mesh, placement);
         require(meshRecord.length == VulkanGpuSceneAbi.MESH_RECORD_WORDS
-                        && meshRecord[14] == 3 && meshRecord[15] == 1,
+                        && meshRecord[16] == 3 && meshRecord[17] == 1,
                 "mesh descriptor lost geometry counts");
         require(meshRecord[2] == -1 && meshRecord[3] == -1,
                 "absent geometry stream did not retain the canonical 64-bit sentinel");
@@ -118,7 +123,9 @@ public final class VulkanGpuSceneAbiSelfTest {
         );
         expect(IllegalArgumentException.class, () -> VulkanGpuSceneAbi.packMaterial(unresolved, ignored -> -1));
         expect(IllegalArgumentException.class, () -> VulkanGpuSceneAbi.packMesh(
-                triangle(), new VulkanGpuSceneAbi.GeometryPlacement(0L, 64L, -1L, -1L, -1L, 36L, 48L)
+                triangle(), new VulkanGpuSceneAbi.GeometryPlacement(
+                        0L, 64L, -1L, -1L, -1L, -1L, 36L, 48L
+                )
         ));
         require(VulkanGpuSceneAbi.recordByteOffset(16_384, VulkanGpuSceneAbi.MATERIAL_RECORD_WORDS)
                         == 1_048_576L,

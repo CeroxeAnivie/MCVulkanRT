@@ -26,6 +26,7 @@ public record CompiledSectionFacts(
         float[] normals,
         float[] tangents,
         float[] textureCoordinates,
+        float[] lightmapCoordinates,
         int[] vertexColorsRgba8,
         int[] indices,
         long[] triangleMaterialIds,
@@ -40,6 +41,7 @@ public record CompiledSectionFacts(
         normals = copy(normals, "normals");
         tangents = copy(tangents, "tangents");
         textureCoordinates = copy(textureCoordinates, "textureCoordinates");
+        lightmapCoordinates = copy(lightmapCoordinates, "lightmapCoordinates");
         vertexColorsRgba8 = copy(vertexColorsRgba8, "vertexColorsRgba8");
         indices = copy(indices, "indices");
         triangleMaterialIds = copy(triangleMaterialIds, "triangleMaterialIds");
@@ -67,6 +69,9 @@ public record CompiledSectionFacts(
         if (positions.length != 0 && textureCoordinates.length != vertexCount * 2) {
             throw new IllegalArgumentException("complete geometry requires uv coordinates per vertex");
         }
+        if (positions.length != 0 && lightmapCoordinates.length != vertexCount * 2) {
+            throw new IllegalArgumentException("complete geometry requires lightmap coordinates per vertex");
+        }
         if (positions.length != 0 && vertexColorsRgba8.length != vertexCount) {
             throw new IllegalArgumentException("complete geometry requires one color per vertex");
         }
@@ -78,6 +83,7 @@ public record CompiledSectionFacts(
         requireFinite(normals, "normals");
         requireFinite(tangents, "tangents");
         requireFinite(textureCoordinates, "textureCoordinates");
+        requireFinite(lightmapCoordinates, "lightmapCoordinates");
         for (int index : indices) {
             if (index < 0 || index >= vertexCount) {
                 throw new IllegalArgumentException("triangle index outside vertex range: " + index);
@@ -136,6 +142,9 @@ public record CompiledSectionFacts(
 
     @Override
     public float[] textureCoordinates() { return textureCoordinates.clone(); }
+
+    @Override
+    public float[] lightmapCoordinates() { return lightmapCoordinates.clone(); }
 
     @Override
     public int[] vertexColorsRgba8() { return vertexColorsRgba8.clone(); }

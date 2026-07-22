@@ -5,6 +5,7 @@ import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractor;
 import top.ceroxe.mcvulkanrt.bridge.runtime.CompiledSectionTracker;
 import top.ceroxe.mcvulkanrt.bridge.runtime.ResourceReloadTracker;
+import top.ceroxe.mcvulkanrt.bridge.runtime.FrameFacts;
 import top.ceroxe.mcvulkanrt.renderer.presentation.wsi.VulkanSurfaceFrameTransaction;
 import top.ceroxe.mcvulkanrt.renderer.api.SubmissionRejectedException;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionRenderTrace;
@@ -115,6 +116,17 @@ public final class RendererClientLifecycle {
         return bridge == null ? 0 : bridge.observeChunkRemoved(chunkX, chunkZ);
     }
 
+    /** Stages a complete immutable frame without opening the provider or consuming a sequence. */
+    public static void observeFrame(FrameFacts frame) {
+        MinecraftBridge bridge;
+        synchronized (RendererClientLifecycle.class) {
+            bridge = installedBridge;
+        }
+        if (bridge != null) {
+            bridge.observeFrame(Objects.requireNonNull(frame, "frame"));
+        }
+    }
+
     /** Observes Minecraft's returned future without running renderer work on its completion thread. */
     public static void observeResourceReload(CompletableFuture<Void> reload) {
         RESOURCE_RELOADS.observe(Objects.requireNonNull(reload, "reload"));
@@ -152,6 +164,18 @@ public final class RendererClientLifecycle {
             // -1 is the explicit no-provider/no-publication sentinel. Do not report a successful
             // frame publication when the client has not produced any scene facts yet.
             return installedBridge.publishPendingScene() >= 0L;
+        } catch (SubmissionRejectedException backpressure) {
+            return false;
+        }
+    }
+
+    /** Submits only after the adjacent scene publication succeeded at the same CFR boundary. */
+    public static synchronized boolean publishPendingFrame() {
+        if (installedBridge == null) {
+            return false;
+        }
+        try {
+            return installedBridge.publishPendingFrame() >= 0L;
         } catch (SubmissionRejectedException backpressure) {
             return false;
         }

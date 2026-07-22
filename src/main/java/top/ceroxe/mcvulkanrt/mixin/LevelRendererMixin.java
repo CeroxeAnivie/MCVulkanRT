@@ -212,7 +212,9 @@ public abstract class LevelRendererMixin {
         RenderObservationHooks.prepareRtTerrainFrame(optionsRenderState.renderDistance);
         // CFR's submitFeatures/prepare terrain boundary is the sole scene publication point.
         // Hooks only accumulate immutable facts; this call assigns the next renderer revision.
-        RendererClientLifecycle.publishPendingScene();
+        if (RendererClientLifecycle.publishPendingScene()) {
+            RendererClientLifecycle.publishPendingFrame();
+        }
         LevelRendererStageTiming.transition(LevelRendererStageTiming.Stage.TRY_RT_REPLACEMENT);
         RenderObservationHooks.WorldPassDecision worldPassDecision =
                 RenderObservationHooks.decideWorldPassBeforeVanillaFrameGraph(gameRenderer.mainRenderTarget());
