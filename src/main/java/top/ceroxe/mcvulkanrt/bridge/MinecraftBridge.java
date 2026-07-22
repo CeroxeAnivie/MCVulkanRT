@@ -1,7 +1,12 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
 import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractor;
+import top.ceroxe.mcvulkanrt.bridge.runtime.MinecraftRendererBridge;
 import top.ceroxe.mcvulkanrt.diagnostics.RuntimeProbe;
+import top.ceroxe.mcvulkanrt.renderer.api.RayTracingRenderer;
+import top.ceroxe.mcvulkanrt.renderer.api.RayTracingRendererConfig;
+import top.ceroxe.mcvulkanrt.renderer.api.RendererBootstrap;
+import top.ceroxe.mcvulkanrt.renderer.api.SceneTransaction;
 
 import java.nio.file.Path;
 import java.util.Objects;
@@ -16,6 +21,7 @@ import java.util.Objects;
 public final class MinecraftBridge {
     private final Path configDir;
     private final RuntimeProbe runtimeProbe;
+    private MinecraftRendererBridge rendererBridge;
 
     public MinecraftBridge(Path configDir, RuntimeProbe runtimeProbe) {
         this.configDir = Objects.requireNonNull(configDir, "configDir");
@@ -29,5 +35,46 @@ public final class MinecraftBridge {
 
     public RuntimeProbe runtimeProbe() {
         return runtimeProbe;
+    }
+
+    /**
+     * Lazily opens the standalone Vulkan provider. Construction is intentionally deferred until a
+     * real Minecraft frame/scene path needs it: the CFR frame lifecycle configures and acquires the
+     * surface inside {@code Minecraft.renderFrame}, while provider probing is safe during client
+     * bootstrap but native session creation is needless before that boundary.
+     */
+    public synchronized MinecraftRendererBridge rendererBridge() {
+        if (rendererBridge == null) {
+            RayTracingRenderer renderer = RendererBootstrap.open(
+                    "vulkan-rt",
+                    RayTracingRendererConfig.defaults()
+            );
+            rendererBridge = new MinecraftRendererBridge(renderer);
+        }
+        return rendererBridge;
+    }
+
+    /** Returns whether the provider owner has been opened without creating native resources. */
+    public synchronized boolean rendererOpened() {
+        return rendererBridge != null;
+    }
+
+    /**
+     * Publishes an empty reset generation for a new ClientLevel while preserving monotonic bridge
+     * clocks. A world switch is not allowed to reuse revision zero: doing so would let an old async
+     * section result masquerade as a new world's geometry.
+     */
+    public synchronized long resetRendererSceneIfOpened() {
+        return rendererBridge == null
+                ? -1L
+                : rendererBridge.resetScene();
+    }
+
+    public synchronized void closeRenderer() {
+        if (rendererBridge == null) {
+            return;
+        }
+        rendererBridge.close();
+        rendererBridge = null;
     }
 }

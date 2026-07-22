@@ -1,0 +1,239 @@
+package top.ceroxe.mcvulkanrt.bridge.runtime;
+
+import top.ceroxe.mcvulkanrt.renderer.api.CameraState;
+import top.ceroxe.mcvulkanrt.renderer.api.EnvironmentState;
+import top.ceroxe.mcvulkanrt.renderer.api.GpuFrameLease;
+import top.ceroxe.mcvulkanrt.renderer.api.RayTracingRenderer;
+import top.ceroxe.mcvulkanrt.renderer.api.RenderFrameRequest;
+import top.ceroxe.mcvulkanrt.renderer.api.RendererDiagnostics;
+import top.ceroxe.mcvulkanrt.renderer.api.SceneTransaction;
+import top.ceroxe.mcvulkanrt.renderer.api.SubmissionRejectedException;
+
+import java.util.ArrayDeque;
+import java.util.Optional;
+
+/** Contract coverage for the unique Minecraft-to-renderer ordering and lease authority. */
+public final class MinecraftRendererBridgeSelfTest {
+    private MinecraftRendererBridgeSelfTest() {
+    }
+
+    public static void main(String[] args) {
+        publishesOnlyAcceptedDenseGenerations();
+        resetsWorldWithoutReusingRevision();
+        preservesStateAcrossRecoverableBackpressure();
+        tracksExactFrameAndLeaseLifetime();
+        makesBackendContractFailureTerminal();
+        System.out.println("MinecraftRendererBridgeSelfTest passed");
+    }
+
+    private static void publishesOnlyAcceptedDenseGenerations() {
+        FakeRenderer renderer = new FakeRenderer();
+        try (MinecraftRendererBridge bridge = new MinecraftRendererBridge(renderer)) {
+            require(bridge.apply(SceneTransaction.empty(0L)) == 0L, "first scene revision must be zero");
+            expectFailure(() -> bridge.apply(SceneTransaction.empty(2L)), IllegalArgumentException.class);
+            require(bridge.snapshot().acceptedSceneRevision() == 0L,
+                    "rejected local ordering must not advance bridge authority");
+            require(bridge.apply(SceneTransaction.empty(1L)) == 1L,
+                    "the exact missing revision must remain admissible");
+        }
+        require(renderer.closeCalls == 1, "bridge must close its renderer exactly once");
+    }
+
+    private static void preservesStateAcrossRecoverableBackpressure() {
+        FakeRenderer renderer = new FakeRenderer();
+        MinecraftRendererBridge bridge = new MinecraftRendererBridge(renderer);
+        renderer.rejectNextScene = true;
+        expectFailure(() -> bridge.apply(SceneTransaction.empty(0L)), SubmissionRejectedException.class);
+        require(bridge.snapshot().state() == MinecraftRendererBridge.State.READY,
+                "capacity refusal must remain retryable");
+        require(bridge.apply(SceneTransaction.empty(0L)) == 0L,
+                "capacity refusal must not consume the scene revision");
+
+        renderer.rejectNextFrame = true;
+        expectFailure(() -> bridge.submit(frameFacts()), SubmissionRejectedException.class);
+        require(bridge.snapshot().submittedFrameSequence() == -1L,
+                "capacity refusal must not consume the frame sequence");
+        require(bridge.submit(frameFacts()) == 0L, "the refused frame sequence must remain retryable");
+        bridge.close();
+    }
+
+    private static void resetsWorldWithoutReusingRevision() {
+        FakeRenderer renderer = new FakeRenderer();
+        try (MinecraftRendererBridge bridge = new MinecraftRendererBridge(renderer)) {
+            bridge.apply(SceneTransaction.empty(0L));
+            require(bridge.resetScene() == 1L, "world reset must advance the global scene revision");
+            require(renderer.lastTransaction != null && renderer.lastTransaction.reset(),
+                    "world reset must be represented as an atomic reset transaction");
+            require(renderer.lastTransaction.revision() == 1L,
+                    "world reset transaction must use the next contiguous revision");
+        }
+    }
+
+    private static void tracksExactFrameAndLeaseLifetime() {
+        FakeRenderer renderer = new FakeRenderer();
+        MinecraftRendererBridge bridge = new MinecraftRendererBridge(renderer);
+        bridge.apply(SceneTransaction.empty(0L));
+        bridge.submit(frameFacts());
+        FakeLease lease = new FakeLease(0L, 0L);
+        renderer.frames.add(lease);
+
+        PresentedFrame frame = bridge.acquireLatestFrame();
+        require(frame != null && bridge.snapshot().outstandingLeases() == 1,
+                "acquired frame must remain bridge-owned until close");
+        frame.release(new GpuFrameLease.CpuCompleted());
+        frame.close();
+        frame.close();
+        require(lease.releaseCalls == 1 && lease.closeCalls == 1,
+                "consumer completion and lease close must be exact once");
+        require(bridge.snapshot().outstandingLeases() == 0,
+                "closed frame must retire bridge lease ownership");
+        bridge.close();
+    }
+
+    private static void makesBackendContractFailureTerminal() {
+        FakeRenderer renderer = new FakeRenderer();
+        MinecraftRendererBridge bridge = new MinecraftRendererBridge(renderer);
+        renderer.returnWrongSceneRevision = true;
+        expectFailure(() -> bridge.apply(SceneTransaction.empty(0L)), IllegalStateException.class);
+        require(bridge.snapshot().state() == MinecraftRendererBridge.State.FAILED,
+                "backend contract divergence must be terminal");
+        require(renderer.closeCalls == 1, "terminal transition must close renderer ownership");
+        expectFailure(() -> bridge.apply(SceneTransaction.empty(0L)), IllegalStateException.class);
+        bridge.close();
+        require(renderer.closeCalls == 1, "bridge must retain exact-once renderer ownership after failure");
+    }
+
+    private static FrameFacts frameFacts() {
+        return new FrameFacts(
+                1280,
+                720,
+                new CameraState(
+                        0.0, 64.0, 0.0,
+                        0.0F, 0.0F, -1.0F,
+                        1.0F, 0.0F, 0.0F,
+                        0.0F, 1.0F, 0.0F,
+                        1.0F, 0.5625F
+                ),
+                EnvironmentState.neutral()
+        );
+    }
+
+    private static void expectFailure(Runnable action, Class<? extends Throwable> type) {
+        try {
+            action.run();
+        } catch (Throwable failure) {
+            if (type.isInstance(failure)) {
+                return;
+            }
+            throw new AssertionError("expected " + type.getSimpleName() + " but got " + failure, failure);
+        }
+        throw new AssertionError("expected " + type.getSimpleName());
+    }
+
+    private static void require(boolean condition, String message) {
+        if (!condition) {
+            throw new AssertionError(message);
+        }
+    }
+
+    private static final class FakeRenderer implements RayTracingRenderer {
+        private final ArrayDeque<GpuFrameLease> frames = new ArrayDeque<>();
+        private Status status = Status.READY;
+        private boolean rejectNextScene;
+        private boolean rejectNextFrame;
+        private boolean returnWrongSceneRevision;
+        private int closeCalls;
+        private SceneTransaction lastTransaction;
+
+        @Override public Status status() { return status; }
+
+        @Override
+        public SceneUpdateResult apply(SceneTransaction transaction) {
+            lastTransaction = transaction;
+            if (rejectNextScene) {
+                rejectNextScene = false;
+                throw new SubmissionRejectedException("test scene pressure", null);
+            }
+            return new SceneUpdateResult(transaction.revision() + (returnWrongSceneRevision ? 1L : 0L));
+        }
+
+        @Override
+        public FrameSubmissionResult submit(RenderFrameRequest request) {
+            if (rejectNextFrame) {
+                rejectNextFrame = false;
+                throw new SubmissionRejectedException("test frame pressure", null);
+            }
+            return new FrameSubmissionResult(request.sequence(), request.minimumSceneRevision());
+        }
+
+        @Override public GpuFrameLease acquireLatestFrame() { return frames.poll(); }
+
+        @Override
+        public RendererDiagnostics diagnostics() {
+            return new RendererDiagnostics(
+                    status, 0L, -1L, -1L, 0, 0, RendererDiagnostics.FrameGpuTiming.unavailable()
+            );
+        }
+
+        @Override
+        public void close() {
+            closeCalls++;
+            status = Status.CLOSED;
+        }
+    }
+
+    private static final class FakeLease implements GpuFrameLease {
+        private final FrameDescriptor descriptor;
+        private final FakeHandle memory = new FakeHandle();
+        private boolean released;
+        private boolean closed;
+        private int releaseCalls;
+        private int closeCalls;
+
+        private FakeLease(long sequence, long revision) {
+            descriptor = new FrameDescriptor(
+                    sequence, revision, 1280, 720, 37, 2, 0, 1, 0, 1,
+                    1, 1, 1, 0, 0, 4096L, 0L, true
+            );
+        }
+
+        @Override public FrameDescriptor descriptor() { return descriptor; }
+        @Override public ExportedNativeHandle memoryHandle() { return memory; }
+        @Override public Optional<AcquireSignal> acquireSignal() { return Optional.empty(); }
+
+        @Override
+        public void release(ConsumerCompletion completion) {
+            if (released || closed) throw new IllegalStateException("lease already consumed");
+            releaseCalls++;
+            released = true;
+        }
+
+        @Override public boolean released() { return released; }
+        @Override public boolean closed() { return closed; }
+
+        @Override
+        public void close() {
+            if (closed) return;
+            if (!released) throw new IllegalStateException("lease is not released");
+            closeCalls++;
+            closed = true;
+            memory.close();
+        }
+    }
+
+    private static final class FakeHandle implements GpuFrameLease.ExportedNativeHandle {
+        private GpuFrameLease.HandleState state = GpuFrameLease.HandleState.EXPORTED;
+        @Override public long value() { return 1L; }
+        @Override public int vulkanHandleType() { return 1; }
+        @Override public GpuFrameLease.ImportDisposition importDisposition() {
+            return GpuFrameLease.ImportDisposition.CALLER_RETAINS_HANDLE;
+        }
+        @Override public GpuFrameLease.HandleState state() { return state; }
+        @Override public boolean markImported() {
+            if (state != GpuFrameLease.HandleState.EXPORTED) return false;
+            state = GpuFrameLease.HandleState.IMPORTED;
+            return true;
+        }
+        @Override public void close() { state = GpuFrameLease.HandleState.CLOSED; }
+    }
+}

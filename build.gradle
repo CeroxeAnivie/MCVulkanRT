@@ -130,6 +130,28 @@ tasks.register('rendererClientLifecycleSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.bridge.RendererClientLifecycleSelfTest'
 }
 
+def compileMinecraftRendererBridgeContract = tasks.register('compileMinecraftRendererBridgeContract', JavaCompile) {
+    group = 'build'
+    description = 'Compiles the renderer-api-only Minecraft bridge contract in isolation from retired core tests.'
+    dependsOn tasks.named('compileJava')
+    source = files('src/test/java/top/ceroxe/mcvulkanrt/bridge/runtime/MinecraftRendererBridgeSelfTest.java')
+    classpath = sourceSets.test.compileClasspath
+    destinationDirectory = layout.buildDirectory.dir('classes/java/minecraftRendererBridgeContract')
+    options.encoding = 'UTF-8'
+    options.release = project.java_version as int
+}
+
+tasks.register('minecraftRendererBridgeSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies the unique renderer-api ordering, failure, and GPU lease authority for Minecraft.'
+    dependsOn compileMinecraftRendererBridgeContract
+    classpath = files(
+            compileMinecraftRendererBridgeContract.flatMap { it.destinationDirectory },
+            sourceSets.main.runtimeClasspath
+    )
+    mainClass = 'top.ceroxe.mcvulkanrt.bridge.runtime.MinecraftRendererBridgeSelfTest'
+}
+
 tasks.register('sectionRenderTraceSelfTest', JavaExec) {
     group = 'verification'
     description = 'Verifies immutable vanilla/RT section trace comparison contracts.'
@@ -1192,6 +1214,7 @@ tasks.named('check') {
     dependsOn ':renderer-core:rendererCoreContractGate'
     dependsOn tasks.named('chunkSectionExtractorSelfTest')
     dependsOn tasks.named('sectionSourcePageCacheSelfTest')
+    dependsOn tasks.named('minecraftRendererBridgeSelfTest')
     dependsOn tasks.named('compiledSectionSnapshotInboxSelfTest')
     dependsOn tasks.named('rtStableSceneCoverageSelfTest')
     dependsOn tasks.named('renderObservationHooksSelfTest')
