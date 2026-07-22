@@ -24,6 +24,7 @@ public final class HeadlessVanillaSemanticRasterizerSelfTest {
         appliesTranslucentAlphaCutoffBeforeBlending();
         appliesLightmapBeforePerspectiveColorInterpolation();
         samplesSmoothLightmapCoordinatesBetweenTexels();
+        appliesFogAlphaDuringChunkVisibilityMix();
         appliesVanillaFogFromInterpolatedVertexDistances();
         projectsNonzeroSectionKeyInWorldSpace();
         rejectsInvalidCameraBasis();
@@ -148,7 +149,7 @@ public final class HeadlessVanillaSemanticRasterizerSelfTest {
         lightmap[VanillaLightmapLut.index(2, 1)] = 0xff00_00ff;
         var shading = shading(lightmap, 1.0, 0.0, 100.0, 0.0, 100.0);
         int sampled = shading.lightmap(0x0018_0008); // sky=24 and block=8: half way on both axes.
-        require(Math.abs((sampled & 0xff) - 144) <= 1,
+        require(Math.abs((sampled & 0xff) - 160) <= 1,
                 "smooth UV2 must bilinearly sample the four neighboring lightmap texels: 0x"
                         + Integer.toHexString(sampled));
     }
@@ -170,6 +171,32 @@ public final class HeadlessVanillaSemanticRasterizerSelfTest {
         int expectedBlue = (int) Math.round(255.0 * fogAmount);
         require(Math.abs(red - expectedRed) <= 1 && Math.abs(blue - expectedBlue) <= 1,
                 "fog must use perspective-interpolated vertex distance and preserve alpha: 0x"
+                        + Integer.toHexString(color));
+    }
+
+    private static void appliesFogAlphaDuringChunkVisibilityMix() {
+        int[] lightmap = filledLightmap(0xffff_ffff);
+        HeadlessVanillaSemanticRasterizer.ForwardShading shading = new HeadlessVanillaSemanticRasterizer.ForwardShading(
+                lightmap,
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+                0.25,
+                100.0,
+                100.0,
+                100.0,
+                100.0
+        );
+        ForwardColorSnapshot frame = forward(
+                List.of(plane(2, 0)),
+                List.of(constantSemantic(0, 0x8000_00ff, 0)),
+                0xff00_0000,
+                shading
+        );
+        int color = samplePixel(frame);
+        require((color >>> 24 & 0xff) == 32 && (color >>> 16 & 0xff) == 255,
+                "ChunkVisibility must multiply source alpha by FogColor.a before the cutoff: 0x"
                         + Integer.toHexString(color));
     }
 

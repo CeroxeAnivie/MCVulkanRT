@@ -93,6 +93,10 @@ final class VulkanSceneAcceleration implements AutoCloseable {
             Map<Integer, VulkanGpuScene.InstanceGeometry> candidateInstances = changes.reset()
                     ? new HashMap<>()
                     : new HashMap<>(activeInstances);
+            boolean accelerationChanged = changes.reset() || activeTlas == null
+                    || !changes.meshes().writes().isEmpty()
+                    || changes.meshes().clearedSlots().length != 0
+                    || changes.instances().clearedSlots().length != 0;
             for (int clearedSlot : changes.instances().clearedSlots()) candidateInstances.remove(clearedSlot);
             for (StableIdentitySlots.SlotWrite<SceneInstance> write : changes.instances().writes()) {
                 VulkanGpuScene.InstanceGeometry instance = gpuScene.resolveInstance(
@@ -100,6 +104,9 @@ final class VulkanSceneAcceleration implements AutoCloseable {
                 );
                 if (instance.instanceSlot() != write.slot()) {
                     throw new IllegalStateException("GPUScene instance slot diverged from resident change set");
+                }
+                if (!instance.equals(activeInstances.get(instance.instanceSlot()))) {
+                    accelerationChanged = true;
                 }
                 candidateInstances.put(instance.instanceSlot(), instance);
             }
@@ -128,6 +135,14 @@ final class VulkanSceneAcceleration implements AutoCloseable {
                         ))
                 );
                 meshBuilds.add(new PendingMeshBuild(geometry.meshSlot(), build));
+            }
+            if (!accelerationChanged) {
+                // Material, texture, light and per-instance appearance fields live exclusively
+                // in GPUScene buffers. Their scene revision can advance while retaining the
+                // exact TLAS when BLAS addresses, transforms, masks and membership are unchanged.
+                activeInstances = Map.copyOf(candidateInstances);
+                activeRevision = changes.revision();
+                return new Admission(changes.revision(), true, 0, candidateInstances.size());
             }
             generation = new PendingGeneration(
                     changes.revision(),

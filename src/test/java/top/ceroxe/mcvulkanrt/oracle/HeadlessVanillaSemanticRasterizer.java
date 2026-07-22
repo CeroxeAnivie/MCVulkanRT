@@ -572,7 +572,12 @@ final class HeadlessVanillaSemanticRasterizer {
         }
 
         private int applyChunkVisibility(int rgba8) {
-            int result = rgba8 & 0xff00_0000;
+            int sourceAlpha = rgba8 >>> 24 & 0xff;
+            int fadedAlpha = clamp((int) Math.round(sourceAlpha * fogAlpha), 0, 255);
+            int mixedAlpha = clamp((int) Math.round(
+                    fadedAlpha * (1.0 - chunkVisibility) + sourceAlpha * chunkVisibility
+            ), 0, 255);
+            int result = mixedAlpha << 24;
             int[] fog = {quantize(fogRed), quantize(fogGreen), quantize(fogBlue)};
             for (int channel = 0; channel < 3; channel++) {
                 int source = rgba8 >>> (channel * 8) & 0xff;

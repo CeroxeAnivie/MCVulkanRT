@@ -35,6 +35,15 @@ public final class SectionAssetConversion {
     }
 
     public static SceneInstance instance(CompiledSectionFacts facts, long instanceId, long meshId) {
+        return instance(facts, instanceId, meshId, 1.0F);
+    }
+
+    public static SceneInstance instance(
+            CompiledSectionFacts facts,
+            long instanceId,
+            long meshId,
+            float surfaceVisibility
+    ) {
         Objects.requireNonNull(facts, "facts");
         if (!facts.hasGeometry()) {
             throw new IllegalArgumentException("empty section has removal semantics, not an instance");
@@ -42,9 +51,31 @@ public final class SectionAssetConversion {
         if (instanceId < 0L || meshId < 0L) {
             throw new IllegalArgumentException("asset ids must not be negative");
         }
-        float worldX = sectionOrigin(facts.sectionX(), "sectionX");
-        float worldY = sectionOrigin(facts.sectionY(), "sectionY");
-        float worldZ = sectionOrigin(facts.sectionZ(), "sectionZ");
+        return instance(
+                facts.sectionX(), facts.sectionY(), facts.sectionZ(),
+                instanceId, meshId, surfaceVisibility
+        );
+    }
+
+    public static SceneInstance instance(CompiledSectionTracker.VisibilityUpdate update) {
+        CompiledSectionTracker.VisibilityUpdate checked = Objects.requireNonNull(update, "update");
+        return instance(
+                checked.coordinate().x(), checked.coordinate().y(), checked.coordinate().z(),
+                checked.instanceId(), checked.meshId(), checked.surfaceVisibility()
+        );
+    }
+
+    private static SceneInstance instance(
+            int sectionX,
+            int sectionY,
+            int sectionZ,
+            long instanceId,
+            long meshId,
+            float surfaceVisibility
+    ) {
+        float worldX = sectionOrigin(sectionX, "sectionX");
+        float worldY = sectionOrigin(sectionY, "sectionY");
+        float worldZ = sectionOrigin(sectionZ, "sectionZ");
         return new SceneInstance(
                 instanceId,
                 meshId,
@@ -55,7 +86,8 @@ public final class SectionAssetConversion {
                 }),
                 SceneInstance.Mobility.STATIC,
                 0xff,
-                true
+                true,
+                surfaceVisibility
         );
     }
 
@@ -70,7 +102,10 @@ public final class SectionAssetConversion {
                             checked.facts().textures(),
                             checked.facts().materials(),
                             List.of(mesh(checked.facts(), checked.meshId())),
-                            List.of(instance(checked.facts(), checked.instanceId(), checked.meshId())),
+                            List.of(instance(
+                                    checked.facts(), checked.instanceId(), checked.meshId(),
+                                    checked.surfaceVisibility()
+                            )),
                             List.of()
                     ),
                     SceneTransaction.Removals.empty()

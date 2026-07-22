@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractor;
 import top.ceroxe.mcvulkanrt.bridge.runtime.CompiledSectionTracker;
@@ -125,6 +126,18 @@ public final class RendererClientLifecycle {
         if (bridge != null) {
             bridge.observeFrame(Objects.requireNonNull(frame, "frame"));
         }
+    }
+
+    /** Captures section-local fade scalars without opening the renderer or assigning a revision. */
+    public static int observeSectionVisibilities(
+            Iterable<SectionRenderDispatcher.RenderSection> visibleSections,
+            long now
+    ) {
+        MinecraftBridge bridge;
+        synchronized (RendererClientLifecycle.class) {
+            bridge = installedBridge;
+        }
+        return bridge == null ? 0 : bridge.observeSectionVisibilities(visibleSections, now);
     }
 
     /** Observes Minecraft's returned future without running renderer work on its completion thread. */

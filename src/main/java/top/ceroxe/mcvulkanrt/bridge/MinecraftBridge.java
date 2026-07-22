@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
+import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
+import net.minecraft.core.SectionPos;
 import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractor;
 import top.ceroxe.mcvulkanrt.bridge.material.MinecraftMaterialAssetRegistry;
 import top.ceroxe.mcvulkanrt.bridge.runtime.MinecraftRendererBridge;
@@ -20,6 +22,8 @@ import top.ceroxe.mcvulkanrt.renderer.api.SceneTransaction;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionRenderTrace;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -91,6 +95,49 @@ public final class MinecraftBridge {
     /** Replaces an unsubmitted camera frame without consuming renderer ordering. */
     public synchronized void observeFrame(FrameFacts frame) {
         pendingFrame = Objects.requireNonNull(frame, "frame");
+    }
+
+    /**
+     * Captures Minecraft's per-section appearance transition into stable renderer instances.
+     * Only changed, accepted, geometry-bearing sections allocate immutable API values; the full
+     * frustum can therefore be scanned every frame without rebuilding meshes or the TLAS.
+     */
+    public synchronized int observeSectionVisibilities(
+            Iterable<SectionRenderDispatcher.RenderSection> visibleSections,
+            long now
+    ) {
+        Objects.requireNonNull(visibleSections, "visibleSections");
+        ArrayList<top.ceroxe.mcvulkanrt.renderer.api.SceneInstance> updates = null;
+        for (SectionRenderDispatcher.RenderSection section : visibleSections) {
+            if (section == null) {
+                continue;
+            }
+            long sectionNode = section.getSectionNode();
+            CompiledSectionTracker.VisibilityUpdate update = compiledSections.observeVisibility(
+                    SectionPos.x(sectionNode),
+                    SectionPos.y(sectionNode),
+                    SectionPos.z(sectionNode),
+                    section.getVisibility(now)
+            );
+            if (update == null) {
+                continue;
+            }
+            if (updates == null) {
+                updates = new ArrayList<>();
+            }
+            updates.add(SectionAssetConversion.instance(update));
+        }
+        if (updates == null) {
+            return 0;
+        }
+        observeSceneDelta(new SceneDelta(
+                false,
+                new SceneTransaction.Upserts(
+                        List.of(), List.of(), List.of(), updates, List.of()
+                ),
+                SceneTransaction.Removals.empty()
+        ));
+        return updates.size();
     }
 
     /** Reserves the only generation that a scheduled Minecraft section compiler may publish. */

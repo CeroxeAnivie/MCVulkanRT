@@ -88,7 +88,8 @@ public final class VulkanGpuSceneAbiSelfTest {
                 "absent geometry stream did not retain the canonical 64-bit sentinel");
 
         SceneInstance instance = new SceneInstance(
-                40L, 30L, AffineTransform.identity(), SceneInstance.Mobility.DYNAMIC, 0x7f, true
+                40L, 30L, AffineTransform.identity(), SceneInstance.Mobility.DYNAMIC,
+                0x7f, true, 0.375F
         );
         int[] instanceRecord = VulkanGpuSceneAbi.packInstance(instance, id -> id == 30L ? 9 : -1);
         require(instanceRecord.length == VulkanGpuSceneAbi.INSTANCE_RECORD_WORDS
@@ -97,6 +98,8 @@ public final class VulkanGpuSceneAbiSelfTest {
         require(Float.intBitsToFloat(instanceRecord[3]) == 1.0F
                         && Float.intBitsToFloat(instanceRecord[8]) == 1.0F,
                 "instance affine transform changed during packing");
+        require(Float.intBitsToFloat(instanceRecord[15]) == 0.375F,
+                "instance surface visibility did not occupy the reserved ABI word");
     }
 
     private static void preservesDoublePrecisionLightPositions() {

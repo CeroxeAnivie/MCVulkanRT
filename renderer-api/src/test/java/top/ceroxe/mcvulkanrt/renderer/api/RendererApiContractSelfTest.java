@@ -105,6 +105,20 @@ public final class RendererApiContractSelfTest {
                 new int[]{0, 1, 0},
                 new long[]{2L}
         ));
+
+        SceneInstance fullyVisible = new SceneInstance(
+                5L, 3L, AffineTransform.identity(), SceneInstance.Mobility.STATIC, 0xff, true
+        );
+        require(fullyVisible.surfaceVisibility() == 1.0F,
+                "legacy instance construction must remain fully visible");
+        expect(IllegalArgumentException.class, () -> new SceneInstance(
+                6L, 3L, AffineTransform.identity(), SceneInstance.Mobility.STATIC,
+                0xff, true, Float.NaN
+        ));
+        expect(IllegalArgumentException.class, () -> new SceneInstance(
+                6L, 3L, AffineTransform.identity(), SceneInstance.Mobility.STATIC,
+                0xff, true, 1.01F
+        ));
     }
 
     private static void assertTransactionOwnershipAndConflicts() {

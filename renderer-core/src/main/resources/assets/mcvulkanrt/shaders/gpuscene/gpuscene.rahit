@@ -24,6 +24,8 @@ void main()
     }
 
     uint blendMode = (flags >> 1u) & 0x7u;
+    uint shadingModel = (flags >> GPU_SCENE_SHADING_MODEL_SHIFT)
+        & GPU_SCENE_SHADING_MODEL_MASK;
     float opacity = gsUnpackRgba8(gsMaterials.words[
         materialBase + GPU_SCENE_MATERIAL_BASE_COLOR_WORD
     ]).a;
@@ -31,11 +33,20 @@ void main()
         uvec3 indices = gsTriangleIndices(meshBase, gl_PrimitiveID);
         vec3 barycentrics = gsBarycentrics(hitAttributes);
         vec2 uv = gsTriangleTexcoord(meshBase, indices, barycentrics);
-        opacity *= gsTriangleColor(meshBase, indices, barycentrics).a;
+        vec4 vertexColor = shadingModel == GPU_SCENE_SHADING_LIGHTMAP_MODULATED
+            ? gsTriangleLightmapModulatedColor(meshBase, indices, barycentrics)
+            : gsTriangleColor(meshBase, indices, barycentrics);
+        opacity *= vertexColor.a;
         uint baseTexture = gsMaterials.words[
             materialBase + GPU_SCENE_MATERIAL_BASE_COLOR_TEXTURE_WORD
         ];
         if (baseTexture != GS_INVALID_SLOT) opacity *= gsSampleTexture(baseTexture, uv).a;
+    }
+    if (shadingModel == GPU_SCENE_SHADING_LIGHTMAP_MODULATED) {
+        opacity = gsApplySurfaceVisibility(
+            vec4(0.0, 0.0, 0.0, opacity),
+            gl_InstanceCustomIndexEXT
+        ).a;
     }
     if (blendMode == GPU_SCENE_BLEND_MASKED) {
         float cutoff = uintBitsToFloat(gsMaterials.words[
