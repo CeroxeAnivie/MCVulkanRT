@@ -279,6 +279,7 @@ public final class VanillaMaterialExtractor {
     public static void resetClientCaches() {
         synchronized (LOCK) {
             clearModelCachesLocked();
+            CACHES.textureSources.invalidateResources();
         }
     }
 
@@ -286,6 +287,7 @@ public final class VanillaMaterialExtractor {
     public static void resourcesReloaded() {
         synchronized (LOCK) {
             clearModelCachesLocked();
+            CACHES.textureSources.invalidateResources();
         }
     }
 
@@ -1565,37 +1567,45 @@ public final class VanillaMaterialExtractor {
         }
         SpriteContents contents = sprite.contents();
         String textureName = contents.name().toString();
+        TextureSourceGenerationLedger.Request request;
         synchronized (LOCK) {
-            Integer existing = CACHES.textureIds.get(textureName);
-            if (existing != null) {
-                return existing;
+            request = CACHES.textureSources.requestReference(textureName, contents);
+            if (request.published()) {
+                return requirePublishedTextureIdLocked(textureName);
             }
         }
-        return CACHES.textureLoads.run(textureName, () -> registerSpriteSingleFlight(textureName, contents));
+        TextureLoadKey loadKey = new TextureLoadKey(textureName, request.ticket().ticketGeneration());
+        return CACHES.textureLoads.run(
+                loadKey,
+                () -> registerSpriteSingleFlight(textureName, contents, request.ticket())
+        );
     }
 
-    private static int registerSpriteSingleFlight(String textureName, SpriteContents contents) {
+    private static int registerSpriteSingleFlight(
+            String textureName,
+            SpriteContents contents,
+            TextureSourceGenerationLedger.Ticket ticket
+    ) {
         synchronized (LOCK) {
-            Integer existing = CACHES.textureIds.get(textureName);
-            if (existing != null) {
-                return existing;
+            Integer resolved = resolvedTextureIdLocked(ticket);
+            if (resolved != null) {
+                return resolved;
             }
         }
         TextureEntry loaded = loadTextureEntry(textureName, contents);
-        int textureId;
-        long catalogRevision;
-        int catalogTextureCount;
+        TexturePublication publication;
         synchronized (LOCK) {
-            Integer existing = CACHES.textureIds.get(textureName);
-            if (existing != null) {
-                return existing;
-            }
-            textureId = addTextureEntryLocked(loaded);
-            catalogRevision = revision;
-            catalogTextureCount = CACHES.textures.size();
+            publication = publishTextureLoadLocked(ticket, loaded);
         }
-        logTextureRegistered(textureId, catalogRevision, catalogTextureCount, loaded);
-        return textureId;
+        if (publication.changed()) {
+            logTextureRegistered(
+                    publication.textureId(),
+                    publication.catalogRevision(),
+                    publication.catalogTextureCount(),
+                    publication.texture()
+            );
+        }
+        return publication.textureId();
     }
 
     public static RegisteredTexture registerDynamicTexture(TextureAtlasSprite sprite) {
@@ -1671,48 +1681,126 @@ public final class VanillaMaterialExtractor {
     public static RegisteredTexture registerDynamicTexture(Identifier textureResource) {
         Objects.requireNonNull(textureResource, "textureResource");
         String textureName = textureResource.toString();
+        TextureSourceGenerationLedger.Request request;
         synchronized (LOCK) {
-            Integer existing = CACHES.textureIds.get(textureName);
-            if (existing != null) {
-                return new RegisteredTexture(existing, CACHES.textures.get(existing).hasTransparentTexels());
+            request = CACHES.textureSources.requestValue(textureName, textureResource);
+            if (request.published()) {
+                int textureId = requirePublishedTextureIdLocked(textureName);
+                return registeredTextureLocked(textureId);
             }
         }
+        TextureLoadKey loadKey = new TextureLoadKey(textureName, request.ticket().ticketGeneration());
         return CACHES.textureLoads.run(
-                textureName,
-                () -> registerDynamicTextureSingleFlight(textureName, textureResource)
+                loadKey,
+                () -> registerDynamicTextureSingleFlight(textureName, textureResource, request.ticket())
         );
     }
 
     private static RegisteredTexture registerDynamicTextureSingleFlight(
             String textureName,
-            Identifier textureResource
+            Identifier textureResource,
+            TextureSourceGenerationLedger.Ticket ticket
     ) {
         synchronized (LOCK) {
-            Integer existing = CACHES.textureIds.get(textureName);
-            if (existing != null) {
-                return new RegisteredTexture(existing, CACHES.textures.get(existing).hasTransparentTexels());
+            Integer resolved = resolvedTextureIdLocked(ticket);
+            if (resolved != null) {
+                return registeredTextureLocked(resolved);
             }
         }
         TextureEntry loaded = loadTextureEntry(textureName, textureResource);
-        int textureId;
-        long catalogRevision = -1L;
-        int catalogTextureCount = -1;
-        boolean registered = false;
+        TexturePublication publication;
         synchronized (LOCK) {
-            Integer existing = CACHES.textureIds.get(textureName);
-            if (existing == null) {
-                textureId = addTextureEntryLocked(loaded);
-                catalogRevision = revision;
-                catalogTextureCount = CACHES.textures.size();
-                registered = true;
-            } else {
-                textureId = existing;
-            }
+            publication = publishTextureLoadLocked(ticket, loaded);
         }
-        if (registered) {
-            logTextureRegistered(textureId, catalogRevision, catalogTextureCount, loaded);
+        if (publication.changed()) {
+            logTextureRegistered(
+                    publication.textureId(),
+                    publication.catalogRevision(),
+                    publication.catalogTextureCount(),
+                    publication.texture()
+            );
         }
-        return new RegisteredTexture(textureId, textureHasTransparentTexels(textureId));
+        return new RegisteredTexture(
+                publication.textureId(),
+                publication.texture().hasTransparentTexels()
+        );
+    }
+
+    private static Integer resolvedTextureIdLocked(TextureSourceGenerationLedger.Ticket ticket) {
+        if (!CACHES.textureSources.isCurrent(ticket)) {
+            return CACHES.textureIds.getOrDefault(ticket.name(), RtTextureCatalog.MISSING_TEXTURE_ID);
+        }
+        return CACHES.textureSources.isPublished(ticket)
+                ? requirePublishedTextureIdLocked(ticket.name())
+                : null;
+    }
+
+    private static TexturePublication publishTextureLoadLocked(
+            TextureSourceGenerationLedger.Ticket ticket,
+            TextureEntry loaded
+    ) {
+        Integer resolved = resolvedTextureIdLocked(ticket);
+        if (resolved != null) {
+            return new TexturePublication(
+                    resolved,
+                    CACHES.textures.get(resolved),
+                    false,
+                    revision,
+                    CACHES.textures.size()
+            );
+        }
+        Integer existing = CACHES.textureIds.get(ticket.name());
+        int textureId;
+        TextureEntry published;
+        if (existing == null) {
+            textureId = addTextureEntryLocked(loaded);
+            published = CACHES.textures.get(textureId);
+        } else {
+            textureId = existing;
+            published = replaceTextureEntryLocked(textureId, loaded);
+        }
+        if (!CACHES.textureSources.publish(ticket)) {
+            throw new IllegalStateException("texture source changed during locked publication: " + ticket.name());
+        }
+        return new TexturePublication(
+                textureId,
+                published,
+                true,
+                revision,
+                CACHES.textures.size()
+        );
+    }
+
+    private static TextureEntry replaceTextureEntryLocked(int textureId, TextureEntry loaded) {
+        TextureEntry current = CACHES.textures.get(textureId);
+        if (!current.name().equals(loaded.name())) {
+            throw new IllegalArgumentException(
+                    "texture replacement changed stable slot name: current=" + current.name()
+                            + ", replacement=" + loaded.name()
+            );
+        }
+        TextureEntry replacement = loaded.nextGeneration(current.generation());
+        RtTextureCatalog.replaceTexture(
+                textureId,
+                replacement.width(),
+                replacement.height(),
+                replacement.pixels()
+        );
+        CACHES.textures.set(textureId, replacement);
+        revision++;
+        return replacement;
+    }
+
+    private static int requirePublishedTextureIdLocked(String textureName) {
+        Integer textureId = CACHES.textureIds.get(textureName);
+        if (textureId == null) {
+            throw new IllegalStateException("published texture source has no stable slot: " + textureName);
+        }
+        return textureId;
+    }
+
+    private static RegisteredTexture registeredTextureLocked(int textureId) {
+        return new RegisteredTexture(textureId, CACHES.textures.get(textureId).hasTransparentTexels());
     }
 
     private static TextureEntry loadTextureEntry(String textureName, SpriteContents contents) {
@@ -2395,6 +2483,21 @@ public final class VanillaMaterialExtractor {
             );
         }
 
+        private TextureEntry nextGeneration(long previousGeneration) {
+            if (previousGeneration == Long.MAX_VALUE) {
+                throw new IllegalStateException("texture generation exhausted: " + name);
+            }
+            return new TextureEntry(
+                    name,
+                    width,
+                    height,
+                    pixels,
+                    hasTransparentTexels,
+                    animation,
+                    previousGeneration + 1L
+            );
+        }
+
         private int pixelCount() {
             return pixels.length;
         }
@@ -2570,9 +2673,9 @@ public final class VanillaMaterialExtractor {
 
     /**
      * Owns every mutable extractor cache as one client-lifetime aggregate.
-     * World reloads invalidate only model-derived members; copied texture slots
-     * remain stable because their integer identities are already published to
-     * the renderer-owned texture catalog.
+     * World changes invalidate only model-derived members. Resource reloads also retire source
+     * tickets, while copied texture slots remain stable because their integer identities are
+     * already published to the renderer-owned texture catalog.
      */
     private static final class MaterialCacheOwner {
         private final Map<String, Integer> textureIds = new HashMap<>();
@@ -2592,7 +2695,8 @@ public final class VanillaMaterialExtractor {
                 new ModelPrimitiveSelectionCache<>(65_536);
         private final PositionedModelSelectionCache<SelectedModelPublication> positionedModelSelections =
                 new PositionedModelSelectionCache<>(65_536);
-        private final KeyedSingleFlight<String> textureLoads = new KeyedSingleFlight<>();
+        private final TextureSourceGenerationLedger textureSources = new TextureSourceGenerationLedger();
+        private final KeyedSingleFlight<TextureLoadKey> textureLoads = new KeyedSingleFlight<>();
         private final KeyedSingleFlight<ModelFaceKey> faceTextureResolutions = new KeyedSingleFlight<>();
         private final KeyedSingleFlight<ModelPrimitiveSelectionCache.SelectionKey> modelQuadResolutions =
                 new KeyedSingleFlight<>();
@@ -2600,6 +2704,30 @@ public final class VanillaMaterialExtractor {
                 new KeyedSingleFlight<>();
         private volatile MaterialModelSource materialModelSource = MaterialModelSource.client();
         private volatile Object activeModelGeneration;
+    }
+
+    private record TextureLoadKey(String textureName, long ticketGeneration) {
+        private TextureLoadKey {
+            textureName = Objects.requireNonNull(textureName, "textureName");
+            if (ticketGeneration <= 0L) {
+                throw new IllegalArgumentException("ticketGeneration must be positive");
+            }
+        }
+    }
+
+    private record TexturePublication(
+            int textureId,
+            TextureEntry texture,
+            boolean changed,
+            long catalogRevision,
+            int catalogTextureCount
+    ) {
+        private TexturePublication {
+            if (textureId < 0 || catalogRevision < 0L || catalogTextureCount <= 0) {
+                throw new IllegalArgumentException("invalid texture publication metadata");
+            }
+            texture = Objects.requireNonNull(texture, "texture");
+        }
     }
 
     static final class KeyedSingleFlight<K> {

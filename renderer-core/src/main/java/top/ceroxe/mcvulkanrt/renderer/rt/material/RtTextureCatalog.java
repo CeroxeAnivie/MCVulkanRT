@@ -345,6 +345,27 @@ public final class RtTextureCatalog {
         }
     }
 
+    /**
+     * Replaces one complete immutable texture generation without changing its stable id.
+     * Unlike a frame update, this operation permits a resource reload to change dimensions.
+     */
+    public static void replaceTexture(int textureId, int width, int height, int[] rgba8Pixels) {
+        Objects.requireNonNull(rgba8Pixels, "rgba8Pixels");
+        synchronized (LOCK) {
+            if (textureId <= MISSING_TEXTURE_ID || textureId >= TEXTURES.size()) {
+                throw new IllegalArgumentException("unknown material texture id: " + textureId);
+            }
+            TextureEntry current = TEXTURES.get(textureId);
+            TextureEntry replacement = new TextureEntry(
+                    current.name(), width, height, rgba8Pixels, null
+            );
+            TEXTURES.set(textureId, replacement);
+            revision++;
+            snapshotGeneration++;
+            dirtyTextureIds.add(textureId);
+        }
+    }
+
     /** Updates one already-registered texture without changing its stable id. */
     public static void replaceTexturePixels(int textureId, int[] rgba8Pixels) {
         Objects.requireNonNull(rgba8Pixels, "rgba8Pixels");
