@@ -92,7 +92,12 @@ public final class VulkanValidationFileLogger implements AutoCloseable {
      * a requested validation run.
      */
     public static VulkanValidationFileLogger openIfEnabled() {
-        if (!Boolean.getBoolean(ENABLED_PROPERTY)) {
+        return openIfEnabled(false);
+    }
+
+    /** Enables validation from an immutable renderer configuration without mutating JVM globals. */
+    public static VulkanValidationFileLogger openIfEnabled(boolean explicitlyEnabled) {
+        if (!explicitlyEnabled && !Boolean.getBoolean(ENABLED_PROPERTY)) {
             return null;
         }
         requireAvailable(VALIDATION_LAYER, EXTDebugUtils.VK_EXT_DEBUG_UTILS_EXTENSION_NAME);

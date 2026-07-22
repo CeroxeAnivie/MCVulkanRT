@@ -24,6 +24,7 @@ final class VulkanRendererHost implements RayTracingRenderer {
     private final RayTracingRendererConfig configuration;
     private final VulkanRenderingSession session;
     private final PersistentSceneRegistry scene = new PersistentSceneRegistry();
+    private final VulkanSceneResidency residency = new VulkanSceneResidency();
 
     private Lifecycle lifecycle = Lifecycle.READY;
     private long latestSubmittedFrameSequence = -1L;
@@ -68,11 +69,18 @@ final class VulkanRendererHost implements RayTracingRenderer {
     public synchronized SceneUpdateResult apply(SceneTransaction transaction) {
         requireReady("apply scene transaction");
         PersistentSceneRegistry.PreparedMutation prepared = scene.prepare(transaction);
+        VulkanSceneResidency.PreparedUpdate preparedResidency;
+        try {
+            preparedResidency = residency.prepare(prepared.transaction());
+            requireEquivalentPreparedStates(prepared.prospectiveState(), preparedResidency.changeSet());
+        } catch (RuntimeException failure) {
+            throw fail("prepare Vulkan scene residency", failure);
+        }
         VulkanRenderingSession.SceneAdmission admission;
         try {
             admission = Objects.requireNonNull(
                     session.apply(new VulkanRenderingSession.SceneSubmission(
-                            prepared.transaction(),
+                            preparedResidency.changeSet(),
                             prepared.prospectiveState()
                     )),
                     "session scene admission"
@@ -84,14 +92,20 @@ final class VulkanRendererHost implements RayTracingRenderer {
         }
 
         try {
-            if (admission.acceptedSceneRevision() != prepared.transaction().revision()) {
+            if (admission.acceptedSceneRevision() != preparedResidency.revision()) {
                 throw new IllegalStateException(
                         "session admitted a different scene revision: submitted="
-                                + prepared.transaction().revision()
+                                + preparedResidency.revision()
                                 + ", admitted=" + admission.acceptedSceneRevision()
                 );
             }
-            PersistentSceneRegistry.SceneState committed = scene.commit(prepared);
+            // Validate every authority before publication. Neither commit below can reject after
+            // this point, which keeps host-visible semantic state and GPU slot ownership aligned.
+            scene.validate(prepared);
+            residency.validate(preparedResidency);
+            PersistentSceneRegistry.SceneState committed = scene.commitValidated(prepared);
+            VulkanSceneResidency.SceneResidencyState resident = residency.commitValidated(preparedResidency);
+            requireEquivalentCommittedStates(committed, resident);
             return new SceneUpdateResult(committed.revision());
         } catch (RuntimeException invariantFailure) {
             throw fail("publish admitted scene transaction", invariantFailure);
@@ -309,6 +323,34 @@ final class VulkanRendererHost implements RayTracingRenderer {
                         + rejection.getMessage(),
                 rejection
         );
+    }
+
+    private static void requireEquivalentPreparedStates(
+            PersistentSceneRegistry.SceneState authority,
+            VulkanSceneResidency.SceneChangeSet residentChanges
+    ) {
+        if (authority.revision() != residentChanges.revision()
+                || authority.textures() != residentChanges.textures().statistics().liveSlots()
+                || authority.materials() != residentChanges.materials().statistics().liveSlots()
+                || authority.meshes() != residentChanges.meshes().statistics().liveSlots()
+                || authority.instances() != residentChanges.instances().statistics().liveSlots()
+                || authority.lights() != residentChanges.lights().statistics().liveSlots()) {
+            throw new IllegalStateException("CPU scene authority and GPUScene prepared residency diverged");
+        }
+    }
+
+    private static void requireEquivalentCommittedStates(
+            PersistentSceneRegistry.SceneState authority,
+            VulkanSceneResidency.SceneResidencyState resident
+    ) {
+        if (authority.revision() != resident.revision()
+                || authority.textures() != resident.textures().liveSlots()
+                || authority.materials() != resident.materials().liveSlots()
+                || authority.meshes() != resident.meshes().liveSlots()
+                || authority.instances() != resident.instances().liveSlots()
+                || authority.lights() != resident.lights().liveSlots()) {
+            throw new IllegalStateException("CPU scene authority and committed GPUScene residency diverged");
+        }
     }
 
     private RendererStateException fail(String operation, RuntimeException failure) {

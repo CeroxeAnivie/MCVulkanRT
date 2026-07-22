@@ -1,0 +1,60 @@
+#version 460
+#extension GL_EXT_ray_tracing : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+#include "gpuscene_common.glsl"
+
+layout(location = 0) rayPayloadInEXT GpuScenePayload payload;
+hitAttributeEXT vec2 hitAttributes;
+
+void main()
+{
+    uint meshSlot = gsInstanceMeshSlot(gl_InstanceCustomIndexEXT);
+    uint meshBase = gsMeshBase(meshSlot);
+    uint materialSlot = gsTriangleMaterialSlot(meshBase, gl_PrimitiveID);
+    uint materialBase = materialSlot * GPU_SCENE_MATERIAL_RECORD_WORDS;
+    uint flags = gsMaterials.words[materialBase + GPU_SCENE_MATERIAL_FLAGS_WORD];
+    if ((flags & GPU_SCENE_FLAG_ACTIVE) == 0u) {
+        ignoreIntersectionEXT;
+        return;
+    }
+    if ((flags & GPU_SCENE_FLAG_DOUBLE_SIDED) == 0u && gl_HitKindEXT == 0xffu) {
+        ignoreIntersectionEXT;
+        return;
+    }
+
+    uint blendMode = (flags >> 1u) & 0x7u;
+    float opacity = gsUnpackRgba8(gsMaterials.words[
+        materialBase + GPU_SCENE_MATERIAL_BASE_COLOR_WORD
+    ]).a;
+    if (blendMode != GPU_SCENE_BLEND_OPAQUE) {
+        uvec3 indices = gsTriangleIndices(meshBase, gl_PrimitiveID);
+        vec3 barycentrics = gsBarycentrics(hitAttributes);
+        vec2 uv = gsTriangleTexcoord(meshBase, indices, barycentrics);
+        opacity *= gsTriangleColor(meshBase, indices, barycentrics).a;
+        uint baseTexture = gsMaterials.words[
+            materialBase + GPU_SCENE_MATERIAL_BASE_COLOR_TEXTURE_WORD
+        ];
+        if (baseTexture != GS_INVALID_SLOT) opacity *= gsSampleTexture(baseTexture, uv).a;
+    }
+    if (blendMode == GPU_SCENE_BLEND_MASKED) {
+        float cutoff = uintBitsToFloat(gsMaterials.words[
+            materialBase + GPU_SCENE_MATERIAL_ALPHA_CUTOFF_WORD
+        ]);
+        if (opacity < cutoff) {
+            ignoreIntersectionEXT;
+            return;
+        }
+    }
+    if (payload.state.y == 1u) {
+        float transmission = uintBitsToFloat(gsMaterials.words[
+            materialBase + GPU_SCENE_MATERIAL_TRANSMISSION_WORD
+        ]);
+        if (blendMode == GPU_SCENE_BLEND_TRANSLUCENT && opacity * (1.0 - transmission) < 0.5) {
+            ignoreIntersectionEXT;
+            return;
+        }
+        payload.state.x = 1u;
+        terminateRayEXT;
+    }
+}

@@ -53,6 +53,21 @@ final class RtDeviceQueueContexts implements AutoCloseable {
             int requestedQueueCount,
             RtStallTelemetrySink stallTelemetry
     ) {
+        return create(
+                stack, physicalDevice, device, queueFamilyIndex, requestedQueueCount,
+                stallTelemetry, true
+        );
+    }
+
+    static RtDeviceQueueContexts create(
+            MemoryStack stack,
+            VkPhysicalDevice physicalDevice,
+            VkDevice device,
+            int queueFamilyIndex,
+            int requestedQueueCount,
+            RtStallTelemetrySink stallTelemetry,
+            boolean gpuTimingsEnabled
+    ) {
         Objects.requireNonNull(stack, "stack");
         Objects.requireNonNull(physicalDevice, "physicalDevice");
         Objects.requireNonNull(device, "device");
@@ -73,16 +88,19 @@ final class RtDeviceQueueContexts implements AutoCloseable {
         RtCommandContext sectionBlasCommands = null;
         try {
             frameCommands = RtCommandContext.create(
-                    physicalDevice, device, frameQueue, frameLock, queueFamilyIndex, stallTelemetry);
+                    physicalDevice, device, frameQueue, frameLock, queueFamilyIndex,
+                    stallTelemetry, gpuTimingsEnabled);
             buildCommands = RtCommandContext.create(
-                    physicalDevice, device, buildQueue, buildLock, queueFamilyIndex, stallTelemetry);
+                    physicalDevice, device, buildQueue, buildLock, queueFamilyIndex,
+                    stallTelemetry, gpuTimingsEnabled);
             sectionBlasCommands = RtCommandContext.create(
                     physicalDevice,
                     device,
                     buildQueue,
                     buildLock,
                     queueFamilyIndex,
-                    stallTelemetry
+                    stallTelemetry,
+                    gpuTimingsEnabled
             );
             RtDeviceQueueContexts contexts = new RtDeviceQueueContexts(
                     frameQueue,

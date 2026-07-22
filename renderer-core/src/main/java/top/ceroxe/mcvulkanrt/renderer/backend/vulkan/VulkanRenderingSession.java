@@ -3,7 +3,6 @@ package top.ceroxe.mcvulkanrt.renderer.backend.vulkan;
 import top.ceroxe.mcvulkanrt.renderer.api.GpuFrameLease;
 import top.ceroxe.mcvulkanrt.renderer.api.RenderFrameRequest;
 import top.ceroxe.mcvulkanrt.renderer.api.RendererDiagnostics;
-import top.ceroxe.mcvulkanrt.renderer.api.SceneTransaction;
 
 import java.util.Objects;
 
@@ -37,14 +36,14 @@ interface VulkanRenderingSession extends AutoCloseable {
     }
 
     record SceneSubmission(
-            SceneTransaction transaction,
+            VulkanSceneResidency.SceneChangeSet residentChanges,
             PersistentSceneRegistry.SceneState resultingState
     ) {
         public SceneSubmission {
-            transaction = Objects.requireNonNull(transaction, "transaction");
+            residentChanges = Objects.requireNonNull(residentChanges, "residentChanges");
             resultingState = Objects.requireNonNull(resultingState, "resultingState");
-            if (transaction.revision() != resultingState.revision()) {
-                throw new IllegalArgumentException("scene submission revision does not match resulting state");
+            if (residentChanges.revision() != resultingState.revision()) {
+                throw new IllegalArgumentException("resident scene change set revision does not match resulting state");
             }
         }
     }

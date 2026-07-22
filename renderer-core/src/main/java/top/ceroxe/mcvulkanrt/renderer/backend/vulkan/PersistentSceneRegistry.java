@@ -76,7 +76,7 @@ final class PersistentSceneRegistry {
         return new PreparedMutation(this, revision, checked, prospectiveState);
     }
 
-    synchronized SceneState commit(PreparedMutation mutation) {
+    synchronized void validate(PreparedMutation mutation) {
         PreparedMutation checked = Objects.requireNonNull(mutation, "mutation");
         if (checked.owner != this) {
             throw new IllegalArgumentException("prepared scene mutation belongs to another renderer");
@@ -90,7 +90,16 @@ final class PersistentSceneRegistry {
                             + ", actual=" + revision
             );
         }
+    }
 
+    synchronized SceneState commit(PreparedMutation mutation) {
+        validate(mutation);
+        return commitValidated(mutation);
+    }
+
+    /** Publishes a mutation already validated together with the corresponding GPUScene update. */
+    synchronized SceneState commitValidated(PreparedMutation mutation) {
+        PreparedMutation checked = Objects.requireNonNull(mutation, "mutation");
         SceneTransaction transaction = checked.transaction;
         if (transaction.reset()) {
             clearMaps();

@@ -160,6 +160,38 @@ public final class RtGpuBuffer implements AutoCloseable {
         writeIntChunksAt(0L, List.of(values));
     }
 
+    /** Writes an opaque staging payload without coercing texture or packed-ABI bytes through ints. */
+    public synchronized void writeBytes(byte[] values) {
+        Objects.requireNonNull(values, "values");
+        if (!hostVisible) {
+            throw new IllegalStateException("buffer was not created as host-visible");
+        }
+        if (closed) {
+            throw new IllegalStateException("buffer is already closed");
+        }
+        if (values.length == 0) {
+            throw new IllegalArgumentException("values must not be empty");
+        }
+        if (values.length > sizeBytes) {
+            throw new IllegalArgumentException(
+                    "write exceeds buffer size: requested=" + values.length + ", size=" + sizeBytes
+            );
+        }
+
+        long writeStartNanos = System.nanoTime();
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            PointerBuffer mapped = stack.mallocPointer(1);
+            checkVk(Vma.vmaMapMemory(allocator, allocation, mapped), "vmaMapMemory.writeBytes");
+            try {
+                MemoryUtil.memByteBuffer(mapped.get(0), values.length).put(values);
+                Vma.vmaFlushAllocation(allocator, allocation, 0L, values.length);
+            } finally {
+                Vma.vmaUnmapMemory(allocator, allocation);
+            }
+        }
+        logSlowMemoryStage("writeBytes", values.length, System.nanoTime() - writeStartNanos);
+    }
+
     public synchronized void writeIntChunks(List<int[]> chunks) {
         writeIntChunksAt(0L, chunks);
     }

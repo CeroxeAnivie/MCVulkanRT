@@ -48,6 +48,11 @@ public final class VulkanRendererHostSelfTest {
         VulkanRendererHost renderer = renderer(session);
         RayTracingRenderer.SceneUpdateResult initial = renderer.apply(scene(0L));
         require(initial.acceptedSceneRevision() == 0L, "initial scene revision changed");
+        require(session.lastSceneChangeSet != null
+                        && session.lastSceneChangeSet.materials().statistics().writes() == 1
+                        && session.lastSceneChangeSet.meshes().statistics().writes() == 1
+                        && session.lastSceneChangeSet.instances().statistics().writes() == 1,
+                "host did not submit the sparse GPUScene payload to native admission");
 
         session.rejectNextScene = true;
         expect(top.ceroxe.mcvulkanrt.renderer.api.SubmissionRejectedException.class,
@@ -59,6 +64,11 @@ public final class VulkanRendererHostSelfTest {
         RayTracingRenderer.SceneUpdateResult retried = renderer.apply(SceneTransaction.empty(1L));
         require(retried.acceptedSceneRevision() == 1L, "same revision could not retry after atomic rejection");
         require(session.sceneSubmissions == 3, "scene submissions were not delegated exactly once per attempt");
+        require(session.lastSceneChangeSet.baseRevision() == 0L
+                        && session.lastSceneChangeSet.revision() == 1L
+                        && session.lastSceneChangeSet.totalWrites() == 0
+                        && session.lastSceneChangeSet.totalClears() == 0,
+                "rejected native admission mutated GPUScene residency before retry");
         renderer.close();
     }
 
@@ -232,6 +242,7 @@ public final class VulkanRendererHostSelfTest {
         private boolean failNextScene;
         private boolean returnWrongFrameAdmission;
         private GpuFrameLease nextFrame;
+        private VulkanSceneResidency.SceneChangeSet lastSceneChangeSet;
 
         @Override
         public State state() {
@@ -241,6 +252,7 @@ public final class VulkanRendererHostSelfTest {
         @Override
         public SceneAdmission apply(SceneSubmission submission) throws SubmissionRejectedException {
             sceneSubmissions++;
+            lastSceneChangeSet = submission.residentChanges();
             if (rejectNextScene) {
                 rejectNextScene = false;
                 throw new SubmissionRejectedException("synthetic scene backpressure");
@@ -250,7 +262,7 @@ public final class VulkanRendererHostSelfTest {
                 state = State.FAILED;
                 throw new IllegalStateException("synthetic device failure");
             }
-            return new SceneAdmission(submission.transaction().revision());
+            return new SceneAdmission(submission.residentChanges().revision());
         }
 
         @Override

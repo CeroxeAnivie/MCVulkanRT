@@ -146,6 +146,20 @@ public final class RtCommandContext implements AutoCloseable {
             int queueFamilyIndex,
             RtStallTelemetrySink stallTelemetry
     ) {
+        return create(
+                physicalDevice, device, queue, queueSubmitLock, queueFamilyIndex, stallTelemetry, true
+        );
+    }
+
+    static RtCommandContext create(
+            VkPhysicalDevice physicalDevice,
+            VkDevice device,
+            VkQueue queue,
+            QueueSubmitLock queueSubmitLock,
+            int queueFamilyIndex,
+            RtStallTelemetrySink stallTelemetry,
+            boolean gpuTimingsEnabled
+    ) {
         Objects.requireNonNull(physicalDevice, "physicalDevice");
         Objects.requireNonNull(device, "device");
         Objects.requireNonNull(queue, "queue");
@@ -167,7 +181,9 @@ public final class RtCommandContext implements AutoCloseable {
             boolean transferred = false;
             try {
                 try {
-                    gpuTimestamps = RtGpuTimestampPool.create(stack, physicalDevice, device, queueFamilyIndex);
+                    if (gpuTimingsEnabled) {
+                        gpuTimestamps = RtGpuTimestampPool.create(stack, physicalDevice, device, queueFamilyIndex);
+                    }
                 } catch (RuntimeException | LinkageError ex) {
                     /*
                      * GPU timing is evidence, never a renderer availability dependency. A driver

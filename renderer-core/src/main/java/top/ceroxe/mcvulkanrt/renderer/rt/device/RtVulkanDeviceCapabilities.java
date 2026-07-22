@@ -86,6 +86,7 @@ final class RtVulkanDeviceCapabilities {
                 && pipelineLibrary
                 && bufferDeviceAddress
                 && features.bufferDeviceAddress()
+                && features.shaderInt64()
                 && spirv14
                 && shaderFloatControls;
     }
@@ -111,7 +112,8 @@ final class RtVulkanDeviceCapabilities {
         return new FeatureFlags(
                 accelerationStructure.accelerationStructure(),
                 rayTracingPipeline.rayTracingPipeline(),
-                bufferDeviceAddress.bufferDeviceAddress()
+                bufferDeviceAddress.bufferDeviceAddress(),
+                features2.features().shaderInt64()
         );
     }
 
@@ -199,8 +201,9 @@ final class RtVulkanDeviceCapabilities {
     record FeatureFlags(
             boolean accelerationStructure,
             boolean rayTracingPipeline,
-            boolean bufferDeviceAddress
+            boolean bufferDeviceAddress,
+            boolean shaderInt64
     ) {
-        private static final FeatureFlags UNAVAILABLE = new FeatureFlags(false, false, false);
+        private static final FeatureFlags UNAVAILABLE = new FeatureFlags(false, false, false, false);
     }
 }
