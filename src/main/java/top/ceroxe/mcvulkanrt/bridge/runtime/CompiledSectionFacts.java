@@ -1,6 +1,12 @@
 package top.ceroxe.mcvulkanrt.bridge.runtime;
 
+import top.ceroxe.mcvulkanrt.renderer.api.MaterialAsset;
+
 import java.util.Arrays;
+import java.util.Objects;
+import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -18,7 +24,8 @@ public record CompiledSectionFacts(
         long sourceGeneration,
         float[] positions,
         int[] indices,
-        long[] triangleMaterialIds
+        long[] triangleMaterialIds,
+        List<MaterialAsset> materials
 ) {
     public CompiledSectionFacts {
         if (sourceGeneration <= 0L) {
@@ -27,6 +34,7 @@ public record CompiledSectionFacts(
         positions = copy(positions, "positions");
         indices = copy(indices, "indices");
         triangleMaterialIds = copy(triangleMaterialIds, "triangleMaterialIds");
+        materials = List.copyOf(Objects.requireNonNull(materials, "materials"));
         if (positions.length % 3 != 0) {
             throw new IllegalArgumentException("positions must contain xyz triples");
         }
@@ -53,6 +61,18 @@ public record CompiledSectionFacts(
         for (long materialId : triangleMaterialIds) {
             if (materialId < 0L) {
                 throw new IllegalArgumentException("triangle material ids must not be negative");
+            }
+        }
+        Map<Long, MaterialAsset> materialById = new HashMap<>();
+        for (MaterialAsset material : materials) {
+            MaterialAsset checked = Objects.requireNonNull(material, "materials element");
+            if (materialById.put(checked.id(), checked) != null) {
+                throw new IllegalArgumentException("duplicate section material id: " + checked.id());
+            }
+        }
+        for (long materialId : triangleMaterialIds) {
+            if (!materialById.containsKey(materialId)) {
+                throw new IllegalArgumentException("missing material definition: " + materialId);
             }
         }
     }

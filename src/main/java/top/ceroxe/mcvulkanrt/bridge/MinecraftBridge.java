@@ -2,8 +2,12 @@ package top.ceroxe.mcvulkanrt.bridge;
 
 import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractor;
 import top.ceroxe.mcvulkanrt.bridge.runtime.MinecraftRendererBridge;
+import top.ceroxe.mcvulkanrt.bridge.runtime.CompiledSectionFacts;
+import top.ceroxe.mcvulkanrt.bridge.runtime.CompiledSectionTracker;
+import top.ceroxe.mcvulkanrt.bridge.runtime.SceneAssetIdAllocator;
 import top.ceroxe.mcvulkanrt.bridge.runtime.SceneDelta;
 import top.ceroxe.mcvulkanrt.bridge.runtime.SceneDeltaAccumulator;
+import top.ceroxe.mcvulkanrt.bridge.runtime.SectionAssetConversion;
 import top.ceroxe.mcvulkanrt.diagnostics.RuntimeProbe;
 import top.ceroxe.mcvulkanrt.renderer.api.RayTracingRenderer;
 import top.ceroxe.mcvulkanrt.renderer.api.RayTracingRendererConfig;
@@ -24,6 +28,8 @@ public final class MinecraftBridge {
     private final Path configDir;
     private final RuntimeProbe runtimeProbe;
     private final SceneDeltaAccumulator pendingScene = new SceneDeltaAccumulator();
+    private final CompiledSectionTracker compiledSections =
+            new CompiledSectionTracker(new SceneAssetIdAllocator());
     private MinecraftRendererBridge rendererBridge;
 
     public MinecraftBridge(Path configDir, RuntimeProbe runtimeProbe) {
@@ -67,6 +73,32 @@ public final class MinecraftBridge {
         pendingScene.merge(Objects.requireNonNull(delta, "delta"));
     }
 
+    /** Reserves the only generation that a scheduled Minecraft section compiler may publish. */
+    public synchronized CompiledSectionTracker.Ticket requestSectionCompilation(
+            int sectionX,
+            int sectionY,
+            int sectionZ
+    ) {
+        return compiledSections.request(sectionX, sectionY, sectionZ);
+    }
+
+    /**
+     * Accepts one completed immutable section result without publishing a renderer revision.
+     * Late/cancelled generations collapse to {@link CompiledSectionTracker.Outcome#STALE} and
+     * cannot mutate the pending scene batch.
+     */
+    public synchronized CompiledSectionTracker.Outcome observeCompiledSection(
+            CompiledSectionTracker.Ticket ticket,
+            CompiledSectionFacts facts
+    ) {
+        CompiledSectionTracker.Admission admission = compiledSections.complete(ticket, facts);
+        SceneDelta delta = SectionAssetConversion.delta(admission);
+        if (delta.hasChanges()) {
+            pendingScene.merge(delta);
+        }
+        return admission.outcome();
+    }
+
     /**
      * Publishes the currently coalesced facts on the render-thread transaction boundary.
      *
@@ -92,6 +124,7 @@ public final class MinecraftBridge {
      * section result masquerade as a new world's geometry.
      */
     public synchronized long resetRendererSceneIfOpened() {
+        compiledSections.resetWorld();
         pendingScene.reset();
         if (rendererBridge == null) {
             return -1L;
@@ -106,7 +139,9 @@ public final class MinecraftBridge {
     }
 
     public synchronized void closeRenderer() {
+        compiledSections.resetWorld();
         if (rendererBridge == null) {
+            pendingScene.drain();
             return;
         }
         pendingScene.drain();

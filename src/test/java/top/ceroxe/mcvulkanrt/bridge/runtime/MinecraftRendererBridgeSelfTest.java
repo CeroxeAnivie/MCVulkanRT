@@ -23,6 +23,7 @@ public final class MinecraftRendererBridgeSelfTest {
         coalescesFactBatchesDeterministically();
         retainsMutationsArrivingDuringAcknowledgement();
         convertsOnlyCompleteSectionFacts();
+        rejectsLateCompiledSectionGenerations();
         publishesOnlyAfterExplicitDrain();
         preservesStateAcrossRecoverableBackpressure();
         preservesPendingFactBatchAcrossBackpressure();
@@ -127,7 +128,8 @@ public final class MinecraftRendererBridgeSelfTest {
                 4, 8, -2, 1L,
                 new float[]{0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F},
                 new int[]{0, 1, 2},
-                new long[]{9L}
+                new long[]{9L},
+                java.util.List.of(testMaterial(9L))
         );
         require(SectionAssetConversion.mesh(facts, 12L).triangleCount() == 1,
                 "complete section facts must convert to one renderer mesh");
@@ -140,9 +142,62 @@ public final class MinecraftRendererBridgeSelfTest {
                         && instance.transform().element(11) == -32.0F,
                 "section-local geometry must be translated to the section world origin");
         CompiledSectionFacts empty = new CompiledSectionFacts(4, 8, -2, 2L,
-                new float[0], new int[0], new long[0]);
+                new float[0], new int[0], new long[0], java.util.List.of());
         require(!empty.hasGeometry(), "empty compiled section must remain explicit");
         expectFailure(() -> SectionAssetConversion.mesh(empty, 14L), IllegalArgumentException.class);
+    }
+
+    private static void rejectsLateCompiledSectionGenerations() {
+        CompiledSectionTracker tracker = new CompiledSectionTracker(new SceneAssetIdAllocator());
+        CompiledSectionTracker.Ticket first = tracker.request(1, 2, 3);
+        CompiledSectionTracker.Ticket second = tracker.request(1, 2, 3);
+        require(tracker.complete(first, triangleFacts(1L)).outcome() == CompiledSectionTracker.Outcome.STALE,
+                "late compiler completion must not overwrite a newer requested generation");
+        CompiledSectionTracker.Admission accepted = tracker.complete(second, triangleFacts(2L));
+        require(accepted.outcome() == CompiledSectionTracker.Outcome.UPSERT,
+                "latest compiler generation must be accepted");
+        SceneDelta acceptedDelta = SectionAssetConversion.delta(accepted);
+        require(acceptedDelta.upserts().meshes().size() == 1
+                        && acceptedDelta.upserts().instances().size() == 1,
+                "accepted section must publish mesh and instance atomically");
+        long meshId = accepted.meshId();
+        CompiledSectionTracker.Ticket emptyTicket = tracker.request(1, 2, 3);
+        CompiledSectionTracker.Admission removed = tracker.complete(emptyTicket,
+                new CompiledSectionFacts(1, 2, 3, 3L, new float[0], new int[0], new long[0], java.util.List.of()));
+        require(removed.outcome() == CompiledSectionTracker.Outcome.REMOVE && removed.meshId() == meshId,
+                "empty replacement must remove the same stable section asset identity");
+        SceneDelta removalDelta = SectionAssetConversion.delta(removed);
+        require(removalDelta.removals().meshIds().remaining() == 1
+                        && removalDelta.removals().instanceIds().remaining() == 1,
+                "empty replacement must retire instance and mesh in one transaction");
+
+        CompiledSectionTracker.Ticket oldWorld = tracker.request(9, 8, 7);
+        tracker.resetWorld();
+        require(tracker.complete(oldWorld, new CompiledSectionFacts(
+                9, 8, 7, oldWorld.generation(), new float[0], new int[0], new long[0], java.util.List.of()
+        )).outcome() == CompiledSectionTracker.Outcome.STALE,
+                "worker completion from the previous world epoch must be rejected");
+    }
+
+
+    private static CompiledSectionFacts triangleFacts(long generation) {
+        return new CompiledSectionFacts(
+                1, 2, 3, generation,
+                new float[]{0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 1.0F, 1.0F, 0.0F},
+                new int[]{0, 1, 2},
+                new long[]{9L},
+                java.util.List.of(testMaterial(9L))
+        );
+    }
+
+    private static top.ceroxe.mcvulkanrt.renderer.api.MaterialAsset testMaterial(long id) {
+        return new top.ceroxe.mcvulkanrt.renderer.api.MaterialAsset(
+                id,
+                top.ceroxe.mcvulkanrt.renderer.api.MaterialAsset.BlendMode.OPAQUE,
+                0xffff_ffff,
+                -1L, -1L, -1L, -1L,
+                0, 0.0F, 0.5F, 1.0F, 0.0F, 0.0F, 1.0F, false
+        );
     }
 
     private static top.ceroxe.mcvulkanrt.renderer.api.SceneLight light(double x) {

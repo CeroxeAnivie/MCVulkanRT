@@ -3,7 +3,9 @@ package top.ceroxe.mcvulkanrt.bridge.runtime;
 import top.ceroxe.mcvulkanrt.renderer.api.AffineTransform;
 import top.ceroxe.mcvulkanrt.renderer.api.MeshAsset;
 import top.ceroxe.mcvulkanrt.renderer.api.SceneInstance;
+import top.ceroxe.mcvulkanrt.renderer.api.SceneTransaction;
 
+import java.util.List;
 import java.util.Objects;
 
 /** Converts complete section facts into renderer-api assets without leaking Minecraft types. */
@@ -54,6 +56,36 @@ public final class SectionAssetConversion {
                 0xff,
                 true
         );
+    }
+
+    /** Builds the one atomic scene mutation represented by a generation-checked completion. */
+    public static SceneDelta delta(CompiledSectionTracker.Admission admission) {
+        CompiledSectionTracker.Admission checked = Objects.requireNonNull(admission, "admission");
+        return switch (checked.outcome()) {
+            case STALE -> SceneDelta.empty();
+            case UPSERT -> new SceneDelta(
+                    false,
+                    new SceneTransaction.Upserts(
+                            List.of(),
+                            checked.facts().materials(),
+                            List.of(mesh(checked.facts(), checked.meshId())),
+                            List.of(instance(checked.facts(), checked.instanceId(), checked.meshId())),
+                            List.of()
+                    ),
+                    SceneTransaction.Removals.empty()
+            );
+            case REMOVE -> new SceneDelta(
+                    false,
+                    SceneTransaction.Upserts.empty(),
+                    new SceneTransaction.Removals(
+                            new long[0],
+                            new long[0],
+                            new long[]{checked.meshId()},
+                            new long[]{checked.instanceId()},
+                            new long[0]
+                    )
+            );
+        };
     }
 
     private static float sectionOrigin(int sectionCoordinate, String name) {
