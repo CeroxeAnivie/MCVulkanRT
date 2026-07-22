@@ -136,6 +136,27 @@ uint gsInstanceMeshSlot(uint instanceSlot)
     return gsInstances.words[base + GPU_SCENE_INSTANCE_MESH_SLOT_WORD];
 }
 
+float gsInstanceSurfaceVisibility(uint instanceSlot)
+{
+    uint base = instanceSlot * GPU_SCENE_INSTANCE_RECORD_WORDS;
+    return clamp(uintBitsToFloat(
+        gsInstances.words[base + GPU_SCENE_INSTANCE_SURFACE_VISIBILITY_WORD]
+    ), 0.0, 1.0);
+}
+
+vec4 gsApplySurfaceVisibility(vec4 color, uint instanceSlot)
+{
+    vec4 fogColor = vec4(
+        gsFrameVec3(GPU_SCENE_FRAME_FOG_COLOR_WORD),
+        uintBitsToFloat(gsFrame.words[GPU_SCENE_FRAME_FOG_COLOR_WORD + 3u])
+    );
+    return mix(
+        fogColor * vec4(1.0, 1.0, 1.0, color.a),
+        color,
+        gsInstanceSurfaceVisibility(instanceSlot)
+    );
+}
+
 uint gsMeshBase(uint meshSlot)
 {
     return meshSlot * GPU_SCENE_MESH_RECORD_WORDS;

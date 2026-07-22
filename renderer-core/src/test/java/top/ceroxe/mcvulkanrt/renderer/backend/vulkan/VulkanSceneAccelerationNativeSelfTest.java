@@ -56,11 +56,25 @@ public final class VulkanSceneAccelerationNativeSelfTest {
             VulkanSceneAcceleration.Snapshot released = acceleration.poll(1L);
             require(released.retiredGenerations() == 0,
                     "completed descriptor epoch did not release the retired TLAS generation");
+
+            VulkanSceneResidency.PreparedUpdate faded = residency.prepare(instanceFade(2L));
+            activateGpuScene(gpuScene, faded.changeSet(), 2L);
+            VulkanSceneAcceleration.Admission fadedAdmission = acceleration.submit(
+                    faded.changeSet(), 2L
+            );
+            residency.commit(faded);
+            VulkanSceneAcceleration.Snapshot third = awaitAcceleration(acceleration, 2L, 1L);
+            long thirdTlas = acceleration.requireActiveTlas(2L).handle();
+            require(fadedAdmission.active() && fadedAdmission.meshBuilds() == 0,
+                    "appearance-only generation did not activate synchronously");
+            require(thirdTlas == secondTlas && third.retiredGenerations() == 0,
+                    "appearance-only instance update rebuilt or retired an unchanged TLAS");
             System.out.println("VulkanSceneAccelerationNativeSelfTest passed: device="
                     + capability.preferredDevice().name()
-                    + ", activeRevision=" + released.activeRevision()
-                    + ", meshes=" + released.activeMeshes()
-                    + ", instances=" + released.activeInstances());
+                    + ", activeRevision=" + third.activeRevision()
+                    + ", meshes=" + third.activeMeshes()
+                    + ", instances=" + third.activeInstances()
+                    + ", appearanceOnlyTlasReused=" + (thirdTlas == secondTlas));
         }
     }
 
@@ -119,6 +133,26 @@ public final class VulkanSceneAccelerationNativeSelfTest {
                 false,
                 new SceneTransaction.Upserts(
                         List.of(), List.of(), List.of(), List.of(instance(moved)), List.of()
+                ),
+                SceneTransaction.Removals.empty()
+        );
+    }
+
+    private static SceneTransaction instanceFade(long revision) {
+        return new SceneTransaction(
+                revision,
+                false,
+                new SceneTransaction.Upserts(
+                        List.of(), List.of(), List.of(),
+                        List.of(new SceneInstance(
+                                40L, 30L, new AffineTransform(new float[]{
+                                        1, 0, 0, 4,
+                                        0, 1, 0, 2,
+                                        0, 0, 1, -3
+                                }),
+                                SceneInstance.Mobility.DYNAMIC, 0xff, true, 0.5F
+                        )),
+                        List.of()
                 ),
                 SceneTransaction.Removals.empty()
         );

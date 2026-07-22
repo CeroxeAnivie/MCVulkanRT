@@ -99,7 +99,8 @@ public abstract class LevelRendererMixin {
                 shouldRenderSky
         );
         LevelRendererStageTiming.transition(LevelRendererStageTiming.Stage.OBS_VISIBLE_SECTIONS);
-        RenderObservationHooks.visibleSections(((LevelRenderer) (Object) this).visibleSections());
+        var visibleSections = ((LevelRenderer) (Object) this).visibleSections();
+        RenderObservationHooks.visibleSections(visibleSections);
         LevelRendererStageTiming.transition(LevelRendererStageTiming.Stage.REPOSITION);
     }
 
@@ -210,6 +211,13 @@ public abstract class LevelRendererMixin {
         RendererClientLifecycle.applyCompletedResourceReloads();
         LevelRendererStageTiming.transition(LevelRendererStageTiming.Stage.PREPARE_RT_TERRAIN);
         RenderObservationHooks.prepareRtTerrainFrame(optionsRenderState.renderDistance);
+        // Vanilla samples ChunkVisibility while constructing ChunkSectionInfo, after feature
+        // submission and immediately before terrain preparation. RT takeover bypasses that call,
+        // so this is the nearest surviving publication boundary in the same render invocation.
+        RendererClientLifecycle.observeSectionVisibilities(
+                ((LevelRenderer) (Object) this).visibleSections(),
+                net.minecraft.util.Util.getMillis()
+        );
         // CFR's submitFeatures/prepare terrain boundary is the sole scene publication point.
         // Hooks only accumulate immutable facts; this call assigns the next renderer revision.
         if (RendererClientLifecycle.publishPendingScene()) {

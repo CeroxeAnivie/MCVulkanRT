@@ -97,6 +97,7 @@ final class VulkanGpuSceneAbi {
     static final int INSTANCE_FLAGS_WORD = 1;
     static final int INSTANCE_VISIBILITY_MASK_WORD = 2;
     static final int INSTANCE_TRANSFORM_WORD = 3;
+    static final int INSTANCE_SURFACE_VISIBILITY_WORD = 15;
 
     static final int LIGHT_FLAGS_WORD = 0;
     static final int LIGHT_POSITION_X_WORD = 1;
@@ -241,6 +242,7 @@ final class VulkanGpuSceneAbi {
         values.put("GPU_SCENE_INSTANCE_FLAGS_WORD", INSTANCE_FLAGS_WORD);
         values.put("GPU_SCENE_INSTANCE_VISIBILITY_MASK_WORD", INSTANCE_VISIBILITY_MASK_WORD);
         values.put("GPU_SCENE_INSTANCE_TRANSFORM_WORD", INSTANCE_TRANSFORM_WORD);
+        values.put("GPU_SCENE_INSTANCE_SURFACE_VISIBILITY_WORD", INSTANCE_SURFACE_VISIBILITY_WORD);
         values.put("GPU_SCENE_LIGHT_FLAGS_WORD", LIGHT_FLAGS_WORD);
         values.put("GPU_SCENE_LIGHT_POSITION_X_WORD", LIGHT_POSITION_X_WORD);
         values.put("GPU_SCENE_LIGHT_POSITION_Y_WORD", LIGHT_POSITION_Y_WORD);
@@ -378,6 +380,7 @@ final class VulkanGpuSceneAbi {
         for (int index = 0; index < 12; index++) {
             words[index + 3] = Float.floatToRawIntBits(transform.get(index));
         }
+        words[INSTANCE_SURFACE_VISIBILITY_WORD] = Float.floatToRawIntBits(value.surfaceVisibility());
         return words;
     }
 

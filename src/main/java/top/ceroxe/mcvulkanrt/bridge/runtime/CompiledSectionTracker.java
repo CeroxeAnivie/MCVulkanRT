@@ -32,7 +32,9 @@ public final class CompiledSectionTracker {
                         ids.next(SceneAssetIdAllocator.Domain.SECTION_MESH),
                         ids.next(SceneAssetIdAllocator.Domain.SECTION_INSTANCE),
                         generation,
-                        0L
+                        0L,
+                        false,
+                        Float.floatToIntBits(1.0F)
                 )
                 : current.withRequestedGeneration(generation);
         entries.put(coordinate, next);
@@ -51,13 +53,18 @@ public final class CompiledSectionTracker {
                 || checkedFacts.sourceGeneration() != checkedTicket.generation) {
             return Admission.stale(checkedTicket.coordinate);
         }
-        entries.put(checkedTicket.coordinate, current.withAcceptedGeneration(checkedTicket.generation));
+        Entry accepted = current.withAcceptedGeneration(
+                checkedTicket.generation,
+                checkedFacts.hasGeometry()
+        );
+        entries.put(checkedTicket.coordinate, accepted);
         return new Admission(
                 checkedFacts.hasGeometry() ? Outcome.UPSERT : Outcome.REMOVE,
                 checkedTicket.coordinate,
                 current.meshId,
                 current.instanceId,
-                checkedFacts
+                checkedFacts,
+                Float.intBitsToFloat(accepted.surfaceVisibilityBits)
         );
     }
 
@@ -73,6 +80,40 @@ public final class CompiledSectionTracker {
     public synchronized void resetWorld() {
         entries.clear();
         epoch = next(epoch, "world epoch");
+    }
+
+    /**
+     * Produces a sparse appearance update only for an accepted resident section whose exact
+     * scalar changed. Compiler generations remain the sole owners of mesh and instance identity;
+     * a visibility observation can never resurrect an empty, retired, or stale section.
+     */
+    public synchronized VisibilityUpdate observeVisibility(
+            int sectionX,
+            int sectionY,
+            int sectionZ,
+            float surfaceVisibility
+    ) {
+        if (!Float.isFinite(surfaceVisibility)
+                || surfaceVisibility < 0.0F || surfaceVisibility > 1.0F) {
+            throw new IllegalArgumentException("surfaceVisibility must be finite and within [0, 1]");
+        }
+        SectionCoordinate coordinate = new SectionCoordinate(sectionX, sectionY, sectionZ);
+        Entry current = entries.get(coordinate);
+        if (current == null || !current.hasGeometry) {
+            return null;
+        }
+        float canonicalVisibility = surfaceVisibility == 0.0F ? 0.0F : surfaceVisibility;
+        int bits = Float.floatToIntBits(canonicalVisibility);
+        if (bits == current.surfaceVisibilityBits) {
+            return null;
+        }
+        entries.put(coordinate, current.withSurfaceVisibilityBits(bits));
+        return new VisibilityUpdate(
+                coordinate,
+                current.meshId,
+                current.instanceId,
+                canonicalVisibility
+        );
     }
 
     /** Retires every generation owned by one authoritatively unloaded Minecraft chunk column. */
@@ -127,7 +168,8 @@ public final class CompiledSectionTracker {
             SectionCoordinate coordinate,
             long meshId,
             long instanceId,
-            CompiledSectionFacts facts
+            CompiledSectionFacts facts,
+            float surfaceVisibility
     ) {
         public Admission {
             outcome = Objects.requireNonNull(outcome, "outcome");
@@ -135,10 +177,30 @@ public final class CompiledSectionTracker {
             if (outcome != Outcome.STALE && (meshId < 0L || instanceId < 0L || facts == null)) {
                 throw new IllegalArgumentException("accepted admission requires identities and facts");
             }
+            if (!Float.isFinite(surfaceVisibility)
+                    || surfaceVisibility < 0.0F || surfaceVisibility > 1.0F) {
+                throw new IllegalArgumentException("admission surface visibility is invalid");
+            }
         }
 
         static Admission stale(SectionCoordinate coordinate) {
-            return new Admission(Outcome.STALE, coordinate, -1L, -1L, null);
+            return new Admission(Outcome.STALE, coordinate, -1L, -1L, null, 1.0F);
+        }
+    }
+
+    public record VisibilityUpdate(
+            SectionCoordinate coordinate,
+            long meshId,
+            long instanceId,
+            float surfaceVisibility
+    ) {
+        public VisibilityUpdate {
+            coordinate = Objects.requireNonNull(coordinate, "coordinate");
+            if (meshId < 0L || instanceId < 0L
+                    || !Float.isFinite(surfaceVisibility)
+                    || surfaceVisibility < 0.0F || surfaceVisibility > 1.0F) {
+                throw new IllegalArgumentException("section visibility update is invalid");
+            }
         }
     }
 
@@ -151,13 +213,36 @@ public final class CompiledSectionTracker {
         }
     }
 
-    private record Entry(long meshId, long instanceId, long requestedGeneration, long acceptedGeneration) {
+    private record Entry(
+            long meshId,
+            long instanceId,
+            long requestedGeneration,
+            long acceptedGeneration,
+            boolean hasGeometry,
+            int surfaceVisibilityBits
+    ) {
         Entry withRequestedGeneration(long generation) {
-            return new Entry(meshId, instanceId, generation, acceptedGeneration);
+            return new Entry(
+                    meshId, instanceId, generation, acceptedGeneration,
+                    hasGeometry, surfaceVisibilityBits
+            );
         }
 
-        Entry withAcceptedGeneration(long generation) {
-            return new Entry(meshId, instanceId, requestedGeneration, generation);
+        Entry withAcceptedGeneration(long generation, boolean hasGeometry) {
+            int nextVisibility = hasGeometry && this.hasGeometry
+                    ? surfaceVisibilityBits
+                    : Float.floatToIntBits(1.0F);
+            return new Entry(
+                    meshId, instanceId, requestedGeneration, generation,
+                    hasGeometry, nextVisibility
+            );
+        }
+
+        Entry withSurfaceVisibilityBits(int bits) {
+            return new Entry(
+                    meshId, instanceId, requestedGeneration, acceptedGeneration,
+                    hasGeometry, bits
+            );
         }
     }
 }

@@ -62,6 +62,9 @@ void main()
     ]) * vertexColor;
     uint baseTexture = gsMaterials.words[materialBase + GPU_SCENE_MATERIAL_BASE_COLOR_TEXTURE_WORD];
     if (baseTexture != GS_INVALID_SLOT) baseColor *= gsSampleTexture(baseTexture, uv);
+    if (shadingModel == GPU_SCENE_SHADING_LIGHTMAP_MODULATED) {
+        baseColor = gsApplySurfaceVisibility(baseColor, gl_InstanceCustomIndexEXT);
+    }
 
     float roughness = uintBitsToFloat(gsMaterials.words[
         materialBase + GPU_SCENE_MATERIAL_ROUGHNESS_WORD

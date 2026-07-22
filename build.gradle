@@ -376,11 +376,30 @@ tasks.register('headlessVanillaSemanticGBufferSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.oracle.HeadlessVanillaSemanticGBufferSelfTest'
 }
 
+def compileHeadlessVanillaSemanticRasterizerContract = tasks.register(
+        'compileHeadlessVanillaSemanticRasterizerContract', JavaCompile
+) {
+    group = 'build'
+    description = 'Compiles the semantic forward-raster parity oracle independently of retired tests.'
+    dependsOn tasks.named('compileJava')
+    source = files(
+            'src/test/java/top/ceroxe/mcvulkanrt/oracle/HeadlessVanillaSemanticRasterizer.java',
+            'src/test/java/top/ceroxe/mcvulkanrt/oracle/HeadlessVanillaSemanticRasterizerSelfTest.java'
+    )
+    classpath = sourceSets.test.compileClasspath
+    destinationDirectory = layout.buildDirectory.dir('classes/java/headlessVanillaSemanticRasterizerContract')
+    options.encoding = 'UTF-8'
+    options.release = project.java_version as int
+}
+
 tasks.register('headlessVanillaSemanticRasterizerSelfTest', JavaExec) {
     group = 'verification'
     description = 'Verifies CPU semantic raster near clipping and perspective-correct interpolation.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
+    dependsOn compileHeadlessVanillaSemanticRasterizerContract
+    classpath = files(
+            compileHeadlessVanillaSemanticRasterizerContract.flatMap { it.destinationDirectory },
+            sourceSets.main.runtimeClasspath
+    )
     mainClass = 'top.ceroxe.mcvulkanrt.oracle.HeadlessVanillaSemanticRasterizerSelfTest'
 }
 

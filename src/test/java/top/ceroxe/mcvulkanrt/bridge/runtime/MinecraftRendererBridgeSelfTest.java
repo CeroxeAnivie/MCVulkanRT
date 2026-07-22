@@ -27,6 +27,7 @@ public final class MinecraftRendererBridgeSelfTest {
         tracksOnlyUniqueSuccessfulResourceReloads();
         convertsOnlyCompleteSectionFacts();
         rejectsLateCompiledSectionGenerations();
+        tracksSparseSectionVisibility();
         publishesOnlyAfterExplicitDrain();
         preservesStateAcrossRecoverableBackpressure();
         preservesPendingFactBatchAcrossBackpressure();
@@ -309,6 +310,32 @@ public final class MinecraftRendererBridgeSelfTest {
                 "authoritative chunk unload must retire every accepted section identity in the column");
         require(!chunkTracker.isCurrent(retiring),
                 "chunk retirement must invalidate old async compiler tickets");
+    }
+
+    private static void tracksSparseSectionVisibility() {
+        CompiledSectionTracker tracker = new CompiledSectionTracker(new SceneAssetIdAllocator());
+        CompiledSectionTracker.Ticket ticket = tracker.request(1, 2, 3);
+        CompiledSectionTracker.Admission accepted = tracker.complete(ticket, triangleFacts(1L));
+        require(accepted.surfaceVisibility() == 1.0F,
+                "new section instance must preserve the fully-visible API default");
+
+        CompiledSectionTracker.VisibilityUpdate faded = tracker.observeVisibility(1, 2, 3, 0.25F);
+        require(faded != null && faded.instanceId() == accepted.instanceId()
+                        && faded.meshId() == accepted.meshId(),
+                "visibility update lost the accepted section's stable identities");
+        require(SectionAssetConversion.instance(faded).surfaceVisibility() == 0.25F,
+                "section visibility did not survive renderer-api conversion");
+        require(tracker.observeVisibility(1, 2, 3, 0.25F) == null,
+                "identical visibility value produced a redundant instance write");
+
+        CompiledSectionTracker.Ticket emptyTicket = tracker.request(1, 2, 3);
+        tracker.complete(emptyTicket, new CompiledSectionFacts(
+                1, 2, 3, emptyTicket.generation(),
+                new float[0], new float[0], new float[0], new float[0], new float[0], new int[0],
+                new int[0], new long[0], java.util.List.of(), java.util.List.of()
+        ));
+        require(tracker.observeVisibility(1, 2, 3, 0.5F) == null,
+                "visibility observation resurrected an accepted empty section");
     }
 
 
