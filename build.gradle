@@ -248,6 +248,77 @@ tasks.register('headlessVanillaOracleHostSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.oracle.HeadlessVanillaOracleHostSelfTest'
 }
 
+/*
+ * The target-Jar Oracle is deliberately compiled as its own verification
+ * product.  It must not inherit sourceSets.test.testClasses: that aggregate
+ * output contains historical renderer integration tests whose private APIs are
+ * intentionally retired as the core is decomposed.  Coupling the Oracle to
+ * that aggregate would make vanilla evidence unavailable exactly when a
+ * renderer refactor needs it most.
+ *
+ * All classes in this package are executable Oracle adapters/comparators.  The
+ * production renderer contracts they consume are already present in
+ * sourceSets.main.output; Minecraft/Fabric bytecode remains supplied by Loom's
+ * normal test compile classpath.  No source is copied and no legacy test API is
+ * revived.
+ */
+def compileHeadlessVanillaOracleContract = tasks.register(
+        'compileHeadlessVanillaOracleContract', JavaCompile
+) {
+    group = 'build'
+    description = 'Compiles the pinned-Jar vanilla Oracle package independently of retired aggregate tests.'
+    dependsOn tasks.named('compileJava')
+    source = fileTree('src/test/java/top/ceroxe/mcvulkanrt/oracle') {
+        include '**/*.java'
+    }
+    classpath = sourceSets.test.compileClasspath
+    destinationDirectory = layout.buildDirectory.dir('classes/java/headlessVanillaOracleContract')
+    options.encoding = 'UTF-8'
+    options.release = project.java_version as int
+    // Keep the large Mojang generic graph out of the Gradle daemon JVM.  A
+    // forked javac gives this evidence lane an isolated compiler process and
+    // prevents a compiler/JVMCI failure from taking down the build coordinator.
+    options.fork = true
+    options.forkOptions.memoryMaximumSize = '2g'
+}
+
+def registerHeadlessVanillaOracleIsolated = { String taskName, String mainClassName, String taskDescription ->
+    tasks.register(taskName, JavaExec) {
+        group = 'verification'
+        description = taskDescription
+        dependsOn compileHeadlessVanillaOracleContract
+        classpath = files(
+                compileHeadlessVanillaOracleContract.flatMap { it.destinationDirectory },
+                sourceSets.main.runtimeClasspath
+        )
+        mainClass = mainClassName
+    }
+}
+
+registerHeadlessVanillaOracleIsolated(
+        'headlessVanillaOracleHostIsolatedSelfTest',
+        'top.ceroxe.mcvulkanrt.oracle.HeadlessVanillaOracleHostSelfTest',
+        'Runs the pinned-Jar Oracle host contract without compiling retired aggregate tests.'
+)
+registerHeadlessVanillaOracleIsolated(
+        'headlessVanillaSnapshotForwardColorExporterIsolatedSelfTest',
+        'top.ceroxe.mcvulkanrt.oracle.HeadlessVanillaSnapshotForwardColorExporterSelfTest',
+        'Runs the pinned-Jar forward-color Oracle contract in an isolated compilation lane.'
+)
+registerHeadlessVanillaOracleIsolated(
+        'headlessVanillaSnapshotGBufferExporterIsolatedSelfTest',
+        'top.ceroxe.mcvulkanrt.oracle.HeadlessVanillaSnapshotGBufferExporterSelfTest',
+        'Runs the pinned-Jar semantic G-buffer Oracle contract in an isolated compilation lane.'
+)
+
+tasks.register('vanillaRtOracleIsolatedGate') {
+    group = 'verification'
+    description = 'Runs the pinned-Jar host, forward-color, and semantic G-buffer Oracle without retired aggregate tests.'
+    dependsOn 'headlessVanillaOracleHostIsolatedSelfTest'
+    dependsOn 'headlessVanillaSnapshotForwardColorExporterIsolatedSelfTest'
+    dependsOn 'headlessVanillaSnapshotGBufferExporterIsolatedSelfTest'
+}
+
 tasks.register('headlessVanillaModelOracleSelfTest', JavaExec) {
     group = 'verification'
     description = 'Bakes real vanilla block and fluid model dispatches without a Minecraft window or GPU atlas upload.'
