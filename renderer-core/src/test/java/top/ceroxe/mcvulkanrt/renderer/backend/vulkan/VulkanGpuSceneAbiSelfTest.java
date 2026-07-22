@@ -49,6 +49,8 @@ public final class VulkanGpuSceneAbiSelfTest {
                 "texture descriptor lost its active flag or 64-bit pixel offset");
         require(textureRecord[3] == 2 && textureRecord[4] == 1 && textureRecord[5] == 8,
                 "texture descriptor lost extent or row stride");
+        require(textureRecord[VulkanGpuSceneAbi.TEXTURE_MIP_LEVEL_COUNT_WORD] == 1,
+                "legacy texture descriptor must expose one mip level");
 
         MaterialAsset material = new MaterialAsset(
                 20L, MaterialAsset.BlendMode.MASKED, 0xff443322,

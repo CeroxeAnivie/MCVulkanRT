@@ -27,6 +27,7 @@ public final class VanillaMaterialExtractorSelfTest {
         acceptsSixteenUnitModelCoordinates();
         rejectsMalformedUvReorderInputs();
         preservesThreeStateChunkRenderLayers();
+        cropsEveryAnimatedMipFromTheSameFrame();
         keysModelSelectionsByOrderedPartIdentity();
         boundsVariantCacheWithEntryEviction();
         resolvesConcurrentVariantMissOnce();
@@ -38,6 +39,29 @@ public final class VanillaMaterialExtractorSelfTest {
         resolvesConcurrentPositionMissOnce();
         sustainsMillionPositionSectionPublicationWithoutThrash();
         System.out.println("VanillaMaterialExtractorSelfTest passed");
+    }
+
+    private static void cropsEveryAnimatedMipFromTheSameFrame() {
+        int[][] source = {
+                {
+                        0xff00_0001, 0xff00_0002, 0xff00_0003, 0xff00_0004,
+                        0xff00_0005, 0xff00_0006, 0xff00_0007, 0xff00_0008,
+                        0xff00_0009, 0xff00_000a, 0xff00_000b, 0xff00_000c,
+                        0xff00_000d, 0xff00_000e, 0xff00_000f, 0xff00_0010
+                },
+                {0xff00_0011, 0xff00_0012, 0xff00_0013, 0xff00_0014},
+                {0xff00_0015}
+        };
+        int[][] frame = VanillaMaterialExtractor.copyFrameMipPixels(
+                new int[]{4, 2, 1}, new int[]{4, 2, 1}, source,
+                2, 2, 3, 2
+        );
+        require(java.util.Arrays.equals(frame[0], new int[]{
+                        0xff0b_0000, 0xff0c_0000, 0xff0f_0000, 0xff10_0000
+                })
+                        && java.util.Arrays.equals(frame[1], new int[]{0xff14_0000})
+                        && java.util.Arrays.equals(frame[2], new int[]{0xff15_0000}),
+                "animated sprite mip crop must apply Minecraft's shifted frame origin at every level");
     }
 
     private static void reusesStablePositionSelection() {

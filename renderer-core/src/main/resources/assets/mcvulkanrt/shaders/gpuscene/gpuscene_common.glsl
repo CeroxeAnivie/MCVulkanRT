@@ -231,16 +231,38 @@ int gsAddressIndex(int index, int extent, uint addressMode)
     return clamp(index, 0, extent - 1);
 }
 
+vec4 gsTextureTexelLevel(uint textureBase, int x, int y, uint level);
+vec4 gsSampleTextureLevel(uint textureSlot, vec2 uv, uint requestedLevel);
+
 vec4 gsTextureTexel(uint textureBase, int x, int y)
 {
-    int width = int(gsTextures.words[textureBase + GPU_SCENE_TEXTURE_WIDTH_WORD]);
-    int height = int(gsTextures.words[textureBase + GPU_SCENE_TEXTURE_HEIGHT_WORD]);
+    return gsTextureTexelLevel(textureBase, x, y, 0u);
+}
+
+uint64_t gsTextureLevelOffset(uint textureBase, uint level)
+{
+    uint width = gsTextures.words[textureBase + GPU_SCENE_TEXTURE_WIDTH_WORD];
+    uint height = gsTextures.words[textureBase + GPU_SCENE_TEXTURE_HEIGHT_WORD];
+    uint64_t offset = uint64_t(0);
+    for (uint current = 0u; current < level; current++) {
+        uint levelWidth = max(1u, width >> current);
+        uint levelHeight = max(1u, height >> current);
+        offset += uint64_t(levelWidth) * uint64_t(levelHeight) * uint64_t(4u);
+    }
+    return offset;
+}
+
+vec4 gsTextureTexelLevel(uint textureBase, int x, int y, uint level)
+{
+    int width = max(1, int(gsTextures.words[textureBase + GPU_SCENE_TEXTURE_WIDTH_WORD] >> level));
+    int height = max(1, int(gsTextures.words[textureBase + GPU_SCENE_TEXTURE_HEIGHT_WORD] >> level));
     x = gsAddressIndex(x, width, gsTextures.words[textureBase + GPU_SCENE_TEXTURE_ADDRESS_U_WORD]);
     y = gsAddressIndex(y, height, gsTextures.words[textureBase + GPU_SCENE_TEXTURE_ADDRESS_V_WORD]);
     uint64_t byteOffset = gsU64(
         gsTextures.words[textureBase + GPU_SCENE_TEXTURE_PIXEL_OFFSET_WORD],
         gsTextures.words[textureBase + GPU_SCENE_TEXTURE_PIXEL_OFFSET_WORD + 1u]
-    ) + uint64_t(y) * uint64_t(gsTextures.words[textureBase + GPU_SCENE_TEXTURE_ROW_BYTES_WORD])
+    ) + gsTextureLevelOffset(textureBase, level)
+        + uint64_t(y) * uint64_t(width * 4)
         + uint64_t(x) * uint64_t(4);
     vec4 value = gsUnpackRgba8(gsTexturePixels.words[gsWordIndex(byteOffset)]);
     if (gsTextures.words[textureBase + GPU_SCENE_TEXTURE_COLOR_SPACE_WORD]
@@ -252,24 +274,35 @@ vec4 gsTextureTexel(uint textureBase, int x, int y)
 
 vec4 gsSampleTexture(uint textureSlot, vec2 uv)
 {
+    return gsSampleTextureLevel(textureSlot, uv, 0u);
+}
+
+vec4 gsSampleTextureLevel(uint textureSlot, vec2 uv, uint requestedLevel)
+{
     if (textureSlot == GS_INVALID_SLOT) return vec4(1.0);
     uint base = textureSlot * GPU_SCENE_TEXTURE_RECORD_WORDS;
     if ((gsTextures.words[base + GPU_SCENE_TEXTURE_FLAGS_WORD] & GPU_SCENE_FLAG_ACTIVE) == 0u) {
         return vec4(1.0);
     }
-    vec2 extent = vec2(gsTextures.words[base + GPU_SCENE_TEXTURE_WIDTH_WORD],
-        gsTextures.words[base + GPU_SCENE_TEXTURE_HEIGHT_WORD]);
+    uint level = min(
+        requestedLevel,
+        gsTextures.words[base + GPU_SCENE_TEXTURE_MIP_LEVEL_COUNT_WORD] - 1u
+    );
+    vec2 extent = vec2(
+        max(1u, gsTextures.words[base + GPU_SCENE_TEXTURE_WIDTH_WORD] >> level),
+        max(1u, gsTextures.words[base + GPU_SCENE_TEXTURE_HEIGHT_WORD] >> level)
+    );
     if (gsTextures.words[base + GPU_SCENE_TEXTURE_FILTER_WORD] == GPU_SCENE_FILTER_NEAREST) {
         ivec2 coordinate = ivec2(floor(uv * extent));
-        return gsTextureTexel(base, coordinate.x, coordinate.y);
+        return gsTextureTexelLevel(base, coordinate.x, coordinate.y, level);
     }
     vec2 samplePosition = uv * extent - vec2(0.5);
     ivec2 lower = ivec2(floor(samplePosition));
     vec2 fraction = fract(samplePosition);
-    vec4 c00 = gsTextureTexel(base, lower.x, lower.y);
-    vec4 c10 = gsTextureTexel(base, lower.x + 1, lower.y);
-    vec4 c01 = gsTextureTexel(base, lower.x, lower.y + 1);
-    vec4 c11 = gsTextureTexel(base, lower.x + 1, lower.y + 1);
+    vec4 c00 = gsTextureTexelLevel(base, lower.x, lower.y, level);
+    vec4 c10 = gsTextureTexelLevel(base, lower.x + 1, lower.y, level);
+    vec4 c01 = gsTextureTexelLevel(base, lower.x, lower.y + 1, level);
+    vec4 c11 = gsTextureTexelLevel(base, lower.x + 1, lower.y + 1, level);
     return mix(mix(c00, c10, fraction.x), mix(c01, c11, fraction.x), fraction.y);
 }
 
