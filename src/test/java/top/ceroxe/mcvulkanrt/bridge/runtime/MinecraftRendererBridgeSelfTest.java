@@ -127,8 +127,10 @@ public final class MinecraftRendererBridgeSelfTest {
         CompiledSectionFacts facts = new CompiledSectionFacts(
                 4, 8, -2, 1L,
                 new float[]{0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F},
+                new float[0], new float[0], new float[0], new int[0],
                 new int[]{0, 1, 2},
                 new long[]{9L},
+                java.util.List.of(),
                 java.util.List.of(testMaterial(9L))
         );
         require(SectionAssetConversion.mesh(facts, 12L).triangleCount() == 1,
@@ -142,7 +144,8 @@ public final class MinecraftRendererBridgeSelfTest {
                         && instance.transform().element(11) == -32.0F,
                 "section-local geometry must be translated to the section world origin");
         CompiledSectionFacts empty = new CompiledSectionFacts(4, 8, -2, 2L,
-                new float[0], new int[0], new long[0], java.util.List.of());
+                new float[0], new float[0], new float[0], new float[0], new int[0],
+                new int[0], new long[0], java.util.List.of(), java.util.List.of());
         require(!empty.hasGeometry(), "empty compiled section must remain explicit");
         expectFailure(() -> SectionAssetConversion.mesh(empty, 14L), IllegalArgumentException.class);
     }
@@ -163,7 +166,11 @@ public final class MinecraftRendererBridgeSelfTest {
         long meshId = accepted.meshId();
         CompiledSectionTracker.Ticket emptyTicket = tracker.request(1, 2, 3);
         CompiledSectionTracker.Admission removed = tracker.complete(emptyTicket,
-                new CompiledSectionFacts(1, 2, 3, 3L, new float[0], new int[0], new long[0], java.util.List.of()));
+                new CompiledSectionFacts(
+                        1, 2, 3, 3L,
+                        new float[0], new float[0], new float[0], new float[0], new int[0],
+                        new int[0], new long[0], java.util.List.of(), java.util.List.of()
+                ));
         require(removed.outcome() == CompiledSectionTracker.Outcome.REMOVE && removed.meshId() == meshId,
                 "empty replacement must remove the same stable section asset identity");
         SceneDelta removalDelta = SectionAssetConversion.delta(removed);
@@ -174,7 +181,9 @@ public final class MinecraftRendererBridgeSelfTest {
         CompiledSectionTracker.Ticket oldWorld = tracker.request(9, 8, 7);
         tracker.resetWorld();
         require(tracker.complete(oldWorld, new CompiledSectionFacts(
-                9, 8, 7, oldWorld.generation(), new float[0], new int[0], new long[0], java.util.List.of()
+                9, 8, 7, oldWorld.generation(),
+                new float[0], new float[0], new float[0], new float[0], new int[0],
+                new int[0], new long[0], java.util.List.of(), java.util.List.of()
         )).outcome() == CompiledSectionTracker.Outcome.STALE,
                 "worker completion from the previous world epoch must be rejected");
     }
@@ -184,8 +193,10 @@ public final class MinecraftRendererBridgeSelfTest {
         return new CompiledSectionFacts(
                 1, 2, 3, generation,
                 new float[]{0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 1.0F, 1.0F, 0.0F},
+                new float[0], new float[0], new float[0], new int[0],
                 new int[]{0, 1, 2},
                 new long[]{9L},
+                java.util.List.of(),
                 java.util.List.of(testMaterial(9L))
         );
     }

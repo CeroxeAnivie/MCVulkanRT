@@ -24,10 +24,10 @@ public final class SectionAssetConversion {
         return new MeshAsset(
                 meshId,
                 checked.positions(),
-                new float[0],
-                new float[0],
-                new float[0],
-                new int[0],
+                checked.normals(),
+                checked.tangents(),
+                checked.textureCoordinates(),
+                checked.vertexColorsRgba8(),
                 checked.indices(),
                 checked.triangleMaterialIds()
         );
@@ -66,7 +66,7 @@ public final class SectionAssetConversion {
             case UPSERT -> new SceneDelta(
                     false,
                     new SceneTransaction.Upserts(
-                            List.of(),
+                            checked.facts().textures(),
                             checked.facts().materials(),
                             List.of(mesh(checked.facts(), checked.meshId())),
                             List.of(instance(checked.facts(), checked.instanceId(), checked.meshId())),
