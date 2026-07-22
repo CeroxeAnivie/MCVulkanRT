@@ -127,7 +127,9 @@ public final class MinecraftRendererBridgeSelfTest {
         CompiledSectionFacts facts = new CompiledSectionFacts(
                 4, 8, -2, 1L,
                 new float[]{0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F},
-                new float[0], new float[0], new float[0], new int[0],
+                new float[]{0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 1.0F},
+                new float[0], new float[]{0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 1.0F},
+                new int[]{0xffff_ffff, 0xffff_ffff, 0xffff_ffff},
                 new int[]{0, 1, 2},
                 new long[]{9L},
                 java.util.List.of(),
@@ -193,7 +195,9 @@ public final class MinecraftRendererBridgeSelfTest {
         return new CompiledSectionFacts(
                 1, 2, 3, generation,
                 new float[]{0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 1.0F, 1.0F, 0.0F},
-                new float[0], new float[0], new float[0], new int[0],
+                new float[]{0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 1.0F},
+                new float[0], new float[]{0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 1.0F},
+                new int[]{0xffff_ffff, 0xffff_ffff, 0xffff_ffff},
                 new int[]{0, 1, 2},
                 new long[]{9L},
                 java.util.List.of(),
