@@ -207,6 +207,7 @@ public abstract class LevelRendererMixin {
          */
         LevelRendererStageTiming.transition(LevelRendererStageTiming.Stage.DYNAMIC_COLLECTION_END);
         RenderObservationHooks.dynamicFrameCollectionEnd();
+        RendererClientLifecycle.applyCompletedResourceReloads();
         LevelRendererStageTiming.transition(LevelRendererStageTiming.Stage.PREPARE_RT_TERRAIN);
         RenderObservationHooks.prepareRtTerrainFrame(optionsRenderState.renderDistance);
         // CFR's submitFeatures/prepare terrain boundary is the sole scene publication point.

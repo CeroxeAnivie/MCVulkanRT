@@ -160,6 +160,16 @@ public final class MinecraftBridge {
     }
 
     /**
+     * Invalidates all scene facts derived from an older Minecraft resource generation.
+     * Publication remains deferred to the normal render-thread transaction boundary.
+     */
+    public synchronized void stageRendererSceneReset() {
+        compiledSections.resetWorld();
+        stagedAssets.clear();
+        pendingScene.reset();
+    }
+
+    /**
      * Publishes the currently coalesced facts on the render-thread transaction boundary.
      *
      * @return the accepted revision, or {@code -1} when no provider has been opened and no facts
@@ -185,9 +195,7 @@ public final class MinecraftBridge {
      * section result masquerade as a new world's geometry.
      */
     public synchronized long resetRendererSceneIfOpened() {
-        compiledSections.resetWorld();
-        stagedAssets.clear();
-        pendingScene.reset();
+        stageRendererSceneReset();
         if (rendererBridge == null) {
             return -1L;
         }
