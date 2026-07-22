@@ -80,7 +80,17 @@ public final class PackedVoxelLighting {
         if (divisor <= 0.0F) {
             return packedVertex;
         }
-        return withShade(packedVertex, (shadeByte(packedVertex) / 255.0F) / divisor);
+        int cardinalByte = quantizeShade(divisor);
+        if (cardinalByte <= 0) {
+            return packedVertex;
+        }
+        /*
+         * The packed shade has already undergone sourceEngine's truncation.
+         * Dividing its normalized byte by the original float turns DOWN's
+         * exact 127/127 into 254/255.  Undo the same quantized factor that was
+         * actually applied so an unshaded quad returns exactly to 1.0.
+         */
+        return withShade(packedVertex, shadeByte(packedVertex) / (float) cardinalByte);
     }
 
     public static float cardinalShade(FaceDirection direction) {

@@ -869,6 +869,68 @@ public final class RtTextureCatalog {
         }
     }
 
+    /**
+     * Describes how a source renderer stores atlas UVs before this renderer
+     * normalizes them into a texture-local coordinate.  Identity is the common
+     * renderer-core path; atlasRoundTrip preserves host vertex quantization
+     * without exposing host types or atlas ownership to the core.
+     */
+    public record TextureCoordinateMapping(
+            float sourceMinU,
+            float sourceMaxU,
+            float sourceMinV,
+            float sourceMaxV,
+            int sourceQuantizationLevels
+    ) {
+        private static final TextureCoordinateMapping IDENTITY =
+                new TextureCoordinateMapping(0.0F, 1.0F, 0.0F, 1.0F, 0);
+
+        public TextureCoordinateMapping {
+            if (!Float.isFinite(sourceMinU) || !Float.isFinite(sourceMaxU)
+                    || !Float.isFinite(sourceMinV) || !Float.isFinite(sourceMaxV)) {
+                throw new IllegalArgumentException("texture coordinate mapping bounds must be finite");
+            }
+            if (!(sourceMaxU > sourceMinU) || !(sourceMaxV > sourceMinV)) {
+                throw new IllegalArgumentException("texture coordinate mapping extents must be positive");
+            }
+            if (sourceQuantizationLevels < 0) {
+                throw new IllegalArgumentException("texture coordinate quantization levels must not be negative");
+            }
+        }
+
+        public static TextureCoordinateMapping identity() {
+            return IDENTITY;
+        }
+
+        public static TextureCoordinateMapping atlasRoundTrip(
+                float sourceMinU,
+                float sourceMaxU,
+                float sourceMinV,
+                float sourceMaxV
+        ) {
+            return new TextureCoordinateMapping(
+                    sourceMinU, sourceMaxU, sourceMinV, sourceMaxV, 65535);
+        }
+
+        public int packLocalUv(float localU, float localV) {
+            if (sourceQuantizationLevels == 0) {
+                return RtTextureCatalog.packUv16(localU, localV);
+            }
+            int packedU = packRoundTripped(localU, sourceMinU, sourceMaxU);
+            int packedV = packRoundTripped(localV, sourceMinV, sourceMaxV);
+            return packedU | (packedV << 16);
+        }
+
+        private int packRoundTripped(float local, float sourceMin, float sourceMax) {
+            float clampedLocal = clamp01(local);
+            float source = sourceMin + (sourceMax - sourceMin) * clampedLocal;
+            int quantizedSource = Math.round(clamp01(source) * sourceQuantizationLevels);
+            double storedSource = quantizedSource / (double) sourceQuantizationLevels;
+            double normalized = (storedSource - sourceMin) / (sourceMax - sourceMin);
+            return (int) Math.round(Math.max(0.0D, Math.min(1.0D, normalized)) * 65535.0D) & 0xFFFF;
+        }
+    }
+
     public record FaceTexture(
             int textureId,
             int uv0,
@@ -879,8 +941,25 @@ public final class RtTextureCatalog {
             int tintIndex,
             boolean alphaCutout,
             boolean shade,
-            int renderLayer
+            int renderLayer,
+            TextureCoordinateMapping coordinateMapping
     ) {
+        public FaceTexture(
+                int textureId,
+                int uv0,
+                int uv1,
+                int uv2,
+                int uv3,
+                boolean tinted,
+                int tintIndex,
+                boolean alphaCutout,
+                boolean shade,
+                int renderLayer
+        ) {
+            this(textureId, uv0, uv1, uv2, uv3, tinted, tintIndex, alphaCutout, shade,
+                    renderLayer, TextureCoordinateMapping.identity());
+        }
+
         public FaceTexture(
                 int textureId,
                 int uv0,
@@ -894,7 +973,8 @@ public final class RtTextureCatalog {
         ) {
             this(
                     textureId, uv0, uv1, uv2, uv3, tinted, tintIndex, alphaCutout, shade,
-                    alphaCutout ? RENDER_LAYER_CUTOUT : RENDER_LAYER_SOLID
+                    alphaCutout ? RENDER_LAYER_CUTOUT : RENDER_LAYER_SOLID,
+                    TextureCoordinateMapping.identity()
             );
         }
 
@@ -903,6 +983,7 @@ public final class RtTextureCatalog {
         }
 
         public FaceTexture {
+            coordinateMapping = Objects.requireNonNull(coordinateMapping, "coordinateMapping");
             if (!tinted) {
                 tintIndex = -1;
             } else if (tintIndex < 0) {

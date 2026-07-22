@@ -66,6 +66,12 @@ public record SectionRenderTrace(
             for (int component = 0; component < facePositions.length; component++) {
                 facePositions[component] = positions[face * 12 + component];
             }
+            int sourceBlockIndex = sourceBlockIndices[face] == SectionTriangleMesh.UNKNOWN_SOURCE_BLOCK_INDEX
+                    ? UNKNOWN
+                    : sourceBlockIndices[face];
+            int[] fluidHeights = Byte.toUnsignedInt(mediumAmounts[face]) > 0
+                    ? SectionTraceSemantics.fluidHeights(facePositions, sourceBlockIndex)
+                    : SectionTraceSemantics.unknownValues(4);
             quads.add(new Quad(
                     Byte.toUnsignedInt(renderLayers[face]),
                     blockStates[face],
@@ -87,9 +93,7 @@ public record SectionRenderTrace(
                             canonicalLightCoords(light2[face]),
                             canonicalLightCoords(light3[face])
                     },
-                    sourceBlockIndices[face] == SectionTriangleMesh.UNKNOWN_SOURCE_BLOCK_INDEX
-                            ? UNKNOWN
-                            : sourceBlockIndices[face],
+                    sourceBlockIndex,
                     Byte.toUnsignedInt(directions[face]),
                     semantic(mesh.faceTintIndex(face), SectionTriangleMesh.UNKNOWN_TINT_INDEX),
                     new int[]{
@@ -103,10 +107,7 @@ public record SectionRenderTrace(
                     mesh.faceFluidFlowX(face),
                     mesh.faceFluidFlowZ(face),
                     semantic(mesh.faceFluidOverlay(face), SectionTriangleMesh.UNKNOWN_FLUID_OVERLAY),
-                    new int[]{
-                            mesh.faceFluidHeight(face, 0), mesh.faceFluidHeight(face, 1),
-                            mesh.faceFluidHeight(face, 2), mesh.faceFluidHeight(face, 3)
-                    }
+                    fluidHeights
             ));
         }
         return new SectionRenderTrace(FORMAT_VERSION, Source.RT_PRE_UPLOAD, mesh.key(), contentRevision, quads);

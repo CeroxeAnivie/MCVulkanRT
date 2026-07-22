@@ -263,8 +263,19 @@ public final class SectionRenderTraceSelfTest {
                 "RT trace must preserve fluid family and amount");
         require(quad.fluidFlowX() == 31 && quad.fluidFlowZ() == -47 && quad.fluidOverlay() == 1,
                 "RT trace must preserve fluid flow and overlay selection");
-        require(java.util.Arrays.equals(quad.fluidHeights(), new int[]{0, 0, 200, 180}),
-                "RT trace must preserve each emitted fluid vertex height");
+        require(mesh.faceFluidHeight(0, 0) == 0 && mesh.faceFluidHeight(0, 1) == 0
+                        && mesh.faceFluidHeight(0, 2) == 200 && mesh.faceFluidHeight(0, 3) == 180,
+                "RT mesh must preserve each source fluid corner height");
+        short[] packedPositions = mesh.vertexPositions();
+        int[] emittedPositions = new int[12];
+        for (int component = 0; component < emittedPositions.length; component++) {
+            emittedPositions[component] = packedPositions[component];
+        }
+        int sourceBlockIndex = mesh.faceSourceBlockIndex(0);
+        require(java.util.Arrays.equals(
+                        quad.fluidHeights(),
+                        SectionTraceSemantics.fluidHeights(emittedPositions, sourceBlockIndex)),
+                "RT trace fluid heights must describe final emitted geometry");
     }
 
     private static void reportsFirstSemanticDifference() {

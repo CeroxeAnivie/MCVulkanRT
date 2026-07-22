@@ -37,7 +37,13 @@ public record SectionFace(
         boolean fluidOverlay,
         int mediumTypeId
 ) {
-    public static final int FLUID_HEIGHT_SCALE = 255;
+    /**
+     * Fluid corner averages must survive until final mesh quantization.  An
+     * 8-bit height loses enough precision to move a source renderer's surface offset by
+     * multiple position/UV units.  The full positive signed-short range keeps
+     * the existing payload layout while matching 16-bit UV precision.
+     */
+    public static final int FLUID_HEIGHT_SCALE = Short.MAX_VALUE;
     public static final int UNKNOWN_FLUID_TYPE_ID = -1;
 
     public SectionFace {

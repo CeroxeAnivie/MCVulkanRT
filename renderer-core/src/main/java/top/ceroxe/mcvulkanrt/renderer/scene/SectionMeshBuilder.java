@@ -11,6 +11,8 @@ public final class SectionMeshBuilder {
     private static final int COMPONENTS_PER_VERTEX = 3;
     private static final int VERTICES_PER_FACE = 4;
     private static final int INDICES_PER_FACE = 6;
+    /** Source-renderer pre-quantization anti-z-fighting offset. */
+    private static final float FLUID_SURFACE_EPSILON = 0.001F;
     private static final FaceDirection[] DIRECTIONS = FaceDirection.values();
     private static final ThreadLocal<EmissionStaging> EMISSION_STAGING =
             ThreadLocal.withInitial(() -> new EmissionStaging(1));
@@ -106,7 +108,14 @@ public final class SectionMeshBuilder {
             RtTextureCatalog.FaceTexture texture = emissions.texture(faceIndex);
             int vertexBase = faceIndex * VERTICES_PER_FACE;
             int positionBase = vertexBase * COMPONENTS_PER_VERTEX;
-            writeEmissionVertices(staging, sourceFaceIndex, emissions.modelQuad(faceIndex), positions, positionBase);
+            writeEmissionVertices(
+                    staging,
+                    sourceFaceIndex,
+                    emissions.modelQuad(faceIndex),
+                    emissions.fluidFaceMask(staging, sourceFaceIndex),
+                    positions,
+                    positionBase
+            );
 
             int indexBase = faceIndex * INDICES_PER_FACE;
             indices[indexBase] = vertexBase;
@@ -131,7 +140,8 @@ public final class SectionMeshBuilder {
             faceLightEmissions[faceIndex] = (byte) staging.lightEmission(sourceFaceIndex);
             faceMaterialFlags[faceIndex] = (byte) staging.materialFlags(sourceFaceIndex);
             faceTextureIds[faceIndex] = texture.textureId();
-            RtTextureCatalog.FaceTexture uvTexture = fluidUvTexture(staging, sourceFaceIndex, texture);
+            RtTextureCatalog.FaceTexture uvTexture = fluidUvTexture(
+                    staging, sourceFaceIndex, texture, emissions.fluidFaceMask(staging, sourceFaceIndex));
             faceUv0[faceIndex] = uvTexture.uv0();
             faceUv1[faceIndex] = uvTexture.uv1();
             faceUv2[faceIndex] = uvTexture.uv2();
@@ -227,6 +237,7 @@ public final class SectionMeshBuilder {
             int stagedFaceIndex = sourceFaceIndex;
             if ((staging.materialFlags(sourceFaceIndex) & SectionVoxelSnapshot.FLAG_LIQUID) != 0
                     && staging.mediumAmount(sourceFaceIndex) > 0) {
+                emissions.markFluidFace(staging, sourceFaceIndex);
                 boolean flowingSurface = isFlowingFluidSurface(staging, sourceFaceIndex);
                 RtTextureCatalog.FaceTexture texture = fluidTextureCache.computeIfAbsent(
                         textureCacheKey(staging.voxelTypeId(sourceFaceIndex), staging.direction(sourceFaceIndex),
@@ -370,7 +381,9 @@ public final class SectionMeshBuilder {
                 true,
                 0,
                 texture.alphaCutout(),
-                texture.shade()
+                texture.shade(),
+                texture.renderLayer(),
+                texture.coordinateMapping()
         );
     }
 
@@ -401,7 +414,8 @@ public final class SectionMeshBuilder {
     private static RtTextureCatalog.FaceTexture fluidUvTexture(
             SectionFaceStaging staging,
             int sourceFaceIndex,
-            RtTextureCatalog.FaceTexture texture
+            RtTextureCatalog.FaceTexture texture,
+            int fluidFaceMask
     ) {
         if ((staging.materialFlags(sourceFaceIndex) & SectionVoxelSnapshot.FLAG_LIQUID) == 0
                 || staging.mediumAmount(sourceFaceIndex) <= 0) {
@@ -410,10 +424,26 @@ public final class SectionMeshBuilder {
         if (staging.direction(sourceFaceIndex) == FaceDirection.POSITIVE_Y) {
             return fluidTopUvTexture(staging, sourceFaceIndex, texture);
         }
-        if (staging.direction(sourceFaceIndex) != FaceDirection.NEGATIVE_Y) {
-            return fluidSideUvTexture(staging, sourceFaceIndex, texture);
+        if (staging.direction(sourceFaceIndex) == FaceDirection.NEGATIVE_Y) {
+            return fluidBottomUvTexture(texture);
         }
-        return texture;
+        return fluidSideUvTexture(staging, sourceFaceIndex, texture, fluidFaceMask);
+    }
+
+    private static RtTextureCatalog.FaceTexture fluidBottomUvTexture(RtTextureCatalog.FaceTexture texture) {
+        return new RtTextureCatalog.FaceTexture(
+                texture.textureId(),
+                texture.coordinateMapping().packLocalUv(0.0F, 0.0F),
+                texture.coordinateMapping().packLocalUv(1.0F, 0.0F),
+                texture.coordinateMapping().packLocalUv(1.0F, 1.0F),
+                texture.coordinateMapping().packLocalUv(0.0F, 1.0F),
+                texture.tinted(),
+                texture.tintIndex(),
+                texture.alphaCutout(),
+                texture.shade(),
+                texture.renderLayer(),
+                texture.coordinateMapping()
+        );
     }
 
     private static RtTextureCatalog.FaceTexture fluidTopUvTexture(
@@ -424,14 +454,16 @@ public final class SectionMeshBuilder {
         if (staging.fluidFlowX(sourceFaceIndex) == 0 && staging.fluidFlowZ(sourceFaceIndex) == 0) {
             return new RtTextureCatalog.FaceTexture(
                     texture.textureId(),
-                    RtTextureCatalog.packUv16(0.0F, 1.0F),
-                    RtTextureCatalog.packUv16(1.0F, 1.0F),
-                    RtTextureCatalog.packUv16(1.0F, 0.0F),
-                    RtTextureCatalog.packUv16(0.0F, 0.0F),
+                    texture.coordinateMapping().packLocalUv(0.0F, 1.0F),
+                    texture.coordinateMapping().packLocalUv(1.0F, 1.0F),
+                    texture.coordinateMapping().packLocalUv(1.0F, 0.0F),
+                    texture.coordinateMapping().packLocalUv(0.0F, 0.0F),
                     texture.tinted(),
                     texture.tintIndex(),
                     texture.alphaCutout(),
-                    texture.shade()
+                    texture.shade(),
+                    texture.renderLayer(),
+                    texture.coordinateMapping()
             );
         }
         /*
@@ -450,10 +482,10 @@ public final class SectionMeshBuilder {
         float angle = (float) Math.atan2(flowZ, flowX) - ((float) Math.PI / 2.0F);
         float sin = (float) Math.sin(angle) * 0.25F;
         float cos = (float) Math.cos(angle) * 0.25F;
-        int sourceEngineU00 = RtTextureCatalog.packUv16(0.5F - cos - sin, 0.5F - cos + sin);
-        int sourceEngineU01 = RtTextureCatalog.packUv16(0.5F - cos + sin, 0.5F + cos + sin);
-        int sourceEngineU10 = RtTextureCatalog.packUv16(0.5F + cos + sin, 0.5F + cos - sin);
-        int sourceEngineU11 = RtTextureCatalog.packUv16(0.5F + cos - sin, 0.5F - cos - sin);
+        int sourceEngineU00 = texture.coordinateMapping().packLocalUv(0.5F - cos - sin, 0.5F - cos + sin);
+        int sourceEngineU01 = texture.coordinateMapping().packLocalUv(0.5F - cos + sin, 0.5F + cos + sin);
+        int sourceEngineU10 = texture.coordinateMapping().packLocalUv(0.5F + cos + sin, 0.5F + cos - sin);
+        int sourceEngineU11 = texture.coordinateMapping().packLocalUv(0.5F + cos - sin, 0.5F - cos - sin);
         return new RtTextureCatalog.FaceTexture(
                 texture.textureId(),
                 sourceEngineU01,
@@ -463,27 +495,36 @@ public final class SectionMeshBuilder {
                 texture.tinted(),
                 texture.tintIndex(),
                 texture.alphaCutout(),
-                texture.shade()
-        );
-    }
+                texture.shade(),
+                texture.renderLayer(),
+                texture.coordinateMapping()
+            );
+        }
 
     private static RtTextureCatalog.FaceTexture fluidSideUvTexture(
             SectionFaceStaging staging,
             int sourceFaceIndex,
-            RtTextureCatalog.FaceTexture texture
+            RtTextureCatalog.FaceTexture texture,
+            int fluidFaceMask
     ) {
-        float v2 = (1.0F - fluidHeight(staging.fluidHeight(sourceFaceIndex, 2))) * 0.5F;
-        float v3 = (1.0F - fluidHeight(staging.fluidHeight(sourceFaceIndex, 3))) * 0.5F;
+        float heightOffset = hasFace(fluidFaceMask, FaceDirection.POSITIVE_Y)
+                ? FLUID_SURFACE_EPSILON : 0.0F;
+        float h2 = fluidHeight(staging.fluidHeight(sourceFaceIndex, 2))
+                - heightOffset;
+        float h3 = fluidHeight(staging.fluidHeight(sourceFaceIndex, 3))
+                - heightOffset;
         return new RtTextureCatalog.FaceTexture(
                 texture.textureId(),
-                RtTextureCatalog.packUv16(0.5F, 0.5F),
-                RtTextureCatalog.packUv16(0.0F, 0.5F),
-                RtTextureCatalog.packUv16(0.0F, v2),
-                RtTextureCatalog.packUv16(0.5F, v3),
+                texture.coordinateMapping().packLocalUv(0.5F, 0.5F),
+                texture.coordinateMapping().packLocalUv(0.0F, 0.5F),
+                texture.coordinateMapping().packLocalUv(0.0F, (1.0F - h2) * 0.5F),
+                texture.coordinateMapping().packLocalUv(0.5F, (1.0F - h3) * 0.5F),
                 texture.tinted(),
                 texture.tintIndex(),
                 texture.alphaCutout(),
-                texture.shade()
+                texture.shade(),
+                texture.renderLayer(),
+                texture.coordinateMapping()
         );
     }
 
@@ -533,13 +574,14 @@ public final class SectionMeshBuilder {
             SectionFaceStaging staging,
             int sourceFaceIndex,
             RtTextureCatalog.ModelQuad modelQuad,
+            int fluidFaceMask,
             short[] positions,
             int offset
     ) {
         if (modelQuad == null) {
             if ((staging.materialFlags(sourceFaceIndex) & SectionVoxelSnapshot.FLAG_LIQUID) != 0
                     && staging.mediumAmount(sourceFaceIndex) > 0) {
-                writeFluidFaceVertices(staging, sourceFaceIndex, positions, offset);
+                writeFluidFaceVertices(staging, sourceFaceIndex, fluidFaceMask, positions, offset);
                 return;
             }
             writeFaceVertices(staging, sourceFaceIndex, positions, offset);
@@ -615,6 +657,7 @@ public final class SectionMeshBuilder {
     private static void writeFluidFaceVertices(
             SectionFaceStaging staging,
             int sourceFaceIndex,
+            int fluidFaceMask,
             short[] positions,
             int offset
     ) {
@@ -623,29 +666,36 @@ public final class SectionMeshBuilder {
         int z0 = staging.z(sourceFaceIndex);
         int x1 = x0 + 1;
         int z1 = z0 + 1;
-        float yv0 = y0 + fluidHeight(staging.fluidHeight(sourceFaceIndex, 0));
-        float yv1 = y0 + fluidHeight(staging.fluidHeight(sourceFaceIndex, 1));
-        float yv2 = y0 + fluidHeight(staging.fluidHeight(sourceFaceIndex, 2));
-        float yv3 = y0 + fluidHeight(staging.fluidHeight(sourceFaceIndex, 3));
+        float bottomOffset = hasFace(fluidFaceMask, FaceDirection.NEGATIVE_Y)
+                ? FLUID_SURFACE_EPSILON : 0.0F;
+        float topOffset = hasFace(fluidFaceMask, FaceDirection.POSITIVE_Y)
+                ? FLUID_SURFACE_EPSILON : 0.0F;
+        float yv0 = y0 + fluidHeight(staging.fluidHeight(sourceFaceIndex, 0)) - topOffset;
+        float yv1 = y0 + fluidHeight(staging.fluidHeight(sourceFaceIndex, 1)) - topOffset;
+        float yv2 = y0 + fluidHeight(staging.fluidHeight(sourceFaceIndex, 2)) - topOffset;
+        float yv3 = y0 + fluidHeight(staging.fluidHeight(sourceFaceIndex, 3)) - topOffset;
 
         switch (staging.direction(sourceFaceIndex)) {
             case NEGATIVE_X -> {
-                writeVertex(positions, offset, x0, y0, z0);
-                writeVertex(positions, offset + 3, x0, y0, z1);
-                writeVertex(positions, offset + 6, x0, yv2, z1);
-                writeVertex(positions, offset + 9, x0, yv3, z0);
+                float x = x0 + FLUID_SURFACE_EPSILON;
+                writeVertex(positions, offset, x, y0 + bottomOffset, z0);
+                writeVertex(positions, offset + 3, x, y0 + bottomOffset, z1);
+                writeVertex(positions, offset + 6, x, yv2, z1);
+                writeVertex(positions, offset + 9, x, yv3, z0);
             }
             case POSITIVE_X -> {
-                writeVertex(positions, offset, x1, y0, z1);
-                writeVertex(positions, offset + 3, x1, y0, z0);
-                writeVertex(positions, offset + 6, x1, yv2, z0);
-                writeVertex(positions, offset + 9, x1, yv3, z1);
+                float x = x1 - FLUID_SURFACE_EPSILON;
+                writeVertex(positions, offset, x, y0 + bottomOffset, z1);
+                writeVertex(positions, offset + 3, x, y0 + bottomOffset, z0);
+                writeVertex(positions, offset + 6, x, yv2, z0);
+                writeVertex(positions, offset + 9, x, yv3, z1);
             }
             case NEGATIVE_Y -> {
-                writeVertex(positions, offset, x0, y0, z0);
-                writeVertex(positions, offset + 3, x1, y0, z0);
-                writeVertex(positions, offset + 6, x1, y0, z1);
-                writeVertex(positions, offset + 9, x0, y0, z1);
+                float y = y0 + bottomOffset;
+                writeVertex(positions, offset, x0, y, z0);
+                writeVertex(positions, offset + 3, x1, y, z0);
+                writeVertex(positions, offset + 6, x1, y, z1);
+                writeVertex(positions, offset + 9, x0, y, z1);
             }
             case POSITIVE_Y -> {
                 writeVertex(positions, offset, x0, yv0, z1);
@@ -654,18 +704,24 @@ public final class SectionMeshBuilder {
                 writeVertex(positions, offset + 9, x0, yv3, z0);
             }
             case NEGATIVE_Z -> {
-                writeVertex(positions, offset, x1, y0, z0);
-                writeVertex(positions, offset + 3, x0, y0, z0);
-                writeVertex(positions, offset + 6, x0, yv2, z0);
-                writeVertex(positions, offset + 9, x1, yv3, z0);
+                float z = z0 + FLUID_SURFACE_EPSILON;
+                writeVertex(positions, offset, x1, y0 + bottomOffset, z);
+                writeVertex(positions, offset + 3, x0, y0 + bottomOffset, z);
+                writeVertex(positions, offset + 6, x0, yv2, z);
+                writeVertex(positions, offset + 9, x1, yv3, z);
             }
             case POSITIVE_Z -> {
-                writeVertex(positions, offset, x0, y0, z1);
-                writeVertex(positions, offset + 3, x1, y0, z1);
-                writeVertex(positions, offset + 6, x1, yv2, z1);
-                writeVertex(positions, offset + 9, x0, yv3, z1);
+                float z = z1 - FLUID_SURFACE_EPSILON;
+                writeVertex(positions, offset, x0, y0 + bottomOffset, z);
+                writeVertex(positions, offset + 3, x1, y0 + bottomOffset, z);
+                writeVertex(positions, offset + 6, x1, yv2, z);
+                writeVertex(positions, offset + 9, x0, yv3, z);
             }
         }
+    }
+
+    private static boolean hasFace(int faceMask, FaceDirection direction) {
+        return (faceMask & (1 << direction.ordinal())) != 0;
     }
 
     private static float fluidHeight(int packedHeight) {
@@ -738,6 +794,7 @@ public final class SectionMeshBuilder {
         private byte[] directions;
         private RtTextureCatalog.FaceTexture[] textures;
         private RtTextureCatalog.ModelQuad[] modelQuads;
+        private final byte[] fluidFaceMasks = new byte[SectionVoxelSnapshot.BLOCKS_PER_SECTION];
         private final Map<Long, RtTextureCatalog.FaceTexture> fluidTextureCache = new HashMap<>();
         private final Map<Integer, RtTextureCatalog.ModelQuads> modelCache = new HashMap<>();
         private final Map<Integer, ModelEmission> modelBlocks = new LinkedHashMap<>();
@@ -766,6 +823,7 @@ public final class SectionMeshBuilder {
             fluidTextureCache.clear();
             modelCache.clear();
             modelBlocks.clear();
+            java.util.Arrays.fill(fluidFaceMasks, (byte) 0);
             count = 0;
         }
 
@@ -799,6 +857,22 @@ public final class SectionMeshBuilder {
         private RtTextureCatalog.ModelQuad modelQuad(int emissionIndex) {
             checkIndex(emissionIndex);
             return modelQuads[emissionIndex];
+        }
+
+        private void markFluidFace(SectionFaceStaging staging, int sourceFaceIndex) {
+            int blockIndex = SectionVoxelSnapshot.localBlockIndex(
+                    staging.x(sourceFaceIndex), staging.y(sourceFaceIndex), staging.z(sourceFaceIndex));
+            fluidFaceMasks[blockIndex] |= (byte) (1 << staging.direction(sourceFaceIndex).ordinal());
+        }
+
+        private int fluidFaceMask(SectionFaceStaging staging, int sourceFaceIndex) {
+            if ((staging.materialFlags(sourceFaceIndex) & SectionVoxelSnapshot.FLAG_LIQUID) == 0
+                    || staging.mediumAmount(sourceFaceIndex) <= 0) {
+                return 0;
+            }
+            int blockIndex = SectionVoxelSnapshot.localBlockIndex(
+                    staging.x(sourceFaceIndex), staging.y(sourceFaceIndex), staging.z(sourceFaceIndex));
+            return Byte.toUnsignedInt(fluidFaceMasks[blockIndex]);
         }
 
         private void appendGenerated(int sourceFaceIndex, FaceDirection direction, RtTextureCatalog.FaceTexture texture) {

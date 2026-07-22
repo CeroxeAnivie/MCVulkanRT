@@ -80,7 +80,7 @@ public final class HeadlessVanillaRtSectionParitySelfTest {
         SectionVoxelSnapshot snapshot = HeadlessVanillaSectionOracle.extractSnapshot(
                 key, blocks, brightness, ignored -> scenario.tintArgb());
         HeadlessVanillaSectionOracle.OwnedTrace vanilla = HeadlessVanillaSectionOracle.compileOwnedSnapshot(
-                models, snapshot, scenario.ambientOcclusion());
+                models, snapshot, scenario.ambientOcclusion(), scenario.cutoutLeaves());
 
         SectionNeighborhood neighborhood = SectionNeighborhood.fromSnapshots(
                 key, Map.of(), snapshot.capturedBoundary());
@@ -91,36 +91,51 @@ public final class HeadlessVanillaRtSectionParitySelfTest {
         SectionRenderTraceComparator.Result geometryResult = SectionRenderTraceComparator.compare(
                 vanilla.canonical(), rt, SectionRenderTraceComparator.Policy.geometryOnly());
         if (!geometryResult.matches()) {
-            throw mismatch(scenario.name(), "geometry", geometryResult);
+            throw mismatch(scenario.name(), "geometry", geometryResult, vanilla.canonical(), rt);
         }
         SectionRenderTraceComparator.Result fullResult = SectionRenderTraceComparator.compare(
                 vanilla.canonical(), rt, SectionRenderTraceComparator.Policy.full());
         if (!fullResult.matches()) {
-            throw mismatch(scenario.name(), "full", fullResult);
+            throw mismatch(scenario.name(), "full", fullResult, vanilla.canonical(), rt);
         }
     }
 
     private static AssertionError mismatch(
             String scenario,
             String policy,
-            SectionRenderTraceComparator.Result result
+            SectionRenderTraceComparator.Result result,
+            SectionRenderTrace expected,
+            SectionRenderTrace actual
     ) {
         return new AssertionError("Vanilla/RT " + policy + " mismatch in " + scenario + ": "
-                + result.firstDifference());
+                + result.firstDifference() + ", expected=" + traceDistribution(expected)
+                + ", actual=" + traceDistribution(actual));
+    }
+
+    private static String traceDistribution(SectionRenderTrace trace) {
+        java.util.TreeMap<String, Integer> counts = new java.util.TreeMap<>();
+        for (SectionRenderTrace.Quad quad : trace.quads()) {
+            String key = "layer=" + quad.layer()
+                    + "/face=" + quad.faceDirection()
+                    + "/medium=" + (quad.mediumAmount() > 0)
+                    + "/overlay=" + quad.fluidOverlay();
+            counts.merge(key, 1, Integer::sum);
+        }
+        return counts.toString();
     }
 
     private static List<Scenario> scenarios() {
         return List.of(
-                new Scenario("stone-flat", 0, Blocks.STONE.defaultBlockState(), 0, 15, 0xffff_ffff, false),
-                new Scenario("stone-ao", 1, Blocks.STONE.defaultBlockState(), 3, 11, 0xffff_ffff, true),
-                new Scenario("leaves-cutout", 2, Blocks.OAK_LEAVES.defaultBlockState(), 0, 15, 0xff55_aa44, true),
-                new Scenario("glass-translucent", 3, Blocks.GLASS.defaultBlockState(), 0, 15, 0xffff_ffff, true),
-                new Scenario("water-still", 4, Blocks.WATER.defaultBlockState(), 0, 15, 0xff3f_76e4, true),
+                new Scenario("stone-flat", 0, Blocks.STONE.defaultBlockState(), 0, 15, 0xffff_ffff, false, false),
+                new Scenario("stone-ao", 1, Blocks.STONE.defaultBlockState(), 3, 11, 0xffff_ffff, true, false),
+                new Scenario("leaves-cutout", 2, Blocks.OAK_LEAVES.defaultBlockState(), 0, 15, 0xff55_aa44, true, true),
+                new Scenario("glass-translucent", 3, Blocks.GLASS.defaultBlockState(), 0, 15, 0xffff_ffff, true, false),
+                new Scenario("water-still", 4, Blocks.WATER.defaultBlockState(), 0, 15, 0xff3f_76e4, true, false),
                 new Scenario("water-flowing", 5,
                         Blocks.WATER.defaultBlockState().setValue(LiquidBlock.LEVEL, 3),
-                        0, 15, 0xff3f_76e4, true),
-                new Scenario("lava-emissive", 6, Blocks.LAVA.defaultBlockState(), 0, 0, 0xffff_ffff, true),
-                new Scenario("torch-emissive", 7, Blocks.TORCH.defaultBlockState(), 0, 0, 0xffff_ffff, false)
+                        0, 15, 0xff3f_76e4, true, false),
+                new Scenario("lava-emissive", 6, Blocks.LAVA.defaultBlockState(), 0, 0, 0xffff_ffff, true, false),
+                new Scenario("torch-emissive", 7, Blocks.TORCH.defaultBlockState(), 0, 0, 0xffff_ffff, false, false)
         );
     }
 
@@ -131,7 +146,8 @@ public final class HeadlessVanillaRtSectionParitySelfTest {
             int blockLight,
             int skyLight,
             int tintArgb,
-            boolean ambientOcclusion
+            boolean ambientOcclusion,
+            boolean cutoutLeaves
     ) {
     }
 }

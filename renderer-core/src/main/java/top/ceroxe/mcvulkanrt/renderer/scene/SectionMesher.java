@@ -357,7 +357,8 @@ public final class SectionMesher {
                                         true,
                                         vertexLighting
                                 );
-                                repairVertexLightingFloorInPlace(vertexLighting, faceMapColor);
+                                repairVertexLightingFloorInPlace(
+                                        vertexLighting, faceMapColor, lightEmissionValues[index]);
                                 faces.append(
                                         x,
                                         y,
@@ -443,6 +444,7 @@ public final class SectionMesher {
                                         sourceFluidMapColor,
                                         mapColorValues,
                                         neighborhood,
+                                        lightEmissionValues[index],
                                         x,
                                         y,
                                         z
@@ -1121,11 +1123,15 @@ public final class SectionMesher {
             int sourcePackedMapColor,
             int[] sectionPackedMapColors,
             SectionNeighborhood neighborhood,
+            int lightEmission,
             int x,
             int y,
             int z
     ) {
         int fluidPackedLight = fluidPackedLight(sourcePackedMapColor, sectionPackedMapColors, neighborhood, x, y, z);
+        int emittedBlockLight = Math.max(0, Math.min(15, lightEmission));
+        fluidPackedLight = (fluidPackedLight & 0xF0)
+                | Math.max(fluidPackedLight & 0x0F, emittedBlockLight);
         return (sourcePackedMapColor & SectionVoxelSnapshot.MAP_COLOR_RGB_MASK)
                 | (fluidPackedLight << SectionVoxelSnapshot.PACKED_LIGHT_SHIFT);
     }
@@ -1239,9 +1245,16 @@ public final class SectionMesher {
         return (sky << 4) | block;
     }
 
-    private static void repairVertexLightingFloorInPlace(int[] vertexLighting, int faceMapColor) {
+    private static void repairVertexLightingFloorInPlace(
+            int[] vertexLighting,
+            int faceMapColor,
+            int lightEmission
+    ) {
         int packedLight = SectionVoxelSnapshot.packedLight(faceMapColor);
-        int blockFloor = (packedLight & 0x0F) * 16;
+        int blockFloor = Math.max(
+                packedLight & 0x0F,
+                Math.max(0, Math.min(15, lightEmission))
+        ) * 16;
         int skyFloor = ((packedLight >>> 4) & 0x0F) * 16;
         if ((blockFloor | skyFloor) == 0) {
             return;
