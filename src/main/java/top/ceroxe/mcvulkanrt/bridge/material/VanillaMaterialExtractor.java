@@ -1877,7 +1877,7 @@ public final class VanillaMaterialExtractor {
                     animation,
                     TextureAsset.AddressMode.CLAMP_TO_EDGE,
                     TextureAsset.AddressMode.CLAMP_TO_EDGE,
-                    TextureAsset.Filter.NEAREST
+                    TextureAsset.Filter.LINEAR
             );
             RtMaterialDiagnostics.textureDecoded(
                     "sprite",

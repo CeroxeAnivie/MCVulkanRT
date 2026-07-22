@@ -44,6 +44,9 @@ struct GpuScenePayload {
     vec4 emissiveAndMetallic;
     vec4 transmissionIor;
     uvec4 state;
+    // Launch pixel and extent survive closest/any-hit traversal so the hit shader can reconstruct
+    // the rasterizer's screen-space UV footprint without relying on derivative instructions.
+    uvec4 launchInfo;
 };
 
 uint64_t gsU64(uint lowWord, uint highWord)
@@ -233,6 +236,7 @@ int gsAddressIndex(int index, int extent, uint addressMode)
 
 vec4 gsTextureTexelLevel(uint textureBase, int x, int y, uint level);
 vec4 gsSampleTextureLevel(uint textureSlot, vec2 uv, uint requestedLevel);
+vec2 gsTriangleTexcoord(uint meshBase, uvec3 indices, vec3 barycentrics);
 
 vec4 gsTextureTexel(uint textureBase, int x, int y)
 {
@@ -304,6 +308,165 @@ vec4 gsSampleTextureLevel(uint textureSlot, vec2 uv, uint requestedLevel)
     vec4 c01 = gsTextureTexelLevel(base, lower.x, lower.y + 1, level);
     vec4 c11 = gsTextureTexelLevel(base, lower.x + 1, lower.y + 1, level);
     return mix(mix(c00, c10, fraction.x), mix(c01, c11, fraction.x), fraction.y);
+}
+
+vec4 gsSampleTextureLod(uint textureSlot, vec2 uv, float requestedLod)
+{
+    if (textureSlot == GS_INVALID_SLOT) return vec4(1.0);
+    uint base = textureSlot * GPU_SCENE_TEXTURE_RECORD_WORDS;
+    uint lastLevel = gsTextures.words[base + GPU_SCENE_TEXTURE_MIP_LEVEL_COUNT_WORD] - 1u;
+    float lod = clamp(requestedLod, 0.0, float(lastLevel));
+    uint low = uint(floor(lod));
+    uint high = min(low + 1u, lastLevel);
+    return mix(
+        gsSampleTextureLevel(textureSlot, uv, low),
+        gsSampleTextureLevel(textureSlot, uv, high),
+        fract(lod)
+    );
+}
+
+float gsImplicitTextureLod(uint textureBase, vec2 du, vec2 dv)
+{
+    vec2 extent = vec2(
+        gsTextures.words[textureBase + GPU_SCENE_TEXTURE_WIDTH_WORD],
+        gsTextures.words[textureBase + GPU_SCENE_TEXTURE_HEIGHT_WORD]
+    );
+    float footprint = max(length(du * extent), length(dv * extent));
+    return max(0.0, log2(max(footprint, 1.0e-8)));
+}
+
+vec3 gsPrimaryRayDirection(ivec2 pixel, ivec2 extent)
+{
+    vec2 ndc = (vec2(pixel) + vec2(0.5)) / vec2(extent) * 2.0 - 1.0;
+    vec3 forward = normalize(gsFrameVec3(GPU_SCENE_FRAME_CAMERA_FORWARD_WORD));
+    vec3 right = normalize(gsFrameVec3(GPU_SCENE_FRAME_CAMERA_RIGHT_WORD));
+    vec3 up = normalize(gsFrameVec3(GPU_SCENE_FRAME_CAMERA_UP_WORD));
+    vec2 fov = vec2(
+        uintBitsToFloat(gsFrame.words[GPU_SCENE_FRAME_FOV_WORD]),
+        uintBitsToFloat(gsFrame.words[GPU_SCENE_FRAME_FOV_WORD + 1u])
+    );
+    return normalize(forward + right * ndc.x * fov.x - up * ndc.y * fov.y);
+}
+
+vec3 gsWorldBarycentrics(vec3 point, vec3 p0, vec3 p1, vec3 p2)
+{
+    vec3 e1 = p1 - p0;
+    vec3 e2 = p2 - p0;
+    vec3 offset = point - p0;
+    float d00 = dot(e1, e1);
+    float d01 = dot(e1, e2);
+    float d11 = dot(e2, e2);
+    float d20 = dot(offset, e1);
+    float d21 = dot(offset, e2);
+    float denominator = d00 * d11 - d01 * d01;
+    if (abs(denominator) < 1.0e-12) return vec3(1.0, 0.0, 0.0);
+    float v = (d11 * d20 - d01 * d21) / denominator;
+    float w = (d00 * d21 - d01 * d20) / denominator;
+    return vec3(1.0 - v - w, v, w);
+}
+
+vec4 gsTriangleTextureFootprint(
+    uint meshBase,
+    uvec3 indices,
+    vec3 barycentrics,
+    vec3 worldP0,
+    vec3 worldP1,
+    vec3 worldP2,
+    vec3 rayOrigin,
+    uvec4 launchInfo
+)
+{
+    if (!gsOptionalOffsetPresent(meshBase, GPU_SCENE_MESH_TEXCOORD_OFFSET_WORD)) {
+        return vec4(0.0);
+    }
+    ivec2 pixel = ivec2(launchInfo.x, launchInfo.y);
+    ivec2 extent = ivec2(launchInfo.z, launchInfo.w);
+    vec3 normal = cross(worldP1 - worldP0, worldP2 - worldP0);
+    float normalLength = length(normal);
+    if (normalLength < 1.0e-8 || any(lessThanEqual(extent, ivec2(0)))) return vec4(0.0);
+    normal /= normalLength;
+    vec2 currentUv = gsTriangleTexcoord(meshBase, indices, barycentrics);
+    vec2 derivatives[2];
+    for (int axis = 0; axis < 2; ++axis) {
+        ivec2 neighborPixel = pixel;
+        neighborPixel[axis] += 1;
+        vec3 direction = gsPrimaryRayDirection(neighborPixel, extent);
+        float denominator = dot(direction, normal);
+        if (abs(denominator) < 1.0e-8) return vec4(0.0);
+        float distance = dot(worldP0 - rayOrigin, normal) / denominator;
+        vec3 neighborPoint = rayOrigin + direction * distance;
+        vec3 neighborBarycentrics = gsWorldBarycentrics(
+            neighborPoint, worldP0, worldP1, worldP2
+        );
+        vec2 neighborUv = gsTriangleTexcoord(meshBase, indices, neighborBarycentrics);
+        derivatives[axis] = neighborUv - currentUv;
+    }
+    return vec4(derivatives[0].xy, derivatives[1].xy);
+}
+
+vec4 gsSamplePixelStable(uint textureSlot, vec2 uv, vec2 du, vec2 dv)
+{
+    uint base = textureSlot * GPU_SCENE_TEXTURE_RECORD_WORDS;
+    vec2 pixelSize = 1.0 / vec2(
+        gsTextures.words[base + GPU_SCENE_TEXTURE_WIDTH_WORD],
+        gsTextures.words[base + GPU_SCENE_TEXTURE_HEIGHT_WORD]
+    );
+    vec2 texelScreenSize = sqrt(du * du + dv * dv);
+    vec2 uvTexelCoords = uv / pixelSize;
+    vec2 texelCenter = round(uvTexelCoords) - vec2(0.5);
+    vec2 texelOffset = uvTexelCoords - texelCenter;
+    texelOffset = (texelOffset - vec2(0.5)) * pixelSize
+        / max(texelScreenSize, vec2(1.0e-8)) + vec2(0.5);
+    vec2 stableUv = (texelCenter + clamp(texelOffset, vec2(0.0), vec2(1.0))) * pixelSize;
+    return gsSampleTextureLod(textureSlot, stableUv, gsImplicitTextureLod(base, du, dv));
+}
+
+vec4 gsSampleTextureFootprint(uint textureSlot, vec2 uv, vec2 du, vec2 dv)
+{
+    if (textureSlot == GS_INVALID_SLOT) return vec4(1.0);
+    uint base = textureSlot * GPU_SCENE_TEXTURE_RECORD_WORDS;
+    if ((gsTextures.words[base + GPU_SCENE_TEXTURE_FLAGS_WORD] & GPU_SCENE_FLAG_ACTIVE) == 0u) {
+        return vec4(1.0);
+    }
+    uint width = gsTextures.words[base + GPU_SCENE_TEXTURE_WIDTH_WORD];
+    uint height = gsTextures.words[base + GPU_SCENE_TEXTURE_HEIGHT_WORD];
+    vec2 pixelSize = 1.0 / vec2(width, height);
+    vec2 texelScreenSize = sqrt(du * du + dv * dv);
+    uint mode = gsFrame.words[GPU_SCENE_FRAME_TEXTURE_MINIFICATION_MODE_WORD];
+    if (mode == 0u) {
+        return gsSamplePixelStable(textureSlot, uv, du, dv);
+    }
+    if (mode == 1u) {
+        float maxTexelSize = max(texelScreenSize.x, texelScreenSize.y);
+        float minPixelSize = min(pixelSize.x, pixelSize.y);
+        float blendFactor = smoothstep(minPixelSize, minPixelSize * 2.0, maxTexelSize);
+        float minDerivative = min(length(du), length(dv));
+        float maxDerivative = max(length(du), length(dv));
+        float effectiveDerivative = sqrt(minDerivative * maxDerivative);
+        float mipLevelExact = max(0.0, log2(max(effectiveDerivative / minPixelSize, 1.0e-8)));
+        const vec2 offsets[4] = vec2[](
+            vec2(0.125, 0.375), vec2(-0.125, -0.375),
+            vec2(0.375, -0.125), vec2(-0.375, 0.125)
+        );
+        vec4 low = vec4(0.0);
+        for (int index = 0; index < 4; ++index) {
+            low += gsSampleTextureLod(
+                textureSlot,
+                uv + offsets[index] * pixelSize,
+                mipLevelExact
+            );
+        }
+        vec4 rgss = low * 0.25;
+        return mix(
+            gsSamplePixelStable(textureSlot, uv, du, dv),
+            rgss,
+            blendFactor
+        );
+    }
+    // Vulkan's hardware sampler is intentionally not used here: texture storage is a byte arena.
+    // The anisotropic mode uses the same stable nearest footprint until the explicit anisotropic
+    // gather path is added; it never silently changes the pixel-stable contract.
+    return gsSamplePixelStable(textureSlot, uv, du, dv);
 }
 
 vec3 gsBarycentrics(vec2 hitAttributes)

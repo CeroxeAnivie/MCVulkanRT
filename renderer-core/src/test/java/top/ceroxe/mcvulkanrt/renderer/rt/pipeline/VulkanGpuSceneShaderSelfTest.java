@@ -37,6 +37,12 @@ public final class VulkanGpuSceneShaderSelfTest {
         String common = read("assets/mcvulkanrt/shaders/gpuscene/gpuscene_common.glsl");
         require(common.contains("gsTriangleLightmapModulatedColor"),
                 "forward parity helper must remain explicit");
+        require(common.contains("gsTriangleTextureFootprint")
+                        && common.contains("gsSampleTextureFootprint")
+                        && common.contains("gsSampleTextureLod"),
+                "terrain texture sampling must expose one shared footprint/LOD path");
+        require(common.contains("GPU_SCENE_FRAME_TEXTURE_MINIFICATION_MODE_WORD"),
+                "frame texture filtering policy is not visible to the shader");
         require(common.contains("gsSampleLightmap(gsLightmapCoordinate(meshBase, indices.x))")
                         && common.contains("gsSampleLightmap(gsLightmapCoordinate(meshBase, indices.y))")
                         && common.contains("gsSampleLightmap(gsLightmapCoordinate(meshBase, indices.z))"),
@@ -48,6 +54,11 @@ public final class VulkanGpuSceneShaderSelfTest {
                         && read("assets/mcvulkanrt/shaders/gpuscene/gpuscene.rahit")
                         .contains("gsTriangleLightmapModulatedColor(meshBase, indices, barycentrics)"),
                 "closest-hit and any-hit must share the same forward-parity vertex product");
+        require(read("assets/mcvulkanrt/shaders/gpuscene/gpuscene.rchit")
+                        .contains("gsSampleTextureFootprint")
+                        && read("assets/mcvulkanrt/shaders/gpuscene/gpuscene.rahit")
+                        .contains("gsSampleTextureFootprint"),
+                "closest-hit and any-hit must share the same texture footprint sampler");
         String raygen = read("assets/mcvulkanrt/shaders/gpuscene/gpuscene.rgen");
         require(raygen.contains("else if (lightmapModulated)"),
                 "forward parity must have an explicit ray-generation branch");
