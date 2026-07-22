@@ -1,18 +1,21 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
 import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractor;
+import top.ceroxe.mcvulkanrt.bridge.material.MinecraftMaterialAssetRegistry;
 import top.ceroxe.mcvulkanrt.bridge.runtime.MinecraftRendererBridge;
 import top.ceroxe.mcvulkanrt.bridge.runtime.CompiledSectionFacts;
 import top.ceroxe.mcvulkanrt.bridge.runtime.CompiledSectionTracker;
 import top.ceroxe.mcvulkanrt.bridge.runtime.SceneAssetIdAllocator;
 import top.ceroxe.mcvulkanrt.bridge.runtime.SceneDelta;
 import top.ceroxe.mcvulkanrt.bridge.runtime.SceneDeltaAccumulator;
+import top.ceroxe.mcvulkanrt.bridge.runtime.SceneAssetStagingLedger;
 import top.ceroxe.mcvulkanrt.bridge.runtime.SectionAssetConversion;
 import top.ceroxe.mcvulkanrt.diagnostics.RuntimeProbe;
 import top.ceroxe.mcvulkanrt.renderer.api.RayTracingRenderer;
 import top.ceroxe.mcvulkanrt.renderer.api.RayTracingRendererConfig;
 import top.ceroxe.mcvulkanrt.renderer.api.RendererBootstrap;
 import top.ceroxe.mcvulkanrt.renderer.api.SceneTransaction;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionRenderTrace;
 
 import java.nio.file.Path;
 import java.util.Objects;
@@ -28,8 +31,13 @@ public final class MinecraftBridge {
     private final Path configDir;
     private final RuntimeProbe runtimeProbe;
     private final SceneDeltaAccumulator pendingScene = new SceneDeltaAccumulator();
-    private final CompiledSectionTracker compiledSections =
-            new CompiledSectionTracker(new SceneAssetIdAllocator());
+    private final SceneAssetStagingLedger stagedAssets = new SceneAssetStagingLedger();
+    private final SceneAssetIdAllocator assetIds = new SceneAssetIdAllocator();
+    private final CompiledSectionTracker compiledSections = new CompiledSectionTracker(assetIds);
+    private final MinecraftMaterialAssetRegistry materialAssets =
+            new MinecraftMaterialAssetRegistry(assetIds);
+    private final MinecraftCompiledSectionDecoder sectionDecoder =
+            new MinecraftCompiledSectionDecoder(materialAssets);
     private MinecraftRendererBridge rendererBridge;
 
     public MinecraftBridge(Path configDir, RuntimeProbe runtimeProbe) {
@@ -70,7 +78,10 @@ public final class MinecraftBridge {
 
     /** Queues immutable Minecraft facts; no renderer revision is consumed by this call. */
     public synchronized void observeSceneDelta(SceneDelta delta) {
-        pendingScene.merge(Objects.requireNonNull(delta, "delta"));
+        SceneDelta filtered = stagedAssets.filter(Objects.requireNonNull(delta, "delta"));
+        if (filtered.hasChanges()) {
+            pendingScene.merge(filtered);
+        }
     }
 
     /** Reserves the only generation that a scheduled Minecraft section compiler may publish. */
@@ -94,9 +105,47 @@ public final class MinecraftBridge {
         CompiledSectionTracker.Admission admission = compiledSections.complete(ticket, facts);
         SceneDelta delta = SectionAssetConversion.delta(admission);
         if (delta.hasChanges()) {
-            pendingScene.merge(delta);
+            observeSceneDelta(delta);
         }
         return admission.outcome();
+    }
+
+    /**
+     * Decodes a successful Minecraft compiler result only while its ticket is still current.
+     * The second generation check in {@link #observeCompiledSection(CompiledSectionTracker.Ticket,
+     * CompiledSectionFacts)} closes the reset/recompile race that can occur during array decoding.
+     */
+    public CompiledSectionTracker.Outcome observeCompiledSection(
+            CompiledSectionTracker.Ticket ticket,
+            SectionRenderTrace trace
+    ) {
+        synchronized (this) {
+            if (!compiledSections.isCurrent(ticket)) {
+                return CompiledSectionTracker.Outcome.STALE;
+            }
+        }
+        CompiledSectionFacts facts = sectionDecoder.decode(ticket, trace);
+        return observeCompiledSection(ticket, facts);
+    }
+
+    /** Stages exact same-id texture replacements reported by Minecraft's animation owner. */
+    public synchronized int observeTextureGenerations(int[] vanillaTextureIds) {
+        int replacements = 0;
+        for (var texture : materialAssets.refreshTextures(vanillaTextureIds)) {
+            observeSceneDelta(new SceneDelta(
+                    false,
+                    new SceneTransaction.Upserts(
+                            java.util.List.of(texture),
+                            java.util.List.of(),
+                            java.util.List.of(),
+                            java.util.List.of(),
+                            java.util.List.of()
+                    ),
+                    SceneTransaction.Removals.empty()
+            ));
+            replacements++;
+        }
+        return replacements;
     }
 
     /**
@@ -125,6 +174,7 @@ public final class MinecraftBridge {
      */
     public synchronized long resetRendererSceneIfOpened() {
         compiledSections.resetWorld();
+        stagedAssets.clear();
         pendingScene.reset();
         if (rendererBridge == null) {
             return -1L;
@@ -140,6 +190,7 @@ public final class MinecraftBridge {
 
     public synchronized void closeRenderer() {
         compiledSections.resetWorld();
+        stagedAssets.clear();
         if (rendererBridge == null) {
             pendingScene.drain();
             return;

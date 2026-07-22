@@ -4,17 +4,23 @@ import com.mojang.blaze3d.vertex.VertexSorting;
 import net.minecraft.client.renderer.SectionBufferBuilderPack;
 import net.minecraft.client.renderer.chunk.RenderSectionRegion;
 import net.minecraft.client.renderer.chunk.SectionCompiler;
+import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
 import net.minecraft.client.renderer.chunk.VisGraph;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import top.ceroxe.mcvulkanrt.bridge.RenderObservationHooks;
 import top.ceroxe.mcvulkanrt.bridge.LiveVanillaSectionTraceCapture;
+import top.ceroxe.mcvulkanrt.bridge.RendererClientLifecycle;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.SectionRenderTrace;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionRenderTraceRecorder;
 
 /**
@@ -29,6 +35,11 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionRenderTraceRecorder;
  */
 @Mixin(targets = "net.minecraft.client.renderer.chunk.SectionRenderDispatcher$RenderSection$CompileTask", remap = false)
 public abstract class SectionRenderDispatcherCompileTaskMixin {
+    @Unique
+    private RendererClientLifecycle.SectionCompilation mcvulkanrt$sectionCompilation;
+    @Unique
+    private SectionRenderTrace mcvulkanrt$compiledTrace;
+
     @Redirect(
             method = "doTask",
             at = @At(
@@ -45,7 +56,11 @@ public abstract class SectionRenderDispatcherCompileTaskMixin {
             SectionBufferBuilderPack builders
     ) {
         SectionKey key = new SectionKey(sectionPos.x(), sectionPos.y(), sectionPos.z());
-        boolean captureOwners = SectionRenderTraceRecorder.enabled();
+        mcvulkanrt$sectionCompilation = RendererClientLifecycle.beginSectionCompilation(
+                sectionPos.x(), sectionPos.y(), sectionPos.z()
+        );
+        boolean captureOwners = mcvulkanrt$sectionCompilation != null
+                || SectionRenderTraceRecorder.enabled();
         if (captureOwners) {
             LiveVanillaSectionTraceCapture.begin(key);
         }
@@ -57,11 +72,43 @@ public abstract class SectionRenderDispatcherCompileTaskMixin {
             if (captureOwners) {
                 LiveVanillaSectionTraceCapture.finish(key, results);
             }
-            RenderObservationHooks.compiledSectionMeshProduced(sectionPos, region, results);
+            SectionRenderTrace liveTrace = captureOwners
+                    ? LiveVanillaSectionTraceCapture.consume(key, results)
+                    : null;
+            if (mcvulkanrt$sectionCompilation != null) {
+                mcvulkanrt$compiledTrace = liveTrace;
+            }
+            RenderObservationHooks.compiledSectionMeshProduced(sectionPos, region, results, liveTrace);
             return results;
         } catch (Throwable failure) {
+            mcvulkanrt$sectionCompilation = null;
+            mcvulkanrt$compiledTrace = null;
             LiveVanillaSectionTraceCapture.abort();
             throw failure;
+        }
+    }
+
+    /**
+     * CFR shows that cancellation remains possible while layer buffers are uploaded after
+     * SectionCompiler returns. Publishing here, at the enclosing task's final result, prevents a
+     * cancelled mesh generation from becoming renderer-visible.
+     */
+    @Inject(method = "doTask", at = @At("RETURN"), remap = false)
+    private void mcvulkanrt$commitSuccessfulCompiledSection(
+            SectionBufferBuilderPack builders,
+            CallbackInfoReturnable<
+                    SectionRenderDispatcher.RenderSection.SectionTask.SectionTaskResult
+                    > callbackInfo
+    ) {
+        RendererClientLifecycle.SectionCompilation compilation = mcvulkanrt$sectionCompilation;
+        SectionRenderTrace trace = mcvulkanrt$compiledTrace;
+        mcvulkanrt$sectionCompilation = null;
+        mcvulkanrt$compiledTrace = null;
+        if (compilation != null
+                && trace != null
+                && callbackInfo.getReturnValue()
+                == SectionRenderDispatcher.RenderSection.SectionTask.SectionTaskResult.SUCCESSFUL) {
+            RendererClientLifecycle.completeSectionCompilation(compilation, trace);
         }
     }
 

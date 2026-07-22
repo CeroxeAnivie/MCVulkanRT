@@ -25,6 +25,7 @@ import org.joml.Vector3fc;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.diagnostics.RtMaterialDiagnostics;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
+import top.ceroxe.mcvulkanrt.renderer.api.TextureAsset;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog.FaceTexture;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog.ModelQuad;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog.ModelQuads;
@@ -1030,6 +1031,7 @@ public final class VanillaMaterialExtractor {
             int animatedTextures = 0;
             int changedTextures = 0;
             int changedPixels = 0;
+            int[] changedTextureIds = new int[CACHES.textures.size()];
             for (int textureId = 0; textureId < CACHES.textures.size(); textureId++) {
                 TextureEntry texture = CACHES.textures.get(textureId);
                 TextureAnimation animation = texture.animation();
@@ -1043,14 +1045,23 @@ public final class VanillaMaterialExtractor {
                 }
                 // The bridge retains animation source data; the material store
                 // owns the GPU-visible copy and must observe the same stable id.
+                CACHES.textures.set(textureId, texture.withPixels(nextPixels));
                 RtTextureCatalog.replaceTexturePixelsSharedImmutable(textureId, nextPixels);
+                changedTextureIds[changedTextures] = textureId;
                 changedTextures++;
                 changedPixels = Math.addExact(changedPixels, nextPixels.length);
             }
             if (changedTextures > 0) {
                 revision++;
             }
-            update = new AnimationUpdate(animationTicks, revision, animatedTextures, changedTextures, changedPixels);
+            update = new AnimationUpdate(
+                    animationTicks,
+                    revision,
+                    animatedTextures,
+                    changedTextures,
+                    changedPixels,
+                    Arrays.copyOf(changedTextureIds, changedTextures)
+            );
         }
         RtMaterialDiagnostics.textureAnimationAdvanced(
                 update.animationTicks(),
@@ -1583,6 +1594,71 @@ public final class VanillaMaterialExtractor {
     public static RegisteredTexture registerDynamicTexture(TextureAtlasSprite sprite) {
         int textureId = registerSprite(Objects.requireNonNull(sprite, "sprite"));
         return new RegisteredTexture(textureId, textureHasTransparentTexels(textureId));
+    }
+
+    /**
+     * Freezes the current vanilla texture generation into the public renderer contract.
+     * Animated textures intentionally export the currently selected frame; the animation tick
+     * later republishes the same stable renderer id with replacement pixels, so texture motion
+     * never forces a mesh or BLAS rebuild.
+     */
+    public static TextureAsset exportTextureAsset(int textureId, long rendererTextureId) {
+        return exportTextureGeneration(textureId, rendererTextureId).asset();
+    }
+
+    /**
+     * Atomically snapshots one source generation before performing the RGBA copy outside the
+     * extractor lock. The returned generation and pixels therefore always describe one value,
+     * even when an animation tick replaces the stable slot concurrently.
+     */
+    public static ExportedTexture exportTextureGeneration(int textureId, long rendererTextureId) {
+        TextureEntry texture;
+        synchronized (LOCK) {
+            if (textureId < 0 || textureId >= CACHES.textures.size()) {
+                throw new IllegalArgumentException("unknown vanilla texture id: " + textureId);
+            }
+            texture = CACHES.textures.get(textureId);
+        }
+        int[] pixels = texture.pixels();
+        byte[] rgba8 = new byte[Math.multiplyExact(pixels.length, 4)];
+        for (int index = 0; index < pixels.length; index++) {
+            int packed = pixels[index];
+            int offset = index * 4;
+            rgba8[offset] = (byte) packed;
+            rgba8[offset + 1] = (byte) (packed >>> 8);
+            rgba8[offset + 2] = (byte) (packed >>> 16);
+            rgba8[offset + 3] = (byte) (packed >>> 24);
+        }
+        TextureAsset asset = new TextureAsset(
+                rendererTextureId,
+                texture.width(),
+                texture.height(),
+                TextureAsset.ColorSpace.SRGB,
+                TextureAsset.AddressMode.CLAMP_TO_EDGE,
+                TextureAsset.AddressMode.CLAMP_TO_EDGE,
+                TextureAsset.Filter.NEAREST,
+                rgba8
+        );
+        return new ExportedTexture(texture.generation(), asset);
+    }
+
+    /** Returns the immutable pixel generation currently owned by one stable texture slot. */
+    public static long textureGeneration(int textureId) {
+        synchronized (LOCK) {
+            if (textureId < 0 || textureId >= CACHES.textures.size()) {
+                throw new IllegalArgumentException("unknown vanilla texture id: " + textureId);
+            }
+            return CACHES.textures.get(textureId).generation();
+        }
+    }
+
+    public record ExportedTexture(long sourceGeneration, TextureAsset asset) {
+        public ExportedTexture {
+            if (sourceGeneration <= 0L) {
+                throw new IllegalArgumentException("sourceGeneration must be positive");
+            }
+            asset = Objects.requireNonNull(asset, "asset");
+        }
     }
 
     public static RegisteredTexture registerDynamicTexture(Identifier textureResource) {
@@ -2255,7 +2331,8 @@ public final class VanillaMaterialExtractor {
             int height,
             int[] pixels,
             boolean hasTransparentTexels,
-            TextureAnimation animation
+            TextureAnimation animation,
+            long generation
     ) {
         private TextureEntry {
             name = Objects.requireNonNull(name, "name");
@@ -2266,6 +2343,20 @@ public final class VanillaMaterialExtractor {
             if (pixels.length != Math.multiplyExact(width, height)) {
                 throw new IllegalArgumentException("texture pixel count does not match dimensions");
             }
+            if (generation <= 0L) {
+                throw new IllegalArgumentException("texture generation must be positive");
+            }
+        }
+
+        private TextureEntry(
+                String name,
+                int width,
+                int height,
+                int[] pixels,
+                boolean hasTransparentTexels,
+                TextureAnimation animation
+        ) {
+            this(name, width, height, pixels, hasTransparentTexels, animation, 1L);
         }
 
         private TextureEntry(String name, int width, int height, int[] pixels, TextureAnimation animation) {
@@ -2275,7 +2366,8 @@ public final class VanillaMaterialExtractor {
                     height,
                     pixels,
                     animation == null ? VanillaMaterialExtractor.hasTransparentTexels(pixels) : animation.hasTransparentTexels(),
-                    animation
+                    animation,
+                    1L
             );
         }
 
@@ -2287,7 +2379,13 @@ public final class VanillaMaterialExtractor {
         private TextureEntry withPixels(int[] replacementPixels) {
             boolean replacementHasTransparentTexels =
                     animation == null ? VanillaMaterialExtractor.hasTransparentTexels(replacementPixels) : hasTransparentTexels;
-            return new TextureEntry(name, width, height, replacementPixels, replacementHasTransparentTexels, animation);
+            if (generation == Long.MAX_VALUE) {
+                throw new IllegalStateException("texture generation exhausted: " + name);
+            }
+            return new TextureEntry(
+                    name, width, height, replacementPixels,
+                    replacementHasTransparentTexels, animation, generation + 1L
+            );
         }
 
         private int pixelCount() {
@@ -2430,7 +2528,8 @@ public final class VanillaMaterialExtractor {
             long revision,
             int animatedTextures,
             int changedTextures,
-            int changedPixels
+            int changedPixels,
+            int[] changedTextureIds
     ) {
         public AnimationUpdate {
             if (animationTicks < 0L || revision < 0L
@@ -2442,6 +2541,23 @@ public final class VanillaMaterialExtractor {
             if (changedTextures > animatedTextures) {
                 throw new IllegalArgumentException("changed texture count cannot exceed animated texture count");
             }
+            changedTextureIds = Arrays.copyOf(
+                    Objects.requireNonNull(changedTextureIds, "changedTextureIds"),
+                    changedTextureIds.length
+            );
+            if (changedTextureIds.length != changedTextures) {
+                throw new IllegalArgumentException("changed texture ids must match changed texture count");
+            }
+            for (int textureId : changedTextureIds) {
+                if (textureId < 0) {
+                    throw new IllegalArgumentException("changed texture ids must not be negative");
+                }
+            }
+        }
+
+        @Override
+        public int[] changedTextureIds() {
+            return changedTextureIds.clone();
         }
     }
 

@@ -22,6 +22,7 @@ public final class MinecraftRendererBridgeSelfTest {
         resetsWorldWithoutReusingRevision();
         coalescesFactBatchesDeterministically();
         retainsMutationsArrivingDuringAcknowledgement();
+        suppressesRepeatedStableAssetGenerations();
         convertsOnlyCompleteSectionFacts();
         rejectsLateCompiledSectionGenerations();
         publishesOnlyAfterExplicitDrain();
@@ -121,6 +122,47 @@ public final class MinecraftRendererBridgeSelfTest {
         require(pending.upserts().lights().size() == 1, "replacement arriving during submit was lost");
         require(pending.upserts().lights().get(0).x() == 2.0,
                 "acknowledgement retired a newer value for the same stable identity");
+    }
+
+    private static void suppressesRepeatedStableAssetGenerations() {
+        SceneAssetStagingLedger ledger = new SceneAssetStagingLedger();
+        top.ceroxe.mcvulkanrt.renderer.api.TextureAsset first = texture(31L, 1);
+        SceneDelta initial = ledger.filter(textureDelta(first, false));
+        require(initial.upserts().textures().size() == 1,
+                "the first texture generation must be staged");
+        require(ledger.filter(textureDelta(first, false)).upserts().textures().isEmpty(),
+                "the same immutable texture generation must not be staged per section");
+
+        top.ceroxe.mcvulkanrt.renderer.api.TextureAsset replacement = texture(31L, 2);
+        require(ledger.filter(textureDelta(replacement, false)).upserts().textures().size() == 1,
+                "same-id replacement pixels must remain observable");
+        require(ledger.filter(textureDelta(replacement, true)).upserts().textures().size() == 1,
+                "scene reset must require dependencies to be restaged");
+    }
+
+    private static SceneDelta textureDelta(
+            top.ceroxe.mcvulkanrt.renderer.api.TextureAsset texture,
+            boolean reset
+    ) {
+        return new SceneDelta(
+                reset,
+                new SceneTransaction.Upserts(
+                        java.util.List.of(texture), java.util.List.of(), java.util.List.of(),
+                        java.util.List.of(), java.util.List.of()
+                ),
+                SceneTransaction.Removals.empty()
+        );
+    }
+
+    private static top.ceroxe.mcvulkanrt.renderer.api.TextureAsset texture(long id, int red) {
+        return new top.ceroxe.mcvulkanrt.renderer.api.TextureAsset(
+                id, 1, 1,
+                top.ceroxe.mcvulkanrt.renderer.api.TextureAsset.ColorSpace.SRGB,
+                top.ceroxe.mcvulkanrt.renderer.api.TextureAsset.AddressMode.CLAMP_TO_EDGE,
+                top.ceroxe.mcvulkanrt.renderer.api.TextureAsset.AddressMode.CLAMP_TO_EDGE,
+                top.ceroxe.mcvulkanrt.renderer.api.TextureAsset.Filter.NEAREST,
+                new byte[]{(byte) red, 0, 0, (byte) 255}
+        );
     }
 
     private static void convertsOnlyCompleteSectionFacts() {

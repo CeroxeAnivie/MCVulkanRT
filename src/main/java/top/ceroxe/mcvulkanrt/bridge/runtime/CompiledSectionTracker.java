@@ -59,6 +59,15 @@ public final class CompiledSectionTracker {
         );
     }
 
+    /** Cheap pre-decode rejection for cancelled, superseded, or previous-world compiler work. */
+    public synchronized boolean isCurrent(Ticket ticket) {
+        Ticket checked = Objects.requireNonNull(ticket, "ticket");
+        Entry current = entries.get(checked.coordinate);
+        return checked.epoch == epoch
+                && current != null
+                && checked.generation == current.requestedGeneration;
+    }
+
     public synchronized void resetWorld() {
         entries.clear();
         epoch = next(epoch, "world epoch");
