@@ -3,9 +3,11 @@ package top.ceroxe.mcvulkanrt.bridge.material;
 import top.ceroxe.mcvulkanrt.bridge.runtime.SceneAssetIdAllocator;
 import top.ceroxe.mcvulkanrt.renderer.api.MaterialAsset;
 import top.ceroxe.mcvulkanrt.renderer.api.TextureAsset;
+import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
 
 import java.nio.ByteBuffer;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /** Verifies stable public asset identity and replacement texture generations. */
@@ -17,6 +19,8 @@ public final class MinecraftMaterialAssetRegistrySelfTest {
         preservesStableTextureAndMaterialIdentity();
         replacesPixelsWithoutChangingTextureIdentity();
         exportsRendererRgbaByteOrder();
+        rejectsStaleTextureSourcesAfterReload();
+        reallocatesChangedTextureDimensionsWithoutChangingId();
         System.out.println("MinecraftMaterialAssetRegistrySelfTest passed");
     }
 
@@ -74,6 +78,52 @@ public final class MinecraftMaterialAssetRegistrySelfTest {
                         && Byte.toUnsignedInt(pixels.get(2)) == 255
                         && Byte.toUnsignedInt(pixels.get(3)) == 255,
                 "packed extractor pixels must export tightly packed R,G,B,A bytes");
+    }
+
+    private static void rejectsStaleTextureSourcesAfterReload() {
+        TextureSourceGenerationLedger ledger = new TextureSourceGenerationLedger();
+        Object firstContents = new Object();
+        var first = ledger.requestReference("minecraft:block/stone", firstContents);
+        require(!first.published() && ledger.publish(first.ticket()),
+                "the first source generation must publish once");
+        require(ledger.requestReference("minecraft:block/stone", firstContents).published(),
+                "the same SpriteContents identity must reuse its published generation");
+
+        ledger.invalidateResources();
+        Object replacementContents = new Object();
+        var replacement = ledger.requestReference("minecraft:block/stone", replacementContents);
+        require(!ledger.isCurrent(first.ticket()) && !ledger.publish(first.ticket()),
+                "a worker from the retired resource generation must not publish old pixels");
+        require(ledger.publish(replacement.ticket()),
+                "the replacement SpriteContents generation must remain publishable");
+
+        var valueFirst = ledger.requestValue("minecraft:textures/gui/icon.png", new String("same"));
+        require(ledger.publish(valueFirst.ticket()), "the first value-owned source must publish");
+        require(ledger.requestValue("minecraft:textures/gui/icon.png", new String("same")).published(),
+                "value-owned resource identifiers must not reload for equivalent values");
+    }
+
+    private static void reallocatesChangedTextureDimensionsWithoutChangingId() {
+        String name = "mcvulkanrt:selftest/reload-resize";
+        try (RtTextureCatalog.TestTextureScope scope = RtTextureCatalog.installTestTexturesForSelfTest(
+                List.of(new RtTextureCatalog.TestTexture(name, 1, 1, new int[]{0xff00_00ff}))
+        )) {
+            int textureId = scope.textureId(name);
+            int textureCount = RtTextureCatalog.snapshot().textureCount();
+            RtTextureCatalog.replaceTexture(
+                    textureId,
+                    2,
+                    1,
+                    new int[]{0xff00_ff00, 0xffff_0000}
+            );
+            RtTextureCatalog.Snapshot replaced = RtTextureCatalog.snapshot();
+            int[] records = replaced.textureRecords();
+            int recordOffset = textureId * RtTextureCatalog.INTS_PER_TEXTURE_RECORD;
+            require(replaced.textureCount() == textureCount,
+                    "resource resize must preserve the stable texture slot count");
+            require(records[recordOffset + 1] == 2 && records[recordOffset + 2] == 1,
+                    "resource resize must publish the replacement dimensions");
+        }
     }
 
     private static MinecraftMaterialAssetRegistry registry(Map<Integer, Long> generations) {
