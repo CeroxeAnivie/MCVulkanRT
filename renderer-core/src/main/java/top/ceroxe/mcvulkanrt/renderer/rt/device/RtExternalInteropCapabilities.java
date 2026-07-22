@@ -56,7 +56,7 @@ final class RtExternalInteropCapabilities {
                 apiVersion,
                 List.copyOf(Objects.requireNonNull(enabledExtensions, "enabledExtensions"))
         );
-        VulkanWin32ExternalMemoryProbe.Result memoryProbe = support.gpuInteropCandidate()
+        VulkanWin32ExternalMemoryProbe.Result memoryProbe = support.memoryExportReady()
                 ? VulkanWin32ExternalMemoryProbe.run(
                         physicalDevice,
                         Objects.requireNonNull(device, "device"),
@@ -64,7 +64,7 @@ final class RtExternalInteropCapabilities {
                         support.dedicatedOnly()
                 )
                 : VulkanWin32ExternalMemoryProbe.Result.skipped(support.reason());
-        VulkanWin32ExternalSemaphoreProbe.Result semaphoreProbe = support.gpuInteropCandidate()
+        VulkanWin32ExternalSemaphoreProbe.Result semaphoreProbe = support.semaphoreExportCandidate()
                 ? VulkanWin32ExternalSemaphoreProbe.run(physicalDevice, device)
                 : VulkanWin32ExternalSemaphoreProbe.Result.skipped(support.reason());
         return new RtExternalInteropCapabilities(support, memoryProbe, semaphoreProbe);
@@ -118,7 +118,10 @@ final class RtExternalInteropCapabilities {
         VkPhysicalDeviceImageFormatInfo2 imageFormatInfo = VkPhysicalDeviceImageFormatInfo2.calloc(stack)
                 .sType$Default().pNext(externalInfo).format(RtRayTracingPipeline.bootstrapOutputFormat())
                 .type(VK10.VK_IMAGE_TYPE_2D).tiling(VK10.VK_IMAGE_TILING_OPTIMAL)
-                .usage(VK10.VK_IMAGE_USAGE_STORAGE_BIT | VK10.VK_IMAGE_USAGE_TRANSFER_SRC_BIT).flags(0);
+                .usage(VK10.VK_IMAGE_USAGE_STORAGE_BIT
+                        | VK10.VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                        | VK10.VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+                .flags(0);
         VkExternalImageFormatProperties externalProperties = VkExternalImageFormatProperties.calloc(stack).sType$Default();
         VkImageFormatProperties2 imageFormatProperties = VkImageFormatProperties2.calloc(stack)
                 .sType$Default().pNext(externalProperties);
@@ -198,6 +201,14 @@ final class RtExternalInteropCapabilities {
                     externalMemoryCore, externalSemaphoreCore, win32MemoryEnabled, win32SemaphoreEnabled,
                     false, false, false, false, false, 0, 0, false, reason
             );
+        }
+
+        boolean memoryExportReady() {
+            return compatibleOpaqueWin32 && exportable;
+        }
+
+        boolean semaphoreExportCandidate() {
+            return memoryExportReady() && externalSemaphoreCore && win32SemaphoreEnabled;
         }
 
         String summary(String name) {

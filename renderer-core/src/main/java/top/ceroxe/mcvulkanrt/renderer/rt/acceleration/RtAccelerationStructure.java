@@ -1908,7 +1908,7 @@ public final class RtAccelerationStructure implements AutoCloseable {
         return geometryBuffer;
     }
 
-    private static RtAccelerationStructure createBottomLevel(
+    static RtAccelerationStructure createBottomLevel(
             MemoryStack stack,
             VkDevice device,
             long allocator,

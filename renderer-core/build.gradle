@@ -152,7 +152,21 @@ def contractSelfTests = [
         coreRtSectionAsyncBuildInventorySelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionAsyncBuildInventorySelfTest',
         coreRtSectionBlasBuildBatchSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionBlasBuildBatchSelfTest',
         corePersistentSceneRegistrySelfTest: 'top.ceroxe.mcvulkanrt.renderer.backend.vulkan.PersistentSceneRegistrySelfTest',
-        coreVulkanRendererHostSelfTest: 'top.ceroxe.mcvulkanrt.renderer.backend.vulkan.VulkanRendererHostSelfTest'
+        coreVulkanSceneResidencySelfTest: 'top.ceroxe.mcvulkanrt.renderer.backend.vulkan.VulkanSceneResidencySelfTest',
+        coreVulkanSceneResidencyFlightRecorderSelfTest: 'top.ceroxe.mcvulkanrt.renderer.backend.vulkan.VulkanSceneResidencyFlightRecorderSelfTest',
+        coreVulkanGpuSceneAbiSelfTest: 'top.ceroxe.mcvulkanrt.renderer.backend.vulkan.VulkanGpuSceneAbiSelfTest',
+        coreVulkanFrameUniformPackerSelfTest: 'top.ceroxe.mcvulkanrt.renderer.backend.vulkan.VulkanFrameUniformPackerSelfTest',
+        coreVulkanFrameFlightRecorderSelfTest: 'top.ceroxe.mcvulkanrt.renderer.backend.vulkan.VulkanFrameFlightRecorderSelfTest',
+        coreGpuSceneDescriptorResourcesSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.GpuSceneDescriptorResourcesSelfTest',
+        coreVulkanGpuSceneShaderSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.VulkanGpuSceneShaderSelfTest',
+        coreVulkanRangeArenaSelfTest: 'top.ceroxe.mcvulkanrt.renderer.backend.vulkan.VulkanRangeArenaSelfTest',
+        coreVulkanGpuSceneMemorySelfTest: 'top.ceroxe.mcvulkanrt.renderer.backend.vulkan.VulkanGpuSceneMemorySelfTest',
+        coreVulkanGpuSceneIdentityIndexSelfTest: 'top.ceroxe.mcvulkanrt.renderer.backend.vulkan.VulkanGpuSceneIdentityIndexSelfTest',
+        coreVulkanGpuSceneUploadPlannerSelfTest: 'top.ceroxe.mcvulkanrt.renderer.backend.vulkan.VulkanGpuSceneUploadPlannerSelfTest',
+        coreVulkanGpuSceneTransferPlanSelfTest: 'top.ceroxe.mcvulkanrt.renderer.backend.vulkan.VulkanGpuSceneTransferPlanSelfTest',
+        coreVulkanGpuSceneSelfTest: 'top.ceroxe.mcvulkanrt.renderer.backend.vulkan.VulkanGpuSceneSelfTest',
+        coreVulkanRendererHostSelfTest: 'top.ceroxe.mcvulkanrt.renderer.backend.vulkan.VulkanRendererHostSelfTest',
+        coreVulkanRayTracingBackendProviderSelfTest: 'top.ceroxe.mcvulkanrt.renderer.backend.vulkan.VulkanRayTracingBackendProviderSelfTest'
 ]
 
 contractSelfTests.each { taskName, mainClassName ->
@@ -167,6 +181,13 @@ tasks.register('rendererCoreContractGate') {
 }
 
 def nativeSelfTests = [
+        vulkanGpuSceneNativeSelfTest: 'top.ceroxe.mcvulkanrt.renderer.backend.vulkan.VulkanGpuSceneNativeSelfTest',
+        vulkanGenericAccelerationNativeSelfTest: 'top.ceroxe.mcvulkanrt.renderer.backend.vulkan.VulkanGenericBlasNativeSelfTest',
+        vulkanSceneAccelerationNativeSelfTest: 'top.ceroxe.mcvulkanrt.renderer.backend.vulkan.VulkanSceneAccelerationNativeSelfTest',
+        vulkanSceneRuntimeNativeSelfTest: 'top.ceroxe.mcvulkanrt.renderer.backend.vulkan.VulkanSceneRuntimeNativeSelfTest',
+        gpuSceneRayTracingPipelineNativeSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.pipeline.GpuSceneRayTracingPipelineNativeSelfTest',
+        vulkanGpuSceneRenderingSessionNativeSelfTest: 'top.ceroxe.mcvulkanrt.renderer.backend.vulkan.VulkanGpuSceneRenderingSessionNativeSelfTest',
+        vulkanGpuSceneThroughputNativeSelfTest: 'top.ceroxe.mcvulkanrt.renderer.backend.vulkan.VulkanGpuSceneThroughputNativeSelfTest',
         rtNativeMicroSceneSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeMicroSceneSelfTest',
         rtNativeStressSceneSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeStressSceneSelfTest',
         rtNativeMaskedMaterialStressSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.RtNativeMaskedMaterialStressSelfTest',
@@ -224,6 +245,30 @@ tasks.register('rendererCoreNativeGate') {
     group = 'verification'
     description = 'Runs the complete MC-independent hardware Vulkan RT correctness and throughput gate.'
     dependsOn nativeSelfTests.keySet()
+}
+
+def gpuSceneNativeSelfTests = [
+        'vulkanGpuSceneNativeSelfTest',
+        'vulkanGenericAccelerationNativeSelfTest',
+        'vulkanSceneAccelerationNativeSelfTest',
+        'vulkanSceneRuntimeNativeSelfTest',
+        'gpuSceneRayTracingPipelineNativeSelfTest',
+        'vulkanGpuSceneRenderingSessionNativeSelfTest',
+        'vulkanGpuSceneThroughputNativeSelfTest'
+]
+
+tasks.register('rendererCoreGpuSceneNativeGate') {
+    group = 'verification'
+    description = 'Runs the standalone GPUScene Vulkan RT correctness, visual, provider, and throughput gates.'
+    dependsOn gpuSceneNativeSelfTests
+}
+
+tasks.register('rendererCoreGpuSceneGate') {
+    group = 'verification'
+    description = 'Runs all deterministic and native gates required before the standalone GPUScene checkpoint.'
+    dependsOn tasks.named('rendererCoreContractGate')
+    dependsOn tasks.named('rendererCoreGpuSceneNativeGate')
+    dependsOn tasks.named('verifyNoMinecraftDependencies')
 }
 
 /*

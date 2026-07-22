@@ -239,6 +239,10 @@ public final class RtGpuImage implements AutoCloseable {
         return format;
     }
 
+    public int usageFlags() {
+        return usageFlags;
+    }
+
     public long allocationSize() {
         return allocationSize;
     }
@@ -262,6 +266,18 @@ public final class RtGpuImage implements AutoCloseable {
         sharedWin32MemoryHandle = exportWin32MemoryHandle();
         sharedWin32MemoryHandleExports++;
         return sharedWin32MemoryHandle;
+    }
+
+    /**
+     * Exports a fresh OS handle for an independently owned public frame lease.
+     *
+     * <p>Unlike the legacy cached presentation handle, ownership of this handle transfers to the
+     * caller immediately. The caller must close it, or record a successful import according to
+     * the Vulkan handle-type ownership rule.</p>
+     */
+    public synchronized long exportSharedWin32MemoryHandle() {
+        if (closed) throw new IllegalStateException("image is already closed");
+        return exportWin32MemoryHandle();
     }
 
     private long exportWin32MemoryHandle() {

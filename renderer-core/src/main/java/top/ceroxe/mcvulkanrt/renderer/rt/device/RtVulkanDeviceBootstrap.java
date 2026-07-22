@@ -77,6 +77,13 @@ final class RtVulkanDeviceBootstrap implements AutoCloseable {
     }
 
     static RtVulkanDeviceBootstrap open(VulkanRtCapabilityProbe.Result capability) {
+        return open(capability, false);
+    }
+
+    static RtVulkanDeviceBootstrap open(
+            VulkanRtCapabilityProbe.Result capability,
+            boolean validationEnabled
+    ) {
         VulkanRtCapabilityProbe.Result requiredCapability = Objects.requireNonNull(capability, "capability");
         VulkanRtCapabilityProbe.DeviceReport preferred = requiredCapability.preferredDevice();
         if (preferred == null) {
@@ -84,7 +91,7 @@ final class RtVulkanDeviceBootstrap implements AutoCloseable {
         }
         RtResourceScope resources = new RtResourceScope();
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            VulkanInstanceHandle instanceHandle = createInstance(stack);
+            VulkanInstanceHandle instanceHandle = createInstance(stack, validationEnabled);
             resources.retain("vulkan instance", instanceHandle);
             SelectedPhysicalDevice physicalDevice = selectPhysicalDevice(stack, instanceHandle.instance(), preferred);
             SelectedQueueFamily queueFamily = selectQueueFamily(stack, physicalDevice.device());
@@ -126,8 +133,8 @@ final class RtVulkanDeviceBootstrap implements AutoCloseable {
         resources.close();
     }
 
-    private static VulkanInstanceHandle createInstance(MemoryStack stack) {
-        VulkanValidationFileLogger validationLogger = VulkanValidationFileLogger.openIfEnabled();
+    private static VulkanInstanceHandle createInstance(MemoryStack stack, boolean validationEnabled) {
+        VulkanValidationFileLogger validationLogger = VulkanValidationFileLogger.openIfEnabled(validationEnabled);
         if (validationLogger != null) {
             RendererLog.info("Vulkan validation enabled; JSONL output={}", validationLogger.logPath());
         }
@@ -224,6 +231,7 @@ final class RtVulkanDeviceBootstrap implements AutoCloseable {
         VkPhysicalDeviceBufferDeviceAddressFeatures address =
                 VkPhysicalDeviceBufferDeviceAddressFeatures.calloc(stack).sType$Default().bufferDeviceAddress(true);
         VkPhysicalDeviceFeatures2 features = VkPhysicalDeviceFeatures2.calloc(stack).sType$Default();
+        features.features().shaderInt64(true);
         features.pNext(acceleration.address());
         acceleration.pNext(rayTracing.address());
         rayTracing.pNext(address.address());

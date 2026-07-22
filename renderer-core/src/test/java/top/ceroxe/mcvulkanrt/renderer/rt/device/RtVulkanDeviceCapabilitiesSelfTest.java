@@ -27,6 +27,7 @@ public final class RtVulkanDeviceCapabilitiesSelfTest {
         acceptsCoreBufferDeviceAddressOnVulkan12();
         requiresPre12CompatibilityExtensions();
         rejectsMissingRequiredRayTracingExtension();
+        rejectsMissingShaderInt64Feature();
         enablesOptionalWin32InteropExtensionsOnce();
         System.out.println("RtVulkanDeviceCapabilitiesSelfTest passed");
     }
@@ -104,6 +105,17 @@ public final class RtVulkanDeviceCapabilitiesSelfTest {
         );
     }
 
+    private static void rejectsMissingShaderInt64Feature() {
+        require(
+                !RtVulkanDeviceCapabilities.hardwareRtReady(
+                        VK12.VK_API_VERSION_1_2,
+                        baseRtExtensions(),
+                        new RtVulkanDeviceCapabilities.FeatureFlags(true, true, true, false)
+                ),
+                "GPUScene 64-bit arena offsets require shaderInt64 and must fail closed when unavailable"
+        );
+    }
+
     private static void enablesOptionalWin32InteropExtensionsOnce() {
         Set<String> available = baseRtExtensions();
         available.add(KHRExternalMemory.VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME);
@@ -141,7 +153,7 @@ public final class RtVulkanDeviceCapabilitiesSelfTest {
     }
 
     private static RtVulkanDeviceCapabilities.FeatureFlags fullyEnabledFeatures() {
-        return new RtVulkanDeviceCapabilities.FeatureFlags(true, true, true);
+        return new RtVulkanDeviceCapabilities.FeatureFlags(true, true, true, true);
     }
 
     private static RuntimeException expectFailure(Runnable runnable) {

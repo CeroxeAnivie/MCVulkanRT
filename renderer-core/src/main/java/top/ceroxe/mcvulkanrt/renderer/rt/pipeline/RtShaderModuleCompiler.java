@@ -13,9 +13,19 @@ import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.LongBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** Owns shader resource loading, shaderc handles/results and Vulkan shader-module lifetime. */
 final class RtShaderModuleCompiler {
+    private static final Pattern LOCAL_INCLUDE = Pattern.compile(
+            "(?m)^[\\t ]*#include[\\t ]+\"([^\"\\r\\n]+)\"[\\t ]*(?:\\r?\\n|$)"
+    );
+    private static final int MAX_INCLUDE_DEPTH = 16;
     private static final String DIAGNOSTIC_GBUFFER_ENABLED_PROPERTY = "mcvulkanrt.oracleGBuffer.enabled";
     private static final String DISABLE_DYNAMIC_ANALYTIC_LOOP_PROPERTY =
             "mcvulkanrt.smoke.causality.disableDynamicAnalyticLoop";
@@ -60,7 +70,7 @@ final class RtShaderModuleCompiler {
             boolean diagnosticGBufferEnabled,
             RtEdgeSink edges
     ) {
-        String source = readUtf8Resource(resourcePath);
+        String source = readExpandedUtf8Resource(resourcePath);
         long compiler = Shaderc.shaderc_compiler_initialize();
         if (compiler == 0L) {
             throw new IllegalStateException("shaderc_compiler_initialize returned null");
@@ -138,6 +148,65 @@ final class RtShaderModuleCompiler {
         } catch (IOException ex) {
             throw new IllegalStateException("failed to read shader resource: " + resourcePath, ex);
         }
+    }
+
+    /**
+     * Expands classpath-local includes before invoking shaderc.
+     *
+     * <p>Shader resources are immutable build inputs rather than files on an ambient working
+     * directory. Resolving quoted includes here keeps production and self-test compilation
+     * identical, rejects traversal, and makes include cycles deterministic diagnostics.</p>
+     */
+    private static String readExpandedUtf8Resource(String resourcePath) {
+        String root = normalizeResourcePath(resourcePath);
+        return expandIncludes(root, new ArrayDeque<>(), new HashSet<>());
+    }
+
+    private static String expandIncludes(String resourcePath, ArrayDeque<String> stack, Set<String> active) {
+        if (stack.size() >= MAX_INCLUDE_DEPTH) {
+            throw new IllegalStateException("shader include depth exceeds " + MAX_INCLUDE_DEPTH + ": " + stack);
+        }
+        if (!active.add(resourcePath)) {
+            throw new IllegalStateException("shader include cycle: " + stack + " -> " + resourcePath);
+        }
+        stack.addLast(resourcePath);
+        try {
+            String source = readUtf8Resource(resourcePath);
+            Matcher matcher = LOCAL_INCLUDE.matcher(source);
+            StringBuffer expanded = new StringBuffer(source.length());
+            while (matcher.find()) {
+                String included = resolveInclude(resourcePath, matcher.group(1));
+                matcher.appendReplacement(expanded, Matcher.quoteReplacement(
+                        "// begin include: " + included + '\n'
+                                + expandIncludes(included, stack, active)
+                                + "\n// end include: " + included + '\n'
+                ));
+            }
+            matcher.appendTail(expanded);
+            return expanded.toString();
+        } finally {
+            stack.removeLast();
+            active.remove(resourcePath);
+        }
+    }
+
+    private static String resolveInclude(String owner, String included) {
+        String candidate = included.startsWith("/")
+                ? included.substring(1)
+                : owner.substring(0, owner.lastIndexOf('/') + 1) + included;
+        return normalizeResourcePath(candidate);
+    }
+
+    private static String normalizeResourcePath(String value) {
+        if (value == null || value.isBlank() || value.indexOf('\\') >= 0) {
+            throw new IllegalArgumentException("shader resource path must use non-empty '/' separators");
+        }
+        Path normalized = Path.of(value).normalize();
+        String path = normalized.toString().replace('\\', '/');
+        if (normalized.isAbsolute() || path.equals("..") || path.startsWith("../")) {
+            throw new IllegalArgumentException("shader resource path escapes the classpath root: " + value);
+        }
+        return path;
     }
 
     private static void checkVk(int result, String stage) {
