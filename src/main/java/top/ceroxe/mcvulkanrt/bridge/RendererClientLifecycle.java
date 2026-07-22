@@ -8,17 +8,43 @@ import java.util.Objects;
 
 /** Single client/world lifecycle boundary for bridge-owned renderer staging state. */
 public final class RendererClientLifecycle {
+    private static MinecraftBridge installedBridge;
+
     private RendererClientLifecycle() {
+    }
+
+    /** Installs the composition-root bridge before any world hooks are allowed to reset it. */
+    public static synchronized void install(MinecraftBridge bridge) {
+        MinecraftBridge checked = Objects.requireNonNull(bridge, "bridge");
+        if (installedBridge != null && installedBridge != checked) {
+            throw new IllegalStateException("a different Minecraft bridge is already installed");
+        }
+        installedBridge = checked;
     }
 
     public static void resetWorld(ClientLevel level) {
         CompactSectionRenderRegion.worldChanged(Objects.requireNonNull(level, "level"));
         VanillaMaterialExtractor.resetWorldCaches();
+        MinecraftBridge bridge;
+        synchronized (RendererClientLifecycle.class) {
+            bridge = installedBridge;
+        }
+        if (bridge != null) {
+            bridge.resetRendererSceneIfOpened();
+        }
     }
 
     public static void resetClient() {
         CompactSectionRenderRegion.clientLevelCleared();
         VanillaMaterialExtractor.resetClientCaches();
         VulkanSurfaceFrameTransaction.resetClientLifecycle();
+        MinecraftBridge bridge;
+        synchronized (RendererClientLifecycle.class) {
+            bridge = installedBridge;
+            installedBridge = null;
+        }
+        if (bridge != null) {
+            bridge.closeRenderer();
+        }
     }
 }

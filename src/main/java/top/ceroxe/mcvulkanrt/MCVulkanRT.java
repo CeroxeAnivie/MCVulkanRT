@@ -51,6 +51,7 @@ public final class MCVulkanRT implements ModInitializer, ClientModInitializer {
     private static final RendererObservationFacade OBSERVATIONS = new RendererObservationFacade(RENDERER);
     private static final String BUILD_IDENTITY = loadBuildIdentity();
     private static final AtomicBoolean CLIENT_SHUTDOWN = new AtomicBoolean();
+    private static MinecraftBridge BRIDGE;
 
     @Override
     public void onInitialize() {
@@ -59,6 +60,8 @@ public final class MCVulkanRT implements ModInitializer, ClientModInitializer {
         RuntimeProbe probe = RuntimeProbe.capture();
         HookSignatureReport hookSignatures = HookSignatureAudit.capture();
         MinecraftBridge bridge = new MinecraftBridge(configDir, probe);
+        BRIDGE = bridge;
+        RendererClientLifecycle.install(bridge);
 
         RENDERER.bootstrap(bridge);
         LOGGER.info("{} 已进入 discovery mode: {}", MOD_ID, probe.summary());
