@@ -54,6 +54,10 @@ void main()
     uint shadingModel = (materialFlags >> GPU_SCENE_SHADING_MODEL_SHIFT)
         & GPU_SCENE_SHADING_MODEL_MASK;
     vec2 uv = gsTriangleTexcoord(meshBase, indices, barycentrics);
+    vec4 uvFootprint = gsTriangleTextureFootprint(
+        meshBase, indices, barycentrics, wp0, wp1, wp2, gl_WorldRayOriginEXT,
+        payload.launchInfo
+    );
     vec4 vertexColor = shadingModel == GPU_SCENE_SHADING_LIGHTMAP_MODULATED
         ? gsTriangleLightmapModulatedColor(meshBase, indices, barycentrics)
         : gsTriangleColor(meshBase, indices, barycentrics);
@@ -61,7 +65,9 @@ void main()
         materialBase + GPU_SCENE_MATERIAL_BASE_COLOR_WORD
     ]) * vertexColor;
     uint baseTexture = gsMaterials.words[materialBase + GPU_SCENE_MATERIAL_BASE_COLOR_TEXTURE_WORD];
-    if (baseTexture != GS_INVALID_SLOT) baseColor *= gsSampleTexture(baseTexture, uv);
+    if (baseTexture != GS_INVALID_SLOT) {
+        baseColor *= gsSampleTextureFootprint(baseTexture, uv, uvFootprint.xy, uvFootprint.zw);
+    }
     if (shadingModel == GPU_SCENE_SHADING_LIGHTMAP_MODULATED) {
         baseColor = gsApplySurfaceVisibility(baseColor, gl_InstanceCustomIndexEXT);
     }
@@ -76,7 +82,9 @@ void main()
         materialBase + GPU_SCENE_MATERIAL_METALLIC_ROUGHNESS_TEXTURE_WORD
     ];
     if (metallicRoughnessTexture != GS_INVALID_SLOT) {
-        vec4 sampled = gsSampleTexture(metallicRoughnessTexture, uv);
+        vec4 sampled = gsSampleTextureFootprint(
+            metallicRoughnessTexture, uv, uvFootprint.xy, uvFootprint.zw
+        );
         roughness *= sampled.g;
         metallic *= sampled.b;
     }
@@ -90,7 +98,9 @@ void main()
         vec3 tangent = normalize(objectToWorld * objectTangent.xyz);
         tangent = normalize(tangent - worldNormal * dot(tangent, worldNormal));
         vec3 bitangent = normalize(cross(worldNormal, tangent)) * sign(objectTangent.w);
-        vec3 mappedNormal = gsSampleTexture(normalTexture, uv).xyz * 2.0 - 1.0;
+        vec3 mappedNormal = gsSampleTextureFootprint(
+            normalTexture, uv, uvFootprint.xy, uvFootprint.zw
+        ).xyz * 2.0 - 1.0;
         worldNormal = normalize(mat3(tangent, bitangent, worldNormal) * mappedNormal);
         if (dot(worldNormal, gl_WorldRayDirectionEXT) > 0.0) worldNormal = -worldNormal;
     }
@@ -101,7 +111,11 @@ void main()
         materialBase + GPU_SCENE_MATERIAL_EMISSIVE_STRENGTH_WORD
     ]);
     uint emissiveTexture = gsMaterials.words[materialBase + GPU_SCENE_MATERIAL_EMISSIVE_TEXTURE_WORD];
-    if (emissiveTexture != GS_INVALID_SLOT) emissive *= gsSampleTexture(emissiveTexture, uv).rgb;
+    if (emissiveTexture != GS_INVALID_SLOT) {
+        emissive *= gsSampleTextureFootprint(
+            emissiveTexture, uv, uvFootprint.xy, uvFootprint.zw
+        ).rgb;
+    }
 
     float transmission = uintBitsToFloat(gsMaterials.words[
         materialBase + GPU_SCENE_MATERIAL_TRANSMISSION_WORD

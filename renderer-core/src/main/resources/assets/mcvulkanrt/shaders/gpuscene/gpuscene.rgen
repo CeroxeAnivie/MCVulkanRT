@@ -211,6 +211,7 @@ void main()
     vec3 rayDirection = normalize(forward + right * ndc.x * fov.x - up * ndc.y * fov.y);
 
     payload.state = uvec4(0u, 0u, 0u, 0u);
+    payload.launchInfo = uvec4(uint(pixel.x), uint(pixel.y), uint(extent.x), uint(extent.y));
     traceRayEXT(sceneTlas, gl_RayFlagsNoneEXT, 0xff, 0, 0, 0,
         origin, 1.0e-3, rayDirection, 1.0e20, 0);
 
