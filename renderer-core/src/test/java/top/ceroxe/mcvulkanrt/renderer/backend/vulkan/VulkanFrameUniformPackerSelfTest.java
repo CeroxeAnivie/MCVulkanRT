@@ -2,6 +2,8 @@ package top.ceroxe.mcvulkanrt.renderer.backend.vulkan;
 
 import top.ceroxe.mcvulkanrt.renderer.api.CameraState;
 import top.ceroxe.mcvulkanrt.renderer.api.EnvironmentState;
+import top.ceroxe.mcvulkanrt.renderer.api.DistanceFogState;
+import top.ceroxe.mcvulkanrt.renderer.api.LightmapState;
 import top.ceroxe.mcvulkanrt.renderer.api.RenderFrameRequest;
 
 import java.nio.ByteBuffer;
@@ -36,6 +38,16 @@ public final class VulkanFrameUniformPackerSelfTest {
         require(longInteger(words, VulkanGpuSceneAbi.FRAME_SCENE_REVISION_WORD) == 0x1_0000_0005L,
                 "64-bit scene revision was truncated");
         for (int word = VulkanGpuSceneAbi.FRAME_SCENE_REVISION_WORD + 2;
+             word < VulkanGpuSceneAbi.FRAME_FOG_COLOR_WORD;
+             word++) {
+            require(integer(words, word) == 0, "pre-fog padding was not deterministically zero: " + word);
+        }
+        require(real32(words, VulkanGpuSceneAbi.FRAME_FOG_COLOR_WORD) == 0.2F
+                        && real32(words, VulkanGpuSceneAbi.FRAME_FOG_COLOR_WORD + 3) == 0.75F
+                        && real32(words, VulkanGpuSceneAbi.FRAME_FOG_SPHERICAL_START_WORD) == -8.0F
+                        && real32(words, VulkanGpuSceneAbi.FRAME_FOG_CYLINDRICAL_END_WORD) == 96.0F,
+                "distance fog changed during frame packing");
+        for (int word = VulkanGpuSceneAbi.FRAME_FOG_CYLINDRICAL_END_WORD + 1;
              word < VulkanGpuSceneAbi.FRAME_LIGHTMAP_WORD;
              word++) {
             require(integer(words, word) == 0, "reserved frame word was not deterministically zero: " + word);
@@ -69,7 +81,11 @@ public final class VulkanFrameUniformPackerSelfTest {
                         0.4F, 1.333F
                 )
         );
-        return new RenderFrameRequest(0x2_0000_0003L, 7L, 1920, 1080, camera, environment);
+        return new RenderFrameRequest(
+                0x2_0000_0003L, 7L, 1920, 1080, camera, environment,
+                LightmapState.fullIntensity(),
+                new DistanceFogState(0.2F, 0.3F, 0.4F, 0.75F, -8.0F, 16.0F, 64.0F, 96.0F)
+        );
     }
 
     private static int integer(ByteBuffer bytes, int word) {

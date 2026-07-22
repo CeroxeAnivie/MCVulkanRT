@@ -748,7 +748,11 @@ class RenderObservationRuntime {
     ) {
         refreshResidentChunkWindow(frameState);
         logCameraProbe(frameState, cameraRenderState, levelModelViewMatrix);
-        var frameFacts = RendererApiFrameAdapter.adapt(frameState, FRAME_ENVIRONMENT.latestLightmap());
+        var frameFacts = RendererApiFrameAdapter.adapt(
+                frameState,
+                FRAME_ENVIRONMENT.latestLightmap(),
+                FRAME_ENVIRONMENT.latestFog()
+        );
         if (frameFacts != null) {
             RendererClientLifecycle.observeFrame(frameFacts);
         }

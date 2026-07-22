@@ -25,6 +25,16 @@ void main()
     vec3 wp0 = gl_ObjectToWorldEXT * vec4(p0, 1.0);
     vec3 wp1 = gl_ObjectToWorldEXT * vec4(p1, 1.0);
     vec3 wp2 = gl_ObjectToWorldEXT * vec4(p2, 1.0);
+    vec3 camera = gsFrameCameraPosition();
+    vec3 cameraRelative0 = wp0 - camera;
+    vec3 cameraRelative1 = wp1 - camera;
+    vec3 cameraRelative2 = wp2 - camera;
+    float sphericalDistance = length(cameraRelative0) * barycentrics.x
+        + length(cameraRelative1) * barycentrics.y
+        + length(cameraRelative2) * barycentrics.z;
+    float cylindricalDistance = max(length(cameraRelative0.xz), abs(cameraRelative0.y)) * barycentrics.x
+        + max(length(cameraRelative1.xz), abs(cameraRelative1.y)) * barycentrics.y
+        + max(length(cameraRelative2.xz), abs(cameraRelative2.y)) * barycentrics.z;
     vec3 geometricNormal = normalize(cross(wp1 - wp0, wp2 - wp0));
     vec3 worldNormal = geometricNormal;
     mat3 objectToWorld = mat3(gl_ObjectToWorldEXT);
@@ -101,6 +111,6 @@ void main()
     payload.worldNormalAndRoughness = vec4(worldNormal, roughness);
     payload.baseColorAndOpacity = vec4(baseColor.rgb, baseColor.a);
     payload.emissiveAndMetallic = vec4(emissive, metallic);
-    payload.transmissionIor = vec4(transmission, ior, 0.0, 0.0);
+    payload.transmissionIor = vec4(transmission, ior, sphericalDistance, cylindricalDistance);
     payload.state = uvec4(1u, 0u, materialFlags, materialSlot);
 }
