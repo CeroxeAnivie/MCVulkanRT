@@ -36,6 +36,7 @@ public final class SceneDatabaseSelfTest {
         distinguishesDirectStreamingFromNeighborDependencyRebuilds();
         omittedChunkSnapshotSectionsRemoveStaleSections();
         residentWindowDepartureRetiresRendererWorldSections();
+        authoritativeRetirementSurvivesSourceCacheEviction();
         evictsNonVisibleResidentSourcesWithinBudget();
         protectsPendingSourcesUntilAtomicDrain();
         protectsRendererInFlightSourcesUntilCpuPublication();
@@ -612,6 +613,43 @@ public final class SceneDatabaseSelfTest {
                 "departed source pages must not remain behind the player until capacity pressure");
         require(database.hasResidentSection(retained),
                 "resident-window retirement must preserve source ownership for columns still in range");
+    }
+
+    private static void authoritativeRetirementSurvivesSourceCacheEviction() {
+        SceneDatabase database = new SceneDatabase(1);
+        SectionKey departed = new SectionKey(21, 4, -8);
+        /* Keep the capacity trigger outside the departed section's neighbor dependency ring. */
+        SectionKey replacement = new SectionKey(40, 4, -8);
+
+        database.replaceRenderDirtySectionSnapshot(filledSection(departed, 81));
+        database.drainPendingUpdates();
+        database.updateResidentChunkPins(Set.of(departed.chunkKey(), replacement.chunkKey()));
+        database.replaceRenderDirtySectionSnapshot(filledSection(replacement, 82));
+        SceneUpdateBatch admittedReplacement = database.drainPendingUpdates();
+
+        require(!database.hasResidentSection(departed),
+                "test precondition requires the departed dense source to be evicted");
+        require(!admittedReplacement.removedSections().contains(departed),
+                "source-cache eviction must not fabricate renderer-world retirement");
+
+        database.applyTerrainResidencyDelta(
+                Set.of(),
+                Set.of(departed.chunkKey()),
+                Set.of(departed)
+        );
+        SceneUpdateBatch retirement = database.drainPendingUpdates();
+
+        require(retirement.removedSections().equals(Set.of(departed)),
+                "authoritative terrain retirement must reach downstream owners after source eviction");
+        require((retirement.sourceFlagsForSection(departed)
+                & (SceneUpdateBatch.SOURCE_CHUNK_STREAMING | SceneUpdateBatch.SOURCE_SECTION_REMOVAL))
+                == (SceneUpdateBatch.SOURCE_CHUNK_STREAMING | SceneUpdateBatch.SOURCE_SECTION_REMOVAL),
+                "source-independent retirement must preserve streaming-removal provenance");
+        SceneDatabase.RemovalProvenance provenance = database.removalProvenance();
+        require(provenance.sourceEviction() == 1L,
+                "the earlier source-cache eviction must remain independently observable");
+        require(provenance.columnReconciliation() == 1L,
+                "the later renderer-world retirement must be counted exactly once");
     }
 
     private static void distinguishesResidentCountFromCapacityLimit() {

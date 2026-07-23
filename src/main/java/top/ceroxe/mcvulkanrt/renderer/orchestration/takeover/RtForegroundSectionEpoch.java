@@ -96,7 +96,7 @@ public final class RtForegroundSectionEpoch {
      * presentation fence: source lookahead may include never-presented keys, while presentation
      * may fence only keys capable of resurrecting geometry from an old shared frame.
      */
-    private Set<SectionKey> retiredSourceSectionKeys = Set.of();
+    private PackedSectionMembership retiredSourceSectionKeys = PackedSectionMembership.empty();
     /** Coalesces any number of lifetime deltas into one versioned successor replacement. */
     private boolean successorReplacementRequiredAfterRetirement;
     private final Map<SectionKey, Long> completedBootstrapRenderableRevisions = new LinkedHashMap<>();
@@ -2048,12 +2048,10 @@ public final class RtForegroundSectionEpoch {
          * rebuilding its full key/revision maps was the dominant humongous
          * allocation source in the real-client JFR.
          */
-        PackedSectionMembership nextCommittedFront = committedCoverage == committedFront.sectionKeys()
-                ? committedFront.sectionKeys()
-                : PackedSectionMembership.canonicalDistinct(
-                        committedCoverage,
-                        committedFront.sectionKeys()
-                );
+        PackedSectionMembership nextCommittedFront = canonicalCommittedFront(
+                committedCoverage,
+                committedFront.sectionKeys()
+        );
         Map<SectionKey, Long> nextCommittedRevisions = revisionsFor(
                 nextCommittedFront,
                 sharedFrameState.sectionContentRevisions(),
@@ -2889,9 +2887,13 @@ public final class RtForegroundSectionEpoch {
         if (retiredSections.isEmpty() || retiredSourceSectionKeys.containsAll(retiredSections)) {
             return;
         }
-        LinkedHashSet<SectionKey> next = new LinkedHashSet<>(retiredSourceSectionKeys);
-        next.addAll(retiredSections);
-        retiredSourceSectionKeys = Set.copyOf(next);
+        ArrayList<SectionKey> additions = new ArrayList<>(retiredSections.size());
+        for (SectionKey retired : retiredSections) {
+            if (!retiredSourceSectionKeys.contains(retired)) {
+                additions.add(retired);
+            }
+        }
+        retiredSourceSectionKeys = retiredSourceSectionKeys.withDelta(additions, List.of());
         clearSourcePreparationCache();
     }
 
@@ -2900,9 +2902,13 @@ public final class RtForegroundSectionEpoch {
                 || Collections.disjoint(retiredSourceSectionKeys, reenteredSections)) {
             return;
         }
-        LinkedHashSet<SectionKey> retained = new LinkedHashSet<>(retiredSourceSectionKeys);
-        retained.removeAll(reenteredSections);
-        retiredSourceSectionKeys = retained.isEmpty() ? Set.of() : Set.copyOf(retained);
+        ArrayList<SectionKey> released = new ArrayList<>(reenteredSections.size());
+        for (SectionKey reentered : reenteredSections) {
+            if (retiredSourceSectionKeys.contains(reentered)) {
+                released.add(reentered);
+            }
+        }
+        retiredSourceSectionKeys = retiredSourceSectionKeys.withDelta(List.of(), released);
         clearSourcePreparationCache();
     }
 
@@ -2910,9 +2916,7 @@ public final class RtForegroundSectionEpoch {
         if (retiredSourceSectionKeys.isEmpty() || authoritativeSections.containsAll(retiredSourceSectionKeys)) {
             return;
         }
-        LinkedHashSet<SectionKey> retained = new LinkedHashSet<>(retiredSourceSectionKeys);
-        retained.retainAll(authoritativeSections);
-        retiredSourceSectionKeys = retained.isEmpty() ? Set.of() : Set.copyOf(retained);
+        retiredSourceSectionKeys = retiredSourceSectionKeys.intersect(authoritativeSections);
         clearSourcePreparationCache();
     }
 
@@ -3017,9 +3021,41 @@ public final class RtForegroundSectionEpoch {
         if (!overlaps) {
             return source;
         }
+        if (source instanceof PackedSectionMembership membership) {
+            ArrayList<SectionKey> retired = new ArrayList<>(Math.min(source.size(), excluded.size()));
+            for (SectionKey key : excluded) {
+                if (membership.contains(key)) {
+                    retired.add(key);
+                }
+            }
+            return membership.withDelta(List.of(), retired);
+        }
         LinkedHashSet<SectionKey> retained = new LinkedHashSet<>(source);
         retained.removeAll(excluded);
         return Set.copyOf(retained);
+    }
+
+    /**
+     * Canonicalizes a newly proven front while preserving the publication identity of an
+     * unchanged committed generation.
+     *
+     * <p>An incremental subtraction can legitimately produce a packed descendant whose contents
+     * equal the preceding front (for example, a successor adds one section and then resolves that
+     * section as empty). {@link PackedSectionMembership#canonicalDistinct(java.util.Collection,
+     * PackedSectionMembership)} correctly preserves an already-canonical source publication, but
+     * at this bridge ownership boundary the older committed identity is the stronger fact: no
+     * drawable ownership changed. Reusing it keeps validation and settled-successor proofs stable
+     * without weakening the renderer-core collection contract.</p>
+     */
+    private static PackedSectionMembership canonicalCommittedFront(
+            Set<SectionKey> candidate,
+            PackedSectionMembership committed
+    ) {
+        if (candidate == committed
+                || (candidate.size() == committed.size() && committed.containsAll(candidate))) {
+            return committed;
+        }
+        return PackedSectionMembership.canonicalDistinct(candidate, committed);
     }
 
     private static void collectSectionsForUnloadedChunks(
@@ -3046,7 +3082,7 @@ public final class RtForegroundSectionEpoch {
         cameraSection = null;
         authority.reset();
         resetHandoff();
-        retiredSourceSectionKeys = Set.of();
+        retiredSourceSectionKeys = PackedSectionMembership.empty();
         renderDistanceSections = 0;
         pendingBridgeChunkKeys = Set.of();
         pendingBridgeSectionKeys = Set.of();

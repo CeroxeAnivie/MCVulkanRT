@@ -278,9 +278,15 @@ final class RendererForegroundCoordinator {
         RendererSceneIngress.ResidencyApplyResult ingressResult = sceneIngress.onTerrainResidency(snapshot);
         if (ingressResult == RendererSceneIngress.ResidencyApplyResult.APPLIED) {
             sceneAuthority.applyTerrainResidency(snapshot);
-            if (foregroundEpoch.observeTerrainResidency(snapshot, sceneDatabase.removalProvenance())) {
-                publishRetiredSuccessorMembership();
-            }
+            /*
+             * Terrain publications can arrive once per dropped Minecraft chunk. The epoch must
+             * install its presentation tombstone immediately, but rebuilding and publishing a
+             * complete successor here turns horizontal movement into one O(world) transaction per
+             * chunk. SceneDatabase already preserves every authoritative removal until the next
+             * renderer drain; observeUpdateStages() therefore publishes one coalesced successor
+             * replacement from the committed frame batch without weakening the stale-frame fence.
+             */
+            foregroundEpoch.observeTerrainResidency(snapshot, sceneDatabase.removalProvenance());
         }
     }
 

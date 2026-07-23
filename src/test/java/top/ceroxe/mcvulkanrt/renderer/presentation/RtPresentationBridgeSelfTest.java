@@ -92,6 +92,7 @@ public final class RtPresentationBridgeSelfTest {
         slidesBoundedResidentFrontAcrossOversizedAuthority();
         resolvedEmptySuccessorSectionsDoNotBlockAtomicPresentation();
         resolvedEmptySuccessorSectionsAdvanceAndCanBecomeRenderableAgain();
+        resolvedEmptyRetirementSurvivesNonCanonicalGenerationHistory();
         topologyOnlySuccessorRetiresWithoutDuplicatePresentation();
         cameraSectionMovementPreservesInFlightSuccessor();
         cameraSectionMovementInvalidatesEmptyAuthorityRevision();
@@ -2837,6 +2838,89 @@ public final class RtPresentationBridgeSelfTest {
                 "an empty section that rebuilt must become eligible for successor admission again");
         require(epoch.bootstrapPrioritySectionKeys(false).equals(Set.of(committed, firstEmpty)),
                 "the rebuilt section must re-enter the bounded transaction without replaying unrelated empties");
+    }
+
+    /**
+     * Reproduces the real +X residency crash: empty topology is accumulated across successor
+     * generations, so generation order need not match canonical section order. A later world
+     * retirement must still contract that history through the packed delta path.
+     */
+    private static void resolvedEmptyRetirementSurvivesNonCanonicalGenerationHistory() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(368L, 8.0D, 72.0D, 8.0D);
+        SectionKey committed = new SectionKey(0, 4, 0);
+        SectionKey firstEmpty = new SectionKey(-2, 4, 0);
+        SectionKey secondEmpty = new SectionKey(2, 4, 0);
+        PackedSectionMembership committedCoverage = PackedSectionMembership.canonicalDistinct(
+                List.of(committed)
+        );
+        RendererViewState committedView = RendererViewState.host(
+                220L,
+                frameState,
+                committedCoverage
+        );
+        require(epoch.evaluateForTest(
+                frameState,
+                committedCoverage,
+                committedCoverage,
+                streamingSceneReadiness(false)
+        ).accepted(), "complete initial generation must be eligible for empty-history testing");
+        epoch.commitPresentedFrameGenerationForTest(
+                frameState,
+                committedCoverage,
+                new RtCore.SharedFrameState(220L, committedCoverage, committedView)
+        );
+
+        RendererViewState firstView = RendererViewState.host(
+                221L,
+                frameState,
+                PackedSectionMembership.canonicalDistinct(List.of(committed, firstEmpty))
+        );
+        require(epoch.captureSuccessorGenerationForTest(firstView, 1),
+                "the first empty generation must enter successor ownership");
+        require(epoch.refreshSuccessorTopologyForTest(
+                new SectionMeshCache.RenderableSectionsSnapshot(
+                        1L,
+                        committedCoverage,
+                        firstView.visibleSectionMembership()
+                )
+        ), "the first empty generation must resolve topology");
+        RendererViewState firstPresentation = epoch.nativeBuildGenerationView(firstView, frameState, false);
+        epoch.commitPresentedFrameGenerationForTest(
+                frameState,
+                committedCoverage,
+                new RtCore.SharedFrameState(221L, committedCoverage, firstPresentation)
+        );
+
+        RendererViewState secondView = RendererViewState.host(
+                222L,
+                frameState,
+                PackedSectionMembership.canonicalDistinct(List.of(committed, firstEmpty, secondEmpty))
+        );
+        require(epoch.captureSuccessorGenerationForTest(secondView, 1),
+                "the later empty generation must enter after the earlier coordinate settled");
+        PackedSectionMembership secondWorkset = PackedSectionMembership.canonicalDistinct(
+                List.of(committed, secondEmpty)
+        );
+        require(epoch.refreshSuccessorTopologyForTest(
+                new SectionMeshCache.RenderableSectionsSnapshot(
+                        2L,
+                        committedCoverage,
+                        secondWorkset
+                )
+        ), "the later empty generation must resolve topology");
+        RendererViewState secondPresentation = epoch.nativeBuildGenerationView(secondView, frameState, false);
+        epoch.commitPresentedFrameGenerationForTest(
+                frameState,
+                committedCoverage,
+                new RtCore.SharedFrameState(222L, committedCoverage, secondPresentation)
+        );
+        require(epoch.resolvedEmptySuccessorSectionKeysForTest().equals(Set.of(firstEmpty, secondEmpty)),
+                "both cross-generation empty facts must remain authoritative before retirement");
+
+        epoch.observeExplicitWorldRemovalsForTest(Set.of(secondEmpty), Set.of());
+        require(epoch.resolvedEmptySuccessorSectionKeysForTest().equals(Set.of(firstEmpty)),
+                "world retirement must contract an empty history regardless of generation order");
     }
 
     private static void topologyOnlySuccessorRetiresWithoutDuplicatePresentation() {

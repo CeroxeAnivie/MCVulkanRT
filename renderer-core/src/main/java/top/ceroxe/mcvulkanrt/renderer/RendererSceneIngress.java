@@ -15,6 +15,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -183,16 +184,40 @@ final class RendererSceneIngress {
 
         boolean sequential = terrainResidencyInitialized
                 && snapshot.revision() == lastTerrainResidency.revision() + 1L;
+        Set<SectionKey> authoritativeRetirements;
+        if (!terrainResidencyInitialized) {
+            authoritativeRetirements = Set.of();
+        } else if (sequential) {
+            authoritativeRetirements = snapshot.retiredSections();
+        } else {
+            /*
+             * A skipped bridge publication cannot be repaired from the latest delta alone. The
+             * complete geometry sets are the authority, so derive every section owned by the last
+             * accepted generation but absent from the replacement generation.
+             */
+            HashSet<SectionKey> reconciledRetirements = new HashSet<>(
+                    lastTerrainResidency.geometrySections()
+            );
+            reconciledRetirements.removeAll(snapshot.geometryMembership());
+            authoritativeRetirements = Set.copyOf(reconciledRetirements);
+        }
         if (!sequential) {
             /* Full truth repairs a skipped or first bridge publication without replaying stale deltas. */
-            sceneDatabase.updateResidentChunkPins(snapshot.residentChunks());
-        } else if (snapshot.hasChunkMembershipDelta()) {
-            sceneDatabase.applyResidentChunkPinDelta(snapshot.enteredChunks(), snapshot.retiredChunks());
+            sceneDatabase.reconcileTerrainResidency(
+                    snapshot.residentChunks(),
+                    authoritativeRetirements
+            );
+        } else if (snapshot.hasChunkMembershipDelta() || !authoritativeRetirements.isEmpty()) {
+            sceneDatabase.applyTerrainResidencyDelta(
+                    snapshot.enteredChunks(),
+                    snapshot.retiredChunks(),
+                    authoritativeRetirements
+            );
         }
         long previousRevision = terrainResidencyInitialized ? lastTerrainResidency.revision() : -1L;
         lastTerrainResidency = snapshot;
         terrainResidencyInitialized = true;
-        recordTerrainRetirements(snapshot, previousRevision);
+        recordTerrainRetirements(snapshot, authoritativeRetirements, previousRevision);
         recordTerrainResidency(snapshot, !sequential);
         return ResidencyApplyResult.APPLIED;
     }
@@ -384,13 +409,17 @@ final class RendererSceneIngress {
      * counter.  The downstream CPU and native owners use the same key in their own events, which lets
      * a smoke recording prove where a moving render window stops retiring state.
      */
-    private static void recordTerrainRetirements(TerrainResidencySnapshot snapshot, long previousRevision) {
+    private static void recordTerrainRetirements(
+            TerrainResidencySnapshot snapshot,
+            Set<SectionKey> authoritativeRetirements,
+            long previousRevision
+    ) {
         int sourceFlags = SceneUpdateBatch.sourceFlagsForRemoval(
                 SceneUpdateBatch.sourceFlagsForChunkStreaming()
         );
         int liveSections = snapshot.geometrySections().size();
         long residentChunks = snapshot.residentChunks().size();
-        for (SectionKey key : snapshot.retiredSections()) {
+        for (SectionKey key : authoritativeRetirements) {
             SectionLifecycleFlightRecorder.record(
                     SectionLifecycleFlightRecorder.STAGE_RESIDENCY_RETIRE_REQUESTED,
                     SectionLifecycleFlightRecorder.SOURCE_UNKNOWN,

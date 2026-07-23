@@ -268,7 +268,7 @@ final class RtSuccessorWorkState {
             retained.remove(changed);
         }
         if (retained != null) {
-            resolvedEmptySectionKeys = PackedSectionMembership.copyOf(retained);
+            resolvedEmptySectionKeys = PackedSectionMembership.canonicalDistinct(retained);
             clearSettledAuthority();
         }
     }
@@ -299,7 +299,7 @@ final class RtSuccessorWorkState {
         resolvedEmpty.removeAll(presentationSectionKeys);
         if (!resolvedEmpty.isEmpty()) {
             resolvedEmpty.addAll(resolvedEmptySectionKeys);
-            resolvedEmptySectionKeys = PackedSectionMembership.copyOf(resolvedEmpty);
+            resolvedEmptySectionKeys = PackedSectionMembership.canonicalDistinct(resolvedEmpty);
         }
         clearActiveTransaction();
     }
@@ -338,7 +338,7 @@ final class RtSuccessorWorkState {
         }
         LinkedHashSet<SectionKey> retained = new LinkedHashSet<>(resolvedEmptySectionKeys);
         retained.retainAll(desiredSections);
-        resolvedEmptySectionKeys = PackedSectionMembership.copyOf(retained);
+        resolvedEmptySectionKeys = PackedSectionMembership.canonicalDistinct(retained);
     }
 
     private void clearActiveTransaction() {
@@ -372,9 +372,15 @@ final class RtSuccessorWorkState {
         if (source.isEmpty() || removed.isEmpty()) {
             return source;
         }
-        LinkedHashSet<SectionKey> retained = new LinkedHashSet<>(source);
-        retained.removeAll(removed);
-        return PackedSectionMembership.copyOf(retained);
+        java.util.ArrayList<SectionKey> retired = new java.util.ArrayList<>(
+                Math.min(source.size(), removed.size())
+        );
+        for (SectionKey key : removed) {
+            if (source.contains(key)) {
+                retired.add(key);
+            }
+        }
+        return retired.isEmpty() ? source : source.withDelta(Set.of(), retired);
     }
 
     private static boolean sameMembership(Set<SectionKey> first, Set<SectionKey> second) {
