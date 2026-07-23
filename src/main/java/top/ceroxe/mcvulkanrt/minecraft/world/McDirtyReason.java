@@ -11,7 +11,8 @@ public enum McDirtyReason {
     VANILLA_RENDER_DIRTY(1 << 6),
     ORACLE_CORRECTION(1 << 7),
     CHUNK_RETIRE(1 << 8),
-    SECTION_BECAME_EMPTY(1 << 9);
+    SECTION_BECAME_EMPTY(1 << 9),
+    PLAYER_MUTATION(1 << 10);
 
     private static final int ALL_MASK = CHUNK_ENTER.bit
             | CHUNK_PACKET_REPLACEMENT.bit
@@ -22,7 +23,8 @@ public enum McDirtyReason {
             | VANILLA_RENDER_DIRTY.bit
             | ORACLE_CORRECTION.bit
             | CHUNK_RETIRE.bit
-            | SECTION_BECAME_EMPTY.bit;
+            | SECTION_BECAME_EMPTY.bit
+            | PLAYER_MUTATION.bit;
 
     private final int bit;
 

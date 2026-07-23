@@ -15,6 +15,7 @@ public final class McWorldLedgerSelfTest {
         publishesOneAtomicMembershipAndRevisionChange();
         rejectsLateAndSupersededCompileResults();
         keepsResourceEpochLocalToMaterialDependencies();
+        resourceReloadDiscardsOnlyAdmittedMaterialDependencies();
         preservesSuccessorFactsUntilTheirOwnAcknowledge();
         worldTransitionRevokesAnOldLease();
         coalescesMembershipRelativeToBatchStart();
@@ -92,6 +93,32 @@ public final class McWorldLedgerSelfTest {
                 "resource reload must not form a global barrier for source-only geometry");
         require(ledger.acceptCompileCompletion(material) == McCompileAcceptance.STALE_MATERIAL,
                 "material work from the old resource generation must retire deterministically");
+    }
+
+    private static void resourceReloadDiscardsOnlyAdmittedMaterialDependencies() {
+        McWorldLedger ledger = activeLedger();
+        SectionKey key = new SectionKey(6, 7, 8);
+        ledger.enterChunk(key.chunkKey(), Set.of(key));
+        McSectionCompileTicket geometry = ledger.issueCompileTicket(
+                key, McCompileLane.SOURCE_GEOMETRY, McDirtyReason.CHUNK_ENTER.bit(), 22L
+        );
+        McSectionCompileTicket material = ledger.issueCompileTicket(
+                key, McCompileLane.MATERIAL, McDirtyReason.CHUNK_ENTER.bit(), 23L
+        );
+        require(ledger.acceptCompileCompletion(geometry) == McCompileAcceptance.ACCEPTED,
+                "source-only payload must initially admit");
+        require(ledger.acceptCompileCompletion(material) == McCompileAcceptance.ACCEPTED,
+                "material payload must initially admit");
+        ledger.resourceReloadCompleted();
+
+        McWorldChangeSet publication = requirePublication(ledger.beginPublication());
+        var accepted = publication.sectionDeltas().getFirst().acceptedCompileRequests();
+        require(accepted.get(McCompileLane.SOURCE_GEOMETRY) == geometry.requestSequence(),
+                "resource generation must not discard independent geometry payload");
+        require(!accepted.containsKey(McCompileLane.MATERIAL),
+                "old resource-generation material payload must not publish");
+        require(publication.discardedCompileRequests().contains(material.requestSequence()),
+                "resource reload must expose material payload retirement causality");
     }
 
     private static void preservesSuccessorFactsUntilTheirOwnAcknowledge() {
