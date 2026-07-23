@@ -74,17 +74,19 @@ public final class RtDebugOverlay {
                     runtimeActivity.hasFrameDispatch(),
                     blockReason
             );
-            String line = "MCVulkanRT | MC 200ms " + displayAverageFps + " FPS"
+            String performanceLine = "MCVulkanRT | MC 200ms " + displayAverageFps + " FPS"
+                    + " | current " + frameRate.currentFps() + " FPS"
+                    + " | frame " + frameRate.currentFrameMillis() + " ms";
+            String takeoverLine = "TAKEOVER: " + mode
                     + " | RT visual 200ms " + presentation.visualFps200ms() + " FPS"
                     + " | RT 1s " + presentation.visualFps1s()
                     + " | low250 " + presentation.visualLow250msFps()
                     + " | stall " + presentation.visualCurrentStallMillis() + " ms"
-                    + " (max " + presentation.visualMaxStallMillis() + ")"
-                    + " | " + mode
-                    + " | frame " + frameRate.currentFrameMillis() + " ms";
+                    + " (max " + presentation.visualMaxStallMillis() + ")";
             if (Boolean.getBoolean(VERBOSE_PROPERTY)) {
                 return new String[]{
-                        line,
+                        performanceLine,
+                        takeoverLine,
                         "loop 200ms avg " + displayAverageFps
                         + " | loop 250ms low " + diagnostics.completedWindowLowFps()
                         + " | current " + frameRate.currentFps()
@@ -102,7 +104,7 @@ public final class RtDebugOverlay {
                         clientLoadFragment(minecraft)
                 };
             } else {
-                return new String[]{line};
+                return new String[]{performanceLine, takeoverLine};
             }
     }
 
