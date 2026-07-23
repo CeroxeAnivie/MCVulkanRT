@@ -3,6 +3,7 @@ package top.ceroxe.mcvulkanrt.minecraft.terrain.snapshot;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.material.FluidState;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionBoundarySnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
@@ -38,10 +39,20 @@ public final class McSectionSnapshotAssembler {
                     int index = SectionVoxelSnapshot.localBlockIndex(x, y, z);
                     pos.set(originX + x, originY + y, originZ + z);
                     BlockState state = readBlockState(source, pos);
-                    McBlockMaterialFacts block = captureBlock(source, state, pos);
-                    McBlockTintFacts tint = captureTint(source, state, pos);
-                    FluidState fluidState = readFluidState(source, state, pos);
-                    McFluidFacts fluid = captureFluid(source, fluidState, pos);
+                    boolean air = state.isAir();
+                    McBlockMaterialFacts block = air
+                            ? McBlockMaterialFacts.air()
+                            : captureBlock(source, state, pos);
+                    // CFR SectionCompiler enters ModelBlockRenderer only for MODEL
+                    // states. Tint sources are therefore not queried for block entities
+                    // or invisible host blocks; fluid tint remains a separate path below.
+                    McBlockTintFacts tint = air || state.getRenderShape() != RenderShape.MODEL
+                            ? McBlockTintFacts.none()
+                            : captureTint(source, state, pos);
+                    FluidState fluidState = air ? null : readFluidState(source, state, pos);
+                    McFluidFacts fluid = air
+                            ? McFluidFacts.empty()
+                            : captureFluid(source, fluidState, pos);
                     int light = sampleLight(source, pos);
                     diagnostics.observeLight(light);
                     int sky = light >>> McSectionLightSnapshot.SKY_SHIFT & 0x0F;

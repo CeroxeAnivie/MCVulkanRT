@@ -10,6 +10,7 @@ import net.minecraft.core.SectionPos;
 import top.ceroxe.mcvulkanrt.minecraft.terrain.McTerrainSourceBatch;
 import top.ceroxe.mcvulkanrt.minecraft.terrain.McTerrainSourceFact;
 import top.ceroxe.mcvulkanrt.minecraft.terrain.snapshot.McSectionSnapshotSource;
+import top.ceroxe.mcvulkanrt.minecraft.terrain.snapshot.McSectionLightSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 
 import java.util.ArrayList;
@@ -52,6 +53,7 @@ public final class McTerrainSourceCapture {
         ArrayList<McTerrainSourceFact<McSectionSnapshotSource>> facts =
                 new ArrayList<>(checked.sectionUpdateRenderStates.size());
         ArrayList<McTerrainSourceCaptureFailure> failures = new ArrayList<>();
+        McSectionLightSnapshot.CaptureCache lightCache = new McSectionLightSnapshot.CaptureCache();
         for (SectionUpdateRenderState state : checked.sectionUpdateRenderStates) {
             long node = state.sectionNode();
             SectionKey key = new SectionKey(
@@ -63,7 +65,7 @@ public final class McTerrainSourceCapture {
                         key,
                         state.playerChanged(),
                         McSectionSnapshotSource.capture(
-                                key, region, checkedColors, checkedModels
+                                key, region, checkedColors, checkedModels, lightCache
                         )
                 ));
             } catch (RuntimeException | LinkageError failure) {

@@ -7,7 +7,11 @@ import java.util.Objects;
 
 /** Geometry identity and model height input for one Vanilla fluid state. */
 public record McFluidFacts(int blockStateId, int familyId, byte amount) {
-    static final McFluidFacts EMPTY = new McFluidFacts(0, 0, (byte) 0);
+    private static final McFluidFacts EMPTY = new McFluidFacts(0, 0, (byte) 0);
+
+    static McFluidFacts empty() {
+        return EMPTY;
+    }
 
     static McFluidFacts capture(FluidState state, McFluidFamilyIds familyIds) {
         Objects.requireNonNull(state, "state");

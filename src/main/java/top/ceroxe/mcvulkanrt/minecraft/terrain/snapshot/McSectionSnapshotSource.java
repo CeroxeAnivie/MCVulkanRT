@@ -36,15 +36,28 @@ public final class McSectionSnapshotSource {
             BlockColors blockColors,
             FluidStateModelSet fluidModels
     ) {
+        return capture(
+                key, region, blockColors, fluidModels, new McSectionLightSnapshot.CaptureCache()
+        );
+    }
+
+    public static McSectionSnapshotSource capture(
+            SectionKey key,
+            RenderSectionRegion region,
+            BlockColors blockColors,
+            FluidStateModelSet fluidModels,
+            McSectionLightSnapshot.CaptureCache lightCache
+    ) {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(region, "region");
+        Objects.requireNonNull(lightCache, "lightCache");
         try {
             return new McSectionSnapshotSource(
                     key,
                     region,
                     blockColors,
                     fluidModels,
-                    McSectionLightSnapshot.capture(key, region)
+                    McSectionLightSnapshot.captureView(key, region, lightCache)
             );
         } catch (RuntimeException | LinkageError failure) {
             int x = key.x() << 4;

@@ -19,6 +19,10 @@ public record McBlockTintFacts(int layer0, int layer1, int layer2, int layer3) {
             SectionVoxelSnapshot.NO_BLOCK_TINT_LAYER_COLOR
     );
 
+    public static McBlockTintFacts none() {
+        return NONE;
+    }
+
     public static McBlockTintFacts capture(
             BlockState state,
             BlockAndTintGetter level,

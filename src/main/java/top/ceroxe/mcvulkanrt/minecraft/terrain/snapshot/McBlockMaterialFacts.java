@@ -17,6 +17,21 @@ public record McBlockMaterialFacts(
         byte materialFlags,
         byte shadeBrightness
 ) {
+    private static final McBlockMaterialFacts AIR = new McBlockMaterialFacts(
+            0,
+            0,
+            (byte) 0,
+            (byte) (SectionVoxelSnapshot.FLAG_OCCLUSION_KNOWN
+                    | SectionVoxelSnapshot.FLAG_LIGHT_KNOWN
+                    | SectionVoxelSnapshot.FLAG_AIR
+                    | SectionVoxelSnapshot.FLAG_AO_TRANSLUCENT),
+            (byte) 255
+    );
+
+    public static McBlockMaterialFacts air() {
+        return AIR;
+    }
+
     public static McBlockMaterialFacts capture(
             BlockState state,
             BlockAndTintGetter level,
