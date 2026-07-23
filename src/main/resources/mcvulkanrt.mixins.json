@@ -4,6 +4,7 @@
   "package": "top.ceroxe.mcvulkanrt.mixin",
   "client": [
     "MinecraftLifecycleMixin",
+    "GuiDiagnosticsMixin",
     "LevelExtractorMembershipMixin",
     "LevelExtractorTerrainMixin",
     "RenderSystemFenceTaskMixin",

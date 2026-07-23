@@ -49,6 +49,15 @@ public final class HookSignatureAudit {
                     "void"
             ),
             TargetMethod.of(
+                    "Minecraft GUI diagnostics extraction boundary",
+                    "net.minecraft.client.gui.Gui",
+                    "extractRenderState",
+                    "void",
+                    "net.minecraft.client.DeltaTracker",
+                    "boolean",
+                    "boolean"
+            ),
+            TargetMethod.of(
                     "level extraction membership boundary",
                     "net.minecraft.client.renderer.extract.LevelExtractor",
                     "extract",
