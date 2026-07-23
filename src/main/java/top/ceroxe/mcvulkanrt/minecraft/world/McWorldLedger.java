@@ -290,6 +290,11 @@ public final class McWorldLedger {
         return sections.size();
     }
 
+    public boolean containsSection(SectionKey sectionKey) {
+        requireOwnerThread();
+        return sections.containsKey(Objects.requireNonNull(sectionKey, "sectionKey"));
+    }
+
     private void transitionWorld(boolean attach) {
         // A lease belongs to exactly one world epoch. Retrying it after a level transition would
         // hide the new reset publication behind stale work and can resurrect retired terrain.

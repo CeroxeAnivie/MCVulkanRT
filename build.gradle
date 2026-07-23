@@ -154,6 +154,22 @@ tasks.register('mcTerrainMembershipReducerSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.minecraft.terrain.McTerrainMembershipReducerSelfTest'
 }
 
+tasks.register('mcTerrainResidencyProjectionSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies complete CFR membership projects into the isolated renderer contract.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.minecraft.terrain.McTerrainResidencyProjectionSelfTest'
+}
+
+tasks.register('mcTerrainSourceAdmissionSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies CFR dirty-region tickets, bounded supersession, priority, and backpressure.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.minecraft.terrain.McTerrainSourceAdmissionSelfTest'
+}
+
 tasks.register('minecraftWorldPublicationCoordinatorSelfTest', JavaExec) {
     group = 'verification'
     description = 'Verifies versioned Minecraft world publication without Minecraft or Vulkan smoke runtime.'
