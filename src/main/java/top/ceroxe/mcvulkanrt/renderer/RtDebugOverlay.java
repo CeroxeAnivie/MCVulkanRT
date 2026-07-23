@@ -7,11 +7,7 @@ import top.ceroxe.mcvulkanrt.renderer.rt.runtime.RtCore;
 import top.ceroxe.mcvulkanrt.renderer.orchestration.telemetry.FrameEndTimingSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.presentation.RtPresentationBridge;
 
-/**
- * Temporary in-game diagnostics drawn through Minecraft 26.2's GUI extraction
- * path. Keeping this inside the official HUD pipeline avoids a second window or
- * direct framebuffer writes while RT presentation is still CPU-readback based.
- */
+/** Renderer diagnostics drawn through Minecraft 26.2's official GUI extraction path. */
 public final class RtDebugOverlay {
     public static final String ENABLED_PROPERTY = "mcvulkanrt.overlay.fps.enabled";
     public static final String VERBOSE_PROPERTY = "mcvulkanrt.overlay.fps.verbose";
@@ -67,20 +63,25 @@ public final class RtDebugOverlay {
             long fallbackFrames = diagnostics.vanillaFallbackRenderReplacementFrames();
             long heldFrames = diagnostics.heldRenderReplacementFrames();
             String clientUi = clientUiFragment(minecraft);
-            String mode = replacementFrames > 0L
-                    ? "RT ACTIVE"
-                    : (fallbackFrames > 0L
-                    ? "RT WARMUP"
-                    : (presentation.hasPresentedFrame()
-                    ? "RT PRESENT"
-                    : (runtimeActivity.hasFrameDispatch() ? "RT TRACE" : "RT WARMUP")));
-            String line = "MCVulkanRT " + presentation.visualFps200ms() + " FPS"
-                    + " | 1s " + presentation.visualFps1s()
+            String blockReason = diagnostics.sceneReadiness()
+                    .frameDispatchBlockReason(diagnostics.backlog());
+            String mode = takeoverMode(
+                    RendererCore.renderReplacementEnabled(),
+                    replacementFrames,
+                    heldFrames,
+                    failClosedFrames,
+                    presentation.hasPresentedFrame(),
+                    runtimeActivity.hasFrameDispatch(),
+                    blockReason
+            );
+            String line = "MCVulkanRT | MC 200ms " + displayAverageFps + " FPS"
+                    + " | RT visual 200ms " + presentation.visualFps200ms() + " FPS"
+                    + " | RT 1s " + presentation.visualFps1s()
                     + " | low250 " + presentation.visualLow250msFps()
                     + " | stall " + presentation.visualCurrentStallMillis() + " ms"
                     + " (max " + presentation.visualMaxStallMillis() + ")"
                     + " | " + mode
-                    + " | " + frameRate.currentFrameMillis() + " ms";
+                    + " | frame " + frameRate.currentFrameMillis() + " ms";
             if (Boolean.getBoolean(VERBOSE_PROPERTY)) {
                 return new String[]{
                         line,
@@ -90,6 +91,8 @@ public final class RtDebugOverlay {
                         + " | avg " + frameRate.averageFps()
                         + " | visual unique " + presentation.uniqueVisualPresentations()
                         + " | redraw FPS " + presentation.fps()
+                        + " | fallback " + fallbackFrames
+                        + " | sceneSkip " + diagnostics.renderReplacementSceneSkips()
                         + " | " + diagnostics.hardwarePressure().overlayFragment()
                         + " | upload " + presentation.lastUploadMillis() + " ms"
                         + " | blit " + presentation.lastBlitMillis() + " ms"
@@ -125,8 +128,39 @@ public final class RtDebugOverlay {
         if (configured != null && !configured.isBlank()) {
             return Boolean.parseBoolean(configured);
         }
-        return RtPresentationBridge.enabled()
-                || RendererCore.renderReplacementEnabled();
+        // This build is an RT renderer under active validation. Hiding its
+        // ownership state by default made incomplete-frame flicker impossible
+        // to classify in screenshots; operators may still explicitly opt out.
+        return true;
+    }
+
+    static String takeoverMode(
+            boolean replacementEnabled,
+            long replacementFrames,
+            long heldFrames,
+            long failClosedFrames,
+            boolean hasPresentedFrame,
+            boolean hasFrameDispatch,
+            String blockReason
+    ) {
+        if (replacementFrames < 0L || heldFrames < 0L || failClosedFrames < 0L) {
+            throw new IllegalArgumentException("takeover counters must not be negative");
+        }
+        String checkedReason = blockReason == null || blockReason.isBlank() ? "unknown" : blockReason;
+        if (!replacementEnabled) {
+            return "RT OFF";
+        }
+        if (replacementFrames > 0L) {
+            return "RT ACTIVE | hold=" + heldFrames + " | failClosed=" + failClosedFrames
+                    + ("ready".equals(checkedReason) ? "" : " | block=" + checkedReason);
+        }
+        if (hasPresentedFrame) {
+            return "RT PRESENT / TAKEOVER WAIT | block=" + checkedReason;
+        }
+        if (hasFrameDispatch) {
+            return "RT TRACE / TAKEOVER WAIT | block=" + checkedReason;
+        }
+        return "RT WARMUP | block=" + checkedReason;
     }
 
     private static String clientUiFragment(Minecraft minecraft) {

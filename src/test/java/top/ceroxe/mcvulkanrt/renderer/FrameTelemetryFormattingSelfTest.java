@@ -18,6 +18,7 @@ public final class FrameTelemetryFormattingSelfTest {
     public static void main(String[] args) {
         formatsCompletedWindowForHudAndJfr();
         refreshesOverlayAtExactlyFiveHertz();
+        formatsUnambiguousTakeoverStates();
         measuresOnlyUniqueSuccessfulVisualPresentations();
         publishesVisibleAndDrawableSectionsAsOneImmutableObservation();
         preservesPackedVisibilityIdentityAcrossFacadeCoreAndForeground();
@@ -40,6 +41,26 @@ public final class FrameTelemetryFormattingSelfTest {
                 "overlay must not refresh early");
         require(RtDebugOverlay.shouldRefreshDisplay(refresh, refresh),
                 "overlay must refresh at the exact deadline");
+    }
+
+    private static void formatsUnambiguousTakeoverStates() {
+        require("RT OFF".equals(RtDebugOverlay.takeoverMode(
+                        false, 0L, 0L, 0L, false, false, "worldTlasNotReady")),
+                "disabled replacement must never be presented as warmup or takeover");
+        require("RT WARMUP | block=worldTlasNotReady".equals(RtDebugOverlay.takeoverMode(
+                        true, 0L, 0L, 0L, false, false, "worldTlasNotReady")),
+                "warmup must expose the current structured readiness reason");
+        require("RT TRACE / TAKEOVER WAIT | block=rtSectionBuildsPending".equals(
+                        RtDebugOverlay.takeoverMode(
+                                true, 0L, 0L, 0L, false, true, "rtSectionBuildsPending")),
+                "dispatch without takeover must remain visibly distinct from active replacement");
+        require("RT ACTIVE | hold=7 | failClosed=2 | block=rendererBacklogPending".equals(
+                        RtDebugOverlay.takeoverMode(
+                                true, 11L, 7L, 2L, true, true, "rendererBacklogPending")),
+                "active replacement must expose cumulative hold/fail-closed evidence and current block");
+        require("RT ACTIVE | hold=0 | failClosed=0".equals(RtDebugOverlay.takeoverMode(
+                        true, 1L, 0L, 0L, true, true, "ready")),
+                "healthy active replacement must not display a synthetic rejection reason");
     }
 
     private static void measuresOnlyUniqueSuccessfulVisualPresentations() {
