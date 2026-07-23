@@ -21,6 +21,7 @@ final class RtSectionBlasLifecycleEvent extends Event {
     long resourceRevision;
     long safeAfterRevision;
     String outcome;
+    String retirementReason;
     long traceId;
     String causalitySource;
     long frameSequence;
@@ -33,6 +34,9 @@ final class RtSectionBlasLifecycleEvent extends Event {
     int gpuBatchesAhead;
     int gpuSubmissionWindow;
     long elapsedNanos;
+    long gpuExecutionNanos;
+    long lastNotReadyToObservationNanos;
+    long fenceNotReadyPolls;
 }
 
 @Name("top.ceroxe.mcvulkanrt.SectionBlasCaptureLoss")

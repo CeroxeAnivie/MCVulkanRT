@@ -222,8 +222,8 @@ public abstract class LevelExtractorMixin {
             method = "extract(Lnet/minecraft/client/DeltaTracker;Lnet/minecraft/client/Camera;F)V",
             at = @At(
                     value = "INVOKE",
-                    target = "Lnet/minecraft/client/SectionUpdateTracker;getDirtyState(J)Lnet/minecraft/client/SectionUpdateTracker$SectionDirtyState;",
-                    shift = At.Shift.BEFORE
+                    target = "Lnet/minecraft/client/SectionUpdateTracker;repositionCamera(Lnet/minecraft/core/SectionPos;)V",
+                    shift = At.Shift.AFTER
             ),
             remap = false
     )
@@ -234,10 +234,13 @@ public abstract class LevelExtractorMixin {
             CallbackInfo callbackInfo
     ) {
         /*
-         * LevelExtractor creates immutable RenderSectionRegion instances only
-         * for dirty sections. Once RT owns the raster frame, skipping its
-         * compile scheduler must not turn a missing RT source into a permanent
-         * hole after a turn or stream update.
+         * Source recovery must run before vanilla scans visible sections for dirty work.  The old
+         * anchor was getDirtyState() inside that scan, which made RT recovery conditional on the
+         * scan already having an element.  Once movement reached an empty/temporarily unpublished
+         * vanilla visible set, no request could call setDirty(), so successor geometry only retired
+         * and never entered.  Camera reposition is the unconditional, once-per-extraction boundary
+         * with a live tracker; running immediately after it also guarantees the dirty coordinates
+         * are interpreted against the current camera window.
          */
         RenderObservationHooks.requestVisibleSectionsForImmutableSource(sectionUpdateTracker);
     }

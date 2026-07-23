@@ -70,6 +70,7 @@ public final class RtPresentationBridge implements AutoCloseable {
     private long sharedImportCacheMisses;
     private long sharedImportCacheEvictions;
     private long sharedBlits;
+    private long sameDeviceVulkanCopies;
     private long sharedCachedBlits;
     private long heldBlits;
     private long visualHeldBlits;
@@ -375,6 +376,7 @@ public final class RtPresentationBridge implements AutoCloseable {
                 sharedImportCacheEvictions,
                 sharedImportCache.size(),
                 sharedBlits,
+                sameDeviceVulkanCopies,
                 sharedCachedBlits,
                 heldBlits,
                 visualHeldBlits,
@@ -618,6 +620,53 @@ public final class RtPresentationBridge implements AutoCloseable {
                 }
             }
             try (sharedImage) {
+                long sameDeviceStart = System.nanoTime();
+                MinecraftVulkanSharedImagePresenter.Result sameDevice =
+                        MinecraftVulkanSharedImagePresenter.present(mainTarget, sharedImage, rtCore);
+                if (sameDevice.outcome() == MinecraftVulkanSharedImagePresenter.Outcome.PRESENTED) {
+                    RtSharedPresentationFlightRecorder.record(
+                            sharedImage.frameStateSequence(),
+                            expectedFrameStateSequence,
+                            requiredSharedFrameSequence,
+                            foregroundEpochCompatible,
+                            sharedImage.width(),
+                            sharedImage.height(),
+                            rtCore.sceneReadiness()
+                    );
+                    recordSharedBlitTelemetry(System.nanoTime() - sameDeviceStart);
+                    sameDeviceVulkanCopies++;
+                    sharedSemaphoreWaitSkippedFenceSatisfied++;
+                    lastSharedWaitedSequence = sharedImage.frameStateSequence();
+                    lastSharedSourceWidth = sharedImage.width();
+                    lastSharedSourceHeight = sharedImage.height();
+                    lastSharedTargetWidth = sameDevice.targetWidth();
+                    lastSharedTargetHeight = sameDevice.targetHeight();
+                    completeSharedPresentation(
+                            sharedImage,
+                            sameDevice.targetWidth(),
+                            sameDevice.targetHeight()
+                    );
+                    if (sameDeviceVulkanCopies <= 4L || sameDeviceVulkanCopies % 128L == 0L) {
+                        MCVulkanRT.LOGGER.info(
+                                "rt same-device presentation copy: ordinal={}, sequence={}, source={}x{}, "
+                                        + "target={}x{}, sourceLayout={}, mainTargetToSwapchainOwnsFinalYFlip=true",
+                                sameDeviceVulkanCopies,
+                                sharedImage.frameStateSequence(),
+                                sharedImage.width(),
+                                sharedImage.height(),
+                                sameDevice.targetWidth(),
+                                sameDevice.targetHeight(),
+                                sharedImage.vulkanImageLayout()
+                        );
+                    }
+                    return true;
+                }
+                if (sameDevice.outcome() == MinecraftVulkanSharedImagePresenter.Outcome.FAILED) {
+                    sharedFailures++;
+                    lastSharedFailure = "sameDeviceVulkan:" + sameDevice.reason();
+                    return false;
+                }
+
                 MainTargetInterop targetInfo = cachedMainTargetInterop(mainTarget);
                 long mainColorTexture = targetInfo.colorTextureHandle();
                 if (!targetInfo.openGlExternalMemoryCandidate() || mainColorTexture == 0L) {
@@ -719,19 +768,28 @@ public final class RtPresentationBridge implements AutoCloseable {
                     + ", image=0x" + Long.toHexString(sharedImage.vulkanImage());
             return false;
         }
+        completeSharedPresentation(sharedImage, mainWidth, mainHeight);
+        return true;
+    }
+
+    private void completeSharedPresentation(
+            RtCore.SharedFrameImage sharedImage,
+            int targetWidth,
+            int targetHeight
+    ) {
         sharedBlits++;
         blits++;
         lastSharedSequence = sharedImage.frameStateSequence();
         RtFirstFrontCausalityRecorder.recordFrame(
                 "sharedFramePresented",
                 sharedImage.frameStateSequence(),
-                "target=" + mainWidth + 'x' + mainHeight
+                "target=" + targetWidth + 'x' + targetHeight
         );
         RtSceneCausalityRecorder.recordFrame(
                 RtSceneCausalityRecorder.SHARED_PRESENTED,
                 sharedImage.frameStateSequence(),
                 lastExpectedFrameStateSequence,
-                ((long) mainWidth << 32) | (mainHeight & 0xffffffffL),
+                ((long) targetWidth << 32) | (targetHeight & 0xffffffffL),
                 0
         );
         RtSceneCausalityRecorder.recordPresent(
@@ -745,7 +803,6 @@ public final class RtPresentationBridge implements AutoCloseable {
         if (sharedBlits <= 4L || sharedBlits % 128L == 0L) {
             MCVulkanRT.LOGGER.info("rt gpu shared presentation frame ready: {}", summary().asLogFragment());
         }
-        return true;
     }
 
     private boolean tryPresentCachedSharedFrame(
@@ -755,6 +812,71 @@ public final class RtPresentationBridge implements AutoCloseable {
             CachedSharedPresentationMode mode
     ) {
         long latestSharedSequence = rtCore.latestSharedFrameSequence();
+        if (mainTarget.getColorTexture() instanceof com.mojang.blaze3d.vulkan.VulkanGpuTexture) {
+            long reusableSequence = mode == CachedSharedPresentationMode.FRESH_CURRENT
+                    ? latestSharedSequence
+                    : lastSharedSequence;
+            boolean reusable = switch (mode) {
+                case FRESH_CURRENT -> cachedSharedBlitAvailable(
+                        latestSharedSequence,
+                        lastSharedSequence,
+                        true,
+                        expectedFrameStateSequence
+                );
+                case HELD_FRESH -> heldSharedBlitAvailable(
+                        lastSharedSequence,
+                        true,
+                        lastSharedSequence,
+                        expectedFrameStateSequence
+                );
+                case HELD_VISUAL_ONLY -> visualHeldSharedBlitAvailable(
+                        lastSharedSequence,
+                        true,
+                        lastSharedSequence,
+                        expectedFrameStateSequence
+                );
+            };
+            if (!reusable) {
+                return false;
+            }
+            try (RtCore.SharedFrameImage sharedImage = rtCore.exportSharedFrameImage(reusableSequence)) {
+                if (sharedImage == null) {
+                    sharedSkippedUnavailable++;
+                    lastSharedFailure = "sameDeviceVulkan:reusableSharedFrameUnavailable";
+                    return false;
+                }
+                long sameDeviceStart = System.nanoTime();
+                MinecraftVulkanSharedImagePresenter.Result sameDevice =
+                        MinecraftVulkanSharedImagePresenter.present(mainTarget, sharedImage, rtCore);
+                if (sameDevice.outcome() != MinecraftVulkanSharedImagePresenter.Outcome.PRESENTED) {
+                    sharedFailures++;
+                    lastSharedFailure = "sameDeviceVulkan:" + sameDevice.reason();
+                    return false;
+                }
+                RtSharedPresentationFlightRecorder.record(
+                        sharedImage.frameStateSequence(),
+                        expectedFrameStateSequence,
+                        reusableSequence,
+                        false,
+                        sharedImage.width(),
+                        sharedImage.height(),
+                        rtCore.sceneReadiness()
+                );
+                recordSharedBlitTelemetry(System.nanoTime() - sameDeviceStart);
+                sameDeviceVulkanCopies++;
+                sharedCachedBlits++;
+                sharedBlits++;
+                blits++;
+                sharedSemaphoreWaitSkippedFenceSatisfied++;
+                lastSharedWaitedSequence = sharedImage.frameStateSequence();
+                lastSharedSourceWidth = sharedImage.width();
+                lastSharedSourceHeight = sharedImage.height();
+                lastSharedTargetWidth = sameDevice.targetWidth();
+                lastSharedTargetHeight = sameDevice.targetHeight();
+                recordPresentedFrame();
+                return true;
+            }
+        }
         if (!cachedSharedFrameAvailable(mode, latestSharedSequence, expectedFrameStateSequence)) {
             return false;
         }
@@ -1307,6 +1429,7 @@ public final class RtPresentationBridge implements AutoCloseable {
             long sharedImportCacheEvictions,
             int sharedImportCacheSize,
             long sharedBlits,
+            long sameDeviceVulkanCopies,
             long sharedCachedBlits,
             long heldBlits,
             long visualHeldBlits,
@@ -1416,6 +1539,7 @@ public final class RtPresentationBridge implements AutoCloseable {
                     + ", sharedImportCacheEvictions=" + sharedImportCacheEvictions
                     + ", sharedImportCacheSize=" + sharedImportCacheSize
                     + ", sharedBlits=" + sharedBlits
+                    + ", sameDeviceVulkanCopies=" + sameDeviceVulkanCopies
                     + ", sharedCachedBlits=" + sharedCachedBlits
                     + ", heldBlits=" + heldBlits
                     + ", visualHeldBlits=" + visualHeldBlits

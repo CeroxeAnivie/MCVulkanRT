@@ -17,8 +17,10 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshCache;
+import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionTriangleMesh;
+import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
 
 import java.nio.ByteBuffer;
 import java.util.List;
@@ -37,6 +39,7 @@ public final class RtPresentationBridgeSelfTest {
         canDisableDefaultPresentationFlipWithProperty();
         rejectsUndersizedSnapshotCopyBuffer();
         snapshotsDoNotExposeMutableByteArrays();
+        sharedFrameImagesRequirePresentableVulkanLayouts();
         completedSharedFramesRetainAtomicScenePublicationProof();
         disabledPresentationDoesNotRequireMinecraftRenderState();
         summarizesInitialPresentationTelemetry();
@@ -75,12 +78,17 @@ public final class RtPresentationBridgeSelfTest {
         committedFrontDoesNotReenterBootstrapEpoch();
         committedFrontKeepsPresentationOwnershipWhileNativeBuildsSuccessor();
         committedFrontContractsSectionsThatLeftCurrentView();
+        explicitRemovalFenceSurvivesHandoffResetsAndAccumulates();
+        removalOutsidePresentedFrontCannotPoisonLaterSuccessor();
+        terrainReentryCancelsOlderPresentationTombstone();
         committedCoverageProofReusesImmutableGenerationAndInvalidatesExactly();
         successorTopologyUsesSectionDeltaProof();
         productionSuccessorUsesLatencyBoundedNearFieldBatch();
         sourcePreparationLookaheadDoesNotExpandNativeSuccessor();
         successorGenerationsAdvanceInBoundedFrozenBatches();
         staleSuccessorYieldsToNewerAuthority();
+        retiredSuccessorNeverFallsBackToCompleteResidentAuthority();
+        retiredSuccessorRefillsFromLatestBoundedAuthority();
         slidesBoundedResidentFrontAcrossOversizedAuthority();
         resolvedEmptySuccessorSectionsDoNotBlockAtomicPresentation();
         resolvedEmptySuccessorSectionsAdvanceAndCanBecomeRenderableAgain();
@@ -155,6 +163,45 @@ public final class RtPresentationBridgeSelfTest {
                 mismatchedCoverage
         )) instanceof IllegalArgumentException,
                 "mixed coverage/publication generations must be rejected before presentation");
+    }
+
+    private static void sharedFrameImagesRequirePresentableVulkanLayouts() {
+        RtCore.SharedFrameImage transferSource = new RtCore.SharedFrameImage(
+                31L,
+                RendererFrameCausality.untraced(31L),
+                64,
+                64,
+                37,
+                org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                0x1010L,
+                0x2020L,
+                16_384L,
+                1,
+                false,
+                0x3030L,
+                0L,
+                0
+        );
+        require(transferSource.vulkanImageLayout()
+                        == org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                "shared frame API must preserve the renderer-owned output layout");
+        require(expectFailure(() -> new RtCore.SharedFrameImage(
+                        32L,
+                        RendererFrameCausality.untraced(32L),
+                        64,
+                        64,
+                        37,
+                        org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_UNDEFINED,
+                        0x1011L,
+                        0x2021L,
+                        16_384L,
+                        1,
+                        false,
+                        0x3031L,
+                        0L,
+                        0
+                )) instanceof IllegalArgumentException,
+                "completed shared frames must reject an undefined Vulkan image layout");
     }
 
     private static void validatesUploadByteCount() {
@@ -287,6 +334,10 @@ public final class RtPresentationBridgeSelfTest {
                 "initial fence-satisfied semaphore skip count should be zero");
         require(summary.asLogFragment().contains("sharedSemaphoreWaitSkippedFenceSatisfied=0"),
                 "presentation summary should expose fence-satisfied shared wait skips for smoke logs");
+        require(summary.sameDeviceVulkanCopies() == 0L,
+                "initial same-device Vulkan copy count should be zero");
+        require(summary.asLogFragment().contains("sameDeviceVulkanCopies=0"),
+                "presentation summary should expose same-device Vulkan copies for smoke logs");
     }
 
     private static void rtReplacementDefaultsToGpuSharedPresentation() {
@@ -1698,15 +1749,17 @@ public final class RtPresentationBridgeSelfTest {
                 frameState,
                 List.of(currentA, currentB, successorA, successorB)
         );
+        require(epoch.captureSuccessorGeneration(successorView),
+                "post-takeover authority must be frozen into a successor before native publication");
         RendererViewState nativeView = RendererCore.nativeBuildView(
                 successorView,
                 frameState,
-                Set.of(currentA, currentB, successorA, successorB)
+                epoch.bootstrapPrioritySectionKeys(false)
         );
         require(Set.copyOf(nativeView.visibleSectionKeys()).equals(Set.of(currentA, currentB, successorA, successorB)),
-                "RendererCore must admit the whole MC successor generation to native BLAS/TLAS construction");
+                "RendererCore must admit the complete frozen successor generation to native construction");
         require(epoch.bootstrapPrioritySectionKeys(false).equals(Set.of(currentA, currentB, successorA, successorB)),
-                "the CPU build queue must prioritize every currently visible successor section after takeover");
+                "the CPU build queue must prioritize every section in the frozen successor transaction");
     }
 
     private static void successorGenerationsAdvanceInBoundedFrozenBatches() {
@@ -1743,12 +1796,6 @@ public final class RtPresentationBridgeSelfTest {
         Set<SectionKey> firstBatch = epoch.bootstrapPrioritySectionKeys(false);
         require(firstBatch.equals(Set.of(committed, nearA, nearB)),
                 "a bounded successor must retain committed coverage and choose the nearest additions");
-        Set<SectionKey> retainedSourcePublication = epoch.retainedSourceSectionKeys(false);
-        require(retainedSourcePublication.equals(Set.of(nearA, nearB)),
-                "the bounded source cache must protect successor additions instead of re-pinning the already bound front");
-        require(epoch.retainedSourceSectionKeys(false) == retainedSourcePublication,
-                "a stable successor generation must reuse one immutable source-retention publication");
-
         RendererViewState expandedWhilePending = RendererViewState.host(
                 82L, frameState, List.of(committed, nearA, nearB, farA, farB, new SectionKey(3, 4, 0))
         );
@@ -1820,6 +1867,106 @@ public final class RtPresentationBridgeSelfTest {
                 "the in-flight successor must remain the only logical build publication");
         require(epoch.activeBuildGenerationViewRevision(false) == 91L,
                 "the in-flight successor must preserve its transaction revision until commit");
+    }
+
+    private static void retiredSuccessorNeverFallsBackToCompleteResidentAuthority() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch(8);
+        RendererFrameState frameState = foregroundFrameState(364L, 8.0D, 72.0D, 8.0D);
+        SectionKey committed = new SectionKey(0, 4, 0);
+        Set<SectionKey> initialFront = Set.of(committed);
+        RendererViewState initialView = RendererViewState.host(
+                100L,
+                frameState,
+                List.of(committed)
+        );
+        require(epoch.evaluateForTest(
+                frameState,
+                initialFront,
+                initialFront,
+                streamingSceneReadiness(false)
+        ).accepted(), "the retirement regression requires one committed seed section");
+        epoch.commitPresentedFrameGenerationForTest(
+                frameState,
+                initialFront,
+                new RtCore.SharedFrameState(100L, initialFront, initialView)
+        );
+
+        java.util.ArrayList<SectionKey> authorityKeys = new java.util.ArrayList<>();
+        authorityKeys.add(committed);
+        for (int sectionX = 1; sectionX <= 32; sectionX++) {
+            authorityKeys.add(new SectionKey(sectionX, 4, 0));
+        }
+        RendererViewState authority = RendererViewState.host(101L, frameState, authorityKeys);
+        require(epoch.captureSuccessorGenerationForTest(authority, 2),
+                "the oversized resident authority must first become one bounded successor");
+        Set<SectionKey> retiredTransaction = Set.copyOf(epoch.bootstrapPrioritySectionKeys(false));
+        require(retiredTransaction.size() == 3,
+                "the test successor must contain the committed seed plus two bounded additions");
+
+        epoch.observeExplicitWorldRemovalsForTest(retiredTransaction, Set.of());
+        require(epoch.bootstrapPrioritySectionKeys(false).isEmpty(),
+                "retiring the active successor must retain an empty contraction, not publish all resident sections");
+        RendererViewState contractedNativeView = epoch.nativeBuildGenerationView(
+                authority,
+                frameState,
+                false
+        );
+        require(contractedNativeView.authoritative() && contractedNativeView.visibleSectionKeys().isEmpty(),
+                "post-takeover empty contraction must remain explicit at the core boundary");
+
+        require(epoch.replaceSuccessorGenerationAfterRetirementForTest(authority, 2),
+                "retirement must leave the state machine able to capture the next bounded transaction");
+        Set<SectionKey> recaptured = epoch.bootstrapPrioritySectionKeys(false);
+        require(recaptured.size() == 2 && authority.visibleSectionKeySet().containsAll(recaptured),
+                "the replacement transaction must remain bounded and selected from current authority");
+        require(java.util.Collections.disjoint(recaptured, retiredTransaction),
+                "retired successor members must not be resurrected by stale resident authority");
+    }
+
+    private static void retiredSuccessorRefillsFromLatestBoundedAuthority() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch(8);
+        RendererFrameState frameState = foregroundFrameState(365L, 8.0D, 72.0D, 8.0D);
+        SectionKey committed = new SectionKey(0, 4, 0);
+        RendererViewState initialView = RendererViewState.host(110L, frameState, List.of(committed));
+        require(epoch.evaluateForTest(
+                frameState,
+                Set.of(committed),
+                Set.of(committed),
+                streamingSceneReadiness(false)
+        ).accepted(), "the refill regression requires one committed seed section");
+        epoch.commitPresentedFrameGenerationForTest(
+                frameState,
+                Set.of(committed),
+                new RtCore.SharedFrameState(110L, Set.of(committed), initialView)
+        );
+
+        SectionKey retiredA = new SectionKey(1, 4, 0);
+        SectionKey retiredB = new SectionKey(2, 4, 0);
+        SectionKey replacementA = new SectionKey(3, 4, 0);
+        SectionKey replacementB = new SectionKey(4, 4, 0);
+        RendererViewState firstAuthority = RendererViewState.host(
+                111L,
+                frameState,
+                List.of(committed, retiredA, retiredB)
+        );
+        require(epoch.captureSuccessorGenerationForTest(firstAuthority, 2),
+                "the moving-window regression requires an in-flight successor");
+        require(epoch.bootstrapPrioritySectionKeys(false).equals(Set.of(committed, retiredA, retiredB)),
+                "the first bounded successor must include both original additions");
+
+        epoch.observeExplicitWorldRemovalsForTest(Set.of(retiredA, retiredB), Set.of());
+        RendererViewState movedAuthority = RendererViewState.host(
+                112L,
+                frameState,
+                List.of(committed, replacementA, replacementB)
+        );
+        require(epoch.replaceSuccessorGenerationAfterRetirementForTest(movedAuthority, 2),
+                "authoritative retirement must version and refill a partially surviving successor");
+        Set<SectionKey> replacement = epoch.bootstrapPrioritySectionKeys(false);
+        require(replacement.equals(Set.of(committed, replacementA, replacementB)),
+                "replacement generation must be refilled from the latest bounded authority");
+        require(java.util.Collections.disjoint(replacement, Set.of(retiredA, retiredB)),
+                "a replacement generation must never resurrect retired lifetime members");
     }
 
     private static void slidesBoundedResidentFrontAcrossOversizedAuthority() {
@@ -2130,6 +2277,178 @@ public final class RtPresentationBridgeSelfTest {
                 "a retired committed section still present in an old shared frame must fail closed");
         require(epoch.candidateValidationBuildCountForTest() == afterFirstValidation + 2L,
                 "retirement must invalidate the prior proof even when all producer identities are unchanged");
+    }
+
+    private static void explicitRemovalFenceSurvivesHandoffResetsAndAccumulates() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState initialFrame = foregroundFrameState(368L, 8.0D, 72.0D, 8.0D);
+        RendererFrameState movedFrame = foregroundFrameState(369L, 24.0D, 72.0D, 8.0D);
+        SectionKey firstRetired = new SectionKey(0, 4, 0);
+        SectionKey secondRetired = new SectionKey(1, 4, 0);
+        SectionKey survivor = new SectionKey(2, 4, 0);
+        SectionKey pendingAddition = new SectionKey(3, 4, 0);
+        Set<SectionKey> initialFront = Set.of(firstRetired, secondRetired, survivor);
+        RendererViewState initialView = RendererViewState.host(
+                400L,
+                initialFrame,
+                List.copyOf(initialFront)
+        );
+        RtCore.SharedFrameState initialShared = new RtCore.SharedFrameState(
+                400L,
+                initialFront,
+                initialView
+        );
+        require(epoch.evaluateCompletedFrameGenerationForTest(
+                initialFrame,
+                initialFront,
+                initialShared,
+                streamingSceneReadiness(false)
+        ).accepted(), "the removal-fence regression requires a complete initial committed front");
+        epoch.commitPresentedFrameGenerationForTest(initialFrame, initialFront, initialShared);
+
+        epoch.observeExplicitWorldRemovalsForTest(Set.of(firstRetired), Set.of());
+        /*
+         * Production performs these view/handoff transitions between removal batches while the
+         * player crosses a section boundary. Neither transition owns renderer-world lifetime and
+         * therefore neither may clear the first tombstone.
+         */
+        epoch.observeBridgeTerrainBacklog(movedFrame, 32, Set.of(), Set.of());
+        epoch.observeVisibleSections(
+                movedFrame,
+                402L,
+                List.of(survivor, pendingAddition),
+                List.of(survivor, pendingAddition)
+        );
+        epoch.observeExplicitWorldRemovalsForTest(Set.of(secondRetired), Set.of());
+
+        RendererViewState olderIncompleteCandidate = RendererViewState.host(
+                401L,
+                movedFrame,
+                List.of(survivor, pendingAddition)
+        );
+        RtCore.SharedFrameState contractedShared = new RtCore.SharedFrameState(
+                401L,
+                Set.of(survivor),
+                olderIncompleteCandidate
+        );
+        RtScenePresentationGate.Decision contraction =
+                epoch.evaluateCompletedFrameGenerationForTest(
+                        movedFrame,
+                        Set.of(survivor),
+                        contractedShared,
+                        streamingSceneReadiness(false)
+                );
+        require(contraction.accepted(),
+                "all removal batches must leave required coverage even when the shared candidate trails view authority");
+        epoch.commitPresentedFrameGenerationForTest(
+                movedFrame,
+                Set.of(survivor),
+                contractedShared
+        );
+        require(epoch.committedFrontSectionKeys().equals(Set.of(survivor)),
+                "a successful contraction must atomically retire every accumulated removed key");
+    }
+
+    private static void removalOutsidePresentedFrontCannotPoisonLaterSuccessor() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(370L, 8.0D, 72.0D, 8.0D);
+        SectionKey committed = new SectionKey(0, 4, 0);
+        SectionKey neverPresentedRetirement = new SectionKey(1, 4, 0);
+        RendererViewState initialView = RendererViewState.host(500L, frameState, List.of(committed));
+        RtCore.SharedFrameState initialShared = new RtCore.SharedFrameState(
+                500L,
+                Set.of(committed),
+                initialView
+        );
+        require(epoch.evaluateCompletedFrameGenerationForTest(
+                frameState,
+                Set.of(committed),
+                initialShared,
+                streamingSceneReadiness(false)
+        ).accepted(), "the unrelated-retirement regression requires an initial committed front");
+        epoch.commitPresentedFrameGenerationForTest(frameState, Set.of(committed), initialShared);
+
+        epoch.observeExplicitWorldRemovalsForTest(Set.of(neverPresentedRetirement), Set.of());
+        Set<SectionKey> expanded = Set.of(committed, neverPresentedRetirement);
+        RendererViewState expandedView = RendererViewState.host(
+                501L,
+                frameState,
+                List.copyOf(expanded)
+        );
+        RtCore.SharedFrameState expandedShared = new RtCore.SharedFrameState(
+                501L,
+                expanded,
+                expandedView
+        );
+        require(epoch.evaluateCompletedFrameGenerationForTest(
+                frameState,
+                expanded,
+                expandedShared,
+                streamingSceneReadiness(false)
+        ).accepted(), "a complete later successor may legitimately introduce a coordinate never presented before");
+        epoch.commitPresentedFrameGenerationForTest(frameState, expanded, expandedShared);
+        require(epoch.evaluateCompletedFrameGenerationForTest(
+                frameState,
+                expanded,
+                expandedShared,
+                streamingSceneReadiness(false)
+        ).accepted(),
+                "a non-presented historical retirement must not become a tombstone after the key joins a later front");
+    }
+
+    private static void terrainReentryCancelsOlderPresentationTombstone() {
+        RtForegroundSectionEpoch epoch = new RtForegroundSectionEpoch();
+        RendererFrameState frameState = foregroundFrameState(371L, 8.0D, 72.0D, 8.0D);
+        SectionKey section = new SectionKey(0, 4, 0);
+        ChunkKey chunk = section.chunkKey();
+        RendererViewState view = RendererViewState.host(600L, frameState, List.of(section));
+        RtCore.SharedFrameState shared = new RtCore.SharedFrameState(600L, Set.of(section), view);
+        require(epoch.evaluateCompletedFrameGenerationForTest(
+                frameState,
+                Set.of(section),
+                shared,
+                streamingSceneReadiness(false)
+        ).accepted(), "the reentry regression requires an initial committed section");
+        epoch.commitPresentedFrameGenerationForTest(frameState, Set.of(section), shared);
+
+        SceneDatabase.RemovalProvenance provenance =
+                new SceneDatabase.RemovalProvenance(0L, 0L, 0L, 0L, 0L, 0L);
+        TerrainResidencySnapshot retired = new TerrainResidencySnapshot(
+                1L,
+                Set.of(),
+                Set.of(),
+                Set.of(),
+                Set.of(chunk),
+                Set.of(),
+                Set.of(section)
+        );
+        require(epoch.observeTerrainResidency(retired, provenance),
+                "retiring a committed terrain section must establish a presentation fence");
+        require(!epoch.evaluateCompletedFrameGenerationForTest(
+                frameState,
+                Set.of(section),
+                shared,
+                streamingSceneReadiness(false)
+        ).accepted(), "the old shared frame must remain rejected while the section lifetime is retired");
+
+        TerrainResidencySnapshot reentered = new TerrainResidencySnapshot(
+                2L,
+                Set.of(chunk),
+                Set.of(section),
+                Set.of(chunk),
+                Set.of(),
+                Set.of(section),
+                Set.of()
+        );
+        require(!epoch.observeTerrainResidency(reentered, provenance),
+                "a pure reentry has no removal work but must still restore presentation ownership");
+        require(epoch.evaluateCompletedFrameGenerationForTest(
+                frameState,
+                Set.of(section),
+                shared,
+                streamingSceneReadiness(false)
+        ).accepted(),
+                "a newer authoritative entered delta must cancel the older key-only tombstone");
     }
 
     private static void successorTopologyUsesSectionDeltaProof() {
@@ -4314,6 +4633,7 @@ public final class RtPresentationBridgeSelfTest {
                 width,
                 height,
                 37,
+                org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL,
                 image,
                 memory,
                 allocationSize,

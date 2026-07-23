@@ -589,6 +589,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
         inFlightSourcePins = PackedSectionMembership.empty();
         sceneDatabase.updateInFlightSectionSourcePins(inFlightSourcePins);
         pendingDynamicScene.set(DynamicRenderScene.empty());
+        DynamicRenderSceneCollector.resetCapturedModelObservationsForWorld();
         dynamicSceneCollector.reset();
         dynamicScenePublicationState.reset();
         latestFrameState.set(RendererFrameState.unavailable());
@@ -649,6 +650,7 @@ public final class RendererUpdateLoop implements AutoCloseable {
                 + ", pendingDynamicElements=" + (pendingDynamicScene.get().totalElements()
                 + dynamicSceneCollector.pendingElements())
                 + ", " + dynamicSceneCollector.lastDrainSummary().asLogFragment()
+                + ", " + dynamicSceneCollector.modelLaneSummary().asLogFragment()
                 + ", " + latestLightmapPayload.get().asLogFragment()
                 + ", pendingSceneSections=" + pendingSceneWork.pendingSectionSnapshots()
                 + ", pendingSceneRemovals=" + pendingSceneWork.pendingRemovedSections()

@@ -4,6 +4,9 @@ package top.ceroxe.mcvulkanrt.renderer.rt.acceleration;
 public final class RtSectionBlasConfigurationSelfTest {
     private static final String MAX_BUILDS_PROPERTY = "mcvulkanrt.rt.sectionBlas.maxBuildsPerFrame";
     private static final String MAX_TRIANGLES_PROPERTY = "mcvulkanrt.rt.sectionBlas.maxTrianglesPerFrame";
+    private static final String MAX_CACHED_SECTIONS_PROPERTY = "mcvulkanrt.rt.sectionBlas.maxCachedSections";
+    private static final String MAX_VIEW_INSTANCES_PROPERTY = "mcvulkanrt.rt.view.maxSectionInstances";
+    private static final String FAR_FIELD_PROXY_ENABLED_PROPERTY = "mcvulkanrt.rt.farFieldProxy.enabled";
 
     private RtSectionBlasConfigurationSelfTest() {
     }
@@ -11,6 +14,7 @@ public final class RtSectionBlasConfigurationSelfTest {
     public static void main(String[] arguments) {
         explicitConfigurationPreservesEveryLimit();
         systemPropertiesUsePositiveFallbacks();
+        defaultsSeparateExactResidencyFromSourceCacheAndDisableProxyFidelity();
         invalidExplicitLimitsFailBeforeResourceAllocation();
         normalizesAsyncBatchFeedbackPerSection();
         System.out.println("RtSectionBlasConfigurationSelfTest passed");
@@ -76,6 +80,28 @@ public final class RtSectionBlasConfigurationSelfTest {
         expectFailure(() -> RtSectionBlasConfiguration.explicit(
                 1, 1L, 1, 1, 0L, 1, 1L, 1, 1L
         ));
+    }
+
+    private static void defaultsSeparateExactResidencyFromSourceCacheAndDisableProxyFidelity() {
+        String previousCachedSections = System.getProperty(MAX_CACHED_SECTIONS_PROPERTY);
+        String previousViewInstances = System.getProperty(MAX_VIEW_INSTANCES_PROPERTY);
+        String previousFarFieldProxy = System.getProperty(FAR_FIELD_PROXY_ENABLED_PROPERTY);
+        try {
+            System.clearProperty(MAX_CACHED_SECTIONS_PROPERTY);
+            System.clearProperty(MAX_VIEW_INSTANCES_PROPERTY);
+            System.clearProperty(FAR_FIELD_PROXY_ENABLED_PROPERTY);
+            RtSectionBlasConfiguration configuration = RtSectionBlasConfiguration.fromSystemProperties();
+            require(configuration.configuredMaxCachedSections() == 65_536,
+                    "exact BLAS residency must not inherit the 4K CPU source-cache bound");
+            require(configuration.maxViewInstances() == 65_536,
+                    "active exact TLAS capacity must not inherit the 4K CPU source-cache bound");
+            require(!configuration.farFieldProxyEnabled(),
+                    "Minecraft parity must default to exact geometry rather than proxy fidelity");
+        } finally {
+            restoreProperty(MAX_CACHED_SECTIONS_PROPERTY, previousCachedSections);
+            restoreProperty(MAX_VIEW_INSTANCES_PROPERTY, previousViewInstances);
+            restoreProperty(FAR_FIELD_PROXY_ENABLED_PROPERTY, previousFarFieldProxy);
+        }
     }
 
     private static void normalizesAsyncBatchFeedbackPerSection() {

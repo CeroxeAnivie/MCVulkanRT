@@ -13,6 +13,7 @@ public final class SectionSourcePageCacheSelfTest {
     public static void main(String[] args) {
         reusesOnlyAnIdenticalSourceGeneration();
         worldAndChunkRetirementReleasePersistentSlots();
+        capacityEvictionRetiresOnlyTheEldestPageAndItsChunkIndex();
         targetPublicationRoutesSharedNeighborPages();
         System.out.println("SectionSourcePageCacheSelfTest passed");
     }
@@ -77,6 +78,33 @@ public final class SectionSourcePageCacheSelfTest {
                 "positive shell coordinates must route to the upper neighbor page");
         require(captured.estimatedRetainedBytes() == 27L * Long.BYTES,
                 "target publication must own references rather than duplicate packed payloads");
+    }
+
+    private static void capacityEvictionRetiresOnlyTheEldestPageAndItsChunkIndex() {
+        SectionSourcePageCache cache = new SectionSourcePageCache(2);
+        Object world = new Object();
+        Object firstSection = new Object();
+        Object secondSection = new Object();
+        long first = SectionPos.asLong(1, 2, 3);
+        long second = SectionPos.asLong(2, 2, 3);
+        long third = SectionPos.asLong(4, 2, 3);
+
+        cache.resolve(world, first, firstSection, 0L, () -> page(1));
+        cache.resolve(world, second, secondSection, 0L, () -> page(2));
+        /* A hit promotes the first coordinate, so the second coordinate is eldest. */
+        cache.resolve(world, first, firstSection, 0L, () -> page(-1));
+        cache.resolve(world, third, new Object(), 0L, () -> page(3));
+
+        SectionSourcePageCache.Stats stats = cache.stats();
+        require(stats.residentPages() == 2, "capacity eviction must preserve the configured resident bound");
+        require(stats.indexedChunks() == 2,
+                "evicting a chunk's final page must retire only that direct index bucket");
+        require(stats.hits() == 1L && stats.captures() == 3L && stats.capacityEvictions() == 1L,
+                "cache telemetry must distinguish promotion hits, captures, and capacity eviction");
+
+        AtomicInteger recaptures = new AtomicInteger();
+        cache.resolve(world, second, secondSection, 0L, () -> page(recaptures.incrementAndGet()));
+        require(recaptures.get() == 1, "an evicted immutable page must be safely recaptured on demand");
     }
 
     private static CapturedSectionVoxelTypes.SourcePage page(int stateId) {

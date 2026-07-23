@@ -13,7 +13,6 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import top.ceroxe.mcvulkanrt.bridge.RenderObservationHooks;
-import top.ceroxe.mcvulkanrt.bridge.RendererClientLifecycle;
 import top.ceroxe.mcvulkanrt.diagnostics.SmokeAutoWorldLoader;
 import top.ceroxe.mcvulkanrt.diagnostics.SmokeCameraPoseController;
 import top.ceroxe.mcvulkanrt.diagnostics.SmokeScreenshotCapture;
@@ -33,14 +32,14 @@ public abstract class MinecraftMixin {
     @Shadow private boolean surfaceIsInvalid;
 
     @Inject(
-            method = "reloadResourcePacks(ZLnet/minecraft/client/Minecraft$GameLoadCookie;)Ljava/util/concurrent/CompletableFuture;",
+            method = "reloadResourcePacks(ZLnet/minecraft/client/GameLoadCookie;)Ljava/util/concurrent/CompletableFuture;",
             at = @At("RETURN"),
             remap = false
     )
     private void mcvulkanrt$observeResourceReload(
             CallbackInfoReturnable<CompletableFuture<Void>> callbackInfo
     ) {
-        RendererClientLifecycle.observeResourceReload(callbackInfo.getReturnValue());
+        RenderObservationHooks.resourceReloadObserved(callbackInfo.getReturnValue());
     }
 
     @Inject(
@@ -77,7 +76,7 @@ public abstract class MinecraftMixin {
 
     @Inject(method = "close()V", at = @At("HEAD"), remap = false)
     private void mcvulkanrt$beforeClose(CallbackInfo callbackInfo) {
-        MCVulkanRT.shutdownClient();
+        RenderObservationHooks.shutdownClient();
     }
 
     @Inject(

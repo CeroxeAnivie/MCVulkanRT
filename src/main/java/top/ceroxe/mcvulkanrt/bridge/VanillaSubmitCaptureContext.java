@@ -24,13 +24,11 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.joml.Matrix4f;
 import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialPass;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAsset;
-import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAssetIdAllocator;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderScene;
 import top.ceroxe.mcvulkanrt.renderer.DynamicRenderSceneCollector;
 
 import java.util.ArrayDeque;
 import java.util.IdentityHashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -38,8 +36,6 @@ import java.util.function.Consumer;
 
 /** Owns frame-local vanilla submit sessions and commits model captures atomically. */
 public final class VanillaSubmitCaptureContext {
-    private static final int MAX_OWNER_SCOPED_CUSTOM_ASSETS = 16_384;
-    private static final int MAX_OWNER_MODEL_SLOT_TABLES = 16_384;
     /*
      * A normal scene submits many owner batches of similar size on the same
      * render thread. Retain that thread's primitive-id scratch table rather
@@ -55,10 +51,7 @@ public final class VanillaSubmitCaptureContext {
      * turn duplicate detection itself into a GC source.
      */
     private static final LongOpenHashSet COMMITTED_PRIMITIVE_IDS = new LongOpenHashSet();
-    private static final LinkedHashMap<CustomGeometrySlotKey, VersionedCustomAsset> OWNER_CUSTOM_ASSETS =
-            new LinkedHashMap<>(256, 0.75F, true);
-    private static final VanillaOwnerSubmissionSlots OWNER_SUBMISSION_SLOTS =
-            new VanillaOwnerSubmissionSlots(MAX_OWNER_MODEL_SLOT_TABLES);
+    private static final VanillaDynamicCaptureCache WORLD_CAPTURE_CACHE = new VanillaDynamicCaptureCache();
     private static final VanillaFrameCameraSnapshots FRAME_CAMERAS = new VanillaFrameCameraSnapshots();
     private static final ThreadLocal<ArrayDeque<VanillaCaptureSession>> ACTIVE_SESSIONS =
             ThreadLocal.withInitial(ArrayDeque::new);
@@ -73,6 +66,7 @@ public final class VanillaSubmitCaptureContext {
     private static Consumer<DynamicRenderScene.Beam> beamSink = RenderObservationHooks::dynamicBeam;
     private static boolean testSinkInstalled;
     private static long frameEpoch;
+    private static long lifecycleEpoch = 1L;
 
     private VanillaSubmitCaptureContext() {
     }
@@ -90,6 +84,22 @@ public final class VanillaSubmitCaptureContext {
         }
         VanillaCaptureSession.beginRetainedModelFrame(nextFrameEpoch);
         VanillaCaptureDiagnostics.frameStart(completedFrameEpoch);
+        ACTIVE_SESSIONS.get().clear();
+    }
+
+    /**
+     * Retires stable dynamic identities that can retain client model objects.
+     * Frame-local sessions are also cleared so a teardown cannot leave a
+     * thread-local capture scope referring to the prior world.
+     */
+    public static void resetClientCaches() {
+        synchronized (LOCK) {
+            lifecycleEpoch = Math.addExact(lifecycleEpoch, 1L);
+            WORLD_CAPTURE_CACHE.resetWorld();
+            OWNERS.clear();
+            COMMITTED_PRIMITIVE_IDS.clear();
+            FRAME_CAMERAS.clear();
+        }
         ACTIVE_SESSIONS.get().clear();
     }
 
@@ -140,14 +150,17 @@ public final class VanillaSubmitCaptureContext {
         Objects.requireNonNull(camera, "camera");
         Objects.requireNonNull(modelViewMatrix, "modelViewMatrix");
         long epoch;
+        long capturedLifecycleEpoch;
         VanillaFrameCameraSnapshots.Snapshot cameraSnapshot;
         synchronized (LOCK) {
             epoch = frameEpoch;
+            capturedLifecycleEpoch = lifecycleEpoch;
             cameraSnapshot = FRAME_CAMERAS.snapshot(camera);
         }
         VanillaCaptureSession session = VanillaCaptureSession.firstPerson(
                 cameraSnapshot,
                 epoch,
+                capturedLifecycleEpoch,
                 modelViewMatrix,
                 VanillaSubmitCaptureContext::customGeometryAsset,
                 VanillaSubmitCaptureContext::stableModelOrdinal,
@@ -564,13 +577,22 @@ public final class VanillaSubmitCaptureContext {
     }
 
     static TestSinkScope installTestSink(Consumer<DynamicRenderScene.DynamicPrimitive> sink) {
+        return installTestSinks(sink, RenderObservationHooks::dynamicBeam);
+    }
+
+    static TestSinkScope installTestSinks(
+            Consumer<DynamicRenderScene.DynamicPrimitive> sink,
+            Consumer<DynamicRenderScene.Beam> capturedBeamSink
+    ) {
         Objects.requireNonNull(sink, "sink");
+        Objects.requireNonNull(capturedBeamSink, "capturedBeamSink");
         synchronized (LOCK) {
             if (testSinkInstalled) {
                 throw new IllegalStateException("vanilla submit test sink is already installed");
             }
             testSinkInstalled = true;
             primitiveSink = sink;
+            beamSink = capturedBeamSink;
             return new TestSinkScope();
         }
     }
@@ -593,10 +615,12 @@ public final class VanillaSubmitCaptureContext {
         Objects.requireNonNull(camera.pos, "camera.pos");
         VanillaCaptureSession.Owner owner;
         long epoch;
+        long capturedLifecycleEpoch;
         VanillaFrameCameraSnapshots.Snapshot cameraSnapshot;
         synchronized (LOCK) {
             owner = OWNERS.remove(state);
             epoch = frameEpoch;
+            capturedLifecycleEpoch = lifecycleEpoch;
             cameraSnapshot = FRAME_CAMERAS.snapshot(camera);
         }
         if (owner != null) {
@@ -610,6 +634,7 @@ public final class VanillaSubmitCaptureContext {
                 owner,
                 cameraSnapshot,
                 epoch,
+                capturedLifecycleEpoch,
                 legacyTestSink,
                 VanillaSubmitCaptureContext::customGeometryAsset,
                 VanillaSubmitCaptureContext::stableModelOrdinal,
@@ -637,6 +662,11 @@ public final class VanillaSubmitCaptureContext {
             return;
         }
         synchronized (LOCK) {
+            if (session.lifecycleEpoch() != lifecycleEpoch) {
+                session.discardModelObservations();
+                VanillaCaptureDiagnostics.sessionAborted(session);
+                return;
+            }
             if (session.frameEpoch() != frameEpoch) {
                 throw new IllegalStateException("vanilla submit capture crossed a frame boundary");
             }
@@ -755,6 +785,7 @@ public final class VanillaSubmitCaptureContext {
                 }
                 closed = true;
                 primitiveSink = RenderObservationHooks::dynamicPrimitive;
+                beamSink = RenderObservationHooks::dynamicBeam;
                 testSinkInstalled = false;
             }
         }
@@ -794,21 +825,23 @@ public final class VanillaSubmitCaptureContext {
             int[] indices,
             List<DynamicMeshAsset.Face> faces
     ) {
-        return customGeometryAsset(
-                new CustomGeometrySlotKey(ownerKind, ownerStableId, ordinal),
-                new VanillaFeatureGeometryExtractor.GeometryKey(positions, indices, faces)
-        );
+        synchronized (LOCK) {
+            return WORLD_CAPTURE_CACHE.customGeometryAsset(
+                    ownerKind, ownerStableId, ordinal, positions, indices, faces
+            );
+        }
     }
 
     private static DynamicMeshAsset customGeometryAsset(
             VanillaCaptureSession.Owner owner,
             int ordinal,
-            VanillaFeatureGeometryExtractor.GeometryKey geometry
+            VanillaFeatureGeometryExtractor.GeometryKey geometry,
+            long capturedLifecycleEpoch
     ) {
-        return customGeometryAsset(
-                new CustomGeometrySlotKey(owner.kind(), owner.stableId(), ordinal),
-                geometry
-        );
+        synchronized (LOCK) {
+            requireCurrentLifecycle(capturedLifecycleEpoch);
+            return WORLD_CAPTURE_CACHE.customGeometryAsset(owner, ordinal, geometry);
+        }
     }
 
     static int stableModelOrdinal(
@@ -819,6 +852,22 @@ public final class VanillaSubmitCaptureContext {
             int occurrence,
             long epoch
     ) {
+        long currentLifecycle;
+        synchronized (LOCK) {
+            currentLifecycle = lifecycleEpoch;
+        }
+        return stableModelOrdinal(owner, submitOrder, model, material, occurrence, epoch, currentLifecycle);
+    }
+
+    static int stableModelOrdinal(
+            VanillaCaptureSession.Owner owner,
+            int submitOrder,
+            Model<?> model,
+            VanillaMaterialPass material,
+            int occurrence,
+            long epoch,
+            long capturedLifecycleEpoch
+    ) {
         Objects.requireNonNull(owner, "owner");
         Objects.requireNonNull(model, "model");
         Objects.requireNonNull(material, "material");
@@ -826,7 +875,8 @@ public final class VanillaSubmitCaptureContext {
             throw new IllegalArgumentException("model pass occurrence must not be negative");
         }
         synchronized (LOCK) {
-            return OWNER_SUBMISSION_SLOTS.claim(owner, submitOrder, model, material, occurrence, epoch);
+            requireCurrentLifecycle(capturedLifecycleEpoch);
+            return WORLD_CAPTURE_CACHE.stableModelOrdinal(owner, submitOrder, model, material, occurrence, epoch);
         }
     }
 
@@ -839,10 +889,30 @@ public final class VanillaSubmitCaptureContext {
             int partOrdinal,
             long epoch
     ) {
+        long currentLifecycle;
+        synchronized (LOCK) {
+            currentLifecycle = lifecycleEpoch;
+        }
+        return stableFeatureOrdinal(
+                owner, featureKind, submitOrder, classifier, occurrence, partOrdinal, epoch, currentLifecycle
+        );
+    }
+
+    static int stableFeatureOrdinal(
+            VanillaCaptureSession.Owner owner,
+            int featureKind,
+            int submitOrder,
+            Object classifier,
+            int occurrence,
+            int partOrdinal,
+            long epoch,
+            long capturedLifecycleEpoch
+    ) {
         Objects.requireNonNull(owner, "owner");
         Objects.requireNonNull(classifier, "classifier");
         synchronized (LOCK) {
-            return OWNER_SUBMISSION_SLOTS.claimFeature(
+            requireCurrentLifecycle(capturedLifecycleEpoch);
+            return WORLD_CAPTURE_CACHE.stableFeatureOrdinal(
                     owner,
                     featureKind,
                     submitOrder,
@@ -854,49 +924,21 @@ public final class VanillaSubmitCaptureContext {
         }
     }
 
-    private static DynamicMeshAsset customGeometryAsset(
-            CustomGeometrySlotKey slot,
-            VanillaFeatureGeometryExtractor.GeometryKey geometry
-    ) {
+    private static void requireCurrentLifecycle(long capturedLifecycleEpoch) {
+        if (capturedLifecycleEpoch != lifecycleEpoch) {
+            throw new IllegalStateException("vanilla submit capture crossed a client lifecycle boundary");
+        }
+    }
+
+    static long lifecycleEpochSnapshot() {
         synchronized (LOCK) {
-            VersionedCustomAsset current = OWNER_CUSTOM_ASSETS.get(slot);
-            if (current != null && current.geometry().equals(geometry)) {
-                return current.asset();
-            }
-            long assetId = current == null
-                    ? DynamicMeshAssetIdAllocator.next(DynamicMeshAssetIdAllocator.Domain.PROCEDURAL_MODEL)
-                    : current.asset().id();
-            long revision = current == null ? 1L : Math.addExact(current.asset().revision(), 1L);
-            DynamicMeshAsset asset = geometry.createAsset(assetId, revision);
-            OWNER_CUSTOM_ASSETS.put(slot, new VersionedCustomAsset(geometry, asset));
-            while (OWNER_CUSTOM_ASSETS.size() > MAX_OWNER_SCOPED_CUSTOM_ASSETS) {
-                OWNER_CUSTOM_ASSETS.remove(OWNER_CUSTOM_ASSETS.keySet().iterator().next());
-            }
-            return asset;
+            return lifecycleEpoch;
         }
     }
 
-    private record CustomGeometrySlotKey(
-            VanillaCaptureSession.OwnerKind ownerKind,
-            long ownerStableId,
-            int ordinal
-    ) {
-        private CustomGeometrySlotKey {
-            ownerKind = Objects.requireNonNull(ownerKind, "ownerKind");
-            if (ownerStableId < 0L) {
-                throw new IllegalArgumentException("custom geometry owner id must not be negative");
-            }
-            VanillaCaptureSession.requireFeatureOrdinal(ordinal);
-        }
-    }
-
-    private record VersionedCustomAsset(
-            VanillaFeatureGeometryExtractor.GeometryKey geometry,
-            DynamicMeshAsset asset
-    ) {
-        private VersionedCustomAsset {
-            geometry = Objects.requireNonNull(geometry, "geometry");
-            asset = Objects.requireNonNull(asset, "asset");
+    static int cachedCustomGeometryAssetCount() {
+        synchronized (LOCK) {
+            return WORLD_CAPTURE_CACHE.customAssetCount();
         }
     }
 

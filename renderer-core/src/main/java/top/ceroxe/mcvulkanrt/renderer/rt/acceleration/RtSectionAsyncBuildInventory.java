@@ -220,6 +220,26 @@ final class RtSectionAsyncBuildInventory {
         }
     }
 
+    /**
+     * Returns whether a still-owned CPU recording can advance the current preferred front.
+     *
+     * <p>A recording leaves {@code pendingBuilds} before its worker finishes. Treating only the
+     * pre-recording queue as pending creates a false idle interval: completed older pages are
+     * then held by the strict foreground gate while the actual preferred dependency is already
+     * recording. This query preserves the ownership boundary and exposes that dependency without
+     * publishing worker internals.</p>
+     */
+    boolean hasPendingPreferredRecording(Set<SectionKey> preferredSectionKeys) {
+        requireOpen();
+        Objects.requireNonNull(preferredSectionKeys, "preferredSectionKeys");
+        for (RtPendingSectionBlasRecording recording : recordings) {
+            if (recording.activePreferredSectionCount(preferredSectionKeys) > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     boolean cancelRecordingIfQueued(int index, RtPendingSectionBlasRecording expectedRecording) {
         requireOpen();
         if (recordingAt(index) != Objects.requireNonNull(expectedRecording, "expectedRecording")) {
@@ -301,6 +321,16 @@ final class RtSectionAsyncBuildInventory {
 
     boolean hasRecordings() {
         return !recordings.isEmpty();
+    }
+
+    /** Returns whether selection was blocked by policy rather than unfinished CPU recording. */
+    boolean hasCompletedRecording() {
+        for (RtPendingSectionBlasRecording recording : recordings) {
+            if (recording.isDone()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     boolean hasGpuBuilds() {

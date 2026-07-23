@@ -3,6 +3,7 @@ package top.ceroxe.mcvulkanrt.renderer.orchestration.takeover;
 import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -30,13 +31,65 @@ final class RtCommittedFrontState {
     RtCommittedFrontValidation validation() { return validation; }
     long validationBuildCount() { return validationBuildCount; }
 
-    void publishInvalidatedSections(Set<SectionKey> nextInvalidatedSectionKeys) {
-        Objects.requireNonNull(nextInvalidatedSectionKeys, "nextInvalidatedSectionKeys");
-        if (invalidatedSectionKeys == nextInvalidatedSectionKeys
-                || invalidatedSectionKeys.equals(nextInvalidatedSectionKeys)) {
+    /**
+     * Accumulates renderer-world removals until a successfully presented shared frame proves
+     * that the retired keys are absent.
+     *
+     * <p>This fence deliberately does not follow camera, frustum, or bootstrap handoff resets.
+     * Those transitions change view relevance, not Minecraft section lifetime. Letting them
+     * replace this set can resurrect an old committed key as a presentation requirement after
+     * its BLAS has already been destroyed.</p>
+     */
+    void invalidateSections(Set<SectionKey> retiredSectionKeys) {
+        Objects.requireNonNull(retiredSectionKeys, "retiredSectionKeys");
+        if (retiredSectionKeys.isEmpty() || invalidatedSectionKeys.containsAll(retiredSectionKeys)) {
             return;
         }
-        invalidatedSectionKeys = nextInvalidatedSectionKeys;
+        LinkedHashSet<SectionKey> accumulated = new LinkedHashSet<>(invalidatedSectionKeys);
+        accumulated.addAll(retiredSectionKeys);
+        invalidatedSectionKeys = Set.copyOf(accumulated);
+        invalidationGeneration++;
+    }
+
+    /**
+     * Cancels tombstones for a later authoritative terrain-residency generation.
+     *
+     * <p>A section coordinate may leave and then re-enter the moving 32-chunk window before the
+     * next presentation commit. The entered delta is a new lifetime fact, so retaining the older
+     * key-only tombstone would reject the live BLAS/TLAS forever even though every current owner
+     * agrees that the section is resident again.</p>
+     */
+    void restoreSections(Set<SectionKey> enteredSectionKeys) {
+        Objects.requireNonNull(enteredSectionKeys, "enteredSectionKeys");
+        if (invalidatedSectionKeys.isEmpty() || enteredSectionKeys.isEmpty()
+                || java.util.Collections.disjoint(invalidatedSectionKeys, enteredSectionKeys)) {
+            return;
+        }
+        LinkedHashSet<SectionKey> retained = new LinkedHashSet<>(invalidatedSectionKeys);
+        retained.removeAll(enteredSectionKeys);
+        invalidatedSectionKeys = retained.isEmpty() ? Set.of() : Set.copyOf(retained);
+        invalidationGeneration++;
+    }
+
+    /**
+     * Retires only tombstones proven absent from the frame that was actually presented.
+     * A partial proof retains the remaining keys instead of clearing the whole fence.
+     */
+    void retireInvalidatedSectionsAbsentFrom(Set<SectionKey> presentedSectionKeys) {
+        Objects.requireNonNull(presentedSectionKeys, "presentedSectionKeys");
+        if (invalidatedSectionKeys.isEmpty()) {
+            return;
+        }
+        LinkedHashSet<SectionKey> stillUnproven = new LinkedHashSet<>();
+        for (SectionKey invalidated : invalidatedSectionKeys) {
+            if (presentedSectionKeys.contains(invalidated)) {
+                stillUnproven.add(invalidated);
+            }
+        }
+        if (stillUnproven.size() == invalidatedSectionKeys.size()) {
+            return;
+        }
+        invalidatedSectionKeys = stillUnproven.isEmpty() ? Set.of() : Set.copyOf(stillUnproven);
         invalidationGeneration++;
     }
 

@@ -35,8 +35,8 @@ final class RtSharedFramePublicationLedger<T> {
 
     ExportReservation<T> reserveExport(T slot) {
         T completed = Objects.requireNonNull(slot, "slot");
-        if (completed != latestCompletedSlot) {
-            throw new IllegalStateException("shared frame export must reserve the current completed slot");
+        if (completed != latestCompletedSlot && completed != presentedSlot) {
+            throw new IllegalStateException("shared frame export must reserve the latest or presented slot");
         }
         T previousExport = exportedSlot;
         exportedSlot = completed;

@@ -325,6 +325,16 @@ final class RtPipelineFrameSlot implements AutoCloseable {
         return completedFrameStateSequence;
     }
 
+    /** Exact allocator-visible bytes owned by this slot; Java staging arrays are intentionally excluded. */
+    long nativeResourceBytes() {
+        long bytes = Math.addExact(outputImage.allocationSize(), traceImage.allocationSize());
+        bytes = addBufferBytes(bytes, readbackBuffer);
+        bytes = addBufferBytes(bytes, diagnosticGBuffer);
+        bytes = addBufferBytes(bytes, diagnosticGBufferReadback);
+        bytes = addBufferBytes(bytes, frameUniformBuffer);
+        return addBufferBytes(bytes, dynamicSceneBuffer);
+    }
+
     String summary() {
         return "slot" + index
                 + "{descriptorSets=" + descriptorSetSummary()
@@ -337,6 +347,7 @@ final class RtPipelineFrameSlot implements AutoCloseable {
                 + ", inFlightDescriptorGeneration=" + inFlightDescriptorGeneration
                 + ", outputExtent=" + outputImage.width() + "x" + outputImage.height()
                 + ", traceExtent=" + traceImage.width() + "x" + traceImage.height()
+                + ", nativeResourceBytes=" + nativeResourceBytes()
                 + ", readbackBuffer=" + (readbackBuffer == null ? "disabled" : "0x" + Long.toHexString(readbackBuffer.buffer()))
                 + ", diagnosticGBuffer=" + (diagnosticGBuffer == null ? "disabled" : "0x" + Long.toHexString(diagnosticGBuffer.buffer()))
                 + ", frameUniformBuffer=0x" + Long.toHexString(frameUniformBuffer.buffer())
@@ -346,6 +357,10 @@ final class RtPipelineFrameSlot implements AutoCloseable {
                 + ", completedFrameStateSequence=" + completedFrameStateSequence
                 + ", exportable=" + outputImage.exportableWin32Memory()
                 + "}";
+    }
+
+    private static long addBufferBytes(long current, RtGpuBuffer buffer) {
+        return buffer == null ? current : Math.addExact(current, buffer.sizeBytes());
     }
 
     String descriptorSetSummary() {

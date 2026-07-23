@@ -21,6 +21,7 @@ public final class DynamicRenderSceneCollectorSelfTest {
         frameScopedCollectionClearsRetainedDynamicContent();
         frameScopedModelInstancesCoalesceAndRetireWhenAbsent();
         captureSlotsReuseStableValuesAndAdvanceIndependentLaneRevisions();
+        rejectsCapturedModelObservationFromRetiredWorld();
         explicitRenderLanePreservesHashAndRevisionContracts();
         doesNotPublishPartialPersistentFrame();
         retiresMissingTransientLanesWhileModelSlotRemains();
@@ -439,6 +440,51 @@ public final class DynamicRenderSceneCollectorSelfTest {
                 "topology-only update must preserve transform/material/light revisions");
         require(DynamicRenderSceneCollector.retainedCapturedModelInstanceCount() == 1,
                 "capture slot owner must retain exactly one slot for one primitive identity");
+    }
+
+    /**
+     * A producer slot is not world state. A late capture from a retired world
+     * must be rejected even when Minecraft immediately reuses its stable ID.
+     */
+    private static void rejectsCapturedModelObservationFromRetiredWorld() {
+        DynamicRenderScene.DynamicModelInstance worldAModel = modelInstance(0x0400_0000_0220_0001L);
+        DynamicRenderSceneCollector.beginCapturedModelFrame(100L);
+        DynamicRenderScene.DynamicModelObservation stale =
+                DynamicRenderSceneCollector.retainCapturedModelObservation(
+                        worldAModel.id(), worldAModel.kind(), worldAModel.asset(), worldAModel.transform(),
+                        worldAModel.faceMaterials(), worldAModel.packedLight(), "world-a",
+                        worldAModel.renderLane(), 100L
+                );
+        DynamicRenderSceneCollector.commitCapturedModelObservation(stale);
+        require(DynamicRenderSceneCollector.retainedCapturedModelInstanceCount() == 1,
+                "world A capture must be retained before its lifecycle boundary");
+
+        DynamicRenderSceneCollector.resetCapturedModelObservationsForWorld();
+        require(DynamicRenderSceneCollector.retainedCapturedModelInstanceCount() == 0,
+                "world reset must retire producer capture slots, not only collector slots");
+
+        DynamicRenderSceneCollector collector = new DynamicRenderSceneCollector();
+        collector.submitModelObservation(stale);
+        require(!collector.drain(frameState(100L, 0.0D, 64.0D, 0.0D)).hasSceneUpdate(),
+                "late model capture from a retired world must be rejected before publication");
+
+        DynamicRenderScene.DynamicModelInstance worldBModel = modelInstance(worldAModel.id());
+        DynamicRenderSceneCollector.beginCapturedModelFrame(101L);
+        DynamicRenderScene.DynamicModelObservation current =
+                DynamicRenderSceneCollector.retainCapturedModelObservation(
+                        worldBModel.id(), worldBModel.kind(), worldBModel.asset(), worldBModel.transform(),
+                        worldBModel.faceMaterials(), worldBModel.packedLight(), "world-b",
+                        worldBModel.renderLane(), 101L
+                );
+        DynamicRenderSceneCollector.commitCapturedModelObservation(current);
+        collector.beginFrameCollection();
+        collector.submitModelObservation(current);
+        collector.endFrameCollection();
+        DynamicRenderScene currentScene = collector.drain(frameState(101L, 0.0D, 64.0D, 0.0D));
+        require(currentScene.modelInstances().size() == 1
+                        && currentScene.modelInstances().getFirst().debugName().equals("world-b"),
+                "new-world capture with a reused stable ID must be independently admitted");
+        DynamicRenderSceneCollector.resetCapturedModelObservationsForWorld();
     }
 
     private static void doesNotPublishPartialPersistentFrame() {

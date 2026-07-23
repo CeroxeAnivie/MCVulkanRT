@@ -368,13 +368,35 @@ public final class RtWorldTlasCache implements AutoCloseable {
         if (closed) {
             throw new IllegalStateException("RT world TLAS cache is already closed");
         }
+        boolean recordPhases = RtSceneWorkFlightRecorder.worldTlasEnabled();
+        long totalStartNanos = recordPhases ? System.nanoTime() : 0L;
+        long phaseStartNanos = totalStartNanos;
+        long smokeAggregateNanos = 0L;
+        long statsSnapshotNanos = 0L;
+        long observationNanos = 0L;
+        long completionPollNanos = 0L;
+        long gateNanos = 0L;
+        long gateStartNanos = 0L;
+        long inputSnapshotNanos = 0L;
+        long submitNanos = 0L;
+        int observedInstances = -1;
+        int pendingSectionBuilds = -1;
+        RtWorldTlasBuildStats stats = null;
+        String outcome = "exception";
         try {
         emitSmokeAggregateIfDue();
+        smokeAggregateNanos = recordPhases ? System.nanoTime() - phaseStartNanos : 0L;
 
-        RtWorldTlasBuildStats stats = RtWorldTlasBuildStats.from(
+        phaseStartNanos = recordPhases ? System.nanoTime() : 0L;
+        stats = RtWorldTlasBuildStats.from(
                 sectionBlasCache.snapshotTlasBuildStats(),
                 dynamicBlasCache.snapshotInstanceStats()
         );
+        statsSnapshotNanos = recordPhases ? System.nanoTime() - phaseStartNanos : 0L;
+        observedInstances = stats.instances();
+        pendingSectionBuilds = stats.pendingSectionBuilds();
+
+        phaseStartNanos = recordPhases ? System.nanoTime() : 0L;
         if (diagnostics.edges().enabled()) {
             if (stats.sectionRevision() != latestObservedSectionRevision) {
                 smokeSectionRevisionChanges++;
@@ -396,6 +418,8 @@ public final class RtWorldTlasCache implements AutoCloseable {
         if (forceCurrentRevision) {
             urgentRebuildRequests++;
         }
+        observationNanos = recordPhases ? System.nanoTime() - phaseStartNanos : 0L;
+        gateStartNanos = recordPhases ? System.nanoTime() : 0L;
 
         if (stats.instances() == 0) {
             recordSmokeEmptyInputDeferral();
@@ -410,19 +434,30 @@ public final class RtWorldTlasCache implements AutoCloseable {
             )) {
                 deferredPasses++;
                 emptyInputTransitionDeferrals++;
+                outcome = "deferredEmptyTransitionStability";
                 return null;
             }
             if (shouldDeferEmptyWorldTransitionForDescriptor(worldSceneDescriptorsCanBeUpdated, currentTlas != null)) {
                 descriptorBusyWorldTlasDeferrals++;
+                outcome = "deferredEmptyTransitionDescriptor";
                 return null;
             }
             transitionToEmpty(stats.revision());
+            outcome = "transitionedToEmpty";
             return null;
         }
         consecutiveEmptyInputs = 0;
 
+        if (recordPhases) {
+            long now = System.nanoTime();
+            gateNanos += now - gateStartNanos;
+            phaseStartNanos = now;
+        }
         WorldTlasUpdate completedUpdate = pollPendingWorldTlasBuild(stats.revision());
+        completionPollNanos = recordPhases ? System.nanoTime() - phaseStartNanos : 0L;
+        gateStartNanos = recordPhases ? System.nanoTime() : 0L;
         if (completedUpdate != null) {
+            outcome = "completedBuild";
             return completedUpdate;
         }
 
@@ -430,6 +465,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
             if (pendingWorldTlasBuild != null) {
                 recordSmokePendingSubmissionDeferral();
             }
+            outcome = pendingWorldTlasBuild != null ? "pendingBuild" : "revisionAlreadyBuilt";
             return null;
         }
         if (!initialWorldFrontBuildReady(
@@ -441,6 +477,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
             recordSmokeInitialFrontGateDeferral();
             deferredPasses++;
             deferredByPendingBacklog = true;
+            outcome = "deferredInitialForeground";
             return null;
         }
         if (shouldDeferInitialBuild(
@@ -453,6 +490,7 @@ public final class RtWorldTlasCache implements AutoCloseable {
             recordSmokeInitialBuildDeferral();
             deferredPasses++;
             deferredByPendingBacklog = true;
+            outcome = "deferredInitialInstanceThreshold";
             return null;
         }
 
@@ -463,28 +501,70 @@ public final class RtWorldTlasCache implements AutoCloseable {
             recordSmokeStreamingDeferral();
             deferredPasses++;
             deferredByPendingBacklog = true;
+            outcome = "deferredStreaming";
             return null;
         }
 
         if (!forceCurrentRevision && shouldCoalesceStableUpdate(stats)) {
             recordSmokeCoalescedDeferral();
             coalescedPasses++;
+            outcome = "coalescedStableUpdate";
             return null;
         }
 
+        if (recordPhases) {
+            long now = System.nanoTime();
+            gateNanos += now - gateStartNanos;
+            gateStartNanos = 0L;
+            phaseStartNanos = now;
+        }
         RtSectionTlasBuildInput sectionInput = sectionBlasCache.snapshotTlasBuildInput();
         RtWorldTlasBuildInput input = snapshotTlasBuildInput(
                 sectionInput,
                 dynamicBlasCache.snapshotInstanceState(),
                 coverageContractionAuthorizationGeneration
         );
+        inputSnapshotNanos = recordPhases ? System.nanoTime() - phaseStartNanos : 0L;
         if (input.instances().isEmpty()) {
+            outcome = "emptyBuildInput";
             return null;
         }
+        phaseStartNanos = recordPhases ? System.nanoTime() : 0L;
         submitRebuild(input, forceCurrentRevision, urgencySource, causality);
+        submitNanos = recordPhases ? System.nanoTime() - phaseStartNanos : 0L;
+        outcome = "submittedBuild";
         return null;
         } finally {
+            if (recordPhases && gateStartNanos != 0L) {
+                gateNanos += System.nanoTime() - gateStartNanos;
+            }
+            phaseStartNanos = recordPhases ? System.nanoTime() : 0L;
             publishReadiness();
+            long readinessPublishNanos = recordPhases ? System.nanoTime() - phaseStartNanos : 0L;
+            if (recordPhases) {
+                RtSceneWorkFlightRecorder.recordWorldTlasScheduler(
+                        outcome,
+                        System.nanoTime() - totalStartNanos,
+                        smokeAggregateNanos,
+                        statsSnapshotNanos,
+                        observationNanos,
+                        completionPollNanos,
+                        gateNanos,
+                        inputSnapshotNanos,
+                        submitNanos,
+                        readinessPublishNanos,
+                        observedInstances,
+                        stats == null ? -1 : stats.sectionInstances(),
+                        stats == null ? -1 : stats.sectionActiveViewSections(),
+                        stats == null ? -1 : stats.sectionExactInstances(),
+                        stats == null ? -1 : stats.sectionFarFieldInstances(),
+                        stats == null ? -1 : stats.dynamicInstances(),
+                        pendingSectionBuilds,
+                        stats != null && stats.sectionViewAuthoritative(),
+                        stats != null && stats.sectionForegroundAuthoritative(),
+                        forceCurrentRevision
+                );
+            }
         }
     }
 

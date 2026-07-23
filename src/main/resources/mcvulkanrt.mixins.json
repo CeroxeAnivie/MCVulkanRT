@@ -31,6 +31,7 @@
     "accessor.GpuSurfaceAccessor",
     "accessor.CommandEncoderAccessor",
     "accessor.VulkanCommandEncoderAccessor",
+    "accessor.VulkanGpuTextureAccessor",
     "accessor.VulkanGpuSurfaceAccessor",
     "accessor.LevelRendererCompileAccessor",
     "accessor.ItemStackRenderStateAccessor",

@@ -96,6 +96,22 @@ final class RtSectionBlasLifecycleFlightRecorder {
             RendererFrameCausality causality,
             BatchEvidence batchEvidence
     ) {
+        record(stage, key, contentRevision, buildSequence, resourceRevision, safeAfterRevision,
+                outcome, causality, batchEvidence, "none");
+    }
+
+    private void record(
+            String stage,
+            SectionKey key,
+            long contentRevision,
+            long buildSequence,
+            long resourceRevision,
+            long safeAfterRevision,
+            String outcome,
+            RendererFrameCausality causality,
+            BatchEvidence batchEvidence,
+            String retirementReason
+    ) {
         if (!enabled || failedClosed) {
             return;
         }
@@ -105,6 +121,7 @@ final class RtSectionBlasLifecycleFlightRecorder {
             Objects.requireNonNull(outcome, "outcome");
             Objects.requireNonNull(causality, "causality");
             Objects.requireNonNull(batchEvidence, "batchEvidence");
+            Objects.requireNonNull(retirementReason, "retirementReason");
             stageAttempts[lifecycleStage.ordinal()]++;
             if (!admit()) {
                 return;
@@ -119,6 +136,7 @@ final class RtSectionBlasLifecycleFlightRecorder {
             event.resourceRevision = resourceRevision;
             event.safeAfterRevision = safeAfterRevision;
             event.outcome = outcome;
+            event.retirementReason = retirementReason;
             event.traceId = causality.traceId();
             event.causalitySource = causality.source().name();
             event.frameSequence = causality.frameSequence();
@@ -131,6 +149,9 @@ final class RtSectionBlasLifecycleFlightRecorder {
             event.gpuBatchesAhead = batchEvidence.gpuBatchesAhead();
             event.gpuSubmissionWindow = batchEvidence.gpuSubmissionWindow();
             event.elapsedNanos = batchEvidence.elapsedNanos();
+            event.gpuExecutionNanos = batchEvidence.gpuExecutionNanos();
+            event.lastNotReadyToObservationNanos = batchEvidence.lastNotReadyToObservationNanos();
+            event.fenceNotReadyPolls = batchEvidence.fenceNotReadyPolls();
             event.commit();
             committed++;
             stageCommitted[lifecycleStage.ordinal()]++;
@@ -219,7 +240,8 @@ final class RtSectionBlasLifecycleFlightRecorder {
             long resourceRevision,
             long contentRevision,
             long buildSequence,
-            RendererFrameCausality causality
+            RendererFrameCausality causality,
+            RtSectionBlasRetirementLifecycle.Reason reason
     ) {
         try {
             if (!enabled || failedClosed) {
@@ -229,9 +251,11 @@ final class RtSectionBlasLifecycleFlightRecorder {
             Resource metadata = identity == null
                     ? new Resource(key, contentRevision, buildSequence, resourceRevision, causality)
                     : identity;
-            retired.put(resource, metadata.withSafeAfter(safeAfterRevision));
+            Resource retiredResource = metadata.withSafeAfter(safeAfterRevision, reason);
+            retired.put(resource, retiredResource);
             record("RETIRE_QUEUED", metadata.key(), metadata.contentRevision(), metadata.buildSequence(),
-                    metadata.resourceRevision(), safeAfterRevision, "queued", metadata.causality());
+                    metadata.resourceRevision(), safeAfterRevision, "queued", metadata.causality(),
+                    BatchEvidence.NONE, reason.name());
         } catch (RuntimeException | LinkageError failure) {
             failedClosed = true;
         }
@@ -255,7 +279,8 @@ final class RtSectionBlasLifecycleFlightRecorder {
                 }
                 record("RELEASED", resource.key(), resource.contentRevision(), resource.buildSequence(),
                         resource.resourceRevision(), resource.safeAfterRevision(),
-                        batchSucceeded ? "released" : "releaseBatchFailed", resource.causality());
+                        batchSucceeded ? "released" : "releaseBatchFailed", resource.causality(),
+                        BatchEvidence.NONE, resource.retirementReason());
                 identities.remove();
             }
         } catch (RuntimeException | LinkageError failure) {
@@ -271,7 +296,8 @@ final class RtSectionBlasLifecycleFlightRecorder {
             for (Resource resource : retired.values()) {
                 record("RELEASED", resource.key(), resource.contentRevision(), resource.buildSequence(),
                         resource.resourceRevision(), resource.safeAfterRevision(),
-                        batchSucceeded ? "releasedOnClose" : "releaseBatchFailedOnClose", resource.causality());
+                        batchSucceeded ? "releasedOnClose" : "releaseBatchFailedOnClose", resource.causality(),
+                        BatchEvidence.NONE, resource.retirementReason());
             }
             retired.clear();
         } catch (RuntimeException | LinkageError failure) {
@@ -347,14 +373,18 @@ final class RtSectionBlasLifecycleFlightRecorder {
             int preferredSectionCount,
             int gpuBatchesAhead,
             int gpuSubmissionWindow,
-            long elapsedNanos
+            long elapsedNanos,
+            long gpuExecutionNanos,
+            long lastNotReadyToObservationNanos,
+            long fenceNotReadyPolls
     ) {
-        private static final BatchEvidence NONE = new BatchEvidence(-1, -1L, -1, -1, -1, -1, -1L);
+        private static final BatchEvidence NONE = new BatchEvidence(-1, -1L, -1, -1, -1, -1, -1L, -1L, -1L, -1L);
 
         BatchEvidence {
             if (sectionCount < -1 || triangleCount < -1L || interactiveSectionCount < -1
                     || preferredSectionCount < -1 || gpuBatchesAhead < -1
-                    || gpuSubmissionWindow < -1 || elapsedNanos < -1L) {
+                    || gpuSubmissionWindow < -1 || elapsedNanos < -1L || gpuExecutionNanos < -1L
+                    || lastNotReadyToObservationNanos < -1L || fenceNotReadyPolls < -1L) {
                 throw new IllegalArgumentException("section BLAS batch evidence must be -1 or non-negative");
             }
         }
@@ -382,15 +412,27 @@ final class RtSectionBlasLifecycleFlightRecorder {
             long buildSequence,
             long resourceRevision,
             RendererFrameCausality causality,
-            long safeAfterRevision
+            long safeAfterRevision,
+            String retirementReason
     ) {
         private Resource(SectionKey key, long contentRevision, long buildSequence,
                          long resourceRevision, RendererFrameCausality causality) {
-            this(key, contentRevision, buildSequence, resourceRevision, causality, Long.MAX_VALUE);
+            this(key, contentRevision, buildSequence, resourceRevision, causality, Long.MAX_VALUE, "none");
         }
 
-        private Resource withSafeAfter(long safeAfterRevision) {
-            return new Resource(key, contentRevision, buildSequence, resourceRevision, causality, safeAfterRevision);
+        private Resource withSafeAfter(
+                long safeAfterRevision,
+                RtSectionBlasRetirementLifecycle.Reason reason
+        ) {
+            return new Resource(
+                    key,
+                    contentRevision,
+                    buildSequence,
+                    resourceRevision,
+                    causality,
+                    safeAfterRevision,
+                    Objects.requireNonNull(reason, "reason").name()
+            );
         }
     }
 }

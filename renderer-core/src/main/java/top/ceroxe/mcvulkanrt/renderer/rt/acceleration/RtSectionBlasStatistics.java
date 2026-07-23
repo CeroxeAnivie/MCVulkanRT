@@ -19,6 +19,7 @@ final class RtSectionBlasStatistics {
     private long foregroundPriorityBuilds;
     private long backgroundBuildReservationDeferrals;
     private long backgroundQueueHeadDeferrals;
+    private long foregroundProgressDependencyReleases;
     private long builtSections;
     private long removedSections;
     private long emptyMeshes;
@@ -50,6 +51,7 @@ final class RtSectionBlasStatistics {
     void foregroundPriorityBuild() { foregroundPriorityBuilds++; }
     void backgroundReservationDeferred() { backgroundBuildReservationDeferrals++; }
     void backgroundQueueHeadDeferred() { backgroundQueueHeadDeferrals++; }
+    void foregroundProgressDependencyReleased() { foregroundProgressDependencyReleases++; }
     void emptyMesh() { emptyMeshes++; }
     void fullResyncClear() { fullResyncClears++; }
 
@@ -141,6 +143,7 @@ final class RtSectionBlasStatistics {
                 + ", foregroundPriorityBuilds=" + foregroundPriorityBuilds
                 + ", backgroundBuildReservationDeferrals=" + backgroundBuildReservationDeferrals
                 + ", backgroundQueueHeadDeferrals=" + backgroundQueueHeadDeferrals
+                + ", foregroundProgressDependencyReleases=" + foregroundProgressDependencyReleases
                 + ", builtSections=" + builtSections
                 + ", removedSections=" + removedSections
                 + ", emptyMeshes=" + emptyMeshes

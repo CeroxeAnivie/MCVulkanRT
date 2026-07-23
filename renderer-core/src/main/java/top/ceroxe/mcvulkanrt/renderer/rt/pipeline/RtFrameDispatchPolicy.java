@@ -13,7 +13,13 @@ final class RtFrameDispatchPolicy {
     private static final long MAX_RETAINED_OUTPUT_SEQUENCE_LAG = 12L;
     static final int MIN_FRAME_RESOURCE_RING_SIZE = 2;
     static final int DEFAULT_FRAME_RESOURCE_RING_SIZE = 3;
-    static final int DEFAULT_GPU_SHARED_FRAME_RESOURCE_RING_SIZE = 12;
+    /*
+     * Three submissions may be writing concurrently. Publication can additionally retain one
+     * latest/exported frame and one previously presented frame, and continuous dispatch needs one
+     * writable slot. Six is therefore the complete worst-case ownership set. Twelve duplicated
+     * full-resolution output and trace images without representing another legal lifecycle state.
+     */
+    static final int DEFAULT_GPU_SHARED_FRAME_RESOURCE_RING_SIZE = 6;
     static final int MAX_FRAME_RESOURCE_RING_SIZE = 24;
     static final int DESCRIPTOR_SETS_PER_FRAME_SLOT = 2;
     static final int DEFAULT_FRAME_OUTPUT_WIDTH = 320;

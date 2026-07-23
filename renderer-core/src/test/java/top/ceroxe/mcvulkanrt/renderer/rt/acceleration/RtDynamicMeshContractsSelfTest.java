@@ -67,6 +67,7 @@ public final class RtDynamicMeshContractsSelfTest {
         reusesImmutableIdentityAndVisibleMembershipViews();
         forwardsPackedAdmissionMembershipIdentity();
         validatesMembershipByGenerationDelta();
+        exactAdmissionNeverPublishesFarFieldProxyCells();
         sharesUnchangedMembershipRadixBranches();
         reusesStageCoverageProofUntilPublicationChanges();
         retainsGeometricPackedBuilderCapacityAcrossResets();
@@ -374,6 +375,32 @@ public final class RtDynamicMeshContractsSelfTest {
                         20L
                 )) instanceof IllegalArgumentException,
                 "revision tokens must not make externally assembled collections a trusted boundary");
+    }
+
+    private static void exactAdmissionNeverPublishesFarFieldProxyCells() {
+        SectionKey first = new SectionKey(0, 4, 0);
+        SectionKey second = new SectionKey(1, 4, 0);
+        PackedSectionMembership resident = PackedSectionMembership.canonicalDistinct(List.of(first, second));
+        PackedSectionMembership exactReady = PackedSectionMembership.canonicalDistinct(List.of(first));
+        RtSectionInstanceAdmission planner = new RtSectionInstanceAdmission(
+                32_768,
+                256,
+                0,
+                true,
+                false,
+                false,
+                false
+        );
+
+        RtSectionInstanceAdmission.Admission admission = planner.plan(
+                RendererViewState.host(1L, resident), resident, exactReady, 1L, 1L
+        );
+        require(admission.baseSections().equals(List.of(first)),
+                "exact admission must retain the completed exact BLAS");
+        require(admission.farFieldCells().isEmpty(),
+                "exact admission must never substitute a far-field proxy cell");
+        require(admission.uncoveredSections() == 1,
+                "missing exact geometry must remain explicitly uncovered until its BLAS installs");
     }
 
     private static void keepsPackedMembershipConcurrentReadsImmutable() {

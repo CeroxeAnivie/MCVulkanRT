@@ -109,6 +109,17 @@ final class CompiledSectionSnapshotInbox {
         latest.clear();
     }
 
+    /** Removes dense payloads for cache-retired chunk columns before re-entry can reuse them. */
+    int discardChunks(Set<top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey> chunkKeys) {
+        Objects.requireNonNull(chunkKeys, "chunkKeys");
+        if (chunkKeys.isEmpty() || latest.isEmpty()) {
+            return 0;
+        }
+        int before = latest.size();
+        latest.entrySet().removeIf(entry -> chunkKeys.contains(entry.getKey().chunkKey()));
+        return before - latest.size();
+    }
+
     private synchronized void evictOldestOverflow() {
         while (latest.size() > maxPendingSnapshots) {
             Map.Entry<SectionKey, PendingSnapshot> oldest = null;

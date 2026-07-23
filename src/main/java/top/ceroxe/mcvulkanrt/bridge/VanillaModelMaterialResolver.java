@@ -19,20 +19,13 @@ import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialPass;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtBlendMode;
 
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.LinkedHashMap;
 
 /** Resolves a vanilla model submit pass into renderer-owned RT material state. */
 public final class VanillaModelMaterialResolver {
     private static final String PRIMARY_SAMPLER = "Sampler0";
-    private static final int CACHE_LIMIT = 512;
-    private static final Object CACHE_LOCK = new Object();
-    private static final LinkedHashMap<TextureKey, VanillaMaterialExtractor.RegisteredTexture> TEXTURE_CACHE =
-            new LinkedHashMap<>(CACHE_LIMIT, 0.75F, true);
-    private static final LinkedHashMap<MaterialKey, VanillaMaterialPass> MATERIAL_CACHE =
-            new LinkedHashMap<>(CACHE_LIMIT, 0.75F, true);
+    private static final VanillaModelMaterialCache CACHES = new VanillaModelMaterialCache();
     private static final BlendFunction MULTIPLY = new BlendFunction(
             BlendFactor.DST_COLOR,
             BlendFactor.SRC_COLOR,
@@ -43,12 +36,24 @@ public final class VanillaModelMaterialResolver {
     private VanillaModelMaterialResolver() {
     }
 
+    /**
+     * Retires client-resource identities after a successful reload or client
+     * teardown. These keys intentionally use identity semantics because that is
+     * how Minecraft exposes RenderType and atlas objects; retaining them past a
+     * resource generation would otherwise keep an old atlas live and could
+     * resolve a replacement render pass through obsolete texture facts.
+     */
+    public static void resetClientCaches() {
+        CACHES.resetClientResources();
+    }
+
     public static Optional<VanillaMaterialPass> resolve(
             RenderType renderType,
             TextureAtlasSprite sprite,
             int tintedColor
     ) {
         Objects.requireNonNull(renderType, "renderType");
+        VanillaModelMaterialCache.ResourceGeneration resourceGeneration = CACHES.generation();
         RenderTypeAccessor renderTypeAccessor = (RenderTypeAccessor) renderType;
         RenderSetup state = Objects.requireNonNull(renderTypeAccessor.mcvulkanrt$state(), "renderType.state");
         RenderSetupAccessor stateAccessor = (RenderSetupAccessor) (Object) state;
@@ -60,7 +65,11 @@ public final class VanillaModelMaterialResolver {
         TextureKey textureKey;
         if (sprite != null) {
             textureKey = TextureKey.sprite(sprite);
-            texture = cachedTexture(textureKey, () -> VanillaMaterialExtractor.registerDynamicTexture(sprite));
+            texture = cachedTexture(
+                    resourceGeneration,
+                    textureKey,
+                    () -> VanillaMaterialExtractor.registerDynamicTexture(sprite)
+            );
             textureSourceKind = "sprite";
         } else {
             Object textureBinding = stateAccessor.mcvulkanrt$textures().get(PRIMARY_SAMPLER);
@@ -75,6 +84,7 @@ public final class VanillaModelMaterialResolver {
             );
             textureKey = TextureKey.identifier(checkedTextureLocation);
             texture = cachedTexture(
+                    resourceGeneration,
                     textureKey,
                     () -> VanillaMaterialExtractor.registerDynamicTexture(checkedTextureLocation)
             );
@@ -87,7 +97,7 @@ public final class VanillaModelMaterialResolver {
                 texture.hasTransparentTexels(),
                 tintedColor
         );
-        VanillaMaterialPass materialPass = cachedMaterial(materialKey);
+        VanillaMaterialPass materialPass = cachedMaterial(resourceGeneration, materialKey);
         if (materialPass == null) {
             materialPass = materialPass(
                 renderType,
@@ -102,7 +112,7 @@ public final class VanillaModelMaterialResolver {
              * fully resolved every frame to preserve vanilla motion.
              */
             if (!materialPass.uvTransform().wrap()) {
-                cacheMaterial(materialKey, materialPass);
+                cacheMaterial(resourceGeneration, materialKey, materialPass);
             }
         }
         RtMaterialDiagnostics.vanillaModelMaterialResolved(
@@ -127,41 +137,30 @@ public final class VanillaModelMaterialResolver {
     }
 
     private static VanillaMaterialExtractor.RegisteredTexture cachedTexture(
+            VanillaModelMaterialCache.ResourceGeneration generation,
             TextureKey key,
             TextureSupplier supplier
     ) {
-        synchronized (CACHE_LOCK) {
-            VanillaMaterialExtractor.RegisteredTexture cached = TEXTURE_CACHE.get(key);
-            if (cached != null) {
-                return cached;
-            }
-        }
-        VanillaMaterialExtractor.RegisteredTexture resolved = supplier.get();
-        synchronized (CACHE_LOCK) {
-            TEXTURE_CACHE.put(key, resolved);
-            trimCache(TEXTURE_CACHE);
-        }
-        return resolved;
+        return CACHES.texture(generation, key, supplier::get);
     }
 
-    private static VanillaMaterialPass cachedMaterial(MaterialKey key) {
-        synchronized (CACHE_LOCK) {
-            return MATERIAL_CACHE.get(key);
-        }
+    private static VanillaMaterialPass cachedMaterial(
+            VanillaModelMaterialCache.ResourceGeneration generation,
+            MaterialKey key
+    ) {
+        return CACHES.material(generation, key);
     }
 
-    private static void cacheMaterial(MaterialKey key, VanillaMaterialPass material) {
-        synchronized (CACHE_LOCK) {
-            MATERIAL_CACHE.put(key, material);
-            trimCache(MATERIAL_CACHE);
-        }
+    private static void cacheMaterial(
+            VanillaModelMaterialCache.ResourceGeneration generation,
+            MaterialKey key,
+            VanillaMaterialPass material
+    ) {
+        CACHES.rememberMaterial(generation, key, material);
     }
 
-    private static void trimCache(LinkedHashMap<?, ?> cache) {
-        while (cache.size() > CACHE_LIMIT) {
-            Object eldest = cache.keySet().iterator().next();
-            cache.remove(eldest);
-        }
+    static VanillaModelMaterialCache.CacheSummary cacheSummary() {
+        return CACHES.summary();
     }
 
     static VanillaMaterialPass materialPass(
@@ -288,7 +287,7 @@ public final class VanillaModelMaterialResolver {
         VanillaMaterialExtractor.RegisteredTexture get();
     }
 
-    private record TextureKey(TextureAtlasSprite sprite, Identifier identifier) {
+    record TextureKey(TextureAtlasSprite sprite, Identifier identifier) {
         static TextureKey sprite(TextureAtlasSprite sprite) {
             return new TextureKey(Objects.requireNonNull(sprite, "sprite"), null);
         }
@@ -298,13 +297,13 @@ public final class VanillaModelMaterialResolver {
         }
     }
 
-    private record MaterialKey(
+    record MaterialKey(
             RenderType renderType,
             int textureId,
             boolean transparent,
             int tintedColor
     ) {
-        private MaterialKey {
+        MaterialKey {
             Objects.requireNonNull(renderType, "renderType");
             if (textureId < 0) {
                 throw new IllegalArgumentException("material cache texture id must not be negative");

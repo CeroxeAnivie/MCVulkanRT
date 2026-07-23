@@ -29,6 +29,7 @@ final class VulkanAcceptFrameTiming {
     final VulkanAcceptNanoTiming sectionEnqueue = new VulkanAcceptNanoTiming("sectionEnqueue");
     final VulkanAcceptNanoTiming descriptorPoll = new VulkanAcceptNanoTiming("descriptorPoll");
     final VulkanAcceptNanoTiming preBuildRetirement = new VulkanAcceptNanoTiming("preBuildRetirement");
+    final VulkanAcceptNanoTiming buildSectionCompletionPump = new VulkanAcceptNanoTiming("buildSectionCompletionPump");
     final VulkanAcceptNanoTiming pendingBindCompletion = new VulkanAcceptNanoTiming("pendingBindCompletion");
     final VulkanAcceptNanoTiming deferredBindSubmit = new VulkanAcceptNanoTiming("deferredBindSubmit");
     final VulkanAcceptNanoTiming textureCatchUp = new VulkanAcceptNanoTiming("textureCatchUp");
@@ -70,6 +71,7 @@ final class VulkanAcceptFrameTiming {
     long smokeLastSectionEnqueueMicros;
     long smokeLastDescriptorPollMicros;
     long smokeLastPreBuildRetirementMicros;
+    long smokeLastBuildSectionCompletionPumpMicros;
     long smokeLastPendingBindCompletionMicros;
     long smokeLastDeferredBindSubmitMicros;
     long smokeLastTextureCatchUpMicros;
@@ -112,6 +114,16 @@ final class VulkanAcceptFrameTiming {
             new long[RtCommittedFrontPolicy.Decision.values().length];
     private final long[] smokeLastCommittedFrontDecisions =
             new long[RtCommittedFrontPolicy.Decision.values().length];
+    private final VulkanAcceptNanoTiming[] frameTimings = {
+            total, ingest, preBuild, buildBudget, postBuild, worldTlas, worldTlasScheduler, worldTlasBind,
+            dispatch, framePoll, dynamicPipelineIngest, dynamicBlasIngest, sectionEnqueue, descriptorPoll,
+            preBuildRetirement, buildSectionCompletionPump, pendingBindCompletion, deferredBindSubmit,
+            textureCatchUp, stableBackpressure, stableFastPath, preBuildPolicy, preBuildDispatch, preBuildRetry,
+            buildDeferPolicy, buildRemainingBudget, buildFirstFront, buildCoverage, buildSection,
+            buildPostSectionPolicy, buildDynamic, buildPostDynamicPolicy, dispatchReadiness, dispatchCapacity,
+            dispatchDescriptor, dispatchReadinessPolicy, dispatchDynamicPolicy, dispatchInteractivePolicy,
+            dispatchPipeline, dispatchRecorders
+    };
     long committedFrontDispatches;
     long smokeLastCommittedFrontDispatches;
     long smokeLastDispatchAttempts;
@@ -125,6 +137,45 @@ final class VulkanAcceptFrameTiming {
 
     VulkanAcceptFrameTiming(RtBuildTelemetrySink buildTelemetry) {
         this.buildTelemetry = Objects.requireNonNull(buildTelemetry, "buildTelemetry");
+    }
+
+    /**
+     * Starts an observation-only per-frame ledger. Lifetime aggregates remain intact; this ledger
+     * prevents a branch that skips a stage from being reported as the preceding frame's duration.
+     */
+    void beginFrame() {
+        for (VulkanAcceptNanoTiming timing : frameTimings) {
+            timing.resetFrameMicros();
+        }
+    }
+
+    FrameBreakdown frameBreakdown() {
+        return new FrameBreakdown(
+                ingest.frameMicros(),
+                preBuild.frameMicros(),
+                buildSectionCompletionPump.frameMicros(),
+                buildBudget.frameMicros(),
+                buildSection.frameMicros(),
+                postBuild.frameMicros(),
+                worldTlas.frameMicros(),
+                worldTlasScheduler.frameMicros(),
+                worldTlasBind.frameMicros(),
+                dispatch.frameMicros()
+        );
+    }
+
+    record FrameBreakdown(
+            long ingestMicros,
+            long preBuildMicros,
+            long sectionCompletionPumpMicros,
+            long buildBudgetMicros,
+            long buildSectionMicros,
+            long postBuildMicros,
+            long worldTlasMicros,
+            long worldTlasSchedulerMicros,
+            long worldTlasBindMicros,
+            long dispatchMicros
+    ) {
     }
 
     String summary() {
@@ -183,6 +234,7 @@ final class VulkanAcceptFrameTiming {
                         + ", sectionEnqueue=" + delta(sectionEnqueue.totalMicros, smokeLastSectionEnqueueMicros)
                         + ", descriptorPoll=" + delta(descriptorPoll.totalMicros, smokeLastDescriptorPollMicros)
                         + ", preBuildRetirement=" + delta(preBuildRetirement.totalMicros, smokeLastPreBuildRetirementMicros)
+                        + ", sectionCompletionPump=" + delta(buildSectionCompletionPump.totalMicros, smokeLastBuildSectionCompletionPumpMicros)
                         + ", pendingBindCompletion=" + delta(pendingBindCompletion.totalMicros, smokeLastPendingBindCompletionMicros)
                         + ", deferredBindSubmit=" + delta(deferredBindSubmit.totalMicros, smokeLastDeferredBindSubmitMicros)
                         + ", textureCatchUp=" + delta(textureCatchUp.totalMicros, smokeLastTextureCatchUpMicros) + "}"
@@ -306,6 +358,7 @@ final class VulkanAcceptFrameTiming {
         smokeLastSectionEnqueueMicros = sectionEnqueue.totalMicros;
         smokeLastDescriptorPollMicros = descriptorPoll.totalMicros;
         smokeLastPreBuildRetirementMicros = preBuildRetirement.totalMicros;
+        smokeLastBuildSectionCompletionPumpMicros = buildSectionCompletionPump.totalMicros;
         smokeLastPendingBindCompletionMicros = pendingBindCompletion.totalMicros;
         smokeLastDeferredBindSubmitMicros = deferredBindSubmit.totalMicros;
         smokeLastTextureCatchUpMicros = textureCatchUp.totalMicros;
@@ -359,6 +412,11 @@ final class VulkanAcceptNanoTiming {
     long lastMicros;
     long maxMicros;
     long totalMicros;
+    private long frameMicros;
+
+    String name() {
+        return name;
+    }
 
     VulkanAcceptNanoTiming(String name) {
         this.name = Objects.requireNonNull(name, "name");
@@ -370,6 +428,15 @@ final class VulkanAcceptNanoTiming {
         lastMicros = elapsedMicros;
         maxMicros = Math.max(maxMicros, elapsedMicros);
         totalMicros += elapsedMicros;
+        frameMicros += elapsedMicros;
+    }
+
+    void resetFrameMicros() {
+        frameMicros = 0L;
+    }
+
+    long frameMicros() {
+        return frameMicros;
     }
 
     String summary() {

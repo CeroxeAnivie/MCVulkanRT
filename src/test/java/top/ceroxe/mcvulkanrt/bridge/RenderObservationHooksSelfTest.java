@@ -44,6 +44,7 @@ public final class RenderObservationHooksSelfTest {
         mergesForegroundAndResidentPendingTerrainKeys();
         adaptsChunkDrainBudgetToRendererBacklog();
         drainsDirtySectionRefreshesUnderRendererBacklog();
+        preservesInteractiveSourceTransactionUnderRendererBacklog();
         coalescesDirtySectionRefreshSources();
         coalescesLightRefreshIntoPendingCompleteChunkSnapshot();
         rejectsNonClientSceneOwners();
@@ -62,10 +63,10 @@ public final class RenderObservationHooksSelfTest {
         rebuildsResidentOwnershipOnlyForCameraOrRadiusChanges();
         probesOnlyNewResidentColumnsWhenPlayerMoves();
         boundsRequestedResidencyByServerChunkCacheAuthority();
+        resetsResidentWindowStateAcrossWorldBoundary();
         expandsRasterColumnsIntoLoadedRayCoverage();
         keepsFirstFrontSourceTicketBoundedToRasterFrustum();
         classifiesRayGeometryWithoutTreatingPureAirAsARequiredBuild();
-        intersectsForegroundCoverageWithResidentGeometryTruth();
         advancesResidentRayGeometryByEnteringAndLeavingColumns();
         preservesChunkGeometryIdentityForNoOpUpdates();
         coalescesResidentGeometryPublicationAtSnapshotBoundary();
@@ -94,7 +95,6 @@ public final class RenderObservationHooksSelfTest {
         admitsOnlyEnteredOrSourceMissingRtGenerationColumns();
         classifiesForegroundPacketGenerationAdmissions();
         maintainsPersistentDirtyChunkIndexWithImmutableSnapshots();
-        boundsAndClearsVisibleSectionKeyIdentity();
         retainsOnlyExactVisibleSectionProfiles();
         republishesUnchangedRasterProfileWhenBootstrapCommits();
         defaultsToMinecraftExtremeRenderDistance();
@@ -103,15 +103,15 @@ public final class RenderObservationHooksSelfTest {
     }
 
     private static void admitsPlayerMutationWithoutBootstrapSourceTicket() {
-        require(RenderObservationHooks.immutableSourceTicketPermitsAdmission(true, false),
+        require(RenderObservationRuntime.immutableSourceTicketPermitsAdmission(true, false),
                 "player mutation must bypass the missing-source bootstrap ticket gate");
-        require(RenderObservationHooks.immutableSourceTicketPermitsAdmission(false, true),
+        require(RenderObservationRuntime.immutableSourceTicketPermitsAdmission(false, true),
                 "streaming source must retain ordinary bootstrap admission");
-        require(!RenderObservationHooks.immutableSourceTicketPermitsAdmission(false, false),
+        require(!RenderObservationRuntime.immutableSourceTicketPermitsAdmission(false, false),
                 "unrequested streaming sources must remain rejected");
-        require(RenderObservationHooks.shouldReuseCurrentImmutableSource(false, true),
+        require(RenderObservationRuntime.shouldReuseCurrentImmutableSource(false, true),
                 "a repeated streaming update must retain its current immutable source generation");
-        require(!RenderObservationHooks.shouldReuseCurrentImmutableSource(true, true),
+        require(!RenderObservationRuntime.shouldReuseCurrentImmutableSource(true, true),
                 "a block mutation must supersede the previous immutable source generation");
     }
 
@@ -182,69 +182,34 @@ public final class RenderObservationHooksSelfTest {
     }
 
     private static void mutationGenerationBypassesTransientViewMembership() {
-        require(RenderObservationHooks.immutableSourceRequiredForCurrentTarget(true, false),
+        require(RenderObservationRuntime.immutableSourceRequiredForCurrentTarget(true, false),
                 "a producer mutation must remain capturable outside the current view generation");
-        require(RenderObservationHooks.immutableSourceRequiredForCurrentTarget(false, true),
+        require(RenderObservationRuntime.immutableSourceRequiredForCurrentTarget(false, true),
                 "ordinary target-owned source production must remain admitted");
-        require(!RenderObservationHooks.immutableSourceRequiredForCurrentTarget(false, false),
+        require(!RenderObservationRuntime.immutableSourceRequiredForCurrentTarget(false, false),
                 "unticketed off-target streaming work must remain rejected");
     }
 
     private static void retainsResidentOffCameraMutationTickets() {
         int mutation = SceneUpdateBatch.sourceFlagsForBlockMutation();
         int renderDirty = SceneUpdateBatch.sourceFlagsForRenderDirty();
-        require(RenderObservationHooks.shouldRetainSectionRefreshTicket(mutation, false, true),
+        require(MinecraftSectionRefreshOwner.shouldRetainSectionRefreshTicket(mutation, false),
                 "resident off-camera placement, decay and scheduled ticks must retain a mutation ticket");
-        require(RenderObservationHooks.shouldRetainSectionRefreshTicket(renderDirty, true, true),
+        require(MinecraftSectionRefreshOwner.shouldRetainSectionRefreshTicket(renderDirty, true),
                 "visible render dirtiness must retain the ordinary refresh path");
-        require(!RenderObservationHooks.shouldRetainSectionRefreshTicket(renderDirty, false, true),
+        require(!MinecraftSectionRefreshOwner.shouldRetainSectionRefreshTicket(renderDirty, false),
                 "off-camera light/render dirtiness must remain outside the interactive mutation lane");
-        require(RenderObservationHooks.shouldRetainSectionRefreshTicket(mutation, false, false),
+        require(MinecraftSectionRefreshOwner.shouldRetainSectionRefreshTicket(mutation, false),
                 "loaded-world mutation ownership must not depend on lagging RT residency publication");
     }
 
-    private static void boundsAndClearsVisibleSectionKeyIdentity() {
-        RenderObservationHooks.VisibleSectionKeyCache cache =
-                new RenderObservationHooks.VisibleSectionKeyCache(2);
-        long firstNode = SectionPos.asLong(1, 2, 3);
-        SectionKey first = cache.key(firstNode);
-        require(cache.key(firstNode) == first,
-                "an unchanged Minecraft section node must reuse its renderer key identity");
-        cache.key(SectionPos.asLong(4, 5, 6));
-        cache.key(SectionPos.asLong(7, 8, 9));
-        require(cache.size() == 2, "visible-section identity cache must enforce its fixed capacity");
-        require(cache.key(firstNode) != first,
-                "an evicted node may be recreated without retaining stale world identity");
-        cache.clear();
-        require(cache.size() == 0, "world replacement must clear visible-section key identity");
-    }
-
     private static void classifiesRayGeometryWithoutTreatingPureAirAsARequiredBuild() {
-        require(!RenderObservationHooks.sectionOwnsRayGeometry(true, false),
+        require(!RenderObservationRuntime.sectionOwnsRayGeometry(true, false),
                 "a pure-air section must not enter successor completeness");
-        require(RenderObservationHooks.sectionOwnsRayGeometry(false, false),
+        require(RenderObservationRuntime.sectionOwnsRayGeometry(false, false),
                 "a section containing blocks must own RT geometry");
-        require(RenderObservationHooks.sectionOwnsRayGeometry(true, true),
+        require(RenderObservationRuntime.sectionOwnsRayGeometry(true, true),
                 "fluid geometry must remain present even when the section reports only air blocks");
-    }
-
-    private static void intersectsForegroundCoverageWithResidentGeometryTruth() {
-        SectionKey solidVisible = new SectionKey(2, 4, 3);
-        SectionKey airVisible = new SectionKey(2, 5, 3);
-        SectionKey solidOccluded = new SectionKey(3, 4, 3);
-        Set<SectionKey> coverage = RenderObservationHooks.foregroundRayGeometrySectionKeys(
-                Set.of(solidVisible, airVisible),
-                Set.of(solidVisible, solidOccluded)
-        );
-
-        require(coverage.equals(Set.of(solidVisible)),
-                "foreground coverage must be the exact raster/resident-geometry intersection");
-        try {
-            coverage.add(airVisible);
-            throw new AssertionError("foreground ray coverage must be immutable");
-        } catch (UnsupportedOperationException expected) {
-            // Expected: publication consumers must not mutate bridge authority.
-        }
     }
 
     private static void prioritizesImmutableSourcesAroundCurrentCamera() {
@@ -255,7 +220,7 @@ public final class RenderObservationHooksSelfTest {
                 new SectionKey(2, 5, -1),
                 new SectionKey(1, 5, -1)
         ));
-        keys.sort(RenderObservationHooks.immutableSourcePriority(frame));
+        keys.sort(MinecraftSourceRequestOwner.priority(frame));
         require(keys.equals(List.of(
                 new SectionKey(2, 5, -1),
                         new SectionKey(2, 8, -1),
@@ -267,7 +232,7 @@ public final class RenderObservationHooksSelfTest {
 
     private static void boundsImmutableSourcePrioritySelection() {
         RendererFrameState frame = frameStateAt(8L, 0.0, 80.0, 0.0);
-        List<SectionKey> selected = RenderObservationHooks.selectHighestPrioritySections(
+        List<SectionKey> selected = MinecraftSourceAdmissionOwner.selectHighestPrioritySections(
                 List.of(
                         new SectionKey(5, 5, 0),
                         new SectionKey(1, 7, 0),
@@ -275,7 +240,7 @@ public final class RenderObservationHooksSelfTest {
                         new SectionKey(0, 5, 0),
                         new SectionKey(2, 5, 0)
                 ),
-                RenderObservationHooks.immutableSourcePriority(frame),
+                MinecraftSourceRequestOwner.priority(frame),
                 3,
                 key -> key.y() != 7
         );
@@ -287,28 +252,28 @@ public final class RenderObservationHooksSelfTest {
     }
 
     private static void reservesForegroundProgressForSourceRecovery() {
-        require(RenderObservationRuntime.fairSourceRecoverySlots(16, true, true) == 8,
+        require(MinecraftSourceAdmissionOwner.fairSourceRecoverySlots(16, true, true) == 8,
                 "source recovery and ordinary refresh must share a saturated foreground lane fairly");
-        require(RenderObservationRuntime.fairSourceRecoverySlots(1, true, true) == 1,
+        require(MinecraftSourceAdmissionOwner.fairSourceRecoverySlots(1, true, true) == 1,
                 "backpressure must never reduce lifecycle recovery to zero progress");
-        require(RenderObservationRuntime.fairSourceRecoverySlots(16, true, false) == 16,
+        require(MinecraftSourceAdmissionOwner.fairSourceRecoverySlots(16, true, false) == 16,
                 "an idle refresh lane must lend all foreground capacity to source recovery");
-        require(RenderObservationRuntime.fairSourceRecoverySlots(16, false, true) == 0,
+        require(MinecraftSourceAdmissionOwner.fairSourceRecoverySlots(16, false, true) == 0,
                 "ordinary refresh must retain the full lane when no source recovery is pending");
-        require(RenderObservationRuntime.sourceRecoverySlots(16, true, true, true) == 15,
+        require(MinecraftSourceAdmissionOwner.sourceRecoverySlots(16, true, true, true) == 15,
                 "large scene backlog must reserve one refresh slot without serializing source recovery");
-        require(RenderObservationRuntime.sourceRecoverySlots(1, true, true, true) == 1,
+        require(MinecraftSourceAdmissionOwner.sourceRecoverySlots(1, true, true, true) == 1,
                 "a one-slot lane must preserve source recovery forward progress");
-        require(RenderObservationRuntime.sourceRecoverySlots(16, false, true, true) == 0,
+        require(MinecraftSourceAdmissionOwner.sourceRecoverySlots(16, false, true, true) == 0,
                 "large backlog must not fabricate recovery work when no source is missing");
     }
 
     private static void republishesUnchangedRasterProfileWhenBootstrapCommits() {
-        require(RenderObservationHooks.sameVisibleAuthorityEpoch(7L, true, 7L, true),
+        require(MinecraftVisibleSectionProfileOwner.sameAuthorityEpoch(7L, true, 7L, true),
                 "an unchanged bootstrap publication epoch should remain deduplicated");
-        require(!RenderObservationHooks.sameVisibleAuthorityEpoch(7L, true, 7L, false),
+        require(!MinecraftVisibleSectionProfileOwner.sameAuthorityEpoch(7L, true, 7L, false),
                 "the first committed frame must invalidate raster deduplication and publish resident authority");
-        require(!RenderObservationHooks.sameVisibleAuthorityEpoch(7L, false, 8L, false),
+        require(!MinecraftVisibleSectionProfileOwner.sameAuthorityEpoch(7L, false, 8L, false),
                 "resident membership changes must invalidate the publication epoch");
     }
 
@@ -548,7 +513,7 @@ public final class RenderObservationHooksSelfTest {
     private static void admitsNewSectionInsideAlreadyVisibleChunkColumn() {
         SectionKey previous = new SectionKey(4, 2, 6);
         SectionKey newlyVisibleSameColumn = new SectionKey(4, 3, 6);
-        Set<ChunkKey> entered = RenderObservationHooks.newlyVisibleChunkColumns(
+        Set<ChunkKey> entered = RenderObservationRuntime.newlyVisibleChunkColumns(
                 Set.of(previous),
                 Set.of(previous, newlyVisibleSameColumn)
         );
@@ -561,9 +526,9 @@ public final class RenderObservationHooksSelfTest {
         for (int x = 0; x < 22; x++) {
             frozen.add(new SectionKey(x, 4, 0));
         }
-        require(RenderObservationHooks.foregroundChunkSnapshotBudget(16, true, frozen) == 16,
+        require(RenderObservationRuntime.foregroundChunkSnapshotBudget(16, true, frozen) == 16,
                 "bootstrap must retain the bounded immutable-source capture budget");
-        require(RenderObservationHooks.foregroundChunkSnapshotBudget(16, false, frozen) == 16,
+        require(RenderObservationRuntime.foregroundChunkSnapshotBudget(16, false, frozen) == 16,
                 "steady-state streaming must retain its bounded per-frame quota");
     }
 
@@ -571,9 +536,9 @@ public final class RenderObservationHooksSelfTest {
         SectionKey admitted = new SectionKey(-4, 6, 9);
         SectionKey foreign = new SectionKey(-4, 7, 9);
         Set<SectionKey> ticket = Set.of(admitted);
-        require(RenderObservationHooks.shouldExtractCompiledSectionSnapshot(admitted, ticket),
+        require(RenderObservationRuntime.shouldExtractCompiledSectionSnapshot(admitted, ticket),
                 "the active RT ticket must admit its exact section before worker extraction");
-        require(!RenderObservationHooks.shouldExtractCompiledSectionSnapshot(foreign, ticket),
+        require(!RenderObservationRuntime.shouldExtractCompiledSectionSnapshot(foreign, ticket),
                 "an unrequested compiled section must be rejected before any voxel scan");
     }
 
@@ -600,7 +565,7 @@ public final class RenderObservationHooksSelfTest {
         long[] previousNodes = {0x0010_0020_0030L, 0x0040_0050_0060L};
         boolean[] previousDrawable = {true, false};
         require(
-                RenderObservationHooks.sameVisibleSectionProfile(
+                MinecraftVisibleSectionProfileOwner.sameSectionProfile(
                         previousNodes,
                         previousDrawable,
                         new long[]{0x0010_0020_0030L, 0x0040_0050_0060L},
@@ -609,7 +574,7 @@ public final class RenderObservationHooksSelfTest {
                 "the identical MC frustum profile must reuse its immutable publication"
         );
         require(
-                !RenderObservationHooks.sameVisibleSectionProfile(
+                !MinecraftVisibleSectionProfileOwner.sameSectionProfile(
                         previousNodes,
                         previousDrawable,
                         new long[]{0x0010_0020_0030L, 0x0040_0050_0060L},
@@ -618,7 +583,7 @@ public final class RenderObservationHooksSelfTest {
                 "a compiled-mesh drawable transition must publish a fresh RT view"
         );
         require(
-                !RenderObservationHooks.sameVisibleSectionProfile(
+                !MinecraftVisibleSectionProfileOwner.sameSectionProfile(
                         previousNodes,
                         previousDrawable,
                         new long[]{0x0040_0050_0060L, 0x0010_0020_0030L},
@@ -632,7 +597,7 @@ public final class RenderObservationHooksSelfTest {
         SectionKey first = new SectionKey(-2, 3, 7);
         SectionKey second = new SectionKey(-2, 4, 7);
         SectionKey third = new SectionKey(9, -1, -5);
-        Map<ChunkKey, Set<SectionKey>> grouped = RenderObservationHooks.targetSectionsByChunk(
+        Map<ChunkKey, Set<SectionKey>> grouped = RenderObservationRuntime.targetSectionsByChunk(
                 Set.of(first, second, third)
         );
         require(grouped.size() == 2, "target grouping must create exactly one lookup entry per chunk column");
@@ -987,11 +952,11 @@ public final class RenderObservationHooksSelfTest {
     private static void rejectsPartialVerticalColumnSourceReuse() {
         SectionKey lower = new SectionKey(3, 4, -2);
         SectionKey upper = new SectionKey(3, 5, -2);
-        require(!RenderObservationHooks.hasCompleteForegroundSourceCoverage(
+        require(!RenderObservationRuntime.hasCompleteForegroundSourceCoverage(
                         Set.of(lower, upper),
                         Set.of(lower)),
                 "one resident vertical sibling must not suppress extraction for another requested section");
-        require(RenderObservationHooks.hasCompleteForegroundSourceCoverage(
+        require(RenderObservationRuntime.hasCompleteForegroundSourceCoverage(
                         Set.of(lower, upper),
                         Set.of(lower, upper)),
                 "all requested sections must be resident before foreground reuse is permitted");
@@ -1000,12 +965,12 @@ public final class RenderObservationHooksSelfTest {
     private static void reusesOnlyCompleteRendererOutputCoverage() {
         SectionKey lower = new SectionKey(3, 4, -2);
         SectionKey upper = new SectionKey(3, 5, -2);
-        require(RenderObservationHooks.hasCompleteForegroundReuseCoverage(
+        require(RenderObservationRuntime.hasCompleteForegroundReuseCoverage(
                         Set.of(lower, upper),
                         Set.of(),
                         Set.of(lower, upper)),
                 "a complete published renderer output must survive CPU source eviction");
-        require(!RenderObservationHooks.hasCompleteForegroundReuseCoverage(
+        require(!RenderObservationRuntime.hasCompleteForegroundReuseCoverage(
                         Set.of(lower, upper),
                         Set.of(lower),
                         Set.of(upper)),
@@ -1019,7 +984,7 @@ public final class RenderObservationHooksSelfTest {
         ExtractionTarget equalGeneration = ExtractionTarget.from(Set.of(first, second));
         ExtractionTarget visibleSubset = ExtractionTarget.from(Set.of(first));
         require(
-                RenderObservationHooks.stableEffectiveExtractionTarget(
+                RenderObservationRuntime.stableEffectiveExtractionTarget(
                         previous,
                         equalGeneration,
                         visibleSubset
@@ -1029,7 +994,7 @@ public final class RenderObservationHooksSelfTest {
 
         SectionKey entered = new SectionKey(-2, 5, 7);
         ExtractionTarget expanded =
-                RenderObservationHooks.stableEffectiveExtractionTarget(
+                RenderObservationRuntime.stableEffectiveExtractionTarget(
                         previous,
                         equalGeneration,
                         ExtractionTarget.from(Set.of(first, second, entered))
@@ -1042,22 +1007,22 @@ public final class RenderObservationHooksSelfTest {
 
     private static void classifiesForegroundPacketGenerationAdmissions() {
         require(
-                RenderObservationHooks.classifyPacketAdmission(7L, null)
+                RenderObservationRuntime.classifyPacketAdmission(7L, null)
                         == PacketAdmissionKind.FRESH,
                 "a first packet generation must be classified as fresh content"
         );
         require(
-                RenderObservationHooks.classifyPacketAdmission(8L, 7L)
+                RenderObservationRuntime.classifyPacketAdmission(8L, 7L)
                         == PacketAdmissionKind.FRESH,
                 "a newer packet generation must be classified as fresh content"
         );
         require(
-                RenderObservationHooks.classifyPacketAdmission(8L, 8L)
+                RenderObservationRuntime.classifyPacketAdmission(8L, 8L)
                         == PacketAdmissionKind.DUPLICATE,
                 "the same packet generation must not masquerade as fresh content"
         );
         require(
-                RenderObservationHooks.classifyPacketAdmission(null, 8L)
+                RenderObservationRuntime.classifyPacketAdmission(null, 8L)
                         == PacketAdmissionKind.MISSING,
                 "a content refresh without a packet generation must remain explicit"
         );
@@ -1068,10 +1033,10 @@ public final class RenderObservationHooksSelfTest {
         SectionKey enteredSameColumn = new SectionKey(4, 4, 6);
         SectionKey sourceEvicted = new SectionKey(9, 3, 6);
         SectionKey stableResident = new SectionKey(12, 3, 6);
-        Set<ChunkKey> admissions = RenderObservationHooks.foregroundColumnsRequiringAdmission(
+        Set<ChunkKey> admissions = MinecraftExtractionTargetOwner.foregroundColumnsRequiringAdmission(
                 Set.of(retained, sourceEvicted, stableResident),
                 Set.of(retained, enteredSameColumn, sourceEvicted, stableResident),
-                Set.of(retained, stableResident)
+                Set.of(sourceEvicted)
         );
         require(admissions.equals(Set.of(new ChunkKey(4, 6), new ChunkKey(9, 6))),
                 "RT generation changes must admit only entered sections or source-evicted sections");
@@ -1171,40 +1136,40 @@ public final class RenderObservationHooksSelfTest {
     }
 
     private static void keepsSnapshotResidencyStableAcrossViewReentry() {
-        require(RenderObservationHooks.shouldEnqueueChunkSnapshot(false, false, false, false),
+        require(MinecraftChunkAdmissionOwner.shouldEnqueueChunkSnapshot(false, false, false, false),
                 "a never-snapshotted resident column must be extracted once");
-        require(!RenderObservationHooks.shouldEnqueueChunkSnapshot(true, false, false, false),
+        require(!MinecraftChunkAdmissionOwner.shouldEnqueueChunkSnapshot(true, false, false, false),
                 "view reentry must reuse the persistent chunk source snapshot");
-        require(!RenderObservationHooks.shouldEnqueueChunkSnapshot(false, true, false, false),
+        require(!MinecraftChunkAdmissionOwner.shouldEnqueueChunkSnapshot(false, true, false, false),
                 "foreground queue ownership must coalesce duplicate visibility events");
-        require(!RenderObservationHooks.shouldEnqueueChunkSnapshot(false, false, true, false),
+        require(!MinecraftChunkAdmissionOwner.shouldEnqueueChunkSnapshot(false, false, true, false),
                 "resident queue ownership must coalesce duplicate visibility events");
-        require(RenderObservationHooks.shouldEnqueueChunkSnapshot(true, false, false, true),
+        require(MinecraftChunkAdmissionOwner.shouldEnqueueChunkSnapshot(true, false, false, true),
                 "a real packet replacement must supersede persistent snapshot residency");
     }
 
     private static void reextractsVisibleColumnAfterSourceEviction() {
-        require(RenderObservationHooks.shouldEnqueueChunkSnapshot(true, false, false, false, false),
+        require(MinecraftChunkAdmissionOwner.shouldEnqueueChunkSnapshot(true, false, false, false, false),
                 "a previously snapshotted column whose source was evicted must re-extract on visible reentry");
-        require(!RenderObservationHooks.shouldEnqueueChunkSnapshot(true, true, false, false, false),
+        require(!MinecraftChunkAdmissionOwner.shouldEnqueueChunkSnapshot(true, true, false, false, false),
                 "a still-resident source must be reused when neither content nor visibility ownership changed");
-        require(RenderObservationHooks.shouldEnqueueChunkSnapshot(true, true, false, false, true),
+        require(MinecraftChunkAdmissionOwner.shouldEnqueueChunkSnapshot(true, true, false, false, true),
                 "a key-only background packet invalidation must force current-world re-extraction on visible entry");
     }
 
     private static void retiresSupersededFrustumTicketsWithoutInventingContentInvalidation() {
-        require(!RenderObservationHooks.shouldCarryForegroundChunkInvalidationToBackground(false),
+        require(!MinecraftChunkAdmissionOwner.shouldCarryForegroundChunkInvalidationToBackground(false),
                 "a superseded frustum ticket must not manufacture a background content refresh");
-        require(RenderObservationHooks.shouldCarryForegroundChunkInvalidationToBackground(true),
+        require(MinecraftChunkAdmissionOwner.shouldCarryForegroundChunkInvalidationToBackground(true),
                 "a superseded packet ticket must preserve its real content invalidation");
     }
 
     private static void promotesResidentSnapshotWhenColumnBecomesVisible() {
-        require(RenderObservationHooks.shouldPromoteResidentSnapshotToForeground(false, true),
+        require(MinecraftChunkAdmissionOwner.shouldPromoteResidentSnapshotToForeground(false, true),
                 "a never-snapshotted resident column must move to the foreground queue when it becomes visible");
-        require(!RenderObservationHooks.shouldPromoteResidentSnapshotToForeground(true, true),
+        require(!MinecraftChunkAdmissionOwner.shouldPromoteResidentSnapshotToForeground(true, true),
                 "an already snapshotted resident column must not be extracted again on visibility entry");
-        require(!RenderObservationHooks.shouldPromoteResidentSnapshotToForeground(false, false),
+        require(!MinecraftChunkAdmissionOwner.shouldPromoteResidentSnapshotToForeground(false, false),
                 "foreground admission must not manufacture a promotion without resident queue ownership");
     }
 
@@ -1295,11 +1260,11 @@ public final class RenderObservationHooksSelfTest {
     }
 
     private static void boundsRequestedResidencyByServerChunkCacheAuthority() {
-        RenderObservationHooks.ClientChunkCacheWindow unknown =
-                RenderObservationHooks.ClientChunkCacheWindow.empty();
+        MinecraftResidentWindowState.ClientChunkCacheWindow unknown =
+                MinecraftResidentWindowState.ClientChunkCacheWindow.empty();
         ChunkKey cacheCenter = new ChunkKey(20, -8);
         ChunkKey camera = new ChunkKey(23, -12);
-        RenderObservationHooks.ClientChunkCacheWindow authoritative = unknown
+        MinecraftResidentWindowState.ClientChunkCacheWindow authoritative = unknown
                 .withCenter(cacheCenter)
                 .withRadius(12);
 
@@ -1311,25 +1276,42 @@ public final class RenderObservationHooksSelfTest {
                 "cache telemetry must expose camera displacement from the server cache center");
     }
 
+    private static void resetsResidentWindowStateAcrossWorldBoundary() {
+        MinecraftResidentWindowState state = new MinecraftResidentWindowState();
+        state.updateClientCacheCenter(new ChunkKey(4, -7));
+        state.updateClientCacheRadius(10);
+        state.publish(new MinecraftResidentWindowState.ResidentWindowSnapshot(
+                12, 8, 4, 2, 1, 3, 32, true, 10, -2, 5
+        ));
+        require(state.clientCacheWindow().known() && state.snapshot().cacheWindowKnown(),
+                "resident-window owner must retain one coherent client-cache publication");
+
+        state.reset();
+        require(!state.clientCacheWindow().known()
+                        && !state.snapshot().cacheWindowKnown()
+                        && state.snapshot().residentOnlyChunks() == 0,
+                "world reset must discard cache authority and derived resident-window telemetry together");
+    }
+
     private static void expandsRasterColumnsIntoLoadedRayCoverage() {
         ChunkKey center = new ChunkKey(8, -3);
         ChunkKey east = new ChunkKey(9, -3);
         ChunkKey northWest = new ChunkKey(7, -4);
         ChunkKey occludedFar = new ChunkKey(10, -3);
-        Set<ChunkKey> coverage = RenderObservationHooks.rayCoverageChunkColumns(
+        Set<ChunkKey> coverage = RenderObservationRuntime.rayCoverageChunkColumns(
                 Set.of(center),
                 Set.of(center, east, northWest, occludedFar)
         );
         require(coverage.equals(Set.of(center, east, northWest, occludedFar)),
                 "RT ray coverage must retain every loaded resident column, even when raster occlusion excludes it");
-        require(RenderObservationHooks.rayCoverageChunkColumns(Set.of(center), Set.of()).equals(Set.of(center)),
+        require(RenderObservationRuntime.rayCoverageChunkColumns(Set.of(center), Set.of()).equals(Set.of(center)),
                 "raster coverage must remain available before resident ownership has been published");
     }
 
     private static void keepsFirstFrontSourceTicketBoundedToRasterFrustum() {
         SectionKey rasterFront = new SectionKey(8, 5, -3);
         SectionKey residentOnly = new SectionKey(10, 5, -3);
-        Set<SectionKey> ticket = RenderObservationHooks.foregroundSourceTicketKeys(Set.of(rasterFront));
+        Set<SectionKey> ticket = RenderObservationRuntime.foregroundSourceTicketKeys(Set.of(rasterFront));
         require(ticket.equals(Set.of(rasterFront)),
                 "first-front source admission must not expand raster frustum with resident-only sections");
         require(!ticket.contains(residentOnly),
@@ -1377,18 +1359,18 @@ public final class RenderObservationHooksSelfTest {
          */
         boolean vanillaLoadingStillVisible = true;
         require(vanillaLoadingStillVisible, "test precondition: vanilla loading must still be visible");
-        require(!RenderObservationHooks.bootstrapIngestionActive(true),
+        require(!RenderObservationRuntime.bootstrapIngestionActive(true),
                 "a committed complete RT front must disable bootstrap ingestion even while vanilla loading is visible");
-        require(RenderObservationHooks.bootstrapIngestionActive(false),
+        require(RenderObservationRuntime.bootstrapIngestionActive(false),
                 "bootstrap ingestion must remain available until the first complete RT front commits");
     }
 
     private static void pumpsCompletedBootstrapWorkOnlyWhileLoadingNeedsRt() {
-        require(RenderObservationHooks.shouldPumpLoadingBootstrap(true, true),
+        require(RenderObservationRuntime.shouldPumpLoadingBootstrap(true, true),
                 "loading frames must poll already-recorded BLAS/TLAS work before Minecraft releases the screen");
-        require(!RenderObservationHooks.shouldPumpLoadingBootstrap(false, true),
+        require(!RenderObservationRuntime.shouldPumpLoadingBootstrap(false, true),
                 "steady-state frames must use the normal renderer update path");
-        require(!RenderObservationHooks.shouldPumpLoadingBootstrap(true, false),
+        require(!RenderObservationRuntime.shouldPumpLoadingBootstrap(true, false),
                 "a committed RT front must stop loading-time bootstrap pumping immediately");
     }
 
@@ -1536,9 +1518,9 @@ public final class RenderObservationHooksSelfTest {
     }
 
     private static void coalescesLightRefreshIntoPendingCompleteChunkSnapshot() {
-        require(!RenderObservationHooks.shouldEnqueueLightSectionRefresh(true),
+        require(!RenderObservationRuntime.shouldEnqueueLightSectionRefresh(true),
                 "a pending complete chunk snapshot must absorb light refreshes for the same chunk");
-        require(RenderObservationHooks.shouldEnqueueLightSectionRefresh(false),
+        require(RenderObservationRuntime.shouldEnqueueLightSectionRefresh(false),
                 "light changes after complete snapshot extraction must remain independent section refreshes");
     }
 
@@ -1547,16 +1529,16 @@ public final class RenderObservationHooksSelfTest {
         ChunkKey residentOnly = new ChunkKey(7, 11);
         ChunkKey shared = new ChunkKey(5, 5);
 
-        Set<ChunkKey> merged = RenderObservationHooks.pendingBridgeChunkKeys(
+        Set<ChunkKey> merged = RenderObservationRuntime.pendingBridgeChunkKeys(
                 Set.of(foregroundOnly, shared),
                 Set.of(residentOnly, shared)
         );
         require(merged.equals(Set.of(foregroundOnly, residentOnly, shared)),
                 "streaming prerequisites must include foreground and 32-chunk resident ingress");
-        require(RenderObservationHooks.pendingBridgeChunkKeys(Set.of(), Set.of(residentOnly))
+        require(RenderObservationRuntime.pendingBridgeChunkKeys(Set.of(), Set.of(residentOnly))
                         .equals(Set.of(residentOnly)),
                 "resident ingress must remain visible when the foreground queue is empty");
-        require(RenderObservationHooks.pendingBridgeChunkKeys(Set.of(foregroundOnly), Set.of())
+        require(RenderObservationRuntime.pendingBridgeChunkKeys(Set.of(foregroundOnly), Set.of())
                         .equals(Set.of(foregroundOnly)),
                 "foreground ingress must remain visible when the resident queue is empty");
     }
@@ -1564,43 +1546,43 @@ public final class RenderObservationHooksSelfTest {
     private static void adaptsChunkDrainBudgetToRendererBacklog() {
         String previousBudget = System.getProperty(MAX_CHUNK_SNAPSHOTS_PER_FRAME_PROPERTY);
         try {
-            require(RenderObservationHooks.compiledSnapshotDrainBudget(
+            require(RenderObservationRuntime.compiledSnapshotDrainBudget(
                             backlog(0, 0, 0, 4, 64, 32), false) == 4,
                     "empty CPU lane should admit one adaptive compiled-source window");
-            require(RenderObservationHooks.compiledSnapshotDrainBudget(
+            require(RenderObservationRuntime.compiledSnapshotDrainBudget(
                             backlog(4, 0, 0, 4, 64, 32), false) == 4,
                     "compiled handoff may fill but not exceed its second CPU runway window");
-            require(RenderObservationHooks.compiledSnapshotDrainBudget(
+            require(RenderObservationRuntime.compiledSnapshotDrainBudget(
                             backlog(8, 0, 0, 4, 64, 32), false) == 0,
                     "a full dense-source runway must pause ordinary compiled ingress");
-            require(RenderObservationHooks.compiledSnapshotDrainBudget(
+            require(RenderObservationRuntime.compiledSnapshotDrainBudget(
                             backlog(0, 64, 0, 4, 64, 32), false) == 0,
                     "CPU saturation must retain compiled payloads in the bounded inbox");
-            require(RenderObservationHooks.compiledSnapshotDrainBudget(
+            require(RenderObservationRuntime.compiledSnapshotDrainBudget(
                             backlog(0, 0, 0, 4, 64, 32), true) == 48,
                     "bootstrap may use the configured maximum CPU submission window");
             System.clearProperty(MAX_CHUNK_SNAPSHOTS_PER_FRAME_PROPERTY);
-            require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(0, 0, 0, 48, 64, 32)) == 1,
+            require(RenderObservationRuntime.chunkSnapshotBudgetThisFrame(backlog(0, 0, 0, 48, 64, 32)) == 1,
                     "empty backlog should use the production default chunk snapshot budget");
-            require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(96, 0, 0, 48, 64, 32)) == 1,
+            require(RenderObservationRuntime.chunkSnapshotBudgetThisFrame(backlog(96, 0, 0, 48, 64, 32)) == 1,
                     "moderate scene backlog should keep production-default chunk extraction at the minimum");
-            require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(192, 0, 0, 48, 64, 32)) == 1,
+            require(RenderObservationRuntime.chunkSnapshotBudgetThisFrame(backlog(192, 0, 0, 48, 64, 32)) == 1,
                     "large scene backlog should keep production-default chunk extraction at the minimum");
-            require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(0, 0, 0, 48, 64, 32), true) == 16,
+            require(RenderObservationRuntime.chunkSnapshotBudgetThisFrame(backlog(0, 0, 0, 48, 64, 32), true) == 16,
                     "bootstrap ingestion should use its dedicated high-throughput snapshot budget");
-            require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(0, 64, 0, 48, 64, 32), true) == 16,
+            require(RenderObservationRuntime.chunkSnapshotBudgetThisFrame(backlog(0, 64, 0, 48, 64, 32), true) == 16,
                     "bootstrap ingress must not self-throttle on the backlog it is required to drain");
 
             System.setProperty(MAX_CHUNK_SNAPSHOTS_PER_FRAME_PROPERTY, "8");
-            require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(0, 0, 0, 48, 64, 32)) == 8,
+            require(RenderObservationRuntime.chunkSnapshotBudgetThisFrame(backlog(0, 0, 0, 48, 64, 32)) == 8,
                     "empty backlog should honor the configured chunk snapshot budget");
-            require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(96, 0, 0, 48, 64, 32)) == 4,
+            require(RenderObservationRuntime.chunkSnapshotBudgetThisFrame(backlog(96, 0, 0, 48, 64, 32)) == 4,
                     "moderate scene backlog should halve configured chunk extraction");
-            require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(192, 0, 0, 48, 64, 32)) == 2,
+            require(RenderObservationRuntime.chunkSnapshotBudgetThisFrame(backlog(192, 0, 0, 48, 64, 32)) == 2,
                     "large scene backlog should quarter configured chunk extraction");
-            require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(0, 64, 0, 48, 64, 32)) == 1,
+            require(RenderObservationRuntime.chunkSnapshotBudgetThisFrame(backlog(0, 64, 0, 48, 64, 32)) == 1,
                     "full CPU build queue should reduce chunk extraction to one chunk");
-            require(RenderObservationHooks.chunkSnapshotBudgetThisFrame(backlog(0, 0, 32, 48, 64, 32)) == 1,
+            require(RenderObservationRuntime.chunkSnapshotBudgetThisFrame(backlog(0, 0, 32, 48, 64, 32)) == 1,
                     "full completed-build queue should reduce chunk extraction to one chunk");
         } finally {
             if (previousBudget == null) {
@@ -1615,25 +1597,25 @@ public final class RenderObservationHooksSelfTest {
         String previousBudget = System.getProperty(MAX_DIRTY_SECTION_REFRESHES_PER_FRAME_PROPERTY);
         try {
             System.clearProperty(MAX_DIRTY_SECTION_REFRESHES_PER_FRAME_PROPERTY);
-            require(RenderObservationHooks.dirtySectionRefreshBudgetThisFrame(backlog(0, 0, 0, 48, 64, 32)) == 8,
+            require(RenderObservationRuntime.dirtySectionRefreshBudgetThisFrame(backlog(0, 0, 0, 48, 64, 32)) == 8,
                     "empty backlog should use the production dirty-section refresh budget");
-            require(RenderObservationHooks.dirtySectionRefreshBudgetThisFrame(backlog(1, 0, 0, 48, 64, 32)) == 4,
+            require(RenderObservationRuntime.dirtySectionRefreshBudgetThisFrame(backlog(1, 0, 0, 48, 64, 32)) == 4,
                     "pending scene sections should reduce but not starve dirty-section refreshes");
-            require(RenderObservationHooks.dirtySectionRefreshBudgetThisFrame(backlog(0, 1, 0, 48, 64, 32)) == 4,
+            require(RenderObservationRuntime.dirtySectionRefreshBudgetThisFrame(backlog(0, 1, 0, 48, 64, 32)) == 4,
                     "light CPU work should reduce but not starve dirty-section refreshes");
-            require(RenderObservationHooks.dirtySectionRefreshBudgetThisFrame(backlog(0, 0, 1, 48, 64, 32)) == 4,
+            require(RenderObservationRuntime.dirtySectionRefreshBudgetThisFrame(backlog(0, 0, 1, 48, 64, 32)) == 4,
                     "light completed-build work should reduce but not starve dirty-section refreshes");
-            require(RenderObservationHooks.dirtySectionRefreshBudgetThisFrame(backlog(0, 64, 0, 48, 64, 32)) == 1,
+            require(RenderObservationRuntime.dirtySectionRefreshBudgetThisFrame(backlog(0, 64, 0, 48, 64, 32)) == 1,
                     "full CPU build queue should leave one dirty-section refresh moving");
-            require(RenderObservationHooks.dirtySectionRefreshBudgetThisFrame(backlog(0, 0, 32, 48, 64, 32)) == 1,
+            require(RenderObservationRuntime.dirtySectionRefreshBudgetThisFrame(backlog(0, 0, 32, 48, 64, 32)) == 1,
                     "full completed-build queue should leave one dirty-section refresh moving");
 
             System.setProperty(MAX_DIRTY_SECTION_REFRESHES_PER_FRAME_PROPERTY, "6");
-            require(RenderObservationHooks.dirtySectionRefreshBudgetThisFrame(backlog(0, 0, 0, 48, 64, 32)) == 6,
+            require(RenderObservationRuntime.dirtySectionRefreshBudgetThisFrame(backlog(0, 0, 0, 48, 64, 32)) == 6,
                     "empty backlog should honor configured dirty-section refresh budget");
-            require(RenderObservationHooks.dirtySectionRefreshBudgetThisFrame(backlog(32, 0, 0, 48, 64, 32)) == 3,
+            require(RenderObservationRuntime.dirtySectionRefreshBudgetThisFrame(backlog(32, 0, 0, 48, 64, 32)) == 3,
                     "moderate renderer backlog should reduce but continue dirty-section refreshes");
-            require(RenderObservationHooks.dirtySectionRefreshBudgetThisFrame(backlog(192, 0, 0, 48, 64, 32)) == 1,
+            require(RenderObservationRuntime.dirtySectionRefreshBudgetThisFrame(backlog(192, 0, 0, 48, 64, 32)) == 1,
                     "large renderer backlog should keep at least one dirty-section refresh moving");
         } finally {
             if (previousBudget == null) {
@@ -1644,21 +1626,31 @@ public final class RenderObservationHooksSelfTest {
         }
     }
 
+    private static void preservesInteractiveSourceTransactionUnderRendererBacklog() {
+        RendererUpdateLoop.BacklogSnapshot saturated = backlog(0, 64, 0, 48, 64, 32);
+        require(MinecraftSourceAdmissionOwner.interactiveSlots(8) == 8,
+                "a dedicated interactive lane must admit one complete eight-section block transaction");
+        require(MinecraftSourceAdmissionOwner.foregroundSlots(8, saturated.isCpuBackpressured()) == 1,
+                "ordinary source streaming must remain throttled under CPU backpressure");
+        require(MinecraftSourceAdmissionOwner.interactiveSlots(32) == 16,
+                "interactive admission must retain its explicit bounded burst limit");
+    }
+
     private static void rejectsNonClientSceneOwners() {
-        require(!RenderObservationHooks.ownsClientRenderScene(null),
+        require(!RenderObservationRuntime.ownsClientRenderScene(null),
                 "missing world ownership must not enter the client RT scene");
-        require(!RenderObservationHooks.ownsClientRenderScene(new Object()),
+        require(!RenderObservationRuntime.ownsClientRenderScene(new Object()),
                 "non-client world ownership must not enter the client RT scene");
     }
 
     private static void derivesVanillaBlockDirtySectionKeys() {
         requireSectionKeys(
-                RenderObservationHooks.dirtySectionKeysForBlockMutation(new net.minecraft.core.BlockPos(8, 72, 8)),
+                RenderObservationRuntime.dirtySectionKeysForBlockMutation(new net.minecraft.core.BlockPos(8, 72, 8)),
                 Set.of(new SectionKey(0, 4, 0)),
                 "interior block edit should dirty only its containing section"
         );
         requireSectionKeys(
-                RenderObservationHooks.dirtySectionKeysForBlockMutation(new net.minecraft.core.BlockPos(15, 72, 15)),
+                RenderObservationRuntime.dirtySectionKeysForBlockMutation(new net.minecraft.core.BlockPos(15, 72, 15)),
                 Set.of(
                         new SectionKey(0, 4, 0),
                         new SectionKey(1, 4, 0),
@@ -1668,7 +1660,7 @@ public final class RenderObservationHooksSelfTest {
                 "horizontal section-edge edit should dirty the four touched sections"
         );
         requireSectionKeys(
-                RenderObservationHooks.dirtySectionKeysForBlockMutation(new net.minecraft.core.BlockPos(15, 63, 15)),
+                RenderObservationRuntime.dirtySectionKeysForBlockMutation(new net.minecraft.core.BlockPos(15, 63, 15)),
                 Set.of(
                         new SectionKey(0, 3, 0),
                         new SectionKey(1, 3, 0),
@@ -1682,7 +1674,7 @@ public final class RenderObservationHooksSelfTest {
                 "triple section-edge edit should dirty exactly the eight touched sections"
         );
         requireSectionKeys(
-                RenderObservationHooks.dirtySectionKeysForBlockMutation(new net.minecraft.core.BlockPos(-1, 72, -1)),
+                RenderObservationRuntime.dirtySectionKeysForBlockMutation(new net.minecraft.core.BlockPos(-1, 72, -1)),
                 Set.of(
                         new SectionKey(-1, 4, -1),
                         new SectionKey(0, 4, -1),
@@ -1694,41 +1686,41 @@ public final class RenderObservationHooksSelfTest {
     }
 
     private static void decodesMinecraftCameraOrientationHandedness() {
-        RenderObservationHooks.CameraBasis north = cameraBasisFromMinecraftRotation(180.0F, 0.0F);
+        RenderObservationRuntime.CameraBasis north = cameraBasisFromMinecraftRotation(180.0F, 0.0F);
         requireNear(north.forward().x(), 0.0F, "yaw 180 forward x");
         requireNear(north.forward().y(), 0.0F, "yaw 180 forward y");
         requireNear(north.forward().z(), -1.0F, "yaw 180 should look north");
         requireNear(north.right().x(), 1.0F, "yaw 180 right x should point east");
         requireNear(north.right().z(), 0.0F, "yaw 180 right z");
 
-        RenderObservationHooks.CameraBasis east = cameraBasisFromMinecraftRotation(-90.0F, 0.0F);
+        RenderObservationRuntime.CameraBasis east = cameraBasisFromMinecraftRotation(-90.0F, 0.0F);
         requireNear(east.forward().x(), 1.0F, "yaw -90 should look east");
         requireNear(east.forward().z(), 0.0F, "yaw -90 forward z");
         requireNear(east.right().x(), 0.0F, "yaw -90 right x");
         requireNear(east.right().z(), 1.0F, "yaw -90 right should point south");
 
-        RenderObservationHooks.CameraBasis west = cameraBasisFromMinecraftRotation(90.0F, 0.0F);
+        RenderObservationRuntime.CameraBasis west = cameraBasisFromMinecraftRotation(90.0F, 0.0F);
         requireNear(west.forward().x(), -1.0F, "yaw 90 should look west");
         requireNear(west.forward().z(), 0.0F, "yaw 90 forward z");
         requireNear(west.right().x(), 0.0F, "yaw 90 right x");
         requireNear(west.right().z(), -1.0F, "yaw 90 right should point north");
 
-        RenderObservationHooks.CameraBasis steepUp = cameraBasisFromMinecraftRotation(180.0F, -89.0F);
+        RenderObservationRuntime.CameraBasis steepUp = cameraBasisFromMinecraftRotation(180.0F, -89.0F);
         require(steepUp.forward().y() > 0.99F, "negative Minecraft xRot should pitch the forward vector upward");
         require(steepUp.up().z() > 0.0F, "steep upward pitch should keep up vector finite and screen-up consistent");
 
-        RenderObservationHooks.CameraBasis steepDown = cameraBasisFromMinecraftRotation(180.0F, 89.0F);
+        RenderObservationRuntime.CameraBasis steepDown = cameraBasisFromMinecraftRotation(180.0F, 89.0F);
         require(steepDown.forward().y() < -0.99F, "positive Minecraft xRot should pitch the forward vector downward");
         require(steepDown.up().z() < 0.0F, "steep downward pitch should keep up vector finite and screen-up consistent");
     }
 
-    private static RenderObservationHooks.CameraBasis cameraBasisFromMinecraftRotation(float yRot, float xRot) {
+    private static RenderObservationRuntime.CameraBasis cameraBasisFromMinecraftRotation(float yRot, float xRot) {
         Quaternionf orientation = new Quaternionf().rotationYXZ(
                 (float) Math.PI - yRot * ((float) Math.PI / 180.0F),
                 -xRot * ((float) Math.PI / 180.0F),
                 0.0F
         );
-        RenderObservationHooks.CameraBasis basis = RenderObservationHooks.CameraBasis.fromOrientation(orientation);
+        RenderObservationRuntime.CameraBasis basis = RenderObservationRuntime.CameraBasis.fromOrientation(orientation);
         require(basis != null, "camera basis should decode Minecraft orientation");
         return basis;
     }

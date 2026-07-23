@@ -43,17 +43,20 @@ public final class RendererFrameEndCoordinator {
         long totalStart = System.nanoTime();
         long stageStart = totalStart;
         telemetry.onFrameEnd();
-        frameEndTelemetry.timing().telemetry().record(System.nanoTime() - stageStart);
+        long telemetryNanos = System.nanoTime() - stageStart;
+        frameEndTelemetry.timing().telemetry().record(telemetryNanos);
 
         stageStart = System.nanoTime();
         hooks.consumePendingCapability();
-        frameEndTelemetry.timing().acceptCore().record(System.nanoTime() - stageStart);
+        long capabilityNanos = System.nanoTime() - stageStart;
+        frameEndTelemetry.timing().acceptCore().record(capabilityNanos);
 
         stageStart = System.nanoTime();
         RendererFrameUpdate update = hooks.drainFrameUpdate();
         hooks.observeUpdateStages(update);
         hooks.publishBootstrapGeneration(update);
-        frameEndTelemetry.timing().drain().record(System.nanoTime() - stageStart);
+        long drainNanos = System.nanoTime() - stageStart;
+        frameEndTelemetry.timing().drain().record(drainNanos);
 
         stageStart = System.nanoTime();
         RendererFrameTransactionExecutor.Execution execution = transactionExecutor.submit(
@@ -65,24 +68,28 @@ public final class RendererFrameEndCoordinator {
         if (!accepted) {
             hooks.observeRejectedFrameUpdate();
         }
-        frameEndTelemetry.timing().acceptCore().record(System.nanoTime() - stageStart);
+        long submitNanos = System.nanoTime() - stageStart;
+        frameEndTelemetry.timing().acceptCore().record(submitNanos);
 
         stageStart = System.nanoTime();
         if (readyBeforeSubmission && accepted) {
             hooks.rememberSubmittedUpdate(update);
         }
-        frameEndTelemetry.timing().remember().record(System.nanoTime() - stageStart);
+        long rememberNanos = System.nanoTime() - stageStart;
+        frameEndTelemetry.timing().remember().record(rememberNanos);
 
         stageStart = System.nanoTime();
         boolean logRtCoreUpdate = hooks.shouldLogRtCoreFrameUpdate(update);
-        frameEndTelemetry.timing().logGate().record(System.nanoTime() - stageStart);
+        long logGateNanos = System.nanoTime() - stageStart;
+        frameEndTelemetry.timing().logGate().record(logGateNanos);
 
         stageStart = System.nanoTime();
         RendererFrameUpdate backfillUpdate = hooks.maybeSubmitRtMeshBackfill(update);
         if (backfillUpdate != null) {
             logRtCoreUpdate |= hooks.shouldLogRtCoreFrameUpdate(backfillUpdate);
         }
-        frameEndTelemetry.timing().backfill().record(System.nanoTime() - stageStart);
+        long backfillNanos = System.nanoTime() - stageStart;
+        frameEndTelemetry.timing().backfill().record(backfillNanos);
 
         stageStart = System.nanoTime();
         if (logRtCoreUpdate) {
@@ -91,10 +98,22 @@ public final class RendererFrameEndCoordinator {
         }
         long frameEnds = hooks.nextObservedFrameEnd();
         hooks.runFrameEndDiagnostics(frameEnds);
-        frameEndTelemetry.timing().diagnostics().record(System.nanoTime() - stageStart);
+        long diagnosticsNanos = System.nanoTime() - stageStart;
+        frameEndTelemetry.timing().diagnostics().record(diagnosticsNanos);
 
         long totalNanos = System.nanoTime() - totalStart;
         frameEndTelemetry.timing().total().record(totalNanos);
+        RendererFrameEndStallRecorder.record(
+                totalNanos,
+                telemetryNanos,
+                capabilityNanos,
+                drainNanos,
+                submitNanos,
+                rememberNanos,
+                logGateNanos,
+                backfillNanos,
+                diagnosticsNanos
+        );
         frameEndTelemetry.timing().maybeLogSmokeWindow();
         hooks.finishFrameEnd(frameEnds, totalNanos);
     }

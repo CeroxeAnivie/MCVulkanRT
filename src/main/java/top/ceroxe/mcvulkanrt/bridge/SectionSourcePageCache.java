@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
@@ -19,9 +20,35 @@ import java.util.function.Supplier;
  * content work occurs exactly when the source generation changes.</p>
  */
 final class SectionSourcePageCache {
-    private final Long2ObjectOpenHashMap<Entry> entries = new Long2ObjectOpenHashMap<>();
+    /**
+     * A complete 4096-section RT window needs neighboring source pages while
+     * compact 3x3x3 regions are assembled.  Twice that window leaves room for
+     * the boundary shell and one successor generation without allowing the
+     * Minecraft client chunk radius to become an unbounded renderer cache.
+     */
+    static final int DEFAULT_MAX_RESIDENT_PAGES = 8_192;
+
+    private final int maxResidentPages;
+    private final Long2ObjectLinkedOpenHashMap<Entry> entries = new Long2ObjectLinkedOpenHashMap<>();
     private final Long2ObjectOpenHashMap<LongOpenHashSet> sectionKeysByChunk = new Long2ObjectOpenHashMap<>();
     private Object worldIdentity;
+    private long accesses;
+    private long hits;
+    private long captures;
+    private long replacements;
+    private long capacityEvictions;
+    private long chunkRetirements;
+
+    SectionSourcePageCache() {
+        this(DEFAULT_MAX_RESIDENT_PAGES);
+    }
+
+    SectionSourcePageCache(int maxResidentPages) {
+        if (maxResidentPages <= 0) {
+            throw new IllegalArgumentException("maxResidentPages must be positive");
+        }
+        this.maxResidentPages = maxResidentPages;
+    }
 
     public synchronized CapturedSectionVoxelTypes.SourcePage resolve(
             Object requestedWorldIdentity,
@@ -35,20 +62,26 @@ final class SectionSourcePageCache {
         Objects.requireNonNull(capture, "capture");
         selectWorld(requestedWorldIdentity);
 
-        Entry current = entries.get(packedSection);
+        accesses++;
+        Entry current = entries.getAndMoveToLast(packedSection);
         if (current != null
                 && current.sectionIdentity == sectionIdentity
                 && current.contentRevision == contentRevision) {
+            hits++;
             return current.page;
         }
         CapturedSectionVoxelTypes.SourcePage page = Objects.requireNonNull(capture.get(), "captured page");
-        Entry previous = entries.put(packedSection, new Entry(sectionIdentity, contentRevision, page));
-        if (previous == null) {
+        captures++;
+        if (current == null) {
+            evictEldestIfFull();
             sectionKeysByChunk.computeIfAbsent(
                     ChunkKey.pack(SectionPos.x(packedSection), SectionPos.z(packedSection)),
                     ignored -> new LongOpenHashSet()
             ).add(packedSection);
+        } else {
+            replacements++;
         }
+        entries.putAndMoveToLast(packedSection, new Entry(sectionIdentity, contentRevision, page));
         return page;
     }
 
@@ -59,7 +92,9 @@ final class SectionSourcePageCache {
         }
         LongIterator iterator = sectionKeys.iterator();
         while (iterator.hasNext()) {
-            entries.remove(iterator.nextLong());
+            if (entries.remove(iterator.nextLong()) != null) {
+                chunkRetirements++;
+            }
         }
     }
 
@@ -86,6 +121,75 @@ final class SectionSourcePageCache {
 
     synchronized int indexedChunkCount() {
         return sectionKeysByChunk.size();
+    }
+
+    synchronized Stats stats() {
+        return new Stats(
+                maxResidentPages,
+                entries.size(),
+                sectionKeysByChunk.size(),
+                accesses,
+                hits,
+                captures,
+                replacements,
+                capacityEvictions,
+                chunkRetirements
+        );
+    }
+
+    private void evictEldestIfFull() {
+        if (entries.size() < maxResidentPages) {
+            return;
+        }
+        long evictedSection = entries.firstLongKey();
+        entries.removeFirst();
+        removeFromChunkIndex(evictedSection);
+        capacityEvictions++;
+    }
+
+    private void removeFromChunkIndex(long packedSection) {
+        long packedChunk = ChunkKey.pack(SectionPos.x(packedSection), SectionPos.z(packedSection));
+        LongOpenHashSet sectionKeys = sectionKeysByChunk.get(packedChunk);
+        if (sectionKeys == null) {
+            throw new IllegalStateException("source page chunk index is missing for resident section");
+        }
+        if (!sectionKeys.remove(packedSection)) {
+            throw new IllegalStateException("source page chunk index does not contain resident section");
+        }
+        if (sectionKeys.isEmpty()) {
+            sectionKeysByChunk.remove(packedChunk);
+        }
+    }
+
+    record Stats(
+            int capacity,
+            int residentPages,
+            int indexedChunks,
+            long accesses,
+            long hits,
+            long captures,
+            long replacements,
+            long capacityEvictions,
+            long chunkRetirements
+    ) {
+        Stats {
+            if (capacity <= 0 || residentPages < 0 || residentPages > capacity || indexedChunks < 0
+                    || accesses < 0L || hits < 0L || captures < 0L || replacements < 0L
+                    || capacityEvictions < 0L || chunkRetirements < 0L) {
+                throw new IllegalArgumentException("invalid section source page cache statistics");
+            }
+        }
+
+        String asLogFragment() {
+            return "sourcePages=" + residentPages + '/' + capacity
+                    + ",sourcePageChunks=" + indexedChunks
+                    + ",sourcePageAccesses=" + accesses
+                    + ",sourcePageHits=" + hits
+                    + ",sourcePageCaptures=" + captures
+                    + ",sourcePageReplacements=" + replacements
+                    + ",sourcePageEvictions=" + capacityEvictions
+                    + ",sourcePageChunkRetirements=" + chunkRetirements;
+        }
     }
 
     private static final class Entry {

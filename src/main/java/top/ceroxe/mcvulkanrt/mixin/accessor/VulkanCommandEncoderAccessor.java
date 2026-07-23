@@ -1,8 +1,10 @@
 package top.ceroxe.mcvulkanrt.mixin.accessor;
 
 import com.mojang.blaze3d.vulkan.VulkanCommandEncoder;
+import com.mojang.blaze3d.vulkan.VulkanDevice;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
 import org.spongepowered.asm.mixin.gen.Invoker;
 
 /**
@@ -11,6 +13,9 @@ import org.spongepowered.asm.mixin.gen.Invoker;
  */
 @Mixin(value = VulkanCommandEncoder.class, remap = false)
 public interface VulkanCommandEncoderAccessor {
+    @Accessor("device")
+    VulkanDevice mcvulkanrt$device();
+
     @Invoker("commandBuffer")
     VkCommandBuffer mcvulkanrt$currentCommandBuffer();
 }

@@ -85,6 +85,12 @@ final class VanillaOwnerSubmissionSlots {
         return ordinal;
     }
 
+    /** Releases client model/classifier identities on a world boundary. */
+    void reset() {
+        modelOwnerTables.clear();
+        featureOwnerTables.clear();
+    }
+
     private <T> void trimOwnerTables(LinkedHashMap<OwnerKey, T> ownerTables) {
         while (ownerTables.size() > maxOwnerTables) {
             ownerTables.remove(ownerTables.keySet().iterator().next());

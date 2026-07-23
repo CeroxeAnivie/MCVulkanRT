@@ -149,7 +149,9 @@ def contractSelfTests = [
         coreRtDynamicMeshContractsSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtDynamicMeshContractsSelfTest',
         coreRtSectionSourceStoreSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionSourceStoreSelfTest',
         coreRtSectionActiveViewCacheSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionActiveViewCacheSelfTest',
+        coreRtSectionBlasConfigurationSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionBlasConfigurationSelfTest',
         coreRtSectionAsyncBuildInventorySelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionAsyncBuildInventorySelfTest',
+        coreRtSectionSceneRevisionStateSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionSceneRevisionStateSelfTest',
         coreRtSectionBlasBuildBatchSelfTest: 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionBlasBuildBatchSelfTest',
         corePersistentSceneRegistrySelfTest: 'top.ceroxe.mcvulkanrt.renderer.backend.vulkan.PersistentSceneRegistrySelfTest',
         coreVulkanSceneResidencySelfTest: 'top.ceroxe.mcvulkanrt.renderer.backend.vulkan.VulkanSceneResidencySelfTest',
@@ -374,4 +376,11 @@ tasks.register('rendererCore1080pBenchmarkMatrix') {
     group = 'verification'
     description = 'Runs the ordered MC-independent 1080p Vulkan RT correctness and GPU-timing matrix.'
     dependsOn native1080pMatrixScenarios.keySet()
+}
+tasks.register('rtSectionBlasLifecycleFlightRecorderSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies section BLAS lifecycle JFR join fields, retirement fences, and loss accounting.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.rt.acceleration.RtSectionBlasLifecycleFlightRecorderSelfTest'
 }

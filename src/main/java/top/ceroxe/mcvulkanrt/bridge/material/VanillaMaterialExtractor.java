@@ -22,7 +22,6 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
-import org.joml.Vector3fc;
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.diagnostics.RtMaterialDiagnostics;
 import top.ceroxe.mcvulkanrt.renderer.rt.material.RtTextureCatalog;
@@ -75,52 +74,15 @@ public final class VanillaMaterialExtractor {
             ThreadLocal.withInitial(ModelSelectionScratch::new);
     private static final ThreadLocal<BlockPos.MutableBlockPos> MODEL_SEED_POS =
             ThreadLocal.withInitial(BlockPos.MutableBlockPos::new);
-    private static final int MAX_FACE_TEXTURE_CACHE_ENTRIES = 65_536;
     private static final int MAX_MODEL_QUAD_CACHE_ENTRIES = 65_536;
-    private static final int QUAD_VERTEX_COUNT = 4;
+    /**
+     * Position selections are section-owned heavyweight pages.  Their
+     * residency must match the renderer's 4096-section scene window; the old
+     * 65,536-section limit could retain hundreds of MiB after RT had already
+     * evicted the corresponding source and mesh generations.
+     */
+    private static final int MAX_POSITIONED_MODEL_SELECTION_SECTIONS = 4_096;
     private static final FaceDirection[] MODEL_FACE_DIRECTIONS = FaceDirection.values();
-    private static final int POSITION_COMPONENTS = 3;
-    private static final int QUAD_POSITION_FLOATS = QUAD_VERTEX_COUNT * POSITION_COMPONENTS;
-    private static final float SIMPLE_CUBE_POSITION_EPSILON = 1.0e-4F;
-    private static final float[] UNIT_SCALE_CANDIDATES = {1.0F, 1.0F / 16.0F};
-    private static final float[][] GENERATED_FACE_VERTICES = {
-            {
-                    0.0F, 0.0F, 0.0F,
-                    0.0F, 0.0F, 1.0F,
-                    0.0F, 1.0F, 1.0F,
-                    0.0F, 1.0F, 0.0F
-            },
-            {
-                    1.0F, 0.0F, 1.0F,
-                    1.0F, 0.0F, 0.0F,
-                    1.0F, 1.0F, 0.0F,
-                    1.0F, 1.0F, 1.0F
-            },
-            {
-                    0.0F, 0.0F, 0.0F,
-                    1.0F, 0.0F, 0.0F,
-                    1.0F, 0.0F, 1.0F,
-                    0.0F, 0.0F, 1.0F
-            },
-            {
-                    0.0F, 1.0F, 1.0F,
-                    1.0F, 1.0F, 1.0F,
-                    1.0F, 1.0F, 0.0F,
-                    0.0F, 1.0F, 0.0F
-            },
-            {
-                    1.0F, 0.0F, 0.0F,
-                    0.0F, 0.0F, 0.0F,
-                    0.0F, 1.0F, 0.0F,
-                    1.0F, 1.0F, 0.0F
-            },
-            {
-                    0.0F, 0.0F, 1.0F,
-                    1.0F, 0.0F, 1.0F,
-                    1.0F, 1.0F, 1.0F,
-                    0.0F, 1.0F, 1.0F
-            }
-    };
     private static long revision;
     private static long animationTicks;
     /*
@@ -263,12 +225,11 @@ public final class VanillaMaterialExtractor {
     }
 
     private static void clearModelCachesLocked() {
-        CACHES.faceTextures.clear();
+        CACHES.modelGenerations.invalidate();
         CACHES.modelQuads.clear();
         CACHES.modelPublications.clear();
         CACHES.modelSelections.clear();
         CACHES.positionedModelSelections.clear(PositionedModelSelectionCache.MissReason.MODEL_SOURCE_CHANGE);
-        CACHES.activeModelGeneration = null;
     }
 
     /** Clears world-scoped model selection and position caches without changing the client source. */
@@ -294,31 +255,56 @@ public final class VanillaMaterialExtractor {
         }
     }
 
-    private static long ensureModelGeneration(Object generationIdentity) {
+    /**
+     * Compact pressure snapshot for the outer bridge ownership log. Keeping
+     * this beside the cache owner makes the page/position/eviction counters
+     * observable without exporting the cache implementation itself.
+     */
+    public static String positionedModelSelectionCacheSummary() {
+        PositionedModelSelectionCache.Stats stats = CACHES.positionedModelSelections.stats();
+        return "positionedModelCache{sections=" + stats.sectionCount()
+                + '/' + MAX_POSITIONED_MODEL_SELECTION_SECTIONS
+                + ",positions=" + stats.positionCount()
+                + ",accesses=" + stats.accesses()
+                + ",hits=" + stats.hits()
+                + ",ownerMisses=" + stats.ownerMisses()
+                + ",sharedMisses=" + stats.sharedMisses()
+                + ",evictedSections=" + stats.evictedSections()
+                + ",evictedPositions=" + stats.evictedPositions()
+                + '}';
+    }
+
+    private static ModelGenerationLease ensureModelGeneration(
+            long observedCacheEpoch,
+            Object generationIdentity
+    ) {
         Objects.requireNonNull(generationIdentity, "generationIdentity");
-        if (CACHES.activeModelGeneration == generationIdentity) {
-            return CACHES.positionedModelSelections.generation();
-        }
         int clearedPositions;
         String clearReason;
         long positionedGeneration;
+        VanillaMaterialGenerationOwner.Acquisition acquisition;
         synchronized (LOCK) {
-            if (CACHES.activeModelGeneration == generationIdentity) {
-                return CACHES.positionedModelSelections.generation();
+            acquisition = CACHES.modelGenerations.acquire(observedCacheEpoch, generationIdentity);
+            if (!acquisition.lease().current()) {
+                return new ModelGenerationLease(acquisition.lease(), -1L);
             }
-            PositionedModelSelectionCache.MissReason missReason = CACHES.activeModelGeneration == null
+            if (!acquisition.transitioned()) {
+                return new ModelGenerationLease(
+                        acquisition.lease(),
+                        CACHES.positionedModelSelections.generation()
+                );
+            }
+            PositionedModelSelectionCache.MissReason missReason = CACHES.positionedModelSelections.size() == 0
                     ? PositionedModelSelectionCache.MissReason.MODEL_SOURCE_CHANGE
                     : PositionedModelSelectionCache.MissReason.RESOURCE_RELOAD;
             clearReason = missReason == PositionedModelSelectionCache.MissReason.RESOURCE_RELOAD
                     ? "resourceReload"
                     : "modelSourceChange";
             clearedPositions = CACHES.positionedModelSelections.size();
-            CACHES.faceTextures.clear();
             CACHES.modelQuads.clear();
             CACHES.modelPublications.clear();
             CACHES.modelSelections.clear();
             CACHES.positionedModelSelections.clear(missReason);
-            CACHES.activeModelGeneration = generationIdentity;
             positionedGeneration = CACHES.positionedModelSelections.generation();
         }
         if (clearedPositions > 0) {
@@ -329,7 +315,10 @@ public final class VanillaMaterialExtractor {
                     65_536
             );
         }
-        return positionedGeneration;
+        return new ModelGenerationLease(
+                acquisition.lease(),
+                positionedGeneration
+        );
     }
 
     private static final class MaterialFacts implements RtTextureCatalog.MaterialFactResolver {
@@ -428,9 +417,17 @@ public final class VanillaMaterialExtractor {
 
         ModelSelectionScratch scratch = MODEL_SELECTION_SCRATCH.get();
         try {
-            MaterialModelSource source = CACHES.materialModelSource;
+            MaterialModelSource source;
+            long observedCacheEpoch;
+            synchronized (LOCK) {
+                source = CACHES.materialModelSource;
+                observedCacheEpoch = CACHES.modelGenerations.snapshotEpoch();
+            }
             BlockModelLookup modelLookup = source.blockModelLookup(state);
-            long positionedGeneration = ensureModelGeneration(modelLookup.generationIdentity());
+            ModelGenerationLease generation = ensureModelGeneration(
+                    observedCacheEpoch,
+                    modelLookup.generationIdentity()
+            );
             BlockStateModel model = modelLookup.model();
             if (model == null) {
                 return observedBlockFaceTexture(
@@ -447,15 +444,14 @@ public final class VanillaMaterialExtractor {
                             worldX,
                             worldY,
                             worldZ,
-                            positionedGeneration,
-                            modelLookup.generationIdentity(),
+                            generation,
                             model,
                             scratch
                     )
                     : resolveModelPublication(
                             voxelTypeId,
                             modelSeed,
-                            modelLookup.generationIdentity(),
+                            generation,
                             model,
                             scratch
                     );
@@ -476,44 +472,6 @@ public final class VanillaMaterialExtractor {
         } finally {
             scratch.parts.clear();
         }
-    }
-
-    private static FaceTexture resolveFaceTexture(
-            int voxelTypeId,
-            FaceDirection direction,
-            BlockStateModel model,
-            List<BlockStateModelPart> selectedParts,
-            ModelPrimitiveSelectionCache.SelectionKey selectionKey
-    ) {
-        ModelFaceKey key = new ModelFaceKey(selectionKey, direction);
-        FaceTexture cached;
-        int cacheEntries;
-        synchronized (LOCK) {
-            cached = CACHES.faceTextures.get(key);
-            cacheEntries = CACHES.faceTextures.size();
-        }
-        RtMaterialDiagnostics.textureResolutionCacheAccess(
-                "blockFace",
-                cached != null,
-                voxelTypeId,
-                direction.ordinal(),
-                cacheEntries,
-                cached == null ? -1 : cached.textureId()
-        );
-        if (cached != null) {
-            return cached;
-        }
-
-        return CACHES.faceTextureResolutions.run(
-                key,
-                () -> resolveAndCacheFaceTexture(
-                        key,
-                        voxelTypeId,
-                        direction,
-                        model,
-                        selectedParts
-                )
-        );
     }
 
     static FaceTexture resolveFluidTexture(
@@ -661,9 +619,17 @@ public final class VanillaMaterialExtractor {
 
         ModelSelectionScratch scratch = MODEL_SELECTION_SCRATCH.get();
         try {
-            MaterialModelSource source = CACHES.materialModelSource;
+            MaterialModelSource source;
+            long observedCacheEpoch;
+            synchronized (LOCK) {
+                source = CACHES.materialModelSource;
+                observedCacheEpoch = CACHES.modelGenerations.snapshotEpoch();
+            }
             BlockModelLookup modelLookup = source.blockModelLookup(state);
-            long positionedGeneration = ensureModelGeneration(modelLookup.generationIdentity());
+            ModelGenerationLease generation = ensureModelGeneration(
+                    observedCacheEpoch,
+                    modelLookup.generationIdentity()
+            );
             BlockStateModel model = modelLookup.model();
             if (model == null) {
                 return observedModelQuads(
@@ -682,15 +648,14 @@ public final class VanillaMaterialExtractor {
                             worldX,
                             worldY,
                             worldZ,
-                            positionedGeneration,
-                            modelLookup.generationIdentity(),
+                            generation,
                             model,
                             scratch
                     )
                     : resolveModelPublication(
                             voxelTypeId,
                             modelSeed,
-                            modelLookup.generationIdentity(),
+                            generation,
                             model,
                             scratch
                     );
@@ -711,6 +676,7 @@ public final class VanillaMaterialExtractor {
     }
 
     private static ModelQuads resolveModelQuads(
+            ModelGenerationLease generation,
             int voxelTypeId,
             List<BlockStateModelPart> selectedParts,
             ModelPrimitiveSelectionCache.SelectionKey key
@@ -718,7 +684,7 @@ public final class VanillaMaterialExtractor {
         ModelQuads cached;
         int cacheEntries;
         synchronized (LOCK) {
-            cached = CACHES.modelQuads.get(key);
+            cached = generation.isCurrentLocked(CACHES) ? CACHES.modelQuads.get(key) : null;
             cacheEntries = CACHES.modelQuads.size();
         }
         RtMaterialDiagnostics.textureResolutionCacheAccess(
@@ -735,7 +701,7 @@ public final class VanillaMaterialExtractor {
 
         return CACHES.modelQuadResolutions.run(
                 key,
-                () -> resolveAndCacheModelQuads(key, voxelTypeId, selectedParts)
+                () -> resolveAndCacheModelQuads(generation, key, voxelTypeId, selectedParts)
         );
     }
 
@@ -754,14 +720,13 @@ public final class VanillaMaterialExtractor {
             int worldX,
             int worldY,
             int worldZ,
-            long positionedGeneration,
-            Object generationIdentity,
+            ModelGenerationLease generation,
             BlockStateModel model,
             ModelSelectionScratch scratch
     ) {
         while (true) {
             SelectedModelPublication cached = CACHES.positionedModelSelections.find(
-                    positionedGeneration,
+                    generation.positionedGeneration(),
                     voxelTypeId,
                     worldX,
                     worldY,
@@ -770,19 +735,19 @@ public final class VanillaMaterialExtractor {
             if (cached != null) {
                 return cached;
             }
-            if (!CACHES.positionedModelSelections.isCurrent(positionedGeneration)) {
+            if (!generation.current() || !CACHES.positionedModelSelections.isCurrent(generation.positionedGeneration())) {
                 // The worker captured its model before reload. Finish privately, but never let
                 // that old client generation acquire a slot in the new page publication.
                 return resolveModelPublication(
                         voxelTypeId,
                         modelSeed,
-                        generationIdentity,
+                        generation,
                         model,
                         scratch
                 );
             }
             boolean owner = CACHES.positionedModelSelections.beginMiss(
-                    positionedGeneration,
+                    generation.positionedGeneration(),
                     voxelTypeId,
                     worldX,
                     worldY,
@@ -795,12 +760,12 @@ public final class VanillaMaterialExtractor {
                 SelectedModelPublication resolved = resolveModelPublication(
                         voxelTypeId,
                         modelSeed,
-                        generationIdentity,
+                        generation,
                         model,
                         scratch
                 );
                 CACHES.positionedModelSelections.publishMiss(
-                        positionedGeneration,
+                        generation.positionedGeneration(),
                         voxelTypeId,
                         worldX,
                         worldY,
@@ -810,7 +775,7 @@ public final class VanillaMaterialExtractor {
                 return resolved;
             } catch (RuntimeException | Error failure) {
                 CACHES.positionedModelSelections.failMiss(
-                        positionedGeneration,
+                        generation.positionedGeneration(),
                         voxelTypeId,
                         worldX,
                         worldY,
@@ -824,18 +789,24 @@ public final class VanillaMaterialExtractor {
     private static SelectedModelPublication resolveModelPublication(
             int voxelTypeId,
             long modelSeed,
-            Object generationIdentity,
+            ModelGenerationLease generation,
             BlockStateModel model,
             ModelSelectionScratch scratch
     ) {
         scratch.parts.clear();
         scratch.random.setSeed(modelSeed);
         model.collectParts(scratch.random, scratch.parts);
-        ModelPrimitiveSelectionCache.SelectionKey selectionKey =
-                CACHES.modelSelections.resolve(voxelTypeId, model, scratch.parts);
+        ModelPrimitiveSelectionCache.SelectionKey selectionKey = selectionKey(
+                generation,
+                voxelTypeId,
+                model,
+                scratch.parts
+        );
         SelectedModelPublication cached;
         synchronized (LOCK) {
-            cached = CACHES.modelPublications.get(selectionKey);
+            cached = generation.isCurrentLocked(CACHES)
+                    ? CACHES.modelPublications.get(selectionKey)
+                    : null;
         }
         if (cached != null) {
             return cached;
@@ -844,7 +815,7 @@ public final class VanillaMaterialExtractor {
                 selectionKey,
                 () -> resolveAndCacheModelPublication(
                         voxelTypeId,
-                        generationIdentity,
+                        generation,
                         model,
                         scratch.parts,
                         selectionKey
@@ -854,18 +825,20 @@ public final class VanillaMaterialExtractor {
 
     private static SelectedModelPublication resolveAndCacheModelPublication(
             int voxelTypeId,
-            Object generationIdentity,
+            ModelGenerationLease generation,
             BlockStateModel model,
             List<BlockStateModelPart> selectedParts,
             ModelPrimitiveSelectionCache.SelectionKey selectionKey
     ) {
         synchronized (LOCK) {
-            SelectedModelPublication existing = CACHES.modelPublications.get(selectionKey);
+            SelectedModelPublication existing = generation.isCurrentLocked(CACHES)
+                    ? CACHES.modelPublications.get(selectionKey)
+                    : null;
             if (existing != null) {
                 return existing;
             }
         }
-        ModelQuads modelQuads = resolveModelQuads(voxelTypeId, selectedParts, selectionKey);
+        ModelQuads modelQuads = resolveModelQuads(generation, voxelTypeId, selectedParts, selectionKey);
         FaceTexture particleTexture = faceTextureFromSprite(model.particleMaterial().sprite(), false);
         SelectedModelPublication resolved = new SelectedModelPublication(
                 selectionKey,
@@ -873,19 +846,37 @@ public final class VanillaMaterialExtractor {
                 resolvePublicationFaceTextures(modelQuads, particleTexture)
         );
         synchronized (LOCK) {
-            SelectedModelPublication existing = CACHES.modelPublications.get(selectionKey);
+            SelectedModelPublication existing = generation.isCurrentLocked(CACHES)
+                    ? CACHES.modelPublications.get(selectionKey)
+                    : null;
             if (existing != null) {
                 return existing;
             }
             // A reload may finish while a worker is decoding the old client generation. The
             // worker may finish its already-started build, but old client objects must never be
             // retained by the new renderer publication table.
-            if (CACHES.activeModelGeneration == generationIdentity) {
+            if (generation.isCurrentLocked(CACHES)) {
                 evictEldestIfFull(CACHES.modelPublications, MAX_MODEL_QUAD_CACHE_ENTRIES);
                 CACHES.modelPublications.put(selectionKey, resolved);
             }
         }
         return resolved;
+    }
+
+    private static ModelPrimitiveSelectionCache.SelectionKey selectionKey(
+            ModelGenerationLease generation,
+            int voxelTypeId,
+            BlockStateModel model,
+            List<BlockStateModelPart> selectedParts
+    ) {
+        synchronized (LOCK) {
+            if (generation.isCurrentLocked(CACHES)) {
+                return CACHES.modelSelections.resolve(voxelTypeId, model, selectedParts);
+            }
+        }
+        /* A retired worker may finish privately, but may not retain old baked-model identities. */
+        return new ModelPrimitiveSelectionCache<BlockStateModelPart>(1)
+                .resolve(voxelTypeId, model, selectedParts);
     }
 
     private static FaceTexture[] resolvePublicationFaceTextures(
@@ -922,7 +913,7 @@ public final class VanillaMaterialExtractor {
 
     private static FaceTexture generatedFaceTexture(ModelQuad quad, FaceDirection direction) {
         FaceTexture vertexOrder = quad.texture();
-        int[] orderedUvs = reorderFaceUvsForGeneratedVertices(
+        int[] orderedUvs = VanillaQuadGeometry.reorderFaceUvsForGeneratedVertices(
                 direction,
                 quad.positions(),
                 new int[]{vertexOrder.uv0(), vertexOrder.uv1(), vertexOrder.uv2(), vertexOrder.uv3()}
@@ -941,61 +932,14 @@ public final class VanillaMaterialExtractor {
         );
     }
 
-    private static FaceTexture resolveAndCacheFaceTexture(
-            ModelFaceKey key,
-            int voxelTypeId,
-            FaceDirection direction,
-            BlockStateModel model,
-            List<BlockStateModelPart> selectedParts
-    ) {
-        synchronized (LOCK) {
-            FaceTexture existing = CACHES.faceTextures.get(key);
-            if (existing != null) {
-                return existing;
-            }
-        }
-        FaceTexture resolved = resolveFaceTextureUncached(
-                voxelTypeId,
-                direction,
-                model,
-                selectedParts
-        );
-        int clearedEntries = 0;
-        int cacheEntries;
-        synchronized (LOCK) {
-            FaceTexture existing = CACHES.faceTextures.get(key);
-            if (existing != null) {
-                return existing;
-            }
-            clearedEntries = evictEldestIfFull(CACHES.faceTextures, MAX_FACE_TEXTURE_CACHE_ENTRIES);
-            CACHES.faceTextures.put(key, resolved);
-            cacheEntries = CACHES.faceTextures.size();
-        }
-        if (clearedEntries > 0) {
-            RtMaterialDiagnostics.textureResolutionCacheCleared(
-                    "blockFace",
-                    "capacityEviction",
-                    clearedEntries,
-                    MAX_FACE_TEXTURE_CACHE_ENTRIES
-            );
-        }
-        RtMaterialDiagnostics.textureResolutionCacheStored(
-                "blockFace",
-                voxelTypeId,
-                direction.ordinal(),
-                cacheEntries,
-                resolved.textureId()
-        );
-        return resolved;
-    }
-
     private static ModelQuads resolveAndCacheModelQuads(
+            ModelGenerationLease generation,
             ModelPrimitiveSelectionCache.SelectionKey key,
             int voxelTypeId,
             List<BlockStateModelPart> selectedParts
     ) {
         synchronized (LOCK) {
-            ModelQuads existing = CACHES.modelQuads.get(key);
+            ModelQuads existing = generation.isCurrentLocked(CACHES) ? CACHES.modelQuads.get(key) : null;
             if (existing != null) {
                 return existing;
             }
@@ -1004,12 +948,14 @@ public final class VanillaMaterialExtractor {
         int clearedEntries = 0;
         int cacheEntries;
         synchronized (LOCK) {
-            ModelQuads existing = CACHES.modelQuads.get(key);
+            ModelQuads existing = generation.isCurrentLocked(CACHES) ? CACHES.modelQuads.get(key) : null;
             if (existing != null) {
                 return existing;
             }
-            clearedEntries = evictEldestIfFull(CACHES.modelQuads, MAX_MODEL_QUAD_CACHE_ENTRIES);
-            CACHES.modelQuads.put(key, resolved);
+            if (generation.isCurrentLocked(CACHES)) {
+                clearedEntries = evictEldestIfFull(CACHES.modelQuads, MAX_MODEL_QUAD_CACHE_ENTRIES);
+                CACHES.modelQuads.put(key, resolved);
+            }
             cacheEntries = CACHES.modelQuads.size();
         }
         if (clearedEntries > 0) {
@@ -1028,6 +974,31 @@ public final class VanillaMaterialExtractor {
                 resolved.quads().size()
         );
         return resolved;
+    }
+
+    private record ModelGenerationLease(
+            VanillaMaterialGenerationOwner.Lease ownership,
+            long positionedGeneration
+    ) {
+        private ModelGenerationLease {
+            ownership = Objects.requireNonNull(ownership, "ownership");
+            if ((ownership.current() && positionedGeneration <= 0L)
+                    || (!ownership.current() && positionedGeneration != -1L)) {
+                throw new IllegalArgumentException("invalid material model generation lease");
+            }
+        }
+
+        private boolean isCurrentLocked(MaterialCacheOwner caches) {
+            return caches.modelGenerations.isCurrent(ownership);
+        }
+
+        private boolean current() {
+            return ownership.current();
+        }
+
+        private long flightEpoch() {
+            return ownership.epoch();
+        }
     }
 
     public static long revision() {
@@ -1085,49 +1056,6 @@ public final class VanillaMaterialExtractor {
         return update;
     }
 
-    private static FaceTexture resolveFaceTextureUncached(
-            int voxelTypeId,
-            FaceDirection direction,
-            BlockStateModel model,
-            List<BlockStateModelPart> selectedParts
-    ) {
-        try {
-            BakedQuad quad = firstQuad(selectedParts, toMinecraftDirection(direction));
-            if (quad == null) {
-                quad = firstUnculledQuadForFace(selectedParts, toMinecraftDirection(direction));
-            }
-            if (quad != null) {
-                return observedBlockFaceTexture(
-                        voxelTypeId,
-                        direction,
-                        quad.direction() == toMinecraftDirection(direction)
-                                ? "bakedDirectionalQuad"
-                                : "bakedUnculledQuad",
-                        faceTextureFromQuad(quad, direction)
-                );
-            }
-            return observedBlockFaceTexture(
-                    voxelTypeId,
-                    direction,
-                    "particleFallback",
-                    faceTextureFromSprite(model.particleMaterial().sprite(), false)
-            );
-        } catch (RuntimeException | LinkageError ex) {
-            MCVulkanRT.LOGGER.warn(
-                    "failed to resolve vanilla texture for voxelTypeId={}, face={}",
-                    voxelTypeId,
-                    direction,
-                    ex
-            );
-            return observedBlockFaceTexture(
-                    voxelTypeId,
-                    direction,
-                    "missing:" + ex.getClass().getSimpleName(),
-                    FaceTexture.missing()
-            );
-        }
-    }
-
     private static ModelQuads resolveModelQuadsUncached(
             int voxelTypeId,
             List<BlockStateModelPart> selectedParts
@@ -1137,7 +1065,7 @@ public final class VanillaMaterialExtractor {
             int[] directionalQuadCounts = new int[FaceDirection.values().length];
             int directionalQuads = 0;
             for (FaceDirection direction : FaceDirection.values()) {
-                Direction minecraftDirection = toMinecraftDirection(direction);
+                Direction minecraftDirection = VanillaQuadGeometry.toMinecraftDirection(direction);
                 for (BlockStateModelPart part : selectedParts) {
                     for (BakedQuad quad : part.getQuads(minecraftDirection)) {
                         quads.add(modelQuadFromBakedQuad(quad, direction, true));
@@ -1150,12 +1078,14 @@ public final class VanillaMaterialExtractor {
             int unculledQuads = 0;
             for (BlockStateModelPart part : selectedParts) {
                 for (BakedQuad quad : part.getQuads(null)) {
-                    quads.add(modelQuadFromBakedQuad(quad, directionFromQuad(quad), false));
+                    quads.add(modelQuadFromBakedQuad(
+                            quad, VanillaQuadGeometry.directionFromQuad(quad), false
+                    ));
                     unculledQuads++;
                 }
             }
 
-            boolean simpleCube = isSimpleCubeModel(quads, directionalQuadCounts);
+            boolean simpleCube = VanillaQuadGeometry.isSimpleCubeModel(quads, directionalQuadCounts);
             ModelQuads resolved = new ModelQuads(
                     simpleCube,
                     simpleCube ? normalizeSimpleCubeQuads(quads) : quads
@@ -1266,9 +1196,9 @@ public final class VanillaMaterialExtractor {
 
     private static FaceTexture faceTextureFromQuad(BakedQuad quad, FaceDirection direction) {
         FaceTexture vertexOrderTexture = faceTextureFromQuadVertexOrder(quad);
-        int[] orderedUvs = reorderFaceUvsForGeneratedVertices(
+        int[] orderedUvs = VanillaQuadGeometry.reorderFaceUvsForGeneratedVertices(
                 direction,
-                quadPositions(quad),
+                VanillaQuadGeometry.rawPositions(quad),
                 new int[]{
                         vertexOrderTexture.uv0(),
                         vertexOrderTexture.uv1(),
@@ -1292,7 +1222,7 @@ public final class VanillaMaterialExtractor {
 
     private static ModelQuad modelQuadFromBakedQuad(BakedQuad quad, FaceDirection direction, boolean directionalCull) {
         return new ModelQuad(
-                normalizedQuadPositions(quad),
+                VanillaQuadGeometry.normalizedPositions(quad),
                 direction,
                 faceTextureFromQuadVertexOrder(quad),
                 directionalCull
@@ -1325,7 +1255,7 @@ public final class VanillaMaterialExtractor {
         FaceTexture texture = faceTextureFromQuadVertexOrder(quad);
         BakedQuad.MaterialInfo material = quad.materialInfo();
         return new DynamicMeshFaceData(
-                directionFromQuad(quad).ordinal(),
+                VanillaQuadGeometry.directionFromQuad(quad).ordinal(),
                 texture.textureId(),
                 texture.uv0(),
                 texture.uv1(),
@@ -1340,7 +1270,7 @@ public final class VanillaMaterialExtractor {
     }
 
     public static float[] dynamicMeshQuadPositions(BakedQuad quad) {
-        return normalizedQuadPositions(Objects.requireNonNull(quad, "quad"));
+        return VanillaQuadGeometry.normalizedPositions(quad);
     }
 
     public record DynamicMeshFaceData(
@@ -1377,34 +1307,6 @@ public final class VanillaMaterialExtractor {
         }
     }
 
-    private static boolean isSimpleCubeModel(
-            List<ModelQuad> quads,
-            int[] directionalQuadCounts
-    ) {
-        if (quads.size() != FaceDirection.values().length) {
-            return false;
-        }
-        int[] resolvedDirectionCounts = new int[FaceDirection.values().length];
-        for (ModelQuad quad : quads) {
-            resolvedDirectionCounts[quad.direction().ordinal()]++;
-        }
-        for (ModelQuad quad : quads) {
-            if (!matchesGeneratedFaceVertices(quad.direction(), quad.positions())) {
-                return false;
-            }
-        }
-        for (FaceDirection direction : FaceDirection.values()) {
-            int index = direction.ordinal();
-            if (resolvedDirectionCounts[index] != 1) {
-                return false;
-            }
-            if (directionalQuadCounts[index] > 1) {
-                return false;
-            }
-        }
-        return true;
-    }
-
     /**
      * Publishes a simple cube in the same vertex order as the renderer-owned generated geometry.
      *
@@ -1416,143 +1318,9 @@ public final class VanillaMaterialExtractor {
      * Minecraft-specific face rotation table.</p>
      */
     static List<ModelQuad> normalizeSimpleCubeQuads(List<ModelQuad> quads) {
-        Objects.requireNonNull(quads, "quads");
-        List<ModelQuad> normalized = new ArrayList<>(quads.size());
-        for (ModelQuad quad : quads) {
-            Objects.requireNonNull(quad, "quad");
-            normalized.add(new ModelQuad(
-                    GENERATED_FACE_VERTICES[quad.direction().ordinal()],
-                    quad.direction(),
-                    generatedFaceTexture(quad, quad.direction()),
-                    quad.directionalCull()
-            ));
-        }
-        return List.copyOf(normalized);
-    }
-
-    private static boolean matchesGeneratedFaceVertices(FaceDirection direction, float[] quadPositions) {
-        float[] generatedVertices = GENERATED_FACE_VERTICES[direction.ordinal()];
-        boolean[] usedQuadVertices = new boolean[QUAD_VERTEX_COUNT];
-        for (int generatedVertex = 0; generatedVertex < QUAD_VERTEX_COUNT; generatedVertex++) {
-            int bestQuadVertex = -1;
-            float bestDistanceSquared = Float.POSITIVE_INFINITY;
-            for (int quadVertex = 0; quadVertex < QUAD_VERTEX_COUNT; quadVertex++) {
-                if (usedQuadVertices[quadVertex]) {
-                    continue;
-                }
-                float distanceSquared = distanceSquared(generatedVertices, generatedVertex, quadPositions, quadVertex, 1.0F);
-                if (distanceSquared < bestDistanceSquared) {
-                    bestDistanceSquared = distanceSquared;
-                    bestQuadVertex = quadVertex;
-                }
-            }
-            if (bestQuadVertex < 0 || bestDistanceSquared > SIMPLE_CUBE_POSITION_EPSILON) {
-                return false;
-            }
-            usedQuadVertices[bestQuadVertex] = true;
-        }
-        return true;
-    }
-
-    static int[] reorderFaceUvsForGeneratedVertices(FaceDirection direction, float[] quadPositions, int[] quadUvs) {
-        Objects.requireNonNull(direction, "direction");
-        Objects.requireNonNull(quadPositions, "quadPositions");
-        Objects.requireNonNull(quadUvs, "quadUvs");
-        if (quadPositions.length != QUAD_POSITION_FLOATS) {
-            throw new IllegalArgumentException("quadPositions must contain four xyz vertices");
-        }
-        if (quadUvs.length != QUAD_VERTEX_COUNT) {
-            throw new IllegalArgumentException("quadUvs must contain four UV values");
-        }
-
-        UvAssignment bestAssignment = UvAssignment.invalid(quadUvs);
-        for (float scale : UNIT_SCALE_CANDIDATES) {
-            UvAssignment assignment = reorderFaceUvsForGeneratedVertices(direction, quadPositions, quadUvs, scale);
-            if (assignment.totalDistanceSquared() < bestAssignment.totalDistanceSquared()) {
-                bestAssignment = assignment;
-            }
-        }
-        return bestAssignment.orderedUvs();
-    }
-
-    private static UvAssignment reorderFaceUvsForGeneratedVertices(
-            FaceDirection direction,
-            float[] quadPositions,
-            int[] quadUvs,
-            float positionScale
-    ) {
-        float[] generatedVertices = GENERATED_FACE_VERTICES[direction.ordinal()];
-        int[] orderedUvs = new int[QUAD_VERTEX_COUNT];
-        boolean[] usedQuadVertices = new boolean[QUAD_VERTEX_COUNT];
-        float totalDistanceSquared = 0.0F;
-        for (int generatedVertex = 0; generatedVertex < QUAD_VERTEX_COUNT; generatedVertex++) {
-            int bestQuadVertex = -1;
-            float bestDistanceSquared = Float.POSITIVE_INFINITY;
-            for (int quadVertex = 0; quadVertex < QUAD_VERTEX_COUNT; quadVertex++) {
-                if (usedQuadVertices[quadVertex]) {
-                    continue;
-                }
-                float distanceSquared = distanceSquared(generatedVertices, generatedVertex, quadPositions, quadVertex, positionScale);
-                if (distanceSquared < bestDistanceSquared) {
-                    bestDistanceSquared = distanceSquared;
-                    bestQuadVertex = quadVertex;
-                }
-            }
-            if (bestQuadVertex < 0 || !Float.isFinite(bestDistanceSquared)) {
-                return UvAssignment.invalid(quadUvs);
-            }
-            usedQuadVertices[bestQuadVertex] = true;
-            orderedUvs[generatedVertex] = quadUvs[bestQuadVertex];
-            totalDistanceSquared += bestDistanceSquared;
-        }
-        return new UvAssignment(orderedUvs, totalDistanceSquared);
-    }
-
-    private static float distanceSquared(
-            float[] generatedVertices,
-            int generatedVertex,
-            float[] quadPositions,
-            int quadVertex,
-            float positionScale
-    ) {
-        int generatedOffset = generatedVertex * POSITION_COMPONENTS;
-        int quadOffset = quadVertex * POSITION_COMPONENTS;
-        float dx = generatedVertices[generatedOffset] - quadPositions[quadOffset] * positionScale;
-        float dy = generatedVertices[generatedOffset + 1] - quadPositions[quadOffset + 1] * positionScale;
-        float dz = generatedVertices[generatedOffset + 2] - quadPositions[quadOffset + 2] * positionScale;
-        return dx * dx + dy * dy + dz * dz;
-    }
-
-    private static float[] quadPositions(BakedQuad quad) {
-        float[] positions = new float[QUAD_POSITION_FLOATS];
-        for (int vertex = 0; vertex < QUAD_VERTEX_COUNT; vertex++) {
-            Vector3fc position = quad.position(vertex);
-            int offset = vertex * POSITION_COMPONENTS;
-            positions[offset] = position.x();
-            positions[offset + 1] = position.y();
-            positions[offset + 2] = position.z();
-        }
-        return positions;
-    }
-
-    private static float[] normalizedQuadPositions(BakedQuad quad) {
-        float[] positions = quadPositions(quad);
-        float scale = modelPositionScale(positions);
-        for (int index = 0; index < positions.length; index++) {
-            positions[index] *= scale;
-        }
-        return positions;
-    }
-
-    private static float modelPositionScale(float[] positions) {
-        float maxAbs = 0.0F;
-        for (float position : positions) {
-            if (!Float.isFinite(position)) {
-                return 1.0F;
-            }
-            maxAbs = Math.max(maxAbs, Math.abs(position));
-        }
-        return maxAbs > 2.0F ? 1.0F / 16.0F : 1.0F;
+        return VanillaQuadGeometry.normalizeSimpleCubeQuads(
+                quads, VanillaMaterialExtractor::generatedFaceTexture
+        );
     }
 
     private static FaceTexture faceTextureFromSprite(TextureAtlasSprite sprite, boolean tinted) {
@@ -1911,7 +1679,7 @@ public final class VanillaMaterialExtractor {
 
             Optional<AnimationMetadataSection> animationMetadata = animationMetadata(resource.get(), textureResource);
             NativeImage[] sourceMipImages = ((SpriteContentsAccessor) (Object) contents).mcvulkanrt$byMipLevel();
-            int[][] sourceMipArgb = copyMipImagePixels(sourceMipImages);
+            int[][] sourceMipArgb = VanillaTexturePixels.snapshotMipArgb(sourceMipImages);
             TextureAnimation animation = createTextureAnimation(
                     textureName,
                     contents,
@@ -1921,11 +1689,12 @@ public final class VanillaMaterialExtractor {
             );
             int frameRowSize = Math.max(1, image.getWidth() / frameWidth);
             int[][] mipPixels = animation == null
-                    ? copyFrameMipPixels(sourceMipImages, sourceMipArgb, frameWidth, frameHeight, 0, frameRowSize)
+                    ? VanillaTexturePixels.copyFrameMipRgba8(
+                            sourceMipImages, sourceMipArgb, frameWidth, frameHeight, 0, frameRowSize)
                     : animation.currentFrameMipPixels();
             int[] pixels = mipPixels[0];
             boolean hasTransparentTexels = animation == null
-                    ? hasTransparentTexels(pixels)
+                    ? VanillaTexturePixels.hasTransparentTexels(pixels)
                     : animation.hasTransparentTexels();
             TextureEntry texture = new TextureEntry(
                     textureName,
@@ -2019,7 +1788,7 @@ public final class VanillaMaterialExtractor {
             );
             int frameRowSize = image.getWidth() / frameWidth;
             int[] pixels = animation == null
-                    ? copyFramePixels(
+                    ? VanillaTexturePixels.copyFrameRgba8(
                     sourceArgb,
                     image.getWidth(),
                     image.getHeight(),
@@ -2030,7 +1799,7 @@ public final class VanillaMaterialExtractor {
             )
                     : animation.currentFramePixels();
             boolean hasTransparentTexels = animation == null
-                    ? hasTransparentTexels(pixels)
+                    ? VanillaTexturePixels.hasTransparentTexels(pixels)
                     : animation.hasTransparentTexels();
             TextureEntry texture = new TextureEntry(
                     textureName,
@@ -2169,21 +1938,18 @@ public final class VanillaMaterialExtractor {
         return "CUTOUT".equals(layerName) || "CUTOUT_MIPPED".equals(layerName);
     }
 
-    static boolean textureRegionHasAlphaCutoutTexels(int textureId, int uv0, int uv1, int uv2, int uv3) {
+    /**
+     * Reports whether the submitted UV footprint reaches texels that vanilla
+     * alpha-tests.  Dynamic bridge adapters use this fact to preserve the
+     * pipeline's alpha-rejection contract without retaining Minecraft atlas
+     * objects below the material bridge.
+     */
+    public static boolean textureRegionHasAlphaCutoutTexels(int textureId, int uv0, int uv1, int uv2, int uv3) {
         synchronized (LOCK) {
             return textureId >= 0
                     && textureId < CACHES.textures.size()
                     && CACHES.textures.get(textureId).regionHasAlphaCutoutTexels(uv0, uv1, uv2, uv3);
         }
-    }
-
-    private static boolean hasTransparentTexels(int[] pixels) {
-        for (int pixel : pixels) {
-            if (((pixel >>> 24) & 0xFF) < 255) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static Optional<AnimationMetadataSection> animationMetadata(Resource resource, Identifier textureResource) {
@@ -2291,13 +2057,13 @@ public final class VanillaMaterialExtractor {
         for (TextureAnimation.FrameTiming frame : frames) {
             if (frameMipPixels[frame.index()] == null) {
                 int[][] mipPixels = sourceMipImages.length == 0
-                        ? new int[][]{copyFramePixels(
+                        ? new int[][]{VanillaTexturePixels.copyFrameRgba8(
                                 sourceMipArgb[0], imageWidth, imageHeight,
                                 frameWidth, frameHeight, frame.index(), frameRowSize)}
-                        : copyFrameMipPixels(
+                        : VanillaTexturePixels.copyFrameMipRgba8(
                                 sourceMipImages, sourceMipArgb,
                                 frameWidth, frameHeight, frame.index(), frameRowSize);
-                hasTransparentTexels |= hasTransparentTexels(mipPixels[0]);
+                hasTransparentTexels |= VanillaTexturePixels.hasTransparentTexels(mipPixels[0]);
                 frameMipPixels[frame.index()] = mipPixels;
             }
         }
@@ -2329,125 +2095,6 @@ public final class VanillaMaterialExtractor {
             frames.add(new TextureAnimation.FrameTiming(index, defaultFrameTime));
         }
         return List.copyOf(frames);
-    }
-
-    private static int[] copyFramePixels(
-            int[] sourceArgb,
-            int imageWidth,
-            int imageHeight,
-            int frameWidth,
-            int frameHeight,
-            int frameIndex,
-            int frameRowSize
-    ) {
-        Objects.requireNonNull(sourceArgb, "sourceArgb");
-        if (imageWidth <= 0 || imageHeight <= 0 || frameWidth <= 0 || frameHeight <= 0 || frameRowSize <= 0) {
-            throw new IllegalArgumentException("texture frame dimensions must be positive");
-        }
-        if (sourceArgb.length != Math.multiplyExact(imageWidth, imageHeight)) {
-            throw new IllegalArgumentException("source image pixel count does not match dimensions");
-        }
-        int frameX = Math.multiplyExact(frameIndex % frameRowSize, frameWidth);
-        int frameY = Math.multiplyExact(frameIndex / frameRowSize, frameHeight);
-        if (frameIndex < 0 || frameX + frameWidth > imageWidth || frameY + frameHeight > imageHeight) {
-            throw new IllegalArgumentException("animation frame index exceeds source image bounds: " + frameIndex);
-        }
-
-        int[] pixels = new int[Math.multiplyExact(frameWidth, frameHeight)];
-        for (int y = 0; y < frameHeight; y++) {
-            int sourceRow = (frameY + y) * imageWidth + frameX;
-            int targetRow = y * frameWidth;
-            for (int x = 0; x < frameWidth; x++) {
-                pixels[targetRow + x] = argbToRgba8(sourceArgb[sourceRow + x]);
-            }
-        }
-        return pixels;
-    }
-
-    private static int[][] copyMipImagePixels(NativeImage[] sourceMipImages) {
-        Objects.requireNonNull(sourceMipImages, "sourceMipImages");
-        if (sourceMipImages.length == 0) throw new IllegalArgumentException("sprite mip chain must not be empty");
-        int[][] sourceMipArgb = new int[sourceMipImages.length][];
-        for (int level = 0; level < sourceMipImages.length; level++) {
-            NativeImage image = Objects.requireNonNull(sourceMipImages[level], "source mip image");
-            sourceMipArgb[level] = image.getPixels();
-        }
-        return sourceMipArgb;
-    }
-
-    private static int[][] copyFrameMipPixels(
-            NativeImage[] sourceMipImages,
-            int[][] sourceMipArgb,
-            int frameWidth,
-            int frameHeight,
-            int frameIndex,
-            int frameRowSize
-    ) {
-        if (sourceMipImages.length == 0 || sourceMipArgb.length != sourceMipImages.length) {
-            throw new IllegalArgumentException("sprite mip images and pixels must describe one chain");
-        }
-        int[] imageWidths = new int[sourceMipImages.length];
-        int[] imageHeights = new int[sourceMipImages.length];
-        for (int level = 0; level < sourceMipImages.length; level++) {
-            imageWidths[level] = sourceMipImages[level].getWidth();
-            imageHeights[level] = sourceMipImages[level].getHeight();
-        }
-        return copyFrameMipPixels(
-                imageWidths, imageHeights, sourceMipArgb,
-                frameWidth, frameHeight, frameIndex, frameRowSize
-        );
-    }
-
-    static int[][] copyFrameMipPixels(
-            int[] imageWidths,
-            int[] imageHeights,
-            int[][] sourceMipArgb,
-            int frameWidth,
-            int frameHeight,
-            int frameIndex,
-            int frameRowSize
-    ) {
-        if (imageWidths.length == 0 || imageHeights.length != imageWidths.length
-                || sourceMipArgb.length != imageWidths.length) {
-            throw new IllegalArgumentException("sprite mip dimensions and pixels must describe one chain");
-        }
-        int[][] frameMipPixels = new int[imageWidths.length][];
-        for (int level = 0; level < imageWidths.length; level++) {
-            int levelWidth = Math.max(1, frameWidth >> level);
-            int levelHeight = Math.max(1, frameHeight >> level);
-            int frameX = Math.multiplyExact(frameIndex % frameRowSize, frameWidth) >> level;
-            int frameY = Math.multiplyExact(frameIndex / frameRowSize, frameHeight) >> level;
-            frameMipPixels[level] = copyPixelRegion(
-                    sourceMipArgb[level], imageWidths[level], imageHeights[level],
-                    frameX, frameY, levelWidth, levelHeight
-            );
-        }
-        return frameMipPixels;
-    }
-
-    private static int[] copyPixelRegion(
-            int[] sourceArgb,
-            int imageWidth,
-            int imageHeight,
-            int x0,
-            int y0,
-            int width,
-            int height
-    ) {
-        if (sourceArgb.length != Math.multiplyExact(imageWidth, imageHeight)
-                || x0 < 0 || y0 < 0 || width <= 0 || height <= 0
-                || x0 + width > imageWidth || y0 + height > imageHeight) {
-            throw new IllegalArgumentException("sprite mip frame exceeds source image bounds");
-        }
-        int[] pixels = new int[Math.multiplyExact(width, height)];
-        for (int y = 0; y < height; y++) {
-            int sourceRow = (y0 + y) * imageWidth + x0;
-            int targetRow = y * width;
-            for (int x = 0; x < width; x++) {
-                pixels[targetRow + x] = argbToRgba8(sourceArgb[sourceRow + x]);
-            }
-        }
-        return pixels;
     }
 
     private static int packLocalUv(long packedAtlasUv, TextureAtlasSprite sprite) {
@@ -2487,81 +2134,11 @@ public final class VanillaMaterialExtractor {
         return Math.max(0.0F, Math.min(1.0F, value));
     }
 
-    private static Direction toMinecraftDirection(FaceDirection direction) {
-        return switch (direction) {
-            case NEGATIVE_X -> Direction.WEST;
-            case POSITIVE_X -> Direction.EAST;
-            case NEGATIVE_Y -> Direction.DOWN;
-            case POSITIVE_Y -> Direction.UP;
-            case NEGATIVE_Z -> Direction.NORTH;
-            case POSITIVE_Z -> Direction.SOUTH;
-        };
-    }
-
-    private static FaceDirection fromMinecraftDirection(Direction direction) {
-        return switch (direction) {
-            case WEST -> FaceDirection.NEGATIVE_X;
-            case EAST -> FaceDirection.POSITIVE_X;
-            case DOWN -> FaceDirection.NEGATIVE_Y;
-            case UP -> FaceDirection.POSITIVE_Y;
-            case NORTH -> FaceDirection.NEGATIVE_Z;
-            case SOUTH -> FaceDirection.POSITIVE_Z;
-        };
-    }
-
-    private static FaceDirection directionFromQuad(BakedQuad quad) {
-        Direction direction = quad.direction();
-        if (direction != null) {
-            return fromMinecraftDirection(direction);
-        }
-        return directionFromPositions(normalizedQuadPositions(quad));
-    }
-
-    private static FaceDirection directionFromPositions(float[] positions) {
-        float ax = positions[3] - positions[0];
-        float ay = positions[4] - positions[1];
-        float az = positions[5] - positions[2];
-        float bx = positions[6] - positions[0];
-        float by = positions[7] - positions[1];
-        float bz = positions[8] - positions[2];
-        float nx = ay * bz - az * by;
-        float ny = az * bx - ax * bz;
-        float nz = ax * by - ay * bx;
-        float absX = Math.abs(nx);
-        float absY = Math.abs(ny);
-        float absZ = Math.abs(nz);
-        if (absX >= absY && absX >= absZ) {
-            return nx < 0.0F ? FaceDirection.NEGATIVE_X : FaceDirection.POSITIVE_X;
-        }
-        if (absY >= absZ) {
-            return ny < 0.0F ? FaceDirection.NEGATIVE_Y : FaceDirection.POSITIVE_Y;
-        }
-        return nz < 0.0F ? FaceDirection.NEGATIVE_Z : FaceDirection.POSITIVE_Z;
-    }
-
-    private static int argbToRgba8(int argb) {
-        int alpha = (argb >>> 24) & 0xFF;
-        int red = (argb >>> 16) & 0xFF;
-        int green = (argb >>> 8) & 0xFF;
-        int blue = argb & 0xFF;
-        return rgba8(red, green, blue, alpha);
-    }
-
     private static int rgba8(int red, int green, int blue, int alpha) {
         return (red & 0xFF)
                 | ((green & 0xFF) << 8)
                 | ((blue & 0xFF) << 16)
                 | ((alpha & 0xFF) << 24);
-    }
-
-    private record ModelFaceKey(
-            ModelPrimitiveSelectionCache.SelectionKey selectionKey,
-            FaceDirection direction
-    ) {
-        private ModelFaceKey {
-            selectionKey = Objects.requireNonNull(selectionKey, "selectionKey");
-            direction = Objects.requireNonNull(direction, "direction");
-        }
     }
 
     private record SelectedModelPublication(
@@ -2605,27 +2182,6 @@ public final class VanillaMaterialExtractor {
     private static final class ModelSelectionScratch {
         private final RandomSource random = RandomSource.create(0L);
         private final ArrayList<BlockStateModelPart> parts = new ArrayList<>(4);
-    }
-
-    private record UvAssignment(int[] orderedUvs, float totalDistanceSquared) {
-        private UvAssignment {
-            orderedUvs = Arrays.copyOf(Objects.requireNonNull(orderedUvs, "orderedUvs"), orderedUvs.length);
-            if (orderedUvs.length != QUAD_VERTEX_COUNT) {
-                throw new IllegalArgumentException("orderedUvs must contain four UV values");
-            }
-            if (Float.isNaN(totalDistanceSquared) || totalDistanceSquared < 0.0F) {
-                throw new IllegalArgumentException("totalDistanceSquared must be non-negative");
-            }
-        }
-
-        private static UvAssignment invalid(int[] fallbackUvs) {
-            return new UvAssignment(fallbackUvs, Float.POSITIVE_INFINITY);
-        }
-
-        @Override
-        public int[] orderedUvs() {
-            return Arrays.copyOf(orderedUvs, orderedUvs.length);
-        }
     }
 
     record TextureSampling(
@@ -2702,7 +2258,7 @@ public final class VanillaMaterialExtractor {
                     width,
                     height,
                     new int[][]{pixels},
-                    animation == null ? VanillaMaterialExtractor.hasTransparentTexels(pixels) : animation.hasTransparentTexels(),
+                    animation == null ? VanillaTexturePixels.hasTransparentTexels(pixels) : animation.hasTransparentTexels(),
                     animation,
                     TextureAsset.AddressMode.CLAMP_TO_EDGE,
                     TextureAsset.AddressMode.CLAMP_TO_EDGE,
@@ -2723,7 +2279,7 @@ public final class VanillaMaterialExtractor {
         private TextureEntry withMipPixels(int[][] replacementMipPixels) {
             boolean replacementHasTransparentTexels =
                     animation == null
-                            ? VanillaMaterialExtractor.hasTransparentTexels(replacementMipPixels[0])
+                            ? VanillaTexturePixels.hasTransparentTexels(replacementMipPixels[0])
                             : hasTransparentTexels;
             if (generation == Long.MAX_VALUE) {
                 throw new IllegalStateException("texture generation exhausted: " + name);
@@ -2962,8 +2518,6 @@ public final class VanillaMaterialExtractor {
          * maps turned every hit into a linked-list write while all workers held LOCK. Preserve
          * deterministic oldest-insertion eviction without mutating cache topology on reads.
          */
-        private final Map<ModelFaceKey, FaceTexture> faceTextures =
-                new LinkedHashMap<>(256);
         private final Map<ModelPrimitiveSelectionCache.SelectionKey, ModelQuads> modelQuads =
                 new LinkedHashMap<>(256);
         private final Map<ModelPrimitiveSelectionCache.SelectionKey, SelectedModelPublication> modelPublications =
@@ -2971,16 +2525,15 @@ public final class VanillaMaterialExtractor {
         private final ModelPrimitiveSelectionCache<BlockStateModelPart> modelSelections =
                 new ModelPrimitiveSelectionCache<>(65_536);
         private final PositionedModelSelectionCache<SelectedModelPublication> positionedModelSelections =
-                new PositionedModelSelectionCache<>(65_536);
+                new PositionedModelSelectionCache<>(MAX_POSITIONED_MODEL_SELECTION_SECTIONS);
         private final TextureSourceGenerationLedger textureSources = new TextureSourceGenerationLedger();
         private final KeyedSingleFlight<TextureLoadKey> textureLoads = new KeyedSingleFlight<>();
-        private final KeyedSingleFlight<ModelFaceKey> faceTextureResolutions = new KeyedSingleFlight<>();
         private final KeyedSingleFlight<ModelPrimitiveSelectionCache.SelectionKey> modelQuadResolutions =
                 new KeyedSingleFlight<>();
         private final KeyedSingleFlight<ModelPrimitiveSelectionCache.SelectionKey> modelPublicationResolutions =
                 new KeyedSingleFlight<>();
         private volatile MaterialModelSource materialModelSource = MaterialModelSource.client();
-        private volatile Object activeModelGeneration;
+        private final VanillaMaterialGenerationOwner modelGenerations = new VanillaMaterialGenerationOwner();
     }
 
     private record TextureLoadKey(String textureName, long ticketGeneration) {

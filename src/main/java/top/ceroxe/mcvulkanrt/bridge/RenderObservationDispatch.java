@@ -7,7 +7,7 @@ import top.ceroxe.mcvulkanrt.renderer.RendererSceneObservationPort;
 import java.util.Objects;
 import java.util.function.Consumer;
 
-/** Centralizes the fail-open observation boundary and fail-visible scene boundary. */
+/** Centralizes failure-isolated bridge observation dispatch. */
 final class RenderObservationDispatch {
     private final RenderObservationFailures failures;
 
@@ -33,8 +33,4 @@ final class RenderObservationDispatch {
         }
     }
 
-    /** Required renderer-owned mutations intentionally remain fail-visible. */
-    void mutateScene(Consumer<RendererSceneObservationPort> call) {
-        Objects.requireNonNull(call, "call").accept(MCVulkanRT.sceneObservations());
-    }
 }

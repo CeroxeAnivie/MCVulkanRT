@@ -121,6 +121,11 @@ public final class CompactSectionRenderRegion implements BlockAndTintGetter {
         SOURCE_PAGES.clear();
     }
 
+    /** Snapshot used by the bridge ownership log to expose cache pressure. */
+    static SectionSourcePageCache.Stats sourcePageCacheStats() {
+        return SOURCE_PAGES.stats();
+    }
+
     private static CapturedSectionVoxelTypes.SourcePage resolveSourcePage(
             ClientLevel level,
             int sectionX,

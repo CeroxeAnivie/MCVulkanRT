@@ -17,6 +17,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
@@ -35,17 +36,25 @@ import java.util.concurrent.atomic.AtomicLong;
  * producer's concrete region representation.</p>
  */
 final class AsyncRtSectionSnapshotPipeline {
-    private static final int FOREGROUND_WORKERS = 2;
+    /*
+     * Exact visible-source capture gates every downstream CPU mesh, BLAS, TLAS
+     * and presentation update. Two workers left hundreds of camera-local
+     * sections unadmitted while the GPU was idle, so this lane must match the
+     * established terrain mesher parallelism rather than behave as a tiny
+     * prefetch queue.
+     */
+    private static final int FOREGROUND_WORKERS = 8;
     private static final int INTERACTIVE_WORKERS = 1;
     /*
      * A queued job owns an immutable section source, not a small key. Two
-     * workers need only a short prefetch runway; further source production must
-     * remain with the producer until renderer backlog drains.
+     * workers need a bounded runway large enough to cover one meaningful
+     * foreground publication. Further source production remains with the
+     * producer until renderer backlog drains.
      */
     private static final int MAX_FOREGROUND_QUEUED_JOBS = FOREGROUND_WORKERS * 8;
     private static final int MAX_INTERACTIVE_QUEUED_JOBS = INTERACTIVE_WORKERS * 8;
 
-    private final ChunkSectionExtractor extractor;
+    private final SourceExtractor extractor;
     private final ThreadPoolExecutor foregroundWorkers;
     private final ThreadPoolExecutor interactiveWorkers;
     private final ConcurrentHashMap<SectionKey, SectionWorkTicket> latestTickets = new ConcurrentHashMap<>();
@@ -66,7 +75,12 @@ final class AsyncRtSectionSnapshotPipeline {
     private PackedSectionMembership reconciledTarget = PackedSectionMembership.empty();
 
     AsyncRtSectionSnapshotPipeline(ChunkSectionExtractor extractor) {
-        this.extractor = extractor;
+        this(Objects.requireNonNull(extractor, "extractor")::extractCompiledSection);
+    }
+
+    /** Test seam for proving lifecycle races without constructing a Minecraft world. */
+    AsyncRtSectionSnapshotPipeline(SourceExtractor extractor) {
+        this.extractor = Objects.requireNonNull(extractor, "extractor");
         foregroundWorkers = createExecutor(
                 FOREGROUND_WORKERS,
                 MAX_FOREGROUND_QUEUED_JOBS,
@@ -77,6 +91,60 @@ final class AsyncRtSectionSnapshotPipeline {
                 MAX_INTERACTIVE_QUEUED_JOBS,
                 "MCVulkanRT-Snapshot-Interactive-"
         );
+    }
+
+    /**
+     * Invalidates every immutable source derived from the previous resource generation.
+     *
+     * <p>Ordinary terrain work may simply be rediscovered from resident chunk truth. Interactive
+     * work is different: admission already consumed its pending mutation fact, so dropping its
+     * worker ticket would lose an authoritative block edit. Such tickets are converted into a new
+     * terminal recovery generation. A worker still executing the old ticket can finish privately,
+     * but identity comparison prevents it from publishing across the resource boundary.</p>
+     */
+    ResourceInvalidation invalidateResourceGeneration() {
+        synchronized (targetPublicationLock) {
+            int queued = totalQueuedJobs();
+            int completedPayloads = completed.size();
+            List<SectionWorkTicket> mutationRecoveries = new ArrayList<>();
+            for (SectionWorkTicket ticket : latestTickets.values()) {
+                if ((ticket.sourceFlags() & SceneUpdateBatch.SOURCE_BLOCK_MUTATION) != 0) {
+                    mutationRecoveries.add(ticket);
+                }
+            }
+
+            foregroundWorkers.getQueue().clear();
+            interactiveWorkers.getQueue().clear();
+            latestTickets.clear();
+            completed.clear();
+            failed.clear();
+
+            for (SectionWorkTicket previous : mutationRecoveries) {
+                long recoveryVersion = versions.incrementAndGet();
+                SectionWorkTicket recovery = new SectionWorkTicket(
+                        previous.key(),
+                        recoveryVersion,
+                        previous.producerGeneration(),
+                        previous.sourceFlags(),
+                        SectionWorkLane.INTERACTIVE
+                );
+                latestTickets.put(recovery.key(), recovery);
+                failed.put(
+                        recovery.key(),
+                        new FailedSource(
+                                recoveryVersion,
+                                recovery.sourceFlags(),
+                                recovery.producerGeneration()
+                        )
+                );
+            }
+            return new ResourceInvalidation(
+                    queued,
+                    completedPayloads,
+                    mutationRecoveries.size(),
+                    latestTickets.size()
+            );
+        }
     }
 
     private static ThreadPoolExecutor createExecutor(int workers, int queueCapacity, String threadPrefix) {
@@ -271,6 +339,11 @@ final class AsyncRtSectionSnapshotPipeline {
         return availableForegroundAdmissionSlots();
     }
 
+    /** Package-visible deterministic probe for lifecycle-race regression tests. */
+    long supersededWorkerCompletions() {
+        return superseded.get();
+    }
+
     /**
      * Drops source objects belonging to a superseded RT generation.
      *
@@ -309,6 +382,30 @@ final class AsyncRtSectionSnapshotPipeline {
                             & SceneUpdateBatch.SOURCE_BLOCK_MUTATION) == 0);
             reconciledTarget = retained;
             return true;
+        }
+    }
+
+    /**
+     * Retires source-worker facts for cache-removed chunk columns. Frustum
+     * reconciliation deliberately preserves interactive mutations; cache
+     * retirement must not, because their immutable regions belong to the old
+     * chunk generation.
+     */
+    int retireChunks(Set<top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey> chunkKeys) {
+        java.util.Objects.requireNonNull(chunkKeys, "chunkKeys");
+        if (chunkKeys.isEmpty()) {
+            return 0;
+        }
+        synchronized (targetPublicationLock) {
+            int before = latestTickets.size() + completed.size() + failed.size();
+            latestTickets.entrySet().removeIf(entry -> chunkKeys.contains(entry.getKey().chunkKey()));
+            completed.entrySet().removeIf(entry -> chunkKeys.contains(entry.getKey().chunkKey()));
+            failed.entrySet().removeIf(entry -> chunkKeys.contains(entry.getKey().chunkKey()));
+            for (ThreadPoolExecutor executor : List.of(interactiveWorkers, foregroundWorkers)) {
+                executor.getQueue().removeIf(runnable -> runnable instanceof SnapshotTask task
+                        && chunkKeys.contains(task.ticket.key().chunkKey()));
+            }
+            return before - (latestTickets.size() + completed.size() + failed.size());
         }
     }
 
@@ -400,8 +497,13 @@ final class AsyncRtSectionSnapshotPipeline {
         return new CompletedSnapshotBatch(result, sourceFlags, mutationGenerations);
     }
 
-    /** Worker failures return their exact producer generation to the render-thread owner. */
-    FailedSourceBatch drainFailuresForTarget(Set<SectionKey> target) {
+    /**
+     * Snapshots recoverable worker failures without retiring their ownership.
+     * The render-thread recovery owner must acknowledge only facts it actually
+     * requeued; otherwise a temporarily unavailable client chunk would silently
+     * lose its mutation generation.
+     */
+    FailedSourceBatch snapshotFailuresForTarget(Set<SectionKey> target) {
         if (failed.isEmpty()) {
             return FailedSourceBatch.empty();
         }
@@ -419,12 +521,25 @@ final class AsyncRtSectionSnapshotPipeline {
             if (!mutationSource && !retained.contains(key)) {
                 continue;
             }
-            if (failed.remove(key, failure)) {
-                latestTickets.remove(key, currentTicket);
-                result.put(key, failure);
-            }
+            result.put(key, failure);
         }
         return result.isEmpty() ? FailedSourceBatch.empty() : new FailedSourceBatch(result);
+    }
+
+    /** Retires exactly the failures whose recovery handoff has completed. */
+    void acknowledgeRecoveredFailures(FailedSourceBatch recovered) {
+        Objects.requireNonNull(recovered, "recovered");
+        for (Map.Entry<SectionKey, FailedSource> entry : recovered.failures().entrySet()) {
+            SectionKey key = entry.getKey();
+            FailedSource failure = entry.getValue();
+            SectionWorkTicket currentTicket = latestTickets.get(key);
+            if (currentTicket == null || currentTicket.stageGeneration() != failure.version()) {
+                continue;
+            }
+            if (failed.remove(key, failure)) {
+                latestTickets.remove(key, currentTicket);
+            }
+        }
     }
 
     void reset() {
@@ -479,7 +594,7 @@ final class AsyncRtSectionSnapshotPipeline {
         long mutationGeneration = ticket.producerGeneration();
         long start = System.nanoTime();
         try {
-            SectionVoxelSnapshot snapshot = extractor.extractCompiledSection(
+            SectionVoxelSnapshot snapshot = extractor.extract(
                     region,
                     SectionPos.of(key.x(), key.y(), key.z())
             );
@@ -620,6 +735,26 @@ final class AsyncRtSectionSnapshotPipeline {
         static FailedSourceBatch empty() {
             return new FailedSourceBatch(Map.of());
         }
+    }
+
+    record ResourceInvalidation(
+            int discardedQueuedTasks,
+            int discardedCompletedPayloads,
+            int preservedMutationGenerations,
+            int recoveryTickets
+    ) {
+        ResourceInvalidation {
+            if (discardedQueuedTasks < 0 || discardedCompletedPayloads < 0
+                    || preservedMutationGenerations < 0 || recoveryTickets < 0
+                    || preservedMutationGenerations != recoveryTickets) {
+                throw new IllegalArgumentException("resource invalidation counters are inconsistent");
+            }
+        }
+    }
+
+    @FunctionalInterface
+    interface SourceExtractor {
+        SectionVoxelSnapshot extract(BlockAndTintGetter region, SectionPos sectionPos);
     }
 
     private static final class SnapshotTask implements Runnable {

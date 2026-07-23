@@ -59,6 +59,22 @@ final class TerrainResidencyCoordinator {
         return true;
     }
 
+    /**
+     * Publishes an authoritative unload immediately when Minecraft removes a
+     * cached chunk. Waiting for the next camera-window scan leaves a real
+     * interval in which a renderer can legitimately retain terrain that the
+     * client cache has already retired.
+     */
+    synchronized Publication unloadedAndPublish(ChunkKey key) {
+        boolean changed = unloaded(key);
+        if (changed && initialized) {
+            publishPendingMembership(cameraChunk, radius);
+            pendingMembership.clear();
+            publishPending();
+        }
+        return pollPublication();
+    }
+
     synchronized boolean replaceChunkGeometry(ChunkKey chunkKey, Set<SectionKey> sectionKeys) {
         Objects.requireNonNull(chunkKey, "chunkKey");
         Set<SectionKey> immutableKeys = immutableChunkSections(chunkKey, sectionKeys);

@@ -11,6 +11,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialPass;
+import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractor;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAsset;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshAssetIdAllocator;
 import top.ceroxe.mcvulkanrt.renderer.DynamicMeshInstance;
@@ -25,6 +26,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Locks vanilla ModelPart hierarchy capture and shared-cube asset lifetime. */
 public final class VanillaModelRenderStateAdapterSelfTest {
@@ -45,6 +50,8 @@ public final class VanillaModelRenderStateAdapterSelfTest {
         projectsCrumblingDecalUvLikeVanilla();
         classifiesShaderDefinesWithoutRenderTypeNames();
         preservesExactVanillaBlendEquations();
+        retiresResourceIdentityCacheAtLifecycleBoundary();
+        rejectsLateResourceIdentityPublicationAfterReset();
         sustainsSharedCubeAnimationPressure();
         System.out.println("VanillaModelRenderStateAdapterSelfTest passed");
     }
@@ -66,6 +73,96 @@ public final class VanillaModelRenderStateAdapterSelfTest {
         requireNear(first.vertexPositions()[0], originalX,
                 "asset geometry must not alias mutable vanilla polygon arrays");
         cube.polygons[0] = original;
+    }
+
+    private static void retiresResourceIdentityCacheAtLifecycleBoundary() {
+        VanillaModelMaterialCache cache = new VanillaModelMaterialCache();
+        VanillaModelMaterialResolver.TextureKey key = new VanillaModelMaterialResolver.TextureKey(null, null);
+        AtomicInteger resolutions = new AtomicInteger();
+        VanillaModelMaterialCache.ResourceGeneration firstGeneration = cache.generation();
+
+        VanillaMaterialExtractor.RegisteredTexture first = cache.texture(
+                firstGeneration,
+                key,
+                () -> new VanillaMaterialExtractor.RegisteredTexture(resolutions.incrementAndGet(), false)
+        );
+        VanillaMaterialExtractor.RegisteredTexture retained = cache.texture(
+                firstGeneration,
+                key,
+                () -> new VanillaMaterialExtractor.RegisteredTexture(resolutions.incrementAndGet(), false)
+        );
+        require(first == retained && cache.summary().textureEntries() == 1,
+                "one resource identity must resolve once inside its active client generation");
+
+        cache.resetClientResources();
+        require(cache.summary().textureEntries() == 0 && cache.summary().materialEntries() == 0,
+                "reload/client teardown must release all RenderType and atlas identity references");
+        VanillaMaterialExtractor.RegisteredTexture replacement = cache.texture(
+                cache.generation(),
+                key,
+                () -> new VanillaMaterialExtractor.RegisteredTexture(resolutions.incrementAndGet(), false)
+        );
+        require(replacement != first && resolutions.get() == 2,
+                "a replacement resource generation must resolve independently after retirement");
+    }
+
+    private static void rejectsLateResourceIdentityPublicationAfterReset() {
+        VanillaModelMaterialCache cache = new VanillaModelMaterialCache();
+        VanillaModelMaterialResolver.TextureKey staleKey = new VanillaModelMaterialResolver.TextureKey(null, null);
+        CountDownLatch resolutionStarted = new CountDownLatch(1);
+        CountDownLatch allowResolution = new CountDownLatch(1);
+        AtomicReference<Throwable> workerFailure = new AtomicReference<>();
+        VanillaModelMaterialCache.ResourceGeneration staleGeneration = cache.generation();
+
+        Thread worker = Thread.ofPlatform().name("stale-model-material-cache-test").start(() -> {
+            try {
+                cache.texture(staleGeneration, staleKey, () -> {
+                    resolutionStarted.countDown();
+                    await(allowResolution, "stale material resolution was not released");
+                    return new VanillaMaterialExtractor.RegisteredTexture(71, false);
+                });
+            } catch (Throwable failure) {
+                workerFailure.set(failure);
+                resolutionStarted.countDown();
+            }
+        });
+
+        await(resolutionStarted, "material resolution did not reach its lock-free phase");
+        cache.resetClientResources();
+        allowResolution.countDown();
+        join(worker, "stale material resolution worker did not terminate");
+
+        require(workerFailure.get() == null,
+                "retired resource resolution may finish for its old caller, failure=" + workerFailure.get());
+        require(cache.summary().textureEntries() == 0,
+                "an old resource lease must not republish atlas identity after reset");
+
+        VanillaMaterialExtractor.RegisteredTexture current = cache.texture(
+                cache.generation(),
+                staleKey,
+                () -> new VanillaMaterialExtractor.RegisteredTexture(72, false)
+        );
+        require(current.textureId() == 72 && cache.summary().textureEntries() == 1,
+                "the new resource generation must remain independently publishable");
+    }
+
+    private static void await(CountDownLatch latch, String timeoutMessage) {
+        try {
+            require(latch.await(10L, TimeUnit.SECONDS), timeoutMessage);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("interrupted while awaiting test coordination", interrupted);
+        }
+    }
+
+    private static void join(Thread worker, String timeoutMessage) {
+        try {
+            worker.join(TimeUnit.SECONDS.toMillis(10L));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("interrupted while joining test worker", interrupted);
+        }
+        require(!worker.isAlive(), timeoutMessage);
     }
 
     private static void preservesHierarchyAndWorldCoordinates() {

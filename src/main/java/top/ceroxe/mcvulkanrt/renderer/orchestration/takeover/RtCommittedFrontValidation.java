@@ -22,6 +22,7 @@ record RtCommittedFrontValidation(
         long committedViewRevision,
         Set<SectionKey> invalidatedSections,
         long invalidationGeneration,
+        Set<SectionKey> blockingRemovedSections,
         PackedSectionMembership successorGeneration,
         PackedSectionMembership successorPresentation,
         PackedSectionMembership resolvedEmptySections,
@@ -35,16 +36,15 @@ record RtCommittedFrontValidation(
         float requiredCoverage,
         boolean allRequiredSectionsShared,
         Set<SectionKey> missingRequiredSections,
-        boolean removedCommittedSectionStillShared,
         boolean olderViewRevision,
         boolean successorComplete,
         boolean successorEligible
 ) {
     private static final RtCommittedFrontValidation UNAVAILABLE = new RtCommittedFrontValidation(
             PackedSectionMembership.empty(), -1L, false, Set.of(), -1L, Set.of(), Map.of(), Set.of(), -1L,
-            Set.of(), -1L, PackedSectionMembership.empty(), PackedSectionMembership.empty(),
+            Set.of(), -1L, Set.of(), PackedSectionMembership.empty(), PackedSectionMembership.empty(),
             PackedSectionMembership.empty(), false, -1L, -1L, Set.of(), Set.of(), Set.of(), 0.0F, 0.0F,
-            false, Set.of(), false, false, false, false
+            false, Set.of(), false, false, false
     );
 
     RtCommittedFrontValidation {
@@ -54,6 +54,7 @@ record RtCommittedFrontValidation(
         Objects.requireNonNull(sharedRevisions, "sharedRevisions");
         Objects.requireNonNull(committedSections, "committedSections");
         Objects.requireNonNull(invalidatedSections, "invalidatedSections");
+        Objects.requireNonNull(blockingRemovedSections, "blockingRemovedSections");
         Objects.requireNonNull(successorGeneration, "successorGeneration");
         Objects.requireNonNull(successorPresentation, "successorPresentation");
         Objects.requireNonNull(resolvedEmptySections, "resolvedEmptySections");

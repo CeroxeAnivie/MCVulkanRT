@@ -5,11 +5,9 @@ import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtTakeoverBridgeTel
 import top.ceroxe.mcvulkanrt.renderer.orchestration.takeover.RtSuccessorWorkLedger;
 import top.ceroxe.mcvulkanrt.renderer.RendererQueryPort.ForegroundReuseCoverage;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
-import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
-import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
-import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
+import top.ceroxe.mcvulkanrt.renderer.scene.RendererWorldPublication;
 
 import java.util.List;
 import java.util.Objects;
@@ -28,6 +26,7 @@ public final class RendererObservationFacade implements RendererFrameObservation
     }
 
     @Override public void onObservedLoadingScreenState(boolean value) { core.onObservedLoadingScreenState(value); }
+    @Override public void onWorldPublication(RendererWorldPublication publication) { core.onWorldPublication(publication); }
     @Override public void onObservedFrameStart(boolean value) { core.onObservedFrameStart(value); }
     @Override public void onObservedLoadingScreenHidden() { core.onObservedLoadingScreenHidden(); }
     @Override public void onObservedWorldChanged() { core.onObservedWorldChanged(); }
@@ -58,15 +57,6 @@ public final class RendererObservationFacade implements RendererFrameObservation
     @Override public void onObservedGameLevelRenderEnd() { core.telemetry().onGameLevelRenderEnd(); }
     @Override public void onObservedLevelRendererStart(boolean outline, boolean entities) { core.telemetry().onLevelRendererStart(outline, entities); }
     @Override public void onObservedLevelRendererTelemetryEnd() { core.telemetry().onLevelRendererEnd(); }
-    @Override public void onForegroundSectionSnapshotReplacements(List<ChunkSnapshot> snapshots, Set<SectionKey> keys) { core.sceneIngress().onForegroundSectionSnapshotReplacements(snapshots, keys); }
-    @Override public void onVisibleSectionKeys(Set<SectionKey> keys) { core.sceneIngress().onVisibleSectionKeys(keys); }
-    @Override public void onSectionDirtyWithNeighbors(int x, int y, int z) { core.sceneIngress().onSectionDirtyWithNeighbors(x, y, z); }
-    @Override public void onSectionRangeDirty(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) { core.sceneIngress().onSectionRangeDirty(minX, minY, minZ, maxX, maxY, maxZ); }
-    @Override public void onBlockMutation(int x, int y, int z, boolean changed) { core.sceneIngress().onBlockMutation(x, y, z, changed); }
-    @Override public void onBlockMutationSectionSnapshot(SectionVoxelSnapshot snapshot) { core.sceneIngress().onBlockMutationSectionSnapshot(snapshot); }
-    @Override public void onChunkPacketReplacement(int x, int z) { core.sceneIngress().onChunkPacketReplacement(x, z); }
-    @Override public void onChunkUnload(int x, int z) { core.sceneIngress().onChunkUnload(x, z); }
-    @Override public void onTerrainResidency(TerrainResidencySnapshot snapshot) { core.onObservedTerrainResidency(snapshot); }
     @Override public boolean tryReplaceLevelRender(RenderTarget target) { return core.tryReplaceLevelRender(target); }
     @Override public boolean presentDeferredMinecraftVulkanFrame(RenderTarget target) { return core.presentDeferredMinecraftVulkanFrame(target); }
     @Override public boolean retainRtOwnershipAfterBridgeFailure(RenderTarget target, String stage) { return core.retainRtOwnershipAfterBridgeFailure(target, stage); }
@@ -77,9 +67,9 @@ public final class RendererObservationFacade implements RendererFrameObservation
     @Override public Set<SectionKey> rtSourcePreparationSectionKeys() { return core.rtSourcePreparationSectionKeys(); }
     @Override public Set<SectionKey> bootstrapForegroundSectionKeys() { return core.bootstrapForegroundSectionKeys(); }
     @Override public RendererUpdateLoop.BacklogSnapshot rendererBacklogSnapshot() { return core.rendererBacklogSnapshot(); }
-    @Override public boolean hasResidentChunkSource(ChunkKey key) { return core.sceneIngress().hasResidentChunkSource(key); }
-    @Override public boolean hasResidentSectionSources(Set<SectionKey> keys) { return core.sceneIngress().hasResidentSectionSources(keys); }
-    @Override public Set<SectionKey> missingResidentSectionSources(Set<SectionKey> keys) { return core.sceneIngress().missingResidentSectionSources(keys); }
+    @Override public boolean hasResidentChunkSource(ChunkKey key) { return core.hasResidentChunkSource(key); }
+    @Override public boolean hasResidentSectionSources(Set<SectionKey> keys) { return core.hasResidentSectionSources(keys); }
+    @Override public Set<SectionKey> missingResidentSectionSources(Set<SectionKey> keys) { return core.missingResidentSectionSources(keys); }
     @Override public Set<SectionKey> missingReusableForegroundSections(Set<SectionKey> keys) { return core.missingReusableForegroundSections(keys); }
     @Override public ForegroundReuseCoverage foregroundReuseCoverage(Set<SectionKey> keys) {
         return switch (core.foregroundReuseCoverage(keys)) {

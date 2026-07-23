@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.PriorityQueue;
 import java.util.Set;
 
@@ -28,7 +29,7 @@ final class PendingSectionRefreshes<T> {
     private long nextMutationGeneration = 1L;
     private long cameraPriorityDrainFrames;
 
-    synchronized void enqueue(SectionKey key, T value, int sectionY, int sourceFlags) {
+    synchronized PendingSectionRefresh<T> enqueue(SectionKey key, T value, int sectionY, int sourceFlags) {
         if (key == null || value == null) {
             throw new IllegalArgumentException("pending section refresh requires key and value");
         }
@@ -41,13 +42,12 @@ final class PendingSectionRefreshes<T> {
         long mutationGeneration = (sourceFlags & SceneUpdateBatch.SOURCE_BLOCK_MUTATION) != 0
                 ? nextMutationGeneration()
                 : previous == null ? 0L : previous.mutationGeneration();
-        pendingSections.put(
-                key,
-                new PendingSectionRefresh<>(
-                        key, value, sectionY, mergedSourceFlags, sequence, mutationGeneration
-                )
+        PendingSectionRefresh<T> next = new PendingSectionRefresh<>(
+                key, value, sectionY, mergedSourceFlags, sequence, mutationGeneration
         );
+        pendingSections.put(key, next);
         keySnapshotDirty |= previous == null;
+        return next;
     }
 
     synchronized List<PendingSectionRefresh<T>> peek(int maxSections, RendererFrameState frameState) {
@@ -150,6 +150,19 @@ final class PendingSectionRefreshes<T> {
         PendingSectionRefresh<T> removed = pendingSections.remove(key);
         keySnapshotDirty |= removed != null;
         return removed;
+    }
+
+    /** Retires producer facts whose backing client-cache column no longer exists. */
+    synchronized int discardChunks(Set<top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey> chunkKeys) {
+        Objects.requireNonNull(chunkKeys, "chunkKeys");
+        if (chunkKeys.isEmpty() || pendingSections.isEmpty()) {
+            return 0;
+        }
+        int before = pendingSections.size();
+        pendingSections.entrySet().removeIf(entry -> chunkKeys.contains(entry.getKey().chunkKey()));
+        int discarded = before - pendingSections.size();
+        keySnapshotDirty |= discarded != 0;
+        return discarded;
     }
 
     synchronized boolean hasPending() {

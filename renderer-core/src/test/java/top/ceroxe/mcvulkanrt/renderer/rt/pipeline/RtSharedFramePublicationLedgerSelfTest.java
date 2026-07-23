@@ -12,6 +12,7 @@ public final class RtSharedFramePublicationLedgerSelfTest {
     public static void main(String[] args) {
         completionRetainsPublishedSlotsButExposesSupersededSlot();
         exportReservationReleasesOnlyUnretainedPreviousExport();
+        presentedFrontCanBeReservedAfterNewCompletion();
         acknowledgementPromotesOnlyTheCurrentCompletedSceneProof();
         System.out.println("RtSharedFramePublicationLedgerSelfTest passed");
     }
@@ -60,6 +61,21 @@ public final class RtSharedFramePublicationLedgerSelfTest {
         ledger.acknowledge(retired, 6L);
         require(!ledger.presentedState().available(),
                 "a retired slot without the current completion proof must not publish stale scene coverage");
+    }
+
+    private static void presentedFrontCanBeReservedAfterNewCompletion() {
+        RtSharedFramePublicationLedger<Object> ledger = new RtSharedFramePublicationLedger<>();
+        Object presented = new Object();
+        Object successor = new Object();
+        ledger.complete(presented, state(11L));
+        ledger.acknowledge(presented, 11L);
+        ledger.complete(successor, state(12L));
+
+        RtSharedFramePublicationLedger.ExportReservation<Object> reservation = ledger.reserveExport(presented);
+        require(reservation.exported() == presented,
+                "the acknowledged front must remain exportable while a successor is incomplete");
+        require(ledger.retainsForPublication(presented),
+                "reserving the acknowledged front must retain its image lifetime");
     }
 
     private static RtCore.SharedFrameState state(long sequence) {

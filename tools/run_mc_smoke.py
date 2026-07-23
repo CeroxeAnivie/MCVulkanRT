@@ -159,6 +159,8 @@ class RuntimeAudit:
         game_dir: Path,
         interval_seconds: float,
         enabled: bool,
+        memory_audit: bool,
+        heap_dump_path: Path | None,
     ) -> None:
         self.pid = pid
         self.command = command
@@ -166,9 +168,14 @@ class RuntimeAudit:
         self.game_dir = game_dir
         self.interval_seconds = max(1.0, interval_seconds)
         self.enabled = enabled
+        self.memory_audit = memory_audit
+        self.heap_dump_path = heap_dump_path
         self.next_sample_at = 0.0
         self.samples: list[str] = []
         self.static_lines: list[str] = []
+        self._final_memory_lines: list[str] | None = None
+        self._final_memory_commands: tuple[subprocess.CompletedProcess[str], subprocess.CompletedProcess[str]] | None = None
+        self._heap_dump_result: str | None = None
         if enabled:
             self.static_lines = self._static_lines()
 
@@ -193,7 +200,90 @@ class RuntimeAudit:
     def summary_lines(self) -> list[str]:
         if not self.enabled:
             return []
-        return [*self.static_lines, *self.samples]
+        return [*self.static_lines, *self.samples, *self.final_memory_report()]
+
+    def final_memory_report(self) -> list[str]:
+        """Takes one explicit live-object snapshot after the bounded observation window."""
+        if not self.enabled or not self.memory_audit:
+            return []
+        if self._final_memory_lines is not None:
+            return self._final_memory_lines
+        if not process_exists(self.pid):
+            self._final_memory_lines = ["memory_audit=unavailable reason=process_exited"]
+            return self._final_memory_lines
+        jcmd = self.java_exe.with_name("jcmd.exe" if sys.platform == "win32" else "jcmd")
+        histogram = run_jcmd([str(jcmd), str(self.pid), "GC.class_histogram"])
+        native_memory = run_jcmd([str(jcmd), str(self.pid), "VM.native_memory", "summary"])
+        self._final_memory_commands = (histogram, native_memory)
+        self._final_memory_lines = [
+            "memory_audit_class_histogram=" + compact_jcmd_output(histogram, 48_000),
+            "memory_audit_native_summary=" + compact_jcmd_output(native_memory, 16_000),
+        ]
+        return self._final_memory_lines
+
+    def write_memory_audit(self, output_path: Path | None) -> Path | None:
+        """Persists raw JVM evidence outside the verbose smoke console output.
+
+        The harness can emit thousands of Minecraft log lines, so console output is not a
+        reliable evidence store.  This method deliberately records only bounded process
+        samples plus the two terminal jcmd responses; it never retains renderer objects.
+        """
+        if not self.enabled or not self.memory_audit:
+            return None
+        self.final_memory_report()
+        self.capture_heap_dump()
+        target = output_path or Path(tempfile.gettempdir()) / f"mcvulkanrt-memory-audit-{self.pid}.txt"
+        target = target.expanduser().resolve()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        lines = [
+            "MCVulkanRT memory audit",
+            f"capturedUtc={time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}",
+            *self.static_lines,
+            *self.samples,
+            f"heapDump={self._heap_dump_result or 'not_requested'}",
+            "--- GC.class_histogram ---",
+        ]
+        if self._final_memory_commands is None:
+            lines.append("unavailable reason=process_exited_before_final_capture")
+        else:
+            histogram, native_memory = self._final_memory_commands
+            lines.extend(raw_jcmd_output(histogram))
+            lines.append("--- VM.native_memory summary ---")
+            lines.extend(raw_jcmd_output(native_memory))
+        temporary = target.with_name(f".{target.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+        try:
+            temporary.write_text("\n".join(lines) + "\n", encoding="utf-8", errors="replace")
+            os.replace(temporary, target)
+        finally:
+            if temporary.exists():
+                temporary.unlink()
+        return target
+
+    def capture_heap_dump(self) -> None:
+        """Creates an explicit opt-in HPROF only while the observed JVM is alive.
+
+        Histograms prove retained population but cannot prove a GC-root path. A
+        heap dump is intentionally opt-in because it can be several GiB and
+        pauses the client; it is reserved for ownership investigations.
+        """
+        if self.heap_dump_path is None or self._heap_dump_result is not None:
+            return
+        if not process_exists(self.pid):
+            self._heap_dump_result = "unavailable reason=process_exited"
+            return
+        target = self.heap_dump_path.expanduser().resolve()
+        if target.exists():
+            self._heap_dump_result = f"failed reason=target_exists path={target}"
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        jcmd = self.java_exe.with_name("jcmd.exe" if sys.platform == "win32" else "jcmd")
+        completed = run_jcmd(
+                [str(jcmd), str(self.pid), "GC.heap_dump", str(target)], timeout_seconds=180.0
+        )
+        if completed.returncode == 0 and target.is_file() and target.stat().st_size > 0:
+            self._heap_dump_result = f"ready path={target} bytes={target.stat().st_size}"
+            return
+        self._heap_dump_result = "failed reason=" + compact_jcmd_output(completed, 2_000)
 
     def _static_lines(self) -> list[str]:
         return [
@@ -223,13 +313,18 @@ class RuntimeAudit:
         if not handle:
             return "process_sample=unavailable reason=open_process_failed"
         try:
+            fragments = [
+                f"pid={self.pid}",
+                f"image={query_process_image_name(handle)}",
+                memory_fragment(handle),
+                modules_fragment(handle),
+            ]
+            if self.memory_audit:
+                jcmd = self.java_exe.with_name("jcmd.exe" if sys.platform == "win32" else "jcmd")
+                heap = run_jcmd([str(jcmd), str(self.pid), "GC.heap_info"])
+                fragments.append("heap=" + compact_jcmd_output(heap, 2_000))
             return "process_sample{" + ", ".join(
-                [
-                    f"pid={self.pid}",
-                    f"image={query_process_image_name(handle)}",
-                    memory_fragment(handle),
-                    modules_fragment(handle),
-                ]
+                fragments
             ) + "}"
         finally:
             ctypes.windll.kernel32.CloseHandle(handle)
@@ -480,6 +575,8 @@ def main() -> int:
         fail("--disable-render-replacement and --enable-render-replacement are mutually exclusive")
     if args.disable_render_replacement and args.require_render_replacement:
         fail("--disable-render-replacement and --require-render-replacement are mutually exclusive")
+    if args.memory_audit_heap_dump is not None and not args.memory_audit:
+        fail("--memory-audit-heap-dump requires --memory-audit")
     if args.observation_only and args.require_sustained_visual_stability:
         fail("--observation-only cannot prove --require-sustained-visual-stability")
     if args.observation_only and args.detach_after_markers:
@@ -679,6 +776,7 @@ def main() -> int:
         str(java_exe),
         "-Dfile.encoding=UTF-8",
         "-Dmcvulkanrt.disableVulkanRtCapabilityProbe=false",
+        *(["-XX:NativeMemoryTracking=summary"] if args.memory_audit else []),
         *(
             [
                 "-Dmcvulkanrt.telemetry.pipelineStatusSlowFrameInterval=1000",
@@ -754,6 +852,7 @@ def main() -> int:
             if args.require_smoke_screenshot
             else []
         ),
+        *(["-Dmcvulkanrt.smokeMutation.enabled=true"] if args.smoke_block_mutation else []),
         *(
             [
                 "-Dmcvulkanrt.smokeAutoWorld.enabled=true",
@@ -883,6 +982,9 @@ def main() -> int:
             terminate_launched_client=args.terminate_launched_client,
             runtime_audit_enabled=args.runtime_audit_enabled,
             runtime_audit_interval=args.runtime_audit_interval,
+            memory_audit=args.memory_audit,
+            memory_audit_output=args.memory_audit_output,
+            memory_audit_heap_dump=args.memory_audit_heap_dump,
             smoke_screenshot_path=smoke_screenshot_path,
             expected_screenshot_width=smoke_override_width,
             expected_screenshot_height=smoke_override_height,
@@ -1124,6 +1226,11 @@ def parse_args() -> argparse.Namespace:
         help="Minimum wall-clock spacing between moving-camera framebuffer samples.",
     )
     parser.add_argument(
+        "--smoke-block-mutation",
+        action="store_true",
+        help="Perform one managed remove/restore ClientLevel block mutation for lifecycle smoke evidence.",
+    )
+    parser.add_argument(
         "--smoke-dynamic-view",
         action=argparse.BooleanOptionalAction,
         default=False,
@@ -1248,10 +1355,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--rt-frame-resource-ring-size",
         type=int,
-        default=12,
+        default=0,
         help=(
-            "RT output frame-slot ring passed to the client smoke run. 12 matches the GPU-shared "
-            "render-replacement default; use 0 to let the engine choose."
+            "RT output frame-slot ring passed to the client smoke run. The GPU-shared engine "
+            "default is 6; use 0 (the harness default) to follow the engine policy."
         ),
     )
     parser.add_argument(
@@ -1307,6 +1414,32 @@ def parse_args() -> argparse.Namespace:
         type=float,
         default=5.0,
         help="Seconds between read-only runtime audit samples while the smoke client is alive.",
+    )
+    parser.add_argument(
+        "--memory-audit",
+        action="store_true",
+        help=(
+            "Diagnostic-only: enable JVM native-memory tracking, sample GC.heap_info during the run, and "
+            "capture one final live-object/native-memory report before the harness closes its client."
+        ),
+    )
+    parser.add_argument(
+        "--memory-audit-output",
+        type=Path,
+        default=None,
+        help=(
+            "Optional UTF-8 report path for the raw memory audit. The harness writes atomically before "
+            "terminating its client, so terminal truncation cannot discard the decisive evidence."
+        ),
+    )
+    parser.add_argument(
+        "--memory-audit-heap-dump",
+        type=Path,
+        default=None,
+        help=(
+            "Explicit diagnostic-only HPROF destination. Use only for GC-root analysis: the dump may be "
+            "several GiB and pauses the client before the harness terminates it."
+        ),
     )
     parser.add_argument(
         "--require-sustained-visual-stability",
@@ -1770,6 +1903,9 @@ def run_and_watch(
     terminate_launched_client: bool,
     runtime_audit_enabled: bool,
     runtime_audit_interval: float,
+    memory_audit: bool,
+    memory_audit_output: Path | None,
+    memory_audit_heap_dump: Path | None,
     smoke_screenshot_path: Path | None,
     expected_screenshot_width: int,
     expected_screenshot_height: int,
@@ -1837,6 +1973,9 @@ def run_and_watch(
             terminate_launched_client=terminate_launched_client,
             runtime_audit_enabled=runtime_audit_enabled,
             runtime_audit_interval=runtime_audit_interval,
+            memory_audit=memory_audit,
+            memory_audit_output=memory_audit_output,
+            memory_audit_heap_dump=memory_audit_heap_dump,
             smoke_screenshot_path=smoke_screenshot_path,
             expected_screenshot_width=expected_screenshot_width,
             expected_screenshot_height=expected_screenshot_height,
@@ -1876,6 +2015,9 @@ def watch_process(
     terminate_launched_client: bool,
     runtime_audit_enabled: bool,
     runtime_audit_interval: float,
+    memory_audit: bool,
+    memory_audit_output: Path | None,
+    memory_audit_heap_dump: Path | None,
     smoke_screenshot_path: Path | None,
     expected_screenshot_width: int,
     expected_screenshot_height: int,
@@ -1911,12 +2053,15 @@ def watch_process(
         game_dir=log_path.parent.parent,
         interval_seconds=runtime_audit_interval,
         enabled=runtime_audit_enabled,
+        memory_audit=memory_audit,
+        heap_dump_path=memory_audit_heap_dump,
     )
     # The recording starts during JVM bootstrap, before Minecraft loads mods
     # or initializes the renderer. Attaching after launch loses precisely the
     # startup and RT-warmup evidence a smoke failure needs.
     jfr_started = True
     jfr_error = ""
+    memory_audit_artifact: Path | None = None
     print("jfr_start_mode=vmStartup")
     print(f"jfr_recording_name={jfr_name}")
     print(f"jfr_path={jfr_path}")
@@ -1974,6 +2119,19 @@ def watch_process(
     def print_smoke_failures(reasons: list[tuple[str, str]]) -> None:
         for label, reason in reasons:
             print(f"{label}={reason}")
+
+    def persist_memory_audit() -> None:
+        nonlocal memory_audit_artifact
+        if memory_audit_artifact is not None:
+            return
+        try:
+            artifact = runtime_audit.write_memory_audit(memory_audit_output)
+        except OSError as ex:
+            print(f"memory_audit_artifact=failed reason={type(ex).__name__}:{ex}", file=sys.stderr)
+            return
+        if artifact is not None:
+            memory_audit_artifact = artifact
+            print(f"memory_audit_artifact={artifact}")
 
     try:
         while time.time() < deadline:
@@ -2083,6 +2241,11 @@ def watch_process(
             return 0
         if jfr_started:
             dump_jfr_recording(java_exe, process.pid, jfr_name, jfr_path)
+        # The histogram must run while the harness still owns a live JVM. Calling it from
+        # print_result after finish_launched_process() silently converts the most valuable
+        # diagnostic into "process_exited" on every successful bounded smoke.
+        runtime_audit.final_memory_report()
+        persist_memory_audit()
         return_code, terminated_by_harness = finish_launched_process(process, terminate_launched_client)
         failure_reasons = smoke_failure_reasons(log_text)
         print_smoke_failures(failure_reasons)
@@ -2102,6 +2265,10 @@ def watch_process(
         )
         return 0 if harness_success else 1
     finally:
+        # Early exits (failed startup, detach, or observation-only) still need the same
+        # durable report while their JVM is alive. The normal deadline path has already
+        # persisted it above, so this is intentionally idempotent.
+        persist_memory_audit()
         if jfr_started:
             if process.poll() is None:
                 dump_jfr_recording(java_exe, process.pid, jfr_name, jfr_path)
@@ -3208,7 +3375,9 @@ def stop_jfr_recording(java_exe: Path, pid: int, recording_name: str) -> None:
         )
 
 
-def run_jcmd(command: list[str]) -> subprocess.CompletedProcess[str]:
+def run_jcmd(command: list[str], *, timeout_seconds: float = 15.0) -> subprocess.CompletedProcess[str]:
+    if not math.isfinite(timeout_seconds) or timeout_seconds <= 0.0:
+        raise ValueError("jcmd timeout must be finite and positive")
     try:
         return subprocess.run(
             command,
@@ -3216,7 +3385,7 @@ def run_jcmd(command: list[str]) -> subprocess.CompletedProcess[str]:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=15.0,
+            timeout=timeout_seconds,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.SubprocessError) as ex:
@@ -3261,6 +3430,32 @@ def jcmd_output(completed: subprocess.CompletedProcess[str]) -> str:
         for part in (completed.stdout, completed.stderr)
         if part and part.strip()
     )
+
+
+def raw_jcmd_output(completed: subprocess.CompletedProcess[str]) -> list[str]:
+    """Keeps the artifact machine-readable without discarding the command's full evidence."""
+    lines = [f"exitCode={completed.returncode}"]
+    if completed.stdout:
+        lines.append("stdout:")
+        lines.extend(completed.stdout.rstrip("\r\n").splitlines() or ["<empty>"])
+    else:
+        lines.append("stdout:<empty>")
+    if completed.stderr:
+        lines.append("stderr:")
+        lines.extend(completed.stderr.rstrip("\r\n").splitlines() or ["<empty>"])
+    return lines
+
+
+def compact_jcmd_output(completed: subprocess.CompletedProcess[str], limit: int) -> str:
+    """Keeps diagnostics bounded even when a histogram has thousands of rows."""
+    if limit <= 0:
+        raise ValueError("jcmd output limit must be positive")
+    output = jcmd_output(completed)
+    if not output:
+        output = f"exit={completed.returncode},empty"
+    if len(output) <= limit:
+        return output
+    return output[:limit] + f" ...truncated={len(output) - limit}"
 
 
 def process_exists(pid: int) -> bool:

@@ -30,6 +30,7 @@ public final class VanillaMaterialExtractorSelfTest {
         rejectsMalformedUvReorderInputs();
         preservesThreeStateChunkRenderLayers();
         cropsEveryAnimatedMipFromTheSameFrame();
+        rejectsInvalidTexturePixelWindows();
         mapsVanillaTextureMetadataToSamplerContract();
         keysModelSelectionsByOrderedPartIdentity();
         boundsVariantCacheWithEntryEviction();
@@ -38,6 +39,7 @@ public final class VanillaMaterialExtractorSelfTest {
         preservesDifferentPositionSeeds();
         invalidatesPositionSelectionOnReload();
         preventsStaleWorkerPublicationAfterReload();
+        preventsRetiredModelGenerationFromRetakingOwnership();
         boundsPositionSelectionPublication();
         resolvesConcurrentPositionMissOnce();
         sustainsMillionPositionSectionPublicationWithoutThrash();
@@ -55,7 +57,7 @@ public final class VanillaMaterialExtractorSelfTest {
                 {0xff00_0011, 0xff00_0012, 0xff00_0013, 0xff00_0014},
                 {0xff00_0015}
         };
-        int[][] frame = VanillaMaterialExtractor.copyFrameMipPixels(
+        int[][] frame = VanillaTexturePixels.copyFrameMipRgba8(
                 new int[]{4, 2, 1}, new int[]{4, 2, 1}, source,
                 2, 2, 3, 2
         );
@@ -65,6 +67,20 @@ public final class VanillaMaterialExtractorSelfTest {
                         && java.util.Arrays.equals(frame[1], new int[]{0xff14_0000})
                         && java.util.Arrays.equals(frame[2], new int[]{0xff15_0000}),
                 "animated sprite mip crop must apply Minecraft's shifted frame origin at every level");
+    }
+
+    private static void rejectsInvalidTexturePixelWindows() {
+        expectFailure(() -> VanillaTexturePixels.copyFrameRgba8(
+                new int[4], 2, 2, 1, 1, -1, 2
+        ));
+        expectFailure(() -> VanillaTexturePixels.copyFrameMipRgba8(
+                new int[]{2}, new int[]{2}, new int[][]{new int[3]},
+                1, 1, 0, 2
+        ));
+        expectFailure(() -> VanillaTexturePixels.copyFrameMipRgba8(
+                new int[]{2}, new int[]{2}, new int[][]{new int[4]},
+                1, 1, 4, 2
+        ));
     }
 
     private static void mapsVanillaTextureMetadataToSamplerContract() {
@@ -141,6 +157,29 @@ public final class VanillaMaterialExtractorSelfTest {
                 "an old worker must not publish its model into the new generation page");
         require(cache.stats().staleGenerationBypasses() == 1L,
                 "stale worker completion must be visible only as an aggregate bypass counter");
+    }
+
+    private static void preventsRetiredModelGenerationFromRetakingOwnership() {
+        VanillaMaterialGenerationOwner owner = new VanillaMaterialGenerationOwner();
+        Object oldModels = new Object();
+        Object currentModels = new Object();
+
+        long oldObservation = owner.snapshotEpoch();
+        VanillaMaterialGenerationOwner.Acquisition old = owner.acquire(oldObservation, oldModels);
+        require(old.transitioned() && owner.isCurrent(old.lease()),
+                "the first baked-model set must acquire the active resource generation");
+
+        owner.invalidate();
+        VanillaMaterialGenerationOwner.Acquisition current =
+                owner.acquire(owner.snapshotEpoch(), currentModels);
+        require(current.transitioned() && owner.isCurrent(current.lease()),
+                "the post-reload baked-model set must acquire a fresh generation");
+
+        VanillaMaterialGenerationOwner.Acquisition lateOld = owner.acquire(oldObservation, oldModels);
+        require(!lateOld.transitioned() && !lateOld.lease().current(),
+                "a worker observed before reload must not transition ownership after the new set is active");
+        require(owner.isCurrent(current.lease()) && !owner.isCurrent(old.lease()),
+                "late old work must not displace or invalidate the current baked-model generation");
     }
 
     private static void boundsPositionSelectionPublication() {
@@ -319,7 +358,7 @@ public final class VanillaMaterialExtractorSelfTest {
         int uv2 = RtTextureCatalog.packUv16(1.0F, 1.0F);
         int uv3 = RtTextureCatalog.packUv16(0.0F, 1.0F);
 
-        int[] ordered = VanillaMaterialExtractor.reorderFaceUvsForGeneratedVertices(
+        int[] ordered = VanillaQuadGeometry.reorderFaceUvsForGeneratedVertices(
                 FaceDirection.POSITIVE_Z,
                 new float[]{
                         1.0F, 1.0F, 1.0F,
@@ -435,7 +474,7 @@ public final class VanillaMaterialExtractorSelfTest {
         int uv2 = RtTextureCatalog.packUv16(1.0F, 1.0F);
         int uv3 = RtTextureCatalog.packUv16(0.0F, 1.0F);
 
-        int[] ordered = VanillaMaterialExtractor.reorderFaceUvsForGeneratedVertices(
+        int[] ordered = VanillaQuadGeometry.reorderFaceUvsForGeneratedVertices(
                 FaceDirection.NEGATIVE_X,
                 new float[]{
                         0.0F, 16.0F, 0.0F,
@@ -454,7 +493,7 @@ public final class VanillaMaterialExtractorSelfTest {
 
     private static void rejectsMalformedUvReorderInputs() {
         require(
-                expectFailure(() -> VanillaMaterialExtractor.reorderFaceUvsForGeneratedVertices(
+                expectFailure(() -> VanillaQuadGeometry.reorderFaceUvsForGeneratedVertices(
                         FaceDirection.POSITIVE_Y,
                         new float[9],
                         new int[4]
@@ -462,7 +501,7 @@ public final class VanillaMaterialExtractorSelfTest {
                 "malformed quad positions should be rejected"
         );
         require(
-                expectFailure(() -> VanillaMaterialExtractor.reorderFaceUvsForGeneratedVertices(
+                expectFailure(() -> VanillaQuadGeometry.reorderFaceUvsForGeneratedVertices(
                         FaceDirection.POSITIVE_Y,
                         new float[12],
                         new int[3]

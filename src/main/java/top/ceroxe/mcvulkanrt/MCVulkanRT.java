@@ -5,8 +5,7 @@ import net.fabricmc.api.ModInitializer;
 import net.fabricmc.loader.api.FabricLoader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import top.ceroxe.mcvulkanrt.bridge.MinecraftBridge;
-import top.ceroxe.mcvulkanrt.bridge.RendererClientLifecycle;
+import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractor;
 import top.ceroxe.mcvulkanrt.diagnostics.HookSignatureAudit;
 import top.ceroxe.mcvulkanrt.diagnostics.HookSignatureReport;
 import top.ceroxe.mcvulkanrt.diagnostics.RuntimeProbe;
@@ -51,7 +50,6 @@ public final class MCVulkanRT implements ModInitializer, ClientModInitializer {
     private static final RendererObservationFacade OBSERVATIONS = new RendererObservationFacade(RENDERER);
     private static final String BUILD_IDENTITY = loadBuildIdentity();
     private static final AtomicBoolean CLIENT_SHUTDOWN = new AtomicBoolean();
-    private static MinecraftBridge BRIDGE;
 
     @Override
     public void onInitialize() {
@@ -59,11 +57,14 @@ public final class MCVulkanRT implements ModInitializer, ClientModInitializer {
         Path configDir = FabricLoader.getInstance().getConfigDir().resolve(MOD_ID);
         RuntimeProbe probe = RuntimeProbe.capture();
         HookSignatureReport hookSignatures = HookSignatureAudit.capture();
-        MinecraftBridge bridge = new MinecraftBridge(configDir, probe);
-        BRIDGE = bridge;
-        RendererClientLifecycle.install(bridge);
-
-        RENDERER.bootstrap(bridge);
+        /*
+         * The bridge owns Minecraft fact extraction only.  RendererCore is the
+         * sole scene/device owner; constructing a second RayTracingRenderer here
+         * created an independent scene clock that could not be ordered against
+         * the production Vulkan RT world.
+         */
+        VanillaMaterialExtractor.install();
+        RENDERER.bootstrap();
         LOGGER.info("{} 已进入 discovery mode: {}", MOD_ID, probe.summary());
         if (hookSignatures.allPresent()) {
             LOGGER.info("{} hook signature audit passed: {}", MOD_ID, hookSignatures.summary());
@@ -115,14 +116,9 @@ public final class MCVulkanRT implements ModInitializer, ClientModInitializer {
      * hooks harmless while preserving Minecraft's own shutdown if RT cleanup
      * encounters an isolated failure.
      */
-    public static void shutdownClient() {
+    public static void closeRendererClientResources() {
         if (!CLIENT_SHUTDOWN.compareAndSet(false, true)) {
             return;
-        }
-        try {
-            RendererClientLifecycle.resetClient();
-        } catch (RuntimeException | LinkageError exception) {
-            LOGGER.error("failed to reset renderer client lifecycle during shutdown", exception);
         }
         try {
             try {
