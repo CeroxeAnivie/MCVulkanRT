@@ -122,6 +122,38 @@ tasks.register('sceneDatabaseSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabaseSelfTest'
 }
 
+tasks.register('mcWorldLedgerSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies the CFR-derived cross-frame Minecraft world reducer and compile-ticket identity.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.minecraft.world.McWorldLedgerSelfTest'
+}
+
+tasks.register('mcCompileCompletionMailboxSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies bounded MPSC compile completion transport and explicit overflow recovery.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.minecraft.world.McCompileCompletionMailboxSelfTest'
+}
+
+tasks.register('mcCompileCompletionCoordinatorSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies payload retention, typed admission, and exact publication retry semantics.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.minecraft.world.McCompileCompletionCoordinatorSelfTest'
+}
+
+tasks.register('mcTerrainMembershipReducerSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies CFR chunk/section membership facts converge through one world authority.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.minecraft.terrain.McTerrainMembershipReducerSelfTest'
+}
+
 tasks.register('minecraftWorldPublicationCoordinatorSelfTest', JavaExec) {
     group = 'verification'
     description = 'Verifies versioned Minecraft world publication without Minecraft or Vulkan smoke runtime.'

@@ -3,6 +3,8 @@
   "minVersion": "0.8",
   "package": "top.ceroxe.mcvulkanrt.mixin",
   "client": [
+    "MinecraftLifecycleMixin",
+    "LevelExtractorMembershipMixin",
     "RenderSystemFenceTaskMixin",
     "GpuSurfacePresentModeMixin",
     "VulkanBackendMixin",
