@@ -194,6 +194,22 @@ tasks.register('mcSectionCompileExecutorSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.minecraft.terrain.snapshot.McSectionCompileExecutorSelfTest'
 }
 
+tasks.register('mcRendererWorldPublisherSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies atomic MC lease projection, retry, and renderer acknowledgement.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.minecraft.publication.McRendererWorldPublisherSelfTest'
+}
+
+tasks.register('mcTerrainCompilePipelineSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies bounded CFR terrain orchestration and world-generation isolation.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.minecraft.terrain.snapshot.McTerrainCompilePipelineSelfTest'
+}
+
 tasks.register('minecraftWorldPublicationCoordinatorSelfTest', JavaExec) {
     group = 'verification'
     description = 'Verifies versioned Minecraft world publication without Minecraft or Vulkan smoke runtime.'
