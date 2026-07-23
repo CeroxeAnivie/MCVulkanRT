@@ -54,6 +54,24 @@ public final class McTerrainResyncOwner {
         return McTerrainResyncOffer.TRACKED;
     }
 
+    /**
+     * Escalates immediately when exact coordinates were already lost by a bounded transport.
+     * Existing exact causes are folded into the full-resync evidence before coordinates clear.
+     */
+    public McTerrainResyncOffer requestFull(McTerrainResyncCause cause) {
+        requireOwnerThread();
+        int causeBit = Objects.requireNonNull(cause, "cause").bit();
+        if (!fullResync) {
+            for (int retainedCauseMask : exact.values()) {
+                fullResyncCauseMask |= retainedCauseMask;
+            }
+            exact.clear();
+            fullResync = true;
+        }
+        fullResyncCauseMask |= causeBit;
+        return McTerrainResyncOffer.FULL_RESYNC_REQUIRED;
+    }
+
     public McTerrainResyncBatch drain() {
         requireOwnerThread();
         McTerrainResyncBatch batch = new McTerrainResyncBatch(fullResync, fullResyncCauseMask, exact);

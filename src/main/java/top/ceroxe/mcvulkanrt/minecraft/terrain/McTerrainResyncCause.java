@@ -6,7 +6,8 @@ public enum McTerrainResyncCause {
     BACKLOG_REJECTION(1 << 1),
     COMPLETION_MAILBOX_OVERFLOW(1 << 2),
     TRACKING_INVARIANT(1 << 3),
-    ORACLE_CORRECTION(1 << 4);
+    ORACLE_CORRECTION(1 << 4),
+    WORKER_FAILURE(1 << 5);
 
     private final int bit;
 

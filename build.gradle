@@ -186,6 +186,14 @@ tasks.register('mcSectionSnapshotAssemblerSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.minecraft.terrain.snapshot.McSectionSnapshotAssemblerSelfTest'
 }
 
+tasks.register('mcSectionCompileExecutorSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies fixed worker ownership, typed failure transport, and full-resync escalation.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.minecraft.terrain.snapshot.McSectionCompileExecutorSelfTest'
+}
+
 tasks.register('minecraftWorldPublicationCoordinatorSelfTest', JavaExec) {
     group = 'verification'
     description = 'Verifies versioned Minecraft world publication without Minecraft or Vulkan smoke runtime.'
