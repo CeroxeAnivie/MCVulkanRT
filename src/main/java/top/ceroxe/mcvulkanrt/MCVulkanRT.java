@@ -5,7 +5,6 @@ import net.fabricmc.api.ModInitializer;
 import net.fabricmc.loader.api.FabricLoader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import top.ceroxe.mcvulkanrt.bridge.material.VanillaMaterialExtractor;
 import top.ceroxe.mcvulkanrt.diagnostics.HookSignatureAudit;
 import top.ceroxe.mcvulkanrt.diagnostics.HookSignatureReport;
 import top.ceroxe.mcvulkanrt.diagnostics.RuntimeProbe;
@@ -63,7 +62,6 @@ public final class MCVulkanRT implements ModInitializer, ClientModInitializer {
          * created an independent scene clock that could not be ordered against
          * the production Vulkan RT world.
          */
-        VanillaMaterialExtractor.install();
         RENDERER.bootstrap();
         LOGGER.info("{} 已进入 discovery mode: {}", MOD_ID, probe.summary());
         if (hookSignatures.allPresent()) {
