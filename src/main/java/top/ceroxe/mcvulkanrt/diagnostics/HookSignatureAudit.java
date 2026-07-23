@@ -49,6 +49,13 @@ public final class HookSignatureAudit {
                     "void"
             ),
             TargetMethod.of(
+                    "Minecraft completed outer-frame timing boundary",
+                    "net.minecraft.client.Minecraft",
+                    "renderFrame",
+                    "void",
+                    "boolean"
+            ),
+            TargetMethod.of(
                     "Minecraft GUI diagnostics extraction boundary",
                     "net.minecraft.client.gui.Gui",
                     "extractRenderState",
