@@ -62,6 +62,52 @@ public final class McBridgeJfr {
         event.commit();
     }
 
+    public static void recordCompileFailure(
+            McSectionCompileTicket ticket,
+            long completedNanos,
+            int failureKind,
+            int snapshotStage,
+            int blockX,
+            int blockY,
+            int blockZ,
+            String exceptionClass,
+            String message,
+            int failureMailboxSize,
+            int failureMailboxCapacity
+    ) {
+        Objects.requireNonNull(ticket, "ticket");
+        WorkerFailureEvent event = new WorkerFailureEvent();
+        if (!event.isEnabled()) {
+            return;
+        }
+        McSectionRevision revision = ticket.sectionRevision();
+        event.worldEpoch = ticket.worldVersion().worldEpoch();
+        event.resourceEpoch = ticket.worldVersion().resourceEpoch();
+        event.sectionX = revision.sectionKey().x();
+        event.sectionY = revision.sectionKey().y();
+        event.sectionZ = revision.sectionKey().z();
+        event.incarnation = revision.incarnation();
+        event.sourceRevision = revision.sourceRevision();
+        event.materialRevision = revision.materialRevision();
+        event.lightRevision = revision.lightRevision();
+        event.requestSequence = ticket.requestSequence();
+        event.requestedNanos = ticket.requestedNanos();
+        event.completedNanos = completedNanos;
+        event.elapsedNanos = elapsed(ticket.requestedNanos(), completedNanos);
+        event.dirtyReasonMask = ticket.dirtyReasonMask();
+        event.compileLane = ticket.lane().ordinal();
+        event.failureKind = failureKind;
+        event.snapshotStage = snapshotStage;
+        event.blockX = blockX;
+        event.blockY = blockY;
+        event.blockZ = blockZ;
+        event.exceptionClass = Objects.requireNonNull(exceptionClass, "exceptionClass");
+        event.message = Objects.requireNonNull(message, "message");
+        event.failureMailboxSize = failureMailboxSize;
+        event.failureMailboxCapacity = failureMailboxCapacity;
+        event.commit();
+    }
+
     private static void populate(CompileCompletionEvent event, McSectionCompileTicket ticket) {
         McSectionRevision revision = ticket.sectionRevision();
         event.worldEpoch = ticket.worldVersion().worldEpoch();
@@ -123,5 +169,36 @@ public final class McBridgeJfr {
         int compileLane;
         int mailboxCapacity;
         long droppedCompletions;
+    }
+
+    @Name("top.ceroxe.mcvulkanrt.McCompileWorkerFailure")
+    @Label("Minecraft Compile Worker Failure")
+    @Category({"MCVulkanRT", "Bridge", "Causality"})
+    @StackTrace(false)
+    static final class WorkerFailureEvent extends Event {
+        long worldEpoch;
+        long resourceEpoch;
+        int sectionX;
+        int sectionY;
+        int sectionZ;
+        long incarnation;
+        long sourceRevision;
+        long materialRevision;
+        long lightRevision;
+        long requestSequence;
+        long requestedNanos;
+        long completedNanos;
+        long elapsedNanos;
+        int dirtyReasonMask;
+        int compileLane;
+        int failureKind;
+        int snapshotStage;
+        int blockX;
+        int blockY;
+        int blockZ;
+        String exceptionClass;
+        String message;
+        int failureMailboxSize;
+        int failureMailboxCapacity;
     }
 }
