@@ -35,6 +35,7 @@ public final class McSectionSnapshotAssemblerSelfTest {
         Bootstrap.bootStrap();
         capturesExactStaticGeometryAndTintSentinels();
         canonicalizesFluidFamilyAndPreservesWhiteNoTint();
+        sharesOverlappingLightPagesWithinOneExtraction();
         assemblesCenterAndBoundaryWithoutMinecraftPayloadEscape();
         preservesStageAndCoordinateOnFailure();
         System.out.println("McSectionSnapshotAssemblerSelfTest passed");
@@ -91,6 +92,18 @@ public final class McSectionSnapshotAssemblerSelfTest {
                 "FluidRenderer's -1/no tint means white modulation");
         require(surface.flowX() == 0 && surface.flowZ() == 0,
                 "source water in an empty neighborhood must select the still surface");
+    }
+
+    private static void sharesOverlappingLightPagesWithinOneExtraction() {
+        SparseView view = new SparseView();
+        McSectionLightSnapshot.CaptureCache cache = new McSectionLightSnapshot.CaptureCache();
+        McSectionLightSnapshot.captureView(new SectionKey(0, 0, 0), view, cache);
+        McSectionLightSnapshot.captureView(new SectionKey(1, 0, 0), view, cache);
+
+        // Two adjacent 3x3x3 regions have a 2x3x3 overlap. SKY and BLOCK each
+        // retain only the 4x3x3 union, rather than two independent 27-page copies.
+        require(cache.capturedPageCount() == 2 * 4 * 3 * 3,
+                "one extraction must share immutable overlapping light pages");
     }
 
     private static void assemblesCenterAndBoundaryWithoutMinecraftPayloadEscape() {

@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.minecraft.terrain.snapshot;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.client.renderer.chunk.RenderSectionRegion;
 import net.minecraft.core.BlockPos;
@@ -38,14 +39,25 @@ public final class McSectionLightSnapshot {
     }
 
     public static McSectionLightSnapshot capture(SectionKey center, RenderSectionRegion region) {
-        return captureView(center, region);
+        return captureView(center, region, new CaptureCache());
     }
 
     static McSectionLightSnapshot captureView(SectionKey center, BlockAndTintGetter level) {
+        return captureView(center, level, new CaptureCache());
+    }
+
+    static McSectionLightSnapshot captureView(
+            SectionKey center,
+            BlockAndTintGetter level,
+            CaptureCache cache
+    ) {
         Objects.requireNonNull(center, "center");
         Objects.requireNonNull(level, "level");
-        LayerLightEventListener sky = level.getLightEngine().getLayerListener(LightLayer.SKY);
-        LayerLightEventListener block = level.getLightEngine().getLayerListener(LightLayer.BLOCK);
+        Objects.requireNonNull(cache, "cache");
+        var lightEngine = level.getLightEngine();
+        cache.bind(lightEngine);
+        LayerLightEventListener sky = lightEngine.getLayerListener(LightLayer.SKY);
+        LayerLightEventListener block = lightEngine.getLayerListener(LightLayer.BLOCK);
         NibblePage[] skyPages = new NibblePage[PAGE_COUNT];
         NibblePage[] blockPages = new NibblePage[PAGE_COUNT];
         for (int dy = -1; dy <= 1; dy++) {
@@ -53,12 +65,48 @@ public final class McSectionLightSnapshot {
                 for (int dx = -1; dx <= 1; dx++) {
                     int index = pageIndex(dx, dy, dz);
                     SectionPos pos = SectionPos.of(center.x() + dx, center.y() + dy, center.z() + dz);
-                    skyPages[index] = NibblePage.copyOf(sky.getDataLayerData(pos));
-                    blockPages[index] = NibblePage.copyOf(block.getDataLayerData(pos));
+                    skyPages[index] = cache.page(pos, true, sky);
+                    blockPages[index] = cache.page(pos, false, block);
                 }
             }
         }
         return new McSectionLightSnapshot(center, skyPages, blockPages);
+    }
+
+    /** One owner-thread cache for one LevelExtractor extraction. */
+    public static final class CaptureCache {
+        private final Long2ObjectOpenHashMap<NibblePage> skyPages = new Long2ObjectOpenHashMap<>();
+        private final Long2ObjectOpenHashMap<NibblePage> blockPages = new Long2ObjectOpenHashMap<>();
+        private Object lightEngineIdentity;
+
+        public CaptureCache() {
+        }
+
+        private void bind(Object lightEngine) {
+            if (lightEngineIdentity == null) {
+                lightEngineIdentity = Objects.requireNonNull(lightEngine, "lightEngine");
+            } else if (lightEngineIdentity != lightEngine) {
+                throw new IllegalStateException(
+                        "light capture cache cannot cross LevelLightEngine generations"
+                );
+            }
+        }
+
+        private NibblePage page(SectionPos position, boolean sky, LayerLightEventListener listener) {
+            long sectionNode = SectionPos.asLong(position.x(), position.y(), position.z());
+            Long2ObjectOpenHashMap<NibblePage> pages = sky ? skyPages : blockPages;
+            NibblePage existing = pages.get(sectionNode);
+            if (existing != null) {
+                return existing;
+            }
+            NibblePage captured = NibblePage.copyOf(listener.getDataLayerData(position));
+            pages.put(sectionNode, captured);
+            return captured;
+        }
+
+        int capturedPageCount() {
+            return skyPages.size() + blockPages.size();
+        }
     }
 
     static McSectionLightSnapshot uniform(SectionKey center, int sky, int block) {

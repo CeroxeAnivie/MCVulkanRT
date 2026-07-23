@@ -38,7 +38,9 @@ final class McSectionBoundaryExtractor {
                     }
                     pos.set(originX + x, originY + y, originZ + z);
                     BlockState state = readBlockState(source, pos);
-                    McBlockMaterialFacts block = captureBlock(source, state, pos);
+                    McBlockMaterialFacts block = state.isAir()
+                            ? McBlockMaterialFacts.air()
+                            : captureBlock(source, state, pos);
 
                     if (lightCoordinate) {
                         int light = sampleLight(source, pos);
@@ -54,7 +56,9 @@ final class McSectionBoundaryExtractor {
                         boundary.setShadeBrightness(index, block.shadeBrightness());
                     }
                     if (geometryCoordinate) {
-                        McFluidFacts fluid = captureFluid(
+                        McFluidFacts fluid = state.isAir()
+                                ? McFluidFacts.empty()
+                                : captureFluid(
                                 source, readFluidState(source, state, pos), familyIds, pos
                         );
                         int index = SectionBoundarySnapshot.geometrySampleIndex(x, y, z);
