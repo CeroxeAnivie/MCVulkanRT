@@ -736,6 +736,36 @@ public final class SceneDatabase {
     }
 
     /**
+     * Applies a complete terrain-lifetime publication as one ownership transaction.
+     *
+     * <p>The authoritative geometry retirement is deliberately independent from
+     * {@link #sectionSnapshots}. Dense snapshots are a bounded, recoverable CPU cache; a section
+     * may have been evicted from that cache while its mesh, material slot and native acceleration
+     * structures remain live. Gating world retirement on source-cache membership leaves those
+     * downstream owners permanently reachable after the player leaves the render window.</p>
+     */
+    public void reconcileTerrainResidency(
+            Set<ChunkKey> residentChunkKeys,
+            Set<SectionKey> retiredGeometrySections
+    ) {
+        Objects.requireNonNull(residentChunkKeys, "residentChunkKeys");
+        Objects.requireNonNull(retiredGeometrySections, "retiredGeometrySections");
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.MUTATION);
+        try {
+            if (!streamingResidentChunks.equals(residentChunkKeys)) {
+                streamingResidentChunks.clear();
+                streamingResidentChunks.addAll(residentChunkKeys);
+                advanceOwnershipPublicationRevisionLocked();
+            }
+            retireAuthoritativeGeometrySectionsLocked(retiredGeometrySections);
+            sectionSnapshotRemovals += retireSourceColumnsOutsideResidentWindowLocked();
+            evictNonResidentSourcesLocked();
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.MUTATION, stamp);
+        }
+    }
+
+    /**
      * Applies the bridge's packet/cache membership delta without rebuilding a
      * full render-distance set.  Source eviction remains under the database
      * lock, so a section cannot be observed between its chunk leaving the
@@ -759,6 +789,39 @@ public final class SceneDatabase {
              * boundary has removed these columns from the authoritative world now; publishing their
              * section removals is the only path that retires CPU meshes and native RT resources.
              */
+            sectionSnapshotRemovals += retireDepartedResidentChunkColumnsLocked(leftChunks);
+            evictNonResidentSourcesLocked();
+        } finally {
+            lock.release(SceneDatabaseLock.Stage.MUTATION, stamp);
+        }
+    }
+
+    /**
+     * Applies an in-order terrain-lifetime delta atomically across world and source ownership.
+     *
+     * <p>{@code retiredGeometrySections} is the renderer-world fact. {@code leftChunks} is only
+     * the source-column cleanup fact. Keeping them separate prevents CPU-cache pressure from
+     * deciding whether a BLAS/TLAS/material retirement is published.</p>
+     */
+    public void applyTerrainResidencyDelta(
+            Set<ChunkKey> enteredChunks,
+            Set<ChunkKey> leftChunks,
+            Set<SectionKey> retiredGeometrySections
+    ) {
+        Objects.requireNonNull(enteredChunks, "enteredChunks");
+        Objects.requireNonNull(leftChunks, "leftChunks");
+        Objects.requireNonNull(retiredGeometrySections, "retiredGeometrySections");
+        if (enteredChunks.isEmpty() && leftChunks.isEmpty() && retiredGeometrySections.isEmpty()) {
+            return;
+        }
+        long stamp = lock.acquire(SceneDatabaseLock.Stage.MUTATION);
+        try {
+            boolean membershipChanged = streamingResidentChunks.addAll(enteredChunks);
+            membershipChanged |= streamingResidentChunks.removeAll(leftChunks);
+            if (membershipChanged) {
+                advanceOwnershipPublicationRevisionLocked();
+            }
+            retireAuthoritativeGeometrySectionsLocked(retiredGeometrySections);
             sectionSnapshotRemovals += retireDepartedResidentChunkColumnsLocked(leftChunks);
             evictNonResidentSourcesLocked();
         } finally {
@@ -1330,6 +1393,49 @@ public final class SceneDatabase {
             }
         }
         return removed;
+    }
+
+    /**
+     * Publishes renderer-world retirement even when the recoverable dense source is already gone.
+     *
+     * <p>This is the ownership firewall between authoritative terrain lifetime and the bounded CPU
+     * source cache. Every newly retired key becomes normal {@link #removedSections} work, while
+     * source payload cleanup remains conditional and idempotent.</p>
+     */
+    private void retireAuthoritativeGeometrySectionsLocked(Set<SectionKey> retiredGeometrySections) {
+        if (retiredGeometrySections.isEmpty()) {
+            return;
+        }
+        int sourceFlags = SceneUpdateBatch.sourceFlagsForChunkStreaming();
+        int removalFlags = SceneUpdateBatch.sourceFlagsForRemoval(sourceFlags);
+        pendingSourceFlags |= removalFlags;
+        boolean sourceOwnershipChanged = false;
+        boolean worldRemovalChanged = false;
+        for (SectionKey key : retiredGeometrySections) {
+            Objects.requireNonNull(key, "retired geometry section");
+            ChunkKey chunkKey = key.chunkKey();
+            dirtySections.remove(key);
+            SectionVoxelSnapshot removedSource = sectionSnapshots.remove(key);
+            if (removedSource != null) {
+                recordResidentSourceRetirementLocked(key);
+                unindexSectionKeyLocked(key);
+                advanceResidentSectionSourceRevisionLocked();
+                sectionSnapshotRemovals++;
+                sourceOwnershipChanged = true;
+            }
+            sectionGeometryRevisions.remove(key);
+            if (removedSections.add(key)) {
+                recordChunkRemovalLocked(RemovalProducer.COLUMN_RECONCILIATION);
+                worldRemovalChanged = true;
+            }
+            dirtyChunks.add(chunkKey);
+            mergeSectionSourceFlags(key, removalFlags);
+            markExistingNeighborSectionsDirtyLocked(key, sourceFlags);
+        }
+        if (worldRemovalChanged && !sourceOwnershipChanged) {
+            /* Refresh cached provenance even when no dense-source membership changed. */
+            advanceOwnershipPublicationRevisionLocked();
+        }
     }
 
     private void requireBoundedSourcePins(Set<SectionKey> sectionKeys, String name) {

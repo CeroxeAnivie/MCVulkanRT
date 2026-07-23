@@ -35,9 +35,19 @@ public final class AnalyzeSectionLifecycleJfr {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length != 1) {
-            throw new IllegalArgumentException("usage: AnalyzeSectionLifecycleJfr <recording.jfr>");
+        if (args.length != 1 && args.length != 4) {
+            throw new IllegalArgumentException(
+                    "usage: AnalyzeSectionLifecycleJfr <recording.jfr> [sectionX sectionY sectionZ]"
+            );
         }
+        SectionKey inspectedSection = args.length == 4
+                ? new SectionKey(
+                        Integer.parseInt(args[1]),
+                        Integer.parseInt(args[2]),
+                        Integer.parseInt(args[3])
+                )
+                : null;
+        ArrayList<InspectedLifecycleEvent> inspectedLifecycle = new ArrayList<>();
         Map<StageKey, StageStats> stages = new HashMap<>();
         Map<SectionKey, SectionStats> sections = new HashMap<>();
         Map<MutationRevisionKey, MutationRevisionStats> mutationRevisions = new HashMap<>();
@@ -53,6 +63,7 @@ public final class AnalyzeSectionLifecycleJfr {
         FrameEndRtCoreStats frameEndRtCore = new FrameEndRtCoreStats();
         RendererFrameEndStallStats rendererFrameEndStalls = new RendererFrameEndStallStats();
         GarbageCollectionStats garbageCollections = new GarbageCollectionStats();
+        MutationFlagStats mutationFlags = new MutationFlagStats();
         Map<AllocationKey, AllocationStats> allocationSamples = new HashMap<>();
         long events = 0L;
         long maxSequence = 0L;
@@ -228,11 +239,28 @@ public final class AnalyzeSectionLifecycleJfr {
                         Math.multiplyExact(timestamp.getEpochSecond(), 1_000_000_000L),
                         timestamp.getNano()
                 );
+                if (key.equals(inspectedSection)) {
+                    inspectedLifecycle.add(new InspectedLifecycleEvent(
+                            eventNanos,
+                            sequence,
+                            stage,
+                            source,
+                            outcome,
+                            identity,
+                            generation,
+                            revision,
+                            relatedGeneration,
+                            sourceFlags,
+                            queueDepth,
+                            value
+                    ));
+                }
 
                 maxSequence = Math.max(maxSequence, sequence);
                 maxDropped = Math.max(maxDropped, event.getLong("droppedBefore"));
                 stages.computeIfAbsent(new StageKey(stage, source, outcome), ignored -> new StageStats())
                         .record(key, identity, queueDepth);
+                mutationFlags.record(stage, key, revision, sourceFlags);
                 sections.computeIfAbsent(key, ignored -> new SectionStats())
                         .record(stage, source, identity, generation, revision, sourceFlags);
                 if (revision >= 0L) {
@@ -282,6 +310,7 @@ public final class AnalyzeSectionLifecycleJfr {
         System.out.println(frameEndRtCore.asLine());
         System.out.println(rendererFrameEndStalls.asLine());
         System.out.println(garbageCollections.asLine());
+        System.out.println(mutationFlags.asLine());
         System.out.println("top sampled allocations: class origin samples weightedMiB");
         allocationSamples.entrySet().stream()
                 .sorted(Comparator
@@ -367,6 +396,93 @@ public final class AnalyzeSectionLifecycleJfr {
                         .thenComparing(Map.Entry::getKey))
                 .forEach(entry -> System.out.println(entry.getKey().key() + " "
                         + entry.getKey().revision() + " " + entry.getValue().asLine()));
+        if (inspectedSection != null) {
+            printInspectedLifecycle(inspectedSection, inspectedLifecycle);
+        }
+    }
+
+    private static void printInspectedLifecycle(
+            SectionKey inspectedSection,
+            ArrayList<InspectedLifecycleEvent> inspectedLifecycle
+    ) {
+        System.out.println("inspected section lifecycle: " + inspectedSection);
+        if (inspectedLifecycle.isEmpty()) {
+            System.out.println("no lifecycle events recorded for inspected section");
+            return;
+        }
+        inspectedLifecycle.sort(Comparator.comparingLong(InspectedLifecycleEvent::eventNanos));
+        long originNanos = inspectedLifecycle.getFirst().eventNanos();
+        System.out.println("deltaMs sequence stage source outcome snapshot generation revision "
+                + "relatedGeneration sourceFlags queueDepth value");
+        for (InspectedLifecycleEvent event : inspectedLifecycle) {
+            System.out.printf(
+                    "%.3f %d %s(%d) %d %d %d %d %d %d %d %d %d%n",
+                    (event.eventNanos() - originNanos) / 1_000_000.0,
+                    event.sequence(),
+                    stageName(event.stage()),
+                    event.stage(),
+                    event.source(),
+                    event.outcome(),
+                    event.snapshotIdentity(),
+                    event.generation(),
+                    event.revision(),
+                    event.relatedGeneration(),
+                    event.sourceFlags(),
+                    event.queueDepth(),
+                    event.value()
+            );
+        }
+    }
+
+    private static String stageName(int stage) {
+        return switch (stage) {
+            case 1 -> "SOURCE_CAPTURED";
+            case 2 -> "SOURCE_PUBLISHED";
+            case 3 -> "SOURCE_REJECTED";
+            case 4 -> "INBOX_DRAINED";
+            case 5 -> "SCENE_PUBLISHED";
+            case 6 -> "CPU_TICKET";
+            case 7 -> "CPU_QUEUE_SUBMIT";
+            case 8 -> "CPU_QUEUE_SUPERSEDE";
+            case 9 -> "CPU_WORK_START";
+            case 10 -> "CPU_WORK_COMPLETE";
+            case 11 -> "CPU_WORK_SUPERSEDED";
+            case 12 -> "CPU_COMMIT";
+            case 13 -> "CPU_COMMIT_STALE";
+            case 14 -> "BLAS_ENQUEUE";
+            case 15 -> "CPU_INPUT_COALESCED";
+            case 16 -> "SOURCE_ADMITTED";
+            case 17 -> "TLAS_BOUND";
+            case 18 -> "INTERACTIVE_TARGET_CAPTURED";
+            case 19 -> "INTERACTIVE_ACTIVE_READY";
+            case 20 -> "INTERACTIVE_PRESENTED";
+            case 21 -> "SOURCE_RECOVERY_DECISION";
+            case 22 -> "MATERIAL_SLOT_INSTALLED";
+            case 23 -> "INTERACTIVE_MUTATION_OBSERVED";
+            case 24 -> "RESIDENCY_RETIRE_REQUESTED";
+            case 25 -> "CPU_MESH_RETIRED";
+            case 26 -> "NATIVE_SOURCE_RETIRED";
+            case 27 -> "NATIVE_BLAS_RETIRED";
+            case 28 -> "NATIVE_MATERIAL_RETIRED";
+            case 29 -> "INTERACTIVE_REFRESH_DECISION";
+            default -> "UNKNOWN";
+        };
+    }
+
+    private record InspectedLifecycleEvent(
+            long eventNanos,
+            long sequence,
+            int stage,
+            int source,
+            int outcome,
+            int snapshotIdentity,
+            long generation,
+            long revision,
+            long relatedGeneration,
+            int sourceFlags,
+            int queueDepth,
+            long value
+    ) {
     }
 
     private record StageKey(int stage, int source, int outcome) implements Comparable<StageKey> {
@@ -1428,6 +1544,71 @@ public final class AnalyzeSectionLifecycleJfr {
 
         private static String millis(long nanos) {
             return String.format("%.3f", nanos / 1_000_000.0);
+        }
+    }
+
+    /** Quantifies whether one host mutation leaked urgency into unrelated section generations. */
+    private static final class MutationFlagStats {
+        private static final int BLOCK_MUTATION_FLAG = 1 << 1;
+        private static final int BLAS_ENQUEUE_STAGE = 14;
+
+        private long events;
+        private final Set<SectionKey> keys = new HashSet<>();
+        private final Set<MutationRevisionKey> revisions = new HashSet<>();
+        private final Map<Integer, Long> eventsByStage = new HashMap<>();
+        private final Map<SectionKey, Long> blasEnqueuesByKey = new HashMap<>();
+        private int minX = Integer.MAX_VALUE;
+        private int maxX = Integer.MIN_VALUE;
+        private int minY = Integer.MAX_VALUE;
+        private int maxY = Integer.MIN_VALUE;
+        private int minZ = Integer.MAX_VALUE;
+        private int maxZ = Integer.MIN_VALUE;
+
+        private void record(int stage, SectionKey key, long revision, int sourceFlags) {
+            if ((sourceFlags & BLOCK_MUTATION_FLAG) == 0) {
+                return;
+            }
+            events++;
+            keys.add(key);
+            minX = Math.min(minX, key.x());
+            maxX = Math.max(maxX, key.x());
+            minY = Math.min(minY, key.y());
+            maxY = Math.max(maxY, key.y());
+            minZ = Math.min(minZ, key.z());
+            maxZ = Math.max(maxZ, key.z());
+            if (revision >= 0L) {
+                revisions.add(new MutationRevisionKey(key, revision));
+            }
+            eventsByStage.merge(stage, 1L, Long::sum);
+            if (stage == BLAS_ENQUEUE_STAGE) {
+                blasEnqueuesByKey.merge(key, 1L, Long::sum);
+            }
+        }
+
+        private String asLine() {
+            long repeatedBlasKeys = blasEnqueuesByKey.values().stream().filter(count -> count > 1L).count();
+            long maxBlasEnqueuesPerKey = blasEnqueuesByKey.values().stream()
+                    .mapToLong(Long::longValue)
+                    .max()
+                    .orElse(0L);
+            String stages = eventsByStage.entrySet().stream()
+                    .sorted(Map.Entry.comparingByKey())
+                    .map(entry -> entry.getKey() + ":" + entry.getValue())
+                    .reduce((left, right) -> left + ',' + right)
+                    .orElse("-");
+            return "block-mutation flags={events=" + events
+                    + ", uniqueKeys=" + keys.size()
+                    + ", uniqueRevisions=" + revisions.size()
+                    + ", blasEnqueues=" + blasEnqueuesByKey.values().stream().mapToLong(Long::longValue).sum()
+                    + ", blasKeys=" + blasEnqueuesByKey.size()
+                    + ", repeatedBlasKeys=" + repeatedBlasKeys
+                    + ", maxBlasEnqueuesPerKey=" + maxBlasEnqueuesPerKey
+                    + ", bounds=" + (keys.isEmpty()
+                    ? "empty"
+                    : '[' + Integer.toString(minX) + ".." + maxX
+                            + ',' + minY + ".." + maxY
+                            + ',' + minZ + ".." + maxZ + ']')
+                    + ", stages=" + stages + '}';
         }
     }
 

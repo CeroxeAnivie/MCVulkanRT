@@ -3,7 +3,7 @@ package top.ceroxe.mcvulkanrt.renderer.orchestration.takeover;
 import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 
-import java.util.LinkedHashSet;
+import java.util.ArrayList;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -13,7 +13,7 @@ final class RtCommittedFrontState {
     private PackedSectionMembership sectionKeys = PackedSectionMembership.empty();
     private Map<SectionKey, Long> sectionContentRevisions = Map.of();
     private long viewRevision = -1L;
-    private Set<SectionKey> invalidatedSectionKeys = Set.of();
+    private PackedSectionMembership invalidatedSectionKeys = PackedSectionMembership.empty();
     private long invalidationGeneration;
 
     private Set<SectionKey> lastPresentedRenderableSectionKeys = Set.of();
@@ -45,9 +45,13 @@ final class RtCommittedFrontState {
         if (retiredSectionKeys.isEmpty() || invalidatedSectionKeys.containsAll(retiredSectionKeys)) {
             return;
         }
-        LinkedHashSet<SectionKey> accumulated = new LinkedHashSet<>(invalidatedSectionKeys);
-        accumulated.addAll(retiredSectionKeys);
-        invalidatedSectionKeys = Set.copyOf(accumulated);
+        ArrayList<SectionKey> additions = new ArrayList<>(retiredSectionKeys.size());
+        for (SectionKey retired : retiredSectionKeys) {
+            if (!invalidatedSectionKeys.contains(retired)) {
+                additions.add(retired);
+            }
+        }
+        invalidatedSectionKeys = invalidatedSectionKeys.withDelta(additions, Set.of());
         invalidationGeneration++;
     }
 
@@ -65,9 +69,13 @@ final class RtCommittedFrontState {
                 || java.util.Collections.disjoint(invalidatedSectionKeys, enteredSectionKeys)) {
             return;
         }
-        LinkedHashSet<SectionKey> retained = new LinkedHashSet<>(invalidatedSectionKeys);
-        retained.removeAll(enteredSectionKeys);
-        invalidatedSectionKeys = retained.isEmpty() ? Set.of() : Set.copyOf(retained);
+        ArrayList<SectionKey> restored = new ArrayList<>(enteredSectionKeys.size());
+        for (SectionKey entered : enteredSectionKeys) {
+            if (invalidatedSectionKeys.contains(entered)) {
+                restored.add(entered);
+            }
+        }
+        invalidatedSectionKeys = invalidatedSectionKeys.withDelta(Set.of(), restored);
         invalidationGeneration++;
     }
 
@@ -80,16 +88,11 @@ final class RtCommittedFrontState {
         if (invalidatedSectionKeys.isEmpty()) {
             return;
         }
-        LinkedHashSet<SectionKey> stillUnproven = new LinkedHashSet<>();
-        for (SectionKey invalidated : invalidatedSectionKeys) {
-            if (presentedSectionKeys.contains(invalidated)) {
-                stillUnproven.add(invalidated);
-            }
-        }
-        if (stillUnproven.size() == invalidatedSectionKeys.size()) {
+        PackedSectionMembership stillUnproven = invalidatedSectionKeys.intersect(presentedSectionKeys);
+        if (stillUnproven == invalidatedSectionKeys) {
             return;
         }
-        invalidatedSectionKeys = stillUnproven.isEmpty() ? Set.of() : Set.copyOf(stillUnproven);
+        invalidatedSectionKeys = stillUnproven;
         invalidationGeneration++;
     }
 
@@ -139,7 +142,7 @@ final class RtCommittedFrontState {
         sectionKeys = PackedSectionMembership.empty();
         sectionContentRevisions = Map.of();
         viewRevision = -1L;
-        invalidatedSectionKeys = Set.of();
+        invalidatedSectionKeys = PackedSectionMembership.empty();
         invalidationGeneration = 0L;
         lastPresentedRenderableSectionKeys = Set.of();
         lastPresentedSharedFrameSectionKeys = Set.of();
